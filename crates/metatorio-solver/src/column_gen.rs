@@ -71,6 +71,7 @@ where
     flows: Vec<StoredFlow<I, F>>,
     total_cols: usize,
     total_rows: usize,
+    prefer_fresh_presolve: bool,
 }
 
 impl<I, F> HighsColumnGenMaster<I, F>
@@ -223,6 +224,7 @@ where
             flows,
             total_cols,
             total_rows,
+            prefer_fresh_presolve: false,
         })
     }
 
@@ -232,6 +234,10 @@ where
 
     pub fn num_rows(&self) -> usize {
         self.total_rows
+    }
+
+    pub fn set_prefer_fresh_presolve(&mut self, value: bool) {
+        self.prefer_fresh_presolve = value;
     }
 
     /// 增量追加一条新的生产流列（若含新出现的物品则自动追加对应平衡行）。
@@ -378,48 +384,46 @@ where
     /// 求解当前 RMP（Phase II）。
     /// 小规模模型直接复用热启动基；超大规模模型（≥ 25,000 列）或热启动报错时，
     /// 自动重建干净模型以触发 HiGHS 完整 presolve。
+    fn solve_fresh_presolved(&self) -> Result<highs::SolvedModel, ResolutionError> {
+        let mut model = self.rebuild_model()?;
+        let _ = model.try_set_option("time_limit", 10.0_f64);
+        let mut attempt = model
+            .try_solve()
+            .map_err(|e| ResolutionError::Str(format!("HiGHS presolved solve error: {e:?}")))?;
+        if attempt.status() == HighsModelStatus::ReachedTimeLimit {
+            let mut m2 = self.rebuild_model()?;
+            let _ = m2.try_set_option("simplex_scale_strategy", 1_i32);
+            let _ = m2.try_set_option("random_seed", 42_i32);
+            let _ = m2.try_set_option("time_limit", 25.0_f64);
+            attempt = m2.try_solve().map_err(|e| {
+                ResolutionError::Str(format!("HiGHS scale fallback solve error: {e:?}"))
+            })?;
+        }
+        if attempt.status() == HighsModelStatus::ReachedTimeLimit {
+            let mut m3 = self.rebuild_model()?;
+            let _ = m3.try_set_option("simplex_dual_edge_weight_strategy", 1_i32);
+            let _ = m3.try_set_option("random_seed", 7_i32);
+            let _ = m3.try_set_option("time_limit", 45.0_f64);
+            attempt = m3.try_solve().map_err(|e| {
+                ResolutionError::Str(format!("HiGHS Devex fallback solve error: {e:?}"))
+            })?;
+        }
+        Ok(attempt)
+    }
+
     pub fn solve_phase2(&mut self) -> Result<MasterSolveState<I, F>, ResolutionError> {
-        let use_fresh_presolve = self.total_cols >= 25_000;
+        let use_fresh_presolve = self.prefer_fresh_presolve || self.total_cols >= 60_000;
         let solved = if use_fresh_presolve {
-            let mut model = self.rebuild_model()?;
-            // 对超大规模多星球模型设置重试阶梯：默认单纯形超时（高度退化循环）时，
-            // 依次切换 Devex 对偶边权 + 随机扰动种子、Equilibration 缩放破环。
-            let _ = model.try_set_option("time_limit", 10.0_f64);
-            let mut attempt = model
-                .try_solve()
-                .map_err(|e| ResolutionError::Str(format!("HiGHS presolved solve error: {e:?}")))?;
-            if attempt.status() == HighsModelStatus::ReachedTimeLimit {
-                let mut m2 = self.rebuild_model()?;
-                let _ = m2.try_set_option("simplex_scale_strategy", 1_i32);
-                let _ = m2.try_set_option("random_seed", 42_i32);
-                let _ = m2.try_set_option("time_limit", 25.0_f64);
-                attempt = m2.try_solve().map_err(|e| {
-                    ResolutionError::Str(format!("HiGHS scale fallback solve error: {e:?}"))
-                })?;
-            }
-            if attempt.status() == HighsModelStatus::ReachedTimeLimit {
-                let mut m3 = self.rebuild_model()?;
-                let _ = m3.try_set_option("simplex_dual_edge_weight_strategy", 1_i32);
-                let _ = m3.try_set_option("random_seed", 7_i32);
-                let _ = m3.try_set_option("time_limit", 45.0_f64);
-                attempt = m3.try_solve().map_err(|e| {
-                    ResolutionError::Str(format!("HiGHS Devex fallback solve error: {e:?}"))
-                })?;
-            }
-            attempt
+            self.solve_fresh_presolved()?
         } else {
-            let model = self
+            let mut model = self
                 .model
                 .take()
                 .expect("HighsColumnGenMaster model missing");
+            let _ = model.try_set_option("time_limit", 8.0_f64);
             match model.try_solve() {
-                Ok(s) => s,
-                Err(_) => {
-                    let fresh = self.rebuild_model()?;
-                    fresh.try_solve().map_err(|e| {
-                        ResolutionError::Str(format!("HiGHS fallback solve error: {e:?}"))
-                    })?
-                }
+                Ok(s) if s.status() != HighsModelStatus::ReachedTimeLimit => s,
+                _ => self.solve_fresh_presolved()?,
             }
         };
         let status = solved.status();

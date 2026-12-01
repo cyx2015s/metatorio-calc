@@ -535,12 +535,21 @@ fn build_fast_electric_recipe(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeedPolicy {
+    /// 单工厂默认：每个 (配方/采矿, 机器, 插件塔) 放入空槽 + 各纯单一插件种子。
+    EmptyAndPure,
+    /// 宇宙工厂精简模式：每个 (配方/采矿, 机器) 仅放无插件塔空槽 1 列，所有插件与插件塔方案均延迟定价。
+    EmptyNoBeacon,
+}
+
 /// 枚举列生成所需的「初始种子机制」与「延迟定价分组」。
 fn enumerate_seed_and_groups(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
+    seed_policy: SeedPolicy,
 ) -> (Vec<Mechanic>, Vec<PricingGroup>, usize, usize) {
     let environment = SurfaceEnvironment::new(store, options);
     let mut seeds = Vec::new();
@@ -676,10 +685,14 @@ fn enumerate_seed_and_groups(
                 let mut seen: HashSet<(u64, u64, u64, u64, u64)> = HashSet::new();
                 let mut deduped: Vec<ComboCandidate> = Vec::new();
 
-                // 先放种子：空槽（全 0）+ 各纯单一插件填满槽位
+                // 按种子策略决定初始放入 RMP 的列：
+                // - EmptyAndPure：空槽 + 各纯单一插件填满槽位
+                // - EmptyNoBeacon：仅无插件塔空槽 1 列，其余全部延迟定价
                 let mut seed_specs: Vec<(Vec<usize>, usize)> = Vec::new();
-                seed_specs.push((vec![0usize; allowed_modules.len()], 1));
-                if module_slots > 0 {
+                if seed_policy == SeedPolicy::EmptyAndPure || beacon_cfg.is_empty() {
+                    seed_specs.push((vec![0usize; allowed_modules.len()], 1));
+                }
+                if seed_policy == SeedPolicy::EmptyAndPure && module_slots > 0 {
                     let pure_slots = if allowed_modules.len() > 5 {
                         module_slots.min(24)
                     } else if allowed_modules.len() > 2 && module_slots > 16 {
@@ -896,8 +909,10 @@ fn enumerate_seed_and_groups(
                     let mut deduped: Vec<ComboCandidate> = Vec::new();
 
                     let mut seed_specs: Vec<(Vec<usize>, usize)> = Vec::new();
-                    seed_specs.push((vec![0usize; allowed_modules.len()], 1));
-                    if module_slots > 0 {
+                    if seed_policy == SeedPolicy::EmptyAndPure || beacon_cfg.is_empty() {
+                        seed_specs.push((vec![0usize; allowed_modules.len()], 1));
+                    }
+                    if seed_policy == SeedPolicy::EmptyAndPure && module_slots > 0 {
                         let pure_slots = module_slots.min(24);
                         for m_idx in 0..allowed_modules.len() {
                             let mut c = vec![0usize; allowed_modules.len()];
@@ -1207,7 +1222,7 @@ pub fn solve_autoplan_column_gen(
 ) -> Result<(Vec<Mechanic>, f64, ColumnGenStats), (String, Vec<DualVar>)> {
     let t_enum = Instant::now();
     let (mut active_mechanics, mut groups, raw_full_candidates, total_unique_candidates) =
-        enumerate_seed_and_groups(store, ctx, options, accessibility);
+        enumerate_seed_and_groups(store, ctx, options, accessibility, SeedPolicy::EmptyAndPure);
     if !extra_seed_mechanics.is_empty() {
         active_mechanics.extend(extra_seed_mechanics.iter().cloned());
     }
@@ -1372,6 +1387,179 @@ struct LocationPricing {
     groups: Vec<PricingGroup>,
 }
 
+/// 宇宙工厂星际货运（OrbitalDrop / RocketExport）延迟定价池。
+///
+/// 不在初始 RMP 中一次性塞入 5 星球 × 5 品质 × 双向 ~2.5 万条货运列，
+/// 而是每轮仅扫描非零对偶价格，以 O(|duals_nonzero|) 耗时动态拉入检验数 < -tol 的货运列。
+struct TransportPricingPool {
+    planets: Vec<metatorio_core::Location>,
+    max_quality_names: HashSet<String>,
+    /// item_name -> (weight, stack_size, spoil_ticks)
+    item_meta: std::collections::HashMap<String, (f64, u32, Option<u32>)>,
+    /// quality_name -> spoil_ticks_multiplier
+    quality_spoil_mult: std::collections::HashMap<String, f64>,
+    costs: crate::document::OrbitalTransportCosts,
+    added_drops: HashSet<(metatorio_core::Location, IdWithQuality)>,
+    added_exports: HashSet<(metatorio_core::Location, IdWithQuality)>,
+}
+
+impl TransportPricingPool {
+    fn new(
+        store: &PrototypeStore,
+        planets: Vec<metatorio_core::Location>,
+        allowed_qualities: &[String],
+        costs: crate::document::OrbitalTransportCosts,
+    ) -> Self {
+        let mut item_meta = std::collections::HashMap::new();
+        let default_weight = store.weight_constants().default_item_weight;
+        for record in store.group(PrototypeGroup::Item) {
+            let Some(item) = record.component::<metatorio_data::ItemComponent>() else {
+                continue;
+            };
+            if item.stack_size == 0 {
+                continue;
+            }
+            let weight = store
+                .item_weight(&record.name)
+                .map(|w| w.weight)
+                .unwrap_or(default_weight);
+            item_meta.insert(
+                record.name.clone(),
+                (weight, item.stack_size, item.spoil_ticks.filter(|t| *t > 0)),
+            );
+        }
+        let mut quality_spoil_mult = std::collections::HashMap::new();
+        for q_name in allowed_qualities {
+            let mult = store
+                .get(PrototypeGroup::Quality, q_name)
+                .and_then(|r| r.component::<metatorio_data::QualityComponent>())
+                .map(|q| q.spoil_ticks_multiplier())
+                .unwrap_or(1.0);
+            quality_spoil_mult.insert(q_name.clone(), mult);
+        }
+        Self {
+            planets,
+            max_quality_names: allowed_qualities.iter().cloned().collect(),
+            item_meta,
+            quality_spoil_mult,
+            costs,
+            added_drops: HashSet::new(),
+            added_exports: HashSet::new(),
+        }
+    }
+
+    fn drop_cost(&self, item: &IdWithQuality, stack_size: u32, spoil_ticks: Option<u32>) -> f64 {
+        let spoil_penalty = if let Some(ticks) = spoil_ticks {
+            let mult = self
+                .quality_spoil_mult
+                .get(&item.quality)
+                .copied()
+                .unwrap_or(1.0);
+            let duration = f64::from(ticks) * mult;
+            if duration.is_finite() && duration > 0.0 {
+                self.costs.orbital_drop_spoil_penalty / duration
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        self.costs.orbital_drop_per_stack / f64::from(stack_size) + spoil_penalty
+    }
+
+    /// 扫描非零对偶，返回所有检验数 `< -tol` 的新星际货运机制。
+    fn price(
+        &mut self,
+        duals: &AIndexMap<metatorio_core::LocatedDualVar, f64>,
+        phase1_zero_cost: bool,
+        tol: f64,
+    ) -> Vec<metatorio_core::LocatedMechanic> {
+        use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
+        let mut winners = Vec::new();
+
+        for (located, &pi) in duals {
+            if pi <= 0.0 {
+                continue;
+            }
+            let DualVar::Item(item) = &located.flow else {
+                continue;
+            };
+            if !self.max_quality_names.contains(&item.quality) {
+                continue;
+            }
+            let Some(&(weight, stack_size, spoil_ticks)) = self.item_meta.get(&item.id) else {
+                continue;
+            };
+
+            match &located.location {
+                Location::Planet(_) => {
+                    // OrbitalDrop: -1 (Space, item) + 1 (Planet, item)
+                    if self.added_drops.contains(&(located.location.clone(), item.clone())) {
+                        continue;
+                    }
+                    let cost = if phase1_zero_cost {
+                        0.0
+                    } else {
+                        self.drop_cost(item, stack_size, spoil_ticks)
+                    };
+                    let pi_space = duals
+                        .get(&LocatedDualVar::new(Location::Space, DualVar::Item(item.clone())))
+                        .copied()
+                        .unwrap_or(0.0);
+                    let rc = cost - (pi - pi_space);
+                    let scale = 1.0 + cost.abs() + pi.abs() + pi_space.abs();
+                    if rc < -tol * scale {
+                        self.added_drops.insert((located.location.clone(), item.clone()));
+                        winners.push(LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+                            location: located.location.clone(),
+                            item: item.clone(),
+                        }));
+                    }
+                }
+                Location::Space => {
+                    // RocketExport: -1 (Planet, item) - weight (Planet, RocketWeightCapacity) + 1 (Space, item)
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let cost = if phase1_zero_cost {
+                        0.0
+                    } else {
+                        weight / 1000.0 * self.costs.rocket_export_per_kg
+                    };
+                    for planet in &self.planets {
+                        if self.added_exports.contains(&(planet.clone(), item.clone())) {
+                            continue;
+                        }
+                        let pi_planet = duals
+                            .get(&LocatedDualVar::new(planet.clone(), DualVar::Item(item.clone())))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let pi_rocket = duals
+                            .get(&LocatedDualVar::new(
+                                planet.clone(),
+                                DualVar::RocketWeightCapacity,
+                            ))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let rocket_term = weight * pi_rocket;
+                        let rc = cost - (pi - pi_planet - rocket_term);
+                        let scale =
+                            1.0 + cost.abs() + pi.abs() + pi_planet.abs() + rocket_term.abs();
+                        if rc < -tol * scale {
+                            self.added_exports.insert((planet.clone(), item.clone()));
+                            winners.push(LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                                location: planet.clone(),
+                                item: item.clone(),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        winners
+    }
+}
+
 /// 运行基于 HiGHS 延迟列生成的多星球宇宙工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
 pub fn solve_universe_autoplan_column_gen(
     store: &PrototypeStore,
@@ -1383,17 +1571,33 @@ pub fn solve_universe_autoplan_column_gen(
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{
         Accessible, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
-        OrbitalCargoMechanic,
     };
     use crate::universe::UniverseVarId;
 
     let t_enum = Instant::now();
-    let mut locations: Vec<Location> = store
+    let planet_locations: Vec<Location> = store
         .group(PrototypeGroup::Planet)
         .filter(|record| accessibility.is_accessible(&Accessible::Planet(record.name.clone())))
         .map(|record| Location::planet(record.name.clone()))
         .collect();
+    let mut locations = planet_locations.clone();
     locations.push(Location::Space);
+
+    let base_game =
+        crate::solve::make_game_state_with_accessibility(store, project_doc, accessibility);
+    let allowed_qualities: Vec<String> = base_game
+        .qualities
+        .iter()
+        .take(base_game.max_quality + 1)
+        .cloned()
+        .collect();
+
+    let mut transport_pool = TransportPricingPool::new(
+        store,
+        planet_locations,
+        &allowed_qualities,
+        project_doc.settings.orbital_transport_costs.clone(),
+    );
 
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
@@ -1404,8 +1608,7 @@ pub fn solve_universe_autoplan_column_gen(
     for location in &locations {
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         let (planet, surface) = crate::universe::environment_for(location);
-        let mut game =
-            crate::solve::make_game_state_with_accessibility(store, project_doc, accessibility);
+        let mut game = base_game.clone();
         crate::solve::apply_environment_to_game_state(store, &mut game, planet, surface);
         let major_quality = game
             .qualities
@@ -1424,9 +1627,10 @@ pub fn solve_universe_autoplan_column_gen(
             accessibility: Some(accessibility.clone()),
         };
 
+        // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价！
         let (seeds, groups, loc_raw, loc_unique) = {
             let ctx = Context::new(store, &game);
-            enumerate_seed_and_groups(store, &ctx, &options, accessibility)
+            enumerate_seed_and_groups(store, &ctx, &options, accessibility, SeedPolicy::EmptyNoBeacon)
         };
         raw_full_candidates += loc_raw;
         total_unique_candidates += loc_unique;
@@ -1442,43 +1646,6 @@ pub fn solve_universe_autoplan_column_gen(
                     mechanic,
                 }),
             });
-        }
-
-        if let Location::Planet(_) = location {
-            for record in store.group(PrototypeGroup::Item) {
-                for quality in game.qualities.iter().take(game.max_quality + 1) {
-                    let item = IdWithQuality::new(&record.name, quality);
-                    let weight = store
-                        .item_weight(&record.name)
-                        .map(|w| w.weight)
-                        .unwrap_or(store.weight_constants().default_item_weight);
-                    let cargo = OrbitalCargoMechanic {
-                        location: location.clone(),
-                        item,
-                    };
-                    let id = MechanicId(next_mechanic);
-                    next_mechanic += 1;
-                    entries.push(UniverseMechanicEntry {
-                        id,
-                        enabled: true,
-                        mechanic: LocatedMechanic::OrbitalDrop(cargo.clone()),
-                    });
-                    raw_full_candidates += 1;
-                    total_unique_candidates += 1;
-
-                    if weight > 0.0 {
-                        let id = MechanicId(next_mechanic);
-                        next_mechanic += 1;
-                        entries.push(UniverseMechanicEntry {
-                            id,
-                            enabled: true,
-                            mechanic: LocatedMechanic::RocketExport(cargo),
-                        });
-                        raw_full_candidates += 1;
-                        total_unique_candidates += 1;
-                    }
-                }
-            }
         }
 
         if !groups.is_empty() {
@@ -1497,6 +1664,16 @@ pub fn solve_universe_autoplan_column_gen(
             .collect();
         for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
             if known.insert(serde_json::to_string(&entry.mechanic).unwrap()) {
+                // 同步标记已存在的货运避免重复定价
+                match &entry.mechanic {
+                    LocatedMechanic::OrbitalDrop(c) => {
+                        transport_pool.added_drops.insert((c.location.clone(), c.item.clone()));
+                    }
+                    LocatedMechanic::RocketExport(c) => {
+                        transport_pool.added_exports.insert((c.location.clone(), c.item.clone()));
+                    }
+                    _ => {}
+                }
                 let id = MechanicId(next_mechanic);
                 next_mechanic += 1;
                 entries.push(UniverseMechanicEntry {
@@ -1533,6 +1710,8 @@ pub fn solve_universe_autoplan_column_gen(
 
     let mut master = HighsColumnGenMaster::<LocatedDualVar, UniverseVarId>::from_seed(&seed_problem)
         .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
+    // 精简后的宇宙 RMP 仅约 ~1.6-2 万列：默认允许热启动（并自带 8s 超时转完整 presolve 回退）
+    master.set_prefer_fresh_presolve(true);
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
@@ -1563,9 +1742,9 @@ pub fn solve_universe_autoplan_column_gen(
         by_loc
     };
 
-    let price_universe = |loc_pricings: &[LocationPricing],
-                          duals: &AIndexMap<LocatedDualVar, f64>,
-                          phase1_zero_cost: bool|
+    let price_universe_local = |loc_pricings: &[LocationPricing],
+                                duals: &AIndexMap<LocatedDualVar, f64>,
+                                phase1_zero_cost: bool|
      -> Vec<(usize, usize, usize, f64)> {
         let by_loc = partition_duals(duals);
         let mut winners = Vec::new();
@@ -1583,11 +1762,13 @@ pub fn solve_universe_autoplan_column_gen(
         winners
     };
 
-    let mut add_winners = |winners: Vec<(usize, usize, usize, f64)>,
-                           loc_pricings: &mut [LocationPricing],
-                           active_entries: &mut Vec<UniverseMechanicEntry>,
-                           var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
-                           master: &mut HighsColumnGenMaster<LocatedDualVar, UniverseVarId>|
+    let add_local_winners = |winners: Vec<(usize, usize, usize, f64)>,
+                             loc_pricings: &mut [LocationPricing],
+                             active_entries: &mut Vec<UniverseMechanicEntry>,
+                             var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
+                             master: &mut HighsColumnGenMaster<LocatedDualVar, UniverseVarId>,
+                             next_mechanic: &mut u64,
+                             next_var_id: &mut u64|
      -> usize {
         let mut added = 0usize;
         for (loc_idx, g_idx, c_idx, _rc) in winners {
@@ -1603,8 +1784,8 @@ pub fn solve_universe_autoplan_column_gen(
             let Some(var) = exp.variables.into_iter().next() else {
                 continue;
             };
-            let mech_id = MechanicId(next_mechanic);
-            next_mechanic += 1;
+            let mech_id = MechanicId(*next_mechanic);
+            *next_mechanic += 1;
             active_entries.push(UniverseMechanicEntry {
                 id: mech_id,
                 enabled: true,
@@ -1613,8 +1794,8 @@ pub fn solve_universe_autoplan_column_gen(
                     mechanic: mech,
                 }),
             });
-            let var_id = UniverseVarId(next_var_id);
-            next_var_id += 1;
+            let var_id = UniverseVarId(*next_var_id);
+            *next_var_id += 1;
             var_to_mechanic.insert(var_id, mech_id);
             master.add_flow(
                 var_id,
@@ -1622,6 +1803,41 @@ pub fn solve_universe_autoplan_column_gen(
                 var.cost,
             );
             added += 1;
+        }
+        added
+    };
+
+    let add_transport_winners = |transports: Vec<LocatedMechanic>,
+                                 active_entries: &mut Vec<UniverseMechanicEntry>,
+                                 var_to_mechanic: &mut std::collections::HashMap<UniverseVarId, MechanicId>,
+                                 master: &mut HighsColumnGenMaster<LocatedDualVar, UniverseVarId>,
+                                 next_mechanic: &mut u64,
+                                 next_var_id: &mut u64|
+     -> usize {
+        let mut added = 0usize;
+        for located in transports {
+            let Ok(variants) = crate::universe::expand_located_mechanic_with_costs(
+                store,
+                &base_game,
+                &located,
+                &project_doc.settings.orbital_transport_costs,
+            ) else {
+                continue;
+            };
+            let mech_id = MechanicId(*next_mechanic);
+            *next_mechanic += 1;
+            active_entries.push(UniverseMechanicEntry {
+                id: mech_id,
+                enabled: true,
+                mechanic: located,
+            });
+            for (flow, cost) in variants {
+                let var_id = UniverseVarId(*next_var_id);
+                *next_var_id += 1;
+                var_to_mechanic.insert(var_id, mech_id);
+                master.add_flow(var_id, flow, cost);
+                added += 1;
+            }
         }
         added
     };
@@ -1651,10 +1867,11 @@ pub fn solve_universe_autoplan_column_gen(
                         break;
                     }
                     let t_price = Instant::now();
-                    let winners = price_universe(&loc_pricings, &p1.effective_duals, true);
+                    let local_w = price_universe_local(&loc_pricings, &p1.effective_duals, true);
+                    let trans_w = transport_pool.price(&p1.effective_duals, true, PRICING_TOL);
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
-                    if winners.is_empty() {
+                    if local_w.is_empty() && trans_w.is_empty() {
                         let no_provider: Vec<LocatedDualVar> = p1
                             .effective_duals
                             .iter()
@@ -1668,13 +1885,30 @@ pub fn solve_universe_autoplan_column_gen(
                         };
                         return Err((desc, no_provider));
                     }
-                    stats.added_columns += add_winners(
-                        winners,
+                    let a1 = add_local_winners(
+                        local_w,
                         &mut loc_pricings,
                         &mut active_entries,
                         &mut var_to_mechanic,
                         &mut master,
+                        &mut next_mechanic,
+                        &mut next_var_id,
                     );
+                    let a2 = add_transport_winners(
+                        trans_w,
+                        &mut active_entries,
+                        &mut var_to_mechanic,
+                        &mut master,
+                        &mut next_mechanic,
+                        &mut next_var_id,
+                    );
+                    stats.added_columns += a1 + a2;
+                    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                        eprintln!(
+                            "[UNIV-P1] round={} art={:.4} cols={} rows={} added_local={} added_trans={}",
+                            stats.phase1_rounds, p1.artificial_sum, master.num_cols(), master.num_rows(), a1, a2
+                        );
+                    }
                 }
                 if !recovered {
                     return Err((
@@ -1709,14 +1943,17 @@ pub fn solve_universe_autoplan_column_gen(
                 prev_cost = Some(cost);
 
                 let t_price = Instant::now();
-                let winners = if stagnant_rounds >= 2 {
-                    Vec::new()
+                let (local_w, trans_w) = if stagnant_rounds >= 2 {
+                    (Vec::new(), Vec::new())
                 } else {
-                    price_universe(&loc_pricings, &effective_duals, false)
+                    (
+                        price_universe_local(&loc_pricings, &effective_duals, false),
+                        transport_pool.price(&effective_duals, false, PRICING_TOL),
+                    )
                 };
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
-                if winners.is_empty() {
+                if local_w.is_empty() && trans_w.is_empty() {
                     let mut seen_ids: HashSet<MechanicId> = HashSet::new();
                     let mut used: Vec<LocatedMechanic> = Vec::new();
                     for (var_id, amount) in primal_flows {
@@ -1734,18 +1971,28 @@ pub fn solve_universe_autoplan_column_gen(
                     return Ok((used, cost, stats));
                 }
 
-                let added_now = add_winners(
-                    winners,
+                let a1 = add_local_winners(
+                    local_w,
                     &mut loc_pricings,
                     &mut active_entries,
                     &mut var_to_mechanic,
                     &mut master,
+                    &mut next_mechanic,
+                    &mut next_var_id,
                 );
-                stats.added_columns += added_now;
+                let a2 = add_transport_winners(
+                    trans_w,
+                    &mut active_entries,
+                    &mut var_to_mechanic,
+                    &mut master,
+                    &mut next_mechanic,
+                    &mut next_var_id,
+                );
+                stats.added_columns += a1 + a2;
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!(
-                        "[UNIV-CG] round={} cost={:.4} cols={} rows={} added={} solve_ms={:.1} price_ms={:.1}",
-                        stats.phase2_rounds, cost, num_cols, num_rows, added_now, stats.master_solve_ms, stats.pricing_ms
+                        "[UNIV-CG] round={} cost={:.4} cols={} rows={} added_local={} added_trans={} solve_ms={:.1} price_ms={:.1}",
+                        stats.phase2_rounds, cost, num_cols, num_rows, a1, a2, stats.master_solve_ms, stats.pricing_ms
                     );
                 }
             }
