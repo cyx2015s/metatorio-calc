@@ -129,6 +129,13 @@ enum PricingGroup {
 }
 
 impl PricingGroup {
+    fn has_pending_combos(&self) -> bool {
+        match self {
+            PricingGroup::Recipe(rg) => rg.combos.iter().any(|c| !c.added),
+            PricingGroup::Mining(mg) => mg.combos.iter().any(|c| !c.added),
+        }
+    }
+
     fn materialize(&self, combo_idx: usize) -> Mechanic {
         match self {
             PricingGroup::Recipe(g) => {
@@ -546,19 +553,27 @@ fn build_fast_electric_recipe(
     })
 }
 
-/// 枚举列生成所需的「初始种子机制」与「延迟定价分组」。
+/// 枚举列生成所需的「初始种子机制」、「延迟定价分组」与「配方种子 -> 定价组映射」。
 ///
-/// 初始种子仅包含非插件机制与非回收配方（及 `scrap-recycling`）的无插件塔空槽 1 列；
-/// 所有插件组合、插件塔变体与非废料回收配方（`*-recycling`）均延迟定价按需进入主问题。
+/// 初始种子包含非插件机制以及每个 `(配方/采矿, 机器, 品质)` 的无插件塔空槽 1 列；
+/// 所有插件组合与插件塔变体均进入定价组延迟定价，随后再依据纯图论前向分层自动将
+/// 反馈回边与纯耗散自环配方种子退回定价组（完全不依赖配方名或类别名）。
 fn enumerate_seed_and_groups(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
-) -> (Vec<Mechanic>, Vec<PricingGroup>, usize, usize) {
+) -> (
+    Vec<Mechanic>,
+    Vec<PricingGroup>,
+    Vec<(usize, usize)>,
+    usize,
+    usize,
+) {
     let environment = SurfaceEnvironment::new(store, options);
     let mut seeds = Vec::new();
     let mut groups = Vec::new();
+    let mut recipe_seed_links = Vec::new();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
 
@@ -696,15 +711,10 @@ fn enumerate_seed_and_groups(
                 let mut seen: HashSet<(u64, u64, u64, u64, u64)> = HashSet::new();
                 let mut deduped: Vec<ComboCandidate> = Vec::new();
 
-                // 非废料回收配方（*-recycling，除 scrap-recycling）全部延迟定价，
-                // 避免数百个无关物品回收配方在初始主问题中引入数千列与大量退化基；
-                // 其余配方仅放无插件塔空槽 1 列，所有插件与插件塔组合均延迟定价。
-                let defer_recycling_seed = record.name != "scrap-recycling"
-                    && crate::prototype::effective_recipe_categories(recipe)
-                        .iter()
-                        .any(|c| c == "recycling");
+                // 每个配方仅放无插件塔空槽 1 列作为初始种子候选，所有插件与插件塔组合均延迟定价；
+                // 是否属于反馈回边/纯耗散环而在建表前进一步延迟，交由后续纯图论前向分层决定。
                 let mut seed_specs: Vec<(Vec<usize>, usize)> = Vec::new();
-                if !defer_recycling_seed && beacon_cfg.is_empty() {
+                if beacon_cfg.is_empty() {
                     seed_specs.push((vec![0usize; allowed_modules.len()], 1));
                 }
 
@@ -762,7 +772,8 @@ fn enumerate_seed_and_groups(
                     total_unique_candidates += deduped.len();
                     let q_name = quality_name(ctx, q);
 
-                    // 写入种子列
+                    // 写入种子列（仅无插件塔时有 1 条空槽种子）
+                    let first_seed_idx = seeds.len();
                     for combo in &deduped[..seed_count] {
                         let modules = build_module_vec(&allowed_modules, &combo.counts, combo.dup);
                         seeds.push(Mechanic::Recipe(RecipeMechanic {
@@ -776,8 +787,13 @@ fn enumerate_seed_and_groups(
                         }));
                     }
 
-                    // 只有存在未加入的混合组合时，才需要建立 PricingGroup
-                    if deduped.len() > seed_count {
+                    // 为所有含种子列（便于图论回边延迟退回）或含未加入混合组合的配方建立 PricingGroup；
+                    // 最终若某个组所有组合均已留在种子中，会在回边延迟结束后统一裁掉。
+                    if seed_count > 0 || deduped.len() > seed_count {
+                        let group_idx = groups.len();
+                        if seed_count == 1 {
+                            recipe_seed_links.push((first_seed_idx, group_idx));
+                        }
                         let fast_electric = build_fast_electric_recipe(
                             store,
                             ctx,
@@ -989,7 +1005,13 @@ fn enumerate_seed_and_groups(
         }
     }
 
-    (seeds, groups, raw_full_candidates, total_unique_candidates)
+    (
+        seeds,
+        groups,
+        recipe_seed_links,
+        raw_full_candidates,
+        total_unique_candidates,
+    )
 }
 
 /// 对单个配方定价组执行纯标量检验数扫描，返回最负检验数的 `(combo_idx, reduced_cost)`。
@@ -1419,6 +1441,296 @@ fn prune_single_factory_backward_cone(
     Some(useful)
 }
 
+/// 跨模组通用的物质节点键（剥离品质与流体温度区间），用于从外部源出发的前向深度分层。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum MaterialKey {
+    Item(String),
+    Fluid(String),
+    Entity(String),
+}
+
+fn material_key(var: &DualVar) -> Option<MaterialKey> {
+    match var {
+        DualVar::Item(id) => Some(MaterialKey::Item(id.id.clone())),
+        DualVar::Fluid { name, .. } => Some(MaterialKey::Fluid(name.clone())),
+        DualVar::Entity(id) => Some(MaterialKey::Entity(id.id.clone())),
+        _ => None,
+    }
+}
+
+/// 在压缩后的物质超图上执行前向源分层，返回每个可达节点从天然源出发的最短合成深度。
+///
+/// `transfer_edges` 为宇宙场景提供跨地点物品运送边（`Planet -> Space` 火箭发射与
+/// `Space -> Planet` 轨道投送各计 1 跳；流体不参与跨星运输，保持地点局部性）。
+fn compute_forward_depths<K>(
+    roots: impl IntoIterator<Item = K>,
+    raw_edges: Vec<(Vec<K>, Vec<K>)>,
+    transfer_edges: &[(K, Vec<K>, bool, bool)],
+) -> AIndexMap<K, usize>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    let mut nodes: metatorio_solver::AIndexSet<K> = Default::default();
+    let mut intern = |k: K| -> usize { nodes.insert_full(k).0 };
+
+    let root_ids: Vec<usize> = roots.into_iter().map(&mut intern).collect();
+    let mut edges: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(raw_edges.len());
+    for (ins, outs) in raw_edges {
+        if outs.is_empty() {
+            continue;
+        }
+        let in_ids: Vec<usize> = ins.into_iter().map(&mut intern).collect();
+        let out_ids: Vec<usize> = outs.into_iter().map(&mut intern).collect();
+        edges.push((in_ids, out_ids));
+    }
+    let transfers: Vec<(usize, Vec<usize>, bool, bool)> = transfer_edges
+        .iter()
+        .map(|(space, planets, can_export, can_drop)| {
+            let s_id = intern(space.clone());
+            let p_ids = planets.iter().cloned().map(&mut intern).collect();
+            (s_id, p_ids, *can_export, *can_drop)
+        })
+        .collect();
+
+    let mut depth = vec![usize::MAX; nodes.len()];
+    for r in root_ids {
+        depth[r] = 0;
+    }
+
+    loop {
+        let mut changed = false;
+        for (ins, outs) in &edges {
+            let mut max_in = 0usize;
+            let mut reachable = true;
+            for &u in ins {
+                let d = depth[u];
+                if d == usize::MAX {
+                    reachable = false;
+                    break;
+                }
+                if d > max_in {
+                    max_in = d;
+                }
+            }
+            if !reachable {
+                continue;
+            }
+            let cand = max_in + 1;
+            for &w in outs {
+                if cand < depth[w] {
+                    depth[w] = cand;
+                    changed = true;
+                }
+            }
+        }
+        for (space, planets, can_export, can_drop) in &transfers {
+            if *can_export {
+                let mut best = depth[*space];
+                for &p in planets {
+                    let cand = depth[p].saturating_add(1);
+                    if cand < best {
+                        best = cand;
+                    }
+                }
+                if best < depth[*space] {
+                    depth[*space] = best;
+                    changed = true;
+                }
+            }
+            if *can_drop && depth[*space] < usize::MAX {
+                let cand = depth[*space].saturating_add(1);
+                for &p in planets {
+                    if cand < depth[p] {
+                        depth[p] = cand;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    nodes
+        .into_iter()
+        .zip(depth)
+        .filter(|&(_, d)| d < usize::MAX)
+        .collect()
+}
+
+/// 纯图论回边与纯耗散空槽判据（零配方名/类别名依赖，适用于任意 Mod）：
+/// 1. 在 `!strict_sink` 且不消耗目标流的前提下，净流没有任何受约束正产出（如自回收 `X -> 0.25 X`
+///    净流为 `-0.75 X`，或任意销毁/粉碎配方）的空槽列，在初始种子中严格无益，延迟至定价组；
+/// 2. 所有受约束正产出均为物质流，输入与产出均具有限前向深度，且所有产出深度严格浅于最大输入深度
+///   （`max_out < max_in`），说明该配方是反馈回边（拆解/回收/反装桶/废料回用等），延迟至定价组。
+fn is_back_edge_seed_flow<I, F>(
+    coefficients: &metatorio_solver::Flow<I>,
+    unconstrained: &metatorio_solver::AIndexSet<I>,
+    target_items: &metatorio_solver::AIndexSet<I>,
+    strict_sink: bool,
+    mut mat_depth: F,
+) -> bool
+where
+    I: metatorio_solver::ItemIdent,
+    F: FnMut(&I) -> (bool, Option<usize>),
+{
+    let mut has_any_positive = false;
+    let mut has_non_material_positive = false;
+    let mut consumes_target = false;
+    let mut mat_in_count = 0usize;
+    let mut mat_out_count = 0usize;
+    let mut max_in = 0usize;
+    let mut max_out = 0usize;
+    let mut any_in_inf = false;
+    let mut any_out_inf = false;
+
+    for (item, &coef) in coefficients {
+        if coef == 0.0 || unconstrained.contains(item) {
+            continue;
+        }
+        let (is_mat, depth) = mat_depth(item);
+        if coef > 0.0 {
+            has_any_positive = true;
+            if is_mat {
+                mat_out_count += 1;
+                match depth {
+                    Some(d) => max_out = max_out.max(d),
+                    None => any_out_inf = true,
+                }
+            } else {
+                has_non_material_positive = true;
+            }
+        } else {
+            if target_items.contains(item) {
+                consumes_target = true;
+            }
+            if is_mat {
+                mat_in_count += 1;
+                match depth {
+                    Some(d) => max_in = max_in.max(d),
+                    None => any_in_inf = true,
+                }
+            }
+        }
+    }
+
+    if !has_any_positive && !strict_sink && !consumes_target {
+        return true;
+    }
+    !has_non_material_positive
+        && mat_in_count > 0
+        && mat_out_count > 0
+        && !any_in_inf
+        && !any_out_inf
+        && max_out < max_in
+}
+
+/// 单工厂前向分层回边延迟：将满足回边/纯耗散判据的空槽配方种子从 `seed_problem.flows` 移出，
+/// 并在对应 `PricingGroup` 中将其空槽组合标记为 `added = false` 交由列生成按需拉入。
+fn defer_single_factory_back_edges(
+    seed_problem: &mut SolverData<DualVar, ExpandedVarId>,
+    groups: &mut Vec<PricingGroup>,
+    active_mechanics: &[Mechanic],
+    recipe_seed_links: &[(usize, usize)],
+) {
+    if !seed_problem.strict_source {
+        groups.retain(|g| g.has_pending_combos());
+        return;
+    }
+
+    let mut target_items: metatorio_solver::AIndexSet<DualVar> = Default::default();
+    for target in &seed_problem.target {
+        for (item, &coef) in &target.coefficients {
+            if coef != 0.0 && !seed_problem.unconstrained.contains(item) {
+                target_items.insert(item.clone());
+            }
+        }
+    }
+
+    let mut roots: Vec<MaterialKey> = seed_problem
+        .sources
+        .keys()
+        .filter_map(material_key)
+        .collect();
+    // 农作物种植（Plant）在无外部种子源时形成自繁殖生物源，把其产出视为根以识别农产物回收回边。
+    for (var_id, spec) in &seed_problem.flows {
+        if let ExpandedVarId::Mechanic(mid) = var_id
+            && let Some(Mechanic::Plant(_)) = active_mechanics.get(mid.0 as usize)
+        {
+            for (item, &coef) in &spec.coefficients {
+                if coef > 0.0
+                    && let Some(mk) = material_key(item)
+                {
+                    roots.push(mk);
+                }
+            }
+        }
+    }
+
+    let mut seen_edges: HashSet<(Vec<MaterialKey>, Vec<MaterialKey>)> = HashSet::new();
+    let mut raw_edges: Vec<(Vec<MaterialKey>, Vec<MaterialKey>)> = Vec::new();
+    for spec in seed_problem.flows.values() {
+        let mut ins = Vec::new();
+        let mut outs = Vec::new();
+        for (item, &coef) in &spec.coefficients {
+            if coef == 0.0 || seed_problem.unconstrained.contains(item) {
+                continue;
+            }
+            if let Some(mk) = material_key(item) {
+                if coef < 0.0 {
+                    if !ins.contains(&mk) {
+                        ins.push(mk);
+                    }
+                } else if !outs.contains(&mk) {
+                    outs.push(mk);
+                }
+            }
+        }
+        if !outs.is_empty() && seen_edges.insert((ins.clone(), outs.clone())) {
+            raw_edges.push((ins, outs));
+        }
+    }
+
+    let depths = compute_forward_depths(roots, raw_edges, &[]);
+    let mut deferred_vars: HashSet<ExpandedVarId> = HashSet::new();
+    for &(seed_idx, group_idx) in recipe_seed_links {
+        let var_id = ExpandedVarId::Mechanic(MechanicId(seed_idx as u64));
+        let should_defer = seed_problem.flows.get(&var_id).is_some_and(|spec| {
+            is_back_edge_seed_flow(
+                &spec.coefficients,
+                &seed_problem.unconstrained,
+                &target_items,
+                seed_problem.strict_sink,
+                |item| match material_key(item) {
+                    Some(mk) => (true, depths.get(&mk).copied()),
+                    None => (false, None),
+                },
+            )
+        });
+        if should_defer {
+            deferred_vars.insert(var_id);
+            if let PricingGroup::Recipe(rg) = &mut groups[group_idx]
+                && let Some(first) = rg.combos.first_mut()
+            {
+                first.added = false;
+            }
+        }
+    }
+    let deferred = deferred_vars.len();
+    if !deferred_vars.is_empty() {
+        seed_problem.flows.retain(|k, _| !deferred_vars.contains(k));
+    }
+    groups.retain(|g| g.has_pending_combos());
+    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+        eprintln!(
+            "[SINGLE-BACKEDGE] deferred={deferred}, remaining_flows={}, pending_groups={}",
+            seed_problem.flows.len(),
+            groups.len()
+        );
+    }
+}
+
 fn price_all_groups(
     groups: &[PricingGroup],
     ctx: &Context,
@@ -1457,12 +1769,16 @@ pub fn solve_autoplan_column_gen(
     mut on_solving: impl FnMut(usize, usize),
 ) -> Result<(Vec<Mechanic>, f64, ColumnGenStats), (String, Vec<DualVar>)> {
     let t_enum = Instant::now();
-    let (mut active_mechanics, mut groups, raw_full_candidates, total_unique_candidates) =
-        enumerate_seed_and_groups(store, ctx, options, accessibility);
+    let (
+        mut active_mechanics,
+        mut groups,
+        recipe_seed_links,
+        raw_full_candidates,
+        total_unique_candidates,
+    ) = enumerate_seed_and_groups(store, ctx, options, accessibility);
     if !extra_seed_mechanics.is_empty() {
         active_mechanics.extend(extra_seed_mechanics.iter().cloned());
     }
-    let seed_candidates = active_mechanics.len();
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     if active_mechanics.is_empty() {
@@ -1470,6 +1786,13 @@ pub fn solve_autoplan_column_gen(
     }
 
     let mut seed_problem = build_seed_problem(&active_mechanics);
+    defer_single_factory_back_edges(
+        &mut seed_problem,
+        &mut groups,
+        &active_mechanics,
+        &recipe_seed_links,
+    );
+    let seed_candidates = seed_problem.flows.len();
     let useful_rows = prune_single_factory_backward_cone(&mut seed_problem, &mut groups, ctx);
     let mut master =
         HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
@@ -1801,6 +2124,16 @@ impl TransportPricingPool {
                 .is_some_and(|&(weight, _, _)| weight > 0.0)
     }
 
+    fn can_drop_item_name(&self, name: &str) -> bool {
+        self.item_meta.contains_key(name)
+    }
+
+    fn can_export_item_name(&self, name: &str) -> bool {
+        self.item_meta
+            .get(name)
+            .is_some_and(|&(weight, _, _)| weight > 0.0)
+    }
+
     fn mark_added(&mut self, mech: &metatorio_core::LocatedMechanic) {
         match mech {
             metatorio_core::LocatedMechanic::OrbitalDrop(c) => {
@@ -1910,6 +2243,193 @@ impl TransportPricingPool {
             }
         }
         winners
+    }
+}
+
+/// 宇宙工厂前向分层回边延迟（零配方名/类别名依赖，适用于任意 Mod）：
+/// 在 `(Location, MaterialKey)` 超图上，结合 1 跳跨星物品运送边（火箭发射与轨道投送各计 1 跳，
+/// 流体保持星球局部性），识别并延迟纯耗散空槽列与严格前向深度回边（拆解/回收/本地反装桶/废料回用等），
+/// 同时天然保留跨星进口流体反装桶、天然源提取（如废料拆解）与催化循环。
+fn defer_universe_back_edges(
+    seed_problem: &mut SolverData<metatorio_core::LocatedDualVar, crate::universe::UniverseVarId>,
+    loc_pricings: &mut [LocationPricing],
+    active_entries: &[crate::document::UniverseMechanicEntry],
+    var_to_mechanic: &std::collections::HashMap<crate::universe::UniverseVarId, MechanicId>,
+    mechanic_to_group: &std::collections::HashMap<MechanicId, (usize, usize)>,
+    transport_pool: &TransportPricingPool,
+) {
+    use metatorio_core::{LocatedMechanic, Location};
+
+    if !seed_problem.strict_source {
+        for lp in loc_pricings.iter_mut() {
+            lp.groups.retain(|g| g.has_pending_combos());
+        }
+        return;
+    }
+
+    let mut target_items: metatorio_solver::AIndexSet<metatorio_core::LocatedDualVar> =
+        Default::default();
+    for target in &seed_problem.target {
+        for (item, &coef) in &target.coefficients {
+            if coef != 0.0 && !seed_problem.unconstrained.contains(item) {
+                target_items.insert(item.clone());
+            }
+        }
+    }
+
+    let mech_by_id: std::collections::HashMap<MechanicId, &LocatedMechanic> = active_entries
+        .iter()
+        .map(|entry| (entry.id, &entry.mechanic))
+        .collect();
+
+    let mut roots: Vec<(Location, MaterialKey)> = seed_problem
+        .sources
+        .keys()
+        .filter_map(|located| {
+            material_key(&located.flow).map(|mk| (located.location.clone(), mk))
+        })
+        .collect();
+
+    // 农作物种植（Plant）在无外部种子源时形成自繁殖生物源，把其产出视为对应星球的根。
+    for (var_id, spec) in &seed_problem.flows {
+        if let Some(mid) = var_to_mechanic.get(var_id)
+            && let Some(LocatedMechanic::Local(local)) = mech_by_id.get(mid)
+            && matches!(local.mechanic, Mechanic::Plant(_))
+        {
+            for (located, &coef) in &spec.coefficients {
+                if coef > 0.0
+                    && let Some(mk) = material_key(&located.flow)
+                {
+                    roots.push((located.location.clone(), mk));
+                }
+            }
+        }
+    }
+
+    let mut seen_edges: HashSet<(Vec<(Location, MaterialKey)>, Vec<(Location, MaterialKey)>)> =
+        HashSet::new();
+    let mut raw_edges: Vec<(Vec<(Location, MaterialKey)>, Vec<(Location, MaterialKey)>)> =
+        Vec::new();
+    let mut item_names: metatorio_solver::AIndexSet<String> = Default::default();
+    for (_, mk) in &roots {
+        if let MaterialKey::Item(name) = mk {
+            item_names.insert(name.clone());
+        }
+    }
+    for spec in seed_problem.flows.values() {
+        let mut ins = Vec::new();
+        let mut outs = Vec::new();
+        for (located, &coef) in &spec.coefficients {
+            if coef == 0.0 || seed_problem.unconstrained.contains(located) {
+                continue;
+            }
+            if let Some(mk) = material_key(&located.flow) {
+                if let MaterialKey::Item(name) = &mk {
+                    item_names.insert(name.clone());
+                }
+                let node = (located.location.clone(), mk);
+                if coef < 0.0 {
+                    if !ins.contains(&node) {
+                        ins.push(node);
+                    }
+                } else if !outs.contains(&node) {
+                    outs.push(node);
+                }
+            }
+        }
+        if !outs.is_empty() && seen_edges.insert((ins.clone(), outs.clone())) {
+            raw_edges.push((ins, outs));
+        }
+    }
+
+    let transfer_edges: Vec<(
+        (Location, MaterialKey),
+        Vec<(Location, MaterialKey)>,
+        bool,
+        bool,
+    )> = if transport_pool.planets.is_empty() {
+        Vec::new()
+    } else {
+        item_names
+            .into_iter()
+            .filter_map(|name| {
+                let can_export = transport_pool.can_export_item_name(&name);
+                let can_drop = transport_pool.can_drop_item_name(&name);
+                if !can_export && !can_drop {
+                    return None;
+                }
+                let mk = MaterialKey::Item(name);
+                let space_node = (Location::Space, mk.clone());
+                let planet_nodes = transport_pool
+                    .planets
+                    .iter()
+                    .map(|p| (p.clone(), mk.clone()))
+                    .collect();
+                Some((space_node, planet_nodes, can_export, can_drop))
+            })
+            .collect()
+    };
+
+    let depths = compute_forward_depths(roots, raw_edges, &transfer_edges);
+
+    // 按 MechanicId 聚合候选变量，仅当该机制展开的所有变量均为回边时才退回定价组。
+    let mut vars_by_mech: std::collections::HashMap<
+        MechanicId,
+        Vec<(crate::universe::UniverseVarId, bool)>,
+    > = std::collections::HashMap::new();
+    for (&var_id, spec) in &seed_problem.flows {
+        let Some(&mid) = var_to_mechanic.get(&var_id) else {
+            continue;
+        };
+        if !mechanic_to_group.contains_key(&mid) {
+            continue;
+        }
+        let is_back = is_back_edge_seed_flow(
+            &spec.coefficients,
+            &seed_problem.unconstrained,
+            &target_items,
+            seed_problem.strict_sink,
+            |located| match material_key(&located.flow) {
+                Some(mk) => (
+                    true,
+                    depths.get(&(located.location.clone(), mk)).copied(),
+                ),
+                None => (false, None),
+            },
+        );
+        vars_by_mech.entry(mid).or_default().push((var_id, is_back));
+    }
+
+    let mut deferred_vars: HashSet<crate::universe::UniverseVarId> = HashSet::new();
+    for (mid, var_flags) in vars_by_mech {
+        if var_flags.is_empty() || !var_flags.iter().all(|&(_, is_back)| is_back) {
+            continue;
+        }
+        for (var_id, _) in var_flags {
+            deferred_vars.insert(var_id);
+        }
+        if let Some(&(loc_idx, group_idx)) = mechanic_to_group.get(&mid)
+            && let PricingGroup::Recipe(rg) = &mut loc_pricings[loc_idx].groups[group_idx]
+            && let Some(first) = rg.combos.first_mut()
+        {
+            first.added = false;
+        }
+    }
+    let deferred = deferred_vars.len();
+    if !deferred_vars.is_empty() {
+        seed_problem.flows.retain(|k, _| !deferred_vars.contains(k));
+    }
+
+    for lp in loc_pricings.iter_mut() {
+        lp.groups.retain(|g| g.has_pending_combos());
+    }
+
+    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+        let pending_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
+        eprintln!(
+            "[UNIV-BACKEDGE] deferred={deferred}, remaining_flows={}, pending_groups={pending_groups}",
+            seed_problem.flows.len()
+        );
     }
 }
 
@@ -2171,6 +2691,8 @@ pub fn solve_universe_autoplan_column_gen(
 
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
     let mut loc_pricings: Vec<LocationPricing> = Vec::with_capacity(locations.len());
+    let mut mechanic_to_group: std::collections::HashMap<MechanicId, (usize, usize)> =
+        std::collections::HashMap::new();
     let mut next_mechanic = 1u64;
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
@@ -2198,14 +2720,15 @@ pub fn solve_universe_autoplan_column_gen(
         };
 
         // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
-        // 保持全部活跃行在初始主问题中稳定就位，避免增量加行破坏单纯形基热启动。
-        let (seeds, groups, loc_raw, loc_unique) = {
+        // 随后基于纯图论前向深度分层将回边与纯耗散空槽列也退回定价组，保持前向骨架行集稳定。
+        let (seeds, groups, recipe_seed_links, loc_raw, loc_unique) = {
             let ctx = Context::new(store, &game);
             enumerate_seed_and_groups(store, &ctx, &options, accessibility)
         };
         raw_full_candidates += loc_raw;
         total_unique_candidates += loc_unique;
 
+        let base_mechanic_id = next_mechanic;
         for mechanic in seeds {
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
@@ -2220,6 +2743,13 @@ pub fn solve_universe_autoplan_column_gen(
         }
 
         if !groups.is_empty() {
+            let loc_idx = loc_pricings.len();
+            for (seed_idx, group_idx) in recipe_seed_links {
+                mechanic_to_group.insert(
+                    MechanicId(base_mechanic_id + seed_idx as u64),
+                    (loc_idx, group_idx),
+                );
+            }
             loc_pricings.push(LocationPricing {
                 location: location.clone(),
                 game,
@@ -2260,7 +2790,6 @@ pub fn solve_universe_autoplan_column_gen(
         return Err(("没有可枚举的宇宙工厂机制候选".to_string(), Vec::new()));
     }
 
-    let seed_candidates = entries.len();
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let temp = UniverseDocument {
@@ -2278,6 +2807,16 @@ pub fn solve_universe_autoplan_column_gen(
         crate::universe::build_universe_problem(store, project_doc, &temp, accessibility)
             .map_err(|e| (e, Vec::new()))?;
     let mut active_entries = temp.mechanics;
+
+    defer_universe_back_edges(
+        &mut seed_problem,
+        &mut loc_pricings,
+        &active_entries,
+        &var_to_mechanic,
+        &mechanic_to_group,
+        &transport_pool,
+    );
+    let seed_candidates = seed_problem.flows.len();
 
     let before_flows = seed_problem.flows.len();
     let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
@@ -2620,4 +3159,241 @@ pub fn solve_universe_autoplan_column_gen(
     }
 
     Err(("宇宙列生成 Phase II 达到最大轮数仍未收敛".to_string(), Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_core::{LocatedDualVar, Location};
+
+    fn item_var(name: &str) -> DualVar {
+        DualVar::Item(IdWithQuality::new(name, "normal"))
+    }
+
+    fn fluid_var(name: &str) -> DualVar {
+        DualVar::Fluid {
+            name: name.to_string(),
+            temperature: [15, 15],
+        }
+    }
+
+    fn flow_from<I: metatorio_solver::ItemIdent>(pairs: Vec<(I, f64)>) -> metatorio_solver::Flow<I> {
+        pairs.into_iter().collect()
+    }
+
+    #[test]
+    fn forward_depth_keeps_source_extraction_and_defers_strict_back_edge() {
+        let mk_scrap = MaterialKey::Item("raw-scrap".to_string());
+        let mk_ore = MaterialKey::Item("rare-ore".to_string());
+        let mk_gear = MaterialKey::Item("gear".to_string());
+        let mk_plate = MaterialKey::Item("rare-plate".to_string());
+
+        let depths = compute_forward_depths(
+            vec![mk_scrap.clone()],
+            vec![
+                (vec![mk_scrap.clone()], vec![mk_ore.clone(), mk_gear.clone()]),
+                (vec![mk_ore.clone()], vec![mk_plate.clone()]),
+                (vec![mk_plate.clone()], vec![mk_ore.clone()]),
+            ],
+            &[],
+        );
+
+        assert_eq!(depths.get(&mk_scrap), Some(&0));
+        assert_eq!(depths.get(&mk_ore), Some(&1));
+        assert_eq!(depths.get(&mk_gear), Some(&1));
+        assert_eq!(depths.get(&mk_plate), Some(&2));
+
+        let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
+        let target: metatorio_solver::AIndexSet<DualVar> = [item_var("rare-plate")].into_iter().collect();
+        let lookup = |v: &DualVar| match material_key(v) {
+            Some(mk) => (true, depths.get(&mk).copied()),
+            None => (false, None),
+        };
+
+        // 源提取配方（类似废料拆解）：depth 0 -> depth 1，严格前向，保留在种子中。
+        let extract = flow_from(vec![
+            (item_var("raw-scrap"), -1.0),
+            (item_var("rare-ore"), 0.05),
+            (item_var("gear"), 0.2),
+        ]);
+        assert!(!is_back_edge_seed_flow(&extract, &unconstrained, &target, false, lookup));
+
+        // 多产物拆解/回收回边：depth 2 -> depth 1，max_out < max_in，延迟至定价组。
+        let recycle = flow_from(vec![
+            (item_var("rare-plate"), -1.0),
+            (item_var("rare-ore"), 0.25),
+        ]);
+        assert!(is_back_edge_seed_flow(&recycle, &unconstrained, &target, false, lookup));
+    }
+
+    #[test]
+    fn dissipative_self_loop_respects_strict_sink_and_target() {
+        let mk_x = MaterialKey::Item("widget".to_string());
+        let depths = compute_forward_depths(vec![mk_x.clone()], vec![], &[]);
+        let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
+        let empty_target: metatorio_solver::AIndexSet<DualVar> = Default::default();
+        let x_target: metatorio_solver::AIndexSet<DualVar> = [item_var("widget")].into_iter().collect();
+        let lookup = |v: &DualVar| match material_key(v) {
+            Some(mk) => (true, depths.get(&mk).copied()),
+            None => (false, None),
+        };
+
+        // 自回收（1 widget -> 0.25 widget）展开后净流为 -0.75 widget，无任何正产出。
+        let self_recycle = flow_from(vec![
+            (item_var("widget"), -0.75),
+            (DualVar::Electricity, -100.0),
+        ]);
+        assert!(is_back_edge_seed_flow(
+            &self_recycle,
+            &unconstrained,
+            &empty_target,
+            false,
+            lookup
+        ));
+        // strict_sink 模式下可能需要销毁副产物，不可延迟。
+        assert!(!is_back_edge_seed_flow(
+            &self_recycle,
+            &unconstrained,
+            &empty_target,
+            true,
+            lookup
+        ));
+        // 消耗目标流时保守保留。
+        assert!(!is_back_edge_seed_flow(
+            &self_recycle,
+            &unconstrained,
+            &x_target,
+            false,
+            lookup
+        ));
+    }
+
+    #[test]
+    fn catalytic_cycle_and_non_material_outputs_are_not_deferred() {
+        let mk_a = MaterialKey::Item("cat-a".to_string());
+        let mk_b = MaterialKey::Item("cat-b".to_string());
+        let mk_raw = MaterialKey::Item("raw".to_string());
+        let mk_fuel = MaterialKey::Item("processed-fuel".to_string());
+
+        let depths = compute_forward_depths(
+            vec![mk_raw.clone()],
+            vec![
+                (vec![mk_a.clone()], vec![mk_b.clone()]),
+                (vec![mk_b.clone()], vec![mk_a.clone()]),
+                (vec![mk_raw.clone()], vec![mk_fuel.clone()]),
+            ],
+            &[],
+        );
+
+        assert!(!depths.contains_key(&mk_a));
+        assert!(!depths.contains_key(&mk_b));
+        assert_eq!(depths.get(&mk_fuel), Some(&1));
+
+        let unconstrained: metatorio_solver::AIndexSet<DualVar> = Default::default();
+        let target: metatorio_solver::AIndexSet<DualVar> = Default::default();
+        let lookup = |v: &DualVar| match material_key(v) {
+            Some(mk) => (true, depths.get(&mk).copied()),
+            None => (false, None),
+        };
+
+        // 不可达自催化循环（深度为 ∞）保守保留。
+        let catalytic = flow_from(vec![(item_var("cat-a"), -1.0), (item_var("cat-b"), 1.0)]);
+        assert!(!is_back_edge_seed_flow(&catalytic, &unconstrained, &target, false, lookup));
+
+        // 含非物质正产出（如发电/火箭运力）即便附带浅层物质副产物也不视作回边。
+        let power_gen = flow_from(vec![
+            (item_var("processed-fuel"), -1.0),
+            (item_var("raw"), 0.1),
+            (DualVar::Electricity, 1000.0),
+        ]);
+        assert!(!is_back_edge_seed_flow(&power_gen, &unconstrained, &target, false, lookup));
+    }
+
+    #[test]
+    fn universe_one_hop_item_transfer_distinguishes_local_vs_remote_unbarreling() {
+        let aquilo = Location::planet("aquilo");
+        let nauvis = Location::planet("nauvis");
+        let mk_steel = MaterialKey::Item("steel-plate".to_string());
+        let mk_barrel = MaterialKey::Item("cold-fluid-barrel".to_string());
+        let mk_fluid = MaterialKey::Fluid("cold-fluid".to_string());
+
+        let roots = vec![
+            (aquilo.clone(), mk_steel.clone()),
+            (aquilo.clone(), mk_fluid.clone()),
+            (nauvis.clone(), mk_steel.clone()),
+        ];
+        let raw_edges = vec![
+            // Aquilo 装桶与本地拆桶
+            (
+                vec![(aquilo.clone(), mk_steel.clone()), (aquilo.clone(), mk_fluid.clone())],
+                vec![(aquilo.clone(), mk_barrel.clone())],
+            ),
+            (
+                vec![(aquilo.clone(), mk_barrel.clone())],
+                vec![(aquilo.clone(), mk_steel.clone()), (aquilo.clone(), mk_fluid.clone())],
+            ),
+            // Nauvis 拆桶（Nauvis 本地无 cold-fluid 源）
+            (
+                vec![(nauvis.clone(), mk_barrel.clone())],
+                vec![(nauvis.clone(), mk_steel.clone()), (nauvis.clone(), mk_fluid.clone())],
+            ),
+        ];
+        // 物品支持跨星 0 跳运送，流体不跨星运输。
+        let transfers = vec![
+            (
+                (Location::Space, mk_barrel.clone()),
+                vec![(aquilo.clone(), mk_barrel.clone()), (nauvis.clone(), mk_barrel.clone())],
+                true,
+                true,
+            ),
+            (
+                (Location::Space, mk_steel.clone()),
+                vec![(aquilo.clone(), mk_steel.clone()), (nauvis.clone(), mk_steel.clone())],
+                true,
+                true,
+            ),
+        ];
+
+        let depths = compute_forward_depths(roots, raw_edges, &transfers);
+        assert_eq!(depths.get(&(aquilo.clone(), mk_fluid.clone())), Some(&0));
+        assert_eq!(depths.get(&(aquilo.clone(), mk_barrel.clone())), Some(&1));
+        assert_eq!(depths.get(&(Location::Space, mk_barrel.clone())), Some(&2));
+        assert_eq!(depths.get(&(nauvis.clone(), mk_barrel.clone())), Some(&3));
+        assert_eq!(depths.get(&(nauvis.clone(), mk_fluid.clone())), Some(&4));
+
+        let unconstrained: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
+        let target: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
+        let lookup = |located: &LocatedDualVar| match material_key(&located.flow) {
+            Some(mk) => (true, depths.get(&(located.location.clone(), mk)).copied()),
+            None => (false, None),
+        };
+
+        // Aquilo 本地拆桶：depth 1 -> depth 0，纯回边，应延迟。
+        let local_unbarrel = flow_from(vec![
+            (LocatedDualVar::new(aquilo.clone(), item_var("cold-fluid-barrel")), -1.0),
+            (LocatedDualVar::new(aquilo.clone(), item_var("steel-plate")), 1.0),
+            (LocatedDualVar::new(aquilo.clone(), fluid_var("cold-fluid")), 50.0),
+        ]);
+        assert!(is_back_edge_seed_flow(
+            &local_unbarrel,
+            &unconstrained,
+            &target,
+            false,
+            lookup
+        ));
+
+        // Nauvis 跨星进口拆桶：depth 1 -> max(0, 2) = 2，前向供液边，应保留在种子中。
+        let remote_unbarrel = flow_from(vec![
+            (LocatedDualVar::new(nauvis.clone(), item_var("cold-fluid-barrel")), -1.0),
+            (LocatedDualVar::new(nauvis.clone(), item_var("steel-plate")), 1.0),
+            (LocatedDualVar::new(nauvis.clone(), fluid_var("cold-fluid")), 50.0),
+        ]);
+        assert!(!is_back_edge_seed_flow(
+            &remote_unbarrel,
+            &unconstrained,
+            &target,
+            false,
+            lookup
+        ));
+    }
 }
