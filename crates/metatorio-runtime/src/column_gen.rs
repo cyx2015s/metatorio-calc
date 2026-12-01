@@ -11,8 +11,10 @@
 //!    - Phase II 从 HiGHS 提取精确行对偶并做纯标量检验数（Reduced Cost）定价，
 //!      只把检验数 `< -tol` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::time::Instant;
+
+use rayon::prelude::*;
 
 use metatorio_core::expand::instance_cost;
 use metatorio_core::mechanic::{BeaconConfig, module_effect_at_quality};
@@ -78,13 +80,10 @@ struct ComboCandidate {
 
 #[derive(Debug, Clone)]
 struct RecipeItemOut {
-    name: String,
+    dual_vars: Vec<DualVar>,
     base: f64,
     prod: f64,
     affected_by_quality: bool,
-    quality_change: i32,
-    quality_min: Option<String>,
-    quality_max: Option<String>,
 }
 
 /// 电驱动配方的纯标量定价缓存（与 `expand_recipe` 逐项等价）。
@@ -493,14 +492,26 @@ fn build_fast_electric_recipe(
             match result {
                 Product::Item(item) => {
                     let output = item.normalized_output();
+                    let output_var = |level| {
+                        let q = bounded_quality(
+                            ctx,
+                            level,
+                            i32::from(item.quality_change),
+                            item.quality_min.as_ref(),
+                            item.quality_max.as_ref(),
+                        );
+                        DualVar::Item(IdWithQuality::new(&item.name, quality_name(ctx, q)))
+                    };
+                    let dual_vars = if item.affected_by_quality {
+                        (0..quality_count(ctx)).map(output_var).collect()
+                    } else {
+                        vec![output_var(recipe_quality)]
+                    };
                     item_outputs.push(RecipeItemOut {
-                        name: item.name.clone(),
+                        dual_vars,
                         base: output.base,
                         prod: output.productivity,
                         affected_by_quality: item.affected_by_quality,
-                        quality_change: i32::from(item.quality_change),
-                        quality_min: item.quality_min.clone(),
-                        quality_max: item.quality_max.clone(),
                     });
                 }
                 Product::Fluid(fluid) => {
@@ -535,21 +546,15 @@ fn build_fast_electric_recipe(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SeedPolicy {
-    /// 单工厂默认：每个 (配方/采矿, 机器, 插件塔) 放入空槽 + 各纯单一插件种子。
-    EmptyAndPure,
-    /// 宇宙工厂精简模式：每个 (配方/采矿, 机器) 仅放无插件塔空槽 1 列，所有插件与插件塔方案均延迟定价。
-    EmptyNoBeacon,
-}
-
 /// 枚举列生成所需的「初始种子机制」与「延迟定价分组」。
+///
+/// 初始种子仅包含非插件机制与非回收配方（及 `scrap-recycling`）的无插件塔空槽 1 列；
+/// 所有插件组合、插件塔变体与非废料回收配方（`*-recycling`）均延迟定价按需进入主问题。
 fn enumerate_seed_and_groups(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
     accessibility: &Accessibility,
-    seed_policy: SeedPolicy,
 ) -> (Vec<Mechanic>, Vec<PricingGroup>, usize, usize) {
     let environment = SurfaceEnvironment::new(store, options);
     let mut seeds = Vec::new();
@@ -576,6 +581,13 @@ fn enumerate_seed_and_groups(
     }
 
     // 2) 配方：前置过滤不可达配方，每个 (recipe, machine, quality, beacon) 仅放种子列，其余进定价组
+    let crafters: Vec<_> = store
+        .group(PrototypeGroup::Entity)
+        .filter(|record| {
+            record.component::<CraftingMachineComponent>().is_some()
+                && entity_available(store, record, options, &environment)
+        })
+        .collect();
     for record in store.group(PrototypeGroup::Recipe) {
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
@@ -598,14 +610,13 @@ fn enumerate_seed_and_groups(
             .any(|ingredient| matches!(ingredient, Ingredient::Item(_)));
         let recipe_quality_range = if has_item_ingredient { quality_range } else { 1 };
         let machines = pick_machines(
-            store,
+            crafters.iter().copied(),
             &options.machine_preferences,
             options.alternative_count,
             &major_quality,
             |r| {
                 r.component::<CraftingMachineComponent>()
                     .is_some_and(|m| machine_fits_recipe(m, recipe))
-                    && entity_available(store, r, options, &environment)
             },
             |r| {
                 r.component::<CraftingMachineComponent>()
@@ -685,28 +696,16 @@ fn enumerate_seed_and_groups(
                 let mut seen: HashSet<(u64, u64, u64, u64, u64)> = HashSet::new();
                 let mut deduped: Vec<ComboCandidate> = Vec::new();
 
-                // 按种子策略决定初始放入 RMP 的列：
-                // - EmptyAndPure：空槽 + 各纯单一插件填满槽位
-                // - EmptyNoBeacon：仅无插件塔空槽 1 列，其余全部延迟定价
+                // 非废料回收配方（*-recycling，除 scrap-recycling）全部延迟定价，
+                // 避免数百个无关物品回收配方在初始主问题中引入数千列与大量退化基；
+                // 其余配方仅放无插件塔空槽 1 列，所有插件与插件塔组合均延迟定价。
+                let defer_recycling_seed = record.name != "scrap-recycling"
+                    && crate::prototype::effective_recipe_categories(recipe)
+                        .iter()
+                        .any(|c| c == "recycling");
                 let mut seed_specs: Vec<(Vec<usize>, usize)> = Vec::new();
-                if seed_policy == SeedPolicy::EmptyAndPure || beacon_cfg.is_empty() {
+                if !defer_recycling_seed && beacon_cfg.is_empty() {
                     seed_specs.push((vec![0usize; allowed_modules.len()], 1));
-                }
-                if seed_policy == SeedPolicy::EmptyAndPure && module_slots > 0 {
-                    let pure_slots = if allowed_modules.len() > 5 {
-                        module_slots.min(24)
-                    } else if allowed_modules.len() > 2 && module_slots > 16 {
-                        16
-                    } else if allowed_modules.len() > 1 && module_slots > 24 {
-                        24
-                    } else {
-                        module_slots
-                    };
-                    for m_idx in 0..allowed_modules.len() {
-                        let mut c = vec![0usize; allowed_modules.len()];
-                        c[m_idx] = pure_slots;
-                        seed_specs.push((c, 1));
-                    }
                 }
 
                 for (counts, dup) in seed_specs {
@@ -824,7 +823,7 @@ fn enumerate_seed_and_groups(
                 resource.category.clone()
             };
             let machines = pick_machines(
-                store,
+                store.group(PrototypeGroup::Entity),
                 &options.machine_preferences,
                 options.alternative_count,
                 &major_quality,
@@ -909,16 +908,8 @@ fn enumerate_seed_and_groups(
                     let mut deduped: Vec<ComboCandidate> = Vec::new();
 
                     let mut seed_specs: Vec<(Vec<usize>, usize)> = Vec::new();
-                    if seed_policy == SeedPolicy::EmptyAndPure || beacon_cfg.is_empty() {
+                    if beacon_cfg.is_empty() {
                         seed_specs.push((vec![0usize; allowed_modules.len()], 1));
-                    }
-                    if seed_policy == SeedPolicy::EmptyAndPure && module_slots > 0 {
-                        let pure_slots = module_slots.min(24);
-                        for m_idx in 0..allowed_modules.len() {
-                            let mut c = vec![0usize; allowed_modules.len()];
-                            c[m_idx] = pure_slots;
-                            seed_specs.push((c, 1));
-                        }
                     }
 
                     for (counts, dup) in seed_specs {
@@ -1004,23 +995,12 @@ fn enumerate_seed_and_groups(
 /// 对单个配方定价组执行纯标量检验数扫描，返回最负检验数的 `(combo_idx, reduced_cost)`。
 fn price_recipe_group(
     group: &RecipePricingGroup,
+    fast: &FastElectricRecipe,
     ctx: &Context,
     duals: &AIndexMap<DualVar, f64>,
     phase1_zero_cost: bool,
     tol: f64,
 ) -> Option<(usize, f64)> {
-    let Some(fast) = &group.fast_electric else {
-        // 极少数非电驱动配方回退到精确 expand 计算内积
-        return price_via_expand(
-            &PricingGroup::Recipe(group.clone()),
-            &group.combos,
-            ctx,
-            duals,
-            phase1_zero_cost,
-            tol,
-        );
-    };
-
     let pi_elec = duals.get(&DualVar::Electricity).copied().unwrap_or(0.0);
     let pi_heat = duals.get(&DualVar::Heat).copied().unwrap_or(0.0);
 
@@ -1053,50 +1033,31 @@ fn price_recipe_group(
         v_const_prod += pi * per_craft;
     }
 
-    let q_count = quality_count(ctx);
+    // 产出没有影子价格且投入、电力与固定费用均非负：整组不可能改善目标。
+    if c0 >= 0.0
+        && pi_elec * fast.base_energy_watts >= 0.0
+        && fast.base_rate >= 0.0
+        && v_in >= 0.0
+        && v_const_base == 0.0
+        && v_const_prod == 0.0
+        && fast.item_outputs.iter().all(|out| {
+            out.dual_vars
+                .iter()
+                .all(|var| duals.get(var).copied().unwrap_or(0.0) == 0.0)
+        })
+    {
+        return None;
+    }
     let q_limit = quality_limit(ctx);
-
-    // 预提取每项物品产物在各品质上的影子价格，避免内层循环里做 HashMap 查找与 String 分配
-    let item_dual_tables: Vec<(f64, f64, bool, Vec<f64>)> = fast
+    let item_dual_tables: Vec<_> = fast
         .item_outputs
         .iter()
         .map(|out| {
-            let mut table = vec![0.0; q_count];
-            if !out.affected_by_quality {
-                let oq = bounded_quality(
-                    ctx,
-                    group.recipe_quality,
-                    out.quality_change,
-                    out.quality_min.as_ref(),
-                    out.quality_max.as_ref(),
-                );
-                let pi = duals
-                    .get(&DualVar::Item(IdWithQuality::new(
-                        &out.name,
-                        quality_name(ctx, oq),
-                    )))
-                    .copied()
-                    .unwrap_or(0.0);
-                // 与品质无关：所有槽位填同一价格
-                table.fill(pi);
-            } else {
-                for (level, slot) in table.iter_mut().enumerate().take(q_count) {
-                    let oq = bounded_quality(
-                        ctx,
-                        level,
-                        out.quality_change,
-                        out.quality_min.as_ref(),
-                        out.quality_max.as_ref(),
-                    );
-                    *slot = duals
-                        .get(&DualVar::Item(IdWithQuality::new(
-                            &out.name,
-                            quality_name(ctx, oq),
-                        )))
-                        .copied()
-                        .unwrap_or(0.0);
-                }
-            }
+            let table: Vec<_> = out
+                .dual_vars
+                .iter()
+                .map(|var| duals.get(var).copied().unwrap_or(0.0))
+                .collect();
             (out.base, out.prod, out.affected_by_quality, table)
         })
         .collect();
@@ -1144,8 +1105,11 @@ fn price_recipe_group(
         let local_scale = 1.0 + c0.abs() + energy_term.abs() + out_term.abs() + in_term.abs();
         let local_threshold = (-tol * local_scale).min(threshold);
 
-        if rc < local_threshold && best.is_none_or(|(_, best_rc)| rc < best_rc) {
-            best = Some((idx, rc));
+        if rc < local_threshold {
+            let norm_rc = rc / local_scale;
+            if best.is_none_or(|(_, best_rc)| norm_rc < best_rc) {
+                best = Some((idx, norm_rc));
+            }
         }
     }
     best
@@ -1180,12 +1144,279 @@ fn price_via_expand(
             }
         }
         let rc = cost - dot;
-        let threshold = -tol * (1.0 + cost.abs() + abs_dot);
-        if rc < threshold && best.is_none_or(|(_, best_rc)| rc < best_rc) {
-            best = Some((idx, rc));
+        let local_scale = 1.0 + cost.abs() + abs_dot;
+        let threshold = -tol * local_scale;
+        if rc < threshold {
+            let norm_rc = rc / local_scale;
+            if best.is_none_or(|(_, best_rc)| norm_rc < best_rc) {
+                best = Some((idx, norm_rc));
+            }
         }
     }
     best
+}
+
+/// 提取定价组在所有插件组合下可能消耗与产出的 `DualVar` 精确超集（含品质升级与插件塔耗电/供热）。
+fn pricing_group_io(group: &PricingGroup, ctx: &Context) -> (Vec<DualVar>, Vec<DualVar>) {
+    let q_lim = quality_limit(ctx);
+    match group {
+        PricingGroup::Recipe(rg) => {
+            let has_quality = rg.combos.iter().any(|c| c.effective.quality > 0.0);
+            if let Some(fast) = &rg.fast_electric {
+                let mut inputs = Vec::with_capacity(fast.ingredients.len() + 2);
+                for (var, _) in &fast.ingredients {
+                    inputs.push(var.clone());
+                }
+                if fast.base_energy_watts > 0.0 || fast.beacon_watts > 0.0 {
+                    inputs.push(DualVar::Electricity);
+                }
+                if fast.heating_watts > 0.0 {
+                    inputs.push(DualVar::Heat);
+                }
+
+                let mut outputs = Vec::with_capacity(fast.item_outputs.len() * 2 + fast.fluid_outputs.len() + 1);
+                for out in &fast.item_outputs {
+                    if !out.affected_by_quality {
+                        if let Some(v) = out.dual_vars.first() {
+                            outputs.push(v.clone());
+                        }
+                    } else if has_quality {
+                        let end = q_lim.min(out.dual_vars.len().saturating_sub(1));
+                        for v in &out.dual_vars[rg.recipe_quality.min(end)..=end] {
+                            outputs.push(v.clone());
+                        }
+                    } else if let Some(v) = out.dual_vars.get(rg.recipe_quality) {
+                        outputs.push(v.clone());
+                    }
+                }
+                for (var, _, _) in &fast.fluid_outputs {
+                    outputs.push(var.clone());
+                }
+                if let Some((var, _)) = &fast.rocket_silo_output {
+                    outputs.push(var.clone());
+                }
+                (inputs, outputs)
+            } else {
+                let mech = group.materialize(0);
+                let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
+                let mut inputs = Vec::new();
+                let mut outputs = Vec::new();
+                for var in exp.variables {
+                    for (k, v) in var.flow {
+                        if v < 0.0 {
+                            inputs.push(k);
+                        } else if v > 0.0 {
+                            if has_quality
+                                && let DualVar::Item(ref id) = k
+                            {
+                                let start = quality_level(ctx, &id.quality);
+                                for q in start..=q_lim {
+                                    outputs.push(DualVar::Item(IdWithQuality::new(
+                                        &id.id,
+                                        quality_name(ctx, q),
+                                    )));
+                                }
+                            } else {
+                                outputs.push(k);
+                            }
+                        }
+                    }
+                }
+                if !rg.beacons.is_empty() {
+                    inputs.push(DualVar::Electricity);
+                    if ctx.game.entities_require_heating {
+                        inputs.push(DualVar::Heat);
+                    }
+                }
+                (inputs, outputs)
+            }
+        }
+        PricingGroup::Mining(mg) => {
+            let has_quality = mg.combos.iter().any(|c| c.effective.quality > 0.0);
+            let mech = group.materialize(0);
+            let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
+            let mut inputs = Vec::new();
+            let mut outputs = Vec::new();
+            for var in exp.variables {
+                for (k, v) in var.flow {
+                    if v < 0.0 {
+                        inputs.push(k);
+                    } else if v > 0.0 {
+                        if has_quality
+                            && let DualVar::Item(ref id) = k
+                        {
+                            let start = quality_level(ctx, &id.quality);
+                            for q in start..=q_lim {
+                                outputs.push(DualVar::Item(IdWithQuality::new(
+                                    &id.id,
+                                    quality_name(ctx, q),
+                                )));
+                            }
+                        } else {
+                            outputs.push(k);
+                        }
+                    }
+                }
+            }
+            if !mg.beacons.is_empty() {
+                inputs.push(DualVar::Electricity);
+                if ctx.game.entities_require_heating {
+                    inputs.push(DualVar::Heat);
+                }
+            }
+            (inputs, outputs)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ConeProducer {
+    Seed(usize),
+    Group(usize),
+}
+
+/// 当 `!strict_sink` 且所有成本非负、无固定变量时，计算目标的精确后向依赖锥：
+/// 任何既不产出锥内流、也不消耗目标流的列与定价组在任意最优解中均可安全置零。
+fn prune_single_factory_backward_cone(
+    seed_problem: &mut SolverData<DualVar, ExpandedVarId>,
+    groups: &mut Vec<PricingGroup>,
+    ctx: &Context,
+) -> Option<metatorio_solver::AIndexSet<DualVar>> {
+    if seed_problem.strict_sink || seed_problem.target.is_empty() {
+        return None;
+    }
+    if seed_problem
+        .flows
+        .values()
+        .any(|s| s.cost < 0.0 || !s.cost.is_finite() || s.fixed.is_some())
+        || seed_problem.sources.values().any(|&c| c < 0.0 || !c.is_finite())
+        || seed_problem.sinks.values().any(|&c| c < 0.0 || !c.is_finite())
+    {
+        return None;
+    }
+
+    let mut target_items: metatorio_solver::AIndexSet<DualVar> = Default::default();
+    for target in &seed_problem.target {
+        for (item, &coef) in &target.coefficients {
+            if coef != 0.0 && !seed_problem.unconstrained.contains(item) {
+                target_items.insert(item.clone());
+            }
+        }
+    }
+    if target_items.is_empty() {
+        return None;
+    }
+
+    let num_seeds = seed_problem.flows.len();
+    let num_groups = groups.len();
+    let mut seed_inputs: Vec<Vec<DualVar>> = Vec::with_capacity(num_seeds);
+    let mut producers_by_flow: AIndexMap<DualVar, Vec<ConeProducer>> = Default::default();
+
+    for (s_idx, (_, spec)) in seed_problem.flows.iter().enumerate() {
+        let mut ins = Vec::new();
+        for (item, &coef) in &spec.coefficients {
+            if coef == 0.0 || seed_problem.unconstrained.contains(item) {
+                continue;
+            }
+            if coef < 0.0 {
+                ins.push(item.clone());
+                if target_items.contains(item) {
+                    producers_by_flow
+                        .entry(item.clone())
+                        .or_default()
+                        .push(ConeProducer::Seed(s_idx));
+                }
+            } else {
+                producers_by_flow
+                    .entry(item.clone())
+                    .or_default()
+                    .push(ConeProducer::Seed(s_idx));
+            }
+        }
+        seed_inputs.push(ins);
+    }
+
+    let mut group_inputs: Vec<Vec<DualVar>> = Vec::with_capacity(num_groups);
+    for (g_idx, group) in groups.iter().enumerate() {
+        let (ins, outs) = pricing_group_io(group, ctx);
+        for out in outs {
+            if !seed_problem.unconstrained.contains(&out) {
+                producers_by_flow
+                    .entry(out)
+                    .or_default()
+                    .push(ConeProducer::Group(g_idx));
+            }
+        }
+        for inp in &ins {
+            if target_items.contains(inp) {
+                producers_by_flow
+                    .entry(inp.clone())
+                    .or_default()
+                    .push(ConeProducer::Group(g_idx));
+            }
+        }
+        group_inputs.push(ins);
+    }
+
+    let mut useful: metatorio_solver::AIndexSet<DualVar> = Default::default();
+    let mut queue: VecDeque<DualVar> = VecDeque::new();
+    for item in &target_items {
+        if useful.insert(item.clone()) {
+            queue.push_back(item.clone());
+        }
+    }
+
+    let mut keep_seed = vec![false; num_seeds];
+    let mut keep_group = vec![false; num_groups];
+
+    while let Some(flow) = queue.pop_front() {
+        if let Some(producers) = producers_by_flow.get(&flow) {
+            for &prod in producers {
+                match prod {
+                    ConeProducer::Seed(s_idx) => {
+                        if !keep_seed[s_idx] {
+                            keep_seed[s_idx] = true;
+                            for inp in &seed_inputs[s_idx] {
+                                if useful.insert(inp.clone()) {
+                                    queue.push_back(inp.clone());
+                                }
+                            }
+                        }
+                    }
+                    ConeProducer::Group(g_idx) => {
+                        if !keep_group[g_idx] {
+                            keep_group[g_idx] = true;
+                            for inp in &group_inputs[g_idx] {
+                                if !seed_problem.unconstrained.contains(inp)
+                                    && useful.insert(inp.clone())
+                                {
+                                    queue.push_back(inp.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let old_flows = std::mem::take(&mut seed_problem.flows);
+    seed_problem.flows = old_flows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| keep_seed[idx].then_some(entry))
+        .collect();
+    seed_problem.sources.retain(|k, _| useful.contains(k));
+    seed_problem.sinks.retain(|k, _| target_items.contains(k));
+
+    let mut g_idx = 0usize;
+    groups.retain(|_| {
+        let keep = keep_group[g_idx];
+        g_idx += 1;
+        keep
+    });
+
+    Some(useful)
 }
 
 fn price_all_groups(
@@ -1195,19 +1426,24 @@ fn price_all_groups(
     phase1_zero_cost: bool,
     tol: f64,
 ) -> Vec<(usize, usize, f64)> {
-    let mut winners = Vec::new();
-    for (g_idx, group) in groups.iter().enumerate() {
-        let hit = match group {
-            PricingGroup::Recipe(rg) => price_recipe_group(rg, ctx, duals, phase1_zero_cost, tol),
-            PricingGroup::Mining(mg) => {
-                price_via_expand(group, &mg.combos, ctx, duals, phase1_zero_cost, tol)
-            }
-        };
-        if let Some((c_idx, rc)) = hit {
-            winners.push((g_idx, c_idx, rc));
-        }
-    }
-    winners
+    // 组间独立定价，按原枚举顺序收集，让并行调度不影响加列顺序。
+    groups
+        .par_iter()
+        .with_min_len(64)
+        .enumerate()
+        .filter_map(|(idx, group)| {
+            let hit = match group {
+                PricingGroup::Recipe(rg) => match &rg.fast_electric {
+                    Some(fast) => price_recipe_group(rg, fast, ctx, duals, phase1_zero_cost, tol),
+                    None => price_via_expand(group, &rg.combos, ctx, duals, phase1_zero_cost, tol),
+                },
+                PricingGroup::Mining(mg) => {
+                    price_via_expand(group, &mg.combos, ctx, duals, phase1_zero_cost, tol)
+                }
+            };
+            hit.map(|(combo, rc)| (idx, combo, rc))
+        })
+        .collect()
 }
 
 /// 运行基于 HiGHS 延迟列生成的单工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
@@ -1222,7 +1458,7 @@ pub fn solve_autoplan_column_gen(
 ) -> Result<(Vec<Mechanic>, f64, ColumnGenStats), (String, Vec<DualVar>)> {
     let t_enum = Instant::now();
     let (mut active_mechanics, mut groups, raw_full_candidates, total_unique_candidates) =
-        enumerate_seed_and_groups(store, ctx, options, accessibility, SeedPolicy::EmptyAndPure);
+        enumerate_seed_and_groups(store, ctx, options, accessibility);
     if !extra_seed_mechanics.is_empty() {
         active_mechanics.extend(extra_seed_mechanics.iter().cloned());
     }
@@ -1233,9 +1469,13 @@ pub fn solve_autoplan_column_gen(
         return Err(("没有可枚举的机制候选".to_string(), Vec::new()));
     }
 
-    let seed_problem = build_seed_problem(&active_mechanics);
-    let mut master = HighsColumnGenMaster::from_seed(&seed_problem)
-        .map_err(|e| (format!("初始化列生成主问题失败: {e:?}"), Vec::new()))?;
+    let mut seed_problem = build_seed_problem(&active_mechanics);
+    let useful_rows = prune_single_factory_backward_cone(&mut seed_problem, &mut groups, ctx);
+    let mut master =
+        HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
+            .map_err(|e| (format!("初始化列生成主问题失败: {e:?}"), Vec::new()))?;
+    drop(seed_problem);
+    master.use_primal_reoptimization();
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
@@ -1387,6 +1627,86 @@ struct LocationPricing {
     groups: Vec<PricingGroup>,
 }
 
+/// 优先改进当前解正在使用的配方链（先同品质、再同配方、最后其他），其次按归一化检验数排序。
+/// 这里只决定本轮加入顺序。未选中的组合保留到下一轮重新定价。
+fn select_local_columns<'a>(
+    winners: &mut Vec<(usize, usize, usize, f64)>,
+    batch_size: usize,
+    locations: &[LocationPricing],
+    used: impl Iterator<Item = &'a metatorio_core::LocatedMechanic>,
+) {
+    if winners.len() <= 2 * batch_size {
+        return;
+    }
+
+    let mut exact_recipes = HashSet::new();
+    let mut recipes = HashSet::new();
+    let mut mines = HashSet::new();
+    for mechanic in used {
+        if let metatorio_core::LocatedMechanic::Local(local) = mechanic {
+            match &local.mechanic {
+                Mechanic::Recipe(r) => {
+                    exact_recipes.insert((
+                        &local.location,
+                        r.recipe.id.as_str(),
+                        r.recipe.quality.as_str(),
+                    ));
+                    recipes.insert((&local.location, r.recipe.id.as_str()));
+                }
+                Mechanic::Mining(m) => {
+                    mines.insert((&local.location, m.resource.as_str()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let priority = |&(location, group, _, _): &(usize, usize, usize, f64)| -> u8 {
+        let local = &locations[location];
+        match &local.groups[group] {
+            PricingGroup::Recipe(r) => {
+                if exact_recipes.contains(&(
+                    &local.location,
+                    r.recipe_id.as_str(),
+                    r.recipe_quality_name.as_str(),
+                )) {
+                    2
+                } else if recipes.contains(&(&local.location, r.recipe_id.as_str())) {
+                    1
+                } else {
+                    0
+                }
+            }
+            PricingGroup::Mining(m) => {
+                if mines.contains(&(&local.location, m.resource.as_str())) {
+                    2
+                } else {
+                    0
+                }
+            }
+        }
+    };
+    // 保留约 3/4 名额优先改进当前活跃生产链，同时预留 1/4 名额给全局归一化检验数最负的替代路线
+    //（如高品质循环回收链或跨星球替代路线），避免替代路线长期被活跃链尾部微调饿死。
+    let mut active = Vec::new();
+    let mut other = Vec::new();
+    for item in winners.drain(..) {
+        if priority(&item) > 0 {
+            active.push(item);
+        } else {
+            other.push(item);
+        }
+    }
+    active.sort_by(|a, b| priority(b).cmp(&priority(a)).then_with(|| a.3.total_cmp(&b.3)));
+    other.sort_by(|a, b| a.3.total_cmp(&b.3));
+
+    let other_quota = (batch_size / 4).min(other.len());
+    let active_quota = (batch_size - other_quota).min(active.len());
+    let extra_other = (batch_size - active_quota - other_quota).min(other.len() - other_quota);
+    winners.extend_from_slice(&active[..active_quota]);
+    winners.extend_from_slice(&other[..other_quota + extra_other]);
+    winners.sort_unstable_by_key(|&(location, group, _, _)| (location, group));
+}
+
 /// 宇宙工厂星际货运（OrbitalDrop / RocketExport）延迟定价池。
 ///
 /// 不在初始 RMP 中一次性塞入 5 星球 × 5 品质 × 双向 ~2.5 万条货运列，
@@ -1467,13 +1787,40 @@ impl TransportPricingPool {
         self.costs.orbital_drop_per_stack / f64::from(stack_size) + spoil_penalty
     }
 
-    /// 扫描非零对偶，返回所有检验数 `< -tol` 的新星际货运机制。
-    fn price(
-        &mut self,
+    fn can_drop_item(&self, planet: &metatorio_core::Location, item: &IdWithQuality) -> bool {
+        self.planets.contains(planet)
+            && self.max_quality_names.contains(&item.quality)
+            && self.item_meta.contains_key(&item.id)
+    }
+
+    fn can_export_item(&self, item: &IdWithQuality) -> bool {
+        self.max_quality_names.contains(&item.quality)
+            && self
+                .item_meta
+                .get(&item.id)
+                .is_some_and(|&(weight, _, _)| weight > 0.0)
+    }
+
+    fn mark_added(&mut self, mech: &metatorio_core::LocatedMechanic) {
+        match mech {
+            metatorio_core::LocatedMechanic::OrbitalDrop(c) => {
+                self.added_drops.insert((c.location.clone(), c.item.clone()));
+            }
+            metatorio_core::LocatedMechanic::RocketExport(c) => {
+                self.added_exports.insert((c.location.clone(), c.item.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    /// 扫描非零对偶，返回所有检验数 `< -tol` 的新星际货运候选及其归一化检验数。
+    /// 不在此处标记已加入，由调用方按批次截断后再调用 `mark_added`。
+    fn price_candidates(
+        &self,
         duals: &AIndexMap<metatorio_core::LocatedDualVar, f64>,
         phase1_zero_cost: bool,
         tol: f64,
-    ) -> Vec<metatorio_core::LocatedMechanic> {
+    ) -> Vec<(metatorio_core::LocatedMechanic, f64)> {
         use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
         let mut winners = Vec::new();
 
@@ -1494,7 +1841,9 @@ impl TransportPricingPool {
             match &located.location {
                 Location::Planet(_) => {
                     // OrbitalDrop: -1 (Space, item) + 1 (Planet, item)
-                    if self.added_drops.contains(&(located.location.clone(), item.clone())) {
+                    if !self.planets.contains(&located.location)
+                        || self.added_drops.contains(&(located.location.clone(), item.clone()))
+                    {
                         continue;
                     }
                     let cost = if phase1_zero_cost {
@@ -1509,11 +1858,13 @@ impl TransportPricingPool {
                     let rc = cost - (pi - pi_space);
                     let scale = 1.0 + cost.abs() + pi.abs() + pi_space.abs();
                     if rc < -tol * scale {
-                        self.added_drops.insert((located.location.clone(), item.clone()));
-                        winners.push(LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
-                            location: located.location.clone(),
-                            item: item.clone(),
-                        }));
+                        winners.push((
+                            LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+                                location: located.location.clone(),
+                                item: item.clone(),
+                            }),
+                            rc / scale,
+                        ));
                     }
                 }
                 Location::Space => {
@@ -1546,11 +1897,13 @@ impl TransportPricingPool {
                         let scale =
                             1.0 + cost.abs() + pi.abs() + pi_planet.abs() + rocket_term.abs();
                         if rc < -tol * scale {
-                            self.added_exports.insert((planet.clone(), item.clone()));
-                            winners.push(LocatedMechanic::RocketExport(OrbitalCargoMechanic {
-                                location: planet.clone(),
-                                item: item.clone(),
-                            }));
+                            winners.push((
+                                LocatedMechanic::RocketExport(OrbitalCargoMechanic {
+                                    location: planet.clone(),
+                                    item: item.clone(),
+                                }),
+                                rc / scale,
+                            ));
                         }
                     }
                 }
@@ -1560,6 +1913,220 @@ impl TransportPricingPool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum UniverseConeProducer {
+    Seed(usize),
+    Group(usize, usize),
+}
+
+/// 宇宙工厂精确后向依赖锥裁剪（`!strict_sink`、非负成本、无固定变量时 100% 等价）。
+fn prune_universe_backward_cone(
+    seed_problem: &mut SolverData<metatorio_core::LocatedDualVar, crate::universe::UniverseVarId>,
+    loc_pricings: &mut [LocationPricing],
+    transport_pool: &TransportPricingPool,
+    store: &PrototypeStore,
+) -> Option<metatorio_solver::AIndexSet<metatorio_core::LocatedDualVar>> {
+    use metatorio_core::{LocatedDualVar, Location};
+
+    if seed_problem.strict_sink || seed_problem.target.is_empty() {
+        return None;
+    }
+    if seed_problem
+        .flows
+        .values()
+        .any(|s| s.cost < 0.0 || !s.cost.is_finite() || s.fixed.is_some())
+        || seed_problem.sources.values().any(|&c| c < 0.0 || !c.is_finite())
+        || seed_problem.sinks.values().any(|&c| c < 0.0 || !c.is_finite())
+        || transport_pool.costs.rocket_export_per_kg < 0.0
+        || transport_pool.costs.orbital_drop_per_stack < 0.0
+        || transport_pool.costs.orbital_drop_spoil_penalty < 0.0
+    {
+        return None;
+    }
+
+    let mut target_items: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
+    for target in &seed_problem.target {
+        for (item, &coef) in &target.coefficients {
+            if coef != 0.0 && !seed_problem.unconstrained.contains(item) {
+                if matches!(item.flow, DualVar::RocketWeightCapacity) {
+                    return None;
+                }
+                target_items.insert(item.clone());
+            }
+        }
+    }
+    if target_items.is_empty() {
+        return None;
+    }
+
+    let num_seeds = seed_problem.flows.len();
+    let mut seed_inputs: Vec<Vec<LocatedDualVar>> = Vec::with_capacity(num_seeds);
+    let mut producers_by_flow: AIndexMap<LocatedDualVar, Vec<UniverseConeProducer>> =
+        Default::default();
+
+    for (s_idx, (_, spec)) in seed_problem.flows.iter().enumerate() {
+        let mut ins = Vec::new();
+        for (item, &coef) in &spec.coefficients {
+            if coef == 0.0 || seed_problem.unconstrained.contains(item) {
+                continue;
+            }
+            if coef < 0.0 {
+                ins.push(item.clone());
+                if target_items.contains(item) {
+                    producers_by_flow
+                        .entry(item.clone())
+                        .or_default()
+                        .push(UniverseConeProducer::Seed(s_idx));
+                }
+            } else {
+                producers_by_flow
+                    .entry(item.clone())
+                    .or_default()
+                    .push(UniverseConeProducer::Seed(s_idx));
+            }
+        }
+        seed_inputs.push(ins);
+    }
+
+    let mut group_inputs: Vec<Vec<Vec<LocatedDualVar>>> = Vec::with_capacity(loc_pricings.len());
+    let mut keep_group: Vec<Vec<bool>> = Vec::with_capacity(loc_pricings.len());
+    for (loc_idx, lp) in loc_pricings.iter().enumerate() {
+        let ctx = Context::new(store, &lp.game);
+        let mut loc_ins = Vec::with_capacity(lp.groups.len());
+        for (g_idx, group) in lp.groups.iter().enumerate() {
+            let (ins, outs) = pricing_group_io(group, &ctx);
+            let located_ins: Vec<LocatedDualVar> = ins
+                .into_iter()
+                .map(|f| LocatedDualVar::new(lp.location.clone(), f))
+                .collect();
+            for out in outs {
+                let loc_out = LocatedDualVar::new(lp.location.clone(), out);
+                if !seed_problem.unconstrained.contains(&loc_out) {
+                    producers_by_flow
+                        .entry(loc_out)
+                        .or_default()
+                        .push(UniverseConeProducer::Group(loc_idx, g_idx));
+                }
+            }
+            for inp in &located_ins {
+                if target_items.contains(inp) {
+                    producers_by_flow
+                        .entry(inp.clone())
+                        .or_default()
+                        .push(UniverseConeProducer::Group(loc_idx, g_idx));
+                }
+            }
+            loc_ins.push(located_ins);
+        }
+        keep_group.push(vec![false; lp.groups.len()]);
+        group_inputs.push(loc_ins);
+    }
+
+    let mut useful: metatorio_solver::AIndexSet<LocatedDualVar> = Default::default();
+    let mut queue: VecDeque<LocatedDualVar> = VecDeque::new();
+    for item in &target_items {
+        if useful.insert(item.clone()) {
+            queue.push_back(item.clone());
+        }
+    }
+
+    let mut keep_seed = vec![false; num_seeds];
+
+    while let Some(flow) = queue.pop_front() {
+        if let Some(producers) = producers_by_flow.get(&flow) {
+            for &prod in producers {
+                match prod {
+                    UniverseConeProducer::Seed(s_idx) => {
+                        if !keep_seed[s_idx] {
+                            keep_seed[s_idx] = true;
+                            for inp in &seed_inputs[s_idx] {
+                                if useful.insert(inp.clone()) {
+                                    queue.push_back(inp.clone());
+                                }
+                            }
+                        }
+                    }
+                    UniverseConeProducer::Group(loc_idx, g_idx) => {
+                        if !keep_group[loc_idx][g_idx] {
+                            keep_group[loc_idx][g_idx] = true;
+                            for inp in &group_inputs[loc_idx][g_idx] {
+                                if !seed_problem.unconstrained.contains(inp)
+                                    && useful.insert(inp.clone())
+                                {
+                                    queue.push_back(inp.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 反向展开星际货运（OrbitalDrop / RocketExport）
+        if let DualVar::Item(item) = &flow.flow {
+            match &flow.location {
+                Location::Planet(_) => {
+                    if transport_pool.can_drop_item(&flow.location, item) {
+                        let space_var =
+                            LocatedDualVar::new(Location::Space, DualVar::Item(item.clone()));
+                        if useful.insert(space_var.clone()) {
+                            queue.push_back(space_var);
+                        }
+                    }
+                    if target_items.contains(&flow)
+                        && transport_pool.planets.contains(&flow.location)
+                        && transport_pool.can_export_item(item)
+                    {
+                        let cap_var = LocatedDualVar::new(
+                            flow.location.clone(),
+                            DualVar::RocketWeightCapacity,
+                        );
+                        if useful.insert(cap_var.clone()) {
+                            queue.push_back(cap_var);
+                        }
+                    }
+                }
+                Location::Space => {
+                    if transport_pool.can_export_item(item) {
+                        for planet in &transport_pool.planets {
+                            let planet_item =
+                                LocatedDualVar::new(planet.clone(), DualVar::Item(item.clone()));
+                            if useful.insert(planet_item.clone()) {
+                                queue.push_back(planet_item);
+                            }
+                            let cap_var =
+                                LocatedDualVar::new(planet.clone(), DualVar::RocketWeightCapacity);
+                            if useful.insert(cap_var.clone()) {
+                                queue.push_back(cap_var);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let old_flows = std::mem::take(&mut seed_problem.flows);
+    seed_problem.flows = old_flows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| keep_seed[idx].then_some(entry))
+        .collect();
+    seed_problem.sources.retain(|k, _| useful.contains(k));
+    seed_problem.sinks.retain(|k, _| target_items.contains(k));
+
+    for (loc_idx, lp) in loc_pricings.iter_mut().enumerate() {
+        let mut g_idx = 0usize;
+        lp.groups.retain(|_| {
+            let keep = keep_group[loc_idx][g_idx];
+            g_idx += 1;
+            keep
+        });
+    }
+
+    Some(useful)
+}
+
 /// 运行基于 HiGHS 延迟列生成的多星球宇宙工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
 pub fn solve_universe_autoplan_column_gen(
     store: &PrototypeStore,
@@ -1567,7 +2134,10 @@ pub fn solve_universe_autoplan_column_gen(
     universe_doc: &crate::document::UniverseDocument,
     accessibility: &Accessibility,
     mut on_solving: impl FnMut(usize, usize),
-) -> Result<(Vec<metatorio_core::LocatedMechanic>, f64, ColumnGenStats), (String, Vec<metatorio_core::LocatedDualVar>)> {
+) -> Result<
+    (Vec<metatorio_core::LocatedMechanic>, f64, ColumnGenStats),
+    (String, Vec<metatorio_core::LocatedDualVar>),
+> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{
         Accessible, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
@@ -1627,10 +2197,11 @@ pub fn solve_universe_autoplan_column_gen(
             accessibility: Some(accessibility.clone()),
         };
 
-        // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价！
+        // 宇宙工厂使用精简种子（仅无插件塔空槽），所有插件/插件塔组合与星际货运均延迟定价；
+        // 保持全部活跃行在初始主问题中稳定就位，避免增量加行破坏单纯形基热启动。
         let (seeds, groups, loc_raw, loc_unique) = {
             let ctx = Context::new(store, &game);
-            enumerate_seed_and_groups(store, &ctx, &options, accessibility, SeedPolicy::EmptyNoBeacon)
+            enumerate_seed_and_groups(store, &ctx, &options, accessibility)
         };
         raw_full_candidates += loc_raw;
         total_unique_candidates += loc_unique;
@@ -1685,7 +2256,7 @@ pub fn solve_universe_autoplan_column_gen(
         }
     }
 
-    if entries.is_empty() {
+    if entries.is_empty() && loc_pricings.is_empty() {
         return Err(("没有可枚举的宇宙工厂机制候选".to_string(), Vec::new()));
     }
 
@@ -1703,15 +2274,38 @@ pub fn solve_universe_autoplan_column_gen(
         strict_sink: universe_doc.strict_sink,
     };
 
-    let (seed_problem, mut var_to_mechanic, mut next_var_id) =
+    let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =
         crate::universe::build_universe_problem(store, project_doc, &temp, accessibility)
             .map_err(|e| (e, Vec::new()))?;
     let mut active_entries = temp.mechanics;
 
-    let mut master = HighsColumnGenMaster::<LocatedDualVar, UniverseVarId>::from_seed(&seed_problem)
-        .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
-    // 精简后的宇宙 RMP 仅约 ~1.6-2 万列：默认允许热启动（并自带 8s 超时转完整 presolve 回退）
-    master.set_prefer_fresh_presolve(true);
+    let before_flows = seed_problem.flows.len();
+    let before_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
+    let useful_rows = prune_universe_backward_cone(
+        &mut seed_problem,
+        &mut loc_pricings,
+        &transport_pool,
+        store,
+    );
+    if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+        let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
+        eprintln!(
+            "[UNIV-CONE] flows: {} -> {}, groups: {} -> {}, useful_rows={}",
+            before_flows,
+            seed_problem.flows.len(),
+            before_groups,
+            after_groups,
+            useful_rows.as_ref().map_or(0, |u| u.len())
+        );
+    }
+
+    let mut master = HighsColumnGenMaster::<LocatedDualVar, UniverseVarId>::from_seed_with_useful_rows(
+        &seed_problem,
+        useful_rows,
+    )
+    .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
+    drop(seed_problem);
+    master.use_primal_reoptimization();
     on_solving(master.num_cols(), master.num_rows());
 
     let mut stats = ColumnGenStats {
@@ -1722,11 +2316,9 @@ pub fn solve_universe_autoplan_column_gen(
         ..ColumnGenStats::default()
     };
 
-    const MAX_PHASE1_ROUNDS: usize = 30;
-    const MAX_PHASE2_ROUNDS: usize = 64;
+    const MAX_PHASE1_ROUNDS: usize = 64;
+    const MAX_PHASE2_ROUNDS: usize = 96;
     const PRICING_TOL: f64 = 1e-6;
-    let mut prev_cost: Option<f64> = None;
-    let mut stagnant_rounds: usize = 0;
 
     let partition_duals = |duals: &AIndexMap<LocatedDualVar, f64>| -> std::collections::HashMap<Location, AIndexMap<DualVar, f64>> {
         let mut by_loc: std::collections::HashMap<Location, AIndexMap<DualVar, f64>> =
@@ -1842,6 +2434,9 @@ pub fn solve_universe_autoplan_column_gen(
         added
     };
 
+    let mut prev_cost: Option<f64> = None;
+    let mut stagnant_rounds: usize = 0;
+
     for _ in 0..MAX_PHASE2_ROUNDS {
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         let t_solve = Instant::now();
@@ -1868,7 +2463,14 @@ pub fn solve_universe_autoplan_column_gen(
                     }
                     let t_price = Instant::now();
                     let local_w = price_universe_local(&loc_pricings, &p1.effective_duals, true);
-                    let trans_w = transport_pool.price(&p1.effective_duals, true, PRICING_TOL);
+                    let trans_w: Vec<LocatedMechanic> = transport_pool
+                        .price_candidates(&p1.effective_duals, true, PRICING_TOL)
+                        .into_iter()
+                        .map(|(m, _)| {
+                            transport_pool.mark_added(&m);
+                            m
+                        })
+                        .collect();
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if local_w.is_empty() && trans_w.is_empty() {
@@ -1934,7 +2536,7 @@ pub fn solve_universe_autoplan_column_gen(
 
                 if let Some(prev) = prev_cost {
                     let rel_improve = (prev - cost) / prev.abs().max(1.0);
-                    if rel_improve < 1e-9 {
+                    if rel_improve < 5e-4 {
                         stagnant_rounds += 1;
                     } else {
                         stagnant_rounds = 0;
@@ -1943,14 +2545,32 @@ pub fn solve_universe_autoplan_column_gen(
                 prev_cost = Some(cost);
 
                 let t_price = Instant::now();
-                let (local_w, trans_w) = if stagnant_rounds >= 2 {
-                    (Vec::new(), Vec::new())
-                } else {
-                    (
-                        price_universe_local(&loc_pricings, &effective_duals, false),
-                        transport_pool.price(&effective_duals, false, PRICING_TOL),
-                    )
-                };
+                let mut local_w = price_universe_local(&loc_pricings, &effective_duals, false);
+                let mut trans_cands =
+                    transport_pool.price_candidates(&effective_duals, false, PRICING_TOL);
+                // 按非零列数控制每批大小；若目标已停滞则迅速放宽批次，避免几十轮空转。
+                let throttle = stats.phase2_rounds <= MAX_PHASE2_ROUNDS / 2 && stagnant_rounds < 2;
+                if throttle {
+                    let batch_size = primal_flows.values().filter(|&&v| v > 0.0).count().max(64);
+                    let used = primal_flows
+                        .iter()
+                        .filter(|&(_, &amount)| amount > 0.0)
+                        .filter_map(|(var, _)| var_to_mechanic.get(var))
+                        .map(|id| &active_entries[id.0 as usize - 1].mechanic);
+                    select_local_columns(&mut local_w, batch_size, &loc_pricings, used);
+                    let trans_batch = batch_size.max(128);
+                    if trans_cands.len() > 2 * trans_batch {
+                        trans_cands.sort_by(|a, b| a.1.total_cmp(&b.1));
+                        trans_cands.truncate(trans_batch);
+                    }
+                }
+                let trans_w: Vec<LocatedMechanic> = trans_cands
+                    .into_iter()
+                    .map(|(m, _)| {
+                        transport_pool.mark_added(&m);
+                        m
+                    })
+                    .collect();
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if local_w.is_empty() && trans_w.is_empty() {

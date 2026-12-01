@@ -10,12 +10,13 @@ specta = ["dep:specta", "metatorio-core/specta", "metatorio-solver/specta"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "rust-lp", "soplex"]
 clarabel = ["metatorio-solver/clarabel"]
-highs = ["metatorio-solver/highs"]
+highs = ["metatorio-solver/highs", "dep:rayon"]
 microlp = ["metatorio-solver/microlp"]
 rust-lp = ["metatorio-solver/rust-lp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]
+rayon = { version = "1", optional = true }
 specta = { workspace = true, optional = true }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-core = { path = "../metatorio-core" }

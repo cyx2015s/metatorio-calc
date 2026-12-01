@@ -203,7 +203,7 @@ pub(crate) fn enumerate_tiles(
             continue;
         }
         let machines = pick_machines(
-            store,
+            store.group(PrototypeGroup::Entity),
             &options.machine_preferences,
             options.alternative_count,
             &major_quality,
@@ -452,8 +452,8 @@ pub fn module_allowed(
 /// 的品质**），其次分数（复刻原版 measure_crafter：速度/碰撞箱面积 ×
 /// (1+基础效果速度) × (1+基础效果产能×2) × 电动机器×8 × (1+插件槽)）。
 /// 自动枚举出的机器品质 = 主品质；与用户偏好重复时优先用户的品质。
-pub(crate) fn pick_machines<F, S>(
-    store: &PrototypeStore,
+pub(crate) fn pick_machines<'a, F, S>(
+    records: impl Iterator<Item = &'a PrototypeRecord>,
     prefs: &[IdWithQuality],
     alternative_count: usize,
     major_quality: &str,
@@ -464,8 +464,7 @@ where
     F: Fn(&PrototypeRecord) -> bool,
     S: Fn(&PrototypeRecord) -> f64,
 {
-    let mut candidates: Vec<(&PrototypeRecord, f64)> = store
-        .group(PrototypeGroup::Entity)
+    let mut candidates: Vec<(&PrototypeRecord, f64)> = records
         .filter(|record| matches(record))
         .map(|record| (record, score(record)))
         .collect();
@@ -685,7 +684,7 @@ fn enumerate_recipes(
         // 机器候选：配方类别匹配 **且** 能在当前表面建造（表面条件在候选
         // 选取阶段就过滤，保证挑出的前 N 台都是可落地的）。
         let machines = pick_machines(
-            store,
+            store.group(PrototypeGroup::Entity),
             &options.machine_preferences,
             options.alternative_count,
             &major_quality,
@@ -803,7 +802,7 @@ fn enumerate_mining(
         };
         // 采矿机候选：资源类别匹配 **且** 能在当前表面建造。
         let machines = pick_machines(
-            store,
+            store.group(PrototypeGroup::Entity),
             &options.machine_preferences,
             options.alternative_count,
             &major_quality,

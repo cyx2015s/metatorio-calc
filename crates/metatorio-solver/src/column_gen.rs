@@ -11,6 +11,8 @@ use crate::concept::{AIndexMap, AIndexSet, Flow, ItemIdent};
 use crate::lp_model::ResolutionError;
 use crate::solver::{SolverData, TargetSpec};
 
+const FRESH_PRESOLVE_COLS: usize = 60_000;
+
 /// 主问题一次 Phase II 求解后的状态。
 #[derive(Debug)]
 pub enum MasterSolveState<I, F>
@@ -41,16 +43,6 @@ where
     pub effective_duals: AIndexMap<I, f64>,
 }
 
-struct StoredFlow<I, F>
-where
-    I: ItemIdent,
-{
-    id: F,
-    coefficients: Flow<I>,
-    cost: f64,
-    col_index: usize,
-}
-
 /// HiGHS 增量列生成主问题（Restricted Master Problem）。
 pub struct HighsColumnGenMaster<I, F>
 where
@@ -60,18 +52,21 @@ where
     model: Option<Model>,
     strict_sink: bool,
     unconstrained: AIndexSet<I>,
+    /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
+    /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
+    useful_rows: Option<AIndexSet<I>>,
     item_in_targets: AIndexSet<I>,
     targets: Vec<TargetSpec<I>>,
-    sources: Flow<I>,
-    sinks: Flow<I>,
+    /// 定价过程中只追加行列，使热启动、预求解和 Phase I 共用相同的行号。
+    problem: ColProblem,
     /// 物品 -> (HiGHS Row 句柄, 行在 dual_rows 中的下标)
     item_to_row: AIndexMap<I, (Row, usize)>,
     /// 每个目标表达式 -> (HiGHS Row 句柄, 行在 dual_rows 中的下标)
     target_rows: Vec<(Row, usize)>,
-    flows: Vec<StoredFlow<I, F>>,
-    total_cols: usize,
-    total_rows: usize,
+    /// 来源、汇列在前，机制流列按加入顺序紧随其后。
+    flow_ids: Vec<F>,
     prefer_fresh_presolve: bool,
+    primal_reoptimization: bool,
 }
 
 impl<I, F> HighsColumnGenMaster<I, F>
@@ -84,6 +79,16 @@ where
     /// 为确保 Phase I 与延迟列生成不丢失行，本构造函数**不做** `no_providers` 行删除，
     /// 所有非目标受约束物品均保留平衡行（`strict_sink` 决定 `== 0` 还是 `>= 0`）。
     pub fn from_seed(data: &SolverData<I, F>) -> Result<Self, ResolutionError> {
+        Self::from_seed_with_useful_rows(data, None)
+    }
+
+    /// 从初始种子 `SolverData` 构建 HiGHS 受限主问题；
+    /// 若 `!data.strict_sink` 且提供精确后向依赖锥 `useful_rows`，则跳过不在锥内的纯盈余行。
+    pub fn from_seed_with_useful_rows(
+        data: &SolverData<I, F>,
+        useful_rows: Option<AIndexSet<I>>,
+    ) -> Result<Self, ResolutionError> {
+        let useful_rows = if data.strict_sink { None } else { useful_rows };
         let mut item_in_targets: AIndexSet<I> = AIndexSet::default();
         for target in &data.target {
             for (item, &coef) in &target.coefficients {
@@ -93,18 +98,31 @@ where
             }
         }
 
+        let keep_positive_item = |item: &I| -> bool {
+            useful_rows.as_ref().is_none_or(|u| u.contains(item))
+        };
+
         let mut balance_items: AIndexSet<I> = AIndexSet::default();
         for spec in data.flows.values() {
             for (item, &coef) in &spec.coefficients {
                 if coef != 0.0
                     && !data.unconstrained.contains(item)
                     && !item_in_targets.contains(item)
+                    && (coef < 0.0 || keep_positive_item(item))
                 {
                     balance_items.insert(item.clone());
                 }
             }
         }
-        for item in data.sources.keys().chain(data.sinks.keys()) {
+        for item in data.sources.keys() {
+            if !data.unconstrained.contains(item)
+                && !item_in_targets.contains(item)
+                && keep_positive_item(item)
+            {
+                balance_items.insert(item.clone());
+            }
+        }
+        for item in data.sinks.keys() {
             if !data.unconstrained.contains(item) && !item_in_targets.contains(item) {
                 balance_items.insert(item.clone());
             }
@@ -156,24 +174,20 @@ where
             }
         };
 
-        let mut total_cols = 0usize;
-
         // 3) 外部源列
         for (item, &cost) in &data.sources {
             let factors = collect_item_factors(item, 1.0);
             pb.add_column(cost, 0.0.., factors);
-            total_cols += 1;
         }
 
         // 4) 外部汇列
         for (item, &cost) in &data.sinks {
             let factors = collect_item_factors(item, -1.0);
             pb.add_column(cost, 0.0.., factors);
-            total_cols += 1;
         }
 
         // 5) 初始种子流列
-        let mut flows: Vec<StoredFlow<I, F>> = Vec::with_capacity(data.flows.len());
+        let mut flow_ids = Vec::with_capacity(data.flows.len());
         for (flow_id, spec) in &data.flows {
             let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
             for (item, &coef) in &spec.coefficients {
@@ -197,16 +211,11 @@ where
             }
             let factors: Vec<(Row, f64)> = acc.into_values().filter(|(_, v)| *v != 0.0).collect();
             pb.add_column(spec.cost, 0.0.., factors);
-            flows.push(StoredFlow {
-                id: flow_id.clone(),
-                coefficients: spec.coefficients.clone(),
-                cost: spec.cost,
-                col_index: total_cols,
-            });
-            total_cols += 1;
+            flow_ids.push(flow_id.clone());
         }
 
         let mut model = pb
+            .clone()
             .try_optimise(Sense::Minimise)
             .map_err(|e| ResolutionError::Str(format!("HiGHS init failed: {e:?}")))?;
         model.make_quiet();
@@ -215,37 +224,41 @@ where
             model: Some(model),
             strict_sink: data.strict_sink,
             unconstrained: data.unconstrained.clone(),
+            useful_rows,
             item_in_targets,
             targets: data.target.clone(),
-            sources: data.sources.clone(),
-            sinks: data.sinks.clone(),
+            problem: pb,
             item_to_row,
             target_rows,
-            flows,
-            total_cols,
-            total_rows,
+            flow_ids,
             prefer_fresh_presolve: false,
+            primal_reoptimization: false,
         })
     }
 
     pub fn num_cols(&self) -> usize {
-        self.total_cols
+        self.problem.num_cols()
     }
 
     pub fn num_rows(&self) -> usize {
-        self.total_rows
+        self.problem.num_rows()
     }
 
     pub fn set_prefer_fresh_presolve(&mut self, value: bool) {
         self.prefer_fresh_presolve = value;
     }
 
+    /// 大批追加列时，从已原始可行的最优基启动原始单纯形。
+    pub fn use_primal_reoptimization(&mut self) {
+        self.primal_reoptimization = true;
+    }
+
     /// 增量追加一条新的生产流列（若含新出现的物品则自动追加对应平衡行）。
     pub fn add_flow(&mut self, flow_id: F, coefficients: Flow<I>, cost: f64) {
-        let model = self
-            .model
-            .as_mut()
-            .expect("HighsColumnGenMaster model missing");
+        // 冷启动会批量载入整个矩阵，只有热启动才需要同步修改原生模型。
+        if self.prefer_fresh_presolve || self.num_cols() + 1 >= FRESH_PRESOLVE_COLS {
+            self.model = None;
+        }
 
         let mut row_factors: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
 
@@ -266,16 +279,23 @@ where
             } else {
                 let (row, r_idx) = if let Some(&existing) = self.item_to_row.get(item) {
                     existing
+                } else if coef > 0.0
+                    && !self.strict_sink
+                    && self
+                        .useful_rows
+                        .as_ref()
+                        .is_some_and(|u| !u.contains(item))
+                {
+                    continue;
                 } else {
-                    let empty: [(highs::Col, f64); 0] = [];
-                    let new_row = if self.strict_sink {
-                        model.add_row(0.0..=0.0, empty)
-                    } else {
-                        model.add_row(0.0.., empty)
-                    };
-                    let idx = self.total_rows;
+                    let upper = if self.strict_sink { 0.0 } else { f64::INFINITY };
+                    let idx = self.problem.num_rows();
+                    let new_row = self.problem.add_row(0.0..=upper);
+                    if let Some(model) = &mut self.model {
+                        let native = model.add_row(0.0..=upper, []);
+                        debug_assert_eq!(native, new_row);
+                    }
                     self.item_to_row.insert(item.clone(), (new_row, idx));
-                    self.total_rows += 1;
                     (new_row, idx)
                 };
                 let entry = row_factors.entry(r_idx).or_insert((row, 0.0));
@@ -288,102 +308,23 @@ where
             .filter(|(_, v)| *v != 0.0)
             .collect();
 
-        model.add_col(cost, 0.0.., factors);
-        let col_index = self.total_cols;
-        self.total_cols += 1;
-        self.flows.push(StoredFlow {
-            id: flow_id,
-            coefficients,
-            cost,
-            col_index,
-        });
+        self.problem.add_column(cost, 0.0.., &factors);
+        if let Some(model) = &mut self.model {
+            model.add_col(cost, 0.0.., factors);
+        }
+        self.flow_ids.push(flow_id);
     }
 
-    /// 用当前全部活跃列重建干净的 `ColProblem`（启用 HiGHS 完整 presolve），
-    /// 避免超大规模多星球模型在增量 `add_col` 热启动时跳过 presolve 导致单纯形退化卡死。
     fn rebuild_model(&self) -> Result<Model, ResolutionError> {
-        let mut pb = ColProblem::new();
-        let mut item_rows: AIndexMap<I, Row> = AIndexMap::default();
-        for item in self.item_to_row.keys() {
-            let row = if self.strict_sink {
-                pb.add_row(0.0..=0.0)
-            } else {
-                pb.add_row(0.0..)
-            };
-            item_rows.insert(item.clone(), row);
-        }
-        let mut target_rows: Vec<Row> = Vec::with_capacity(self.targets.len());
-        for target in &self.targets {
-            target_rows.push(pb.add_row(target.constant..=target.constant));
-        }
-
-        let collect_item_factors = |item: &I, sign: f64| -> Vec<(Row, f64)> {
-            if self.unconstrained.contains(item) {
-                return Vec::new();
-            }
-            if self.item_in_targets.contains(item) {
-                let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-                for (t_idx, target) in self.targets.iter().enumerate() {
-                    if let Some(&t_coef) = target.coefficients.get(item)
-                        && t_coef != 0.0
-                    {
-                        let row = target_rows[t_idx];
-                        let entry = acc.entry(t_idx).or_insert((row, 0.0));
-                        entry.1 += sign * t_coef;
-                    }
-                }
-                acc.into_values().filter(|(_, v)| *v != 0.0).collect()
-            } else if let Some(&row) = item_rows.get(item) {
-                vec![(row, sign)]
-            } else {
-                Vec::new()
-            }
-        };
-
-        for (item, &cost) in &self.sources {
-            pb.add_column(cost, 0.0.., collect_item_factors(item, 1.0));
-        }
-        for (item, &cost) in &self.sinks {
-            pb.add_column(cost, 0.0.., collect_item_factors(item, -1.0));
-        }
-        for stored in &self.flows {
-            let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-            for (item, &coef) in &stored.coefficients {
-                if coef == 0.0 || self.unconstrained.contains(item) {
-                    continue;
-                }
-                if self.item_in_targets.contains(item) {
-                    for (t_idx, target) in self.targets.iter().enumerate() {
-                        if let Some(&t_coef) = target.coefficients.get(item)
-                            && t_coef != 0.0
-                        {
-                            let row = target_rows[t_idx];
-                            let r_idx = self.target_rows[t_idx].1;
-                            let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                            entry.1 += t_coef * coef;
-                        }
-                    }
-                } else if let Some(&row) = item_rows.get(item)
-                    && let Some(&(_, r_idx)) = self.item_to_row.get(item)
-                {
-                    let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                    entry.1 += coef;
-                }
-            }
-            let factors: Vec<(Row, f64)> = acc.into_values().filter(|(_, v)| *v != 0.0).collect();
-            pb.add_column(stored.cost, 0.0.., factors);
-        }
-
-        let mut model = pb
+        let mut model = self
+            .problem
+            .clone()
             .try_optimise(Sense::Minimise)
             .map_err(|e| ResolutionError::Str(format!("HiGHS rebuild failed: {e:?}")))?;
         model.make_quiet();
         Ok(model)
     }
 
-    /// 求解当前 RMP（Phase II）。
-    /// 小规模模型直接复用热启动基；超大规模模型（≥ 25,000 列）或热启动报错时，
-    /// 自动重建干净模型以触发 HiGHS 完整 presolve。
     fn solve_fresh_presolved(&self) -> Result<highs::SolvedModel, ResolutionError> {
         let mut model = self.rebuild_model()?;
         let _ = model.try_set_option("time_limit", 10.0_f64);
@@ -412,17 +353,28 @@ where
     }
 
     pub fn solve_phase2(&mut self) -> Result<MasterSolveState<I, F>, ResolutionError> {
-        let use_fresh_presolve = self.prefer_fresh_presolve || self.total_cols >= 60_000;
+        let use_fresh_presolve =
+            self.prefer_fresh_presolve || self.num_cols() >= FRESH_PRESOLVE_COLS;
         let solved = if use_fresh_presolve {
             self.solve_fresh_presolved()?
         } else {
-            let mut model = self
-                .model
-                .take()
-                .expect("HighsColumnGenMaster model missing");
+            let mut model = match self.model.take() {
+                Some(model) => model,
+                None => self.rebuild_model()?,
+            };
+            // HiGHS accumulates time across solves on the same instance.
+            // SAFETY: model owns this live solver handle exclusively.
+            unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
             let _ = model.try_set_option("time_limit", 8.0_f64);
             match model.try_solve() {
-                Ok(s) if s.status() != HighsModelStatus::ReachedTimeLimit => s,
+                Ok(s)
+                    if matches!(
+                        s.status(),
+                        HighsModelStatus::Optimal | HighsModelStatus::Infeasible
+                    ) =>
+                {
+                    s
+                }
                 _ => self.solve_fresh_presolved()?,
             }
         };
@@ -434,19 +386,20 @@ where
                 let col_vals = sol.columns();
                 let row_duals = sol.dual_rows();
 
-                let mut primal_flows: AIndexMap<F, f64> =
-                    AIndexMap::with_capacity_and_hasher(self.flows.len(), Default::default());
-                for stored in &self.flows {
-                    let val = col_vals.get(stored.col_index).copied().unwrap_or(0.0);
-                    primal_flows.insert(stored.id.clone(), val);
-                }
+                let first_flow = self.num_cols() - self.flow_ids.len();
+                let primal_flows = self
+                    .flow_ids
+                    .iter()
+                    .cloned()
+                    .zip(col_vals[first_flow..].iter().copied())
+                    .collect();
                 let effective_duals = self.extract_effective_duals(row_duals);
                 Ok(MasterSolveState::Optimal {
                     cost,
                     primal_flows,
                     effective_duals,
-                    num_cols: self.total_cols,
-                    num_rows: self.total_rows,
+                    num_cols: self.num_cols(),
+                    num_rows: self.num_rows(),
                 })
             }
             HighsModelStatus::Infeasible => Ok(MasterSolveState::Infeasible),
@@ -457,98 +410,27 @@ where
                 "HiGHS returned status: {other:?}"
             ))),
         };
-        if !use_fresh_presolve {
-            self.model = Some(Model::from(solved));
+        if !use_fresh_presolve && status == HighsModelStatus::Optimal {
+            let mut model = Model::from(solved);
+            if self.primal_reoptimization {
+                // 新列取零后旧解仍原始可行，优先用原始单纯形从旧基继续。
+                let _ = model.try_set_option("simplex_strategy", 4_i32);
+            }
+            self.model = Some(model);
         }
         result
     }
 
     /// 构造并求解 Phase I 辅助问题（所有真实列成本为 0，每行引入非负人工变量且成本为 1）。
     pub fn solve_phase1(&self) -> Result<Phase1State<I>, ResolutionError> {
-        let mut pb = ColProblem::new();
-        let mut total_rows = 0usize;
-
-        let mut p1_item_rows: AIndexMap<I, (Row, usize)> = AIndexMap::default();
-        for item in self.item_to_row.keys() {
-            let row = if self.strict_sink {
-                pb.add_row(0.0..=0.0)
-            } else {
-                pb.add_row(0.0..)
-            };
-            p1_item_rows.insert(item.clone(), (row, total_rows));
-            total_rows += 1;
-        }
-
-        let mut p1_target_rows: Vec<(Row, usize)> = Vec::with_capacity(self.targets.len());
-        for target in &self.targets {
-            let row = pb.add_row(target.constant..=target.constant);
-            p1_target_rows.push((row, total_rows));
-            total_rows += 1;
-        }
-
-        let collect_item_factors = |item: &I, sign: f64| -> Vec<(Row, f64)> {
-            if self.unconstrained.contains(item) {
-                return Vec::new();
-            }
-            if self.item_in_targets.contains(item) {
-                let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-                for (t_idx, target) in self.targets.iter().enumerate() {
-                    if let Some(&t_coef) = target.coefficients.get(item)
-                        && t_coef != 0.0
-                    {
-                        let (row, r_idx) = p1_target_rows[t_idx];
-                        let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                        entry.1 += sign * t_coef;
-                    }
-                }
-                acc.into_values().filter(|(_, v)| *v != 0.0).collect()
-            } else if let Some(&(row, _)) = p1_item_rows.get(item) {
-                vec![(row, sign)]
-            } else {
-                Vec::new()
-            }
-        };
-
-        // 1) 真实列：成本全部为 0
-        for item in self.sources.keys() {
-            pb.add_column(0.0, 0.0.., collect_item_factors(item, 1.0));
-        }
-        for item in self.sinks.keys() {
-            pb.add_column(0.0, 0.0.., collect_item_factors(item, -1.0));
-        }
-        for stored in &self.flows {
-            let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-            for (item, &coef) in &stored.coefficients {
-                if coef == 0.0 || self.unconstrained.contains(item) {
-                    continue;
-                }
-                if self.item_in_targets.contains(item) {
-                    for (t_idx, target) in self.targets.iter().enumerate() {
-                        if let Some(&t_coef) = target.coefficients.get(item)
-                            && t_coef != 0.0
-                        {
-                            let (row, r_idx) = p1_target_rows[t_idx];
-                            let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                            entry.1 += t_coef * coef;
-                        }
-                    }
-                } else if let Some(&(row, r_idx)) = p1_item_rows.get(item) {
-                    let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                    entry.1 += coef;
-                }
-            }
-            let factors: Vec<(Row, f64)> = acc.into_values().filter(|(_, v)| *v != 0.0).collect();
-            pb.add_column(0.0, 0.0.., factors);
-        }
-
-        // 2) 人工变量：成本全部为 1.0
-        for &(row, _) in p1_item_rows.values() {
+        let mut pb = self.problem.clone();
+        for &(row, _) in self.item_to_row.values() {
             pb.add_column(1.0, 0.0.., [(row, 1.0)]);
             if self.strict_sink {
                 pb.add_column(1.0, 0.0.., [(row, -1.0)]);
             }
         }
-        for &(row, _) in &p1_target_rows {
+        for &(row, _) in &self.target_rows {
             pb.add_column(1.0, 0.0.., [(row, 1.0)]);
             pb.add_column(1.0, 0.0.., [(row, -1.0)]);
         }
@@ -557,7 +439,41 @@ where
             .try_optimise(Sense::Minimise)
             .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I init failed: {e:?}")))?;
         model.make_quiet();
-        let solved = model.try_solve().map_err(|e| ResolutionError::Str(format!("HiGHS solve error: {e:?}")))?;
+        let real_cols = self.num_cols();
+        if real_cols > 0 {
+            let zero_costs = vec![0.0; real_cols];
+            // SAFETY: the exclusive model handle is live, both endpoints are inclusive,
+            // and zero_costs contains one value for each real (non-artificial) column.
+            let last = (real_cols - 1)
+                .try_into()
+                .map_err(|_| ResolutionError::Str("too many HiGHS columns".into()))?;
+            let status = unsafe {
+                highs_sys::Highs_changeColsCostByRange(
+                    model.as_mut_ptr(),
+                    0,
+                    last,
+                    zero_costs.as_ptr(),
+                )
+            };
+            if status != highs_sys::STATUS_OK {
+                return Err(ResolutionError::Str(format!(
+                    "HiGHS Phase I zero costs: {status}"
+                )));
+            }
+        }
+        // 先跑对偶单纯形以获得稀疏 Farkas 对偶射线；若进入零成本可行区退化卡顿（>0.25s），保留当前基切到原始单纯形。
+        let _ = model.try_set_option("time_limit", 0.25_f64);
+        let mut solved = model
+            .try_solve()
+            .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I: {e:?}")))?;
+        if solved.status() == HighsModelStatus::ReachedTimeLimit {
+            let mut model = Model::from(solved);
+            let _ = model.try_set_option("simplex_strategy", 4_i32);
+            let _ = model.try_set_option("time_limit", f64::INFINITY);
+            solved = model
+                .try_solve()
+                .map_err(|e| ResolutionError::Str(format!("HiGHS Phase I: {e:?}")))?;
+        }
         if solved.status() != HighsModelStatus::Optimal {
             return Err(ResolutionError::Str(format!(
                 "HiGHS Phase I unexpected status: {:?}",
@@ -566,31 +482,9 @@ where
         }
         let artificial_sum = solved.objective_value();
         let sol = solved.get_solution();
-        let row_duals = sol.dual_rows();
-
-        let mut effective_duals: AIndexMap<I, f64> = AIndexMap::default();
-        for (item, &(_, r_idx)) in &p1_item_rows {
-            let d = row_duals.get(r_idx).copied().unwrap_or(0.0);
-            if d != 0.0 {
-                effective_duals.insert(item.clone(), d);
-            }
-        }
-        for (t_idx, target) in self.targets.iter().enumerate() {
-            let (_, r_idx) = p1_target_rows[t_idx];
-            let td = row_duals.get(r_idx).copied().unwrap_or(0.0);
-            if td == 0.0 {
-                continue;
-            }
-            for (item, &t_coef) in &target.coefficients {
-                if t_coef != 0.0 {
-                    *effective_duals.entry(item.clone()).or_insert(0.0) += t_coef * td;
-                }
-            }
-        }
-
         Ok(Phase1State {
             artificial_sum,
-            effective_duals,
+            effective_duals: self.extract_effective_duals(sol.dual_rows()),
         })
     }
 
@@ -669,6 +563,40 @@ mod tests {
     }
 
     #[test]
+    fn fresh_presolve_preserves_duals_of_rows_discovered_after_targets() {
+        let flows = [(1, ([("target", 1.0)].into_iter().collect(), 20.0))]
+            .into_iter()
+            .collect();
+        let target = [("target", 1.0)].into_iter().collect();
+        let data = SolverData::new_simple(target, flows);
+        let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+        master.set_prefer_fresh_presolve(true);
+        master.add_flow(
+            2,
+            [("new", -1.0), ("target", 1.0)].into_iter().collect(),
+            3.0,
+        );
+        master.add_flow(3, [("new", 1.0)].into_iter().collect(), 2.0);
+
+        for fresh in [true, false] {
+            master.set_prefer_fresh_presolve(fresh);
+            let MasterSolveState::Optimal {
+                cost,
+                effective_duals,
+                primal_flows,
+                ..
+            } = master.solve_phase2().unwrap()
+            else {
+                panic!("expected an optimum")
+            };
+            assert!((cost - 5.0).abs() < 1e-9);
+            assert!((effective_duals["target"] - 5.0).abs() < 1e-9);
+            assert!((effective_duals["new"] - 2.0).abs() < 1e-9);
+            assert!((primal_flows[&2] - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn phase1_recovers_missing_quality_tier_like_1000_percent_mod() {
         let mut flows: AIndexMap<u32, (Flow<&'static str>, f64)> = AIndexMap::default();
         let mut empty_slot: Flow<&'static str> = AIndexMap::default();
@@ -702,7 +630,10 @@ mod tests {
         let y_raw = p1.effective_duals.get(&"raw").copied().unwrap_or(0.0);
         let y_c = p1.effective_duals.get(&"C").copied().unwrap_or(0.0);
         let rc_p1 = 0.0 - (y_b * 0.1 + y_c * 0.9 + y_raw * (-1.0));
-        assert!(rc_p1 < -1e-6, "Phase I reduced cost should be negative: {rc_p1}");
+        assert!(
+            rc_p1 < -1e-6,
+            "Phase I reduced cost should be negative: {rc_p1}"
+        );
 
         let mut mixed: Flow<&'static str> = AIndexMap::default();
         mixed.insert("raw", -1.0);
@@ -718,5 +649,50 @@ mod tests {
             panic!("expected Optimal");
         };
         assert!((cost - 20.0).abs() < 1e-9, "cost={cost}");
+    }
+
+    #[test]
+    fn useful_rows_skips_surplus_only_rows_and_preserves_optimum() {
+        let mut flows: AIndexMap<u32, (Flow<&'static str>, f64)> = AIndexMap::default();
+        flows.insert(
+            1,
+            (
+                [("raw", -1.0), ("target", 1.0), ("unused_byproduct", 5.0)]
+                    .into_iter()
+                    .collect(),
+                4.0,
+            ),
+        );
+        let mut data = SolverData::new_simple([("target", 1.0)].into_iter().collect(), flows);
+        data.sources.insert("raw", 2.0);
+        data.strict_source = true;
+        data.strict_sink = false;
+
+        let useful: AIndexSet<&'static str> = ["target", "raw"].into_iter().collect();
+        let mut master =
+            HighsColumnGenMaster::from_seed_with_useful_rows(&data, Some(useful)).unwrap();
+        // 仅保留 raw + target 两行，跳过 unused_byproduct 纯盈余行
+        assert_eq!(master.num_rows(), 2);
+
+        master.add_flow(
+            2,
+            [("raw", -1.0), ("target", 1.0), ("another_unused", 3.0)]
+                .into_iter()
+                .collect(),
+            1.0,
+        );
+        assert_eq!(master.num_rows(), 2);
+
+        let MasterSolveState::Optimal {
+            cost,
+            effective_duals,
+            ..
+        } = master.solve_phase2().unwrap()
+        else {
+            panic!("expected Optimal");
+        };
+        assert!((cost - 3.0).abs() < 1e-9, "cost={cost}");
+        assert!((effective_duals["target"] - 3.0).abs() < 1e-9);
+        assert!((effective_duals["raw"] - 2.0).abs() < 1e-9);
     }
 }

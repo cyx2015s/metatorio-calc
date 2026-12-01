@@ -2105,8 +2105,9 @@ pub fn add_conversion_flows(
         aux += 1;
     };
 
-    // 温度区间子类型 + 定点温度互转
-    let mut fluid_temps: HashMap<String, Vec<[i32; 2]>> = HashMap::new();
+    // 温度区间子类型 + 定点温度互转（BTreeMap 保证辅助转换列顺序跨进程确定）
+    let mut fluid_temps: std::collections::BTreeMap<String, Vec<[i32; 2]>> =
+        std::collections::BTreeMap::new();
     for key in seen.keys() {
         if let DualVar::Fluid { name, temperature } = key {
             let list = fluid_temps.entry(name.clone()).or_default();

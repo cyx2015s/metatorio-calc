@@ -2785,6 +2785,7 @@ dependencies = [
  "metatorio-core",
  "metatorio-data",
  "metatorio-solver",
+ "rayon",
  "schemars 1.2.3",
  "serde",
  "serde_json",

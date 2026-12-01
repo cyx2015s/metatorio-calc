@@ -20,6 +20,9 @@ use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
+// All three comparisons switch the same process-wide planner setting.
+static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn load_real_store() -> PrototypeStore {
     let dump_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
     let raw = std::fs::read(dump_path).expect("读取 assets/data-raw-dump.json 失败");
@@ -197,6 +200,8 @@ fn run_one(
         rel_diff.map(|d| format!("{d:.2e}")).unwrap_or_else(|| "N/A".into()),
     );
 
+    assert!(full_cost.is_some(), "[{label}] full enumeration must solve");
+    assert!(cg_cost.is_some(), "[{label}] column generation must solve");
     if let (Some(fc), Some(cc)) = (full_cost, cg_cost) {
         let diff = (cc - fc).abs() / fc.abs().max(1.0);
         assert!(
@@ -208,6 +213,7 @@ fn run_one(
 
 #[test]
 fn benchmark_quality_tiers_real_dump() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let store = load_real_store();
 
     let beacon_speed_8 = AutoBeaconPlan {
@@ -422,6 +428,7 @@ fn run_one_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) {
 #[test]
 fn benchmark_universe_em_science_real_dump() {
     use metatorio_core::Location;
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let store = load_real_store();
     println!("\n=== Real Space Age UNIVERSE Factory Benchmark: EM Science (6 Locations) ===");
     for quality in ["normal", "rare", "legendary"] {
@@ -440,6 +447,7 @@ fn benchmark_universe_em_science_real_dump() {
 #[test]
 fn benchmark_universe_quantum_processor_real_dump() {
     use metatorio_core::Location;
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let store = load_real_store();
     println!("\n=== Real Space Age UNIVERSE Factory Benchmark: Quantum Processor (6 Locations) ===");
     for quality in ["normal", "rare", "legendary"] {
