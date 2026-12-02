@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY};
-use metatorio_data::EntityComponent;
+pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::beacon_strategy::{BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots};
 use metatorio_runtime::document::FactoryDocument;
 use metatorio_runtime::solve::SolveStatus;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub struct BranchSpec {
     pub machine_quality: String,
     /// Exact LP solved continuous machine count.
     pub exact_machines: f64,
-    /// Integer machine count placed in the blueprint (`ceil(exact_machines)`).
+    /// Physical machines needed for this branch at its assigned rate.
     pub machine_count: usize,
     /// Machine footprint in tiles `(width, height)` from `PrototypeStore`.
     pub footprint: (i32, i32),
@@ -57,8 +58,16 @@ pub struct BranchBeaconSpec {
     pub beacon: String,
     pub quality: String,
     pub count_per_machine: usize,
+    #[serde(default)]
+    pub geometry: Option<ResolvedBeaconGeometry>,
+    #[serde(default = "default_beacon_share")]
+    pub share: f64,
     /// Modules per beacon (flattened to `<= beacon_slots`): `(module_name, quality)`.
     pub modules_per_beacon: Vec<(String, String)>,
+}
+
+fn default_beacon_share() -> f64 {
+    1.0
 }
 
 /// Record of a terrain-dependent or non-bus mechanic converted into an implicit external input.
@@ -104,12 +113,16 @@ pub struct BusPlan {
 #[derive(Debug)]
 pub enum ExtractError {
     NotSolved(String),
+    InvalidBeltSpeed,
     NoPlaceableBranches,
+    UnsupportedBeacon(String),
 }
 
 impl std::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnsupportedBeacon(recipe) => write!(f, "cannot realize the solved beacon count, sharing or module loadout for recipe `{recipe}`"),
+            Self::InvalidBeltSpeed => write!(f, "belt throughput must be finite and positive"),
             Self::NotSolved(msg) => write!(f, "factory is not solved: {msg}"),
             Self::NoPlaceableBranches => {
                 write!(f, "solved factory contains no placeable recipe branches")
@@ -126,24 +139,6 @@ pub fn item_bus_key(id: &IdWithQuality) -> String {
         id.id.clone()
     } else {
         format!("{}@{}", id.id, id.quality)
-    }
-}
-
-/// Read integer tile footprint `(width, height)` for an entity from `PrototypeStore`.
-pub fn entity_tile_footprint(store: &PrototypeStore, name: &str) -> (i32, i32) {
-    if let Some(record) = store.entity(name)
-        && let Some(entity) = record.component::<EntityComponent>()
-        && let Some(cb) = &entity.collision_box
-    {
-        let w = (cb.1.0 - cb.0.0).ceil().max(1.0) as i32;
-        let h = (cb.1.1 - cb.0.1).ceil().max(1.0) as i32;
-        return (w, h);
-    }
-    match name {
-        "oil-refinery" | "foundry" | "cryogenic-plant" => (5, 5),
-        "electromagnetic-plant" | "big-mining-drill" => (4, 4),
-        "stone-furnace" | "steel-furnace" | "substation" => (2, 2),
-        _ => (3, 3),
     }
 }
 
@@ -172,7 +167,7 @@ fn mechanic_kind_label(m: &Mechanic) -> &'static str {
 
 /// Split any branch whose single-belt item input or total item output exceeds `belt_speed`
 /// into `k` parallel sub-branches so every sub-branch fits within 1 belt of throughput.
-fn split_high_throughput_branches(
+pub(crate) fn split_high_throughput_branches(
     branches: Vec<BranchSpec>,
     proto_meta: &FluidPortRegistry,
     belt_speed: f64,
@@ -181,16 +176,32 @@ fn split_high_throughput_branches(
     const WINDOW_SEC: f64 = 2.0; // 2-second belt smoothing window
     let mut out = Vec::new();
     for b in branches {
-        let max_in = b
+        // P1 #2: Account for actual physical per-input belt capacity:
+        // - Beaconed branches with >=2 inputs share ONE West belt (2 half-lanes -> 0.5 * belt_speed each).
+        // - Branches with >=4 inputs share ONE East far belt for inputs 2 & 3 (0.5 * belt_speed each).
+        let lane_share_west = b.beacon.is_some() && b.item_inputs.len() >= 2;
+        let lane_share_east = b.item_inputs.len() >= 4;
+        let in_splits = b
             .item_inputs
             .iter()
-            .map(|(_, r)| *r)
-            .fold(0.0f64, f64::max);
+            .enumerate()
+            .map(|(idx, (_, r))| {
+                let eff_cap = if (lane_share_west && idx < 2) || (lane_share_east && (2..4).contains(&idx)) {
+                    belt_speed * 0.5
+                } else {
+                    belt_speed
+                };
+                (*r / eff_cap).ceil() as usize
+            })
+            .max()
+            .unwrap_or(1);
         let sum_out: f64 = b.item_outputs.iter().map(|(_, r)| *r).sum();
-        let in_splits = (max_in / belt_speed).ceil() as usize;
 
         // Exact mu + z * sigma <= belt_speed check using prototype per-craft variance!
-        let mut out_splits = (sum_out / belt_speed).ceil().max(1.0) as usize;
+        // All inserters in a single machine column unload onto the same belt lane.
+        // A direct-drop chute can also concentrate output on one lane.
+        let output_capacity = belt_speed * 0.5;
+        let mut out_splits = (sum_out / output_capacity).ceil().max(1.0) as usize;
         if let Some(stats) = proto_meta.recipe_output_stats(&b.recipe)
             && stats.mean_per_craft > 1e-9
             && stats.var_per_craft > 1e-9
@@ -201,29 +212,23 @@ fn split_high_throughput_branches(
                 let sub_mean = sum_out / k;
                 let sub_crafts = crafts_per_sec / k;
                 let sub_sigma = ((sub_crafts * stats.var_per_craft) / WINDOW_SEC).sqrt();
-                if sub_mean + Z_SIGMA * sub_sigma <= belt_speed {
+                if sub_mean + Z_SIGMA * sub_sigma <= output_capacity {
                     break;
                 }
                 out_splits += 1;
             }
         }
 
-        let splits = in_splits
-            .max(out_splits)
-            .max(1)
-            .min(b.machine_count.max(1));
-        if splits <= 1 {
+        let splits = in_splits.max(out_splits).max(1);
+        if splits == 1 {
             out.push(b);
             continue;
         }
-        let base_m = b.machine_count / splits;
-        let rem_m = b.machine_count % splits;
-        for s in 0..splits {
-            let m_cnt = base_m + usize::from(s < rem_m);
-            let frac = m_cnt as f64 / b.machine_count as f64;
+        let frac = 1.0 / splits as f64;
+        for _ in 0..splits {
             let mut sub = b.clone();
-            sub.machine_count = m_cnt;
-            sub.exact_machines = b.exact_machines * frac;
+            sub.exact_machines *= frac;
+            sub.machine_count = (sub.exact_machines - 1e-9).ceil().max(1.0) as usize;
             sub.item_inputs = b
                 .item_inputs
                 .iter()
@@ -263,6 +268,7 @@ pub fn extract_bus_plan(
         return Err(ExtractError::NotSolved(format!("{status:?}")));
     };
 
+    if !belt_speed.is_finite() || belt_speed <= 0.0 { return Err(ExtractError::InvalidBeltSpeed); }
     let ctx = Context::new(store, game);
     let entry_by_id: BTreeMap<_, _> = factory
         .mechanics
@@ -311,14 +317,19 @@ pub fn extract_bus_plan(
             continue;
         };
 
-        let expansion = metatorio_core::expand::expand([(0usize, mechanic)], &ctx);
+        let flows: Vec<_> = match mechanic {
+            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, &ctx)
+                .map(|(inputs, products)| vec![inputs, products]).unwrap_or_default(),
+            _ => metatorio_core::expand::expand([((), mechanic)], &ctx)
+                .variables.into_iter().map(|v| v.flow).collect(),
+        };
         let mut item_inputs = Vec::new();
         let mut item_outputs = Vec::new();
         let mut fluid_inputs = Vec::new();
         let mut fluid_outputs = Vec::new();
 
-        for var in &expansion.variables {
-            for (dual, &rate_per_machine) in &var.flow {
+        for flow in &flows {
+            for (dual, &rate_per_machine) in flow {
                 let total_rate = rate_per_machine * sol.amount;
                 if total_rate.abs() <= 1e-12 {
                     continue;
@@ -374,33 +385,35 @@ pub fn extract_bus_plan(
                     .map(|m| (m.id.clone(), m.quality.clone()))
                     .collect();
 
-                let beacon = rm
-                    .module_config
-                    .beacons
-                    .iter()
-                    .find(|b| b.count > 0)
-                    .map(|bc| {
-                        let per_beacon_count = bc.count.max(1);
-                        let mut modules_per_beacon = Vec::new();
-                        for (m, total_cnt) in &bc.modules {
-                            let per_b = (*total_cnt + per_beacon_count - 1) / per_beacon_count;
-                            for _ in 0..per_b {
-                                modules_per_beacon.push((m.id.clone(), m.quality.clone()));
-                            }
+                let mut towers = rm.module_config.beacons.iter().filter(|b| b.count > 0);
+                let beacon = if let Some(bc) = towers.next() {
+                    let unsupported = || ExtractError::UnsupportedBeacon(rm.recipe.id.clone());
+                    if towers.next().is_some() {
+                        return Err(unsupported());
+                    }
+                    let recipe = store.get(metatorio_data::store::PrototypeGroup::Recipe, &rm.recipe.id)
+                        .and_then(|r| r.component::<metatorio_data::RecipeComponent>());
+                    let geometry = BeaconRow::for_recipe(store, &rm.machine.id, &bc.beacon, recipe)
+                        .for_config(bc.count, bc.share).ok_or_else(unsupported)?;
+                    let slots = effective_beacon_module_slots(store, &bc.beacon);
+                    let mut modules_per_beacon = Vec::new();
+                    for (module, count) in &bc.modules {
+                        let per_tower = count / bc.count;
+                        if count % bc.count != 0 || per_tower > slots - modules_per_beacon.len() {
+                            return Err(unsupported());
                         }
-                        let max_slots = store
-                            .entity(&bc.beacon.id)
-                            .and_then(|r| r.component::<metatorio_data::BeaconComponent>())
-                            .map(|b| b.module_slots as usize)
-                            .unwrap_or(2);
-                        modules_per_beacon.truncate(max_slots);
-                        BranchBeaconSpec {
-                            beacon: bc.beacon.id.clone(),
-                            quality: bc.beacon.quality.clone(),
-                            count_per_machine: bc.count,
-                            modules_per_beacon,
-                        }
-                    });
+                        modules_per_beacon.extend(std::iter::repeat_n(
+                            (module.id.clone(), module.quality.clone()), per_tower));
+                    }
+                    Some(BranchBeaconSpec {
+                        beacon: bc.beacon.id.clone(),
+                        quality: bc.beacon.quality.clone(),
+                        count_per_machine: bc.count,
+                        share: bc.share,
+                        geometry: Some(geometry),
+                        modules_per_beacon,
+                    })
+                } else { None };
 
                 raw_branches.push(BranchSpec {
                     index: 0,

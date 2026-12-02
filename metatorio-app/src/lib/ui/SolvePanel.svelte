@@ -10,6 +10,7 @@
     RuntimeDiagnostic,
     SolveResult,
     UniverseSolveResult,
+    BlueprintExportResult,
   } from "$lib/runtime/types";
   import BuildingSummary, {
     aggregateBomBucket,
@@ -60,6 +61,38 @@
 
   let activeTab = $state<"flows" | "bom">("flows");
   let showResiduals = $state(false);
+  let bpOpen = $state(false);
+  let bpLoading = $state(false);
+  let bpError = $state<string | null>(null);
+  let bpResult = $state<BlueprintExportResult | null>(null);
+  let bpBeltTier = $state<"yellow" | "red" | "blue" | "turbo">("blue");
+  let bpStackSize = $state(1);
+  let bpCopied = $state(false);
+
+  async function runGenerateBlueprint() {
+    bpOpen = true;
+    bpLoading = true;
+    bpError = null;
+    bpCopied = false;
+    try {
+      bpResult = await runtime.generateSelectedFactoryBlueprint(bpBeltTier, bpStackSize);
+    } catch (e) {
+      bpResult = null;
+      bpError = e instanceof Error ? e.message : String(e);
+    } finally {
+      bpLoading = false;
+    }
+  }
+
+  async function copyBlueprintString() {
+    if (!bpResult) return;
+    try {
+      await navigator.clipboard.writeText(bpResult.blueprint_string);
+      bpCopied = true;
+    } catch {
+      bpCopied = false;
+    }
+  }
   let groupOpen = $state({
     inputs: true,
     outputs: true,
@@ -308,9 +341,22 @@
 <section class="panel solve-panel">
   <div class="solve-head">
     <div class="title">求解结果</div>
-    <span class="chip" class:ok={solved} class:warn={!!error || !!failed || !!ordinaryFailure || busy}>
-      {busy ? "求解中" : solved ? "已求解" : failed || ordinaryFailure ? "未求解" : "待求解"}
-    </span>
+    <div class="solve-head-right">
+      {#if status && !located}
+        <button
+          type="button"
+          class="bp-trigger-btn"
+          disabled={busy || bpLoading}
+          title="为当前已求解工厂生成 Factorio 2.1 主总线蓝图"
+          onclick={() => void runGenerateBlueprint()}
+        >
+          {bpLoading ? "生成中…" : "生成蓝图"}
+        </button>
+      {/if}
+      <span class="chip" class:ok={solved} class:warn={!!error || !!failed || !!ordinaryFailure || busy}>
+        {busy ? "求解中" : solved ? "已求解" : failed || ordinaryFailure ? "未求解" : "待求解"}
+      </span>
+    </div>
   </div>
 
   {#if error}
@@ -478,6 +524,62 @@
     <div class="empty-hint">改动目标或机制后会自动重新求解。</div>
   {/if}
 </section>
+
+
+{#if bpOpen}
+  <div class="bp-backdrop" role="dialog" aria-modal="true" aria-label="生成 Factorio 2.1 蓝图">
+    <div class="bp-modal">
+      <div class="bp-modal-head">
+        <strong>Factorio 2.1 主总线蓝图</strong>
+        <button type="button" class="bp-close" onclick={() => (bpOpen = false)}>×</button>
+      </div>
+      <div class="bp-controls">
+        <label>
+          传送带等级
+          <select bind:value={bpBeltTier}>
+            <option value="yellow">黄带 (15/s)</option>
+            <option value="red">红带 (30/s)</option>
+            <option value="blue">蓝带 (45/s)</option>
+            <option value="turbo">绿带 Turbo (60/s)</option>
+          </select>
+        </label>
+        <label>
+          堆叠层数
+          <input type="number" min="1" max="4" step="1" bind:value={bpStackSize} />
+        </label>
+        <button type="button" class="bp-action" disabled={bpLoading} onclick={() => void runGenerateBlueprint()}>
+          {bpLoading ? "生成中…" : "重新生成"}
+        </button>
+      </div>
+      {#if bpError}
+        <p class="bp-err" role="alert">{bpError}</p>
+      {:else if bpResult}
+        <div class="bp-stats">
+          <span>实体: <b>{bpResult.total_entities}</b></span>
+          <span>机器: <b>{bpResult.total_machines}</b></span>
+          <span>插件塔: <b>{bpResult.total_beacons}</b></span>
+          <span>总线: <b>{bpResult.bus_item_rows} 物品 + {bpResult.bus_fluid_rows} 流体</b></span>
+          <span class:ok={bpResult.verification_passed} class:warn={!bpResult.verification_passed}>
+            校验: {bpResult.verification_passed ? "通过" : "存在异常"} ({bpResult.verification_summary})
+          </span>
+        </div>
+        {#if bpResult.warnings.length > 0}
+          <ul class="bp-warnings">
+            {#each bpResult.warnings as w (w)}
+              <li>{w}</li>
+            {/each}
+          </ul>
+        {/if}
+        <textarea class="bp-text mono" readonly rows="5" value={bpResult.blueprint_string}></textarea>
+        <div class="bp-footer">
+          <button type="button" class="bp-action primary" onclick={() => void copyBlueprintString()}>
+            {bpCopied ? "已复制到剪贴板" : "复制蓝图字符串"}
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   .panel {
@@ -754,4 +856,51 @@
     padding: 16px 0;
     text-align: center;
   }
+
+  .solve-head-right { display: flex; align-items: center; gap: 6px; }
+  .bp-trigger-btn {
+    padding: 2px 8px;
+    font-size: 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-line);
+    background: var(--panel-elev);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .bp-trigger-btn:hover:not(:disabled) { border-color: var(--accent); }
+  .bp-backdrop {
+    position: fixed; inset: 0; z-index: 60;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+  }
+  .bp-modal {
+    width: min(560px, 100%);
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    display: grid; gap: 10px;
+  }
+  .bp-modal-head { display: flex; justify-content: space-between; align-items: center; }
+  .bp-close { background: transparent; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
+  .bp-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; font-size: 11.5px; }
+  .bp-controls label { display: grid; gap: 4px; }
+  .bp-controls input[type="number"] { width: 56px; }
+  .bp-stats { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 11px; color: var(--muted); }
+  .bp-warnings { margin: 0; padding-left: 16px; font-size: 11px; color: var(--muted); }
+  .bp-text {
+    width: 100%; resize: vertical; padding: 8px;
+    background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    font-size: 10.5px;
+  }
+  .bp-footer { display: flex; justify-content: flex-end; gap: 8px; }
+  .bp-action {
+    padding: 5px 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--line-strong); background: var(--panel-elev); color: var(--text); cursor: pointer;
+  }
+  .bp-action.primary { border-color: var(--accent); }
+  .bp-err { margin: 0; color: var(--danger); font-size: 11.5px; }
+
 </style>

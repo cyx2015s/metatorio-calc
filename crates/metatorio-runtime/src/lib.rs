@@ -11,6 +11,7 @@
 //! - **结构化诊断**：产出带实体身份标识、便于机器消费与人类排错的高内聚 [`Diagnostic`] 结构。
 
 pub mod auto_plan;
+pub mod beacon_strategy;
 #[cfg(feature = "highs")]
 pub mod column_gen;
 pub mod diagnostic;
@@ -27,7 +28,7 @@ pub mod validate;
 
 pub use diagnostic::Diagnostic;
 pub use document::{
-    AppDocument, AutoBeaconPlan, DOCUMENT_SCHEMA_VERSION, ExternalInput, FactoryDocument,
+    AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, DOCUMENT_SCHEMA_VERSION, ExternalInput, FactoryDocument,
     FactorySettings, FlowTarget, InfiniteTechLevel, LocatedTarget, MechanicEntry, MechanicKind,
     Milestone, PlanningPreferences, ProjectDocument, ProjectSettings, RecipeProductivity,
     TargetExpression, TargetTerm, TimeScale, UniverseDocument, UniverseMechanicEntry,

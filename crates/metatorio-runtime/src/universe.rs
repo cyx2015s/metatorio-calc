@@ -236,7 +236,10 @@ pub fn expand_located_mechanic_with_costs(
                 metatorio_core::expand::expand([(0usize, &local.mechanic)], &context)
                     .variables
                     .into_iter()
-                    .map(|v| (locate_flow(&local.location, v.flow), v.cost))
+                    .map(|v| {
+                        let pen = crate::solve::recipe_item_flow_penalty(&local.mechanic, &v.flow, costs);
+                        (locate_flow(&local.location, v.flow), v.cost + pen)
+                    })
                     .collect(),
             )
         }
@@ -440,7 +443,14 @@ pub(crate) fn build_universe_problem(
                 metatorio_core::expand::expand([(0usize, &local.mechanic)], &context)
                     .variables
                     .into_iter()
-                    .map(|v| (locate_flow(&local.location, v.flow), v.cost))
+                    .map(|v| {
+                        let pen = crate::solve::recipe_item_flow_penalty(
+                            &local.mechanic,
+                            &v.flow,
+                            &project.settings.orbital_transport_costs,
+                        );
+                        (locate_flow(&local.location, v.flow), v.cost + pen)
+                    })
                     .collect::<Vec<_>>()
             }
             _ => expand_located_mechanic_with_costs(

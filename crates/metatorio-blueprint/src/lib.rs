@@ -73,7 +73,7 @@ pub fn build_factory_blueprint(
             .map_err(BlueprintPipelineError::Layout)?;
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
-    let verification = verify_blueprint(&blueprint, options);
+    let verification = verify::verify_layout(&blueprint, options, Some((&plan, &layout_report)));
     Ok(GeneratedBlueprint {
         plan,
         blueprint,
@@ -82,3 +82,6 @@ pub fn build_factory_blueprint(
         verification,
     })
 }
+
+#[cfg(test)]
+mod tests;

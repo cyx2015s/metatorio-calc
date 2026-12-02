@@ -3286,6 +3286,125 @@ pub struct ProjectFileOpen {
 
 /// GUI 与消息共用的工程文件打开入口：绝不覆盖无关未保存项目的保存路径，
 /// 重复打开同一文件时也不丢弃内存中的未保存编辑。
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintExportResult {
+    pub blueprint_string: String,
+    pub label: String,
+    pub total_entities: usize,
+    pub total_machines: usize,
+    pub total_beacons: usize,
+    pub total_poles: usize,
+    pub bus_item_rows: usize,
+    pub bus_fluid_rows: usize,
+    pub verification_passed: bool,
+    pub verification_summary: String,
+    pub warnings: Vec<String>,
+}
+
+/// 为指定普通工厂生成 Factorio 2.1 主总线蓝图字符串与统计报告。
+pub async fn generate_factory_blueprint(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    factory: FactoryId,
+    belt_tier: Option<String>,
+    stack_size: Option<u32>,
+) -> Result<BlueprintExportResult, String> {
+    let state = host.state();
+    let snapshot = factory_snapshot(state, project, factory).await?;
+    let ctx_id = with_runtime(state, |runtime| {
+        Ok(snapshot
+            .project_doc
+            .context_id
+            .clone()
+            .or_else(|| runtime.active_context().map(str::to_string))
+            .unwrap_or_default())
+    })?;
+    let dump_path = context_dump_path(state, &ctx_id)?;
+
+    tokio::task::spawn_blocking(move || {
+        let raw = std::fs::read(&dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
+        let dump: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
+        let fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+
+        let solve_res = metatorio_runtime::solve::solve_snapshot(&snapshot)
+            .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
+        if !matches!(solve_res.status, metatorio_runtime::SolveStatus::Solved { .. }) {
+            return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
+        }
+
+        let tier = match belt_tier.as_deref().unwrap_or("blue") {
+            "yellow" => metatorio_blueprint::BeltTier::Yellow,
+            "red" => metatorio_blueprint::BeltTier::Red,
+            "turbo" => metatorio_blueprint::BeltTier::Turbo,
+            _ => metatorio_blueprint::BeltTier::Blue,
+        };
+        let stack = stack_size.unwrap_or(1).clamp(1, 4);
+        let options = metatorio_blueprint::LayoutOptions {
+            belt_tier: tier,
+            belt_spec: Some(metatorio_blueprint::BeltSpec::from_tier(tier).with_stack_size(stack)),
+            ..metatorio_blueprint::LayoutOptions::default()
+        };
+        let mut game = metatorio_runtime::solve::make_game_state(&snapshot.store, &snapshot.project_doc);
+        metatorio_runtime::solve::apply_environment_to_game_state(
+            &snapshot.store, &mut game, snapshot.factory_doc.settings.planet.as_deref(),
+            snapshot.factory_doc.settings.surface.as_deref(),
+        );
+        let generated = metatorio_blueprint::build_factory_blueprint(
+            &snapshot.factory_doc,
+            &solve_res.status,
+            &snapshot.store,
+            &fluid_ports,
+            &game,
+            &options,
+        )
+        .map_err(|e| format!("蓝图生成失败: {e}"))?;
+
+        let v = &generated.verification;
+        let verification_summary = format!(
+            "碰撞={} / 断电={} / 电网连通分量={} / 机械臂异常={} / 地下带异常={} / 信标覆盖异常={}",
+            v.tile_collisions.len(),
+            v.unpowered_entities.len(),
+            v.power_grid_components,
+            v.invalid_inserters.len(),
+            v.unpaired_undergrounds.len(),
+            v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
+        );
+        let mut warnings = Vec::new();
+        if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
+            warnings.push(format!(
+                "含溢流东端出口：{} 种物品、{} 种流体",
+                generated.plan.overflow_items.len(),
+                generated.plan.overflow_fluids.len()
+            ));
+        }
+        if !generated.plan.converted_terrain_mechanics.is_empty() {
+            warnings.push(format!(
+                "已自动将 {} 项地形/采矿/种植机制转为总线接口",
+                generated.plan.converted_terrain_mechanics.len()
+            ));
+        }
+
+        Ok(BlueprintExportResult {
+            blueprint_string: generated.blueprint_string,
+            label: generated.layout_report.label,
+            total_entities: generated.layout_report.total_entities,
+            total_machines: generated.layout_report.total_machines,
+            total_beacons: generated.layout_report.total_beacons,
+            total_poles: generated.layout_report.total_poles,
+            bus_item_rows: generated.plan.bus_opt.packed_item_rows,
+            bus_fluid_rows: generated.plan.bus_opt.packed_fluid_rows,
+            verification_passed: v.passed,
+            verification_summary,
+            warnings,
+        })
+    })
+    .await
+    .map_err(|e| format!("蓝图生成线程异常: {e}"))?
+}
+
 pub async fn open_project_file(
     host: &Arc<dyn Host>,
     path: String,

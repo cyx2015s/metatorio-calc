@@ -258,18 +258,20 @@ pub fn build_optimized_bus_tracks(
         let mut first_touch: Option<usize> = if ext > 1e-6 { Some(0) } else { None };
         let mut last_touch: Option<usize> = first_touch;
 
+        let mut peak_feedback = 0.0_f64;
         for (pos, b) in branches.iter().enumerate() {
             cuts.push(net);
             let mut touched = false;
-            for (k, r) in &b.item_outputs {
-                if k == item {
-                    net += *r;
-                    touched = true;
-                }
-            }
             for (k, r) in &b.item_inputs {
                 if k == item {
                     net -= *r;
+                    touched = true;
+                }
+            }
+            peak_feedback = peak_feedback.max(-net);
+            for (k, r) in &b.item_outputs {
+                if k == item {
+                    net += *r;
                     touched = true;
                 }
             }
@@ -285,7 +287,7 @@ pub fn build_optimized_bus_tracks(
         }
 
         let peak_east = cuts.iter().copied().fold(0.0f64, |acc, v| acc.max(v));
-        let peak_west = cuts.iter().copied().fold(0.0f64, |acc, v| acc.max(-v));
+        let peak_west = cuts.iter().copied().fold(peak_feedback, |acc, v| acc.max(-v));
         let east_lanes = if peak_east > 1e-6 {
             (peak_east / belt_speed).ceil().max(1.0) as usize
         } else {
@@ -304,32 +306,28 @@ pub fn build_optimized_bus_tracks(
         } else {
             east_lanes
         };
-        for _ in 0..eff_east {
+        for lane in 0..eff_east {
             let id = item_tracks.len();
             item_tracks.push(BusTrack {
                 track_id: id,
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::East.as_u8(),
-                rate_per_sec: if eff_east > 0 {
-                    peak_east / eff_east as f64
-                } else {
-                    0.0
-                },
+                rate_per_sec: (peak_east - lane as f64 * belt_speed).clamp(0.0, belt_speed),
                 physical_row: 0,
                 start_cut: range.0,
                 end_cut: range.1,
                 is_overflow: ovf > 1e-6,
             });
         }
-        for _ in 0..west_lanes {
+        for lane in 0..west_lanes {
             let id = item_tracks.len();
             item_tracks.push(BusTrack {
                 track_id: id,
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::West.as_u8(),
-                rate_per_sec: peak_west / west_lanes as f64,
+                rate_per_sec: (peak_west - lane as f64 * belt_speed).clamp(0.0, belt_speed),
                 physical_row: 0,
                 start_cut: range.0,
                 end_cut: range.1,

@@ -56,11 +56,14 @@ import {
   implicitSources,
   mechanicFlow,
   solveUniverse,
+  generateFactoryBlueprint,
   autoPlanUniverse,
 } from "./client";
 import type {
   Accessible,
   AutoPlanProgress,
+  BeaconLayoutStrategy,
+  BlueprintExportResult,
   AppDocument,
   AppMessage,
   CatalogIndex,
@@ -1581,6 +1584,24 @@ class RuntimeStore {
 
   async removeEnumeratedBeacon(index: number): Promise<void> {
     await this.planningMessage({ "remove-enumerated-beacon": { beacon: index } });
+  }
+
+  async setEnumeratedBeaconStrategy(index: number, strategy: BeaconLayoutStrategy): Promise<void> {
+    await this.planningMessage({
+      "set-enumerated-beacon-strategy": { beacon: index, strategy },
+    });
+  }
+
+  async generateSelectedFactoryBlueprint(
+    beltTier: string = "blue",
+    stackSize: number = 1,
+  ): Promise<BlueprintExportResult> {
+    const project = this.selectedProjectId;
+    const factory = this.selectedFactoryId;
+    if (project === null || factory === null) {
+      throw new Error("请先选择一个普通工厂后再生成蓝图。");
+    }
+    return generateFactoryBlueprint(project, factory, beltTier, stackSize);
   }
 
   /** 编辑枚举插件塔方案的插件配置（插件塔数量/共享/塔内插件等，完整 ModuleAction）。 */

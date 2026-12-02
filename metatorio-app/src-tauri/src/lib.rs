@@ -227,6 +227,26 @@ async fn auto_plan_universe(
     metatorio_shell::app::auto_plan_universe_offlock(&host, state, project, universe).await
 }
 
+
+#[tauri::command]
+#[specta::specta]
+async fn generate_factory_blueprint(
+    host: HostState<'_>,
+    project: ProjectId,
+    factory: FactoryId,
+    belt_tier: Option<String>,
+    stack_size: Option<u32>,
+) -> Result<metatorio_shell::app::BlueprintExportResult, String> {
+    metatorio_shell::app::generate_factory_blueprint(
+        &host_of(&host),
+        project,
+        factory,
+        belt_tier,
+        stack_size,
+    )
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn get_document(host: HostState<'_>) -> Result<AppDocument, String> {

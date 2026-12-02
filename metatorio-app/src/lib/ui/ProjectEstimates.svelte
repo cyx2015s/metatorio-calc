@@ -15,6 +15,7 @@
     { key: "rocket_export_per_kg", label: "火箭出口成本", unit: "每 kg 物品" },
     { key: "orbital_drop_per_stack", label: "轨道投送成本", unit: "每组物品" },
     { key: "orbital_drop_spoil_penalty", label: "变质额外成本系数", unit: "除以有效变质时间（tick）" },
+    { key: "item_flow_penalty_per_sec", label: "单机物品流速惩罚", unit: "每 物品/秒（输入+输出之和）" },
   ];
 
   async function save(action: ProjectAction) {

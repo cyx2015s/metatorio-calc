@@ -41,6 +41,9 @@ pub struct FluidPortRegistry {
     recipe_stats: HashMap<String, RecipeOutputStats>,
     spoil_ticks: HashMap<String, u64>,
     recipe_catalysts: HashMap<String, Vec<String>>,
+    recipe_fluid_catalysts: HashMap<String, Vec<String>>,
+    recipe_fluid_in_indices: HashMap<String, HashMap<String, usize>>,
+    recipe_fluid_out_indices: HashMap<String, HashMap<String, usize>>,
 }
 
 impl FluidPortRegistry {
@@ -171,39 +174,87 @@ impl FluidPortRegistry {
             }
         }
 
-        // Parse catalyst items (items present in BOTH ingredients and results, e.g. pentapod-egg, kovarex).
+        // Parse catalyst items/fluids AND exact `fluidbox_index` (1-indexed in Factorio 2.0/2.1, e.g. basic-oil-processing!).
         let mut recipe_catalysts = HashMap::new();
+        let mut recipe_fluid_catalysts = HashMap::new();
+        let mut recipe_fluid_in_indices = HashMap::new();
+        let mut recipe_fluid_out_indices = HashMap::new();
         if let Some(recipes) = dump.get("recipe").and_then(|v| v.as_object()) {
             for (rname, rproto) in recipes {
                 let mut ing_items = std::collections::HashSet::new();
+                let mut ing_fluids = std::collections::HashSet::new();
+                let mut f_in_map = HashMap::new();
+                let mut f_in_seq = 0usize;
                 if let Some(ings) = rproto.get("ingredients").and_then(|v| v.as_array()) {
                     for ing in ings {
-                        if ing.get("type").and_then(|v| v.as_str()).unwrap_or("item") == "item"
-                            && let Some(n) = ing.get("name").and_then(|v| v.as_str())
-                        {
-                            ing_items.insert(n.to_string());
+                        let ty = ing.get("type").and_then(|v| v.as_str()).unwrap_or("item");
+                        if let Some(n) = ing.get("name").and_then(|v| v.as_str()) {
+                            if ty == "item" {
+                                ing_items.insert(n.to_string());
+                            } else if ty == "fluid" {
+                                ing_fluids.insert(n.to_string());
+                                let fb_idx = ing
+                                    .get("fluidbox_index")
+                                    .and_then(|v| v.as_u64())
+                                    .map(|v| (v as usize).saturating_sub(1))
+                                    .unwrap_or(f_in_seq);
+                                f_in_map.insert(n.to_string(), fb_idx);
+                                f_in_seq += 1;
+                            }
                         }
                     }
                 }
                 let mut cats = Vec::new();
+                let mut f_cats = Vec::new();
+                let mut f_out_map = HashMap::new();
+                let mut f_out_seq = 0usize;
                 if let Some(results) = rproto.get("results").and_then(|v| v.as_array()) {
                     for res in results {
-                        if res.get("type").and_then(|v| v.as_str()).unwrap_or("item") == "item"
-                            && let Some(n) = res.get("name").and_then(|v| v.as_str())
-                            && ing_items.contains(n)
-                            && !cats.iter().any(|x| x == n)
-                        {
-                            cats.push(n.to_string());
+                        let ty = res.get("type").and_then(|v| v.as_str()).unwrap_or("item");
+                        if let Some(n) = res.get("name").and_then(|v| v.as_str()) {
+                            if ty == "item" {
+                                if ing_items.contains(n) && !cats.iter().any(|x| x == n) {
+                                    cats.push(n.to_string());
+                                }
+                            } else if ty == "fluid" {
+                                if ing_fluids.contains(n) && !f_cats.iter().any(|x| x == n) {
+                                    f_cats.push(n.to_string());
+                                }
+                                let fb_idx = res
+                                    .get("fluidbox_index")
+                                    .and_then(|v| v.as_u64())
+                                    .map(|v| (v as usize).saturating_sub(1))
+                                    .unwrap_or(f_out_seq);
+                                f_out_map.insert(n.to_string(), fb_idx);
+                                f_out_seq += 1;
+                            }
                         }
                     }
                 }
                 if !cats.is_empty() {
                     recipe_catalysts.insert(rname.clone(), cats);
                 }
+                if !f_cats.is_empty() {
+                    recipe_fluid_catalysts.insert(rname.clone(), f_cats);
+                }
+                if !f_in_map.is_empty() {
+                    recipe_fluid_in_indices.insert(rname.clone(), f_in_map);
+                }
+                if !f_out_map.is_empty() {
+                    recipe_fluid_out_indices.insert(rname.clone(), f_out_map);
+                }
             }
         }
 
-        Self { ports, recipe_stats, spoil_ticks, recipe_catalysts }
+        Self {
+            ports,
+            recipe_stats,
+            spoil_ticks,
+            recipe_catalysts,
+            recipe_fluid_catalysts,
+            recipe_fluid_in_indices,
+            recipe_fluid_out_indices,
+        }
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {
@@ -228,6 +279,46 @@ impl FluidPortRegistry {
 
     pub fn recipe_catalysts(&self, recipe: &str) -> &[String] {
         self.recipe_catalysts.get(recipe).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn recipe_fluid_catalysts(&self, recipe: &str) -> &[String] {
+        self.recipe_fluid_catalysts.get(recipe).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Resolve exact input `FluidPortDef` honoring Factorio 2.0/2.1 `fluidbox_index`
+    /// (e.g. `basic-oil-processing`: `crude-oil` -> `fluidbox_index = 2` -> port 1).
+    pub fn input_port_for_recipe(
+        &self,
+        entity: &str,
+        recipe: &str,
+        fluid: &str,
+        fallback_idx: usize,
+    ) -> Option<&FluidPortDef> {
+        let ports = self.input_ports(entity);
+        let idx = self
+            .recipe_fluid_in_indices
+            .get(recipe)
+            .and_then(|m| m.get(fluid).copied())
+            .unwrap_or(fallback_idx);
+        ports.get(idx).copied().or_else(|| ports.get(fallback_idx).copied())
+    }
+
+    /// Resolve exact output `FluidPortDef` honoring Factorio 2.0/2.1 `fluidbox_index`
+    /// (e.g. `basic-oil-processing`: `petroleum-gas` -> `fluidbox_index = 3` -> port 2).
+    pub fn output_port_for_recipe(
+        &self,
+        entity: &str,
+        recipe: &str,
+        fluid: &str,
+        fallback_idx: usize,
+    ) -> Option<&FluidPortDef> {
+        let ports = self.output_ports(entity);
+        let idx = self
+            .recipe_fluid_out_indices
+            .get(recipe)
+            .and_then(|m| m.get(fluid).copied())
+            .unwrap_or(fallback_idx);
+        ports.get(idx).copied().or_else(|| ports.get(fallback_idx).copied())
     }
 
     pub fn output_ports(&self, entity_name: &str) -> Vec<&FluidPortDef> {

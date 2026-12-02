@@ -1519,12 +1519,14 @@ pub fn plan_auto_plan_with_progress(
             store,
             &context,
             &options,
+            &project_doc.settings.orbital_transport_costs,
             accessibility,
             |seed_mechanics| {
                 build_autoplan_problem(
                     store,
                     &context,
                     factory_doc,
+                    &project_doc.settings.orbital_transport_costs,
                     &target,
                     &all_sources,
                     seed_mechanics,
@@ -1604,6 +1606,7 @@ pub fn plan_auto_plan_with_progress(
         store,
         &context,
         factory_doc,
+        &project_doc.settings.orbital_transport_costs,
         &target,
         &all_sources,
         &candidates,
@@ -1768,10 +1771,27 @@ pub(crate) fn conversion_targets<K: Clone + Eq + std::hash::Hash>(
     }
     keys
 }
+/// 计算配方机制的单机物品总流速惩罚（输入+输出 `DualVar::Item` 绝对速率之和 × 配置系数）。
+pub fn recipe_item_flow_penalty(
+    mechanic: &Mechanic,
+    flow: &Flow,
+    costs: &crate::document::OrbitalTransportCosts,
+) -> f64 {
+    if costs.item_flow_penalty_per_sec <= 0.0 || !matches!(mechanic, Mechanic::Recipe(_)) {
+        return 0.0;
+    }
+    let total_item_flow: f64 = flow
+        .iter()
+        .filter_map(|(var, &rate)| matches!(var, DualVar::Item(_)).then_some(rate.abs()))
+        .sum();
+    total_item_flow * costs.item_flow_penalty_per_sec
+}
+
 fn build_autoplan_problem(
     store: &PrototypeStore,
     context: &Context,
     factory_doc: &FactoryDocument,
+    costs: &crate::document::OrbitalTransportCosts,
     target: &Flow,
     all_sources: &Flow,
     mechanics: &[Mechanic],
@@ -1787,9 +1807,12 @@ fn build_autoplan_problem(
         .variables
         .into_iter()
         .map(|variable| {
+            let penalty = mechanics
+                .get(variable.config as usize)
+                .map_or(0.0, |m| recipe_item_flow_penalty(m, &variable.flow, costs));
             (
                 ExpandedVarId::Mechanic(MechanicId(variable.config)),
-                (variable.flow, variable.cost),
+                (variable.flow, variable.cost + penalty),
             )
         })
         .collect();
@@ -1927,12 +1950,23 @@ fn solve_document(
 
     // 每台实例成本由展开阶段写入每个变量（ExpandedVariable.cost），
     // 太阳能会随表面倍率叠加蓄电器面积——作为 LP 目标系数。
+    let mech_by_id: HashMap<_, _> = factory
+        .mechanics
+        .iter()
+        .map(|entry| (entry.id, &entry.mechanic))
+        .collect();
     let mut flows = AIndexMap::default();
     let mut variable_costs = HashMap::new();
     for variable in expansion.variables {
         let flow_id = ExpandedVarId::Mechanic(variable.config);
-        variable_costs.insert(flow_id, variable.cost);
-        flows.insert(flow_id, (variable.flow, variable.cost));
+        let penalty = mech_by_id
+            .get(&variable.config)
+            .map_or(0.0, |m| {
+                recipe_item_flow_penalty(m, &variable.flow, &project.settings.orbital_transport_costs)
+            });
+        let cost = variable.cost + penalty;
+        variable_costs.insert(flow_id, cost);
+        flows.insert(flow_id, (variable.flow, cost));
     }
 
     let target = factory

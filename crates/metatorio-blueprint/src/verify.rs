@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::LayoutOptions;
+use crate::extract::BusPlan;
+use crate::layout::{LayoutOptions, LayoutReport};
 use crate::schema::{
     Blueprint, BlueprintEntity, Direction, WIRE_CONNECTOR_POLE_COPPER, decode_blueprint_string,
     encode_blueprint_string,
@@ -20,6 +21,8 @@ pub struct VerificationReport {
     pub invalid_inserters: Vec<String>,
     pub unpaired_undergrounds: Vec<String>,
     pub uncovered_beacons: Vec<String>,
+    #[serde(default)]
+    pub beacon_count_mismatches: Vec<String>,
     pub roundtrip_ok: bool,
 }
 
@@ -62,8 +65,7 @@ fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     }
 }
 
-fn entity_top_left(e: &BlueprintEntity) -> (i32, i32, i32, i32) {
-    let (w, h) = entity_size(e);
+fn top_left(e: &BlueprintEntity, (w, h): (i32, i32)) -> (i32, i32, i32, i32) {
     let tx = (e.position.x - w as f64 / 2.0).round() as i32;
     let ty = (e.position.y - h as f64 / 2.0).round() as i32;
     (tx, ty, w, h)
@@ -104,6 +106,32 @@ fn is_machine(name: &str) -> bool {
 
 /// Independently verify all geometric, electrical, and logistics invariants of a blueprint.
 pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
+    verify_layout(bp, options, None)
+}
+
+pub(crate) fn verify_layout(
+    bp: &Blueprint,
+    options: &LayoutOptions,
+    generated: Option<(&BusPlan, &LayoutReport)>,
+) -> VerificationReport {
+    let mut sizes = HashMap::new();
+    let mut machines = HashSet::new();
+    let mut radii = HashMap::new();
+    if let Some((plan, _)) = generated {
+        for branch in &plan.branches {
+            sizes.insert(branch.machine.as_str(), branch.footprint);
+            machines.insert(branch.machine.as_str());
+            if let Some(b) = &branch.beacon {
+                let (size, radius) = b.geometry.map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
+                sizes.insert(b.beacon.as_str(), size);
+                radii.insert((b.beacon.as_str(), b.quality.as_str()), radius);
+            }
+        }
+    }
+    let entity_top_left = |e: &BlueprintEntity| {
+        top_left(e, sizes.get(e.name.as_str()).copied().unwrap_or_else(|| entity_size(e)))
+    };
+    let is_machine = |name: &str| machines.contains(name) || is_machine(name);
     let mut tile_collisions = Vec::new();
     let mut tile_map: HashMap<(i32, i32), usize> = HashMap::new();
     let mut id_to_idx: HashMap<u32, usize> = HashMap::new();
@@ -281,26 +309,40 @@ pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> Verification
         }
     }
 
-    // Beacon machine-coverage check (Factorio beacon supply_area_distance = 3 tiles beyond 3x3 box).
+    // Count real intersections in the emitted blueprint, including towers in neighbouring branches.
     let mut uncovered_beacons = Vec::new();
+    let mut beacon_count_mismatches = Vec::new();
+    let placed_machines: Vec<_> = bp.entities.iter().filter(|e| is_machine(&e.name)).collect();
+    let mut counts = vec![0usize; placed_machines.len()];
     for e in &bp.entities {
-        if e.name != "beacon" {
-            continue;
-        }
+        let radius = radii.get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal"))).copied()
+            .or_else(|| (e.name == "beacon").then_some(3));
+        let Some(r) = radius else { continue };
         let (bx, by, bw, bh) = entity_top_left(e);
-        let sx0 = bx - 3;
-        let sy0 = by - 3;
-        let sx1 = bx + bw + 3;
-        let sy1 = by + bh + 3;
-        let hits_machine = bp.entities.iter().any(|m| {
-            if !is_machine(&m.name) {
-                return false;
-            }
+        let mut reaches_machine = false;
+        for (m, count) in placed_machines.iter().zip(&mut counts) {
             let (mx, my, mw, mh) = entity_top_left(m);
-            sx0 < mx + mw && sx1 > mx && sy0 < my + mh && sy1 > my
-        });
-        if !hits_machine {
-            uncovered_beacons.push(format!("#{} beacon at ({bx},{by}) reaches no machine", e.entity_number));
+            if bx - r < mx + mw && bx + bw + r > mx && by - r < my + mh && by + bh + r > my {
+                reaches_machine = true;
+                *count += 1;
+            }
+        }
+        if !reaches_machine {
+            uncovered_beacons.push(format!("#{} {} at ({bx},{by}) reaches no machine", e.entity_number, e.name));
+        }
+    }
+    if let Some((plan, layout)) = generated {
+        for (m, actual) in placed_machines.into_iter().zip(counts) {
+            let i = layout.branch_layouts.partition_point(|b| (b.x_end as f64) < m.position.x);
+            if let Some(b) = plan.branches.get(i)
+                && b.machine == m.name && !b.is_spoil_buffer
+            {
+                let expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
+                if actual != expected {
+                    beacon_count_mismatches.push(format!("#{} {} receives {actual} beacons, expected {expected}",
+                        m.entity_number, b.recipe));
+                }
+            }
         }
     }
 
@@ -317,6 +359,7 @@ pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> Verification
         && invalid_inserters.is_empty()
         && unpaired_undergrounds.is_empty()
         && uncovered_beacons.is_empty()
+        && beacon_count_mismatches.is_empty()
         && roundtrip_ok;
 
     VerificationReport {
@@ -328,6 +371,7 @@ pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> Verification
         invalid_inserters,
         unpaired_undergrounds,
         uncovered_beacons,
+        beacon_count_mismatches,
         roundtrip_ok,
     }
 }

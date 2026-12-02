@@ -217,6 +217,7 @@ fn benchmark_quality_tiers_real_dump() {
     let store = load_real_store();
 
     let beacon_speed_8 = AutoBeaconPlan {
+            strategy: Default::default(),
         module_config: ModuleConfig {
             modules: Vec::new(),
             beacons: vec![BeaconConfig {

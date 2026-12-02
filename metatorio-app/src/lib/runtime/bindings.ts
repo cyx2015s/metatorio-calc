@@ -25,6 +25,7 @@ export const commands = {
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
+	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, beltTier: string | null, stackSize: number | null) => __TAURI_INVOKE<BlueprintExportResult>("generate_factory_blueprint", { project, factory, beltTier, stackSize }),
 	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
 	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
 	getDocument: () => __TAURI_INVOKE<AppDocument_Serialize>("get_document"),
@@ -251,10 +252,12 @@ export type ApplicationAction_Serialize =
 export type AutoBeaconPlan = AutoBeaconPlan_Serialize | AutoBeaconPlan_Deserialize;
 
 export type AutoBeaconPlan_Deserialize = {
+	strategy?: BeaconLayoutStrategy,
 	module_config?: ModuleConfig_Deserialize,
 };
 
 export type AutoBeaconPlan_Serialize = {
+	strategy: BeaconLayoutStrategy,
 	module_config: ModuleConfig_Serialize,
 };
 
@@ -330,6 +333,39 @@ export type BeaconConfig_Serialize = {
 	 *  计算插件塔的耗电时需要除以相应的数量。
 	 */
 	share: number | null,
+};
+
+/**  自动规划插件塔布局策略。 */
+export type BeaconLayoutStrategy = 
+/**  手动指定塔数、共享比例与全部塔内插件总数（兼容旧配置）。 */
+"custom" | 
+/**
+ *  沿机器列密排信标，按占格与物流空间选择偏移、机器间距与可用侧数，
+ *  自动计算每台机器实际吃到的信标数与每塔覆盖机器数；`modules` 为单塔插件配置。
+ */
+"dual-column-sandwich" | 
+/**
+ *  稀疏信标 + 密集建筑：保证每台机器恰好吃到 1 座信标（count = 1），
+ *  自动推导每塔覆盖机器数 `share`；`modules` 为单塔插件配置。
+ */
+"sparse-beacons-dense-machines";
+
+/**
+ *  GUI 与消息共用的工程文件打开入口：绝不覆盖无关未保存项目的保存路径，
+ *  重复打开同一文件时也不丢弃内存中的未保存编辑。
+ */
+export type BlueprintExportResult = {
+	blueprint_string: string,
+	label: string,
+	total_entities: number,
+	total_machines: number,
+	total_beacons: number,
+	total_poles: number,
+	bus_item_rows: number,
+	bus_fluid_rows: number,
+	verification_passed: boolean,
+	verification_summary: string,
+	warnings: string[],
 };
 
 /**  锅炉组件。 */
@@ -2008,6 +2044,11 @@ export type OrbitalTransportCosts_Deserialize = {
 	orbital_drop_per_stack?: number | null,
 	/**  额外空投惩罚 = 该系数 / 有效变质时间（tick）。 */
 	orbital_drop_spoil_penalty?: number | null,
+	/**
+	 *  配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
+	 *  惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+	 */
+	item_flow_penalty_per_sec?: number | null,
 };
 
 /**  项目级星际运输估算成本，可独立于物理运输系数编辑。原型数据中重量单位为克。 */
@@ -2016,6 +2057,11 @@ export type OrbitalTransportCosts_Serialize = {
 	orbital_drop_per_stack: number | null,
 	/**  额外空投惩罚 = 该系数 / 有效变质时间（tick）。 */
 	orbital_drop_spoil_penalty: number | null,
+	/**
+	 *  配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
+	 *  惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+	 */
+	item_flow_penalty_per_sec: number | null,
 };
 
 export type PivotCostChange = {
@@ -2031,20 +2077,20 @@ export type PlanningAction = PlanningAction_Serialize | PlanningAction_Deseriali
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
 export type PlanningAction_Deserialize = ({ "set-preserve-existing-mechanics": {
 	preserve: boolean,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
 	count: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
 	machine: IdWithQuality,
 	position: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
@@ -2066,37 +2112,40 @@ export type PlanningAction_Deserialize = ({ "set-preserve-existing-mechanics": {
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
-} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
+} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
 	beacon: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
 	beacon: number,
 	plan: AutoBeaconPlan_Deserialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
+	beacon: number,
+	strategy: BeaconLayoutStrategy,
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
 	beacon: number,
 	action: ModuleAction_Deserialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
 
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
 export type PlanningAction_Serialize = ({ "set-preserve-existing-mechanics": {
 	preserve: boolean,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
 	count: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
 	machine: IdWithQuality,
 	position: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
@@ -2118,19 +2167,22 @@ export type PlanningAction_Serialize = ({ "set-preserve-existing-mechanics": {
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
-} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
+} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
 	beacon: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
 	beacon: number,
 	plan: AutoBeaconPlan_Serialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
+	beacon: number,
+	strategy: BeaconLayoutStrategy,
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
 	beacon: number,
 	action: ModuleAction_Serialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
 
 /**
  *  自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述

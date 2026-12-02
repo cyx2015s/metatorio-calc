@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
-    AutoBeaconPlan, FlowTarget, InfiniteTechLevel, MechanicKind, RecipeProductivity,
+    AutoBeaconPlan, BeaconLayoutStrategy, FlowTarget, InfiniteTechLevel, MechanicKind, RecipeProductivity,
     TargetExpression, TargetTerm, TimeScale,
 };
 use crate::id::{
@@ -803,6 +803,10 @@ pub enum PlanningAction {
     SetEnumeratedBeacon {
         beacon: usize,
         plan: AutoBeaconPlan,
+    },
+    SetEnumeratedBeaconStrategy {
+        beacon: usize,
+        strategy: BeaconLayoutStrategy,
     },
     EnumeratedBeaconModule {
         beacon: usize,

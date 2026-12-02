@@ -75,7 +75,6 @@ impl BeltSpec {
 pub struct BusFabric {
     pub spec: BeltSpec,
     bundle_size: i32,
-    packed_item_rows: usize,
     packed_fluid_rows: usize,
     item_row_y: Vec<i32>,
     fluid_row_y: Vec<i32>,
@@ -88,6 +87,7 @@ pub struct BusFabric {
     fluid_row_junctions: Vec<BTreeMap<i32, ()>>,
     item_track_x_bounds: Vec<(i32, i32)>,
     fluid_track_x_bounds: Vec<(i32, i32)>,
+    fluid_transfers: Vec<BTreeMap<i32, f64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,11 +138,11 @@ impl BusFabric {
             .iter()
             .map(|t| (if t.start_cut == 0 { 0 } else { i32::MAX }, i32::MIN))
             .collect();
+        let fluid_transfers = vec![BTreeMap::new(); fluid_tracks.len()];
 
         Self {
             spec,
             bundle_size,
-            packed_item_rows,
             packed_fluid_rows,
             item_row_y,
             fluid_row_y,
@@ -152,6 +152,7 @@ impl BusFabric {
             fluid_row_junctions: vec![BTreeMap::new(); packed_fluid_rows],
             item_track_x_bounds,
             fluid_track_x_bounds,
+            fluid_transfers,
         }
     }
 
@@ -176,7 +177,7 @@ impl BusFabric {
     }
 
     /// Tap an Eastbound or Westbound item track so a Southbound belt exits at `(exit_col, y_bus_end)`.
-    pub fn tap_item(
+    pub(crate) fn tap_item(
         &mut self,
         grid: &mut GridBuilder,
         track: &BusTrack,
@@ -191,16 +192,7 @@ impl BusFabric {
         };
 
         // Place splitter at `(splitter_x, y0)` occupying `y0` and `y0 + 1`.
-        // On overflow tracks (whose East end drains into void/recycler), consumers MUST have priority
-        // so genuine demand is served before surplus overflows; on normal closed tracks use balanced 50/50.
-        let tap_prio = if track.is_overflow {
-            Some(match dir {
-                Direction::West => "left",
-                _ => "right",
-            })
-        } else {
-            None
-        };
+        let tap_prio = Some(if dir == Direction::West { "left" } else { "right" });
         grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, tap_prio, None)?;
         self.row_blocked_x[row].insert(splitter_x, BlockKind::OwnSplitter);
         self.mark_foreign_if_item_row(y0 + 1, splitter_x);
@@ -219,7 +211,7 @@ impl BusFabric {
     }
 
     /// Feed a Northbound belt entering at `(fb_col, y_bus_end)` up into an Eastbound or Westbound track.
-    pub fn feed_item(
+    pub(crate) fn feed_item(
         &mut self,
         grid: &mut GridBuilder,
         track: &BusTrack,
@@ -239,7 +231,7 @@ impl BusFabric {
         grid.place_belt_spec(&self.spec, fb_col, y0 + 1, turn_dir)?;
         self.mark_foreign_if_item_row(y0 + 1, fb_col);
 
-        grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, Some(prio), None)?;
+        grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, Some(prio), Some(prio))?;
         self.row_blocked_x[row].insert(splitter_x, BlockKind::OwnSplitter);
         self.mark_foreign_if_item_row(y0 + 1, splitter_x);
 
@@ -349,17 +341,19 @@ impl BusFabric {
     }
 
     /// Tap or feed a fluid bus row at `f_col`, dropping vertically via `pipe-to-ground` down to `y_bus_end`.
-    pub fn tap_fluid(
+    pub(crate) fn tap_fluid(
         &mut self,
         grid: &mut GridBuilder,
         f_track: &BusTrack,
         f_col: i32,
+        signed_rate: f64,
     ) -> Result<(), LayoutError> {
         let f_row = f_track.physical_row;
         let fy = self.fluid_row_y[f_row];
         let f_tid = f_track.track_id;
         self.fluid_track_x_bounds[f_tid].0 = self.fluid_track_x_bounds[f_tid].0.min(f_col - 1);
         self.fluid_track_x_bounds[f_tid].1 = self.fluid_track_x_bounds[f_tid].1.max(f_col + 1);
+        *self.fluid_transfers[f_tid].entry(f_col).or_default() += signed_rate;
 
         grid.place_pipe(f_col, fy)?;
         self.fluid_row_junctions[f_row].insert(f_col, ());
@@ -395,7 +389,7 @@ impl BusFabric {
 
     /// Lay all horizontal Main Bus belts (automatically inserting horizontal `underground-belt`
     /// bypasses around any `ForeignObstacle` inside dense bundles!) and Fluid Bus pipes.
-    pub fn finalize(
+    pub(crate) fn finalize(
         &self,
         grid: &mut GridBuilder,
         item_tracks: &[BusTrack],
@@ -404,6 +398,7 @@ impl BusFabric {
         x_bus_end: i32,
         x_overflow_end: i32,
         east_export_items: &std::collections::BTreeSet<String>,
+        external_fluids: &[(String, f64)],
         pole_name: &str,
     ) -> Result<(Vec<BusLaneSummary>, Vec<FluidLaneSummary>), LayoutError> {
         let mut bus_item_lanes = Vec::new();
@@ -508,16 +503,18 @@ impl BusFabric {
             if x0 > x1 {
                 continue;
             }
-            // Factorio 2.0/2.1 pipeline extent limit is 320x320 tiles: automatically insert an inline
-            // horizontal `pump` every 200 tiles (leaving >=120 tiles of margin for vertical branch manifolds!).
-            let pump_dir = f_track.dir();
+            // Crossing a tap changes the signed transfer through the next pipe segment.
+            let mut net = external_fluids.iter().find(|(name, _)| name == &f_track.resource)
+                .map_or(0.0, |(_, rate)| *rate);
             let mut last_pump_x = x0;
             let mut x = x0;
             while x <= x1 {
+                net += self.fluid_transfers[f_tid].get(&x).copied().unwrap_or_default();
                 if self.fluid_row_junctions[f_row].contains_key(&x) || !grid.is_free(x, y) {
                     x += 1;
                     continue;
                 }
+                let pump_dir = if net < -1e-6 { Direction::West } else { Direction::East };
                 if (x - last_pump_x) >= 200
                     && x + 2 <= x1
                     && !self.fluid_row_junctions[f_row].contains_key(&(x + 1))
@@ -529,10 +526,13 @@ impl BusFabric {
                     // Bridge pump pole vertically through EVERY bundle gap & fluid gap up to `y = -1`
                     // so every hop is <= 8 tiles (within medium-electric-pole 9-tile wire reach)!
                     for &(gy, _) in &self.item_bundle_gaps {
-                        let _ = grid.place_pole_if_free(pole_name, x, gy)
-                            .or_else(|| grid.place_pole_if_free(pole_name, x + 1, gy))
-                            .or_else(|| grid.place_pole_if_free(pole_name, x, gy + 1))
-                            .or_else(|| grid.place_pole_if_free(pole_name, x + 1, gy + 1));
+                        'gap_pole: for &dy in &[0, 1] {
+                            for &dx in &[0, 1, -1, 2, -2] {
+                                if grid.place_pole_if_free(pole_name, x + dx, gy + dy).is_some() {
+                                    break 'gap_pole;
+                                }
+                            }
+                        }
                     }
                     for &fy in &self.fluid_row_y {
                         if fy < y {

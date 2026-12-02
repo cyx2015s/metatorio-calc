@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use metatorio_blueprint::{BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, build_factory_blueprint};
 use metatorio_core::mechanic::BeaconConfig;
-use metatorio_core::{DualVar, GameState, IdWithQuality, ModuleConfig};
+use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, ExternalInput, FactoryDocument, FactorySettings, FlowTarget,
@@ -155,11 +155,8 @@ fn main() {
 
     println!("Loading Factorio 2.1 PrototypeStore + exact fluid_boxes registry...");
     let (store, fluid_ports) = load_store_and_ports();
-    let game = GameState {
-        qualities: vec!["normal".to_string()],
-        max_quality: 0,
-        ..Default::default()
-    };
+    // Per-stage GameState is built via `metatorio_runtime::solve::make_game_state`
+    // so blueprint extraction uses the exact same technologies & productivity bonuses as the solver.
 
     let stages = vec![
         StageConfig {
@@ -212,13 +209,14 @@ fn main() {
             external_fluids: vec![("sulfuric-acid", [25, 25])],
             modules: vec!["productivity-module-3", "speed-module-3"],
             beacons: vec![AutoBeaconPlan {
+                strategy: metatorio_runtime::document::BeaconLayoutStrategy::DualColumnSandwich,
                 module_config: ModuleConfig {
                     modules: Vec::new(),
                     beacons: vec![BeaconConfig {
                         beacon: IdWithQuality::new("beacon", "normal"),
                         count: 2,
                         share: 2.0,
-                        modules: vec![(IdWithQuality::new("speed-module-3", "normal"), 4)],
+                        modules: vec![(IdWithQuality::new("speed-module-3", "normal"), 2)],
                     }],
                 },
             }],
@@ -292,7 +290,13 @@ fn main() {
             .auto_plan(ProjectId(1), FactoryId(2))
             .expect("auto_plan failed");
 
-        let factory = &rt.state.document.projects[0].factories[0];
+        let project = &rt.state.document.projects[0];
+        let factory = &project.factories[0];
+        let mut game = metatorio_runtime::solve::make_game_state(&store, project);
+        metatorio_runtime::solve::apply_environment_to_game_state(
+            &store, &mut game, factory.settings.planet.as_deref(),
+            factory.settings.surface.as_deref(),
+        );
         let options = LayoutOptions {
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),

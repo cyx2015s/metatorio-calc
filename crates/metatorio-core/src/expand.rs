@@ -433,6 +433,26 @@ fn recipe_output_quality(
 }
 
 fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
+    let mut net = TempFlow::new();
+    expand_recipe_into(mechanic, ctx, &mut net, None)?;
+    Some(net.into_flow())
+}
+
+/// Physical machine ports before the solver cancels returned ingredients. The first
+/// flow contains ingredients and energy, the second contains recipe products.
+pub fn recipe_port_flows(mechanic: &RecipeMechanic, ctx: &Context) -> Option<(Flow, Flow)> {
+    let mut inputs = TempFlow::new();
+    let mut products = TempFlow::new();
+    expand_recipe_into(mechanic, ctx, &mut inputs, Some(&mut products))?;
+    Some((inputs.into_flow(), products.into_flow()))
+}
+
+fn expand_recipe_into(
+    mechanic: &RecipeMechanic,
+    ctx: &Context,
+    temp: &mut TempFlow,
+    products: Option<&mut TempFlow>,
+) -> Option<()> {
     let recipe = ctx
         .prototype
         .get(PrototypeGroup::Recipe, &mechanic.recipe.id)
@@ -485,10 +505,9 @@ fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
     let mut base_speed = machine.crafting_speed * speed_multiplier / recipe_time;
     let mut fulfillment = 1.0;
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
-    let mut temp = TempFlow::new();
     add_energy(
         ctx,
-        &mut temp,
+        temp,
         &machine.energy_source,
         effective_energy_usage(machine.energy_usage, energy_multiplier),
         &effects,
@@ -538,11 +557,12 @@ fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
                     .temperature
                     .or(fluid.maximum_temperature)
                     .unwrap_or(max_temp);
-                add_fluid_interval(&mut temp, &fluid.name, -fluid.amount * scale, lo, hi);
+                add_fluid_interval(temp, &fluid.name, -fluid.amount * scale, lo, hi);
             }
         }
     }
 
+    let temp = products.unwrap_or(temp);
     let quality_distribution =
         calc_quality_distribution(ctx, effects.quality, recipe_quality, quality_limit(ctx));
     if let Some(silo) = crafter.component::<RocketSiloComponent>() {
@@ -587,7 +607,7 @@ fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
                         .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
                     let output = fluid.normalized_output();
                     add_fluid_interval(
-                        &mut temp,
+                        temp,
                         &fluid.name,
                         (output.base + output.productivity * effects.productivity) * scale,
                         temperature,
@@ -597,7 +617,7 @@ fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
             }
         }
     }
-    Some(temp.into_flow())
+    Some(())
 }
 
 fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {

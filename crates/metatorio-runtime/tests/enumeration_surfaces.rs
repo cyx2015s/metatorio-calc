@@ -137,6 +137,7 @@ fn accessible_machines_are_selected_before_truncation_and_locked_fallback_is_rem
         },
     ));
     opts.enumerate_beacons = vec![AutoBeaconPlan {
+        strategy: Default::default(),
         module_config: ModuleConfig {
             beacons: vec![BeaconConfig {
                 beacon: IdWithQuality::new("beacon", "normal"),
@@ -588,6 +589,7 @@ fn tile_constraints_apply_to_beacons_energy_and_launch_infrastructure() {
     let store = PrototypeStore::load(&dump).unwrap();
     let mut opts = options(Some("nauvis"), None);
     opts.enumerate_beacons = vec![AutoBeaconPlan {
+        strategy: Default::default(),
         module_config: ModuleConfig {
             beacons: vec![BeaconConfig {
                 beacon: IdWithQuality::new("beacon", "normal"),

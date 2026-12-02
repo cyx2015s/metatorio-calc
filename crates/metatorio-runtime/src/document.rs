@@ -149,6 +149,9 @@ pub struct OrbitalTransportCosts {
     pub orbital_drop_per_stack: f64,
     /// 额外空投惩罚 = 该系数 / 有效变质时间（tick）。
     pub orbital_drop_spoil_penalty: f64,
+    /// 配方单机总物品流速惩罚（每 item/s）：叠加到包含物品输入/输出的配方成本中，
+    /// 惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
+    pub item_flow_penalty_per_sec: f64,
 }
 
 impl Default for OrbitalTransportCosts {
@@ -157,6 +160,7 @@ impl Default for OrbitalTransportCosts {
             rocket_export_per_kg: f64::from(64_u32.pow(3)),
             orbital_drop_per_stack: 64.0,
             orbital_drop_spoil_penalty: f64::from(64_u32.pow(3)),
+            item_flow_penalty_per_sec: 0.0,
         }
     }
 }
@@ -167,13 +171,14 @@ impl OrbitalTransportCosts {
             self.rocket_export_per_kg,
             self.orbital_drop_per_stack,
             self.orbital_drop_spoil_penalty,
+            self.item_flow_penalty_per_sec,
         ]
         .into_iter()
         .all(|cost| cost.is_finite() && cost >= 0.0)
         {
             Ok(())
         } else {
-            Err("轨道货运成本系数必须是有限的非负数".into())
+            Err("成本系数必须是有限的非负数".into())
         }
     }
 }
@@ -467,10 +472,27 @@ impl Default for PlanningPreferences {
     }
 }
 
+/// 自动规划插件塔布局策略。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BeaconLayoutStrategy {
+    /// 手动指定塔数、共享比例与全部塔内插件总数（兼容旧配置）。
+    #[default]
+    Custom,
+    /// 沿机器列密排信标，按占格与物流空间选择偏移、机器间距与可用侧数，
+    /// 自动计算每台机器实际吃到的信标数与每塔覆盖机器数；`modules` 为单塔插件配置。
+    DualColumnSandwich,
+    /// 稀疏信标 + 密集建筑：保证每台机器恰好吃到 1 座信标（count = 1），
+    /// 自动推导每塔覆盖机器数 `share`；`modules` 为单塔插件配置。
+    SparseBeaconsDenseMachines,
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct AutoBeaconPlan {
+    pub strategy: BeaconLayoutStrategy,
     pub module_config: ModuleConfig,
 }
 

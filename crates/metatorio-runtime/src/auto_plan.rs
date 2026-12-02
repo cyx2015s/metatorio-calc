@@ -604,42 +604,42 @@ pub(crate) fn module_combinations(
         .collect()
 }
 
-/// 追加「无插件塔」与各枚举插件塔变体。
-///
-/// `uses_beacon_effects = false` 的机器**不吃插件塔效果**（EffectReceiver），
-/// 因此不为它生成任何插件塔变体。
+/// Resolve geometry once per machine/recipe, before expanding quality and module combinations.
+pub(crate) fn beacon_variants(
+    store: &PrototypeStore,
+    plans: &[&crate::document::AutoBeaconPlan],
+    machine: &str,
+    recipe: Option<&RecipeComponent>,
+    uses_beacons: bool,
+) -> Vec<Vec<metatorio_core::BeaconConfig>> {
+    let mut variants = vec![Vec::new()];
+    if uses_beacons {
+        for plan in plans {
+            if let Some(config) = crate::beacon_strategy::resolve_auto_beacon_plan(store, plan, machine, recipe)
+                && !variants.contains(&config)
+            {
+                variants.push(config);
+            }
+        }
+    }
+    variants
+}
+
 fn push_with_beacons(
     out: &mut Vec<Mechanic>,
     base: Mechanic,
     modules: Vec<IdWithQuality>,
-    beacons: &[&crate::document::AutoBeaconPlan],
-    uses_beacon_effects: bool,
+    variants: &[Vec<metatorio_core::BeaconConfig>],
 ) {
-    let with_beacons = |module_config: ModuleConfig| match &base {
-        Mechanic::Recipe(mechanic) => Mechanic::Recipe(metatorio_core::RecipeMechanic {
-            module_config,
-            ..mechanic.clone()
-        }),
-        Mechanic::Mining(mechanic) => Mechanic::Mining(metatorio_core::MiningMechanic {
-            module_config,
-            ..mechanic.clone()
-        }),
-        _ => base.clone(),
-    };
-    // 无信塔版本
-    out.push(with_beacons(ModuleConfig {
-        modules: modules.clone(),
-        beacons: Vec::new(),
-    }));
-    if !uses_beacon_effects {
-        return;
-    }
-    // 每个枚举信塔配置额外创建一个变体
-    for plan in beacons {
-        out.push(with_beacons(ModuleConfig {
-            modules: modules.clone(),
-            beacons: plan.module_config.beacons.clone(),
-        }));
+    for beacons in variants {
+        let mut candidate = base.clone();
+        let config = match &mut candidate {
+            Mechanic::Recipe(m) => &mut m.module_config,
+            Mechanic::Mining(m) => &mut m.module_config,
+            _ => unreachable!("only recipes and drills enumerate modules"),
+        };
+        *config = ModuleConfig { modules: modules.clone(), beacons: beacons.clone() };
+        out.push(candidate);
     }
 }
 
@@ -748,6 +748,7 @@ fn enumerate_recipes(
                 .map(|slots| slots as usize)
                 .unwrap_or(0);
             let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
+            let variants = beacon_variants(store, &beacons, &machine.id, Some(recipe), uses_beacons);
             for (comb, dup) in combos {
                 for quality in 0..recipe_quality_range {
                     let mut modules = Vec::new();
@@ -763,7 +764,7 @@ fn enumerate_recipes(
                         module_config: ModuleConfig::default(),
                         fuel: None,
                     });
-                    push_with_beacons(out, base, modules, &beacons, uses_beacons);
+                    push_with_beacons(out, base, modules, &variants);
                 }
             }
         }
@@ -861,6 +862,7 @@ fn enumerate_mining(
             });
             let module_slots = drill.module_slots.map(|slots| slots as usize).unwrap_or(0);
             let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
+            let variants = beacon_variants(store, &beacons, &machine.id, None, uses_beacons);
             for (comb, dup) in combos {
                 let mut modules = Vec::new();
                 for (module_id, module) in allowed_modules.iter().enumerate() {
@@ -875,7 +877,7 @@ fn enumerate_mining(
                     fuel: None,
                 });
                 // 矿藏没有品质；产出品质由插件效果在展开层决定，勿按品质上限重复同一配置。
-                push_with_beacons(out, base, modules, &beacons, uses_beacons);
+                push_with_beacons(out, base, modules, &variants);
             }
         }
     }
@@ -1530,6 +1532,7 @@ mod tests {
             }
         });
         let plan = AutoBeaconPlan {
+            strategy: Default::default(),
             module_config: ModuleConfig {
                 modules: Vec::new(),
                 beacons: vec![BeaconConfig {
@@ -1633,6 +1636,7 @@ mod tests {
 
         // 插件塔：石炉/钢炉不吃插件塔效果 → 无塔变体；电炉吃 → 有塔变体。
         let plan = AutoBeaconPlan {
+            strategy: Default::default(),
             module_config: ModuleConfig {
                 modules: Vec::new(),
                 beacons: vec![BeaconConfig {

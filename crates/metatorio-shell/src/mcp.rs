@@ -1345,6 +1345,7 @@ fn auto_plan_body_messages(
             action: ProjectAction::Planning(PlanningAction::AddEnumeratedBeacon),
         });
         let plan = AutoBeaconPlan {
+            strategy: Default::default(),
             module_config: ModuleConfig {
                 modules: Vec::new(),
                 beacons: vec![BeaconConfig {

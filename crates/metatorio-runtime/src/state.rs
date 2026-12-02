@@ -3015,6 +3015,13 @@ fn apply_planning_action(
                 .ok_or_else(|| RuntimeError::InvalidValue("枚举插件塔下标越界".to_string()))?;
             Ok(replace(current, plan))
         }
+        PlanningAction::SetEnumeratedBeaconStrategy { beacon, strategy } => {
+            let current = planning
+                .enumerate_beacons
+                .get_mut(beacon)
+                .ok_or_else(|| RuntimeError::InvalidValue("枚举插件塔下标越界".to_string()))?;
+            Ok(replace(&mut current.strategy, strategy))
+        }
         PlanningAction::EnumeratedBeaconModule { beacon, action } => {
             let plan = planning
                 .enumerate_beacons

@@ -19,6 +19,14 @@ const commands = new Proxy(generatedCommands, {
 export const dispatch = commands.dispatch;
 export const getDocument = commands.getDocument;
 export const universePreview = commands.universePreview;
+export const generateFactoryBlueprint = (
+  project: number,
+  factory: number,
+  beltTier: string | null = null,
+  stackSize: number | null = null,
+) =>
+  commands.generateFactoryBlueprint(project, factory, beltTier, stackSize);
+
 export const solveUniverse = commands.solveUniverse;
 export const autoPlanUniverse = commands.autoPlanUniverse;
 export const beginNetworkPng = commands.beginNetworkPng;

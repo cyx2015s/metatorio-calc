@@ -588,13 +588,6 @@ fn enumerate_seed_and_groups(
     let major_quality = quality_name(ctx, options.major_quality);
     let beacons = buildable_beacon_plans(store, options, &environment);
 
-    // 构造插件塔列表：[无插件塔, ...已启用的插件塔方案]
-    let mut beacon_variants: Vec<Vec<BeaconConfig>> = Vec::with_capacity(beacons.len() + 1);
-    beacon_variants.push(Vec::new());
-    for plan in &beacons {
-        beacon_variants.push(plan.module_config.beacons.clone());
-    }
-
     // 2) 配方：前置过滤不可达配方，每个 (recipe, machine, quality, beacon) 仅放种子列，其余进定价组
     let crafters: Vec<_> = store
         .group(PrototypeGroup::Entity)
@@ -694,13 +687,9 @@ fn enumerate_seed_and_groups(
                 module_combinations(allowed_modules.len(), module_slots, quality_involved);
             let mod_effects = precompute_module_effects(store, ctx, &allowed_modules);
 
-            let active_beacons = if uses_beacons {
-                &beacon_variants[..]
-            } else {
-                &beacon_variants[..1]
-            };
+            let active_beacons = crate::auto_plan::beacon_variants(store, &beacons, &machine_record.name, Some(recipe), uses_beacons);
 
-            for beacon_cfg in active_beacons {
+            for beacon_cfg in &active_beacons {
                 let beacon_only_cfg = ModuleConfig {
                     modules: Vec::new(),
                     beacons: beacon_cfg.clone(),
@@ -907,13 +896,9 @@ fn enumerate_seed_and_groups(
                     module_combinations(allowed_modules.len(), module_slots, quality_involved);
                 let mod_effects = precompute_module_effects(store, ctx, &allowed_modules);
 
-                let active_beacons = if uses_beacons {
-                    &beacon_variants[..]
-                } else {
-                    &beacon_variants[..1]
-                };
+                let active_beacons = crate::auto_plan::beacon_variants(store, &beacons, &drill_record.name, None, uses_beacons);
 
-                for beacon_cfg in active_beacons {
+                for beacon_cfg in &active_beacons {
                     let beacon_effect = ModuleConfig {
                         modules: Vec::new(),
                         beacons: beacon_cfg.clone(),
@@ -1141,6 +1126,7 @@ fn price_via_expand(
     group: &PricingGroup,
     combos: &[ComboCandidate],
     ctx: &Context,
+    costs: &crate::document::OrbitalTransportCosts,
     duals: &AIndexMap<DualVar, f64>,
     phase1_zero_cost: bool,
     tol: f64,
@@ -1155,7 +1141,11 @@ fn price_via_expand(
         let Some(var) = exp.variables.first() else {
             continue;
         };
-        let cost = if phase1_zero_cost { 0.0 } else { var.cost };
+        let cost = if phase1_zero_cost {
+            0.0
+        } else {
+            var.cost + crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs)
+        };
         let mut dot = 0.0;
         let mut abs_dot = 0.0;
         for (k, &v) in &var.flow {
@@ -1734,6 +1724,7 @@ fn defer_single_factory_back_edges(
 fn price_all_groups(
     groups: &[PricingGroup],
     ctx: &Context,
+    costs: &crate::document::OrbitalTransportCosts,
     duals: &AIndexMap<DualVar, f64>,
     phase1_zero_cost: bool,
     tol: f64,
@@ -1746,11 +1737,13 @@ fn price_all_groups(
         .filter_map(|(idx, group)| {
             let hit = match group {
                 PricingGroup::Recipe(rg) => match &rg.fast_electric {
-                    Some(fast) => price_recipe_group(rg, fast, ctx, duals, phase1_zero_cost, tol),
-                    None => price_via_expand(group, &rg.combos, ctx, duals, phase1_zero_cost, tol),
+                    Some(fast) if costs.item_flow_penalty_per_sec <= 0.0 => {
+                        price_recipe_group(rg, fast, ctx, duals, phase1_zero_cost, tol)
+                    }
+                    _ => price_via_expand(group, &rg.combos, ctx, costs, duals, phase1_zero_cost, tol),
                 },
                 PricingGroup::Mining(mg) => {
-                    price_via_expand(group, &mg.combos, ctx, duals, phase1_zero_cost, tol)
+                    price_via_expand(group, &mg.combos, ctx, costs, duals, phase1_zero_cost, tol)
                 }
             };
             hit.map(|(combo, rc)| (idx, combo, rc))
@@ -1763,6 +1756,7 @@ pub fn solve_autoplan_column_gen(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
+    costs: &crate::document::OrbitalTransportCosts,
     accessibility: &Accessibility,
     build_seed_problem: impl FnOnce(&[Mechanic]) -> SolverData<DualVar, ExpandedVarId>,
     extra_seed_mechanics: &[Mechanic],
@@ -1830,9 +1824,10 @@ pub fn solve_autoplan_column_gen(
             let Some(var) = exp.variables.into_iter().next() else {
                 continue;
             };
+            let penalty = crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs);
             let new_idx = active_mechanics.len() as u64;
             active_mechanics.push(mech);
-            master.add_flow(ExpandedVarId::Mechanic(MechanicId(new_idx)), var.flow, var.cost);
+            master.add_flow(ExpandedVarId::Mechanic(MechanicId(new_idx)), var.flow, var.cost + penalty);
             added += 1;
         }
         added
@@ -1864,7 +1859,7 @@ pub fn solve_autoplan_column_gen(
                     }
                     let t_price = Instant::now();
                     let winners =
-                        price_all_groups(&groups, ctx, &p1.effective_duals, true, PRICING_TOL);
+                        price_all_groups(&groups, ctx, costs, &p1.effective_duals, true, PRICING_TOL);
                     stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                     if winners.is_empty() {
@@ -1922,7 +1917,7 @@ pub fn solve_autoplan_column_gen(
 
                 let t_price = Instant::now();
                 let winners =
-                    price_all_groups(&groups, ctx, &effective_duals, false, PRICING_TOL);
+                    price_all_groups(&groups, ctx, costs, &effective_duals, false, PRICING_TOL);
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if winners.is_empty() {
@@ -2885,7 +2880,7 @@ pub fn solve_universe_autoplan_column_gen(
             };
             let ctx = Context::new(store, &lp.game);
             for (g_idx, c_idx, rc) in
-                price_all_groups(&lp.groups, &ctx, local_duals, phase1_zero_cost, PRICING_TOL)
+                price_all_groups(&lp.groups, &ctx, &project_doc.settings.orbital_transport_costs, local_duals, phase1_zero_cost, PRICING_TOL)
             {
                 winners.push((loc_idx, g_idx, c_idx, rc));
             }
@@ -2922,16 +2917,21 @@ pub fn solve_universe_autoplan_column_gen(
                 enabled: true,
                 mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                     location: lp.location.clone(),
-                    mechanic: mech,
+                    mechanic: mech.clone(),
                 }),
             });
             let var_id = UniverseVarId(*next_var_id);
             *next_var_id += 1;
             var_to_mechanic.insert(var_id, mech_id);
+            let penalty = crate::solve::recipe_item_flow_penalty(
+                &mech,
+                &var.flow,
+                &project_doc.settings.orbital_transport_costs,
+            );
             master.add_flow(
                 var_id,
                 crate::universe::locate_flow(&lp.location, var.flow),
-                var.cost,
+                var.cost + penalty,
             );
             added += 1;
         }

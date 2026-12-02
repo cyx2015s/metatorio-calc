@@ -177,7 +177,29 @@
                 >×</button>
               </div>
               {#if beaconConfig}
+                {@const strategy = plan.strategy ?? "custom"}
+                {@const isStrategyMode = strategy !== "custom"}
                 <div class="prefs-row sub">
+                  <label class="me-num" title="选择信标排布策略：策略模式下只需配置单塔插件，塔数与共享比例按机器几何自动推导">
+                    策略
+                    <select
+                      value={strategy}
+                      onchange={(event) => {
+                        const value = (event.currentTarget as HTMLSelectElement).value as
+                          | "custom"
+                          | "dual-column-sandwich"
+                          | "sparse-beacons-dense-machines";
+                        runtime.setEnumeratedBeaconStrategy(i, value).catch(() => {});
+                      }}
+                    >
+                      <option value="dual-column-sandwich">密排错位（按物流空间选单双侧）</option>
+                      <option value="sparse-beacons-dense-machines">稀疏信标（每机 1 塔）</option>
+                      <option value="custom">自定义（手填塔数/共享）</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="prefs-row sub">
+                  {#if !isStrategyMode}
                   <label class="me-num" title="插件塔的座数（不是塔内插件数）：塔内插件上限 = 塔数 × 每塔插件槽数">
                     塔数
                     <input
@@ -216,6 +238,7 @@
                       }}
                     />
                   </label>
+                  {/if}
                   <button
                     class="btn"
                     title="添加塔内插件"
@@ -237,7 +260,11 @@
                 </div>
                 {#if beaconConfig.modules.length > 0}
                   <div class="prefs-hint">
-                    插件数量 = 全部插件塔加起来的总数（例：10 座塔 × 每塔 2 槽 → 填 20），不是每座塔的插件数
+                    {#if isStrategyMode}
+                      策略模式：插件数量 = 单座信标内插件数（上限 = 单塔槽数），每台机器吃到的塔数与共享比例按几何自动计算
+                    {:else}
+                      插件数量 = 全部插件塔加起来的总数（例：10 座塔 × 每塔 2 槽 → 填 20），不是每座塔的插件数
+                    {/if}
                   </div>
                   <div class="prefs-row wrap">
                     {#each beaconConfig.modules as [module, count], mi (mi)}
@@ -259,7 +286,7 @@
                             }
                             void (async () => {
                               const perBeacon = await beaconModuleSlots(beacon?.id);
-                              const slots = perBeacon * beaconConfig.count;
+                              const slots = isStrategyMode ? perBeacon : perBeacon * beaconConfig.count;
                               const total =
                                 beaconConfig.modules.reduce(
                                   (sum, [, c], index) => sum + (index === mi ? 0 : c),

@@ -23,6 +23,7 @@ specta = { workspace = true, optional = true }
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-icons = { path = "../metatorio-icons" }
+metatorio-blueprint = { path = "../metatorio-blueprint", default-features = false }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 serde = { version = "1", features = ["derive"] }

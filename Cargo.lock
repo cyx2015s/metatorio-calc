@@ -2714,6 +2714,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "metatorio-blueprint"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "metatorio-core",
+ "metatorio-data",
+ "metatorio-runtime",
+ "metatorio-solver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "metatorio-core"
 version = "0.1.0"
 dependencies = [
@@ -2799,6 +2813,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "dunce",
+ "metatorio-blueprint",
  "metatorio-core",
  "metatorio-data",
  "metatorio-icons",

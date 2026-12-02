@@ -163,12 +163,23 @@ pub struct BranchLayoutSummary {
     pub is_double_row: bool,
 }
 
+#[path = "item_routing.rs"]
+mod item_routing;
+use item_routing::{ItemPort, ItemRouter};
+
 #[derive(Debug)]
 pub enum LayoutError {
     TileCollision {
         tile: (i32, i32),
         existing_entity: u32,
         new_entity_name: String,
+    },
+    UnsupportedBeacon(String),
+    ItemTrackCapacity(String),
+    UnsupportedInputCount {
+        recipe: String,
+        count: usize,
+        max_supported: usize,
     },
 }
 
@@ -184,6 +195,16 @@ impl std::fmt::Display for LayoutError {
                 "tile collision at ({}, {}) between existing entity #{existing_entity} and new `{new_entity_name}`",
                 tile.0, tile.1
             ),
+            Self::ItemTrackCapacity(item) => write!(f, "bus tracks cannot carry the transfer for `{item}`"),
+            Self::UnsupportedBeacon(recipe) => write!(f, "beacon layout cannot cover the machines for recipe `{recipe}`"),
+            Self::UnsupportedInputCount {
+                recipe,
+                count,
+                max_supported,
+            } => write!(
+                f,
+                "recipe `{recipe}` requires {count} solid item inputs, exceeding layout limit ({max_supported})"
+            ),
         }
     }
 }
@@ -192,13 +213,13 @@ impl std::error::Error for LayoutError {}
 
 pub(crate) struct GridBuilder {
     next_id: u32,
-    entities: Vec<BlueprintEntity>,
+    pub(crate) entities: Vec<BlueprintEntity>,
     occupied: HashMap<(i32, i32), u32>,
     poles: Vec<(u32, i32, i32)>,
 }
 
 impl GridBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             next_id: 1,
             entities: Vec::new(),
@@ -289,12 +310,12 @@ impl GridBuilder {
         ty: i32,
         dir: Direction,
         output_priority: Option<&str>,
-        filter: Option<SignalId>,
+        input_priority: Option<&str>,
     ) -> Result<u32, LayoutError> {
         let prio = output_priority.map(str::to_string);
         self.place_rect(&spec.splitter_name, tx, ty, 1, 2, Some(dir), |e| {
             e.output_priority = prio;
-            e.filter = filter;
+            e.input_priority = input_priority.map(str::to_owned);
         })
     }
 
@@ -330,10 +351,6 @@ impl GridBuilder {
             e.output_priority = prio;
             e.filter = filter;
         })
-    }
-
-    fn place_north_splitter(&mut self, tier: BeltTier, tx: i32, ty: i32) -> Result<u32, LayoutError> {
-        self.place_rect(tier.splitter_name(), tx, ty, 2, 1, Some(Direction::North), |_| {})
     }
 
     fn place_inserter(&mut self, name: &str, tx: i32, ty: i32, dir: Direction) -> Result<u32, LayoutError> {
@@ -420,23 +437,7 @@ pub fn generate_main_bus_blueprint(
         packed_item_rows,
         packed_fluid_rows,
     );
-    let y_bus_end = bus.y_bus_end();
-
-    let mut item_tracks_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (idx, t) in plan.bus_opt.item_tracks.iter().enumerate() {
-        item_tracks_by_name
-            .entry(t.resource.clone())
-            .or_default()
-            .push(idx);
-    }
-    let ext_item_set: std::collections::BTreeSet<&str> =
-        plan.external_items.iter().map(|(k, _)| k.as_str()).collect();
-    let mut item_producer_branches: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for b in &plan.branches {
-        for (k, _) in &b.item_outputs {
-            item_producer_branches.entry(k.as_str()).or_default().push(b.index);
-        }
-    }
+    let mut router = ItemRouter::new(&plan.bus_opt.item_tracks, &plan.external_items, belt_spec.items_per_sec);
     let mut fluid_track_by_name: BTreeMap<String, usize> = BTreeMap::new();
     for (idx, t) in plan.bus_opt.fluid_tracks.iter().enumerate() {
         fluid_track_by_name.insert(t.resource.clone(), idx);
@@ -444,21 +445,35 @@ pub fn generate_main_bus_blueprint(
 
 
 
-    let mut tap_rr: BTreeMap<String, usize> = BTreeMap::new();
-    let mut fb_rr: BTreeMap<String, usize> = BTreeMap::new();
-
     let mut cursor_x: i32 = 4;
-    let routing_height: i32 = 12;
-    let y_branch_top = y_bus_end + routing_height;
+    let extra_clearance = plan.branches.iter().filter_map(|b| b.beacon.as_ref()?.geometry)
+        .map(|g| (g.radius + g.beacon_size.1 - 6).max(0)).max().unwrap_or(0);
+    let routing_height = 12 + extra_clearance;
+
 
     let mut branch_summaries: Vec<BranchLayoutSummary> = Vec::new();
     let mut total_machines = 0usize;
     let mut total_beacons = 0usize;
 
     for branch in &plan.branches {
+        let mut ports = Vec::new();
+        let mut fluid_columns = Vec::new();
+        let needs_adapter = branch.item_inputs.iter().chain(&branch.item_outputs)
+            .any(|(item, _)| router.has_multiple_tracks(item))
+            || branch.item_inputs.iter().any(|(item, _)| branch.item_outputs.iter().any(|(output, _)| output == item));
+        let max_ports = 2 * branch.item_inputs.len() + branch.item_outputs.len();
+        let y_bus_end = bus.y_bus_end() + if needs_adapter { 6 + 3 * max_ports as i32 } else { 0 };
+        let y_branch_top = y_bus_end + routing_height;
         let (mw, mh) = branch.footprint;
         let is_direct_drop = branch.is_direct_drop;
         let has_beacon = branch.beacon.is_some();
+        if branch.item_inputs.len() > 4 {
+            return Err(LayoutError::UnsupportedInputCount {
+                recipe: branch.recipe.clone(),
+                count: branch.item_inputs.len(),
+                max_supported: 4,
+            });
+        }
         let west_inputs_count = branch.item_inputs.len().min(2);
         let east_inputs_count = branch.item_inputs.len().saturating_sub(2).min(2);
 
@@ -469,36 +484,45 @@ pub fn generate_main_bus_blueprint(
             west_inputs_count.max(1)
         };
         let has_fluids = !branch.fluid_inputs.is_empty() || !branch.fluid_outputs.is_empty();
-        let has_west_beacon = has_beacon;
-        let has_east_beacon = has_beacon && east_inputs_count == 0 && !has_fluids && !is_direct_drop;
+        let east_available = east_inputs_count == 0 && !has_fluids && !is_direct_drop;
 
         // Generalized Double-Row Symmetric Branch ("双侧输入，中间反向输出"):
         // Applies to ANY machine type (assembling-machine, recycler, electric-furnace, etc.)
         // when machine_count >= double_row_threshold, no fluids, no beacons, <= 2 inputs, >= 1 output!
         // Inspect fluid ports first so rotation-only double-row works cleanly on North/South fluid buildings too!
-        let proto_in_ports_dr = fluid_ports.input_ports(&branch.machine);
-        let proto_out_ports_dr = fluid_ports.output_ports(&branch.machine);
-        let dr_fluid_bindings: Vec<(&str, Option<&FluidPortDef>)> = branch
+        let dr_fluid_bindings: Vec<(&str, Option<&FluidPortDef>, f64)> = branch
             .fluid_inputs
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| (name.as_str(), proto_in_ports_dr.get(i).copied()))
+            .map(|(i, (name, rate))| {
+                (
+                    name.as_str(),
+                    fluid_ports.input_port_for_recipe(&branch.machine, &branch.recipe, name, i),
+                    -*rate,
+                )
+            })
             .chain(
                 branch
                     .fluid_outputs
                     .iter()
                     .enumerate()
-                    .map(|(i, (name, _))| (name.as_str(), proto_out_ports_dr.get(i).copied())),
+                    .map(|(i, (name, rate))| {
+                        (
+                            name.as_str(),
+                            fluid_ports.output_port_for_recipe(&branch.machine, &branch.recipe, name, i),
+                            *rate,
+                        )
+                    }),
             )
             .collect();
-        let dr_ns_only = dr_fluid_bindings.iter().all(|(_, p)| {
+        let dr_ns_only = dr_fluid_bindings.iter().all(|(_, p, _)| {
             p.is_some_and(|pd| matches!(pd.direction, Direction::North | Direction::South))
         });
-        let dr_north_cnt = dr_fluid_bindings.iter().filter(|(_, p)| p.is_some_and(|pd| pd.direction == Direction::North)).count() as i32;
-        let dr_south_cnt = dr_fluid_bindings.iter().filter(|(_, p)| p.is_some_and(|pd| pd.direction == Direction::South)).count() as i32;
+        let dr_north_cnt = dr_fluid_bindings.iter().filter(|(_, p, _)| p.is_some_and(|pd| pd.direction == Direction::North)).count() as i32;
+        let dr_south_cnt = dr_fluid_bindings.iter().filter(|(_, p, _)| p.is_some_and(|pd| pd.direction == Direction::South)).count() as i32;
 
         let is_spoil_buffer = branch.is_spoil_buffer;
-        let use_double_row = !is_spoil_buffer && branch.machine_count >= options.double_row_threshold
+        let use_double_row = !is_spoil_buffer && branch.machine_count >= options.double_row_threshold.max(2)
             && !has_beacon
             && branch.item_inputs.len() <= 2
             && !branch.item_outputs.is_empty()
@@ -661,21 +685,15 @@ pub fn generate_main_bus_blueprint(
             let y_sort = y_bus_end + 5; // Filter splitter cascade rows `y_sort` & `y_sort + 1` if multi-output
 
             // Route West Input 0 -> `x_west_near` & East Input 0 -> `x_east_near`!
-            if let Some((item0, _)) = branch.item_inputs.first() {
+            if let Some((item0, rate0)) = branch.item_inputs.first() {
                 // West side tap
-                let tid_w = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item0, branch.index);
-                let track_w = &plan.bus_opt.item_tracks[tid_w];
                 let exit_x = x_west_near;
-                bus.tap_item(&mut grid, track_w, exit_x)?;
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt(tier, exit_x, y, Direction::South)?;
-                }
+                ports.push(ItemPort { item: item0, rate: -*rate0 * left_n as f64 / n_machines as f64, x: exit_x });
+                for y in y_bus_end..y_branch_top { grid.place_belt(tier, exit_x, y, Direction::South)?; }
 
                 // East side tap (jumps cleanly underneath `y_sort..=y_sort+1` if multi-output cascade crosses!)
-                let tid_e = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item0, branch.index);
-                let track_e = &plan.bus_opt.item_tracks[tid_e];
                 let exit_xe = x_east_near;
-                bus.tap_item(&mut grid, track_e, exit_xe)?;
+                ports.push(ItemPort { item: item0, rate: -*rate0 * right_n as f64 / n_machines as f64, x: exit_xe });
                 if num_item_outs >= 2 {
                     for y in y_bus_end..(y_sort - 1) {
                         grid.place_belt(tier, exit_xe, y, Direction::South)?;
@@ -693,12 +711,10 @@ pub fn generate_main_bus_blueprint(
             }
 
             // Route West Input 1 -> `x_west_far` & East Input 1 -> `x_east_far`!
-            if let Some((item1, _)) = branch.item_inputs.get(1) {
+            if let Some((item1, rate1)) = branch.item_inputs.get(1) {
                 // West side tap
-                let tid_w = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item1, branch.index);
-                let track_w = &plan.bus_opt.item_tracks[tid_w];
                 let exit_x = x_branch_start + 1;
-                bus.tap_item(&mut grid, track_w, exit_x)?;
+                ports.push(ItemPort { item: item1, rate: -*rate1 * left_n as f64 / n_machines as f64, x: exit_x });
                 let turn_y = y_bus_end + 2;
                 for y in y_bus_end..turn_y {
                     grid.place_belt(tier, exit_x, y, Direction::South)?;
@@ -711,11 +727,9 @@ pub fn generate_main_bus_blueprint(
                 }
 
                 // East side tap
-                let tid_e = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item1, branch.index);
-                let track_e = &plan.bus_opt.item_tracks[tid_e];
                 let desired_e = x_east_far + 3;
                 let exit_xe = desired_e;
-                bus.tap_item(&mut grid, track_e, exit_xe)?;
+                ports.push(ItemPort { item: item1, rate: -*rate1 * right_n as f64 / n_machines as f64, x: exit_xe });
                 for y in y_bus_end..turn_y {
                     grid.place_belt(tier, exit_xe, y, Direction::South)?;
                 }
@@ -740,13 +754,11 @@ pub fn generate_main_bus_blueprint(
 
             // Route shared center output (`x_center_out`) North into Main Bus (single or Filter Splitter Cascade)!
             if num_item_outs == 1 {
-                let (out_item, _) = &branch.item_outputs[0];
-                let tid = pick_track(&item_tracks_by_name, &mut fb_rr, out_item);
-                let track = &plan.bus_opt.item_tracks[tid];
+                let (out_item, rate) = &branch.item_outputs[0];
                 for y in y_bus_end..y_branch_top {
                     grid.place_belt(tier, x_center_out, y, Direction::North)?;
                 }
-                bus.feed_item(&mut grid, track, x_center_out)?;
+                ports.push(ItemPort { item: out_item, rate: *rate, x: x_center_out });
             } else {
                 for y in (y_sort + 2)..y_branch_top {
                     grid.place_belt(tier, x_center_out, y, Direction::North)?;
@@ -756,11 +768,7 @@ pub fn generate_main_bus_blueprint(
                     grid.place_belt(tier, x, y_sort + 1, Direction::East)?;
                 }
                 let mut cur_x = cascade_start_x;
-                for (out_idx, (out_item, _)) in branch.item_outputs.iter().enumerate() {
-                    let all_tids = &item_tracks_by_name[out_item];
-                    let east_tid = all_tids.iter().copied().find(|&t| plan.bus_opt.item_tracks[t].direction == Direction::East.as_u8());
-                    let west_tid = all_tids.iter().copied().find(|&t| plan.bus_opt.item_tracks[t].direction == Direction::West.as_u8());
-
+                for (out_idx, (out_item, rate)) in branch.item_outputs.iter().enumerate() {
                     let fb_col = if out_idx + 1 < num_item_outs {
                         let sig = parse_item_signal(out_item);
                         grid.place_horiz_splitter(tier, cur_x, y_sort, Direction::East, Some("left"), Some(sig))?;
@@ -776,42 +784,16 @@ pub fn generate_main_bus_blueprint(
                         col
                     };
 
-                    if let (Some(etid), Some(wtid)) = (east_tid, west_tid) {
-                        // Bidirectional T-split inside the 5-tile cascade pitch (`fb_col` -> West track, `fb_col + 1` -> East track)!
-                        let split_y = y_bus_end + 2;
-                        for y in (split_y + 1)..=y_sort {
-                            grid.place_belt(tier, fb_col, y, Direction::North)?;
-                        }
-                        // If Eastbound track has real downstream consumers (like `battery` -> `supercapacitor`),
-                        // use balanced 50/50 split; if Eastbound is purely overflow (like `stone`/`ice`), prioritize
-                        // Westbound consumers (`left`) so overflow never steals from consumers!
-                        let east_has_consumer = plan.branches.iter().any(|b| {
-                            b.index > branch.index && b.item_inputs.iter().any(|(k, _)| k == out_item)
-                        });
-                        let split_prio = if east_has_consumer { None } else { Some("left".to_string()) };
-                        grid.place_rect(tier.splitter_name(), fb_col, split_y, 2, 1, Some(Direction::North), |e| {
-                            e.output_priority = split_prio;
-                        })?;
-                        for y in y_bus_end..split_y {
-                            grid.place_belt(tier, fb_col, y, Direction::North)?;
-                            grid.place_belt(tier, fb_col + 1, y, Direction::North)?;
-                        }
-                        bus.feed_item(&mut grid, &plan.bus_opt.item_tracks[wtid], fb_col)?;
-                        bus.feed_item(&mut grid, &plan.bus_opt.item_tracks[etid], fb_col + 1)?;
-                    } else {
-                        let tid = east_tid.or(west_tid).unwrap_or_else(|| pick_track(&item_tracks_by_name, &mut fb_rr, out_item));
-                        let track = &plan.bus_opt.item_tracks[tid];
-                        for y in y_bus_end..=y_sort {
-                            grid.place_belt(tier, fb_col, y, Direction::North)?;
-                        }
-                        bus.feed_item(&mut grid, track, fb_col)?;
+                    for y in y_bus_end..=y_sort {
+                        grid.place_belt(tier, fb_col, y, Direction::North)?;
                     }
+                    ports.push(ItemPort { item: out_item, rate: *rate, x: fb_col });
                 }
             }
 
             // Route rotation-only outer fluid manifolds (West manifold -> Left column, East manifold -> Right column)!
             if has_fluids {
-                for (b_idx, (fluid_name, port_opt)) in dr_fluid_bindings.iter().enumerate() {
+                for (b_idx, (fluid_name, port_opt, signed_rate)) in dr_fluid_bindings.iter().enumerate() {
                     if let Some(&f_tid) = fluid_track_by_name.get(*fluid_name) {
                         let f_track = &plan.bus_opt.fluid_tracks[f_tid];
                         let stagger = b_idx as i32;
@@ -821,7 +803,8 @@ pub fn generate_main_bus_blueprint(
                             (x_dr_east_fluid + (b_idx as i32) * 2, x_right_m, right_n, false),
                         ];
                         for (f_col, xm, count_side, is_west_side) in sides {
-                            bus.tap_fluid(&mut grid, f_track, f_col)?;
+                            bus.tap_fluid(&mut grid, f_track, f_col, signed_rate * count_side as f64 / n_machines as f64)?;
+                            fluid_columns.push(f_col);
                             let manifold_bottom = y_branch_bottom + dr_south_cnt;
                             let mut y = y_bus_end + 1;
                             while y < manifold_bottom {
@@ -891,6 +874,7 @@ pub fn generate_main_bus_blueprint(
                 }
             }
 
+            let right_end = router.connect_branch(&mut grid, &mut bus, &belt_spec, &ports, &fluid_columns, y_bus_end, right_end)?;
             // Place electric poles for Double-Row branch (West spine, Center spine, East spine, connected to bus backbone!).
             let bridge_x = x_branch_start - 1;
             grid.place_pole_if_free(&options.pole_name, bridge_x, -1);
@@ -958,28 +942,14 @@ pub fn generate_main_bus_blueprint(
             continue;
         }
 
-        // Inspect exact prototype fluid ports for this machine!
-        let proto_in_ports = fluid_ports.input_ports(&branch.machine);
-        let proto_out_ports = fluid_ports.output_ports(&branch.machine);
-        let fluid_bindings: Vec<(&str, Option<&FluidPortDef>)> = branch
-            .fluid_inputs
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| (name.as_str(), proto_in_ports.get(i).copied()))
-            .chain(
-                branch
-                    .fluid_outputs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (name, _))| (name.as_str(), proto_out_ports.get(i).copied())),
-            )
-            .collect();
+        // Inspect exact prototype fluid ports for this machine (honoring Factorio 2.0/2.1 `fluidbox_index`!).
+        let fluid_bindings = dr_fluid_bindings;
 
         let mut north_port_count = 0i32;
         let mut south_port_count = 0i32;
         let mut west_fluid_count = 0i32;
         let mut has_east_side_fluid = false;
-        for (_, p_opt) in &fluid_bindings {
+        for (_, p_opt, _) in &fluid_bindings {
             if let Some(p) = p_opt {
                 match p.direction {
                     Direction::North => north_port_count += 1,
@@ -990,7 +960,23 @@ pub fn generate_main_bus_blueprint(
             }
         }
         let machine_gap = if north_port_count > 0 && south_port_count > 0 { north_port_count + south_port_count + 1 } else { (north_port_count + south_port_count).max(1) };
-        let machine_pitch = mh + machine_gap;
+        let geometry = if let Some(b) = &branch.beacon {
+            let gap = if has_fluids || mh < 3 { machine_gap } else { 0 };
+            // Older serialized bus plans carry only the vanilla tower count and share.
+            let g = b.geometry.or_else(|| metatorio_runtime::beacon_strategy::BeaconRow::new(
+                mh, mh + gap, (3, 3), 3, east_available,
+            ).for_config(b.count_per_machine, b.share))
+                .ok_or_else(|| LayoutError::UnsupportedBeacon(branch.recipe.clone()))?;
+            if g.machine_pitch < mh + gap || (g.dual_sided && !east_available)
+                || g.beacon_pitch < g.beacon_size.1 || g.beacon_size.1 <= 0 || g.beacon_size.0 <= 0
+                || g.radius <= 2 || g.count != b.count_per_machine {
+                return Err(LayoutError::UnsupportedBeacon(branch.recipe.clone()));
+            }
+            Some(g)
+        } else { None };
+        let machine_pitch = geometry.map_or(mh + machine_gap, |g| g.machine_pitch);
+        let has_east_beacon = geometry.is_some_and(|g| g.dual_sided);
+        let beacon_width = geometry.map_or(0, |g| g.beacon_size.0);
 
         // Horizontal geometry of this branch's exclusive X-band.
         let west_fluid_space = if west_fluid_count > 0 {
@@ -999,7 +985,7 @@ pub fn generate_main_bus_blueprint(
             0
         };
         let left_tap_margin = if west_inputs_count >= 2 { 5 } else { 3 };
-        let west_beacon_w = if has_west_beacon { 3 } else { 0 };
+        let west_beacon_w = beacon_width;
         let x_branch_start = cursor_x;
         let x_west_fluid_start = x_branch_start + left_tap_margin;
         let x_west_beacon = x_west_fluid_start + west_fluid_space;
@@ -1029,7 +1015,7 @@ pub fn generate_main_bus_blueprint(
 
         let east_fluid_count = fluid_bindings
             .iter()
-            .filter(|(_, p)| p.is_none_or(|pd| pd.direction != Direction::West))
+            .filter(|(_, p, _)| p.is_none_or(|pd| pd.direction != Direction::West))
             .count() as i32;
         let fluid_manifold_x = if has_east_far_belt {
             x_east_far_belt + 2
@@ -1040,7 +1026,7 @@ pub fn generate_main_bus_blueprint(
         };
 
         let mut right_end = if has_east_beacon {
-            x_machine + mw + 5 + 2
+            x_machine + mw + 2 + beacon_width + 2
         } else if east_fluid_count > 0 {
             fluid_manifold_x + 2 * east_fluid_count + 2
         } else if has_east_far_belt {
@@ -1132,8 +1118,6 @@ pub fn generate_main_bus_blueprint(
             }
 
             // East output inserter (SKIP for direct-drop `recycler`; FILTERED on `spoil_result` for spoil buffers!).
-            // For catalyst / self-fueling recipes (e.g. `pentapod-egg`, `nutrients-from-bioflux`), place extract at `my + 1`
-            // and a filtered re-insert inserter at `my` (1 tile downstream North on the Northbound output belt!).
             if !branch.item_outputs.is_empty() && !is_direct_drop {
                 if is_spoil_buffer {
                     grid.place_filtered_inserter(
@@ -1142,28 +1126,6 @@ pub fn generate_main_bus_blueprint(
                         my,
                         Direction::West,
                         &branch.item_outputs[0].0,
-                    )?;
-                } else if let Some(cat_item) = branch
-                    .catalyst_items
-                    .first()
-                    .map(|s| s.as_str())
-                    .or_else(|| {
-                        branch
-                            .item_inputs
-                            .iter()
-                            .find(|(k, _)| branch.item_outputs.iter().any(|(ok, _)| ok == k))
-                            .map(|(k, _)| k.as_str())
-                    })
-                    && mh >= 2
-                    && !has_east_far_belt
-                {
-                    grid.place_inserter(out_ins_name, x_east_ins, my + 1, Direction::West)?;
-                    grid.place_filtered_inserter(
-                        out_ins_name,
-                        x_east_ins,
-                        my,
-                        Direction::East,
-                        cat_item,
                     )?;
                 } else {
                     grid.place_inserter(out_ins_name, x_east_ins, my, Direction::West)?;
@@ -1213,37 +1175,17 @@ pub fn generate_main_bus_blueprint(
 
         // 3. Place Beacons if configured.
         let mut branch_beacon_count = 0usize;
-        if let Some(bc) = &branch.beacon {
-            let beacon_items =
-                build_module_insert_plans(&bc.modules_per_beacon, INVENTORY_BEACON_MODULES);
-            let beacon_quality = if bc.quality.is_empty() || bc.quality == "normal" {
-                None
-            } else {
-                Some(bc.quality.clone())
-            };
-            let mut by = y_branch_top;
-            while by < y_branch_bottom {
-                let items = beacon_items.clone();
-                let q = beacon_quality.clone();
-                grid.place_rect(&bc.beacon, x_west_beacon, by, 3, 3, None, |e| {
-                    e.quality = q;
-                    e.items = items;
-                })?;
-                branch_beacon_count += 1;
-                by += 4;
-            }
-            if has_east_beacon && bc.count_per_machine >= 2 {
-                let x_east_beacon = x_machine + mw + 2;
-                let mut by = y_branch_top;
-                while by < y_branch_bottom {
-                    let items = beacon_items.clone();
-                    let q = beacon_quality.clone();
-                    grid.place_rect(&bc.beacon, x_east_beacon, by, 3, 3, None, |e| {
-                        e.quality = q;
-                        e.items = items;
+        if let (Some(bc), Some(g)) = (&branch.beacon, geometry) {
+            let items = build_module_insert_plans(&bc.modules_per_beacon, INVENTORY_BEACON_MODULES);
+            let quality = (!bc.quality.is_empty() && bc.quality != "normal").then(|| bc.quality.clone());
+            for offset in g.tower_rows(mh, n_machines) {
+                let y = y_branch_top + offset;
+                for x in std::iter::once(x_west_beacon).chain(has_east_beacon.then_some(x_machine + mw + 2)) {
+                    grid.place_rect(&bc.beacon, x, y, g.beacon_size.0, g.beacon_size.1, None, |e| {
+                        e.quality = quality.clone();
+                        e.items = items.clone();
                     })?;
                     branch_beacon_count += 1;
-                    by += 4;
                 }
             }
         }
@@ -1258,21 +1200,15 @@ pub fn generate_main_bus_blueprint(
             // `item1` enters from West (`x_west_near_belt - 1`) facing East (fills West lane 100%),
             // and `(x_west_near_belt, turn_y)` runs South with NO straight belt behind it — zero lane blocking!
             let turn_y = y_bus_end + 2;
-            if let Some((item0, _)) = branch.item_inputs.first() {
-                let tid = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item0, branch.index);
-                let track = &plan.bus_opt.item_tracks[tid];
+            if let Some((item0, rate0)) = branch.item_inputs.first() {
                 let exit_x = x_west_near_belt + 1;
-                bus.tap_item(&mut grid, track, exit_x)?;
-                for y in y_bus_end..turn_y {
-                    grid.place_belt(tier, exit_x, y, Direction::South)?;
-                }
+                ports.push(ItemPort { item: item0, rate: -*rate0, x: exit_x });
+                for y in y_bus_end..turn_y { grid.place_belt(tier, exit_x, y, Direction::South)?; }
                 grid.place_belt(tier, exit_x, turn_y, Direction::West)?;
             }
-            if let Some((item1, _)) = branch.item_inputs.get(1) {
-                let tid = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item1, branch.index);
-                let track = &plan.bus_opt.item_tracks[tid];
+            if let Some((item1, rate1)) = branch.item_inputs.get(1) {
                 let exit_x = x_branch_start + 1;
-                bus.tap_item(&mut grid, track, exit_x)?;
+                ports.push(ItemPort { item: item1, rate: -*rate1, x: exit_x });
                 let target_x = x_west_near_belt - 1;
                 for y in y_bus_end..turn_y {
                     grid.place_belt(tier, exit_x, y, Direction::South)?;
@@ -1289,21 +1225,15 @@ pub fn generate_main_bus_blueprint(
                 grid.place_belt(tier, x_west_near_belt, y, Direction::South)?;
             }
         } else {
-            if let Some((item0, _)) = branch.item_inputs.first() {
-                let tid = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item0, branch.index);
-                let track = &plan.bus_opt.item_tracks[tid];
+            if let Some((item0, rate0)) = branch.item_inputs.first() {
                 let exit_x = x_west_near_belt;
-                bus.tap_item(&mut grid, track, exit_x)?;
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt(tier, exit_x, y, Direction::South)?;
-                }
+                ports.push(ItemPort { item: item0, rate: -*rate0, x: exit_x });
+                for y in y_bus_end..y_branch_top { grid.place_belt(tier, exit_x, y, Direction::South)?; }
             }
 
-            if let Some((item1, _)) = branch.item_inputs.get(1) {
-                let tid = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item1, branch.index);
-                let track = &plan.bus_opt.item_tracks[tid];
+            if let Some((item1, rate1)) = branch.item_inputs.get(1) {
                 let exit_x = x_branch_start + 1;
-                bus.tap_item(&mut grid, track, exit_x)?;
+                ports.push(ItemPort { item: item1, rate: -*rate1, x: exit_x });
                 let target_x = x_west_far_belt;
                 let turn_y = y_bus_end + 2;
                 for y in y_bus_end..turn_y {
@@ -1324,31 +1254,23 @@ pub fn generate_main_bus_blueprint(
             }
         }
 
-        if let (Some((item2, _)), Some((item3, _))) = (branch.item_inputs.get(2), branch.item_inputs.get(3)) {
+        if let (Some((item2, rate2)), Some((item3, rate3))) = (branch.item_inputs.get(2), branch.item_inputs.get(3)) {
             // Opposing T-merge at `(merge_x, merge_y)`:
             // `item2` enters from West (`merge_x - 1`) facing East, `item3` enters from East (`merge_x + 1`) facing West,
             // `(merge_x, merge_y)` faces South (1 tile) then turns West to `x_east_far_belt` — zero lane blocking!
             let merge_x = x_east_far_belt + 4;
             let merge_y = y_bus_end + 3;
 
-            let tid2 = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item2, branch.index);
-            let track2 = &plan.bus_opt.item_tracks[tid2];
             let exit2 = x_east_far_belt + 2;
-            bus.tap_item(&mut grid, track2, exit2)?;
-            for y in y_bus_end..merge_y {
-                grid.place_belt(tier, exit2, y, Direction::South)?;
-            }
+            ports.push(ItemPort { item: item2, rate: -*rate2, x: exit2 });
+            for y in y_bus_end..merge_y { grid.place_belt(tier, exit2, y, Direction::South)?; }
             for x in exit2..merge_x {
                 grid.place_belt(tier, x, merge_y, Direction::East)?;
             }
 
-            let tid3 = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item3, branch.index);
-            let track3 = &plan.bus_opt.item_tracks[tid3];
             let exit3 = x_east_far_belt + 7;
-            bus.tap_item(&mut grid, track3, exit3)?;
-            for y in y_bus_end..merge_y {
-                grid.place_belt(tier, exit3, y, Direction::South)?;
-            }
+            ports.push(ItemPort { item: item3, rate: -*rate3, x: exit3 });
+            for y in y_bus_end..merge_y { grid.place_belt(tier, exit3, y, Direction::South)?; }
             for x in ((merge_x + 1)..=exit3).rev() {
                 grid.place_belt(tier, x, merge_y, Direction::West)?;
             }
@@ -1361,11 +1283,9 @@ pub fn generate_main_bus_blueprint(
             for y in turn_y..y_branch_top {
                 grid.place_belt(tier, x_east_far_belt, y, Direction::South)?;
             }
-        } else if let Some((item2, _)) = branch.item_inputs.get(2) {
-            let tid = pick_track_for_consumer(&item_tracks_by_name, &plan.bus_opt.item_tracks, &ext_item_set, &item_producer_branches, &mut tap_rr, item2, branch.index);
-            let track = &plan.bus_opt.item_tracks[tid];
+        } else if let Some((item2, rate2)) = branch.item_inputs.get(2) {
             let exit_x = x_east_far_belt + 3;
-            bus.tap_item(&mut grid, track, exit_x)?;
+            ports.push(ItemPort { item: item2, rate: -*rate2, x: exit_x });
             let turn_y = y_bus_end + 2;
             for y in y_bus_end..turn_y {
                 grid.place_belt(tier, exit_x, y, Direction::South)?;
@@ -1380,52 +1300,11 @@ pub fn generate_main_bus_blueprint(
 
         // 5. Route solid item output(s) from Branch -> Main Bus!
         if num_item_outs == 1 {
-            let (out_item, _) = &branch.item_outputs[0];
-            let all_item_tids = &item_tracks_by_name[out_item];
-            let east_tid = all_item_tids
-                .iter()
-                .copied()
-                .find(|&t| plan.bus_opt.item_tracks[t].direction == Direction::East.as_u8());
-            let west_tid = all_item_tids
-                .iter()
-                .copied()
-                .find(|&t| plan.bus_opt.item_tracks[t].direction == Direction::West.as_u8());
-
-            if let (Some(etid), Some(wtid)) = (east_tid, west_tid) && !has_east_far_belt && east_fluid_count == 0 {
-                // Bidirectional T-split: feed BOTH the Westbound (`<-`) track AND the Eastbound (`->`) track!
-                let split_y = y_bus_end + 4;
-                for y in (split_y + 1)..y_branch_top {
-                    grid.place_belt(tier, x_east_out_belt, y, Direction::North)?;
-                }
-                // North-facing splitter at `(x_east_out_belt, split_y)` occupies `x_east_out_belt` & `x_east_out_belt + 1`.
-                grid.place_north_splitter(tier, x_east_out_belt, split_y)?;
-
-                // Left output (`x_east_out_belt`) climbs straight North into Westbound track (`<-`)!
-                for y in y_bus_end..split_y {
-                    grid.place_belt(tier, x_east_out_belt, y, Direction::North)?;
-                }
-                let w_track = &plan.bus_opt.item_tracks[wtid];
-                bus.feed_item(&mut grid, w_track, x_east_out_belt)?;
-
-                // Right output (`x_east_out_belt + 1`) jogs East to `x_east_out_belt + 3` at `split_y - 1`,
-                // then climbs straight North into Eastbound track (`->`)!
-                let e_col = x_east_out_belt + 3;
-                for x in (x_east_out_belt + 1)..e_col {
-                    grid.place_belt(tier, x, split_y - 1, Direction::East)?;
-                }
-                for y in y_bus_end..split_y {
-                    grid.place_belt(tier, e_col, y, Direction::North)?;
-                }
-                let e_track = &plan.bus_opt.item_tracks[etid];
-                bus.feed_item(&mut grid, e_track, e_col)?;
-            } else {
-                let tid = pick_track(&item_tracks_by_name, &mut fb_rr, out_item);
-                let track = &plan.bus_opt.item_tracks[tid];
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt(tier, x_east_out_belt, y, Direction::North)?;
-                }
-                bus.feed_item(&mut grid, track, x_east_out_belt)?;
+            let (out_item, rate) = &branch.item_outputs[0];
+            for y in y_bus_end..y_branch_top {
+                grid.place_belt(tier, x_east_out_belt, y, Direction::North)?;
             }
+            ports.push(ItemPort { item: out_item, rate: *rate, x: x_east_out_belt });
         } else if num_item_outs >= 2 {
             // Multi-output Filter Splitter Cascade (e.g. `scrap-recycling` with 12 outputs!):
             // Rise North along `x_east_out_belt` to `y_sort + 1`, turn East into filter splitters.
@@ -1436,9 +1315,7 @@ pub fn generate_main_bus_blueprint(
             grid.place_belt(tier, x_east_out_belt, y_sort + 1, Direction::East)?;
 
             let mut cur_x = x_east_out_belt + 1;
-            for (out_idx, (out_item, _)) in branch.item_outputs.iter().enumerate() {
-                let tid = pick_track(&item_tracks_by_name, &mut fb_rr, out_item);
-                let track = &plan.bus_opt.item_tracks[tid];
+            for (out_idx, (out_item, rate)) in branch.item_outputs.iter().enumerate() {
                 if out_idx + 1 < num_item_outs {
                     // Place East-facing Filter Splitter at `(cur_x, y_sort)` occupying `y_sort` (left/North) & `y_sort + 1` (right/South).
                     let sig = parse_item_signal(out_item);
@@ -1455,7 +1332,7 @@ pub fn generate_main_bus_blueprint(
                     for y in y_bus_end..=y_sort {
                         grid.place_belt(tier, fb_col, y, Direction::North)?;
                     }
-                    bus.feed_item(&mut grid, track, fb_col)?;
+                    ports.push(ItemPort { item: out_item, rate: *rate, x: fb_col });
 
                     // Remaining unfiltered stream continues East on `y_sort + 1` for 3 tiles to next filter splitter.
                     for step in 1..=4 {
@@ -1468,7 +1345,7 @@ pub fn generate_main_bus_blueprint(
                     for y in y_bus_end..=(y_sort + 1) {
                         grid.place_belt(tier, fb_col, y, Direction::North)?;
                     }
-                    bus.feed_item(&mut grid, track, fb_col)?;
+                    ports.push(ItemPort { item: out_item, rate: *rate, x: fb_col });
                 }
             }
         }
@@ -1476,7 +1353,7 @@ pub fn generate_main_bus_blueprint(
         // 6. Route ALL 4-way prototype `fluid_boxes` ports (North, South, West, East)!
         let mut north_stagger_map: Vec<(usize, f64)> = Vec::new();
         let mut south_stagger_map: Vec<(usize, f64)> = Vec::new();
-        for (idx, (_, port_opt)) in fluid_bindings.iter().enumerate() {
+        for (idx, (_, port_opt, _)) in fluid_bindings.iter().enumerate() {
             if let Some(p) = port_opt {
                 match p.direction {
                     Direction::North => north_stagger_map.push((idx, p.position.0)),
@@ -1498,7 +1375,7 @@ pub fn generate_main_bus_blueprint(
         let mut east_fluid_col = fluid_manifold_x;
         let mut west_fluid_col = x_west_fluid_start;
 
-        for (b_idx, (fluid_name, port_opt)) in fluid_bindings.iter().enumerate() {
+        for (b_idx, (fluid_name, port_opt, signed_rate)) in fluid_bindings.iter().enumerate() {
             let is_west_port = port_opt.is_some_and(|p| p.direction == Direction::West);
             let f_col = if is_west_port {
                 let c = west_fluid_col;
@@ -1512,7 +1389,8 @@ pub fn generate_main_bus_blueprint(
 
             if let Some(&f_tid) = fluid_track_by_name.get(*fluid_name) {
                 let f_track = &plan.bus_opt.fluid_tracks[f_tid];
-                bus.tap_fluid(&mut grid, f_track, f_col)?;
+                bus.tap_fluid(&mut grid, f_track, f_col, *signed_rate)?;
+                fluid_columns.push(f_col);
                 let manifold_bottom = y_branch_bottom + south_port_count;
                 let mut y = y_bus_end + 1;
                 while y < manifold_bottom {
@@ -1617,6 +1495,7 @@ pub fn generate_main_bus_blueprint(
             }
         }
 
+        let x_branch_end = router.connect_branch(&mut grid, &mut bus, &belt_spec, &ports, &fluid_columns, y_bus_end, right_end.max(east_fluid_col + 1))?;
         // 7. Place electric poles to guarantee 100% power coverage + 1 connected power grid!
         let bridge_x = x_branch_start - 1;
         grid.place_pole_if_free(&options.pole_name, bridge_x, -1);
@@ -1673,7 +1552,7 @@ pub fn generate_main_bus_blueprint(
                     grid.place_pole_if_free(&options.pole_name, east_pole_col, my + 1);
                 }
             } else {
-                let gap_y = my + mh;
+                let gap_y = my + mh - i32::from(machine_pitch == mh);
                 grid.place_pole_if_free(&options.pole_name, x_west_ins, gap_y);
                 grid.place_pole_if_free(&options.pole_name, east_pole_col, gap_y);
             }
@@ -1685,23 +1564,7 @@ pub fn generate_main_bus_blueprint(
             let _ = grid.place_pole_if_free(&options.pole_name, east_pole_col, y_branch_top + mh - 1);
             let _ = grid.place_pole_if_free(&options.pole_name, x_west_ins, y_branch_top + mh - 1);
         }
-        if has_west_beacon {
-            let mut by = y_branch_top;
-            while by < y_branch_bottom {
-                grid.place_pole_if_free(&options.pole_name, x_west_beacon + 1, by + 3);
-                by += 4;
-            }
-        }
-        if has_east_beacon && branch.beacon.as_ref().is_some_and(|b| b.count_per_machine >= 2) {
-            let x_east_beacon = x_machine + mw + 2;
-            let mut by = y_branch_top;
-            while by < y_branch_bottom {
-                grid.place_pole_if_free(&options.pole_name, x_east_beacon + 1, by + 3);
-                by += 4;
-            }
-        }
 
-        let x_branch_end = right_end.max(east_fluid_col + 1);
         branch_summaries.push(BranchLayoutSummary {
             recipe: branch.recipe.clone(),
             machine: branch.machine.clone(),
@@ -1713,7 +1576,7 @@ pub fn generate_main_bus_blueprint(
             is_double_row: false,
         });
 
-        cursor_x = x_branch_end + 4;
+        cursor_x = x_branch_end + 4 + extra_clearance;
     }
 
     let x_bus_end = cursor_x + 2;
@@ -1737,6 +1600,7 @@ pub fn generate_main_bus_blueprint(
         x_bus_end,
         x_overflow_end,
         &east_export_items,
+        &plan.external_fluids,
         &options.pole_name,
     )?;
 
@@ -1813,49 +1677,6 @@ pub fn generate_main_bus_blueprint(
     };
 
     Ok((blueprint, report))
-}
-
-fn pick_track(
-    item_to_tracks: &BTreeMap<String, Vec<usize>>,
-    rr: &mut BTreeMap<String, usize>,
-    item: &str,
-) -> usize {
-    let tracks = &item_to_tracks[item];
-    let counter = rr.entry(item.to_string()).or_insert(0);
-    let idx = tracks[*counter % tracks.len()];
-    *counter += 1;
-    idx
-}
-
-fn pick_track_for_consumer(
-    item_to_tracks: &BTreeMap<String, Vec<usize>>,
-    all_tracks: &[BusTrack],
-    ext_items: &std::collections::BTreeSet<&str>,
-    producers: &BTreeMap<&str, Vec<usize>>,
-    rr: &mut BTreeMap<String, usize>,
-    item: &str,
-    consumer_branch_idx: usize,
-) -> usize {
-    let tracks = &item_to_tracks[item];
-    let has_west_supply = ext_items.contains(item)
-        || producers
-            .get(item)
-            .is_some_and(|ps| ps.iter().any(|&p| p <= consumer_branch_idx));
-    let desired_dir = if has_west_supply {
-        Direction::East.as_u8()
-    } else {
-        Direction::West.as_u8()
-    };
-    let matching: Vec<usize> = tracks
-        .iter()
-        .copied()
-        .filter(|&tid| all_tracks[tid].direction == desired_dir)
-        .collect();
-    let pool = if matching.is_empty() { tracks.as_slice() } else { matching.as_slice() };
-    let counter = rr.entry(format!("{item}:{desired_dir}")).or_insert(0);
-    let idx = pool[*counter % pool.len()];
-    *counter += 1;
-    idx
 }
 
 fn build_pole_mst_wires(poles: &[(u32, i32, i32)], max_reach: f64) -> Vec<[u32; 4]> {
