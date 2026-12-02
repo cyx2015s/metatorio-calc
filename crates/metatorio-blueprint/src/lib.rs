@@ -1,0 +1,84 @@
+//! Factorio 2.1 Main Bus blueprint generator for `metatorio-calc`.
+
+pub mod bus_fabric;
+pub mod bus_opt;
+pub mod extract;
+pub mod fluid_ports;
+pub mod layout;
+pub mod schema;
+pub mod verify;
+
+pub use bus_fabric::{BeltSpec, BusFabric};
+pub use bus_opt::{BusOptimizationReport, BusTrack, SegmentFlowSummary};
+pub use extract::{BusPlan, ConvertedTerrainMechanic, ExtractError, extract_bus_plan};
+pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
+pub use layout::{BeltTier, LayoutError, LayoutOptions, LayoutReport, generate_main_bus_blueprint};
+pub use schema::{
+    Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,
+};
+pub use verify::{VerificationReport, verify_blueprint};
+
+use metatorio_core::GameState;
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::document::FactoryDocument;
+use metatorio_runtime::solve::SolveStatus;
+
+#[derive(Debug, Clone)]
+pub struct GeneratedBlueprint {
+    pub plan: BusPlan,
+    pub blueprint: Blueprint,
+    pub blueprint_string: String,
+    pub layout_report: LayoutReport,
+    pub verification: VerificationReport,
+}
+
+#[derive(Debug)]
+pub enum BlueprintPipelineError {
+    Extract(ExtractError),
+    Layout(LayoutError),
+    Codec(CodecError),
+}
+
+impl std::fmt::Display for BlueprintPipelineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Extract(e) => write!(f, "{e}"),
+            Self::Layout(e) => write!(f, "{e}"),
+            Self::Codec(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for BlueprintPipelineError {}
+
+pub fn build_factory_blueprint(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    game: &GameState,
+    options: &LayoutOptions,
+) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
+    let plan = extract_bus_plan(
+        factory,
+        status,
+        store,
+        fluid_ports,
+        game,
+        options.effective_belt_spec().items_per_sec,
+    )
+    .map_err(BlueprintPipelineError::Extract)?;
+    let (blueprint, layout_report) =
+        generate_main_bus_blueprint(&plan, fluid_ports, options)
+            .map_err(BlueprintPipelineError::Layout)?;
+    let blueprint_string =
+        encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
+    let verification = verify_blueprint(&blueprint, options);
+    Ok(GeneratedBlueprint {
+        plan,
+        blueprint,
+        blueprint_string,
+        layout_report,
+        verification,
+    })
+}

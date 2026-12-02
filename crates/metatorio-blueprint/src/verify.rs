@@ -1,0 +1,333 @@
+//! Independent physical & topological verifier for generated Factorio 2.1 blueprints.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::LayoutOptions;
+use crate::schema::{
+    Blueprint, BlueprintEntity, Direction, WIRE_CONNECTOR_POLE_COPPER, decode_blueprint_string,
+    encode_blueprint_string,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationReport {
+    pub passed: bool,
+    pub tile_collisions: Vec<String>,
+    pub unpowered_entities: Vec<String>,
+    pub power_grid_components: usize,
+    pub invalid_wires: Vec<String>,
+    pub invalid_inserters: Vec<String>,
+    pub unpaired_undergrounds: Vec<String>,
+    pub uncovered_beacons: Vec<String>,
+    pub roundtrip_ok: bool,
+}
+
+fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
+    let name = e.name.as_str();
+    if name == "recycler" {
+        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        return match dir {
+            Direction::North | Direction::South => (2, 4),
+            Direction::East | Direction::West => (4, 2),
+        };
+    }
+    if name.ends_with("splitter") {
+        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        return match dir {
+            Direction::North | Direction::South => (2, 1),
+            Direction::East | Direction::West => (1, 2),
+        };
+    }
+    if name == "pump" {
+        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        return match dir {
+            Direction::North | Direction::South => (1, 2),
+            Direction::East | Direction::West => (2, 1),
+        };
+    }
+    match name {
+        "oil-refinery" | "foundry" | "cryogenic-plant" => (5, 5),
+        "electromagnetic-plant" | "big-mining-drill" => (4, 4),
+        "assembling-machine-1"
+        | "assembling-machine-2"
+        | "assembling-machine-3"
+        | "electric-furnace"
+        | "chemical-plant"
+        | "centrifuge"
+        | "biochamber"
+        | "beacon" => (3, 3),
+        "stone-furnace" | "steel-furnace" | "substation" => (2, 2),
+        _ => (1, 1),
+    }
+}
+
+fn entity_top_left(e: &BlueprintEntity) -> (i32, i32, i32, i32) {
+    let (w, h) = entity_size(e);
+    let tx = (e.position.x - w as f64 / 2.0).round() as i32;
+    let ty = (e.position.y - h as f64 / 2.0).round() as i32;
+    (tx, ty, w, h)
+}
+
+fn is_electric_consumer(name: &str) -> bool {
+    name.starts_with("assembling-machine")
+        || name == "electric-furnace"
+        || name == "chemical-plant"
+        || name == "oil-refinery"
+        || name == "foundry"
+        || name == "electromagnetic-plant"
+        || name == "centrifuge"
+        || name == "recycler"
+        || name == "beacon"
+        || name == "pump"
+        || name.ends_with("inserter")
+}
+
+fn is_belt_like(name: &str) -> bool {
+    name.ends_with("transport-belt")
+        || name.ends_with("underground-belt")
+        || name.ends_with("splitter")
+}
+
+fn is_machine(name: &str) -> bool {
+    name.starts_with("assembling-machine")
+        || name == "electric-furnace"
+        || name == "chemical-plant"
+        || name == "oil-refinery"
+        || name == "foundry"
+        || name == "electromagnetic-plant"
+        || name == "centrifuge"
+        || name == "recycler"
+        || name == "biochamber"
+        || name == "steel-chest"
+}
+
+/// Independently verify all geometric, electrical, and logistics invariants of a blueprint.
+pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
+    let mut tile_collisions = Vec::new();
+    let mut tile_map: HashMap<(i32, i32), usize> = HashMap::new();
+    let mut id_to_idx: HashMap<u32, usize> = HashMap::new();
+
+    for (idx, e) in bp.entities.iter().enumerate() {
+        id_to_idx.insert(e.entity_number, idx);
+        let (tx, ty, w, h) = entity_top_left(e);
+        for dx in 0..w {
+            for dy in 0..h {
+                let tile = (tx + dx, ty + dy);
+                if let Some(&prev_idx) = tile_map.get(&tile) {
+                    tile_collisions.push(format!(
+                        "tile ({},{}) occupied by #{} ({}) and #{} ({})",
+                        tile.0,
+                        tile.1,
+                        bp.entities[prev_idx].entity_number,
+                        bp.entities[prev_idx].name,
+                        e.entity_number,
+                        e.name
+                    ));
+                } else {
+                    tile_map.insert(tile, idx);
+                }
+            }
+        }
+    }
+
+    // Power coverage check.
+    let poles: Vec<(usize, i32, i32)> = bp
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == options.pole_name)
+        .map(|(i, e)| {
+            let (tx, ty, _, _) = entity_top_left(e);
+            (i, tx, ty)
+        })
+        .collect();
+
+    let mut unpowered_entities = Vec::new();
+    let r = options.pole_supply_radius as f64 + 0.5;
+    for e in &bp.entities {
+        if !is_electric_consumer(&e.name) {
+            continue;
+        }
+        let (tx, ty, w, h) = entity_top_left(e);
+        let ex0 = tx as f64;
+        let ey0 = ty as f64;
+        let ex1 = (tx + w) as f64;
+        let ey1 = (ty + h) as f64;
+        let covered = poles.iter().any(|&(_, px, py)| {
+            let pcx = px as f64 + 0.5;
+            let pcy = py as f64 + 0.5;
+            // Supply box [pcx - r, pcx + r] x [pcy - r, pcy + r] strictly overlaps entity box.
+            (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
+        });
+        if !covered {
+            unpowered_entities.push(format!(
+                "#{} ({}) at ({:.1}, {:.1})",
+                e.entity_number, e.name, e.position.x, e.position.y
+            ));
+        }
+    }
+
+    // Power wire length & connectivity check.
+    let mut invalid_wires = Vec::new();
+    let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(idx, _, _) in &poles {
+        adj.entry(bp.entities[idx].entity_number).or_default();
+    }
+    for w in &bp.wires {
+        if w[1] != WIRE_CONNECTOR_POLE_COPPER || w[3] != WIRE_CONNECTOR_POLE_COPPER {
+            continue;
+        }
+        let (Some(&i1), Some(&i2)) = (id_to_idx.get(&w[0]), id_to_idx.get(&w[2])) else {
+            invalid_wires.push(format!("wire references unknown entity: {w:?}"));
+            continue;
+        };
+        let p1 = bp.entities[i1].position;
+        let p2 = bp.entities[i2].position;
+        let dist = ((p1.x - p2.x).powi(2) + (p1.y - p2.y).powi(2)).sqrt();
+        if dist > options.pole_wire_reach + 1e-6 {
+            invalid_wires.push(format!(
+                "wire #{} <-> #{} length {dist:.2} > reach {:.1}",
+                w[0], w[2], options.pole_wire_reach
+            ));
+        }
+        adj.entry(w[0]).or_default().push(w[2]);
+        adj.entry(w[2]).or_default().push(w[0]);
+    }
+
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut power_grid_components = 0usize;
+    for &pole_id in adj.keys() {
+        if seen.contains(&pole_id) {
+            continue;
+        }
+        power_grid_components += 1;
+        let mut q = VecDeque::from([pole_id]);
+        seen.insert(pole_id);
+        while let Some(u) = q.pop_front() {
+            if let Some(nbrs) = adj.get(&u) {
+                for &v in nbrs {
+                    if seen.insert(v) {
+                        q.push_back(v);
+                    }
+                }
+            }
+        }
+    }
+
+    // Inserter pickup/drop reach check.
+    let mut invalid_inserters = Vec::new();
+    for e in &bp.entities {
+        if !e.name.ends_with("inserter") {
+            continue;
+        }
+        let dir = e
+            .direction
+            .and_then(Direction::from_u8)
+            .unwrap_or(Direction::North);
+        let (dx, dy) = dir.delta();
+        let reach = if e.name == "long-handed-inserter" { 2 } else { 1 };
+        let (tx, ty, _, _) = entity_top_left(e);
+        let pickup = (tx + dx * reach, ty + dy * reach);
+        let drop = (tx - dx * reach, ty - dy * reach);
+        let p_ent = tile_map.get(&pickup).map(|&i| bp.entities[i].name.as_str());
+        let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
+        let valid = match (p_ent, d_ent) {
+            (Some(p), Some(d)) => {
+                (is_belt_like(p) && is_machine(d)) || (is_machine(p) && is_belt_like(d))
+            }
+            _ => false,
+        };
+        if !valid {
+            invalid_inserters.push(format!(
+                "#{} ({}) at ({tx},{ty}) dir={dir:?}: pickup={p_ent:?}, drop={d_ent:?}",
+                e.entity_number, e.name
+            ));
+        }
+    }
+
+    // Underground belt pairing check.
+    let mut unpaired_undergrounds = Vec::new();
+    let max_span = options.effective_belt_spec().max_underground_span();
+    for e in &bp.entities {
+        if !e.name.ends_with("underground-belt") || e.io_type.as_deref() != Some("input") {
+            continue;
+        }
+        let dir = e
+            .direction
+            .and_then(Direction::from_u8)
+            .unwrap_or(Direction::North);
+        let (dx, dy) = dir.delta();
+        let (tx, ty, _, _) = entity_top_left(e);
+        let mut paired = false;
+        for step in 1..=max_span {
+            let probe = (tx + dx * step, ty + dy * step);
+            if let Some(&idx) = tile_map.get(&probe) {
+                let target = &bp.entities[idx];
+                if target.name == e.name
+                    && target.direction == e.direction
+                    && target.io_type.as_deref() == Some("output")
+                {
+                    paired = true;
+                    break;
+                }
+            }
+        }
+        if !paired {
+            unpaired_undergrounds.push(format!(
+                "#{} ({}) at ({tx},{ty}) dir={dir:?}",
+                e.entity_number, e.name
+            ));
+        }
+    }
+
+    // Beacon machine-coverage check (Factorio beacon supply_area_distance = 3 tiles beyond 3x3 box).
+    let mut uncovered_beacons = Vec::new();
+    for e in &bp.entities {
+        if e.name != "beacon" {
+            continue;
+        }
+        let (bx, by, bw, bh) = entity_top_left(e);
+        let sx0 = bx - 3;
+        let sy0 = by - 3;
+        let sx1 = bx + bw + 3;
+        let sy1 = by + bh + 3;
+        let hits_machine = bp.entities.iter().any(|m| {
+            if !is_machine(&m.name) {
+                return false;
+            }
+            let (mx, my, mw, mh) = entity_top_left(m);
+            sx0 < mx + mw && sx1 > mx && sy0 < my + mh && sy1 > my
+        });
+        if !hits_machine {
+            uncovered_beacons.push(format!("#{} beacon at ({bx},{by}) reaches no machine", e.entity_number));
+        }
+    }
+
+    // Round-trip encode/decode verification.
+    let roundtrip_ok = encode_blueprint_string(bp)
+        .and_then(|s| decode_blueprint_string(&s))
+        .map(|decoded| decoded.entities.len() == bp.entities.len() && decoded.wires.len() == bp.wires.len())
+        .unwrap_or(false);
+
+    let passed = tile_collisions.is_empty()
+        && unpowered_entities.is_empty()
+        && power_grid_components <= 1
+        && invalid_wires.is_empty()
+        && invalid_inserters.is_empty()
+        && unpaired_undergrounds.is_empty()
+        && uncovered_beacons.is_empty()
+        && roundtrip_ok;
+
+    VerificationReport {
+        passed,
+        tile_collisions,
+        unpowered_entities,
+        power_grid_components,
+        invalid_wires,
+        invalid_inserters,
+        unpaired_undergrounds,
+        uncovered_beacons,
+        roundtrip_ok,
+    }
+}

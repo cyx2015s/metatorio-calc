@@ -7,6 +7,7 @@ members = [
     "crates/metatorio-data-codegen", 
     "crates/metatorio-core",
     "crates/metatorio-runtime",
+    "crates/metatorio-blueprint",
     "crates/metatorio-icons",
     "crates/metatorio-shell",
     "crates/metatorio-headless",
