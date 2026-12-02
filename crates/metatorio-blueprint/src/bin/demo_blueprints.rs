@@ -1,9 +1,7 @@
-//! Experimental 5-stage progressive benchmark:
-//! - Stage 1: Red Science (1/s)
-//! - Stage 2: Red + Green Science (1/s)
-//! - Stage 3: Blue Science + Fluids + Terrain Auto-Convert (1/s)
-//! - Stage 4: Processing Units (3/s) with Modules, Beacons & Multi-Belt Sub-Branch Splitting!
-//! - Stage 5: Advanced Oil Processing + Cracking + Lubricant + Rocket Fuel (5x5 oil-refinery + multi-port chemical-plant!)
+//! Generate the eight progressive main-bus benchmark factories.
+//!
+//! `demo_blueprints OUTPUT --compare BASELINE` also decodes the baseline
+//! blueprint strings and checks transport equivalence, width and footprint.
 
 use std::path::PathBuf;
 
@@ -150,8 +148,27 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
 }
 
 fn main() {
-    let out_dir = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("metatorio-blueprints"));
+    let mut args = std::env::args_os().skip(1);
+    let out_dir = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("metatorio-blueprints"));
+    let baseline = args.next().map(|flag| {
+        assert_eq!(
+            flag, "--compare",
+            "usage: demo_blueprints OUTPUT [--compare BASELINE]"
+        );
+        PathBuf::from(args.next().expect("missing baseline directory"))
+    });
+    assert!(args.next().is_none(), "unexpected argument");
     std::fs::create_dir_all(&out_dir).expect("failed to create output directory");
+    if let Some(base) = &baseline {
+        assert_ne!(
+            base.canonicalize().unwrap(),
+            out_dir.canonicalize().unwrap(),
+            "output would overwrite baseline"
+        );
+    }
 
     println!("Loading Factorio 2.1 PrototypeStore + exact fluid_boxes registry...");
     let (store, fluid_ports) = load_store_and_ports();
@@ -335,7 +352,7 @@ fn main() {
         );
         if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
             println!(
-                "  Overflow Eastbound export stubs: {} items, {} fluids",
+                "  Overflow export stubs: {} items, {} fluids",
                 generated.plan.overflow_items.len(),
                 generated.plan.overflow_fluids.len()
             );
@@ -376,6 +393,25 @@ fn main() {
             println!("  Verification details: {:#?}", generated.verification);
         }
 
+        let comparison=baseline.as_ref().map(|base| {
+            use metatorio_blueprint::topology::{blueprint_bounds,compare_topology};
+            let reference=std::fs::read_to_string(base.join(format!("{}.bp.txt",stage.slug))).unwrap();
+            let before=metatorio_blueprint::decode_blueprint_string(&reference).unwrap();
+            let after=metatorio_blueprint::decode_blueprint_string(&generated.blueprint_string).unwrap();
+            let topology=compare_topology(&before,&after,&generated.plan,&fluid_ports,&options)
+                .unwrap_or_else(|e|panic!("{}: {e}",stage.slug));
+            let bounds=|bp|blueprint_bounds(bp,&generated.plan,&options).unwrap();
+            let (x0,y0,x1,y1)=bounds(&before);
+            let (a,b,c,d)=bounds(&after);
+            let (w,h)=(x1-x0+1,y1-y0+1);
+            let (nw,nh)=(c-a+1,d-b+1);
+            println!("  Verified footprint {w}x{h} -> {nw}x{nh}, {} belt and {} pipe connections",
+                topology.belt_connections,topology.pipe_connections);
+            assert!(generated.verification.passed && nw*2<=w && i64::from(nw)*i64::from(nh)<=i64::from(w)*i64::from(h),
+                "{}: physical verification or footprint target failed",stage.slug);
+            serde_json::json!({"baseline_size":[w,h],"new_size":[nw,nh],"topology":topology})
+        });
+
         let bp_txt_path = out_dir.join(format!("{}.bp.txt", stage.slug));
         let bp_json_path = out_dir.join(format!("{}.json", stage.slug));
         let report_path = out_dir.join(format!("{}.report.json", stage.slug));
@@ -387,6 +423,7 @@ fn main() {
         let report_bundle = serde_json::json!({
             "plan": generated.plan,
             "layout": generated.layout_report,
+            "baseline_comparison": comparison,
             "verification": generated.verification,
         });
         std::fs::write(

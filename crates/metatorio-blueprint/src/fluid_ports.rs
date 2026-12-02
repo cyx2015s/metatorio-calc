@@ -38,6 +38,9 @@ pub struct RecipeOutputStats {
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
     ports: HashMap<String, Vec<FluidPortDef>>,
+    underground_pipe_span: Option<i32>,
+    pipeline_extent: Option<i32>,
+    recycler_drop_offset: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
     spoil_ticks: HashMap<String, u64>,
     recipe_catalysts: HashMap<String, Vec<String>>,
@@ -247,6 +250,20 @@ impl FluidPortRegistry {
         }
 
         Self {
+            pipeline_extent: dump
+                .pointer("/utility-constants/default/default_pipeline_extent")
+                .and_then(|v| v.as_i64())
+                .and_then(|n| i32::try_from(n).ok()),
+            underground_pipe_span: dump
+                .pointer("/pipe-to-ground/pipe-to-ground/fluid_box/pipe_connections")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .find_map(|p| p["max_underground_distance"].as_u64())
+                .and_then(|n| i32::try_from(n).ok()),
+            recycler_drop_offset: dump
+                .pointer("/furnace/recycler/vector_to_place_result")
+                .and_then(|v| Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))),
             ports,
             recipe_stats,
             spoil_ticks,
@@ -255,6 +272,18 @@ impl FluidPortRegistry {
             recipe_fluid_in_indices,
             recipe_fluid_out_indices,
         }
+    }
+
+    pub(crate) fn pipeline_extent(&self) -> i32 {
+        self.pipeline_extent.unwrap_or(320)
+    }
+
+    pub(crate) fn underground_pipe_span(&self) -> i32 {
+        self.underground_pipe_span.unwrap_or(10)
+    }
+
+    pub(crate) fn recycler_drop_offset(&self) -> (f64, f64) {
+        self.recycler_drop_offset.unwrap_or((-0.35, -2.3))
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {

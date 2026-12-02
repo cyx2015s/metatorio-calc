@@ -125,12 +125,17 @@ pub struct LayoutReport {
     pub bus_fluid_lanes: Vec<FluidLaneSummary>,
     pub branch_layouts: Vec<BranchLayoutSummary>,
     pub bounding_box: (i32, i32, i32, i32),
+    #[serde(default)]
+    pub compaction: Option<crate::compact::CompactionReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BusLaneSummary {
     pub item: String,
     pub lane_index: usize,
+    /// Centerline in the order of the original branch sequence, including any bends.
+    #[serde(default)]
+    pub path: Vec<(i32, i32)>,
     pub physical_row: usize,
     pub direction: u8,
     pub y: i32,
@@ -143,6 +148,9 @@ pub struct BusLaneSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FluidLaneSummary {
     pub fluid: String,
+    /// Centerline in the order of the original branch sequence, including any bends.
+    #[serde(default)]
+    pub path: Vec<(i32, i32)>,
     pub physical_row: usize,
     pub y: i32,
     pub x_start: i32,
@@ -160,6 +168,8 @@ pub struct BranchLayoutSummary {
     pub beacon_count: usize,
     pub x_start: i32,
     pub x_end: i32,
+    #[serde(default)]
+    pub rotated: bool,
     pub is_double_row: bool,
 }
 
@@ -420,6 +430,21 @@ fn parse_item_signal(item_key: &str) -> SignalId {
 }
 
 pub fn generate_main_bus_blueprint(
+    plan: &BusPlan,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> Result<(Blueprint, LayoutReport), LayoutError> {
+    let (bp, report) = reference_layout(plan, fluid_ports, options)?;
+    Ok(crate::compact::optimize(
+        bp,
+        report,
+        plan,
+        fluid_ports,
+        options,
+    ))
+}
+
+pub(crate) fn reference_layout(
     plan: &BusPlan,
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
@@ -936,6 +961,7 @@ pub fn generate_main_bus_blueprint(
                 beacon_count: 0,
                 x_start: x_branch_start,
                 x_end: right_end,
+                rotated: false,
                 is_double_row: true,
             });
             cursor_x = right_end + 4;
@@ -1573,6 +1599,7 @@ pub fn generate_main_bus_blueprint(
             beacon_count: branch_beacon_count,
             x_start: x_branch_start,
             x_end: x_branch_end,
+            rotated: false,
             is_double_row: false,
         });
 
@@ -1673,55 +1700,54 @@ pub fn generate_main_bus_blueprint(
         bus_item_lanes,
         bus_fluid_lanes,
         branch_layouts: branch_summaries,
+        compaction: None,
         bounding_box: (min_x, min_y, max_x, max_y),
     };
 
     Ok((blueprint, report))
 }
 
-fn build_pole_mst_wires(poles: &[(u32, i32, i32)], max_reach: f64) -> Vec<[u32; 4]> {
+pub(crate) fn build_pole_mst_wires(poles: &[(u32, i32, i32)], max_reach: f64) -> Vec<[u32; 4]> {
+    // Prim's algorithm retains the best reachable parent for each unvisited pole.
+    // Repacking can try several pole arrangements, so avoid rescanning all visited
+    // parents at every step. Start another tree if this candidate is disconnected.
     let n = poles.len();
-    if n <= 1 {
-        return Vec::new();
-    }
-    let max_reach_sq = max_reach * max_reach + 1e-6;
     let mut visited = vec![false; n];
-    let mut wires = Vec::new();
-
-    for start in 0..n {
-        if visited[start] {
+    let mut best: Vec<Option<(i64, usize)>> = vec![None; n];
+    let mut wires = Vec::with_capacity(n.saturating_sub(1));
+    let limit = max_reach * max_reach + 1e-6;
+    for root in 0..n {
+        if visited[root] {
             continue;
         }
-        visited[start] = true;
+        let mut u = root;
         loop {
-            let mut best: Option<(usize, usize, f64)> = None;
-            for i in 0..n {
-                if !visited[i] {
+            visited[u] = true;
+            let mut next = None;
+            for v in 0..n {
+                if visited[v] {
                     continue;
                 }
-                for j in 0..n {
-                    if visited[j] {
-                        continue;
-                    }
-                    let dx = (poles[i].1 - poles[j].1) as f64;
-                    let dy = (poles[i].2 - poles[j].2) as f64;
-                    let d2 = dx * dx + dy * dy;
-                    if d2 <= max_reach_sq && best.is_none_or(|(_, _, bd)| d2 < bd) {
-                        best = Some((i, j, d2));
-                    }
+                let dx = i64::from(poles[u].1) - i64::from(poles[v].1);
+                let dy = i64::from(poles[u].2) - i64::from(poles[v].2);
+                let dist = dx * dx + dy * dy;
+                if dist as f64 <= limit && best[v].is_none_or(|old| (dist, u) < old) {
+                    best[v] = Some((dist, u));
+                }
+                if let Some((d, parent)) = best[v]
+                    && next.is_none_or(|old| (d, parent, v) < old)
+                {
+                    next = Some((d, parent, v));
                 }
             }
-            if let Some((u, v, _)) = best {
-                visited[v] = true;
-                wires.push([
-                    poles[u].0,
-                    WIRE_CONNECTOR_POLE_COPPER,
-                    poles[v].0,
-                    WIRE_CONNECTOR_POLE_COPPER,
-                ]);
-            } else {
-                break;
-            }
+            let Some((_, parent, v)) = next else { break };
+            wires.push([
+                poles[parent].0,
+                WIRE_CONNECTOR_POLE_COPPER,
+                poles[v].0,
+                WIRE_CONNECTOR_POLE_COPPER,
+            ]);
+            u = v;
         }
     }
     wires

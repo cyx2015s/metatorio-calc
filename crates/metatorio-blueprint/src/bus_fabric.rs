@@ -471,6 +471,7 @@ impl BusFabric {
             }
 
             bus_item_lanes.push(BusLaneSummary {
+                path: vec![(x0, y), (x1, y)],
                 item: track.resource.clone(),
                 lane_index: tid,
                 physical_row: row,
@@ -551,6 +552,7 @@ impl BusFabric {
                 x += 1;
             }
             bus_fluid_lanes.push(FluidLaneSummary {
+                path: vec![(x0, y), (x1, y)],
                 fluid: f_track.resource.clone(),
                 physical_row: f_row,
                 y,

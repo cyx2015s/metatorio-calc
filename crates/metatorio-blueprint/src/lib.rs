@@ -2,6 +2,8 @@
 
 pub mod bus_fabric;
 pub mod bus_opt;
+pub mod compact;
+pub mod topology;
 pub mod extract;
 pub mod fluid_ports;
 pub mod layout;

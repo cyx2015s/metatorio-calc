@@ -3375,7 +3375,7 @@ pub async fn generate_factory_blueprint(
         let mut warnings = Vec::new();
         if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
             warnings.push(format!(
-                "含溢流东端出口：{} 种物品、{} 种流体",
+                "含溢流出口：{} 种物品、{} 种流体",
                 generated.plan.overflow_items.len(),
                 generated.plan.overflow_fluids.len()
             ));

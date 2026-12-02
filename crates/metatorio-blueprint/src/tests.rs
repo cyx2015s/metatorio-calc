@@ -432,3 +432,123 @@ fn kovarex_routes_gross_ingredients_and_returns_both_isotopes() {
         }
     }
 }
+
+#[test]
+fn compaction_halves_two_branch_bus_and_rejects_transport_mutations() {
+    use crate::schema::{Blueprint, Direction::*};
+    use crate::topology::{blueprint_bounds, compare_topology};
+    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_runtime::{
+        document::{FactoryDocument, MechanicEntry},
+        solve::{MechanicSolution, SolveStatus},
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&dump);
+    let store = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
+    let entries: Vec<_> = ["iron-gear-wheel", "automation-science-pack"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, recipe)| {
+            let mut entry = MechanicEntry::default();
+            entry.id.0 = i as u64 + 1;
+            entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+                machine: IdWithQuality::new("assembling-machine-3", "normal"),
+                recipe: IdWithQuality::new(recipe, "normal"),
+                ..Default::default()
+            });
+            entry
+        })
+        .collect();
+    let status = SolveStatus::Solved {
+        cost: 0.0,
+        flows: vec![],
+        mechanics: entries
+            .iter()
+            .zip([0.4, 4.0])
+            .map(|(e, n)| MechanicSolution {
+                mechanic: e.id,
+                amount: n,
+                rate: n,
+                cost: 0.0,
+                scale: 1.0,
+                is_virtual: false,
+            })
+            .collect(),
+    };
+    let factory = FactoryDocument {
+        mechanics: entries,
+        ..Default::default()
+    };
+    let opt = LayoutOptions::default();
+    let output = crate::build_factory_blueprint(
+        &factory,
+        &status,
+        &store,
+        &ports,
+        &GameState::default(),
+        &opt,
+    )
+    .unwrap();
+    let (reference, _) = crate::layout::reference_layout(&output.plan, &ports, &opt).unwrap();
+    let same = |a: &Blueprint, b: &Blueprint| compare_topology(a, b, &output.plan, &ports, &opt);
+    let width = |b| {
+        let (l, _, r, _) = blueprint_bounds(b, &output.plan, &opt).unwrap();
+        r - l + 1
+    };
+    assert!(width(&output.blueprint) * 2 <= width(&reference));
+    assert!(same(&reference, &output.blueprint).is_ok());
+    let mut wrong = output.blueprint.clone();
+    let splitter = wrong
+        .entities
+        .iter_mut()
+        .find(|e| e.name.ends_with("splitter"))
+        .unwrap();
+    splitter.direction = Some((splitter.direction.unwrap_or(0) + 8) % 16);
+    assert!(same(&reference, &wrong).is_err());
+
+    let spec = opt.effective_belt_spec();
+    let mut belt_grid = GridBuilder::new();
+    belt_grid.place_belt_spec(&spec, 0, 0, East).unwrap();
+    belt_grid
+        .place_underground_spec(&spec, 1, 0, East, "input")
+        .unwrap();
+    belt_grid
+        .place_underground_spec(&spec, 5, 0, East, "output")
+        .unwrap();
+    belt_grid.place_belt_spec(&spec, 6, 0, East).unwrap();
+    belt_grid.place_belt_spec(&spec, 6, 1, North).unwrap();
+    let mut conveyor = Blueprint::new("belts", None, vec![]);
+    conveyor.entities = belt_grid.entities;
+    assert_eq!(same(&conveyor, &conveyor).unwrap().belt_connections, 4);
+    let mut wrong_side = conveyor.clone();
+    wrong_side.entities[4].position.y -= 2.0;
+    wrong_side.entities[4].direction = Some(South.as_u8());
+    assert!(same(&conveyor, &wrong_side).is_err());
+    let mut wrong_tunnel = conveyor.clone();
+    wrong_tunnel.entities[2].position.y += 1.0;
+    assert!(same(&conveyor, &wrong_tunnel).is_err());
+
+    // Keep machine counts and pipe counts identical while breaking physical connectivity.
+    let mut grid = GridBuilder::new();
+    grid.place_pipe(0, 0).unwrap();
+    grid.place_pump(1, 0, East).unwrap();
+    grid.place_pipe(3, 0).unwrap();
+    grid.place_pipe_to_ground(4, 0, West).unwrap();
+    grid.place_pipe_to_ground(14, 0, East).unwrap();
+    grid.place_pipe(15, 0).unwrap();
+    let mut fluid = Blueprint::new("pipes", None, vec![]);
+    fluid.entities = grid.entities;
+    assert_eq!(same(&fluid, &fluid).unwrap().pipe_connections, 5);
+    let mut wrong = fluid.clone();
+    wrong.entities[1].direction = Some(West.as_u8());
+    assert!(same(&fluid, &wrong).is_err());
+    let mut too_far = fluid.clone();
+    for e in &mut too_far.entities[4..] {
+        e.position.x += 1.0;
+    }
+    assert!(same(&fluid, &too_far).is_err());
+    let mut disconnected = fluid.clone();
+    disconnected.entities[5].position.y += 1.0;
+    assert!(same(&fluid, &disconnected).is_err());
+}

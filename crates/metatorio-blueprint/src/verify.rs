@@ -26,7 +26,7 @@ pub struct VerificationReport {
     pub roundtrip_ok: bool,
 }
 
-fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
+pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     let name = e.name.as_str();
     if name == "recycler" {
         let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
@@ -65,7 +65,7 @@ fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     }
 }
 
-fn top_left(e: &BlueprintEntity, (w, h): (i32, i32)) -> (i32, i32, i32, i32) {
+pub(crate) fn top_left(e: &BlueprintEntity, (w, h): (i32, i32)) -> (i32, i32, i32, i32) {
     let tx = (e.position.x - w as f64 / 2.0).round() as i32;
     let ty = (e.position.y - h as f64 / 2.0).round() as i32;
     (tx, ty, w, h)
@@ -333,7 +333,11 @@ pub(crate) fn verify_layout(
     }
     if let Some((plan, layout)) = generated {
         for (m, actual) in placed_machines.into_iter().zip(counts) {
-            let i = layout.branch_layouts.partition_point(|b| (b.x_end as f64) < m.position.x);
+            let Some(i) = layout.branch_layouts.iter().position(|b| b.rotated == (m.position.y < -1.0)
+                && (b.x_start as f64) <= m.position.x && m.position.x < (b.x_end + 1) as f64) else {
+                beacon_count_mismatches.push(format!("machine #{} outside branch bounds", m.entity_number));
+                continue;
+            };
             if let Some(b) = plan.branches.get(i)
                 && b.machine == m.name && !b.is_spoil_buffer
             {
