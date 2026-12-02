@@ -3327,7 +3327,9 @@ pub async fn generate_factory_blueprint(
         let raw = std::fs::read(&dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
         let dump: serde_json::Value =
             serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
-        let fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+        let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+        let access = snapshot.resolve_accessibility();
+        fluid_ports.retain_available_inserters(&snapshot.store, &access);
 
         let solve_res = metatorio_runtime::solve::solve_snapshot(&snapshot)
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
@@ -3347,7 +3349,11 @@ pub async fn generate_factory_blueprint(
             belt_spec: Some(metatorio_blueprint::BeltSpec::from_tier(tier).with_stack_size(stack)),
             ..metatorio_blueprint::LayoutOptions::default()
         };
-        let mut game = metatorio_runtime::solve::make_game_state(&snapshot.store, &snapshot.project_doc);
+        let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
+            &snapshot.store,
+            &snapshot.project_doc,
+            &access,
+        );
         metatorio_runtime::solve::apply_environment_to_game_state(
             &snapshot.store, &mut game, snapshot.factory_doc.settings.planet.as_deref(),
             snapshot.factory_doc.settings.surface.as_deref(),

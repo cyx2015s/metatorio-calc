@@ -269,12 +269,7 @@ fn network(
                     );
                 }
             }
-        } else if e.name.ends_with("inserter") {
-            let reach = if e.name == "long-handed-inserter" {
-                2
-            } else {
-                1
-            };
+        } else if let Some(reach) = ports.inserter_reach(&e.name) {
             for (i, n) in [reach, -reach].into_iter().enumerate() {
                 let tpos = step((x, y), d, n);
                 if let Some(t) = tiles.get(&tpos) {
@@ -461,4 +456,124 @@ pub fn blueprint_bounds(
             (x, y, x + w - 1, y + h - 1)
         })
         .reduce(|(a, b, c, d), (x, y, z, w)| (a.min(x), b.min(y), c.max(z), d.max(w)))
+}
+
+#[cfg(test)]
+pub(crate) fn assert_paired_feeds(
+    bp: &Blueprint,
+    layout: &crate::LayoutReport,
+    plan: &BusPlan,
+    reg: &FluidPortRegistry,
+    opt: &LayoutOptions,
+) {
+    use std::collections::{BTreeSet, VecDeque};
+    let graph = network(bp, &Geometry::new(plan, opt), reg, opt).unwrap();
+    let entity_at = |(x, y): Tile| {
+        bp.entities
+            .iter()
+            .find(|e| e.position.x == x as f64 + 0.5 && e.position.y == y as f64 + 0.5)
+            .unwrap()
+            .entity_number
+    };
+    let machines: BTreeSet<_> = bp
+        .entities
+        .iter()
+        .filter(|e| e.recipe.is_some())
+        .map(|e| e.entity_number)
+        .collect();
+    let arms: BTreeSet<_> = bp
+        .entities
+        .iter()
+        .filter(|e| reg.inserter_reach(&e.name).is_some())
+        .map(|e| e.entity_number)
+        .collect();
+    let walk = |edges: &Graph, start: u32, stop_at_machines: bool| {
+        let mut queue = VecDeque::from([start]);
+        let mut visited = BTreeSet::new();
+        while let Some(id) = queue.pop_front() {
+            if !visited.insert(id) || stop_at_machines && machines.contains(&id) {
+                continue;
+            }
+            queue.extend(
+                edges
+                    .edges
+                    .iter()
+                    .filter(|(a, _)| a.0 == id)
+                    .map(|(_, b)| b.0),
+            );
+        }
+        visited
+    };
+    let mut feeds = Vec::new();
+    for (item, _) in &plan.external_items {
+        let lane = layout
+            .bus_item_lanes
+            .iter()
+            .find(|l| &l.item == item)
+            .unwrap();
+        let visited = walk(&graph.belts, entity_at(lane.path[0]), true);
+        assert!(
+            machines.is_subset(&visited),
+            "{item} cannot reach every machine"
+        );
+        let pickups: BTreeSet<_> = visited.intersection(&arms).copied().collect();
+        assert_eq!(
+            pickups.len(),
+            machines.len(),
+            "{item} should have one pickup per machine"
+        );
+        let side_loads: BTreeSet<_> = graph
+            .belts
+            .edges
+            .iter()
+            .filter(|(a, b)| {
+                visited.contains(&a.0)
+                    && matches!(b.1, 1 | 3)
+                    && graph.ordinary_belts.contains(&b.0)
+            })
+            .map(|(_, b)| (b.0, b.1))
+            .collect();
+        feeds.push((pickups, side_loads));
+    }
+    for (i, pair) in feeds.chunks(2).enumerate() {
+        if pair.len() == 2 {
+            assert_eq!(pair[0].0, pair[1].0);
+            assert!(
+                pair[0]
+                    .1
+                    .iter()
+                    .any(|(id, side)| pair[1].1.contains(&(*id, 4 - side))),
+                "items must enter opposite lanes of the same belt"
+            );
+        }
+        for other in feeds.chunks(2).skip(i + 1) {
+            assert!(pair[0].0.is_disjoint(&other[0].0));
+        }
+    }
+    for (fluid, _) in &plan.external_fluids {
+        let lane = layout
+            .bus_fluid_lanes
+            .iter()
+            .find(|l| &l.fluid == fluid)
+            .unwrap();
+        let visited = walk(&graph.pipes, entity_at(lane.path[0]), true);
+        assert!(
+            machines.is_subset(&visited),
+            "{fluid} cannot reach machine fluidbox"
+        );
+    }
+    for (item, _) in &plan.target_outputs {
+        let lane = layout
+            .bus_item_lanes
+            .iter()
+            .find(|l| &l.item == item)
+            .unwrap();
+        let end = entity_at(*lane.path.last().unwrap());
+        for &id in &machines {
+            assert!(
+                walk(&graph.belts, id, false).contains(&end),
+                "machine {id} cannot reach output {item}"
+            );
+        }
+    }
 }

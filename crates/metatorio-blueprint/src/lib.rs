@@ -18,7 +18,7 @@ pub use layout::{BeltTier, LayoutError, LayoutOptions, LayoutReport, generate_ma
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,
 };
-pub use verify::{VerificationReport, verify_blueprint};
+pub use verify::{VerificationReport, verify_blueprint, verify_blueprint_with_prototypes};
 
 use metatorio_core::GameState;
 use metatorio_data::store::PrototypeStore;
@@ -61,13 +61,14 @@ pub fn build_factory_blueprint(
     game: &GameState,
     options: &LayoutOptions,
 ) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
-    let plan = extract_bus_plan(
+    let plan = extract::extract_with_options(
         factory,
         status,
         store,
         fluid_ports,
         game,
         options.effective_belt_spec().items_per_sec,
+        options,
     )
     .map_err(BlueprintPipelineError::Extract)?;
     let (blueprint, layout_report) =
@@ -75,7 +76,12 @@ pub fn build_factory_blueprint(
             .map_err(BlueprintPipelineError::Layout)?;
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
-    let verification = verify::verify_layout(&blueprint, options, Some((&plan, &layout_report)));
+    let verification = verify::verify_layout(
+        &blueprint,
+        options,
+        Some((&plan, &layout_report)),
+        Some(fluid_ports),
+    );
     Ok(GeneratedBlueprint {
         plan,
         blueprint,

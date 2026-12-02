@@ -35,9 +35,17 @@ pub struct RecipeOutputStats {
     pub var_per_craft: f64,
 }
 
+#[derive(Debug, Clone)]
+struct InserterSpec {
+    reach: i32,
+    rotation: f64,
+    extension: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
     ports: HashMap<String, Vec<FluidPortDef>>,
+    inserters: Option<std::collections::BTreeMap<String, InserterSpec>>,
     underground_pipe_span: Option<i32>,
     pipeline_extent: Option<i32>,
     recycler_drop_offset: Option<(f64, f64)>,
@@ -249,7 +257,73 @@ impl FluidPortRegistry {
             }
         }
 
+        // Accept straight, symmetric, electric arms that can be placed by players.
+        // Inserter drop offsets include a small lane bias (e.g. 2.2 tiles).
+        let inserters = dump
+            .get("inserter")
+            .and_then(|v| v.as_object())
+            .map(|table| {
+                table
+                    .iter()
+                    .filter_map(|(name, p)| {
+                        let vector = |v: &serde_json::Value| {
+                            Some((
+                                v.get(0).or_else(|| v.get("x"))?.as_f64()?,
+                                v.get(1).or_else(|| v.get("y"))?.as_f64()?,
+                            ))
+                        };
+                        let (px, py) = vector(&p["pickup_position"])?;
+                        let (dx, dy) = vector(&p["insert_position"])?;
+                        let bounds = &p["collision_box"];
+                        let corners = bounds
+                            .get(0)
+                            .or_else(|| bounds.get("left_top"))
+                            .and_then(vector)
+                            .zip(
+                                bounds
+                                    .get(1)
+                                    .or_else(|| bounds.get("right_bottom"))
+                                    .and_then(vector),
+                            );
+                        if corners.is_some_and(|((l, t), (r, b))| {
+                            l < -0.5 || t < -0.5 || r > 0.5 || b > 0.5
+                        }) || ["tile_width", "tile_height"]
+                            .iter()
+                            .any(|&key| p[key].as_u64().is_some_and(|v| v != 1))
+                        {
+                            return None;
+                        }
+                        let reach = (-py).round() as i32;
+                        let speed = p["rotation_speed"].as_f64()?;
+                        if !speed.is_finite()
+                            || speed <= 0.0
+                            || reach < 1
+                            || px.round() != 0.0
+                            || dx.round() != 0.0
+                            || dy.round() != reach as f64
+                            || p["energy_source"]["type"].as_str() != Some("electric")
+                            || p["hidden"].as_bool() == Some(true)
+                            || p["flags"].as_array().is_some_and(|flags| {
+                                flags
+                                    .iter()
+                                    .any(|f| f == "not-blueprintable" || f == "not-rotatable")
+                            })
+                        {
+                            return None;
+                        }
+                        Some((
+                            name.clone(),
+                            InserterSpec {
+                                reach,
+                                rotation: speed,
+                                extension: p["extension_speed"].as_f64().unwrap_or(0.035),
+                            },
+                        ))
+                    })
+                    .collect()
+            });
         Self {
+            inserters: Some(inserters.unwrap_or_default()),
             pipeline_extent: dump
                 .pointer("/utility-constants/default/default_pipeline_extent")
                 .and_then(|v| v.as_i64())
@@ -272,6 +346,75 @@ impl FluidPortRegistry {
             recipe_fluid_in_indices,
             recipe_fluid_out_indices,
         }
+    }
+
+    pub(crate) fn inserter_reach(&self, name: &str) -> Option<i32> {
+        if let Some(catalog) = &self.inserters {
+            return catalog.get(name).map(|v| v.reach);
+        }
+        match name {
+            "long-handed-inserter" => Some(2),
+            "fast-inserter" | "bulk-inserter" | "inserter" | "stack-inserter" => Some(1),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn arm<'a>(&'a self, reach: i32, preferred: &'a str) -> Option<&'a str> {
+        if self.inserter_reach(preferred) == Some(reach) {
+            return Some(preferred);
+        }
+        self.inserters
+            .as_ref()?
+            .iter()
+            .filter(|(_, v)| v.reach == reach)
+            .max_by(|a, b| {
+                a.1.rotation
+                    .total_cmp(&b.1.rotation)
+                    .then_with(|| b.0.cmp(a.0))
+            })
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Restrict the selection to entities reachable in the exporting project.
+    pub fn retain_available_inserters(
+        &mut self,
+        store: &metatorio_data::store::PrototypeStore,
+        access: &metatorio_core::accessibility::Accessibility,
+    ) {
+        if let Some(catalog) = &mut self.inserters {
+            // Some mod entity types are only represented by their placement item in the typed store.
+            let placeable: std::collections::HashSet<_> = store
+                .group(metatorio_data::store::PrototypeGroup::Item)
+                .filter(|item| access.is_item_accessible(&item.name))
+                .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
+                .map(|item| item.place_result.as_str())
+                .collect();
+            catalog.retain(|name, _| {
+                placeable.contains(name.as_str())
+                    && (store.entity(name).is_none()
+                        || access.is_accessible(
+                            &metatorio_core::accessibility::Accessible::Entity(name.clone()),
+                        ))
+            });
+        }
+    }
+
+    pub(crate) fn row_arm<'a>(&'a self, width: i32, preferred: &'a str) -> Option<(&'a str, i32)> {
+        if let Some(reach) = self.inserter_reach(preferred)
+            && (2..=width).contains(&reach)
+        {
+            return Some((preferred, reach));
+        }
+        (2..=width).find_map(|n| self.arm(n, preferred).map(|name| (name, n)))
+    }
+
+    // Base hand size of one. Budget two half-turns, a tile of extension travel
+    // and time to acquire an item on a moving belt; no capacity research assumed.
+    pub(crate) fn arm_rate(&self, name: &str) -> f64 {
+        let spec = self.inserters.as_ref().and_then(|c| c.get(name));
+        let rotation = spec.map_or(0.02, |s| s.rotation);
+        let extension = spec.map_or(0.05, |s| s.extension).max(1e-6);
+        60.0 / (2.0 * (0.5 / rotation).ceil() + (1.0 / extension).ceil() + 8.0)
     }
 
     pub(crate) fn pipeline_extent(&self) -> i32 {

@@ -10,9 +10,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct CompactionReport {
     pub baseline_bounds: (i32, i32, i32, i32),
     pub straight_width: i32,
+    /// Width of each machine branch and its bus taps before folding, in plan order.
+    #[serde(default)]
+    pub straight_branch_widths: Vec<i32>,
     pub folded: bool,
     pub topology: TopologyCounts,
 }
+
+#[path = "branch_packing.rs"]
+mod branch_packing;
+use branch_packing::Packing;
 
 struct Sheet<'a> {
     geom: Geometry<'a>,
@@ -75,19 +82,16 @@ impl<'a> Sheet<'a> {
                                 && (plain(t, opt)
                                     || t.io_type.is_some()
                                     || t.name.ends_with("splitter"))
-                                || t.name.ends_with("inserter")
+                                || ports.inserter_reach(&t.name).is_some()
                         }
                     })
                 })
             {
                 keep[x as usize] = true;
             }
-            if e.name.ends_with("inserter") && matches!(d, Direction::East | Direction::West) {
-                let reach = if e.name == "long-handed-inserter" {
-                    2
-                } else {
-                    1
-                };
+            if let Some(reach) = ports.inserter_reach(&e.name)
+                && matches!(d, Direction::East | Direction::West)
+            {
                 for col in (x - reach).max(0)..=(x + reach).min(keep.len() as i32 - 1) {
                     keep[col as usize] = true;
                 }
@@ -195,6 +199,7 @@ const FOLD_Y: i32 = -4;
 struct Placement<'a> {
     // prefix[x] is the column occupied by original tile x, or the next column if removed.
     prefix: &'a [i32],
+    packing: Option<&'a Packing>,
     seam_columns: [Option<i32>; 2],
     cut: i32,
     folded: bool,
@@ -213,6 +218,9 @@ impl Placement<'_> {
                 .count() as i32
     }
     fn tile(&self, (x, y): Tile) -> Tile {
+        if let Some(pack) = self.packing {
+            return (pack.x(x, y), y);
+        }
         if self.folded && x >= self.cut {
             (2 * self.x(self.cut) - 1 - self.x(x), FOLD_Y - y)
         } else {
@@ -242,6 +250,9 @@ fn candidate<'a>(
     let width = sheet.prefix.len() as i32 - 1;
     let fold = cut.is_some();
     let cut = cut.unwrap_or(width);
+    if fold && !(1..width).contains(&cut) {
+        return None;
+    }
     let mut seam_columns = [None; 2];
     let lanes = if fold {
         for (i, col) in [cut - 1, cut].into_iter().enumerate() {
@@ -274,6 +285,7 @@ fn candidate<'a>(
     };
     Some(Placement {
         prefix: &sheet.prefix,
+        packing: None,
         seam_columns,
         folded: fold,
         cut,
@@ -289,6 +301,7 @@ fn place(
     sheet: &Sheet,
     p: &Placement,
     opt: &LayoutOptions,
+    mut next_id: u32,
 ) -> (Blueprint, LayoutReport) {
     let mut bp = Blueprint {
         item: before.item.clone(),
@@ -301,13 +314,6 @@ fn place(
     };
     let mut occ = HashSet::new();
     let mut poles = Vec::new();
-    let mut next_id = before
-        .entities
-        .iter()
-        .map(|e| e.entity_number)
-        .max()
-        .unwrap_or(0)
-        + 1;
     for e in &before.entities {
         let (x, y, w, h) = sheet.geom.rect(e);
         let folded = p.folded && x >= p.cut;
@@ -320,7 +326,7 @@ fn place(
             poles.push((e, tx, ty));
             continue;
         }
-        if p.x(x) == p.x(x + 1) {
+        if p.tile((x, y)).0 == p.tile((x + 1, y)).0 && !(p.folded && x + 1 == p.cut) {
             continue;
         }
         let mut e = e.clone();
@@ -463,22 +469,49 @@ pub(crate) fn optimize(
     if r.branch_layouts.is_empty() || old.0 != 0 {
         return (bp, r);
     }
+    // Contractions remove entities. Allocate fold connectors above every original ID
+    // so the topology comparison never mistakes a new connector for a removed belt.
+    let next_id = bp
+        .entities
+        .iter()
+        .map(|e| e.entity_number)
+        .max()
+        .unwrap_or(0)
+        + 1;
     let sheet = Sheet::new(&bp, &r, plan, opt, ports);
-    let straight = candidate(&sheet, &r, opt, None).unwrap();
-    let straight_width = straight.width;
-    let mut layouts = vec![straight];
-    for pair in r.branch_layouts.windows(2) {
-        let a = pair[0].x_end + 1;
-        let b = pair[1].x_start;
-        if let Some(p) = (a..=b)
-            .filter_map(|x| candidate(&sheet, &r, opt, Some(x)))
-            .min_by_key(|p| p.width)
-        {
-            layouts.push(p);
-        }
+    let packing = Packing::new(&sheet, &r, opt, ports);
+    let mut bend = candidate(&sheet, &r, opt, None).unwrap();
+    bend.packing = Some(&packing);
+    let (local, local_report) = place(&bp, &r, &sheet, &bend, opt, next_id);
+    let valid = compare_topology(&bp, &local, plan, ports, opt).is_ok()
+        && crate::verify::verify_layout(&local, opt, Some((plan, &local_report)), Some(ports))
+            .passed;
+    let mut sources = vec![(&bp, &r, sheet)];
+    if valid {
+        sources.push((
+            &local,
+            &local_report,
+            Sheet::new(&local, &local_report, plan, opt, ports),
+        ));
     }
     let width = old.2 - old.0 + 1;
-    layouts.sort_by_key(|p| {
+    let mut layouts = Vec::new();
+    for (index, (_, report, sheet)) in sources.iter().enumerate() {
+        let straight = candidate(sheet, report, opt, None).unwrap();
+        let straight_width = straight.width;
+        layouts.push((straight, index, straight_width));
+        if !opt.keep_bus_straight {
+            for pair in report.branch_layouts.windows(2) {
+                if let Some(p) = (pair[0].x_end + 1..=pair[1].x_start)
+                    .filter_map(|x| candidate(sheet, report, opt, Some(x)))
+                    .min_by_key(|p| p.width)
+                {
+                    layouts.push((p, index, straight_width));
+                }
+            }
+        }
+    }
+    layouts.sort_by_key(|(p, _, _)| {
         (
             p.width * 2 > width,
             i64::from(p.width) * i64::from(p.height),
@@ -486,8 +519,9 @@ pub(crate) fn optimize(
         )
     });
     let mut fallback = None;
-    for p in layouts {
-        let (compact, mut report) = place(&bp, &r, &sheet, &p, opt);
+    for (p, index, straight_width) in layouts {
+        let (input, source, sheet) = &sources[index];
+        let (compact, mut report) = place(input, source, sheet, &p, opt, next_id);
         let b = report.bounding_box;
         let new_width = b.2 - b.0 + 1;
         let area = i64::from(new_width) * i64::from(b.3 - b.1 + 1);
@@ -500,17 +534,23 @@ pub(crate) fn optimize(
         if ports.pipeline_extent() > 0 && topology.max_pipe_extent > ports.pipeline_extent() {
             continue;
         }
-        let check = crate::verify::verify_layout(&compact, opt, Some((plan, &report)));
+        let check = crate::verify::verify_layout(&compact, opt, Some((plan, &report)), Some(ports));
         if !check.passed {
             continue;
         }
+        let straight_x = |x:i32| sheet.prefix[x.clamp(0, sheet.prefix.len() as i32 - 1) as usize];
         report.compaction = Some(CompactionReport {
             baseline_bounds: old,
             straight_width,
+            straight_branch_widths: source
+                .branch_layouts
+                .iter()
+                .map(|b| straight_x(b.x_end) - straight_x(b.x_start) + 1)
+                .collect(),
             folded: p.folded,
             topology,
         });
-        if new_width * 2 <= width {
+        if opt.keep_bus_straight || new_width * 2 <= width {
             return (compact, report);
         }
         if fallback.as_ref().is_none_or(|(best, _)| new_width < *best) {

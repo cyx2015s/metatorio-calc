@@ -106,14 +106,37 @@ fn is_machine(name: &str) -> bool {
 
 /// Independently verify all geometric, electrical, and logistics invariants of a blueprint.
 pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
-    verify_layout(bp, options, None)
+    verify_layout(bp, options, None, None)
+}
+
+/// Verify an imported blueprint using the inserter names and arm lengths in its game context.
+pub fn verify_blueprint_with_prototypes(
+    bp: &Blueprint,
+    options: &LayoutOptions,
+    prototypes: &crate::FluidPortRegistry,
+) -> VerificationReport {
+    verify_layout(bp, options, None, Some(prototypes))
 }
 
 pub(crate) fn verify_layout(
     bp: &Blueprint,
     options: &LayoutOptions,
     generated: Option<(&BusPlan, &LayoutReport)>,
+    prototypes: Option<&crate::FluidPortRegistry>,
 ) -> VerificationReport {
+    let arm_reach = |name: &str| {
+        prototypes.and_then(|p| p.inserter_reach(name)).or_else(|| {
+            (prototypes.is_none()
+                && (name.ends_with("inserter")
+                    || name == options.inserter_name
+                    || name == options.long_inserter_name))
+                .then_some(if name == options.long_inserter_name {
+                    2
+                } else {
+                    1
+                })
+        })
+    };
     let mut sizes = HashMap::new();
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
@@ -174,7 +197,7 @@ pub(crate) fn verify_layout(
     let mut unpowered_entities = Vec::new();
     let r = options.pole_supply_radius as f64 + 0.5;
     for e in &bp.entities {
-        if !is_electric_consumer(&e.name) {
+        if !is_electric_consumer(&e.name) && arm_reach(&e.name).is_none() {
             continue;
         }
         let (tx, ty, w, h) = entity_top_left(e);
@@ -246,15 +269,15 @@ pub(crate) fn verify_layout(
     // Inserter pickup/drop reach check.
     let mut invalid_inserters = Vec::new();
     for e in &bp.entities {
-        if !e.name.ends_with("inserter") {
+        let Some(reach) = arm_reach(&e.name) else {
             continue;
-        }
+        };
         let dir = e
             .direction
             .and_then(Direction::from_u8)
             .unwrap_or(Direction::North);
         let (dx, dy) = dir.delta();
-        let reach = if e.name == "long-handed-inserter" { 2 } else { 1 };
+
         let (tx, ty, _, _) = entity_top_left(e);
         let pickup = (tx + dx * reach, ty + dy * reach);
         let drop = (tx - dx * reach, ty - dy * reach);

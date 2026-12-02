@@ -171,22 +171,54 @@ pub(crate) fn split_high_throughput_branches(
     branches: Vec<BranchSpec>,
     proto_meta: &FluidPortRegistry,
     belt_speed: f64,
+    options: &crate::LayoutOptions,
 ) -> Vec<BranchSpec> {
     const Z_SIGMA: f64 = 3.0; // 99.87% non-stall quantile
     const WINDOW_SEC: f64 = 2.0; // 2-second belt smoothing window
     let mut out = Vec::new();
-    for b in branches {
+    for mut b in branches {
         // P1 #2: Account for actual physical per-input belt capacity:
         // - Beaconed branches with >=2 inputs share ONE West belt (2 half-lanes -> 0.5 * belt_speed each).
         // - Branches with >=4 inputs share ONE East far belt for inputs 2 & 3 (0.5 * belt_speed each).
-        let lane_share_west = b.beacon.is_some() && b.item_inputs.len() >= 2;
+        let lacks_long = proto_meta.arm(2, &options.long_inserter_name).is_none();
+        let use_paired_feeds = b.item_inputs.len() > 4 || (b.item_inputs.len() >= 3 && lacks_long);
+        let extended = crate::layout::many_inputs::woven_arm(&b, proto_meta, options);
+        let singleton = use_paired_feeds && extended.is_none();
+        if use_paired_feeds {
+            let short = proto_meta
+                .arm(1, "bulk-inserter")
+                .or_else(|| proto_meta.arm(1, &options.inserter_name));
+            for (i, pair) in b.item_inputs.chunks(2).enumerate() {
+                let arm = if !singleton && i > 0 {
+                    extended.map(|(name, _)| name)
+                } else {
+                    short
+                };
+                if let Some(arm) = arm {
+                    let rate: f64 = pair.iter().map(|(_, rate)| rate).sum();
+                    b.machine_count = b
+                        .machine_count
+                        .max((rate / proto_meta.arm_rate(arm)).ceil() as usize);
+                }
+            }
+            if let Some(name) = short {
+                let rate: f64 = b.item_outputs.iter().map(|(_, rate)| rate).sum();
+                b.machine_count = b
+                    .machine_count
+                    .max((rate / proto_meta.arm_rate(name)).ceil() as usize);
+            }
+        }
+        let lane_share_west = (b.beacon.is_some() || lacks_long) && b.item_inputs.len() >= 2;
         let lane_share_east = b.item_inputs.len() >= 4;
         let in_splits = b
             .item_inputs
             .iter()
             .enumerate()
             .map(|(idx, (_, r))| {
-                let eff_cap = if (lane_share_west && idx < 2) || (lane_share_east && (2..4).contains(&idx)) {
+                let eff_cap = if use_paired_feeds
+                    || (lane_share_west && idx < 2)
+                    || (lane_share_east && (2..4).contains(&idx))
+                {
                     belt_speed * 0.5
                 } else {
                     belt_speed
@@ -219,7 +251,10 @@ pub(crate) fn split_high_throughput_branches(
             }
         }
 
-        let splits = in_splits.max(out_splits).max(1);
+        let splits = in_splits
+            .max(out_splits)
+            .max(if singleton { b.machine_count } else { 1 })
+            .max(1);
         if splits == 1 {
             out.push(b);
             continue;
@@ -228,7 +263,12 @@ pub(crate) fn split_high_throughput_branches(
         for _ in 0..splits {
             let mut sub = b.clone();
             sub.exact_machines *= frac;
-            sub.machine_count = (sub.exact_machines - 1e-9).ceil().max(1.0) as usize;
+            sub.machine_count =
+                ((sub.exact_machines - 1e-9).ceil().max(1.0) as usize).max(if use_paired_feeds {
+                    b.machine_count.div_ceil(splits)
+                } else {
+                    1
+                });
             sub.item_inputs = b
                 .item_inputs
                 .iter()
@@ -263,6 +303,26 @@ pub fn extract_bus_plan(
     proto_meta: &FluidPortRegistry,
     game: &GameState,
     belt_speed: f64,
+) -> Result<BusPlan, ExtractError> {
+    extract_with_options(
+        factory,
+        status,
+        store,
+        proto_meta,
+        game,
+        belt_speed,
+        &crate::LayoutOptions::default(),
+    )
+}
+
+pub(crate) fn extract_with_options(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    proto_meta: &FluidPortRegistry,
+    game: &GameState,
+    belt_speed: f64,
+    options: &crate::LayoutOptions,
 ) -> Result<BusPlan, ExtractError> {
     let SolveStatus::Solved { mechanics, .. } = status else {
         return Err(ExtractError::NotSolved(format!("{status:?}")));
@@ -505,7 +565,8 @@ pub fn extract_bus_plan(
 
     // Split high-throughput branches (> 1 belt) into parallel sub-branches!
     raw_branches.sort_by(|a, b| a.recipe.cmp(&b.recipe).then(a.machine.cmp(&b.machine)));
-    let split_branches = split_high_throughput_branches(raw_branches, proto_meta, belt_speed);
+    let split_branches =
+        split_high_throughput_branches(raw_branches, proto_meta, belt_speed, options);
 
     // Aggregate external inputs and final target outputs before optimizing branch order.
     let mut item_supply: BTreeMap<String, f64> = BTreeMap::new();

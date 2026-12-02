@@ -48,20 +48,13 @@ fn test_basic_oil_processing_fluidbox_index() {
     assert!((petro.position.1 + 2.0).abs() < 1e-6);
 }
 
-#[test]
-fn test_unsupported_five_solid_inputs_returns_error() {
-    let reg = load_registry();
-    let plan = BusPlan {
+fn many_plan(count: usize, machines: usize) -> BusPlan {
+    let items: Vec<_> = (0..count).map(|i| (format!("in-{i:02}"), 0.1)).collect();
+    let mut plan = BusPlan {
         name: "five-input-test".to_string(),
         bus_items: vec![],
         bus_fluids: vec![],
-        external_items: vec![
-            ("a".into(), 1.0),
-            ("b".into(), 1.0),
-            ("c".into(), 1.0),
-            ("d".into(), 1.0),
-            ("e".into(), 1.0),
-        ],
+        external_items: items.clone(),
         external_fluids: vec![],
         target_outputs: vec![("out".into(), 1.0)],
         overflow_items: vec![],
@@ -75,19 +68,13 @@ fn test_unsupported_five_solid_inputs_returns_error() {
             machine: "assembling-machine-3".to_string(),
             machine_quality: "normal".to_string(),
             footprint: (3, 3),
-            machine_count: 1,
-            exact_machines: 1.0,
+            machine_count: machines,
+            exact_machines: machines as f64,
             is_direct_drop: false,
             is_spoil_buffer: false,
             machine_modules: vec![],
             beacon: None,
-            item_inputs: vec![
-                ("a".into(), 1.0),
-                ("b".into(), 1.0),
-                ("c".into(), 1.0),
-                ("d".into(), 1.0),
-                ("e".into(), 1.0),
-            ],
+            item_inputs: items,
             item_outputs: vec![("out".into(), 1.0)],
             catalyst_items: vec![],
             fluid_inputs: vec![],
@@ -108,19 +95,163 @@ fn test_unsupported_five_solid_inputs_returns_error() {
         converted_terrain_mechanics: vec![],
     };
 
-    let err = generate_main_bus_blueprint(&plan, &reg, &LayoutOptions::default())
-        .expect_err("5 solid inputs must return UnsupportedInputCount error");
-    match err {
-        LayoutError::UnsupportedInputCount {
-            count,
-            max_supported,
-            ..
-        } => {
-            assert_eq!(count, 5);
-            assert_eq!(max_supported, 4);
-        }
-        other => panic!("expected UnsupportedInputCount, got {other:?}"),
+    let empty = Default::default();
+    plan.bus_opt = crate::bus_opt::build_optimized_bus_tracks(
+        &plan.branches,
+        &plan.external_items.iter().cloned().collect(),
+        &plan.target_outputs.iter().cloned().collect(),
+        &empty,
+        &empty,
+        &empty,
+        &empty,
+        30.0,
+        0.0,
+        0.0,
+    );
+    plan
+}
+
+#[test]
+fn ten_inputs_share_five_belts_in_a_close_packed_row() {
+    let reg = load_registry();
+    let opt = LayoutOptions::default();
+    for n in [1, 2, 5] {
+        let plan = many_plan(10, n);
+        let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
+        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+        assert!(check.passed, "{check:?}");
+        crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
+        let mut rows: Vec<_> = bp
+            .entities
+            .iter()
+            .filter(|e| e.recipe.is_some())
+            .map(|e| e.position.y as i32)
+            .collect();
+        rows.sort();
+        assert_eq!(rows.len(), n);
+        assert!(rows.windows(2).all(|w| w[1] - w[0] == 3));
     }
+}
+
+#[test]
+fn finite_fans_accept_modded_short_arms_and_extra_inputs() {
+    let reg = FluidPortRegistry::from_raw_dump(&serde_json::json!({"inserter":{"mod-loader-arm":{
+        "pickup_position":[0,-1],"insert_position":[0,1.2],"rotation_speed":0.04,"energy_source":{"type":"electric"}
+    }}}));
+    let opt = LayoutOptions::default();
+    for count in [3, 5, 10, 13, 16] {
+        let plan = many_plan(count, 1);
+        let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
+        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+        assert!(check.passed, "{count}: {check:?}");
+        assert_eq!(layout.total_machines, 1);
+        assert!(bp.entities.iter().any(|e| e.name == "mod-loader-arm"));
+        crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
+    }
+    assert!(matches!(
+        generate_main_bus_blueprint(&many_plan(17, 1), &reg, &opt),
+        Err(LayoutError::UnsupportedInputCount {
+            max_supported: 16,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn row_arms_follow_mod_reach_and_project_accessibility() {
+    let fixture = serde_json::json!({"inserter":{
+        "near":{"pickup_position":[0,-1],"insert_position":[0,1.2],"rotation_speed":0.05,"energy_source":{"type":"electric"}},
+        "extended":{"pickup_position":[0,-3],"insert_position":[0,3.2],"rotation_speed":0.02,"energy_source":{"type":"electric"}}
+    }});
+    let reg = FluidPortRegistry::from_raw_dump(&fixture);
+    let opt = LayoutOptions::default();
+    let plan = many_plan(10, 3);
+    let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
+    crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
+    assert!(bp.entities.iter().any(|e| e.name == "extended"));
+    let raw = serde_json::from_slice(
+        &std::fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut reg = FluidPortRegistry::from_raw_dump(&raw);
+    let store = metatorio_data::store::PrototypeStore::load(&raw).unwrap();
+    use metatorio_core::accessibility::{AccessibilityOptions, compute_accessibility};
+    let available = compute_accessibility(
+        &store,
+        &AccessibilityOptions {
+            all_accessible: true,
+            ..Default::default()
+        },
+    );
+    reg.retain_available_inserters(&store, &available);
+    assert_eq!(
+        reg.arm(2, "long-handed-inserter"),
+        Some("long-handed-inserter")
+    );
+    reg.retain_available_inserters(&store, &Default::default());
+    assert!(reg.arm(1, "inserter").is_none());
+}
+
+#[test]
+fn many_input_variants_keep_ports_and_physical_capacity() {
+    let reg = load_registry();
+    let opt = LayoutOptions::default();
+    let mut plan = many_plan(10, 1);
+    let b = &mut plan.branches[0];
+    b.recipe = "processing-unit".into();
+    b.fluid_inputs = vec![("sulfuric-acid".into(), 1.0)];
+    b.item_outputs.push(("byproduct".into(), 0.1));
+    plan.external_fluids = b.fluid_inputs.clone();
+    let empty = Default::default();
+    plan.bus_opt = crate::bus_opt::build_optimized_bus_tracks(
+        &plan.branches,
+        &plan.external_items.iter().cloned().collect(),
+        &plan.target_outputs.iter().cloned().collect(),
+        &empty,
+        &plan.external_fluids.iter().cloned().collect(),
+        &empty,
+        &empty,
+        30.0,
+        0.0,
+        0.0,
+    );
+    let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
+    let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+    assert!(check.passed, "{check:?}");
+    crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
+
+    let mut b = many_plan(10, 2).branches.remove(0);
+    b.item_inputs[2].1 = 30.0;
+    let rows = crate::extract::split_high_throughput_branches(vec![b], &reg, 30.0, &opt);
+    let limit = reg.arm_rate("long-handed-inserter");
+    assert!(rows.iter().all(|b| b.item_inputs[2].1 <= 15.0
+        && (b.item_inputs[2].1 + b.item_inputs[3].1) / b.machine_count as f64 <= limit + 1e-9));
+    assert_eq!(rows.iter().map(|b| b.exact_machines).sum::<f64>(), 2.0);
+}
+
+#[test]
+fn single_machine_fan_keeps_beacon_coverage() {
+    use metatorio_runtime::{beacon_strategy::BeaconRow, document::BeaconLayoutStrategy};
+    let reg = load_registry();
+    let opt = LayoutOptions::default();
+    let mut plan = many_plan(10, 1);
+    let geometry = BeaconRow::new(3, 3, (3, 3), 3, false)
+        .automatic(BeaconLayoutStrategy::SparseBeaconsDenseMachines)
+        .unwrap();
+    plan.branches[0].beacon = Some(BranchBeaconSpec {
+        beacon: "beacon".into(),
+        quality: "normal".into(),
+        count_per_machine: geometry.count,
+        share: geometry.share,
+        modules_per_beacon: vec![("speed-module".into(), "normal".into())],
+        geometry: Some(geometry),
+    });
+    let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
+    assert!(crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg)).passed);
+    crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
 }
 
 #[test]
@@ -152,7 +283,12 @@ fn test_half_belt_split_logic_for_beaconed_two_inputs() {
         fluid_inputs: vec![],
         fluid_outputs: vec![],
     };
-    let branches = crate::extract::split_high_throughput_branches(vec![b], &load_registry(), 45.0);
+    let branches = crate::extract::split_high_throughput_branches(
+        vec![b],
+        &load_registry(),
+        45.0,
+        &LayoutOptions::default(),
+    );
     assert_eq!(branches.len(), 3);
     assert!(
         branches
@@ -308,6 +444,7 @@ fn staggered_rows_match_enumerated_effect_at_every_machine() {
                 &damaged,
                 &options,
                 Some((&result.plan, &result.layout_report)),
+                Some(&ports),
             );
             assert!(!check.passed && !check.beacon_count_mismatches.is_empty());
             let entities = &result.blueprint.entities;

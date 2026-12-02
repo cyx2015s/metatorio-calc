@@ -153,14 +153,19 @@ fn main() {
         .next()
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("metatorio-blueprints"));
-    let baseline = args.next().map(|flag| {
-        assert_eq!(
-            flag, "--compare",
-            "usage: demo_blueprints OUTPUT [--compare BASELINE]"
-        );
-        PathBuf::from(args.next().expect("missing baseline directory"))
-    });
-    assert!(args.next().is_none(), "unexpected argument");
+    let mut baseline = None;
+    let mut keep_bus_straight = false;
+    while let Some(flag) = args.next() {
+        if flag == "--straight" {
+            keep_bus_straight = true;
+        } else if flag == "--compare" {
+            baseline = Some(PathBuf::from(
+                args.next().expect("missing baseline directory"),
+            ));
+        } else {
+            panic!("usage: demo_blueprints OUTPUT [--straight] [--compare BASELINE]");
+        }
+    }
     std::fs::create_dir_all(&out_dir).expect("failed to create output directory");
     if let Some(base) = &baseline {
         assert_ne!(
@@ -315,6 +320,7 @@ fn main() {
             factory.settings.surface.as_deref(),
         );
         let options = LayoutOptions {
+            keep_bus_straight,
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),
             ..LayoutOptions::default()
@@ -393,22 +399,36 @@ fn main() {
             println!("  Verification details: {:#?}", generated.verification);
         }
 
-        let comparison=baseline.as_ref().map(|base| {
-            use metatorio_blueprint::topology::{blueprint_bounds,compare_topology};
-            let reference=std::fs::read_to_string(base.join(format!("{}.bp.txt",stage.slug))).unwrap();
-            let before=metatorio_blueprint::decode_blueprint_string(&reference).unwrap();
-            let after=metatorio_blueprint::decode_blueprint_string(&generated.blueprint_string).unwrap();
-            let topology=compare_topology(&before,&after,&generated.plan,&fluid_ports,&options)
-                .unwrap_or_else(|e|panic!("{}: {e}",stage.slug));
-            let bounds=|bp|blueprint_bounds(bp,&generated.plan,&options).unwrap();
-            let (x0,y0,x1,y1)=bounds(&before);
-            let (a,b,c,d)=bounds(&after);
-            let (w,h)=(x1-x0+1,y1-y0+1);
-            let (nw,nh)=(c-a+1,d-b+1);
-            println!("  Verified footprint {w}x{h} -> {nw}x{nh}, {} belt and {} pipe connections",
-                topology.belt_connections,topology.pipe_connections);
-            assert!(generated.verification.passed && nw*2<=w && i64::from(nw)*i64::from(nh)<=i64::from(w)*i64::from(h),
-                "{}: physical verification or footprint target failed",stage.slug);
+        let comparison = baseline.as_ref().map(|base| {
+            use metatorio_blueprint::topology::{blueprint_bounds, compare_topology};
+            let reference =
+                std::fs::read_to_string(base.join(format!("{}.bp.txt", stage.slug))).unwrap();
+            let before = metatorio_blueprint::decode_blueprint_string(&reference).unwrap();
+            let after =
+                metatorio_blueprint::decode_blueprint_string(&generated.blueprint_string).unwrap();
+            let topology =
+                compare_topology(&before, &after, &generated.plan, &fluid_ports, &options)
+                    .unwrap_or_else(|e| panic!("{}: {e}", stage.slug));
+            let bounds = |bp| blueprint_bounds(bp, &generated.plan, &options).unwrap();
+            let (x0, y0, x1, y1) = bounds(&before);
+            let (a, b, c, d) = bounds(&after);
+            let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+            let (nw, nh) = (c - a + 1, d - b + 1);
+            println!(
+                "  Verified footprint {w}x{h} -> {nw}x{nh}, {} belt and {} pipe connections",
+                topology.belt_connections, topology.pipe_connections
+            );
+            assert!(
+                generated.verification.passed
+                    && (if keep_bus_straight {
+                        nw <= w
+                    } else {
+                        nw * 2 <= w
+                    })
+                    && i64::from(nw) * i64::from(nh) <= i64::from(w) * i64::from(h),
+                "{}: physical verification or footprint target failed",
+                stage.slug
+            );
             serde_json::json!({"baseline_size":[w,h],"new_size":[nw,nh],"topology":topology})
         });
 
