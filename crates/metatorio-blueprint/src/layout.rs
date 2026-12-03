@@ -258,6 +258,8 @@ pub struct BranchLayoutSummary {
     #[serde(default)]
     pub rotated: bool,
     pub is_double_row: bool,
+    #[serde(default)]
+    pub used_free_routing: bool,
 }
 
 #[path = "item_routing.rs"]
@@ -1446,8 +1448,8 @@ fn layout_with_channels(
                     .iter()
                     .fold(right_end, |end, port| end.max(port.x + 2));
             }
-            let right_end = match free_end {
-                Some(end) => end,
+            let (right_end, used_free_routing) = match free_end {
+                Some(end) => (end, true),
                 None => router.connect_branch(
                     &mut grid,
                     &mut bus,
@@ -1522,6 +1524,7 @@ fn layout_with_channels(
                 x_end: right_end,
                 rotated: false,
                 is_double_row: true,
+                used_free_routing,
             });
             cursor_x = right_end + 2;
             continue;
@@ -2306,8 +2309,8 @@ fn layout_with_channels(
         right_end = ports
             .iter()
             .fold(right_end, |end, port| end.max(port.x + 2));
-        let x_branch_end = match free_end {
-            Some(end) => end,
+        let (x_branch_end, used_free_routing) = match free_end {
+            Some(end) => (end, true),
             None => router.connect_branch(
                 &mut grid,
                 &mut bus,
@@ -2409,6 +2412,7 @@ fn layout_with_channels(
             x_end: x_branch_end,
             rotated: false,
             is_double_row: false,
+            used_free_routing,
         });
 
         cursor_x = x_branch_end + 2 + branch_extra_clearance;
@@ -2446,6 +2450,7 @@ fn layout_with_channels(
         bx += ((options.pole_wire_reach - 1.5).floor() as i32).max(4);
     }
 
+    bridge_power_grid_components(&mut grid, &options.pole_name, options.pole_wire_reach);
     let wires = build_pole_mst_wires(&grid.poles, options.pole_wire_reach);
 
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
@@ -2568,4 +2573,77 @@ pub(crate) fn build_pole_mst_wires(poles: &[(u32, i32, i32)], max_reach: f64) ->
         }
     }
     wires
+}
+
+fn bridge_power_grid_components(grid: &mut GridBuilder, pole_name: &str, wire_reach: f64) {
+    let reach_sq = wire_reach * wire_reach + 1e-6;
+    for _ in 0..64 {
+        let n = grid.poles.len();
+        if n <= 1 {
+            return;
+        }
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let dx = (grid.poles[i].1 - grid.poles[j].1) as f64;
+                let dy = (grid.poles[i].2 - grid.poles[j].2) as f64;
+                if dx * dx + dy * dy <= reach_sq {
+                    let ri = find(&mut parent, i);
+                    let rj = find(&mut parent, j);
+                    if ri != rj {
+                        parent[ri] = rj;
+                    }
+                }
+            }
+        }
+        let mut best: Option<(f64, (i32, i32), (i32, i32))> = None;
+        for i in 0..n {
+            let ri = find(&mut parent, i);
+            for j in (i + 1)..n {
+                if ri != find(&mut parent, j) {
+                    let dx = (grid.poles[i].1 - grid.poles[j].1) as f64;
+                    let dy = (grid.poles[i].2 - grid.poles[j].2) as f64;
+                    let d2 = dx * dx + dy * dy;
+                    if best.is_none_or(|(bd, _, _)| d2 < bd) {
+                        best = Some((d2, (grid.poles[i].1, grid.poles[i].2), (grid.poles[j].1, grid.poles[j].2)));
+                    }
+                }
+            }
+        }
+        let Some((d2, a, b)) = best else {
+            return;
+        };
+        let dist = d2.sqrt();
+        let step = (wire_reach - 1.0).max(2.0).min(dist * 0.5);
+        let tx = a.0 + (((b.0 - a.0) as f64) * (step / dist)).round() as i32;
+        let ty = a.1 + (((b.1 - a.1) as f64) * (step / dist)).round() as i32;
+        let mut placed = false;
+        'search: for r in 0..=4i32 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dy.abs()) != r {
+                        continue;
+                    }
+                    let px = tx + dx;
+                    let py = ty + dy;
+                    let da2 = ((px - a.0) as f64).powi(2) + ((py - a.1) as f64).powi(2);
+                    let db2 = ((px - b.0) as f64).powi(2) + ((py - b.1) as f64).powi(2);
+                    if da2 <= reach_sq && db2 < d2 - 1.0 && grid.place_pole_if_free(pole_name, px, py).is_some() {
+                        placed = true;
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if !placed {
+            return;
+        }
+    }
 }

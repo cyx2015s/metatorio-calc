@@ -69,7 +69,29 @@ impl<'a> ItemRouter<'a> {
             tracks: by_item,
             external_items: external.iter().filter(|(_, r)| *r > 1e-6).map(|(k, _)| k.clone()).collect(),
             east_export_items: east_export.clone(),
-            track_has_flow: tracks.iter().map(|t| (t.track_id, t.start_cut == 0)).collect(),
+            track_has_flow: {
+                let mut ext_rem: BTreeMap<&str, f64> = external
+                    .iter()
+                    .filter(|(_, r)| *r > 1e-6)
+                    .map(|(k, r)| (k.as_str(), *r))
+                    .collect();
+                let mut m = BTreeMap::new();
+                for t in tracks {
+                    let has_ext = if t.dir() == Direction::East {
+                        let rem = ext_rem.entry(t.resource.as_str()).or_insert(0.0);
+                        if *rem > 1e-6 {
+                            *rem = (*rem - capacity).max(0.0);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    m.insert(t.track_id, has_ext);
+                }
+                m
+            },
             num_branches,
             isolate_taps: false,
             prev_part_right: 0,
@@ -162,7 +184,7 @@ impl<'a> ItemRouter<'a> {
     ) -> Result<(), LayoutError> {
         let already_has_flow = self.track_has_flow.get(&track.track_id).copied().unwrap_or(true);
         self.track_has_flow.insert(track.track_id, true);
-        if !already_has_flow && track.dir() == Direction::East && track.start_cut > 0 {
+        if !already_has_flow && track.dir() == Direction::East {
             bus.feed_item_direct(grid, track, x)
         } else {
             bus.feed_item(grid, track, x)
@@ -556,7 +578,7 @@ impl<'a> ItemRouter<'a> {
         local_top: i32,
         right_end: i32,
         branch_idx: usize,
-    ) -> Result<i32, LayoutError> {
+    ) -> Result<(i32, bool), LayoutError> {
         if let Some(end) = self.try_connect_branch_free(
             grid,
             bus,
@@ -568,7 +590,7 @@ impl<'a> ItemRouter<'a> {
             right_end,
             branch_idx,
         )? {
-            return Ok(end);
+            return Ok((end, true));
         }
 
         let bus_top = bus.y_bus_end();
@@ -883,7 +905,7 @@ impl<'a> ItemRouter<'a> {
             }
         }
         self.prev_part_right = self.prev_part_right.max(end);
-        Ok(end)
+        Ok((end, false))
     }
 }
 

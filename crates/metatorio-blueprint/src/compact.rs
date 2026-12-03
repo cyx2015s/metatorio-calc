@@ -426,6 +426,75 @@ fn place(
             bp.entities.push(t);
         }
     }
+    {
+        let reach = opt.pole_wire_reach;
+        let reach_sq = reach * reach + 1e-6;
+        let mut next_id = bp.entities.iter().map(|e| e.entity_number).max().unwrap_or(0) + 1;
+        for _ in 0..64 {
+            let n = placed.len();
+            if n <= 1 { break; }
+            let mut parent: Vec<usize> = (0..n).collect();
+            let find = |p: &mut [usize], mut x: usize| {
+                while p[x] != x { p[x] = p[p[x]]; x = p[x]; }
+                x
+            };
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let dx = (placed[i].1 - placed[j].1) as f64;
+                    let dy = (placed[i].2 - placed[j].2) as f64;
+                    if dx * dx + dy * dy <= reach_sq {
+                        let ri = find(&mut parent, i);
+                        let rj = find(&mut parent, j);
+                        if ri != rj { parent[ri] = rj; }
+                    }
+                }
+            }
+            let mut best: Option<(f64, (i32, i32), (i32, i32))> = None;
+            for i in 0..n {
+                let ri = find(&mut parent, i);
+                for j in (i + 1)..n {
+                    if ri != find(&mut parent, j) {
+                        let dx = (placed[i].1 - placed[j].1) as f64;
+                        let dy = (placed[i].2 - placed[j].2) as f64;
+                        let d2 = dx * dx + dy * dy;
+                        if best.is_none_or(|(bd, _, _)| d2 < bd) {
+                            best = Some((d2, (placed[i].1, placed[i].2), (placed[j].1, placed[j].2)));
+                        }
+                    }
+                }
+            }
+            let Some((d2, a, b)) = best else { break; };
+            let dist = d2.sqrt();
+            let step = (reach - 1.0).max(2.0).min(dist * 0.5);
+            let tx = a.0 + (((b.0 - a.0) as f64) * (step / dist)).round() as i32;
+            let ty = a.1 + (((b.1 - a.1) as f64) * (step / dist)).round() as i32;
+            let mut did = false;
+            's: for rad in 0..=4i32 {
+                for dy in -rad..=rad {
+                    for dx in -rad..=rad {
+                        if dx.abs().max(dy.abs()) != rad { continue; }
+                        let px = tx + dx;
+                        let py = ty + dy;
+                        let da2 = ((px - a.0) as f64).powi(2) + ((py - a.1) as f64).powi(2);
+                        let db2 = ((px - b.0) as f64).powi(2) + ((py - b.1) as f64).powi(2);
+                        if da2 <= reach_sq && db2 < d2 - 1.0 && !occ.contains(&(px, py)) {
+                            occ.insert((px, py));
+                            placed.push((next_id, px, py));
+                            if let Some(mut pole_ent) = bp.entities.iter().find(|e| e.name == opt.pole_name).cloned() {
+                                pole_ent.entity_number = next_id;
+                                pole_ent.position = Position { x: px as f64 + 0.5, y: py as f64 + 0.5 };
+                                bp.entities.push(pole_ent);
+                            }
+                            next_id += 1;
+                            did = true;
+                            break 's;
+                        }
+                    }
+                }
+            }
+            if !did { break; }
+        }
+    }
     bp.wires = crate::layout::build_pole_mst_wires(&placed, opt.pole_wire_reach);
     let mut report = r.clone();
     report.total_entities = bp.entities.len();

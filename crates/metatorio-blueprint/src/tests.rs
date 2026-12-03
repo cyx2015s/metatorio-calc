@@ -1640,3 +1640,150 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
         }
     }
 }
+
+/// Minimal 1-mechanic test suite ("极简测试"):
+/// Each case builds a factory with strictly ONE mechanic row so we can verify
+/// that free belt routing passes full verification, avoids `routing_fallback`,
+/// and produces compact layouts before testing full multi-branch factories.
+#[test]
+fn minimal_single_mechanic_suite() {
+    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_runtime::{
+        document::{FactoryDocument, MechanicEntry},
+        solve::{MechanicSolution, SolveStatus},
+    };
+    let (store, ports) = load_test_dump_store_and_ports();
+    let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
+
+    struct Case {
+        label: &'static str,
+        recipe: &'static str,
+        machine: &'static str,
+        amount: f64,
+        belt: &'static str,
+        stack: u32,
+        sandbox_io: bool,
+        max_width: i32,
+    }
+
+    let cases = [
+        Case {
+            label: "1m_simple_gear",
+            recipe: "iron-gear-wheel",
+            machine: "assembling-machine-3",
+            amount: 1.0,
+            belt: "fast-transport-belt",
+            stack: 1,
+            sandbox_io: true,
+            max_width: 30,
+        },
+        Case {
+            label: "1m_double_row_green_circuit",
+            recipe: "electronic-circuit",
+            machine: "assembling-machine-3",
+            amount: 4.0,
+            belt: "fast-transport-belt",
+            stack: 1,
+            sandbox_io: true,
+            max_width: 35,
+        },
+        Case {
+            label: "1m_fluid_plastic_bar",
+            recipe: "plastic-bar",
+            machine: "chemical-plant",
+            amount: 2.0,
+            belt: "fast-transport-belt",
+            stack: 1,
+            sandbox_io: true,
+            max_width: 35,
+        },
+        Case {
+            label: "1m_4in_fluid_supercapacitor",
+            recipe: "supercapacitor",
+            machine: "electromagnetic-plant",
+            amount: 4.0,
+            belt: "turbo-transport-belt",
+            stack: 1,
+            sandbox_io: true,
+            max_width: 45,
+        },
+        Case {
+            label: "1m_12out_scrap_recycling_turbo",
+            recipe: "scrap-recycling",
+            machine: "recycler",
+            amount: 12.0,
+            belt: "turbo-transport-belt",
+            stack: 1,
+            sandbox_io: true,
+            max_width: 55,
+        },
+        Case {
+            label: "1m_12out_scrap_recycling_stacked4",
+            recipe: "scrap-recycling",
+            machine: "recycler",
+            amount: 12.0,
+            belt: "turbo-transport-belt",
+            stack: 4,
+            sandbox_io: true,
+            max_width: 55,
+        },
+    ];
+
+    for c in cases {
+        let mut entry = MechanicEntry::default();
+        entry.id.0 = 1;
+        entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+            machine: IdWithQuality::new(c.machine, "normal"),
+            recipe: IdWithQuality::new(c.recipe, "normal"),
+            ..Default::default()
+        });
+        let status = SolveStatus::Solved {
+            cost: 0.0,
+            flows: vec![],
+            mechanics: vec![MechanicSolution {
+                mechanic: entry.id,
+                amount: c.amount,
+                rate: c.amount,
+                cost: 0.0,
+                scale: 1.0,
+                is_virtual: false,
+            }],
+        };
+        let doc = FactoryDocument {
+            mechanics: vec![entry],
+            ..Default::default()
+        };
+        let (mut opts, _) = LayoutOptions::from_catalog(&catalog, Some(c.belt), c.stack, None);
+        opts.keep_bus_straight = true;
+        opts.include_sandbox_io = c.sandbox_io;
+        opts.include_port_labels = true;
+
+        let out = crate::build_factory_blueprint(&doc, &status, &store, &ports, &GameState::default(), &opts)
+            .unwrap_or_else(|e| panic!("[{}] build failed: {e}", c.label));
+        let (x0, y0, x1, y1) = out.layout_report.bounding_box;
+        let w = x1 - x0 + 1;
+        let h = y1 - y0 + 1;
+        let splitters = out.blueprint.entities.iter().filter(|e| e.name.ends_with("splitter")).count();
+        let ugs = out.blueprint.entities.iter().filter(|e| e.name.ends_with("underground-belt")).count();
+        let b0 = &out.layout_report.branch_layouts[0];
+        let bw = b0.x_end - b0.x_start;
+        eprintln!(
+            "[MINIMAL {:34}] {:3}x{:<3} | bw={:2} | free={:<5} | ents={:4} | sp={:2} | ug={:3} | fb={:?} | passed={}",
+            c.label, w, h, bw, b0.used_free_routing, out.blueprint.entities.len(), splitters, ugs,
+            out.layout_report.routing_fallback, out.verification.passed
+        );
+        assert!(out.verification.passed, "[{}] verification failed: {:?}", c.label, out.verification);
+        assert!(b0.used_free_routing, "[{}] expected free belt routing to succeed", c.label);
+        assert!(
+            out.layout_report.routing_fallback.is_none(),
+            "[{}] unexpected routing_fallback: {:?}",
+            c.label,
+            out.layout_report.routing_fallback
+        );
+        assert!(
+            bw <= c.max_width,
+            "[{}] branch width {} exceeded compact budget {} (bbox {}x{})",
+            c.label, bw, c.max_width, w, h
+        );
+    }
+}

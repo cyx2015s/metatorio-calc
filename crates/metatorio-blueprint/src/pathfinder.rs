@@ -370,11 +370,24 @@ pub(crate) fn route_channel_nets_guarded(
                         continue;
                     }
                     let ni = idx_of(nx, ny);
-                    if !can_occupy(ni) || (no_surf_set.contains(&ny) && (nx, ny) != net.end) {
+                    let is_vert = matches!(nd, Direction::North | Direction::South);
+                    if !can_occupy(ni) {
+                        continue;
+                    }
+                    // Never run horizontally along or turn horizontally off a pass-through item bus row;
+                    // perpendicular (North/South) single-tile crossings are allowed with a soft penalty
+                    // so BusFabric::finalize jumps underneath them horizontally when needed.
+                    if no_surf_set.contains(&node.y) && !is_vert {
+                        continue;
+                    }
+                    if no_surf_set.contains(&ny) && (nx, ny) != net.end && !is_vert {
                         continue;
                     }
                     // On a fluid column, avoid placing a surface belt right next to another occupied row.
                     let mut extra = if nd != cur_dir { TURN_PENALTY } else { 0.0 };
+                    if no_surf_set.contains(&ny) && (nx, ny) != net.end {
+                        extra += 3.5;
+                    }
                     if fluid_col_set.contains(&nx) {
                         extra += 1.5;
                         if (ny > y_min && (surf_occ[idx_of(nx, ny - 1)] > 0 || blocked[idx_of(nx, ny - 1)]))
@@ -444,7 +457,11 @@ pub(crate) fn route_channel_nets_guarded(
                             break;
                         }
                         let ei = idx_of(ex, ey);
-                        if !can_occupy(ei) || (no_surf_set.contains(&ey) && (ex, ey) != net.end) {
+                        if !can_occupy(ei)
+                            || (no_surf_set.contains(&ey)
+                                && (ex, ey) != net.end
+                                && !matches!(nd, Direction::North | Direction::South))
+                        {
                             continue;
                         }
                         let end_span = if span_occ[ei] > 0 {
@@ -1171,6 +1188,9 @@ pub(crate) fn solve_free_partition(
         for t in single_tracks {
             anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
             reserved.insert((t.branch_x, y_bot));
+            if !t.is_branch_input && y_bot > y_bus_top {
+                reserved.insert((t.branch_x, y_bot - 1));
+            }
         }
         for tp in two_track_ports {
             reserved.insert((tp.branch_x, y_bot));
@@ -1187,6 +1207,9 @@ pub(crate) fn solve_free_partition(
         }
         if let Some((src_x, items)) = mixed_output {
             reserved.insert((src_x, y_bot));
+            if y_bot > y_bus_top {
+                reserved.insert((src_x, y_bot - 1));
+            }
             for it in items {
                 for t in &it.tracks {
                     anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
