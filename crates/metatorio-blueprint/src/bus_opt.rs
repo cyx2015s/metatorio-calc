@@ -288,13 +288,16 @@ pub fn build_optimized_bus_tracks(
 
         let peak_east = cuts.iter().copied().fold(0.0f64, |acc, v| acc.max(v));
         let peak_west = cuts.iter().copied().fold(peak_feedback, |acc, v| acc.max(-v));
+        // Externally fed items use both lanes (full belt_speed); internally produced items
+        // unload from branch inserters onto a single belt lane (0.5 * belt_speed effective cap).
+        let eff_belt_cap = if ext > 1e-6 { belt_speed } else { belt_speed * 0.5 };
         let east_lanes = if peak_east > 1e-6 {
-            (peak_east / belt_speed).ceil().max(1.0) as usize
+            (peak_east / eff_belt_cap).ceil().max(1.0) as usize
         } else {
             0
         };
         let west_lanes = if peak_west > 1e-6 {
-            (peak_west / belt_speed).ceil().max(1.0) as usize
+            (peak_west / eff_belt_cap).ceil().max(1.0) as usize
         } else {
             0
         };
@@ -313,7 +316,7 @@ pub fn build_optimized_bus_tracks(
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::East.as_u8(),
-                rate_per_sec: (peak_east - lane as f64 * belt_speed).clamp(0.0, belt_speed),
+                rate_per_sec: (peak_east - lane as f64 * eff_belt_cap).clamp(0.0, eff_belt_cap),
                 physical_row: 0,
                 start_cut: range.0,
                 end_cut: range.1,
@@ -327,7 +330,7 @@ pub fn build_optimized_bus_tracks(
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::West.as_u8(),
-                rate_per_sec: (peak_west - lane as f64 * belt_speed).clamp(0.0, belt_speed),
+                rate_per_sec: (peak_west - lane as f64 * eff_belt_cap).clamp(0.0, eff_belt_cap),
                 physical_row: 0,
                 start_cut: range.0,
                 end_cut: range.1,

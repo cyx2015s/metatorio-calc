@@ -1593,15 +1593,26 @@ class RuntimeStore {
   }
 
   async generateSelectedFactoryBlueprint(
-    beltTier: string = "blue",
+    beltTier: string = "auto",
     stackSize: number = 1,
+    keepBusStraight: boolean = false,
+    includePortLabels: boolean = true,
+    includeSandboxIo: boolean = false,
   ): Promise<BlueprintExportResult> {
     const project = this.selectedProjectId;
     const factory = this.selectedFactoryId;
     if (project === null || factory === null) {
       throw new Error("请先选择一个普通工厂后再生成蓝图。");
     }
-    return generateFactoryBlueprint(project, factory, beltTier, stackSize);
+    return generateFactoryBlueprint(
+      project,
+      factory,
+      beltTier,
+      stackSize,
+      keepBusStraight,
+      includePortLabels,
+      includeSandboxIo,
+    );
   }
 
   /** 编辑枚举插件塔方案的插件配置（插件塔数量/共享/塔内插件等，完整 ModuleAction）。 */

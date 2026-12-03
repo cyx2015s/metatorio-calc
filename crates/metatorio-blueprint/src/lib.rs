@@ -2,17 +2,20 @@
 
 pub mod bus_fabric;
 pub mod bus_opt;
+pub mod catalog;
 pub mod compact;
 pub mod topology;
 pub mod extract;
 pub mod fluid_ports;
 pub mod layout;
+mod pathfinder;
+pub mod sandbox_io;
 pub mod schema;
 pub mod verify;
 
 pub use bus_fabric::{BeltSpec, BusFabric};
 pub use bus_opt::{BusOptimizationReport, BusTrack, SegmentFlowSummary};
-pub use extract::{BusPlan, ConvertedTerrainMechanic, ExtractError, extract_bus_plan};
+pub use extract::{BusPlan, ColdStartLoop, ConvertedTerrainMechanic, ExtractError, extract_bus_plan};
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{BeltTier, LayoutError, LayoutOptions, LayoutReport, generate_main_bus_blueprint};
 pub use schema::{
@@ -71,17 +74,29 @@ pub fn build_factory_blueprint(
         options,
     )
     .map_err(BlueprintPipelineError::Extract)?;
-    let (blueprint, layout_report) =
+    let (mut blueprint, mut layout_report) =
         generate_main_bus_blueprint(&plan, fluid_ports, options)
             .map_err(BlueprintPipelineError::Layout)?;
-    let blueprint_string =
-        encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
     let verification = verify::verify_layout(
         &blueprint,
         options,
         Some((&plan, &layout_report)),
         Some(fluid_ports),
+        Some(store),
     );
+    if options.include_port_labels || options.include_sandbox_io {
+        let catalog = LogisticsCatalog::from_store(store, fluid_ports, None);
+        sandbox_io::attach_port_helpers(
+            &mut blueprint,
+            &mut layout_report,
+            &plan,
+            store,
+            Some(&catalog),
+            options,
+        );
+    }
+    let blueprint_string =
+        encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
     Ok(GeneratedBlueprint {
         plan,
         blueprint,
@@ -93,3 +108,5 @@ pub fn build_factory_blueprint(
 
 #[cfg(test)]
 mod tests;
+
+pub use catalog::{BeltFamily, InserterSpec, LogisticsCatalog, PipeFamily, PoleSpec, TechBonuses};

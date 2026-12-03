@@ -65,8 +65,11 @@
   let bpLoading = $state(false);
   let bpError = $state<string | null>(null);
   let bpResult = $state<BlueprintExportResult | null>(null);
-  let bpBeltTier = $state<"yellow" | "red" | "blue" | "turbo">("blue");
+  let bpBeltTier = $state<"auto" | "yellow" | "red" | "blue" | "turbo">("auto");
   let bpStackSize = $state(1);
+  let bpKeepStraight = $state(false);
+  let bpPortLabels = $state(true);
+  let bpSandboxIo = $state(false);
   let bpCopied = $state(false);
 
   async function runGenerateBlueprint() {
@@ -75,7 +78,7 @@
     bpError = null;
     bpCopied = false;
     try {
-      bpResult = await runtime.generateSelectedFactoryBlueprint(bpBeltTier, bpStackSize);
+      bpResult = await runtime.generateSelectedFactoryBlueprint(bpBeltTier, bpStackSize, bpKeepStraight, bpPortLabels, bpSandboxIo);
     } catch (e) {
       bpResult = null;
       bpError = e instanceof Error ? e.message : String(e);
@@ -537,6 +540,7 @@
         <label>
           传送带等级
           <select bind:value={bpBeltTier}>
+            <option value="auto">自动（已解锁最高等级）</option>
             <option value="yellow">黄带 (15/s)</option>
             <option value="red">红带 (30/s)</option>
             <option value="blue">蓝带 (45/s)</option>
@@ -550,6 +554,11 @@
         <button type="button" class="bp-action" disabled={bpLoading} onclick={() => void runGenerateBlueprint()}>
           {bpLoading ? "生成中…" : "重新生成"}
         </button>
+      </div>
+      <div class="bp-checks">
+        <label><input type="checkbox" bind:checked={bpPortLabels} /> 端口常量组合器标注</label>
+        <label><input type="checkbox" bind:checked={bpKeepStraight} /> 保持笔直主总线（不折叠）</label>
+        <label title="自动生成电力接口、永续箱+装卸机/堆叠臂输入与销毁接口，方便沙盒一键实测"><input type="checkbox" bind:checked={bpSandboxIo} /> 附带沙盒测试接口（电力/永续箱/装卸机）</label>
       </div>
       {#if bpError}
         <p class="bp-err" role="alert">{bpError}</p>
@@ -887,6 +896,8 @@
   .bp-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; font-size: 11.5px; }
   .bp-controls label { display: grid; gap: 4px; }
   .bp-controls input[type="number"] { width: 56px; }
+  .bp-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 11px; color: var(--muted); }
+  .bp-checks label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .bp-stats { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 11px; color: var(--muted); }
   .bp-warnings { margin: 0; padding-left: 16px; font-size: 11px; color: var(--muted); }
   .bp-text {

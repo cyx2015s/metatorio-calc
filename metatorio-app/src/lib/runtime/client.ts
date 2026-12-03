@@ -24,8 +24,19 @@ export const generateFactoryBlueprint = (
   factory: number,
   beltTier: string | null = null,
   stackSize: number | null = null,
+  keepBusStraight: boolean | null = null,
+  includePortLabels: boolean | null = null,
+  includeSandboxIo: boolean | null = null,
 ) =>
-  commands.generateFactoryBlueprint(project, factory, beltTier, stackSize);
+  commands.generateFactoryBlueprint(
+    project,
+    factory,
+    beltTier,
+    stackSize,
+    keepBusStraight,
+    includePortLabels,
+    includeSandboxIo,
+  );
 
 export const solveUniverse = commands.solveUniverse;
 export const autoPlanUniverse = commands.autoPlanUniverse;

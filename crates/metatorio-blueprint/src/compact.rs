@@ -484,7 +484,7 @@ pub(crate) fn optimize(
     bend.packing = Some(&packing);
     let (local, local_report) = place(&bp, &r, &sheet, &bend, opt, next_id);
     let valid = compare_topology(&bp, &local, plan, ports, opt).is_ok()
-        && crate::verify::verify_layout(&local, opt, Some((plan, &local_report)), Some(ports))
+        && crate::verify::verify_layout(&local, opt, Some((plan, &local_report)), Some(ports), None)
             .passed;
     let mut sources = vec![(&bp, &r, sheet)];
     if valid {
@@ -534,7 +534,7 @@ pub(crate) fn optimize(
         if ports.pipeline_extent() > 0 && topology.max_pipe_extent > ports.pipeline_extent() {
             continue;
         }
-        let check = crate::verify::verify_layout(&compact, opt, Some((plan, &report)), Some(ports));
+        let check = crate::verify::verify_layout(&compact, opt, Some((plan, &report)), Some(ports), None);
         if !check.passed {
             continue;
         }

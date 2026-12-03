@@ -25,7 +25,7 @@ export const commands = {
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
-	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, beltTier: string | null, stackSize: number | null) => __TAURI_INVOKE<BlueprintExportResult>("generate_factory_blueprint", { project, factory, beltTier, stackSize }),
+	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, beltTier: string | null, stackSize: number | null, keepBusStraight: boolean | null, includePortLabels: boolean | null, includeSandboxIo: boolean | null) => __TAURI_INVOKE<BlueprintExportResult>("generate_factory_blueprint", { project, factory, beltTier, stackSize, keepBusStraight, includePortLabels, includeSandboxIo }),
 	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
 	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
 	getDocument: () => __TAURI_INVOKE<AppDocument_Serialize>("get_document"),
@@ -344,6 +344,11 @@ export type BeaconLayoutStrategy =
  *  自动计算每台机器实际吃到的信标数与每塔覆盖机器数；`modules` 为单塔插件配置。
  */
 "dual-column-sandwich" | 
+/**
+ *  单侧密铺信标：在机器一侧密铺一列信标，机器纵向步距对齐信标周期，
+ *  省去另一侧信标占地与耗电，天然兼容含流体/多料配方；`modules` 为单塔插件配置。
+ */
+"single-column-dense" | 
 /**
  *  稀疏信标 + 密集建筑：保证每台机器恰好吃到 1 座信标（count = 1），
  *  自动推导每塔覆盖机器数 `share`；`modules` 为单塔插件配置。

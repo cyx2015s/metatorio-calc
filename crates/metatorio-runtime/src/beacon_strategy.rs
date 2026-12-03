@@ -143,7 +143,11 @@ impl BeaconRow {
         recipe: Option<&RecipeComponent>,
     ) -> Self {
         let (width, height) = entity_footprint(store, machine);
-        let height = if machine == "recycler" { width } else { height };
+        let is_direct_drop = store
+            .entity(machine)
+            .and_then(|r| r.component::<CraftingMachineComponent>())
+            .is_some_and(|cm| cm.vector_to_place_result.is_some());
+        let height = if is_direct_drop { width } else { height };
         let mut fluids = 0;
         let mut solids = 0;
         if let Some(recipe) = recipe {
@@ -178,7 +182,7 @@ impl BeaconRow {
             min_pitch: height + gap,
             beacon_size: entity_footprint(store, &beacon.id),
             radius: effective_supply_area_distance(store, beacon),
-            east_available: fluids == 0 && solids <= 2 && machine != "recycler",
+            east_available: fluids == 0 && solids <= 2 && !is_direct_drop,
         }
     }
 
@@ -237,6 +241,11 @@ impl BeaconRow {
                     .filter_map(|p| self.uniform(p, h, self.east_available, None))
                     .max_by_key(|g| (g.count, std::cmp::Reverse(g.machine_pitch)))
             }
+            BeaconLayoutStrategy::SingleColumnDense => {
+                (self.min_pitch..self.min_pitch + h)
+                    .filter_map(|p| self.uniform(p, h, false, None))
+                    .max_by_key(|g| (g.count, std::cmp::Reverse(g.machine_pitch)))
+            }
             BeaconLayoutStrategy::SparseBeaconsDenseMachines => {
                 let overlap = self.height + h + 2 * self.radius - 1;
                 let group = (overlap - 1) / self.min_pitch + 1;
@@ -252,6 +261,7 @@ impl BeaconRow {
             |g: &ResolvedBeaconGeometry| g.count == count && (g.share - share).abs() < 1e-8;
         for strategy in [
             BeaconLayoutStrategy::DualColumnSandwich,
+            BeaconLayoutStrategy::SingleColumnDense,
             BeaconLayoutStrategy::SparseBeaconsDenseMachines,
         ] {
             if let Some(g) = self.automatic(strategy).filter(matches) {
@@ -295,6 +305,7 @@ pub fn resolve_auto_beacon_plan(
     match plan.strategy {
         BeaconLayoutStrategy::Custom => Some(plan.module_config.beacons.clone()),
         BeaconLayoutStrategy::DualColumnSandwich
+        | BeaconLayoutStrategy::SingleColumnDense
         | BeaconLayoutStrategy::SparseBeaconsDenseMachines => {
             let template = plan.module_config.beacons.first()?;
             if template.beacon.id.is_empty() {
@@ -424,5 +435,17 @@ mod tests {
         costs.item_flow_penalty_per_sec = 0.5;
         // Total item flow = |-10| + |20| = 30 items/s -> penalty = 15.0 (ignores Electricity!)
         assert!((crate::solve::recipe_item_flow_penalty(&mech, &flow, &costs) - 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn single_column_dense_is_always_single_sided() {
+        let store = vanilla_store();
+        let beacon = IdWithQuality::new("beacon", "normal");
+        let row = BeaconRow::for_recipe(&store, "assembling-machine-3", &beacon, None);
+        let dual = row.automatic(BeaconLayoutStrategy::DualColumnSandwich).unwrap();
+        let single = row.automatic(BeaconLayoutStrategy::SingleColumnDense).unwrap();
+        assert!(dual.dual_sided);
+        assert!(!single.dual_sided);
+        assert_eq!(dual.count, single.count * 2);
     }
 }

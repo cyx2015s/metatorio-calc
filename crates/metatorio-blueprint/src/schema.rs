@@ -128,6 +128,8 @@ pub struct BlueprintEntity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<String>,
@@ -148,6 +150,10 @@ pub struct BlueprintEntity {
     pub filters: Vec<ItemFilter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<InsertPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub infinity_settings: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_behavior: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

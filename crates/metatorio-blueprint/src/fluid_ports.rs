@@ -425,6 +425,10 @@ impl FluidPortRegistry {
         self.underground_pipe_span.unwrap_or(10)
     }
 
+    pub(crate) fn underground_pipe_span_for(&self, _name: &str) -> Option<i32> {
+        self.underground_pipe_span
+    }
+
     pub(crate) fn recycler_drop_offset(&self) -> (f64, f64) {
         self.recycler_drop_offset.unwrap_or((-0.35, -2.3))
     }
@@ -533,6 +537,46 @@ pub fn external_pipe_tile(
     let cy = my as f64 + mh as f64 / 2.0;
     let (rx, ry) = rotate_offset(port.position, entity_dir);
     let out_dir = rotate_direction(port.direction, entity_dir);
+    let (dx, dy) = out_dir.delta();
+    let wx = cx + rx + dx as f64;
+    let wy = cy + ry + dy as f64;
+    let tx = (wx - 0.5).round() as i32;
+    let ty = (wy - 0.5).round() as i32;
+    ((tx, ty), out_dir)
+}
+
+/// Mirror a relative coordinate `(x, y)` horizontally across the Y-axis (`(-x, y)`),
+/// matching Factorio 2.0/2.1 entity `mirror = true` in North orientation before rotation.
+pub fn mirror_offset(pos: (f64, f64)) -> (f64, f64) {
+    (-pos.0, pos.1)
+}
+
+/// Mirror a cardinal direction horizontally (`East <-> West`, `North`/`South` unchanged).
+pub fn mirror_direction(dir: Direction) -> Direction {
+    match dir {
+        Direction::East => Direction::West,
+        Direction::West => Direction::East,
+        other => other,
+    }
+}
+
+/// Compute the exact external pipe tile `(tx, ty)` and outward direction for a fluid port,
+/// supporting optional Factorio 2.0/2.1 horizontal `mirrored` flag.
+pub fn external_pipe_tile_mirrored(
+    mx: i32,
+    my: i32,
+    mw: i32,
+    mh: i32,
+    entity_dir: Direction,
+    mirrored: bool,
+    port: &FluidPortDef,
+) -> ((i32, i32), Direction) {
+    let base_pos = if mirrored { mirror_offset(port.position) } else { port.position };
+    let base_dir = if mirrored { mirror_direction(port.direction) } else { port.direction };
+    let cx = mx as f64 + mw as f64 / 2.0;
+    let cy = my as f64 + mh as f64 / 2.0;
+    let (rx, ry) = rotate_offset(base_pos, entity_dir);
+    let out_dir = rotate_direction(base_dir, entity_dir);
     let (dx, dy) = out_dir.delta();
     let wx = cx + rx + dx as f64;
     let wy = cy + ry + dy as f64;

@@ -483,6 +483,9 @@ pub enum BeaconLayoutStrategy {
     /// 沿机器列密排信标，按占格与物流空间选择偏移、机器间距与可用侧数，
     /// 自动计算每台机器实际吃到的信标数与每塔覆盖机器数；`modules` 为单塔插件配置。
     DualColumnSandwich,
+    /// 单侧密铺信标：在机器一侧密铺一列信标，机器纵向步距对齐信标周期，
+    /// 省去另一侧信标占地与耗电，天然兼容含流体/多料配方；`modules` 为单塔插件配置。
+    SingleColumnDense,
     /// 稀疏信标 + 密集建筑：保证每台机器恰好吃到 1 座信标（count = 1），
     /// 自动推导每塔覆盖机器数 `share`；`modules` 为单塔插件配置。
     SparseBeaconsDenseMachines,

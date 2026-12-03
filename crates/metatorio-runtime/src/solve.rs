@@ -2386,7 +2386,7 @@ pub fn make_game_state_with_accessibility(
 
 /// 里程碑/可达性选项（由项目设置派生），供 `project_accessibility` 与
 /// 产能自动推算共用，避免两处构建不一致。
-pub(crate) fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions {
+pub fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions {
     AccessibilityOptions {
         forced_accessible: settings
             .milestones

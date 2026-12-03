@@ -236,6 +236,9 @@ async fn generate_factory_blueprint(
     factory: FactoryId,
     belt_tier: Option<String>,
     stack_size: Option<u32>,
+    keep_bus_straight: Option<bool>,
+    include_port_labels: Option<bool>,
+    include_sandbox_io: Option<bool>,
 ) -> Result<metatorio_shell::app::BlueprintExportResult, String> {
     metatorio_shell::app::generate_factory_blueprint(
         &host_of(&host),
@@ -243,6 +246,9 @@ async fn generate_factory_blueprint(
         factory,
         belt_tier,
         stack_size,
+        keep_bus_straight,
+        include_port_labels,
+        include_sandbox_io,
     )
     .await
 }

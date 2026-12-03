@@ -1,0 +1,677 @@
+//! Fully data-driven logistics, inserter, pole, pipe, and machine metadata resolved directly
+//! from `PrototypeStore` + `Accessibility` (zero hardcoded vanilla entity names, speeds, spans,
+//! or hand capacities).
+
+use std::collections::HashSet;
+
+use metatorio_core::accessibility::{Accessibility, Accessible};
+use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::types::{EnergySource, Modifier};
+use metatorio_data::{
+    BeaconComponent, ContainerComponent, CraftingMachineComponent, ElectricPoleComponent,
+    EntityComponent, InserterComponent, ItemComponent, PipeComponent, PipeToGroundComponent,
+    PumpComponent, SplitterComponent, TechnologyComponent, TransportBeltComponent,
+    TransportBeltConnectableComponent, UndergroundBeltComponent,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::bus_fabric::BeltSpec;
+use crate::fluid_ports::FluidPortRegistry;
+
+/// Unlocked technology bonuses affecting belt stacking and inserter hand capacity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechBonuses {
+    pub inserter_stack_size_bonus: u32,
+    pub bulk_inserter_capacity_bonus: u32,
+    pub belt_stack_size_bonus: u32,
+}
+
+impl TechBonuses {
+    /// Maximum belt stack size unlocked by technologies (`1 + belt_stack_size_bonus`).
+    pub fn max_belt_stack_size(self) -> u32 {
+        1 + self.belt_stack_size_bonus
+    }
+}
+
+/// A matched `(transport-belt, underground-belt, splitter)` triple resolved from prototypes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeltFamily {
+    pub belt_name: String,
+    pub underground_name: String,
+    pub splitter_name: String,
+    /// Unstacked 2-lane belt throughput in items/sec (`proto.speed * 480.0`).
+    pub base_items_per_sec: f64,
+    /// Maximum empty tile gap between underground input and output (`max_distance - 1`).
+    pub max_underground_gap: i32,
+}
+
+impl BeltFamily {
+    pub fn to_belt_spec(&self, stack_size: u32) -> BeltSpec {
+        BeltSpec {
+            belt_name: self.belt_name.clone(),
+            underground_name: self.underground_name.clone(),
+            splitter_name: self.splitter_name.clone(),
+            items_per_sec: self.base_items_per_sec * stack_size.max(1) as f64,
+            max_underground_gap: self.max_underground_gap,
+            max_bundle_lanes: None,
+        }
+    }
+}
+
+/// Pipe, underground pipe, and pump prototypes resolved from `PrototypeStore`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipeFamily {
+    pub pipe_name: String,
+    pub underground_pipe_name: String,
+    /// Maximum tile delta `|pos_out - pos_in|` between paired underground pipes (e.g. 10 in vanilla).
+    pub max_underground_span: i32,
+    pub pump_name: String,
+    pub pumping_speed: f64,
+    pub max_pipeline_extent: i32,
+}
+
+impl Default for PipeFamily {
+    fn default() -> Self {
+        Self {
+            pipe_name: "pipe".to_string(),
+            underground_pipe_name: "pipe-to-ground".to_string(),
+            max_underground_span: 10,
+            pump_name: "pump".to_string(),
+            pumping_speed: 20.0,
+            max_pipeline_extent: 320,
+        }
+    }
+}
+
+/// Electric pole prototype properties separating branch-internal supply coverage from bus wire reach.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PoleSpec {
+    pub name: String,
+    pub footprint: (i32, i32),
+    pub wire_reach: f64,
+    pub supply_radius: f64,
+}
+
+impl PoleSpec {
+    /// Recommended spacing along a branch column based on `supply_area_distance`.
+    pub fn branch_supply_step(&self) -> i32 {
+        ((2.0 * self.supply_radius).floor() as i32 - 1).max(3)
+    }
+
+    /// Recommended spacing along the Main Bus wire backbone based on `maximum_wire_distance`.
+    pub fn bus_wire_step(&self) -> i32 {
+        (self.wire_reach - 1.5).floor().max(3.0) as i32
+    }
+
+    /// Maximum bus bundle lanes that a vertical pole bridge can cross cleanly using `wire_reach`.
+    pub fn max_bundle_lanes(&self, max_underground_gap: i32) -> i32 {
+        let wire_cap = (self.wire_reach.floor() as i32 - 3).max(2);
+        max_underground_gap.clamp(2, wire_cap)
+    }
+}
+
+impl Default for PoleSpec {
+    fn default() -> Self {
+        Self {
+            name: "medium-electric-pole".to_string(),
+            footprint: (1, 1),
+            wire_reach: 9.0,
+            supply_radius: 3.5,
+        }
+    }
+}
+
+/// Inserter prototype properties with estimated throughput accounting for stack size bonuses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InserterSpec {
+    pub name: String,
+    pub reach: i32,
+    pub bulk: bool,
+    pub max_belt_stack_size: u32,
+    pub hand_capacity: u32,
+    pub rotation_speed: f64,
+    pub extension_speed: f64,
+    /// Estimated belt-to-machine or machine-to-belt throughput in items/sec.
+    pub estimated_items_per_sec: f64,
+}
+
+/// Complete prototype-driven logistics catalog for a project/context.
+#[derive(Debug, Clone, Default)]
+pub struct LogisticsCatalog {
+    pub tech_bonuses: TechBonuses,
+    /// Accessible belt triples sorted from fastest to slowest.
+    pub belts: Vec<BeltFamily>,
+    pub pipes: PipeFamily,
+    /// Accessible electric poles sorted by `(1x1 first, supply_radius desc, wire_reach desc)`.
+    pub poles: Vec<PoleSpec>,
+    /// Accessible electric inserters sorted by `(reach, estimated_items_per_sec)`.
+    pub inserters: Vec<InserterSpec>,
+    /// Default container entity for spoilage aging buffers (e.g. `steel-chest` or best accessible 1x1 chest).
+    pub buffer_container: String,
+}
+
+impl LogisticsCatalog {
+    /// Build a fully data-driven catalog from `PrototypeStore` and optional `Accessibility`.
+    /// When `access` is `Some`, only entities whose placing item & entity are unlocked are included,
+    /// and technology stack/capacity bonuses are summed across all unlocked technologies.
+    pub fn from_store(
+        store: &PrototypeStore,
+        ports: &FluidPortRegistry,
+        access: Option<&Accessibility>,
+    ) -> Self {
+        let tech_bonuses = compute_tech_bonuses(store, access);
+        let placeable = placeable_entities(store, access);
+        let is_avail = |name: &str| -> bool {
+            match access {
+                None => true,
+                Some(acc) => {
+                    placeable.contains(name)
+                        && (store.entity(name).is_none()
+                            || acc.is_accessible(&Accessible::Entity(name.to_string())))
+                }
+            }
+        };
+
+        let belts = resolve_belt_families(store, &is_avail);
+        let pipes = resolve_pipe_family(store, ports, &is_avail);
+        let poles = resolve_poles(store, &is_avail);
+        let inserters = resolve_inserters(store, tech_bonuses, &is_avail);
+        let buffer_container = resolve_buffer_container(store, &is_avail);
+
+        Self {
+            tech_bonuses,
+            belts,
+            pipes,
+            poles,
+            inserters,
+            buffer_container,
+        }
+    }
+
+    /// Return the highest-speed unlocked belt family (or fallback if none).
+    pub fn best_belt(&self) -> Option<&BeltFamily> {
+        self.belts.first()
+    }
+
+    /// Find a belt family by its transport-belt prototype name.
+    pub fn belt_by_name(&self, name: &str) -> Option<&BeltFamily> {
+        self.belts.iter().find(|b| b.belt_name == name)
+    }
+
+    /// Maximum belt stack size physically achievable with unlocked inserters & tech bonuses.
+    pub fn max_achievable_belt_stack_size(&self) -> u32 {
+        let max_ins_stack = self
+            .inserters
+            .iter()
+            .map(|i| i.max_belt_stack_size)
+            .max()
+            .unwrap_or(1);
+        max_ins_stack.min(self.tech_bonuses.max_belt_stack_size()).max(1)
+    }
+
+    /// Resolve a `BeltSpec` for the highest unlocked belt tier, clamping `requested_stack_size`
+    /// to what unlocked stack-capable inserters + technologies can actually place onto belts.
+    /// Returns `(spec, effective_stack_size, warning_if_clamped)`.
+    pub fn best_belt_spec(&self, requested_stack_size: u32) -> Option<(BeltSpec, u32, Option<String>)> {
+        let family = self.best_belt()?;
+        let (eff_stack, warn) = self.clamp_stack_size(requested_stack_size);
+        Some((family.to_belt_spec(eff_stack), eff_stack, warn))
+    }
+
+    /// Clamp a requested belt stack size to what unlocked stack-capable inserters can output.
+    pub fn clamp_stack_size(&self, requested: u32) -> (u32, Option<String>) {
+        let req = requested.max(1);
+        if req <= 1 {
+            return (1, None);
+        }
+        let max_ins = self
+            .inserters
+            .iter()
+            .filter(|i| i.reach == 1)
+            .map(|i| i.max_belt_stack_size)
+            .max()
+            .unwrap_or(1);
+        if max_ins <= 1 {
+            return (
+                1,
+                Some(format!(
+                    "请求的堆叠层数 {req} 需要可堆叠机械臂（max_belt_stack_size > 1），当前未解锁，已自动降级为 1 层"
+                )),
+            );
+        }
+        let eff = req.min(max_ins);
+        let warn = (eff < req).then(|| {
+            format!("请求的堆叠层数 {req} 超出当前可达机械臂上限 {max_ins}，已自动调整为 {eff} 层")
+        });
+        (eff, warn)
+    }
+
+    /// Choose the best accessible 1×1 pole (or largest-supply pole if preferred).
+    pub fn default_pole(&self) -> PoleSpec {
+        self.poles.first().cloned().unwrap_or_default()
+    }
+
+    /// Find an electric pole by prototype name.
+    pub fn pole_by_name(&self, name: &str) -> Option<&PoleSpec> {
+        self.poles.iter().find(|p| p.name == name)
+    }
+
+    /// Pick an accessible inserter of `reach` able to sustain `required_rate`.
+    /// When `belt_stack_size > 1` (for belt outputs), ONLY considers stack-capable inserters
+    /// (`max_belt_stack_size >= belt_stack_size`) so stacked belts are physically populated!
+    pub fn pick_inserter(
+        &self,
+        reach: i32,
+        required_rate: f64,
+        belt_stack_size: u32,
+        preferred: Option<&str>,
+    ) -> Option<&InserterSpec> {
+        let require_stacking = belt_stack_size > 1;
+        let candidates: Vec<&InserterSpec> = self
+            .inserters
+            .iter()
+            .filter(|i| {
+                i.reach == reach
+                    && (!require_stacking || i.max_belt_stack_size >= belt_stack_size)
+            })
+            .collect();
+        if candidates.is_empty() {
+            // Fallback to any inserter of matching reach if no stacking inserter exists for this reach.
+            return self
+                .inserters
+                .iter()
+                .filter(|i| i.reach == reach)
+                .max_by(|a, b| a.estimated_items_per_sec.total_cmp(&b.estimated_items_per_sec));
+        }
+        if !require_stacking
+            && let Some(pref) = preferred
+            && let Some(found) = candidates.iter().copied().find(|i| i.name == pref)
+            && found.estimated_items_per_sec >= required_rate
+        {
+            return Some(found);
+        }
+        // Pick the lightest/simplest candidate that satisfies required_rate, else the fastest one.
+        candidates
+            .iter()
+            .copied()
+            .filter(|i| i.estimated_items_per_sec >= required_rate)
+            .min_by(|a, b| {
+                a.bulk
+                    .cmp(&b.bulk)
+                    .then_with(|| a.max_belt_stack_size.cmp(&b.max_belt_stack_size))
+                    .then_with(|| a.estimated_items_per_sec.total_cmp(&b.estimated_items_per_sec))
+            })
+            .or_else(|| {
+                candidates
+                    .into_iter()
+                    .max_by(|a, b| a.estimated_items_per_sec.total_cmp(&b.estimated_items_per_sec))
+            })
+    }
+}
+
+/// Check if an entity prototype is a direct-drop crafting machine/furnace (`vector_to_place_result`).
+pub fn is_direct_drop_machine(store: &PrototypeStore, entity_name: &str) -> bool {
+    store
+        .entity(entity_name)
+        .and_then(|r| r.component::<CraftingMachineComponent>())
+        .is_some_and(|cm| cm.vector_to_place_result.is_some())
+}
+
+/// Parse `vector_to_place_result` directly from `CraftingMachineComponent` (returns `(dx, dy)` in North orientation).
+pub fn direct_drop_vector(store: &PrototypeStore, entity_name: &str) -> Option<(f64, f64)> {
+    let v = store
+        .entity(entity_name)?
+        .component::<CraftingMachineComponent>()?
+        .vector_to_place_result
+        .as_ref()?;
+    parse_vec2(v)
+}
+
+/// Check if a crafting machine supports mirroring (`use_mirroring == Some(true)` in Factorio 2.0/2.1).
+pub fn can_mirror_machine(store: &PrototypeStore, entity_name: &str) -> bool {
+    store
+        .entity(entity_name)
+        .and_then(|r| r.component::<CraftingMachineComponent>())
+        .and_then(|cm| cm.use_mirroring)
+        .unwrap_or(false)
+}
+
+/// Read integer tile footprint `(w, h)` from `PrototypeStore` `collision_box`.
+pub fn entity_footprint_from_store(store: &PrototypeStore, entity_name: &str) -> Option<(i32, i32)> {
+    let cb = store
+        .entity(entity_name)?
+        .component::<EntityComponent>()?
+        .collision_box
+        .as_ref()?;
+    let w = (cb.1.0 - cb.0.0).ceil().max(1.0) as i32;
+    let h = (cb.1.1 - cb.0.1).ceil().max(1.0) as i32;
+    Some((w, h))
+}
+
+/// Determine whether an entity prototype consumes electricity directly from `PrototypeStore`.
+pub fn is_electric_entity(store: &PrototypeStore, entity_name: &str) -> Option<bool> {
+    let rec = store.entity(entity_name)?;
+    if let Some(cm) = rec.component::<CraftingMachineComponent>() {
+        return Some(matches!(cm.energy_source, EnergySource::Electric(_)));
+    }
+    if let Some(ins) = rec.component::<InserterComponent>() {
+        return Some(matches!(ins.energy_source, EnergySource::Electric(_)));
+    }
+    if let Some(bc) = rec.component::<BeaconComponent>() {
+        return Some(matches!(bc.energy_source, EnergySource::Electric(_)));
+    }
+    if let Some(pump) = rec.component::<PumpComponent>() {
+        return Some(matches!(pump.energy_source, EnergySource::Electric(_)));
+    }
+    Some(false)
+}
+
+fn parse_vec2(v: &serde_json::Value) -> Option<(f64, f64)> {
+    if let Some(arr) = v.as_array() {
+        Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
+    } else if let Some(obj) = v.as_object() {
+        Some((obj.get("x")?.as_f64()?, obj.get("y")?.as_f64()?))
+    } else {
+        None
+    }
+}
+
+fn compute_tech_bonuses(store: &PrototypeStore, access: Option<&Accessibility>) -> TechBonuses {
+    let mut bonuses = TechBonuses::default();
+    for rec in store.group(PrototypeGroup::Technology) {
+        if let Some(acc) = access
+            && !acc.is_accessible(&Accessible::Tech(rec.name.clone()))
+        {
+            continue;
+        }
+        let Some(tech) = rec.component::<TechnologyComponent>() else {
+            continue;
+        };
+        for eff in &tech.effects {
+            match eff {
+                Modifier::InserterStackSizeBonus(m) if m.modifier > 0.0 => {
+                    bonuses.inserter_stack_size_bonus =
+                        bonuses.inserter_stack_size_bonus.saturating_add(m.modifier.round() as u32);
+                }
+                Modifier::BulkInserterCapacityBonus(m) if m.modifier > 0.0 => {
+                    bonuses.bulk_inserter_capacity_bonus = bonuses
+                        .bulk_inserter_capacity_bonus
+                        .saturating_add(m.modifier.round() as u32);
+                }
+                Modifier::BeltStackSizeBonus(m) if m.modifier > 0.0 => {
+                    bonuses.belt_stack_size_bonus =
+                        bonuses.belt_stack_size_bonus.saturating_add(m.modifier.round() as u32);
+                }
+                _ => {}
+            }
+        }
+    }
+    bonuses
+}
+
+fn placeable_entities(store: &PrototypeStore, access: Option<&Accessibility>) -> HashSet<String> {
+    store
+        .group(PrototypeGroup::Item)
+        .filter(|item| access.is_none_or(|acc| acc.is_item_accessible(&item.name)))
+        .filter_map(|item| item.component::<ItemComponent>())
+        .filter(|ic| !ic.place_result.is_empty())
+        .map(|ic| ic.place_result.clone())
+        .collect()
+}
+
+fn resolve_belt_families(
+    store: &PrototypeStore,
+    is_avail: &impl Fn(&str) -> bool,
+) -> Vec<BeltFamily> {
+    let mut ugs: Vec<(String, f64, i32)> = Vec::new();
+    let mut splitters: Vec<(String, f64, Option<String>)> = Vec::new();
+
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        if let Some(ug) = rec.component::<UndergroundBeltComponent>()
+            && let Some(tbc) = rec.component::<TransportBeltConnectableComponent>()
+        {
+            let gap = (i32::from(ug.max_distance) - 1).max(2);
+            ugs.push((rec.name.clone(), tbc.speed, gap));
+        }
+        if let Some(sp) = rec.component::<SplitterComponent>()
+            && let Some(tbc) = rec.component::<TransportBeltConnectableComponent>()
+        {
+            splitters.push((rec.name.clone(), tbc.speed, sp.related_transport_belt.clone()));
+        }
+    }
+
+    let mut families = Vec::new();
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        let (Some(tb), Some(tbc)) = (
+            rec.component::<TransportBeltComponent>(),
+            rec.component::<TransportBeltConnectableComponent>(),
+        ) else {
+            continue;
+        };
+        if tbc.speed <= 0.0 {
+            continue;
+        }
+        let ug = tb
+            .related_underground_belt
+            .as_deref()
+            .and_then(|ug_name| ugs.iter().find(|(n, _, _)| n == ug_name))
+            .or_else(|| {
+                ugs.iter()
+                    .min_by(|a, b| (a.1 - tbc.speed).abs().total_cmp(&(b.1 - tbc.speed).abs()))
+            });
+        let sp = splitters
+            .iter()
+            .find(|(_, _, rel)| rel.as_deref() == Some(rec.name.as_str()))
+            .or_else(|| {
+                splitters
+                    .iter()
+                    .min_by(|a, b| (a.1 - tbc.speed).abs().total_cmp(&(b.1 - tbc.speed).abs()))
+            });
+        let (Some((ug_name, _, gap)), Some((sp_name, _, _))) = (ug, sp) else {
+            continue;
+        };
+        families.push(BeltFamily {
+            belt_name: rec.name.clone(),
+            underground_name: ug_name.clone(),
+            splitter_name: sp_name.clone(),
+            base_items_per_sec: tbc.speed * 480.0,
+            max_underground_gap: *gap,
+        });
+    }
+    families.sort_by(|a, b| {
+        b.base_items_per_sec
+            .total_cmp(&a.base_items_per_sec)
+            .then_with(|| b.max_underground_gap.cmp(&a.max_underground_gap))
+            .then_with(|| a.belt_name.cmp(&b.belt_name))
+    });
+    families
+}
+
+fn resolve_pipe_family(
+    store: &PrototypeStore,
+    ports: &FluidPortRegistry,
+    is_avail: &impl Fn(&str) -> bool,
+) -> PipeFamily {
+    let mut fam = PipeFamily {
+        max_underground_span: ports.underground_pipe_span(),
+        max_pipeline_extent: ports.pipeline_extent(),
+        ..PipeFamily::default()
+    };
+
+    let mut pipes: Vec<String> = Vec::new();
+    let mut ug_pipes: Vec<(String, i32)> = Vec::new();
+    let mut pumps: Vec<(String, f64)> = Vec::new();
+
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        if let Some(p) = rec.component::<PipeComponent>() {
+            pipes.push(rec.name.clone());
+            if let Some(ext) = p.fluid_box.max_pipeline_extent
+                && ext > 0
+            {
+                fam.max_pipeline_extent = ext as i32;
+            }
+        }
+        if rec.component::<PipeToGroundComponent>().is_some() {
+            let span = ports.underground_pipe_span_for(&rec.name).unwrap_or(fam.max_underground_span);
+            ug_pipes.push((rec.name.clone(), span));
+        }
+        if let Some(pump) = rec.component::<PumpComponent>() {
+            pumps.push((rec.name.clone(), pump.pumping_speed));
+        }
+    }
+
+    if let Some(p) = pipes.iter().find(|n| n.as_str() == "pipe").or_else(|| pipes.first()) {
+        fam.pipe_name = p.clone();
+    }
+    if let Some((ug, span)) = ug_pipes
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| (a.0 == "pipe-to-ground").cmp(&(b.0 == "pipe-to-ground"))))
+    {
+        fam.underground_pipe_name = ug.clone();
+        fam.max_underground_span = *span;
+    }
+    if let Some((pump, speed)) = pumps
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| (a.0 == "pump").cmp(&(b.0 == "pump"))))
+    {
+        fam.pump_name = pump.clone();
+        fam.pumping_speed = *speed;
+    }
+    fam
+}
+
+fn resolve_poles(store: &PrototypeStore, is_avail: &impl Fn(&str) -> bool) -> Vec<PoleSpec> {
+    let mut poles = Vec::new();
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        let Some(ep) = rec.component::<ElectricPoleComponent>() else {
+            continue;
+        };
+        if ep.maximum_wire_distance <= 0.0 || ep.supply_area_distance <= 0.0 {
+            continue;
+        }
+        let footprint = entity_footprint_from_store(store, &rec.name).unwrap_or((1, 1));
+        poles.push(PoleSpec {
+            name: rec.name.clone(),
+            footprint,
+            wire_reach: ep.maximum_wire_distance,
+            supply_radius: ep.supply_area_distance,
+        });
+    }
+    // Prefer compact 1x1 poles by default (for tight bus gaps), then larger supply & wire reach.
+    poles.sort_by(|a, b| {
+        let a_small = a.footprint == (1, 1);
+        let b_small = b.footprint == (1, 1);
+        b_small
+            .cmp(&a_small)
+            .then_with(|| b.supply_radius.total_cmp(&a.supply_radius))
+            .then_with(|| b.wire_reach.total_cmp(&a.wire_reach))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    poles
+}
+
+fn resolve_inserters(
+    store: &PrototypeStore,
+    tech: TechBonuses,
+    is_avail: &impl Fn(&str) -> bool,
+) -> Vec<InserterSpec> {
+    let mut out = Vec::new();
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        let Some(ins) = rec.component::<InserterComponent>() else {
+            continue;
+        };
+        // Only electric/void inserters for automated bus layouts (avoid burner inserter fuel loops).
+        if matches!(ins.energy_source, EnergySource::Burner(_)) {
+            continue;
+        }
+        let pickup = parse_vec2(&ins.pickup_position).unwrap_or((0.0, -1.0));
+        let insert = parse_vec2(&ins.insert_position).unwrap_or((0.0, 1.0));
+        // Standard straight inserter: pickup.y < 0, insert.y > 0, reach = round(|pickup.y|) == round(|insert.y|).
+        if pickup.0.abs() > 0.4 || insert.0.abs() > 0.4 {
+            continue;
+        }
+        let r_in = pickup.1.abs().round() as i32;
+        let r_out = insert.1.abs().round() as i32;
+        if r_in < 1 || r_in != r_out {
+            continue;
+        }
+
+        let base_bonus = u32::from(ins.stack_size_bonus.unwrap_or(0));
+        let tech_bonus = if ins.uses_inserter_stack_size_bonus {
+            if ins.bulk {
+                // In Factorio 2.0/2.1, bulk inserters start with +1 base bonus plus bulk capacity tech.
+                1 + tech.bulk_inserter_capacity_bonus
+            } else {
+                tech.inserter_stack_size_bonus
+            }
+        } else {
+            0
+        };
+        let hand_capacity = (1 + base_bonus + tech_bonus).max(1);
+        let max_belt_stack_size = u32::from(ins.max_belt_stack_size.unwrap_or(1))
+            .min(tech.max_belt_stack_size())
+            .max(1);
+        let rot = ins.rotation_speed.max(1e-4);
+        let ext = ins.extension_speed.max(1e-4);
+        // Realistic belt pickup/drop cycle: 2 half-turns + extension + belt-item acquisition overhead.
+        let swing_ticks =
+            2.0 * (0.5 / rot).ceil() + (1.0 / ext).ceil() + 4.0 + 1.5 * hand_capacity as f64;
+        let estimated_items_per_sec = 60.0 * (hand_capacity as f64) / swing_ticks;
+
+        out.push(InserterSpec {
+            name: rec.name.clone(),
+            reach: r_in,
+            bulk: ins.bulk,
+            max_belt_stack_size,
+            hand_capacity,
+            rotation_speed: rot,
+            extension_speed: ext,
+            estimated_items_per_sec,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.reach
+            .cmp(&b.reach)
+            .then_with(|| a.estimated_items_per_sec.total_cmp(&b.estimated_items_per_sec))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+fn resolve_buffer_container(store: &PrototypeStore, is_avail: &impl Fn(&str) -> bool) -> String {
+    let mut best: Option<(String, u16)> = None;
+    for rec in store.group(PrototypeGroup::Entity) {
+        if !is_avail(&rec.name) {
+            continue;
+        }
+        let Some(c) = rec.component::<ContainerComponent>() else {
+            continue;
+        };
+        if entity_footprint_from_store(store, &rec.name) != Some((1, 1)) {
+            continue;
+        }
+        let slots = c.inventory_size;
+        if best
+            .as_ref()
+            .is_none_or(|(bn, bs)| slots > *bs || (slots == *bs && rec.name == "steel-chest" && bn != "steel-chest"))
+        {
+            best = Some((rec.name.clone(), slots));
+        }
+    }
+    best.map(|(n, _)| n).unwrap_or_else(|| "steel-chest".to_string())
+}

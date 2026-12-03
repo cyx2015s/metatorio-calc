@@ -3310,6 +3310,9 @@ pub async fn generate_factory_blueprint(
     factory: FactoryId,
     belt_tier: Option<String>,
     stack_size: Option<u32>,
+    keep_bus_straight: Option<bool>,
+    include_port_labels: Option<bool>,
+    include_sandbox_io: Option<bool>,
 ) -> Result<BlueprintExportResult, String> {
     let state = host.state();
     let snapshot = factory_snapshot(state, project, factory).await?;
@@ -3337,18 +3340,31 @@ pub async fn generate_factory_blueprint(
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
         }
 
-        let tier = match belt_tier.as_deref().unwrap_or("blue") {
-            "yellow" => metatorio_blueprint::BeltTier::Yellow,
-            "red" => metatorio_blueprint::BeltTier::Red,
-            "turbo" => metatorio_blueprint::BeltTier::Turbo,
-            _ => metatorio_blueprint::BeltTier::Blue,
+        let access_opts = metatorio_runtime::solve::accessibility_options(&snapshot.project_doc.settings);
+        let access = metatorio_core::accessibility::compute_accessibility(&snapshot.store, &access_opts);
+        let catalog = metatorio_blueprint::LogisticsCatalog::from_store(
+            &snapshot.store,
+            &fluid_ports,
+            Some(&access),
+        );
+        let belt_proto_name: Option<&str> = match belt_tier.as_deref() {
+            None | Some("") | Some("auto") => None,
+            Some("yellow") => Some("transport-belt"),
+            Some("red") => Some("fast-transport-belt"),
+            Some("blue") => Some("express-transport-belt"),
+            Some("turbo") => Some("turbo-transport-belt"),
+            Some(custom) => Some(custom),
         };
-        let stack = stack_size.unwrap_or(1).clamp(1, 4);
-        let options = metatorio_blueprint::LayoutOptions {
-            belt_tier: tier,
-            belt_spec: Some(metatorio_blueprint::BeltSpec::from_tier(tier).with_stack_size(stack)),
-            ..metatorio_blueprint::LayoutOptions::default()
-        };
+        let requested_stack = stack_size.unwrap_or(1).clamp(1, 4);
+        let (mut options, catalog_warnings) = metatorio_blueprint::LayoutOptions::from_catalog(
+            &catalog,
+            belt_proto_name,
+            requested_stack,
+            None,
+        );
+        options.keep_bus_straight = keep_bus_straight.unwrap_or(false);
+        options.include_port_labels = include_port_labels.unwrap_or(false);
+        options.include_sandbox_io = include_sandbox_io.unwrap_or(false);
         let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
             &snapshot.store,
             &snapshot.project_doc,
@@ -3378,7 +3394,7 @@ pub async fn generate_factory_blueprint(
             v.unpaired_undergrounds.len(),
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
-        let mut warnings = Vec::new();
+        let mut warnings = catalog_warnings;
         if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
             warnings.push(format!(
                 "含溢流出口：{} 种物品、{} 种流体",

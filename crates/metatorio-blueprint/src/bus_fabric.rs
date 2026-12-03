@@ -74,6 +74,7 @@ impl BeltSpec {
 /// - Fluid rows sit below the item bus at pitch 3 (so pipes never cross-connect).
 pub struct BusFabric {
     pub spec: BeltSpec,
+    pipe_span: i32,
     bundle_size: i32,
     packed_fluid_rows: usize,
     item_row_y: Vec<i32>,
@@ -88,6 +89,7 @@ pub struct BusFabric {
     item_track_x_bounds: Vec<(i32, i32)>,
     fluid_track_x_bounds: Vec<(i32, i32)>,
     fluid_transfers: Vec<BTreeMap<i32, f64>>,
+    pipeline_extent: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +144,7 @@ impl BusFabric {
 
         Self {
             spec,
+            pipe_span: 10,
             bundle_size,
             packed_fluid_rows,
             item_row_y,
@@ -153,7 +156,20 @@ impl BusFabric {
             item_track_x_bounds,
             fluid_track_x_bounds,
             fluid_transfers,
+            pipeline_extent: 320,
         }
+    }
+
+    pub fn with_pipeline_extent(mut self, extent: i32) -> Self {
+        if extent > 0 {
+            self.pipeline_extent = extent;
+        }
+        self
+    }
+
+    pub fn with_pipe_span(mut self, span: i32) -> Self {
+        self.pipe_span = span.max(2);
+        self
     }
 
     pub fn y_bus_end(&self) -> i32 {
@@ -164,11 +180,44 @@ impl BusFabric {
         self.item_row_y.contains(&y) || self.fluid_row_y.contains(&y)
     }
 
+    pub(crate) fn item_row_y(&self, row: usize) -> i32 {
+        self.item_row_y[row]
+    }
+
+    pub(crate) fn fluid_row_ys(&self) -> &[i32] {
+        &self.fluid_row_y
+    }
+
+    /// Mark `[x_left..=x_right]` on `track.physical_row` as fully routed by the partition-level
+    /// PathFinder so `finalize()` only draws the straight inter-partition connectors outside it.
+    pub(crate) fn mark_partition_routed(
+        &mut self,
+        track: &BusTrack,
+        x_left: i32,
+        x_right: i32,
+        has_west: bool,
+        has_east: bool,
+    ) {
+        let row = track.physical_row;
+        for x in x_left..=x_right {
+            self.row_blocked_x[row].insert(x, BlockKind::OwnSplitter);
+        }
+        let tid = track.track_id;
+        if has_west {
+            self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(x_left);
+            self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(x_left);
+        }
+        if has_east {
+            self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(x_right);
+            self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(x_right);
+        }
+    }
+
     pub fn is_fluid_row(&self, y: i32) -> bool {
         self.fluid_row_y.contains(&y)
     }
 
-    fn mark_foreign_if_item_row(&mut self, y: i32, x: i32) {
+    pub(crate) fn mark_foreign_if_item_row(&mut self, y: i32, x: i32) {
         if let Ok(r) = self.item_row_y.binary_search(&y) {
             self.row_blocked_x[r]
                 .entry(x)
@@ -192,7 +241,7 @@ impl BusFabric {
         };
 
         // Place splitter at `(splitter_x, y0)` occupying `y0` and `y0 + 1`.
-        let tap_prio = Some(if dir == Direction::West { "left" } else { "right" });
+        let tap_prio = if track.is_overflow || dir == Direction::West { Some(if dir == Direction::West { "left" } else { "right" }) } else { None };
         grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, tap_prio, None)?;
         self.row_blocked_x[row].insert(splitter_x, BlockKind::OwnSplitter);
         self.mark_foreign_if_item_row(y0 + 1, splitter_x);
@@ -238,6 +287,51 @@ impl BusFabric {
         let tid = track.track_id;
         self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(splitter_x - 2);
         self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(splitter_x + 2);
+        Ok(())
+    }
+
+
+    /// Zero-splitter direct 90-degree elbow termination for the FINAL consumer of an Eastbound track:
+    /// turns South directly at `(exit_col, y0)` without occupying `y0 + 1` or forcing adjacent bus rows underground!
+    pub(crate) fn tap_item_direct(
+        &mut self,
+        grid: &mut GridBuilder,
+        track: &BusTrack,
+        exit_col: i32,
+    ) -> Result<(), LayoutError> {
+        let row = track.physical_row;
+        let y0 = self.item_row_y[row];
+        if !grid.is_free(exit_col, y0) {
+            return self.tap_item(grid, track, exit_col);
+        }
+        grid.place_belt_spec(&self.spec, exit_col, y0, Direction::South)?;
+        self.row_blocked_x[row].insert(exit_col, BlockKind::OwnSplitter);
+        self.route_vertical_south(grid, exit_col, y0 + 1)?;
+        let tid = track.track_id;
+        self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(exit_col);
+        self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(exit_col);
+        Ok(())
+    }
+
+    /// Zero-splitter direct 90-degree elbow launch for the FIRST producer of an Eastbound track:
+    /// climbs straight into `(fb_col, y0)` and turns East without occupying `y0 + 1` or needing a 2x1 splitter!
+    pub(crate) fn feed_item_direct(
+        &mut self,
+        grid: &mut GridBuilder,
+        track: &BusTrack,
+        fb_col: i32,
+    ) -> Result<(), LayoutError> {
+        let row = track.physical_row;
+        let y0 = self.item_row_y[row];
+        if !grid.is_free(fb_col, y0) {
+            return self.feed_item(grid, track, fb_col);
+        }
+        self.route_vertical_north(grid, fb_col, y0 + 1)?;
+        grid.place_belt_spec(&self.spec, fb_col, y0, track.dir())?;
+        self.row_blocked_x[row].insert(fb_col, BlockKind::OwnSplitter);
+        let tid = track.track_id;
+        self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(fb_col);
+        self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(fb_col);
         Ok(())
     }
 
@@ -362,8 +456,8 @@ impl BusFabric {
         if f_row + 1 < self.packed_fluid_rows {
             grid.place_pipe_to_ground(f_col, cur_y, Direction::North)?;
             let target_exit = self.y_bus_end;
-            while target_exit - cur_y > 10 {
-                let mut mid = cur_y + 9;
+            while target_exit - cur_y > self.pipe_span {
+                let mut mid = cur_y + (self.pipe_span - 1).max(2);
                 while mid > cur_y + 1 && self.is_bus_belt_or_pipe_row(mid) {
                     mid -= 1;
                 }
@@ -516,7 +610,8 @@ impl BusFabric {
                     continue;
                 }
                 let pump_dir = if net < -1e-6 { Direction::West } else { Direction::East };
-                if (x - last_pump_x) >= 200
+                let pump_interval = (self.pipeline_extent - 140).clamp(120, 220);
+                if (x - last_pump_x) >= pump_interval
                     && x + 2 <= x1
                     && !self.fluid_row_junctions[f_row].contains_key(&(x + 1))
                     && grid.is_free(x + 1, y)

@@ -155,9 +155,12 @@ fn main() {
         .unwrap_or_else(|| std::env::temp_dir().join("metatorio-blueprints"));
     let mut baseline = None;
     let mut keep_bus_straight = false;
+    let mut sandbox_io = false;
     while let Some(flag) = args.next() {
         if flag == "--straight" {
             keep_bus_straight = true;
+        } else if flag == "--sandbox-io" {
+            sandbox_io = true;
         } else if flag == "--compare" {
             baseline = Some(PathBuf::from(
                 args.next().expect("missing baseline directory"),
@@ -300,6 +303,19 @@ fn main() {
             stack_size: 1,
             planet: "gleba",
         },
+        StageConfig {
+            slug: "stage8_vulcanus_metallurgic",
+            name: "Stage 8 - Vulcanus Metallurgic Science (1/s)",
+            targets: vec![("metallurgic-science-pack", 1.0)],
+            external_items: vec!["tungsten-ore", "calcite", "coal"],
+            external_fluids: vec![("lava", [1500, 1500]), ("sulfuric-acid", [25, 25])],
+            external_entities: vec![],
+            modules: vec![],
+            beacons: vec![],
+            belt_tier: BeltTier::Turbo,
+            stack_size: 1,
+            planet: "vulcanus",
+        },
     ];
 
     for stage in &stages {
@@ -323,6 +339,10 @@ fn main() {
             keep_bus_straight,
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),
+            belt_stack_size: stage.stack_size,
+            output_inserter_name: (stage.stack_size > 1).then(|| "stack-inserter".to_string()),
+            include_port_labels: sandbox_io,
+            include_sandbox_io: sandbox_io,
             ..LayoutOptions::default()
         };
 
@@ -384,7 +404,7 @@ fn main() {
             );
         }
         println!(
-            "  Verification PASSED: {} (collisions={}, unpowered={}, grid_components={}, bad_wires={}, bad_inserters={}, bad_undergrounds={}, uncovered_beacons={}, roundtrip={})",
+            "  Verification PASSED: {} (collisions={}, unpowered={}, grid_components={}, bad_wires={}, bad_inserters={}, bad_undergrounds={}, uncovered_beacons={}, max_pipe_extent={}, roundtrip={})",
             generated.verification.passed,
             generated.verification.tile_collisions.len(),
             generated.verification.unpowered_entities.len(),
@@ -393,6 +413,7 @@ fn main() {
             generated.verification.invalid_inserters.len(),
             generated.verification.unpaired_undergrounds.len(),
             generated.verification.uncovered_beacons.len(),
+            generated.verification.max_pipe_extent,
             generated.verification.roundtrip_ok,
         );
         if !generated.verification.passed {

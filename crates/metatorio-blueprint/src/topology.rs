@@ -1,5 +1,5 @@
 //! Physical transport graph equivalence across a layout rewrite.
-use crate::fluid_ports::{external_pipe_tile, rotate_offset};
+use crate::fluid_ports::{external_pipe_tile_mirrored, rotate_offset};
 use crate::schema::{BlueprintEntity, Direction};
 use crate::{Blueprint, BusPlan, FluidPortRegistry, LayoutOptions};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,13 +19,19 @@ pub(crate) struct Geometry<'a> {
 }
 impl<'a> Geometry<'a> {
     pub(crate) fn new(plan: &'a BusPlan, options: &LayoutOptions) -> Self {
+        Self::new_opt(Some(plan), options)
+    }
+
+    pub(crate) fn new_opt(plan: Option<&'a BusPlan>, options: &LayoutOptions) -> Self {
         let mut sizes = HashMap::new();
-        for b in &plan.branches {
-            sizes.insert(b.machine.as_str(), b.footprint);
-            if let Some(t) = &b.beacon
-                && let Some(g) = t.geometry
-            {
-                sizes.insert(&t.beacon, g.beacon_size);
+        if let Some(plan) = plan {
+            for b in &plan.branches {
+                sizes.insert(b.machine.as_str(), b.footprint);
+                if let Some(t) = &b.beacon
+                    && let Some(g) = t.geometry
+                {
+                    sizes.insert(&t.beacon, g.beacon_size);
+                }
             }
         }
         Self {
@@ -137,11 +143,29 @@ fn largest_pipe_extent(bp: &Blueprint, graph: &Graph) -> i32 {
             )
         })
         .collect();
+    // Factorio 2.0/2.1 pipeline extent includes connected crafting machines' fluid boxes (not just pipes).
+    let ent_bounds: HashMap<u32, (i32, i32, i32, i32)> = bp
+        .entities
+        .iter()
+        .filter(|e| e.name != "pump")
+        .map(|e| {
+            let x0 = e.position.x.floor() as i32;
+            let y0 = e.position.y.floor() as i32;
+            // Conservative ±2 tile margin for multi-tile machines when exact footprint isn't cached here.
+            let pad = if matches!(e.name.as_str(), "pipe" | "pipe-to-ground") { 0 } else { 2 };
+            (e.entity_number, (x0 - pad, y0 - pad, x0 + pad, y0 + pad))
+        })
+        .collect();
+    let mut attached_machines: HashMap<u32, Vec<(i32, i32, i32, i32)>> = HashMap::new();
     for &(from, to) in &graph.edges {
         if pipes.contains_key(&to.0)
             && let Some((_, neighbors)) = pipes.get_mut(&from.0)
         {
             neighbors.push(to.0);
+        } else if pipes.contains_key(&from.0)
+            && let Some(&bb) = ent_bounds.get(&to.0)
+        {
+            attached_machines.entry(from.0).or_default().push(bb);
         }
     }
     let mut seen = HashSet::new();
@@ -158,6 +182,14 @@ fn largest_pipe_extent(bp: &Blueprint, graph: &Graph) -> i32 {
             right = right.max(*x);
             top = top.min(*y);
             bottom = bottom.max(*y);
+            if let Some(mbs) = attached_machines.get(&here) {
+                for &(ml, mt, mr, mb) in mbs {
+                    left = left.min(ml);
+                    top = top.min(mt);
+                    right = right.max(mr);
+                    bottom = bottom.max(mb);
+                }
+            }
             stack.extend(neighbors.iter().filter(|&&next| seen.insert(next)));
         }
         largest = largest.max((right - left + 1).max(bottom - top + 1));
@@ -339,7 +371,7 @@ fn network(
             }
         }
         for (i, port) in ports.ports_for(&e.name).iter().enumerate() {
-            let (tile, face) = external_pipe_tile(x, y, w, h, d, port);
+            let (tile, face) = external_pipe_tile_mirrored(x, y, w, h, d, e.mirror == Some(true), port);
             if let Some(t) = tiles.get(&tile)
                 && let Some(p) = fluid_face(t, face.opposite())
             {
@@ -387,6 +419,7 @@ pub fn compare_topology(
                 || e.output_priority != t.output_priority
                 || e.io_type != t.io_type
                 || e.recipe != t.recipe
+                || e.mirror != t.mirror
                 || e.quality != t.quality
                 || e.filters != t.filters
                 || e.use_filters != t.use_filters
@@ -575,5 +608,20 @@ pub(crate) fn assert_paired_feeds(
                 "machine {id} cannot reach output {item}"
             );
         }
+    }
+}
+
+/// Compute the largest single-pipeline bounding-box extent (pipes + connected machines,
+/// split at pumps) for any blueprint so `verify.rs` can enforce Factorio 2.1's `pipeline_extent` limit.
+pub(crate) fn compute_max_pipe_extent(
+    bp: &Blueprint,
+    plan: Option<&BusPlan>,
+    ports: &FluidPortRegistry,
+    opt: &LayoutOptions,
+) -> i32 {
+    let g = Geometry::new_opt(plan, opt);
+    match network(bp, &g, ports, opt) {
+        Ok(net) => largest_pipe_extent(bp, &net.pipes),
+        Err(_) => 0,
     }
 }

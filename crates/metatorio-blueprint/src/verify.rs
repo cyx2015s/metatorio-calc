@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use metatorio_data::store::PrototypeStore;
 use serde::{Deserialize, Serialize};
 
 use crate::extract::BusPlan;
@@ -23,6 +24,10 @@ pub struct VerificationReport {
     pub uncovered_beacons: Vec<String>,
     #[serde(default)]
     pub beacon_count_mismatches: Vec<String>,
+    #[serde(default)]
+    pub max_pipe_extent: i32,
+    #[serde(default)]
+    pub pipeline_extent_exceeded: Option<String>,
     pub roundtrip_ok: bool,
 }
 
@@ -42,7 +47,7 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
             Direction::East | Direction::West => (1, 2),
         };
     }
-    if name == "pump" {
+    if name == "pump" || name.ends_with("loader") {
         let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
         return match dir {
             Direction::North | Direction::South => (1, 2),
@@ -60,7 +65,7 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
         | "centrifuge"
         | "biochamber"
         | "beacon" => (3, 3),
-        "stone-furnace" | "steel-furnace" | "substation" => (2, 2),
+        "stone-furnace" | "steel-furnace" | "substation" | "electric-energy-interface" => (2, 2),
         _ => (1, 1),
     }
 }
@@ -106,7 +111,7 @@ fn is_machine(name: &str) -> bool {
 
 /// Independently verify all geometric, electrical, and logistics invariants of a blueprint.
 pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
-    verify_layout(bp, options, None, None)
+    verify_layout(bp, options, None, None, None)
 }
 
 /// Verify an imported blueprint using the inserter names and arm lengths in its game context.
@@ -115,7 +120,7 @@ pub fn verify_blueprint_with_prototypes(
     options: &LayoutOptions,
     prototypes: &crate::FluidPortRegistry,
 ) -> VerificationReport {
-    verify_layout(bp, options, None, Some(prototypes))
+    verify_layout(bp, options, None, Some(prototypes), None)
 }
 
 pub(crate) fn verify_layout(
@@ -123,6 +128,7 @@ pub(crate) fn verify_layout(
     options: &LayoutOptions,
     generated: Option<(&BusPlan, &LayoutReport)>,
     prototypes: Option<&crate::FluidPortRegistry>,
+    store: Option<&PrototypeStore>,
 ) -> VerificationReport {
     let arm_reach = |name: &str| {
         prototypes.and_then(|p| p.inserter_reach(name)).or_else(|| {
@@ -152,7 +158,25 @@ pub(crate) fn verify_layout(
         }
     }
     let entity_top_left = |e: &BlueprintEntity| {
-        top_left(e, sizes.get(e.name.as_str()).copied().unwrap_or_else(|| entity_size(e)))
+        let sz = sizes
+            .get(e.name.as_str())
+            .copied()
+            .or_else(|| {
+                store.and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name)).map(|(w, h)| {
+                    let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+                    match dir {
+                        Direction::East | Direction::West => (h, w),
+                        _ => (w, h),
+                    }
+                })
+            })
+            .unwrap_or_else(|| entity_size(e));
+        top_left(e, sz)
+    };
+    let is_electric = |name: &str| {
+        store
+            .and_then(|s| crate::catalog::is_electric_entity(s, name))
+            .unwrap_or_else(|| is_electric_consumer(name))
     };
     let is_machine = |name: &str| machines.contains(name) || is_machine(name);
     let mut tile_collisions = Vec::new();
@@ -197,7 +221,7 @@ pub(crate) fn verify_layout(
     let mut unpowered_entities = Vec::new();
     let r = options.pole_supply_radius as f64 + 0.5;
     for e in &bp.entities {
-        if !is_electric_consumer(&e.name) && arm_reach(&e.name).is_none() {
+        if !is_electric(&e.name) && arm_reach(&e.name).is_none() {
             continue;
         }
         let (tx, ty, w, h) = entity_top_left(e);
@@ -330,6 +354,35 @@ pub(crate) fn verify_layout(
                 e.entity_number, e.name
             ));
         }
+        // Side-loading check: an underground-belt input hood blocks one lane if fed perpendicularly
+        // without an aligned rear belt feeding straight into it.
+        let back_aligned = tile_map.get(&(tx - dx, ty - dy)).is_some_and(|&idx| {
+            let b = &bp.entities[idx];
+            (b.name.ends_with("transport-belt")
+                || (b.name.ends_with("underground-belt") && b.io_type.as_deref() == Some("output"))
+                || b.name.ends_with("splitter"))
+                && b.direction.and_then(Direction::from_u8).unwrap_or(Direction::North) == dir
+        });
+        if !back_aligned {
+            for &side_dir in &[Direction::North, Direction::East, Direction::South, Direction::West] {
+                if side_dir == dir || side_dir == dir.opposite() {
+                    continue;
+                }
+                let (sdx, sdy) = side_dir.delta();
+                if let Some(&idx) = tile_map.get(&(tx - sdx, ty - sdy)) {
+                    let nb = &bp.entities[idx];
+                    let nb_dir = nb.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+                    let is_feeder = nb.name.ends_with("transport-belt")
+                        || (nb.name.ends_with("underground-belt") && nb.io_type.as_deref() == Some("output"));
+                    if is_feeder && nb_dir == side_dir {
+                        unpaired_undergrounds.push(format!(
+                            "side-loaded #{} ({}) at ({tx},{ty}) dir={dir:?} from ({},{}) {side_dir:?}",
+                            e.entity_number, e.name, tx - sdx, ty - sdy
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     // Count real intersections in the emitted blueprint, including towers in neighbouring branches.
@@ -379,6 +432,18 @@ pub(crate) fn verify_layout(
         .map(|decoded| decoded.entities.len() == bp.entities.len() && decoded.wires.len() == bp.wires.len())
         .unwrap_or(false);
 
+    // Factorio 2.0/2.1 pipeline extent hard gate (pipes + connected machines, split at pumps).
+    let (max_pipe_extent, pipeline_extent_exceeded) = if let Some(ports) = prototypes {
+        let ext = crate::topology::compute_max_pipe_extent(bp, generated.map(|(p, _)| p), ports, options);
+        let limit = ports.pipeline_extent();
+        let err = (limit > 0 && ext > limit).then(|| {
+            format!("max pipeline extent {ext} exceeds Factorio limit {limit} (insert pump)")
+        });
+        (ext, err)
+    } else {
+        (0, None)
+    };
+
     let passed = tile_collisions.is_empty()
         && unpowered_entities.is_empty()
         && power_grid_components <= 1
@@ -387,6 +452,7 @@ pub(crate) fn verify_layout(
         && unpaired_undergrounds.is_empty()
         && uncovered_beacons.is_empty()
         && beacon_count_mismatches.is_empty()
+        && pipeline_extent_exceeded.is_none()
         && roundtrip_ok;
 
     VerificationReport {
@@ -399,6 +465,8 @@ pub(crate) fn verify_layout(
         unpaired_undergrounds,
         uncovered_beacons,
         beacon_count_mismatches,
+        max_pipe_extent,
+        pipeline_extent_exceeded,
         roundtrip_ok,
     }
 }

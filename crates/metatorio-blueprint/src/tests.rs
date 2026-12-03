@@ -71,6 +71,7 @@ fn many_plan(count: usize, machines: usize) -> BusPlan {
             machine_count: machines,
             exact_machines: machines as f64,
             is_direct_drop: false,
+            can_mirror: false,
             is_spoil_buffer: false,
             machine_modules: vec![],
             beacon: None,
@@ -80,6 +81,7 @@ fn many_plan(count: usize, machines: usize) -> BusPlan {
             fluid_inputs: vec![],
             fluid_outputs: vec![],
         }],
+        cold_start_loops: Vec::new(),
         bus_opt: BusOptimizationReport {
             initial_cost: 0.0,
             optimized_cost: 0.0,
@@ -118,7 +120,7 @@ fn ten_inputs_share_five_belts_in_a_close_packed_row() {
     for n in [1, 2, 5] {
         let plan = many_plan(10, n);
         let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
-        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg), None);
         assert!(check.passed, "{check:?}");
         crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
         let mut rows: Vec<_> = bp
@@ -142,7 +144,7 @@ fn finite_fans_accept_modded_short_arms_and_extra_inputs() {
     for count in [3, 5, 10, 13, 16] {
         let plan = many_plan(count, 1);
         let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
-        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+        let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg), None);
         assert!(check.passed, "{count}: {check:?}");
         assert_eq!(layout.total_machines, 1);
         assert!(bp.entities.iter().any(|e| e.name == "mod-loader-arm"));
@@ -219,7 +221,7 @@ fn many_input_variants_keep_ports_and_physical_capacity() {
         0.0,
     );
     let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
-    let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg));
+    let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg), None);
     assert!(check.passed, "{check:?}");
     crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
 
@@ -250,7 +252,7 @@ fn single_machine_fan_keeps_beacon_coverage() {
         geometry: Some(geometry),
     });
     let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
-    assert!(crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg)).passed);
+    assert!(crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg), None).passed);
     crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
 }
 
@@ -267,6 +269,7 @@ fn test_half_belt_split_logic_for_beaconed_two_inputs() {
         machine_count: 1,
         exact_machines: 0.9,
         is_direct_drop: false,
+        can_mirror: false,
         is_spoil_buffer: false,
         machine_modules: vec![],
         beacon: Some(BranchBeaconSpec {
@@ -445,6 +448,7 @@ fn staggered_rows_match_enumerated_effect_at_every_machine() {
                 &options,
                 Some((&result.plan, &result.layout_report)),
                 Some(&ports),
+                None,
             );
             assert!(!check.passed && !check.beacon_count_mismatches.is_empty());
             let entities = &result.blueprint.entities;
@@ -688,4 +692,538 @@ fn compaction_halves_two_branch_bus_and_rejects_transport_mutations() {
     let mut disconnected = fluid.clone();
     disconnected.entities[5].position.y += 1.0;
     assert!(same(&fluid, &disconnected).is_err());
+}
+
+#[test]
+fn test_logistics_catalog_from_prototype_store() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dump_path = manifest_dir.join("../../assets/data-raw-dump.json");
+    let text = std::fs::read_to_string(&dump_path).expect("read data-raw-dump.json");
+    let raw: serde_json::Value = serde_json::from_str(&text).expect("parse json");
+    let store = metatorio_data::store::PrototypeStore::load(&raw).expect("load store");
+    let ports = crate::fluid_ports::FluidPortRegistry::from_raw_dump(&raw);
+
+    let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
+    // Highest belt must be turbo-transport-belt (60/s, gap 10) purely from PrototypeStore!
+    let best = catalog.best_belt().expect("at least one belt family");
+    assert_eq!(best.belt_name, "turbo-transport-belt");
+    assert!((best.base_items_per_sec - 60.0).abs() < 1e-6);
+    assert_eq!(best.max_underground_gap, 10);
+    assert_eq!(catalog.belts.len(), 4);
+
+    // Electric poles resolved from ElectricPoleComponent!
+    let med = catalog.pole_by_name("medium-electric-pole").expect("medium pole");
+    assert!((med.wire_reach - 9.0).abs() < 1e-6);
+    assert!((med.supply_radius - 3.5).abs() < 1e-6);
+    let sub = catalog.pole_by_name("substation").expect("substation");
+    assert!((sub.wire_reach - 18.0).abs() < 1e-6);
+    assert!((sub.supply_radius - 9.0).abs() < 1e-6);
+    assert!(sub.branch_supply_step() > med.branch_supply_step());
+
+    // Stacked output (stack_size = 4) must automatically select stack-inserter!
+    let (opts, warns) = crate::layout::LayoutOptions::from_catalog(&catalog, None, 4, None);
+    assert!(warns.is_empty(), "unexpected warnings: {warns:?}");
+    assert_eq!(opts.belt_stack_size, 4);
+    assert_eq!(opts.output_inserter_name.as_deref(), Some("stack-inserter"));
+    assert!((opts.effective_belt_spec().items_per_sec - 240.0).abs() < 1e-6);
+
+    // Direct-drop and mirroring detected purely from CraftingMachineComponent!
+    assert!(crate::catalog::is_direct_drop_machine(&store, "recycler"));
+    assert!(!crate::catalog::is_direct_drop_machine(&store, "assembling-machine-3"));
+    assert!(crate::catalog::can_mirror_machine(&store, "oil-refinery"));
+    assert!(crate::catalog::can_mirror_machine(&store, "electromagnetic-plant"));
+
+    // Mirrored fluid port calculation flips East <-> West on electromagnetic-plant!
+    let in_ports = ports.input_ports("electromagnetic-plant");
+    let p0 = in_ports[0];
+    let ((tx_norm, _), dir_norm) =
+        crate::fluid_ports::external_pipe_tile_mirrored(10, 10, 4, 4, crate::schema::Direction::North, false, p0);
+    let ((tx_mir, _), dir_mir) =
+        crate::fluid_ports::external_pipe_tile_mirrored(10, 10, 4, 4, crate::schema::Direction::North, true, p0);
+    assert_ne!(tx_norm, tx_mir);
+    assert_eq!(dir_norm.opposite(), dir_mir);
+}
+
+fn load_test_dump_store_and_ports() -> (metatorio_data::store::PrototypeStore, FluidPortRegistry) {
+    let dump_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/data-raw-dump.json");
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&dump_path).expect("read dump"))
+            .expect("parse dump");
+    let store = metatorio_data::store::PrototypeStore::load(&raw).expect("load PrototypeStore");
+    let ports = FluidPortRegistry::from_raw_dump(&raw);
+    (store, ports)
+}
+
+fn grid_to_bp(label: &str, grid: GridBuilder) -> crate::Blueprint {
+    crate::Blueprint {
+        item: "blueprint".to_string(),
+        label: Some(label.to_string()),
+        description: None,
+        icons: Vec::new(),
+        entities: grid.entities,
+        wires: Vec::new(),
+        version: crate::FACTORIO_2_1_VERSION,
+    }
+}
+
+#[test]
+fn test_verify_pipeline_extent_hard_gate() {
+    let (_store, ports) = load_test_dump_store_and_ports();
+    assert_eq!(ports.pipeline_extent(), 320);
+
+    // 1. Unpumped 350-tile pipe run MUST fail the Factorio 2.1 pipeline_extent hard gate!
+    let mut grid = GridBuilder::new();
+    for x in 0..350 {
+        grid.place_pipe(x, 0).unwrap();
+    }
+    let bp_bad = grid_to_bp("pipe-350-unpumped", grid);
+    let opt = LayoutOptions::default();
+    let rep_bad = crate::verify_blueprint_with_prototypes(&bp_bad, &opt, &ports);
+    assert!(
+        !rep_bad.passed && rep_bad.pipeline_extent_exceeded.is_some(),
+        "350-tile unpumped pipe must fail hard gate, got max_pipe_extent={}",
+        rep_bad.max_pipe_extent
+    );
+    assert!(rep_bad.max_pipe_extent >= 349);
+
+    // 2. Splitting the 350-tile run with a powered pump at x=175 MUST pass!
+    let mut grid2 = GridBuilder::new();
+    for x in 0..175 {
+        grid2.place_pipe(x, 0).unwrap();
+    }
+    grid2.place_pump(175, 0, Direction::East).unwrap();
+    grid2.place_pole_if_free("medium-electric-pole", 175, 1).unwrap();
+    for x in 177..350 {
+        grid2.place_pipe(x, 0).unwrap();
+    }
+    let bp_ok = grid_to_bp("pipe-350-pumped", grid2);
+    let rep_ok = crate::verify_blueprint_with_prototypes(&bp_ok, &opt, &ports);
+    assert!(
+        rep_ok.passed && rep_ok.pipeline_extent_exceeded.is_none(),
+        "pumped 350-tile pipe must pass, got err={:?}, unpowered={:?}",
+        rep_ok.pipeline_extent_exceeded,
+        rep_ok.unpowered_entities
+    );
+    assert!(rep_ok.max_pipe_extent <= 180);
+}
+
+#[test]
+fn test_substation_2x2_layout_and_verify() {
+    let (store, ports) = load_test_dump_store_and_ports();
+    let catalog = crate::LogisticsCatalog::from_store(&store, &ports, None);
+
+    let sub = catalog
+        .poles
+        .iter()
+        .find(|p| p.name == "substation")
+        .expect("substation in catalog");
+    assert_eq!(sub.footprint, (2, 2));
+    assert!(sub.supply_radius >= 9.0);
+    assert!(sub.wire_reach >= 18.0);
+    assert!(sub.branch_supply_step() >= 14);
+    assert!(sub.bus_wire_step() >= 14);
+
+    // Verify PrototypeStore footprint & electric check on a substation-powered assembly line.
+    let (opt, _warnings) = LayoutOptions::from_catalog(&catalog, None, 1, Some("substation"));
+    assert_eq!(opt.pole_name, "substation");
+    assert!(opt.pole_supply_radius >= 9);
+    assert!(opt.pole_wire_reach >= 18.0);
+
+    let bp = crate::Blueprint {
+        item: "blueprint".to_string(),
+        label: Some("substation-test".to_string()),
+        description: None,
+        icons: Vec::new(),
+        entities: vec![
+            crate::schema::BlueprintEntity {
+                entity_number: 1,
+                name: "assembling-machine-3".to_string(),
+                position: crate::schema::Position { x: 1.5, y: 1.5 },
+                direction: None,
+                mirror: None,
+                quality: None,
+                recipe: Some("iron-gear-wheel".to_string()),
+                recipe_quality: None,
+                io_type: None,
+                input_priority: None,
+                output_priority: None,
+                filter: None,
+                use_filters: None,
+                filters: Vec::new(),
+                items: Vec::new(),
+                infinity_settings: None,
+                control_behavior: None,
+            },
+            crate::schema::BlueprintEntity {
+                entity_number: 2,
+                name: "substation".to_string(),
+                position: crate::schema::Position { x: 5.0, y: 1.0 },
+                direction: None,
+                mirror: None,
+                quality: None,
+                recipe: None,
+                recipe_quality: None,
+                io_type: None,
+                input_priority: None,
+                output_priority: None,
+                filter: None,
+                use_filters: None,
+                filters: Vec::new(),
+                items: Vec::new(),
+                infinity_settings: None,
+                control_behavior: None,
+            },
+        ],
+        wires: Vec::new(),
+        version: crate::FACTORIO_2_1_VERSION,
+    };
+    let rep = crate::verify::verify_layout(&bp, &opt, None, Some(&ports), Some(&store));
+    assert!(
+        rep.passed,
+        "substation 2x2 verification failed: collisions={:?}, unpowered={:?}",
+        rep.tile_collisions, rep.unpowered_entities
+    );
+}
+
+#[test]
+fn test_mirrorable_fluid_machine_ports() {
+    let (store, ports) = load_test_dump_store_and_ports();
+
+    assert!(crate::catalog::can_mirror_machine(&store, "electromagnetic-plant"));
+    assert!(crate::catalog::can_mirror_machine(&store, "foundry"));
+    assert!(crate::catalog::can_mirror_machine(&store, "oil-refinery"));
+
+    // Verify mirrored port flips horizontally around machine center while keeping Y identical.
+    let em_ports = ports.ports_for("electromagnetic-plant");
+    assert!(!em_ports.is_empty());
+    let p0 = &em_ports[0];
+    let (normal, _) = crate::fluid_ports::external_pipe_tile(10, 20, 4, 4, Direction::North, p0);
+    let (mirrored, _) = crate::fluid_ports::external_pipe_tile_mirrored(10, 20, 4, 4, Direction::North, true, p0);
+    assert_eq!(normal.1, mirrored.1, "horizontal mirror must preserve Y coordinate");
+}
+
+#[test]
+fn test_cold_start_scc_detection_gleba_and_kovarex() {
+    use std::collections::BTreeMap;
+    let mk = |idx: usize, recipe: &str, ins: Vec<(&str, f64)>, outs: Vec<(&str, f64)>| BranchSpec {
+        index: idx,
+        recipe: recipe.to_string(),
+        recipe_quality: "normal".to_string(),
+        machine: "biochamber".to_string(),
+        machine_quality: "normal".to_string(),
+        footprint: (3, 3),
+        is_direct_drop: false,
+        machine_count: 1,
+        exact_machines: 1.0,
+        can_mirror: true,
+        machine_modules: Vec::new(),
+        catalyst_items: Vec::new(),
+        beacon: None,
+        is_spoil_buffer: false,
+        item_inputs: ins.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        item_outputs: outs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        fluid_inputs: Vec::new(),
+        fluid_outputs: Vec::new(),
+    };
+    let branches = vec![
+        // Gleba bioflux <-> nutrients mutual cycle
+        mk(0, "bioflux", vec![("yumako-mash", 2.0), ("jelly", 2.0), ("nutrients", 0.2)], vec![("bioflux", 1.5)]),
+        mk(1, "nutrients-from-bioflux", vec![("bioflux", 0.5), ("nutrients", 0.1)], vec![("nutrients", 8.0)]),
+        // Pentapod egg self-loop
+        mk(2, "pentapod-egg", vec![("pentapod-egg", 0.5), ("nutrients", 1.0)], vec![("pentapod-egg", 1.0)]),
+        // Downstream consumer (not in any cycle)
+        mk(3, "agricultural-science-pack", vec![("bioflux", 1.0), ("pentapod-egg", 0.5)], vec![("agricultural-science-pack", 1.0)]),
+    ];
+    let ext_items = BTreeMap::from([("yumako-mash".to_string(), 2.0), ("jelly".to_string(), 2.0)]);
+    let ext_fluids = BTreeMap::new();
+    let loops = crate::extract::detect_cold_start_loops(&branches, &ext_items, &ext_fluids);
+    assert_eq!(loops.len(), 2, "expected bioflux<->nutrients and pentapod-egg loops, got: {loops:?}");
+    assert!(loops.iter().any(|l| l.recipes == vec!["bioflux", "nutrients-from-bioflux"]));
+    assert!(loops.iter().any(|l| l.recipes == vec!["pentapod-egg"] && l.suggested_seed == "pentapod-egg"));
+}
+
+#[test]
+fn test_shared_beacon_column_between_adjacent_branches() {
+    let (store, ports) = load_test_dump_store_and_ports();
+    let geo = metatorio_runtime::beacon_strategy::BeaconRow::new(3, 3, (3, 3), 3, true)
+        .for_config(8, 1.0)
+        .expect("8-beacon dual-sided geometry");
+    let mk_bc = || crate::extract::BranchBeaconSpec {
+        beacon: "beacon".to_string(),
+        quality: "normal".to_string(),
+        count_per_machine: 8,
+        geometry: Some(geo),
+        share: 1.0,
+        modules_per_beacon: vec![("speed-module-3".to_string(), "normal".to_string()); 2],
+    };
+    let branches = vec![
+        BranchSpec {
+            index: 0,
+            recipe: "iron-gear-wheel".to_string(),
+            recipe_quality: "normal".to_string(),
+            machine: "assembling-machine-3".to_string(),
+            machine_quality: "normal".to_string(),
+            footprint: (3, 3),
+            is_direct_drop: false,
+            can_mirror: false,
+            machine_count: 1,
+            exact_machines: 1.0,
+            machine_modules: Vec::new(),
+            beacon: Some(mk_bc()),
+            is_spoil_buffer: false,
+            item_inputs: vec![("iron-plate".to_string(), 10.0)],
+            item_outputs: vec![("iron-gear-wheel".to_string(), 5.0)],
+            catalyst_items: Vec::new(),
+            fluid_inputs: Vec::new(),
+            fluid_outputs: Vec::new(),
+        },
+        BranchSpec {
+            index: 1,
+            recipe: "copper-cable".to_string(),
+            recipe_quality: "normal".to_string(),
+            machine: "assembling-machine-3".to_string(),
+            machine_quality: "normal".to_string(),
+            footprint: (3, 3),
+            is_direct_drop: false,
+            can_mirror: false,
+            machine_count: 1,
+            exact_machines: 1.0,
+            machine_modules: Vec::new(),
+            beacon: Some(mk_bc()),
+            is_spoil_buffer: false,
+            item_inputs: vec![("copper-plate".to_string(), 5.0)],
+            item_outputs: vec![("copper-cable".to_string(), 10.0)],
+            catalyst_items: Vec::new(),
+            fluid_inputs: Vec::new(),
+            fluid_outputs: Vec::new(),
+        },
+    ];
+    let ext_items = std::collections::BTreeMap::from([
+        ("iron-plate".to_string(), 10.0),
+        ("copper-plate".to_string(), 5.0),
+    ]);
+    let tgt_items = std::collections::BTreeMap::from([
+        ("iron-gear-wheel".to_string(), 5.0),
+        ("copper-cable".to_string(), 10.0),
+    ]);
+    let empty = std::collections::BTreeMap::new();
+    let bus_opt = crate::bus_opt::build_optimized_bus_tracks(
+        &branches, &ext_items, &tgt_items, &empty, &empty, &empty, &empty, 45.0, 0.0, 0.0,
+    );
+    let plan = BusPlan {
+        name: "shared-beacon-test".to_string(),
+        branches,
+        bus_items: vec![
+            ("iron-plate".to_string(), 10.0),
+            ("copper-plate".to_string(), 5.0),
+            ("iron-gear-wheel".to_string(), 5.0),
+            ("copper-cable".to_string(), 10.0),
+        ],
+        bus_fluids: Vec::new(),
+        external_items: ext_items.into_iter().collect(),
+        external_fluids: Vec::new(),
+        target_outputs: tgt_items.into_iter().collect(),
+        overflow_items: Vec::new(),
+        overflow_fluids: Vec::new(),
+        terrain_demand_items: Vec::new(),
+        terrain_demand_fluids: Vec::new(),
+        converted_terrain_mechanics: Vec::new(),
+        bus_opt,
+        cold_start_loops: Vec::new(),
+    };
+    let mut opt = LayoutOptions::default();
+    opt.keep_bus_straight = true;
+    let (bp, report) = generate_main_bus_blueprint(&plan, &ports, &opt).expect("generate shared beacon bp");
+    // 2 branches x 8 beacons would be 16 without sharing; with shared center column it is 12!
+    let placed_beacons = bp.entities.iter().filter(|e| e.name == "beacon").count();
+    assert_eq!(placed_beacons, 12, "adjacent dual-sided beacon branches should share center column (12 instead of 16)");
+    let ver = crate::verify::verify_layout(&bp, &opt, Some((&plan, &report)), Some(&ports), Some(&store));
+    assert!(
+        ver.passed,
+        "shared beacon blueprint failed verification: collisions={:?}, unpowered={:?}, mismatches={:?}, uncovered={:?}",
+        ver.tile_collisions, ver.unpowered_entities, ver.beacon_count_mismatches, ver.uncovered_beacons
+    );
+}
+
+#[test]
+fn test_double_row_mirrored_ew_fluid_and_flush_pipe() {
+    let (store, ports) = load_test_dump_store_and_ports();
+    // 4x electromagnetic-plant with 1 West fluid input & 0 solid inputs -> double-row mirrored + flush side pipes!
+    let branches = vec![BranchSpec {
+        index: 0,
+        recipe: "superconductor".to_string(),
+        recipe_quality: "normal".to_string(),
+        machine: "electromagnetic-plant".to_string(),
+        machine_quality: "normal".to_string(),
+        footprint: (4, 4),
+        is_direct_drop: false,
+        can_mirror: crate::catalog::can_mirror_machine(&store, "electromagnetic-plant"),
+        machine_count: 4,
+        exact_machines: 4.0,
+        machine_modules: Vec::new(),
+        beacon: None,
+        is_spoil_buffer: false,
+        item_inputs: Vec::new(),
+        item_outputs: vec![("superconductor".to_string(), 4.0)],
+        catalyst_items: Vec::new(),
+        fluid_inputs: vec![("light-oil".to_string(), 20.0)],
+        fluid_outputs: Vec::new(),
+    }];
+    let ext_fluids = std::collections::BTreeMap::from([("light-oil".to_string(), 20.0)]);
+    let tgt_items = std::collections::BTreeMap::from([("superconductor".to_string(), 4.0)]);
+    let empty = std::collections::BTreeMap::new();
+    let bus_opt = crate::bus_opt::build_optimized_bus_tracks(
+        &branches, &empty, &tgt_items, &empty, &ext_fluids, &empty, &empty, 45.0, 0.0, 0.0,
+    );
+    let plan = BusPlan {
+        name: "mirrored-ew-fluid-test".to_string(),
+        branches,
+        bus_items: vec![("superconductor".to_string(), 4.0)],
+        bus_fluids: vec![("light-oil".to_string(), 20.0)],
+        external_items: Vec::new(),
+        external_fluids: ext_fluids.into_iter().collect(),
+        target_outputs: tgt_items.into_iter().collect(),
+        overflow_items: Vec::new(),
+        overflow_fluids: Vec::new(),
+        terrain_demand_items: Vec::new(),
+        terrain_demand_fluids: Vec::new(),
+        converted_terrain_mechanics: Vec::new(),
+        bus_opt,
+        cold_start_loops: Vec::new(),
+    };
+    let mut opt = LayoutOptions::default();
+    opt.keep_bus_straight = true;
+    opt.double_row_threshold = 4;
+    let (bp, report) = generate_main_bus_blueprint(&plan, &ports, &opt).expect("generate mirrored fluid bp");
+    let mirrored_cnt = bp
+        .entities
+        .iter()
+        .filter(|e| e.name == "electromagnetic-plant" && e.mirror == Some(true))
+        .count();
+    assert_eq!(mirrored_cnt, 2, "right column of 4-machine double-row EM-plant must have mirror=true");
+    let ver = crate::verify::verify_layout(&bp, &opt, Some((&plan, &report)), Some(&ports), Some(&store));
+    assert!(
+        ver.passed,
+        "mirrored double-row fluid bp failed verification: collisions={:?}, unpowered={:?}",
+        ver.tile_collisions, ver.unpowered_entities
+    );
+}
+
+#[test]
+fn test_pathfinder_free_splitter_merge_and_filter() {
+    let spec = LayoutOptions::default().effective_belt_spec();
+    let mut grid = GridBuilder::new();
+    let reserved = std::collections::HashSet::new();
+
+    // 1. Place a free 1-in-2-out filtered splitter inside the channel
+    let (fx, fy) = crate::pathfinder::find_free_splitter_spot(
+        &grid,
+        Direction::North,
+        5,
+        4,
+        1,
+        12,
+        2,
+        8,
+        &reserved,
+        &[],
+    )
+    .expect("find free filter splitter spot");
+    let fsp = crate::pathfinder::ChannelSplitter {
+        x: fx,
+        y: fy,
+        dir: Direction::North,
+        input_priority: None,
+        output_priority: Some("left".into()),
+        filter: Some(crate::schema::SignalId {
+            signal_type: Some("item".into()),
+            name: "holmium-ore".into(),
+            quality: None,
+        }),
+    };
+    crate::pathfinder::emit_channel_splitters(&mut grid, &spec, std::slice::from_ref(&fsp)).unwrap();
+
+    // 2. Route source -> filter splitter input, and both filtered/unfiltered outputs -> top terminals!
+    let in_pins = fsp.input_pins();
+    let out_pins = fsp.output_pins();
+    let nets = vec![
+        crate::pathfinder::ChannelNet {
+            start: (3, 9),
+            start_dir: Direction::North,
+            end: in_pins[0],
+            end_dir: Direction::North,
+        },
+        crate::pathfinder::ChannelNet {
+            start: out_pins[0],
+            start_dir: Direction::North,
+            end: (2, 0),
+            end_dir: Direction::North,
+        },
+        crate::pathfinder::ChannelNet {
+            start: out_pins[1],
+            start_dir: Direction::North,
+            end: (9, 0),
+            end_dir: Direction::North,
+        },
+    ];
+    let routed = crate::pathfinder::route_channel_nets(&grid, &spec, &nets, &[], 0, 14, 0, 9)
+        .expect("PathFinder must converge around free filter splitter");
+    crate::pathfinder::emit_routed_nets(&mut grid, &spec, &routed).unwrap();
+
+    let bp = grid_to_bp("free-filter-splitter-test", grid);
+    let sp_ent = bp.entities.iter().find(|e| e.name == spec.splitter_name).expect("splitter emitted");
+    assert_eq!(sp_ent.filter.as_ref().map(|f| f.name.as_str()), Some("holmium-ore"));
+    let ver = crate::verify_blueprint(&bp, &LayoutOptions::default());
+    assert!(ver.tile_collisions.is_empty(), "zero collisions expected: {:?}", ver.tile_collisions);
+}
+
+#[test]
+fn test_partition_bus_router_free_deformation_and_compaction() {
+    let spec = LayoutOptions::default().effective_belt_spec();
+    let mut grid = GridBuilder::new();
+    // 3 active tracks inside partition x=0..=16:
+    // - Track 0 (y=0): West -> East pass-through WITH branch tap at x=6 (needs free T-splitter!)
+    // - Track 1 (y=1): West -> branch termination at x=9 (0 splitters! free 90-degree bend!)
+    // - Track 2 (y=2): branch launch at x=12 -> East (0 splitters! free 90-degree launch!)
+    let tracks = vec![
+        crate::pathfinder::PartitionBusTrackSpec {
+            y_row: 0,
+            dir: Direction::East,
+            has_west_anchor: true,
+            has_east_anchor: true,
+            branch_x: 6,
+            is_branch_input: true,
+            is_overflow: false,
+        },
+        crate::pathfinder::PartitionBusTrackSpec {
+            y_row: 1,
+            dir: Direction::East,
+            has_west_anchor: true,
+            has_east_anchor: false,
+            branch_x: 9,
+            is_branch_input: true,
+            is_overflow: false,
+        },
+        crate::pathfinder::PartitionBusTrackSpec {
+            y_row: 2,
+            dir: Direction::East,
+            has_west_anchor: false,
+            has_east_anchor: true,
+            branch_x: 12,
+            is_branch_input: false,
+            is_overflow: false,
+        },
+    ];
+    let sol = crate::pathfinder::route_partition_bus_compact(&grid, &spec, &tracks, &[], &[], 0, 16, 0, 4, 10)
+        .expect("PartitionBusRouter must converge to minimum height");
+    // Only Track 0 needed a T-splitter; Tracks 1 & 2 routed with 0 splitters!
+    assert_eq!(sol.splitters.len(), 1, "only pass-through T-junction needs a splitter");
+    assert!(sol.best_y_bottom <= 6, "expected tight vertical compaction, got y_bot={}", sol.best_y_bottom);
+
+    crate::pathfinder::emit_channel_splitters(&mut grid, &spec, &sol.splitters).unwrap();
+    crate::pathfinder::emit_routed_nets(&mut grid, &spec, &sol.nets).unwrap();
+    let bp = grid_to_bp("partition-bus-compact-test", grid);
+    let ver = crate::verify_blueprint(&bp, &LayoutOptions::default());
+    assert!(ver.tile_collisions.is_empty(), "zero collisions expected: {:?}", ver.tile_collisions);
 }

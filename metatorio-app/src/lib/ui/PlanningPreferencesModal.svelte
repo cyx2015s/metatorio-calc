@@ -188,6 +188,7 @@
                         const value = (event.currentTarget as HTMLSelectElement).value as
                           | "custom"
                           | "dual-column-sandwich"
+                          | "single-column-dense"
                           | "sparse-beacons-dense-machines";
                         runtime.setEnumeratedBeaconStrategy(i, value).catch(() => {});
                       }}

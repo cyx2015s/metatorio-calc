@@ -33,6 +33,9 @@ pub struct BranchSpec {
     /// True for direct-drop furnaces like `recycler` (no `recipe` field in BP, no output inserter).
     #[serde(default)]
     pub is_direct_drop: bool,
+    /// True if the machine prototype supports horizontal mirroring (`use_mirroring == Some(true)`).
+    #[serde(default)]
+    pub can_mirror: bool,
     /// True for dedicated spoilage aging buffer (`steel-chest` bank with filtered output inserters).
     #[serde(default)]
     pub is_spoil_buffer: bool,
@@ -80,6 +83,17 @@ pub struct ConvertedTerrainMechanic {
     pub converted_inputs: Vec<(String, f64)>,
 }
 
+/// A strongly-connected production, catalyst, or fuel feedback loop detected via Tarjan SCC.
+/// Because LP solves steady-state flow balance without an initial startup timeline, the player
+/// must seed one of the loop resources (suggested in `suggested_seed`) to ignite self-sustaining operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColdStartLoop {
+    pub recipes: Vec<String>,
+    pub loop_items: Vec<String>,
+    pub loop_fluids: Vec<String>,
+    pub suggested_seed: String,
+}
+
 /// Complete extracted Main Bus plan ready for physical layout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BusPlan {
@@ -108,6 +122,9 @@ pub struct BusPlan {
     pub converted_terrain_mechanics: Vec<ConvertedTerrainMechanic>,
     /// Detailed per-segment transfer demands, bidirectional tracks, and interval-packed bus rows.
     pub bus_opt: BusOptimizationReport,
+    /// Strongly-connected feedback/catalyst/fuel loops requiring an initial player seed to cold-start.
+    #[serde(default)]
+    pub cold_start_loops: Vec<ColdStartLoop>,
 }
 
 #[derive(Debug)]
@@ -232,7 +249,13 @@ pub(crate) fn split_high_throughput_branches(
         // Exact mu + z * sigma <= belt_speed check using prototype per-craft variance!
         // All inserters in a single machine column unload onto the same belt lane.
         // A direct-drop chute can also concentrate output on one lane.
-        let output_capacity = belt_speed * 0.5;
+        // Direct-drop machines (e.g. recycler) drop 1-high unstacked items onto one belt lane,
+        // even when `belt_stack_size > 1` (unlike stack-inserter outputs).
+        let output_capacity = if b.is_direct_drop {
+            (belt_speed / (options.belt_stack_size.max(1) as f64)) * 0.5
+        } else {
+            belt_speed * 0.5
+        };
         let mut out_splits = (sum_out / output_capacity).ceil().max(1.0) as usize;
         if let Some(stats) = proto_meta.recipe_output_stats(&b.recipe)
             && stats.mean_per_craft > 1e-9
@@ -433,7 +456,8 @@ pub(crate) fn extract_with_options(
 
         match mechanic {
             Mechanic::Recipe(rm) => {
-                let is_direct_drop = rm.machine.id == "recycler";
+                let is_direct_drop = crate::catalog::is_direct_drop_machine(store, &rm.machine.id);
+                let can_mirror = crate::catalog::can_mirror_machine(store, &rm.machine.id);
                 let raw_fp = entity_tile_footprint(store, &rm.machine.id);
                 // Recycler faces East (4), rotating its 2x4 North footprint to 4x2 so its chute drops East!
                 let footprint = if is_direct_drop { (raw_fp.1, raw_fp.0) } else { raw_fp };
@@ -475,6 +499,7 @@ pub(crate) fn extract_with_options(
                     })
                 } else { None };
 
+                item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 raw_branches.push(BranchSpec {
                     index: 0,
                     recipe: rm.recipe.id.clone(),
@@ -485,6 +510,7 @@ pub(crate) fn extract_with_options(
                     machine_count,
                     footprint,
                     is_direct_drop,
+                    can_mirror,
                     is_spoil_buffer: false,
                     machine_modules,
                     beacon,
@@ -515,6 +541,7 @@ pub(crate) fn extract_with_options(
                     machine_count: chests,
                     footprint: (1, 1),
                     is_direct_drop: false,
+                    can_mirror: false,
                     is_spoil_buffer: true,
                     machine_modules: Vec::new(),
                     beacon: None,
@@ -708,6 +735,8 @@ pub(crate) fn extract_with_options(
         optimized_cost,
     );
 
+    let cold_start_loops = detect_cold_start_loops(&branches, &external_items_map, &external_fluids_map);
+
     Ok(BusPlan {
         name: factory.name.clone(),
         branches,
@@ -722,5 +751,170 @@ pub(crate) fn extract_with_options(
         terrain_demand_fluids: terrain_demand_fluids_map.into_iter().collect(),
         converted_terrain_mechanics: converted_terrain,
         bus_opt,
+        cold_start_loops,
     })
+}
+
+/// Detect strongly-connected recipe/resource feedback loops (self-loops like Kovarex or Pentapod Egg,
+/// or multi-recipe loops like Gleba `bioflux <-> nutrients-from-bioflux`) via Tarjan's SCC algorithm.
+/// Resources already supplied externally (`external > 0`) do not require a cold-start seed.
+pub fn detect_cold_start_loops(
+    branches: &[BranchSpec],
+    external_items: &BTreeMap<String, f64>,
+    external_fluids: &BTreeMap<String, f64>,
+) -> Vec<ColdStartLoop> {
+    // Group branches by unique recipe name so split sub-branches of the same recipe don't form trivial SCCs.
+    let mut recipe_list: Vec<String> = Vec::new();
+    let mut recipe_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rec_in_items: Vec<BTreeSet<String>> = Vec::new();
+    let mut rec_out_items: Vec<BTreeSet<String>> = Vec::new();
+    let mut rec_in_fluids: Vec<BTreeSet<String>> = Vec::new();
+    let mut rec_out_fluids: Vec<BTreeSet<String>> = Vec::new();
+
+    for b in branches {
+        if b.is_spoil_buffer {
+            continue;
+        }
+        let idx = *recipe_idx.entry(b.recipe.clone()).or_insert_with(|| {
+            let i = recipe_list.len();
+            recipe_list.push(b.recipe.clone());
+            rec_in_items.push(BTreeSet::new());
+            rec_out_items.push(BTreeSet::new());
+            rec_in_fluids.push(BTreeSet::new());
+            rec_out_fluids.push(BTreeSet::new());
+            i
+        });
+        for (k, r) in &b.item_inputs {
+            if *r > 1e-9 && external_items.get(k).copied().unwrap_or(0.0) <= 1e-9 {
+                rec_in_items[idx].insert(k.clone());
+            }
+        }
+        for (k, r) in &b.item_outputs {
+            if *r > 1e-9 {
+                rec_out_items[idx].insert(k.clone());
+            }
+        }
+        for (k, r) in &b.fluid_inputs {
+            if *r > 1e-9 && external_fluids.get(k).copied().unwrap_or(0.0) <= 1e-9 {
+                rec_in_fluids[idx].insert(k.clone());
+            }
+        }
+        for (k, r) in &b.fluid_outputs {
+            if *r > 1e-9 {
+                rec_out_fluids[idx].insert(k.clone());
+            }
+        }
+    }
+
+    let n = recipe_list.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut self_loop = vec![false; n];
+    for u in 0..n {
+        for v in 0..n {
+            let shares_item = rec_out_items[u].iter().any(|it| rec_in_items[v].contains(it));
+            let shares_fluid = rec_out_fluids[u].iter().any(|fl| rec_in_fluids[v].contains(fl));
+            if shares_item || shares_fluid {
+                if u == v {
+                    self_loop[u] = true;
+                } else {
+                    adj[u].push(v);
+                }
+            }
+        }
+    }
+
+    // Standard iterative/recursive Tarjan SCC.
+    struct Tarjan<'a> {
+        adj: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn dfs(&mut self, v: usize) {
+            self.indices[v] = Some(self.index);
+            self.lowlink[v] = self.index;
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.adj[v] {
+                if self.indices[w].is_none() {
+                    self.dfs(w);
+                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+                } else if self.on_stack[w] {
+                    self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap());
+                }
+            }
+            if self.lowlink[v] == self.indices[v].unwrap() {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.sccs.push(comp);
+            }
+        }
+    }
+
+    let mut t = Tarjan {
+        adj: &adj,
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if t.indices[v].is_none() {
+            t.dfs(v);
+        }
+    }
+
+    let mut loops = Vec::new();
+    for mut comp in t.sccs {
+        if comp.len() < 2 && !(comp.len() == 1 && self_loop[comp[0]]) {
+            continue;
+        }
+        comp.sort_unstable();
+        let mut loop_items = BTreeSet::new();
+        let mut loop_fluids = BTreeSet::new();
+        for &u in &comp {
+            for &v in &comp {
+                for it in &rec_out_items[u] {
+                    if rec_in_items[v].contains(it) {
+                        loop_items.insert(it.clone());
+                    }
+                }
+                for fl in &rec_out_fluids[u] {
+                    if rec_in_fluids[v].contains(fl) {
+                        loop_fluids.insert(fl.clone());
+                    }
+                }
+            }
+        }
+        let loop_items: Vec<String> = loop_items.into_iter().collect();
+        let loop_fluids: Vec<String> = loop_fluids.into_iter().collect();
+        let suggested_seed = loop_items
+            .first()
+            .cloned()
+            .or_else(|| loop_fluids.first().map(|f| format!("fluid:{f}")))
+            .unwrap_or_default();
+        let mut recipes: Vec<String> = comp.iter().map(|&i| recipe_list[i].clone()).collect();
+        recipes.sort();
+        loops.push(ColdStartLoop {
+            recipes,
+            loop_items,
+            loop_fluids,
+            suggested_seed,
+        });
+    }
+    loops.sort_by(|a, b| a.suggested_seed.cmp(&b.suggested_seed));
+    loops
 }
