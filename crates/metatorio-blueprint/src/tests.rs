@@ -1497,3 +1497,74 @@ fn bus_jumps_past_both_crossings_when_one_landing_tile_separates_them() {
         Some("output")
     );
 }
+
+#[test]
+fn stress_matrix_belts_stacks_and_sandbox_io() {
+    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_runtime::{
+        document::{FactoryDocument, MechanicEntry},
+        solve::{MechanicSolution, SolveStatus},
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&dump);
+    let store = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
+    let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
+
+    // Blue circuits with high-throughput copper-cable on Yellow/Red/Turbo belts, stack 1 & 4
+    let entries: Vec<_> = [
+        ("copper-cable", "electromagnetic-plant"),
+        ("electronic-circuit", "electromagnetic-plant"),
+        ("advanced-circuit", "electromagnetic-plant"),
+        ("processing-unit", "electromagnetic-plant"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (recipe, machine))| {
+        let mut entry = MechanicEntry::default();
+        entry.id.0 = i as u64 + 1;
+        entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+            machine: IdWithQuality::new(machine, "normal"),
+            recipe: IdWithQuality::new(recipe, "normal"),
+            ..Default::default()
+        });
+        entry
+    })
+    .collect();
+    let status = SolveStatus::Solved {
+        cost: 0.0,
+        flows: vec![],
+        mechanics: entries
+            .iter()
+            .zip([2.5, 1.5, 1.0, 1.0])
+            .map(|(e, n)| MechanicSolution {
+                mechanic: e.id,
+                amount: n,
+                rate: n,
+                cost: 0.0,
+                scale: 1.0,
+                is_virtual: false,
+            })
+            .collect(),
+    };
+    let blue_doc = FactoryDocument {
+        mechanics: entries,
+        ..Default::default()
+    };
+
+    for (belt, stack, straight) in [
+        ("transport-belt", 1, false),
+        ("fast-transport-belt", 1, false),
+        ("fast-transport-belt", 1, true),
+        ("turbo-transport-belt", 4, false),
+        ("turbo-transport-belt", 4, true),
+    ] {
+        let (mut opts, _) = LayoutOptions::from_catalog(&catalog, Some(belt), stack, None);
+        opts.keep_bus_straight = straight;
+        opts.include_sandbox_io = true;
+        opts.include_port_labels = true;
+        let out = crate::build_factory_blueprint(&blue_doc, &status, &store, &ports, &GameState::default(), &opts)
+            .unwrap_or_else(|e| panic!("blue_doc failed for {belt} x{stack} straight={straight}: {e}"));
+        assert!(out.verification.passed, "{belt} x{stack} straight={straight}: {:?}", out.verification);
+    }
+}

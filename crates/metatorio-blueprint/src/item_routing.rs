@@ -865,11 +865,11 @@ impl<'a> ItemRouter<'a> {
                 crate::pathfinder::emit_routed_nets(grid, spec, &routed)?;
             } else {
                 if let Some((_, _, _, last_row)) = jogged_ports.last()
-                    && *last_row >= local_top
+                    && *last_row + 1 >= local_top
                 {
                     return Err(LayoutError::RoutingChannel {
                         branch: branch_idx,
-                        height: *last_row - bus_top + 1,
+                        height: *last_row - bus_top + 2,
                     });
                 }
                 // Fall back to fixed jog rows, with vertical belts crossing underneath.

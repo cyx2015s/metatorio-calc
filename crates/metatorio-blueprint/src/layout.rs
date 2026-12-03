@@ -859,7 +859,7 @@ fn layout_with_channels(
             adapter_height.max(channel_heights.get(&branch.index).copied().unwrap_or(0));
         let solid_ports = 2 * branch.item_inputs.len() + branch.item_outputs.len();
         let adapter_height = if separate_rows && solid_ports > 0 {
-            adapter_height.max(FIRST_JOG_ROW + JOG_ROW_PITCH * (solid_ports as i32 - 1) + 1)
+            adapter_height.max(FIRST_JOG_ROW + JOG_ROW_PITCH * (solid_ports as i32 - 1) + 2)
         } else {
             adapter_height
         };
