@@ -1,5 +1,6 @@
 //! Factorio 2.1 Main Bus blueprint generator for `metatorio-calc`.
 
+mod belt_routing;
 pub mod bus_fabric;
 pub mod bus_opt;
 pub mod catalog;
@@ -95,7 +96,6 @@ pub fn build_factory_blueprint(
         Some(fluid_ports),
         Some(store),
     );
-    verification.assert_passed(&plan.name);
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
     Ok(GeneratedBlueprint {

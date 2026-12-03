@@ -5,13 +5,15 @@
 //! - Surface belts move 1 tile in any non-reversing cardinal direction with a small `TURN_PENALTY`.
 //! - Underground belt pairs (`input` -> `output`) are modeled as single jump edges of length
 //!   `2..=(max_underground_gap + 1)` with `UG_PENALTY`, enforcing Factorio's same-axis underground
-//!   non-interleaving invariant.
+//!   pairing between mouths of the same tier and direction.
 //! - Negotiated congestion (`history` + escalating `present_factor`) rips up and reroutes only
 //!   conflicting nets until 0 surface and 0 underground-span conflicts remain.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+use crate::belt_routing::BeltPort;
+pub(crate) use crate::belt_routing::{RouteStep, RoutedNet};
 use crate::bus_fabric::BeltSpec;
 use crate::layout::{GridBuilder, LayoutError};
 use crate::schema::Direction;
@@ -31,34 +33,6 @@ pub(crate) struct ChannelNet {
     pub end_dir: Direction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RouteStep {
-    Surface {
-        x: i32,
-        y: i32,
-        dir: Direction,
-    },
-    Underground {
-        x0: i32,
-        y0: i32,
-        x1: i32,
-        y1: i32,
-        dir: Direction,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RoutedNet {
-    pub steps: Vec<RouteStep>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum BeltMouth {
-    Surface,
-    Input,
-    Output,
-}
-
 fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i32))> {
     let mut tiles = HashMap::new();
     for (net, route) in routes.iter().enumerate() {
@@ -66,7 +40,7 @@ fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i
         for &step in &route.steps {
             match step {
                 RouteStep::Surface { x, y, dir } => {
-                    tiles.insert((x, y), (net, dir, BeltMouth::Surface));
+                    tiles.insert((x, y), (net, dir, BeltPort::Surface));
                 }
                 RouteStep::Underground {
                     x0,
@@ -75,23 +49,19 @@ fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i
                     y1,
                     dir,
                 } => {
-                    tiles.insert((x0, y0), (net, dir, BeltMouth::Input));
-                    tiles.insert((x1, y1), (net, dir, BeltMouth::Output));
+                    tiles.insert((x0, y0), (net, dir, BeltPort::UndergroundInput));
+                    tiles.insert((x1, y1), (net, dir, BeltPort::UndergroundOutput));
                 }
             }
         }
     }
     let mut contacts = Vec::new();
     for (&(x, y), &(source, dir, mouth)) in &tiles {
-        if mouth == BeltMouth::Input {
-            continue;
-        }
         let (dx, dy) = dir.delta();
         let target = (x + dx, y + dy);
         if let Some(&(dest, facing, target_mouth)) = tiles.get(&target)
             && source != dest
-            && dir != facing.opposite()
-            && (target_mouth != BeltMouth::Output || dir != facing)
+            && mouth.connects_to(dir, target_mouth, facing)
         {
             contacts.push((source, dest, target));
         }
@@ -145,11 +115,6 @@ fn idx_to_dir(i: u8) -> Direction {
     }
 }
 
-#[inline]
-fn is_horiz(d: Direction) -> bool {
-    matches!(d, Direction::East | Direction::West)
-}
-
 /// Route all `nets` inside `[x_min..=x_max] x [y_min..=y_max]` using PathFinder negotiated congestion.
 /// Returns `Some(routed_nets)` with 0 collisions and 0 underground interleaving conflicts, or `None`
 /// if the channel is too tight to converge within `MAX_ITERS` (caller falls back cleanly).
@@ -201,24 +166,28 @@ pub(crate) fn route_channel_nets_guarded(
 
     // Static obstacles from already-placed entities in `grid`.
     let mut blocked = vec![false; w * h];
+    let mut tunnel_mouth = vec![None; w * h];
     for y in y_min..=y_max {
         for x in x_min..=x_max {
-            if !grid.belt_tile_is_free(x, y) {
-                blocked[idx_of(x, y)] = true;
+            let index = idx_of(x, y);
+            blocked[index] = !grid.belt_tile_is_free(x, y);
+            if let Some(entity) = grid.entity_at(x, y).filter(|e| e.name == spec.underground_name) {
+                tunnel_mouth[index] = Some(crate::topology::dir(entity));
             }
         }
     }
-    // Distinct nets may not share belt terminals.
-    let mut terminals = HashSet::new();
-    for net in nets {
-        if !terminals.insert(net.start) || (net.end != net.start && !terminals.insert(net.end)) {
-            return None;
-        }
+    // Terminals are occupied by their own nets even before those nets are routed.
+    let mut terminal_owner = vec![None; w * h];
+    for (i, net) in nets.iter().enumerate() {
         if !in_bounds(net.start.0, net.start.1) || !in_bounds(net.end.0, net.end.1) {
             return None;
         }
-        if blocked[idx_of(net.start.0, net.start.1)] || blocked[idx_of(net.end.0, net.end.1)] {
-            return None;
+        for (x, y) in [net.start, net.end] {
+            let index = idx_of(x, y);
+            if blocked[index] || terminal_owner[index].is_some_and(|owner| owner != i) {
+                return None;
+            }
+            terminal_owner[index] = Some(i);
         }
     }
 
@@ -228,22 +197,20 @@ pub(crate) fn route_channel_nets_guarded(
     // two adjacent horizontal belts (adding a small soft penalty on surface tiles in fluid columns).
     let max_jump = spec.max_underground_span();
 
-    // Congestion tables: surface tile occupancy + horizontal/vertical underground span occupancy.
+    // Underground pairs can cross facing different directions. Only a mouth
+    // facing the same direction can interrupt the intended pair.
     let n_cells = w * h;
     let mut surf_occ = vec![0u16; n_cells];
     let mut surf_hist = vec![0.0f64; n_cells];
-    let mut ugh_occ = vec![0u16; n_cells];
-    let mut ugh_hist = vec![0.0f64; n_cells];
-    let mut ugv_occ = vec![0u16; n_cells];
-    let mut ugv_hist = vec![0.0f64; n_cells];
+    let mut tunnel_occ: [Vec<u16>; 4] = std::array::from_fn(|_| vec![0; n_cells]);
+    let mut tunnel_hist: [Vec<f64>; 4] = std::array::from_fn(|_| vec![0.0; n_cells]);
 
     let mut routes: Vec<Option<RoutedNet>> = vec![None; nets.len()];
 
     let apply_route = |route: &RoutedNet,
                        delta: i32,
                        surf_occ: &mut [u16],
-                       ugh_occ: &mut [u16],
-                       ugv_occ: &mut [u16]| {
+                       tunnel_occ: &mut [Vec<u16>; 4]| {
         for step in &route.steps {
             match *step {
                 RouteStep::Surface { x, y, .. } => {
@@ -256,7 +223,7 @@ pub(crate) fn route_channel_nets_guarded(
                     surf_occ[i0] = (surf_occ[i0] as i32 + delta).max(0) as u16;
                     surf_occ[i1] = (surf_occ[i1] as i32 + delta).max(0) as u16;
                     let (dx, dy) = dir.delta();
-                    let span_occ = if is_horiz(dir) { &mut *ugh_occ } else { &mut *ugv_occ };
+                    let span_occ = &mut tunnel_occ[dir_to_idx(dir) as usize];
                     let mut cx = x0;
                     let mut cy = y0;
                     loop {
@@ -275,8 +242,7 @@ pub(crate) fn route_channel_nets_guarded(
 
     let route_has_conflict = |route: &RoutedNet,
                               surf_occ: &[u16],
-                              ugh_occ: &[u16],
-                              ugv_occ: &[u16]|
+                              tunnel_occ: &[Vec<u16>; 4]|
      -> bool {
         for step in &route.steps {
             match *step {
@@ -298,7 +264,7 @@ pub(crate) fn route_channel_nets_guarded(
                         return true;
                     }
                     let (dx, dy) = dir.delta();
-                    let span_occ = if is_horiz(dir) { ugh_occ } else { ugv_occ };
+                    let span_occ = &tunnel_occ[dir_to_idx(dir) as usize];
                     let mut cx = x0;
                     let mut cy = y0;
                     loop {
@@ -341,14 +307,17 @@ pub(crate) fn route_channel_nets_guarded(
         for &net_i in &order {
             if iter > 0 {
                 if let Some(ref r) = routes[net_i] {
-                    if !contacted[net_i] && !route_has_conflict(r, &surf_occ, &ugh_occ, &ugv_occ) {
+                    if !contacted[net_i] && !route_has_conflict(r, &surf_occ, &tunnel_occ) {
                         continue;
                     }
-                    apply_route(r, -1, &mut surf_occ, &mut ugh_occ, &mut ugv_occ);
+                    apply_route(r, -1, &mut surf_occ, &mut tunnel_occ);
                 }
             }
             any_rerouted = true;
             let net = &nets[net_i];
+            let can_occupy = |index: usize| {
+                !blocked[index] && terminal_owner[index].is_none_or(|owner| owner == net_i)
+            };
             cur_stamp = cur_stamp.wrapping_add(1);
             if cur_stamp == 0 {
                 visited_stamp.fill(0);
@@ -401,7 +370,7 @@ pub(crate) fn route_channel_nets_guarded(
                         continue;
                     }
                     let ni = idx_of(nx, ny);
-                    if blocked[ni] || (no_surf_set.contains(&ny) && (nx, ny) != net.end) {
+                    if !can_occupy(ni) || (no_surf_set.contains(&ny) && (nx, ny) != net.end) {
                         continue;
                     }
                     // On a fluid column, avoid placing a surface belt right next to another occupied row.
@@ -440,17 +409,15 @@ pub(crate) fn route_channel_nets_guarded(
 
                 // 2. Underground belt jump edges: dive at `(node.x, node.y)` facing `nd`, emerge at
                 //    `(node.x + dx*jump, node.y + dy*jump)` facing `nd`.
-                //    Factorio requires `nd == cur_dir` so belts never side-load into underground hoods!
+                //    Enter in the travel direction so the tunnel carries both belt lanes.
                 for nd_i in 0..4u8 {
                     let nd = idx_to_dir(nd_i);
                     if nd != cur_dir {
                         continue;
                     }
                     let (dx, dy) = nd.delta();
-                    let horiz = is_horiz(nd);
-                    let span_occ = if horiz { &ugh_occ } else { &ugv_occ };
-                    let span_hist = if horiz { &ugh_hist } else { &ugv_hist };
-                    let turn_c = if nd != cur_dir { TURN_PENALTY } else { 0.0 };
+                    let span_occ = &tunnel_occ[nd_i as usize];
+                    let span_hist = &tunnel_hist[nd_i as usize];
                     let mut span_pen = 0.0f64;
 
                     // Accumulate underground span congestion along the jump.
@@ -465,6 +432,9 @@ pub(crate) fn route_channel_nets_guarded(
                             break;
                         }
                         let mi = idx_of(mx, my);
+                        if tunnel_mouth[mi] == Some(nd) {
+                            break;
+                        }
                         if span_occ[mi] > 0 {
                             span_pen += (1.0 + span_hist[mi]) * present_factor * (span_occ[mi] as f64) * 2.0;
                         }
@@ -474,7 +444,7 @@ pub(crate) fn route_channel_nets_guarded(
                             break;
                         }
                         let ei = idx_of(ex, ey);
-                        if blocked[ei] || (no_surf_set.contains(&ey) && (ex, ey) != net.end) {
+                        if !can_occupy(ei) || (no_surf_set.contains(&ey) && (ex, ey) != net.end) {
                             continue;
                         }
                         let end_span = if span_occ[ei] > 0 {
@@ -495,7 +465,7 @@ pub(crate) fn route_channel_nets_guarded(
                             let ax = ex + dx;
                             let ay = ey + dy;
                             if !in_bounds(ax, ay)
-                                || blocked[idx_of(ax, ay)]
+                                || !can_occupy(idx_of(ax, ay))
                                 || (no_surf_set.contains(&ay) && (ax, ay) != net.end)
                             {
                                 continue;
@@ -505,7 +475,7 @@ pub(crate) fn route_channel_nets_guarded(
                             (ax, ay, ac)
                         };
                         let ti = idx_of(tx, ty);
-                        let ng = node.g + (jump as f64) * 0.9 + UG_PENALTY + turn_c + span_pen + end_span + end_surf + extra_step_c;
+                        let ng = node.g + (jump as f64) * 0.9 + UG_PENALTY + span_pen + end_span + end_surf + extra_step_c;
                         let nst = ti * 4 + nd_i as usize;
                         if visited_stamp[nst] != cur_stamp || ng < g_score[nst] - 1e-9 {
                             visited_stamp[nst] = cur_stamp;
@@ -558,7 +528,7 @@ pub(crate) fn route_channel_nets_guarded(
                 });
             }
             let routed = RoutedNet { steps: rev_steps };
-            apply_route(&routed, 1, &mut surf_occ, &mut ugh_occ, &mut ugv_occ);
+            apply_route(&routed, 1, &mut surf_occ, &mut tunnel_occ);
             routes[net_i] = Some(routed);
         }
 
@@ -573,20 +543,18 @@ pub(crate) fn route_channel_nets_guarded(
                 surf_hist[i] += 0.6;
                 conflicts += 1;
             }
-            if ugh_occ[i] > 1 {
-                ugh_hist[i] += 0.8;
-                conflicts += 1;
-            }
-            if ugv_occ[i] > 1 {
-                ugv_hist[i] += 0.8;
-                conflicts += 1;
+            for (occ, history) in tunnel_occ.iter().zip(&mut tunnel_hist) {
+                if occ[i] > 1 {
+                    history[i] += 0.8;
+                    conflicts += 1;
+                }
             }
         }
         // Also check fluid-column surface pinch.
         let mut pinch = false;
         for r_opt in &routes {
             if let Some(r) = r_opt {
-                if route_has_conflict(r, &surf_occ, &ugh_occ, &ugv_occ) {
+                if route_has_conflict(r, &surf_occ, &tunnel_occ) {
                     pinch = true;
                     break;
                 }
@@ -615,8 +583,8 @@ pub(crate) fn emit_routed_nets(
     spec: &BeltSpec,
     routed: &[RoutedNet],
 ) -> Result<(), LayoutError> {
-    for net in routed {
-        for step in &net.steps {
+    grid.place_belt_batch(|grid| {
+        for step in routed.iter().flat_map(|net| &net.steps) {
             match *step {
                 RouteStep::Surface { x, y, dir } => {
                     grid.place_belt_spec(spec, x, y, dir)?;
@@ -627,8 +595,8 @@ pub(crate) fn emit_routed_nets(
                 }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// A free-placed `2x1` / `1x2` splitter node inside the channel routing space.
@@ -1295,7 +1263,13 @@ pub(crate) fn solve_free_partition(
             for x in x_left..=x_right {
                 if !grid.belt_tile_is_free(x, y) || (is_fluid && !reserved.contains(&(x, y))) {
                     let _ = scratch.place_pipe(x, y);
-                    let _ = scratch_route.place_pipe(x, y);
+                    if let Some(entity) = grid.entity_at(x, y).filter(|e| e.name == spec.underground_name)
+                        && let Some(kind) = entity.io_type.as_deref()
+                    {
+                        scratch_route.place_underground_spec(spec, x, y, crate::topology::dir(entity), kind).ok()?;
+                    } else {
+                        scratch_route.place_pipe(x, y).ok()?;
+                    }
                 } else if is_pass && !reserved.contains(&(x, y)) {
                     let _ = scratch.place_pipe(x, y);
                 }
@@ -1847,4 +1821,47 @@ pub(crate) fn solve_free_partition(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_can_cross_an_opposing_mouth_but_not_one_facing_its_direction() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Red);
+        let net = ChannelNet {
+            start: (0, 0),
+            start_dir: Direction::East,
+            end: (6, 0),
+            end_dir: Direction::East,
+        };
+        for (facing, routable) in [(Direction::East, false), (Direction::West, true)] {
+            let mut grid = GridBuilder::new();
+            grid.place_pipe(2, 0).unwrap();
+            grid.place_underground_spec(&spec, 3, 0, facing, "input").unwrap();
+            grid.place_pipe(4, 0).unwrap();
+            assert_eq!(
+                route_channel_nets(&grid, &spec, std::slice::from_ref(&net), &[], 0, 6, 0, 0)
+                    .is_some(),
+                routable,
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_belt_batch_leaves_no_partial_route() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Red);
+        let mut grid = GridBuilder::new();
+        grid.place_pipe(2, 0).unwrap();
+        let route = RoutedNet {
+            steps: vec![
+                RouteStep::Surface { x: 1, y: 0, dir: Direction::East },
+                RouteStep::Surface { x: 2, y: 0, dir: Direction::East },
+            ],
+        };
+        assert!(emit_routed_nets(&mut grid, &spec, &[route]).is_err());
+        assert!(grid.is_free(1, 0));
+        assert_eq!(grid.entity_at(2, 0).unwrap().name, "pipe");
+    }
 }

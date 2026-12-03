@@ -783,7 +783,7 @@ fn underground_pairing_reports_shadowed_inputs_and_orphaned_outputs() {
     assert_eq!(check.unpaired_undergrounds.len(), 2, "{check:?}");
     assert!(check.unpaired_undergrounds[0].contains("input at (0,0)"));
     assert!(check.unpaired_undergrounds[1].contains("output at (12,0)"));
-    assert!(std::panic::catch_unwind(|| check.assert_passed("underground-pairing")).is_err());
+    assert!(!check.passed);
 }
 
 #[test]
@@ -1412,15 +1412,13 @@ fn topology_detects_wrong_filter_and_disconnected_product() {
     );
 
     let mut severed = reference;
-    let splitter = severed
+    let splitter_id = severed
         .entities
         .iter()
         .find(|entity| entity.filter.is_some())
-        .unwrap();
-    let tile = (splitter.position.x + 1.0, splitter.position.y - 0.5);
-    severed
-        .entities
-        .retain(|entity| (entity.position.x, entity.position.y) != tile);
+        .unwrap()
+        .entity_number;
+    severed.entities.retain(|entity| entity.entity_number != splitter_id);
     assert!(
         verify(&severed)
             .iter()
@@ -1490,6 +1488,32 @@ fn ordinary_westbound_taps_leave_capacity_for_later_consumers() {
         assert_eq!(splitter.name, spec.splitter_name);
         assert_eq!(splitter.output_priority.as_deref(), overflow.then_some("left"));
     }
+}
+
+#[test]
+fn bus_passes_under_the_turn_belt_of_a_neighboring_feed() {
+    let spec = BeltSpec::from_tier(BeltTier::Red);
+    let tracks = ["concrete", "copper-cable"].map(|resource| BusTrack {
+        track_id: usize::from(resource == "copper-cable"),
+        resource: resource.into(),
+        is_fluid: false,
+        direction: Direction::East.as_u8(),
+        rate_per_sec: 1.0,
+        physical_row: usize::from(resource == "copper-cable"),
+        start_cut: 0,
+        end_cut: 1,
+        is_overflow: false,
+    });
+    let mut bus = BusFabric::new(spec, &tracks, &[], 2, 0);
+    let mut grid = GridBuilder::new();
+    bus.feed_item(&mut grid, &tracks[0], 6).unwrap();
+    let exports = tracks.iter().map(|track| track.resource.clone()).collect();
+    let (lanes, _) = bus.finalize(&mut grid, &tracks, &[], 1, 15, 15, &exports, &[], "medium-electric-pole").unwrap();
+    let y = bus.item_row_y(1);
+    assert_eq!(grid.entity_at(5, y).unwrap().io_type.as_deref(), Some("input"));
+    assert_eq!(grid.entity_at(9, y).unwrap().io_type.as_deref(), Some("output"));
+    let feed = grid.entity_at(6, y).unwrap().entity_number;
+    assert!(lanes[1].belt_checkpoints.iter().all(|&(id, _)| id != feed));
 }
 
 #[test]

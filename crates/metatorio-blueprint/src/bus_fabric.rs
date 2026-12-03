@@ -7,11 +7,13 @@
 //! - Branch layouts only interact at `y_bus_end()` via `tap_item`, `feed_item`, `tap_fluid`,
 //!   and `finalize`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::belt_routing::{LineTile, line_tile, route_line};
 use crate::bus_opt::BusTrack;
+use crate::pathfinder::{RoutedNet, emit_routed_nets};
 use crate::layout::{BeltTier, BusLaneSummary, FluidLaneSummary, GridBuilder, LayoutError};
 use crate::schema::Direction;
 
@@ -85,6 +87,7 @@ pub struct BusFabric {
     /// Per item row: X tiles occupied by splitters or vertical taps/feedbacks that horizontal
     /// bus belts must bypass via `underground-belt` pairs.
     row_blocked_x: Vec<BTreeMap<i32, BlockKind>>,
+    horizontal_pins: BTreeSet<(i32, i32)>,
     fluid_row_junctions: Vec<BTreeMap<i32, ()>>,
     item_track_x_bounds: Vec<(i32, i32)>,
     fluid_track_x_bounds: Vec<(i32, i32)>,
@@ -165,6 +168,7 @@ impl BusFabric {
             item_bundle_gaps,
             y_bus_end,
             row_blocked_x: vec![BTreeMap::new(); packed_item_rows],
+            horizontal_pins: BTreeSet::new(),
             fluid_row_junctions: vec![BTreeMap::new(); packed_fluid_rows],
             item_track_x_bounds,
             fluid_track_x_bounds,
@@ -229,6 +233,10 @@ impl BusFabric {
             self.item_track_x_bounds[tid].0 = self.item_track_x_bounds[tid].0.min(x_right);
             self.item_track_x_bounds[tid].1 = self.item_track_x_bounds[tid].1.max(x_right);
         }
+    }
+
+    fn is_item_row(&self, y: i32) -> bool {
+        self.item_row_y.binary_search(&y).is_ok()
     }
 
     pub fn is_fluid_row(&self, y: i32) -> bool {
@@ -303,6 +311,7 @@ impl BusFabric {
         };
         grid.place_belt_spec(&self.spec, fb_col, y0 + 1, turn_dir)?;
         self.mark_foreign_if_item_row(y0 + 1, fb_col);
+        self.mark_foreign_if_item_row(y0 + 1, fb_col);
 
         grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, Some(prio), Some(prio))?;
         self.row_blocked_x[row].insert(splitter_x, BlockKind::OwnSplitter);
@@ -363,111 +372,101 @@ impl BusFabric {
         Ok(())
     }
 
-    /// Route a Southbound vertical belt from `start_y` to `y_bus_end`, hopping cleanly over
-    /// all lower item bundles and fluid rows in minimum hops allowed by `max_underground_gap`!
     fn route_vertical_south(
         &mut self,
         grid: &mut GridBuilder,
         col: i32,
         start_y: i32,
     ) -> Result<(), LayoutError> {
-        let mut y = start_y;
-        let max_span = self.spec.max_underground_span();
-        while y < self.y_bus_end {
-            // Find the next obstacle row >= y (either an item row or a fluid row)
-            // Note: `start_y` itself might be an item row `y0 + 2`; if so, we place an underground input
-            // at `y` (marking it foreign on that row) and jump to the first free gap row below!
-            let next_obs = (y..self.y_bus_end).find(|&ry| {
-                self.is_bus_belt_or_pipe_row(ry) || !grid.belt_tile_is_free(col, ry)
-            });
-            let Some(obs_y) = next_obs else {
-                // No more bus rows below: plain South belts to `y_bus_end`!
-                while y < self.y_bus_end {
-                    grid.place_belt_spec(&self.spec, col, y, Direction::South)?;
-                    y += 1;
-                }
-                break;
-            };
-            // Plain South belts until 1 tile before `obs_y` (or at `obs_y` if `y == obs_y`).
-            while y + 1 < obs_y {
-                grid.place_belt_spec(&self.spec, col, y, Direction::South)?;
-                y += 1;
-            }
-            // Dive underground at `y` (marking foreign if `y` is on an item row).
-            grid.place_underground_spec(&self.spec, col, y, Direction::South, "input")?;
-            self.mark_foreign_if_item_row(y, col);
-            // Pick the farthest free non-bus landing row `land_y` in `(obs_y+1..=min(y + max_span, y_bus_end - 1))`
-            // whose `land_y + 1` is NOT a fluid row (otherwise the next iteration would dive directly onto the fluid row!).
-            let max_land = (y + max_span).min(self.y_bus_end - 1);
-            let land_y = ((obs_y + 1)..=max_land)
-                .rev()
-                .find(|&ry| {
-                    !self.is_bus_belt_or_pipe_row(ry) && grid.belt_tile_is_free(col, ry)
-                        && (ry + 1 >= self.y_bus_end || !self.is_fluid_row(ry + 1) && grid.belt_tile_is_free(col, ry + 1))
-                })
-                .or_else(|| {
-                    ((obs_y + 1)..=max_land)
-                        .rev()
-                        .find(|&ry| grid.belt_tile_is_free(col, ry) && (ry + 1 == self.y_bus_end || grid.belt_tile_is_free(col, ry + 1)))
-                })
-                .unwrap_or(max_land);
-            grid.place_underground_spec(&self.spec, col, land_y, Direction::South, "output")?;
-            self.mark_foreign_if_item_row(land_y, col);
-            y = land_y + 1;
-        }
-        Ok(())
+        self.route_vertical(grid, col, start_y..self.y_bus_end, Direction::South)
     }
 
-    /// Route a Northbound vertical belt from `y_bus_end - 1` up to `target_y`, hopping cleanly
-    /// over all fluid rows and lower item bundles using `max_underground_gap`!
     fn route_vertical_north(
         &mut self,
         grid: &mut GridBuilder,
         col: i32,
         target_y: i32,
     ) -> Result<(), LayoutError> {
-        let mut y = self.y_bus_end - 1;
-        let max_span = self.spec.max_underground_span();
-        while y >= target_y {
-            let next_obs = (target_y..=y)
-                .rev()
-                .find(|&ry| self.is_bus_belt_or_pipe_row(ry) || !grid.belt_tile_is_free(col, ry));
-            let Some(obs_y) = next_obs else {
-                while y >= target_y {
-                    grid.place_belt_spec(&self.spec, col, y, Direction::North)?;
-                    y -= 1;
-                }
-                break;
-            };
-            while y > obs_y + 1 {
-                grid.place_belt_spec(&self.spec, col, y, Direction::North)?;
-                y -= 1;
-            }
-            // If `obs_y == target_y` (the target tile itself is on an item row):
-            if y == target_y {
-                grid.place_belt_spec(&self.spec, col, y, Direction::North)?;
-                self.mark_foreign_if_item_row(y, col);
-                break;
-            }
-            // Dive North at `y`!
-            grid.place_underground_spec(&self.spec, col, y, Direction::North, "input")?;
-            self.mark_foreign_if_item_row(y, col);
-            let min_land = (y - max_span).max(target_y);
-            let land_y = (min_land..obs_y)
-                .find(|&ry| {
-                    grid.belt_tile_is_free(col, ry)
-                        && (ry == target_y || (!self.is_bus_belt_or_pipe_row(ry)
-                            && !self.is_fluid_row(ry - 1) && grid.belt_tile_is_free(col, ry - 1)))
-                })
-                .or_else(|| (min_land..obs_y).find(|&ry| {
-                    grid.belt_tile_is_free(col, ry) && (ry == target_y || grid.belt_tile_is_free(col, ry - 1))
-                }))
-                .unwrap_or(min_land);
-            grid.place_underground_spec(&self.spec, col, land_y, Direction::North, "output")?;
-            self.mark_foreign_if_item_row(land_y, col);
-            y = land_y - 1;
+        self.route_vertical(grid, col, target_y..self.y_bus_end, Direction::North)
+    }
+
+    fn route_vertical(
+        &mut self,
+        grid: &mut GridBuilder,
+        col: i32,
+        rows: std::ops::Range<i32>,
+        dir: Direction,
+    ) -> Result<(), LayoutError> {
+        let route = self.plan_vertical(grid, col, rows, dir)?;
+        emit_routed_nets(grid, &self.spec, std::slice::from_ref(&route))?;
+        for (x, y) in route.steps.into_iter().flat_map(|step| step.placed_tiles()) {
+            self.mark_foreign_if_item_row(y, x);
         }
         Ok(())
+    }
+
+    fn plan_vertical(
+        &self,
+        grid: &GridBuilder,
+        col: i32,
+        rows: std::ops::Range<i32>,
+        dir: Direction,
+    ) -> Result<RoutedNet, LayoutError> {
+        let start = if dir == Direction::North { rows.end - 1 } else { rows.start };
+        route_line(
+            (col, start),
+            rows.len(),
+            dir,
+            self.spec.max_underground_span(),
+            None,
+            |(_, y)| match line_tile(grid, &self.spec, (col, y), dir) {
+                LineTile::Free if self.is_fluid_row(y) || self.horizontal_pins.contains(&(col, y)) => {
+                    LineTile::Blocked
+                }
+                LineTile::Free if self.is_item_row(y) => LineTile::PreferUnderground,
+                state => state,
+            },
+        )
+    }
+
+    pub(crate) fn can_attach_item(
+        &self,
+        grid: &GridBuilder,
+        track: &BusTrack,
+        col: i32,
+        input: bool,
+        planned: &std::collections::BTreeSet<(i32, i32)>,
+    ) -> bool {
+        let y = self.item_row_y[track.physical_row];
+        let dir = if input { Direction::South } else { Direction::North };
+        self.attachment_tiles(track, col, input).into_iter().all(|(x, y)| {
+            grid.belt_tile_is_free(x, y) && !planned.contains(&(x, y))
+        }) && self.plan_vertical(grid, col, y + 2..self.y_bus_end, dir).is_ok()
+    }
+
+    pub(crate) fn attachment_tiles(
+        &self,
+        track: &BusTrack,
+        col: i32,
+        input: bool,
+    ) -> [(i32, i32); 6] {
+        let y = self.item_row_y[track.physical_row];
+        let dx = track.dir().delta().0;
+        let splitter = col + if input { -dx } else { dx };
+        let unused = splitter + if input { -dx } else { dx };
+        [
+            (splitter - 1, y),
+            (splitter, y),
+            (splitter + 1, y),
+            (splitter, y + 1),
+            (col, y + 1),
+            (unused, y + 1),
+        ]
+    }
+
+    pub(crate) fn protect_attachment_pins(&mut self, track: &BusTrack, col: i32, input: bool) {
+        let [west, _, east, ..] = self.attachment_tiles(track, col, input);
+        self.horizontal_pins.extend([west, east]);
     }
 
     /// Tap or feed a fluid bus row at `f_col`, dropping vertically via `pipe-to-ground` down to `y_bus_end`.
@@ -532,7 +531,6 @@ impl BusFabric {
         pole_name: &str,
     ) -> Result<(Vec<BusLaneSummary>, Vec<FluidLaneSummary>), LayoutError> {
         let mut bus_item_lanes = Vec::new();
-        let max_span = self.spec.max_underground_span();
 
         for track in item_tracks {
             let tid = track.track_id;
@@ -569,58 +567,40 @@ impl BusFabric {
                     ));
                 }
             };
-            // Walk left-to-right across `x0..=x1`, jumping horizontally underground over any contiguous
-            // run of `ForeignObstacle` tiles while connecting directly into `OwnSplitter` tiles!
-            let mut x = x0;
-            while x <= x1 {
-                match blocked.get(&x) {
+            // A splitter or a pre-routed partition already owns its tiles. Connect
+            // the remaining intervals without borrowing adjacent branch lanes.
+            let mut left = x0;
+            while left <= x1 {
+                match blocked.get(&left) {
                     Some(BlockKind::OwnSplitter) => {
-                        record(grid, x);
-                        x += 1;
-                        continue;
+                        record(grid, left);
+                        left += 1;
                     }
-                    Some(BlockKind::FreePartition) => {
-                        x += 1;
-                        continue;
-                    }
-                    _ => {}
-                }
-                let is_foreign = |x| blocked.get(&x) == Some(&BlockKind::ForeignObstacle);
-                if x < x1 && !is_foreign(x) && is_foreign(x + 1) && grid.belt_tile_is_free(x, y) {
-                    // A landing needs a clear following tile. Otherwise two nearby
-                    // crossings can leave the bus feeding into the second obstacle.
-                    let last = x1.min(x + max_span);
-                    let land = (x + 2..=last)
-                        .take_while(|land| {
-                            !matches!(
-                                blocked.get(land),
-                                Some(BlockKind::OwnSplitter | BlockKind::FreePartition)
-                            ) && !grid.entity_at(*land, y).is_some_and(|entity| {
-                                entity.name == self.spec.underground_name
-                                    && crate::topology::dir(entity) == dir
-                            })
-                        })
-                        .find(|&land| {
-                            grid.belt_tile_is_free(land, y) && !is_foreign(land) && (land == x1 || !is_foreign(land + 1))
-                        });
-                    if let Some(land) = land {
-                        let (left_io, right_io) = match dir {
-                            Direction::West => ("output", "input"),
-                            _ => ("input", "output"),
-                        };
-                        grid.place_underground_spec(&self.spec, x, y, dir, left_io)?;
-                        grid.place_underground_spec(&self.spec, land, y, dir, right_io)?;
-                        record(grid, x);
-                        record(grid, land);
-                        x = land + 1;
-                        continue;
+                    Some(BlockKind::FreePartition) => left += 1,
+                    _ => {
+                        let right = blocked.range(left..=x1).find_map(|(&x, kind)| {
+                            matches!(kind, BlockKind::OwnSplitter | BlockKind::FreePartition)
+                                .then_some(x)
+                        }).unwrap_or(x1 + 1) - 1;
+                        let first = if dir == Direction::West { right } else { left };
+                        let route = route_line(
+                            (first, y),
+                            (right - left + 1) as usize,
+                            dir,
+                            self.spec.max_underground_span(),
+                            None,
+                            |(x, y)| match line_tile(grid, &self.spec, (x, y), dir) {
+                                LineTile::Free if blocked.get(&x) == Some(&BlockKind::ForeignObstacle) => LineTile::Blocked,
+                                state => state,
+                            },
+                        )?;
+                        emit_routed_nets(grid, &self.spec, std::slice::from_ref(&route))?;
+                        for (x, _) in route.steps.into_iter().flat_map(|step| step.placed_tiles()) {
+                            record(grid, x);
+                        }
+                        left = right + 1;
                     }
                 }
-                if grid.belt_tile_is_free(x, y) && !is_foreign(x) {
-                    grid.place_belt_spec(&self.spec, x, y, dir)?;
-                    record(grid, x);
-                }
-                x += 1;
             }
 
             bus_item_lanes.push(BusLaneSummary {

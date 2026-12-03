@@ -223,6 +223,7 @@ pub struct BusLaneSummary {
     /// Belt entity and splitter half belonging to this item on the bus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub belt_checkpoints: Vec<(u32, u16)>,
+    /// Flow direction in the original branch order. A fold changes the path, not the terminal roles.
     pub direction: u8,
     pub y: i32,
     pub x_start: i32,
@@ -290,7 +291,6 @@ pub enum LayoutError {
         x: i32,
         y: i32,
     },
-    ItemTopology(String),
     BlockedBeltRoute { start: (i32, i32), end: (i32, i32) },
     OccupiedSplitterOutlet { x: i32, y: i32 },
     UnsupportedInputCount {
@@ -343,7 +343,6 @@ impl std::fmt::Display for LayoutError {
             Self::BlockedBeltRoute { start, end } => {
                 write!(f, "no continuous belt route from {start:?} to {end:?}")
             }
-            Self::ItemTopology(error) => write!(f, "item transport verification failed: {error}"),
             Self::MissingOutputPort(recipe) => {
                 write!(f, "no free east-side output port for `{recipe}`")
             }
@@ -394,6 +393,23 @@ impl GridBuilder {
 
     pub(crate) fn reserve_unused_outlet(&mut self, x: i32, y: i32) {
         self.unused_outlets.insert((x, y));
+    }
+
+    /// The placement may add belts and splitters. Outlet reservations are
+    /// registered only once the entire placement has succeeded.
+    pub(crate) fn place_belt_batch<T>(
+        &mut self,
+        place: impl FnOnce(&mut Self) -> Result<T, LayoutError>,
+    ) -> Result<T, LayoutError> {
+        let next_id = self.next_id;
+        let count = self.entities.len();
+        let result = place(self);
+        if result.is_err() {
+            self.occupied.retain(|_, id| *id < next_id);
+            self.entities.truncate(count);
+            self.next_id = next_id;
+        }
+        result
     }
 
     pub(crate) fn belt_tile_is_free(&self, x: i32, y: i32) -> bool {
@@ -702,53 +718,22 @@ pub fn generate_main_bus_blueprint(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
-    // Port helpers are attached after the layout has passed candidate verification.
-    let layout_options = LayoutOptions { include_sandbox_io: false, ..options.clone() };
-    let attempt = |options: &LayoutOptions, separate_rows| {
-        let (bp, report) = reference_layout_with_spacing(plan, fluid_ports, options, separate_rows)?;
-        let (bp, report) = crate::compact::optimize(bp, report, plan, fluid_ports, options);
-        let errors = crate::topology::verify_item_transport(&bp, plan, &report, fluid_ports, options);
-        if errors.is_empty() {
-            Ok((bp, report))
-        } else {
-            Err(LayoutError::ItemTopology(crate::topology::describe_item_transport_errors(&errors)))
-        }
-    };
-    let retryable = |error: &LayoutError| {
-        matches!(
-            error,
-            LayoutError::ItemTopology(_)
-                | LayoutError::OccupiedSplitterOutlet { .. }
-                | LayoutError::TileCollision { .. }
-                | LayoutError::UndergroundBeltSpan { .. }
-                | LayoutError::BlockedBeltRoute { .. }
-                | LayoutError::FluidCrossing { .. }
-        )
-    };
-    let error = match attempt(&layout_options, false) {
-        Err(error) if retryable(&error) => error,
-        result => return result,
-    };
-
-    let straight = LayoutOptions { keep_bus_straight: true, ..layout_options };
-    if !options.keep_bus_straight {
-        match attempt(&straight, false) {
-            Ok((bp, mut report)) => {
-                report.routing_fallback = Some(error.to_string());
-                return Ok((bp, report));
-            }
-            Err(error) if !retryable(&error) => return Err(error),
-            Err(_) => {}
-        }
-    }
-    let (bp, mut report) = match attempt(&straight, true) {
-        Err(LayoutError::ItemTopology(detail)) => {
-            panic!("generated blueprint `{}` failed item transport verification: {detail}", plan.name);
+    let (bp, report) = match reference_layout_with_spacing(plan, fluid_ports, options, false) {
+        Err(error @ (
+            LayoutError::OccupiedSplitterOutlet { .. }
+            | LayoutError::TileCollision { .. }
+            | LayoutError::UndergroundBeltSpan { .. }
+            | LayoutError::BlockedBeltRoute { .. }
+            | LayoutError::FluidCrossing { .. }
+        )) => {
+            // A placement error leaves no complete blueprint to export.
+            let (bp, mut report) = reference_layout_with_spacing(plan, fluid_ports, options, true)?;
+            report.routing_fallback = Some(error.to_string());
+            (bp, report)
         }
         result => result?,
     };
-    report.routing_fallback = Some(error.to_string());
-    Ok((bp, report))
+    Ok(crate::compact::optimize(bp, report, plan, fluid_ports, options))
 }
 
 #[cfg(test)]
@@ -811,7 +796,7 @@ fn layout_with_channels(
         .chain(plan.terrain_demand_items.iter())
         .map(|(k, _)| k.clone())
         .collect();
-    let mut router = ItemRouter::new(&plan.bus_opt.item_tracks, &plan.external_items, &east_export_set, plan.branches.len(), options.keep_bus_straight, belt_spec.items_per_sec);
+    let mut router = ItemRouter::new(&plan.bus_opt.item_tracks, &plan.external_items, &east_export_set, plan.branches.len(), belt_spec.items_per_sec);
     if separate_rows {
         router.isolate_taps();
     }
@@ -1376,16 +1361,17 @@ fn layout_with_channels(
                 .iter()
                 .fold(cascade_start_x, |start, &x| start.max(x + 2));
             if fixed_sort && num_item_outs >= 6 && !separate_rows {
-                let checkpoint = grid.next_id;
-                match crate::pathfinder::place_2d_filter_tree(
-                    &mut grid,
-                    &belt_spec,
-                    &branch.item_outputs,
-                    cascade_start_x,
-                    y_sort,
-                    y_bus_end,
-                    parse_item_signal,
-                ) {
+                match grid.place_belt_batch(|grid| {
+                    crate::pathfinder::place_2d_filter_tree(
+                        grid,
+                        &belt_spec,
+                        &branch.item_outputs,
+                        cascade_start_x,
+                        y_sort,
+                        y_bus_end,
+                        parse_item_signal,
+                    )
+                }) {
                     Ok((exits, tree_right)) => {
                         right_end = right_end.max(tree_right + 2);
                         for y in y_entry + 1..y_branch_top {
@@ -1407,12 +1393,6 @@ fn layout_with_channels(
                         | LayoutError::TileCollision { .. }
                         | LayoutError::OccupiedSplitterOutlet { .. },
                     ) => {
-                        // The folded tree only adds transport entities. Remove its partial
-                        // layout before widening to a linear cascade on the same entry row.
-                        grid.occupied.retain(|_, id| *id < checkpoint);
-                        grid.entities
-                            .retain(|entity| entity.entity_number < checkpoint);
-                        grid.next_id = checkpoint;
                         place_filter_cascade(
                             &mut grid,
                             &belt_spec,

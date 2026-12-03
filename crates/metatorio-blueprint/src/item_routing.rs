@@ -19,8 +19,6 @@ pub(super) struct ItemRouter<'a> {
     east_export_items: BTreeSet<String>,
     track_has_flow: BTreeMap<usize, bool>,
     num_branches: usize,
-    #[allow(dead_code)]
-    keep_bus_straight: bool,
     isolate_taps: bool,
     prev_part_right: i32,
     capacity: f64,
@@ -48,7 +46,7 @@ struct PfCacheKey {
     h: i32,
     nets: Vec<(i32, i32, u8, i32, i32, u8)>,
     fluid_cols: Vec<i32>,
-    blocked: Vec<(i32, i32)>,
+    blocked: Vec<(i32, i32, Option<u8>)>,
 }
 
 impl<'a> ItemRouter<'a> {
@@ -57,7 +55,6 @@ impl<'a> ItemRouter<'a> {
         external: &[(String, f64)],
         east_export: &BTreeSet<String>,
         num_branches: usize,
-        keep_bus_straight: bool,
         capacity: f64,
     ) -> Self {
         let mut by_item = BTreeMap::<_, Vec<_>>::new();
@@ -74,7 +71,6 @@ impl<'a> ItemRouter<'a> {
             east_export_items: east_export.clone(),
             track_has_flow: tracks.iter().map(|t| (t.track_id, t.start_cut == 0)).collect(),
             num_branches,
-            keep_bus_straight,
             isolate_taps: false,
             prev_part_right: 0,
             flow: external.iter().cloned().collect(),
@@ -452,13 +448,9 @@ impl<'a> ItemRouter<'a> {
             });
             if nets_ok {
                 let splitters = rel_sol.splitters.iter().map(|sp| { let mut c = sp.clone(); c.x += x_left; c }).collect();
-                let nets = rel_sol.nets.iter().map(|n| crate::pathfinder::RoutedNet {
-                    steps: n.steps.iter().map(|st| match *st {
-                        crate::pathfinder::RouteStep::Surface { x, y, dir } => crate::pathfinder::RouteStep::Surface { x: x + x_left, y, dir },
-                        crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, dir } => crate::pathfinder::RouteStep::Underground { x0: x0 + x_left, y0, x1: x1 + x_left, y1, dir },
-                    }).collect(),
-                }).collect();
-                Some((x_right, crate::pathfinder::PartitionBusSolution { best_y_bottom: rel_sol.best_y_bottom, splitters, nets }))
+                let nets: Vec<_> = rel_sol.nets.iter().map(|net| net.shifted_x(x_left)).collect();
+                nets.iter().all(|route| route.clears_existing_tunnels(grid, spec))
+                    .then_some((x_right, crate::pathfinder::PartitionBusSolution { best_y_bottom: rel_sol.best_y_bottom, splitters, nets }))
             } else {
                 None
             }
@@ -501,12 +493,7 @@ impl<'a> ItemRouter<'a> {
                 ) {
                     if let Some(k) = cache_key {
                         let rel_splitters = sol.splitters.iter().map(|sp| { let mut c = sp.clone(); c.x -= x_left; c }).collect();
-                        let rel_nets = sol.nets.iter().map(|n| crate::pathfinder::RoutedNet {
-                            steps: n.steps.iter().map(|st| match *st {
-                                crate::pathfinder::RouteStep::Surface { x, y, dir } => crate::pathfinder::RouteStep::Surface { x: x - x_left, y, dir },
-                                crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, dir } => crate::pathfinder::RouteStep::Underground { x0: x0 - x_left, y0, x1: x1 - x_left, y1, dir },
-                            }).collect(),
-                        }).collect();
+                        let rel_nets = sol.nets.iter().map(|net| net.shifted_x(-x_left)).collect();
                         self.free_part_cache.insert(k, (x_right - x_left, crate::pathfinder::PartitionBusSolution { best_y_bottom: sol.best_y_bottom, splitters: rel_splitters, nets: rel_nets }));
                     }
                     found = Some((x_right, sol));
@@ -518,8 +505,10 @@ impl<'a> ItemRouter<'a> {
 
         if let Some((x_right, sol)) = solved {
             {
-                crate::pathfinder::emit_channel_splitters(grid, spec, &sol.splitters)?;
-                crate::pathfinder::emit_routed_nets(grid, spec, &sol.nets)?;
+                grid.place_belt_batch(|grid| {
+                    crate::pathfinder::emit_channel_splitters(grid, spec, &sol.splitters)?;
+                    crate::pathfinder::emit_routed_nets(grid, spec, &sol.nets)
+                })?;
                 // Register any tile placed on a pass-through item row so `BusFabric::finalize`
                 // automatically jumps horizontally underneath it!
                 for sp in &sol.splitters {
@@ -527,18 +516,10 @@ impl<'a> ItemRouter<'a> {
                         bus.mark_foreign_if_item_row(sy, sx);
                     }
                 }
-                for net in &sol.nets {
-                    for step in &net.steps {
-                        match *step {
-                            crate::pathfinder::RouteStep::Surface { x, y, .. } => {
-                                bus.mark_foreign_if_item_row(y, x);
-                            }
-                            crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, .. } => {
-                                bus.mark_foreign_if_item_row(y0, x0);
-                                bus.mark_foreign_if_item_row(y1, x1);
-                            }
-                        }
-                    }
+                for (x, y) in sol.nets.iter().flat_map(|net| &net.steps)
+                    .flat_map(|step| step.placed_tiles())
+                {
+                    bus.mark_foreign_if_item_row(y, x);
                 }
                 for &(t, w, e, is_out) in &all_active_tracks {
                     bus.mark_partition_routed(t, x_left, x_right, w, e);
@@ -593,8 +574,10 @@ impl<'a> ItemRouter<'a> {
 
         let mut direct_ports: Vec<(&ItemPort, &BusTrack)> = Vec::new();
         let mut jogged_ports: Vec<(&ItemPort, Vec<&BusTrack>, i32, i32)> = Vec::new();
+        let mut next_jog_x = right_end + 5;
         let mut used_direct_x: BTreeSet<i32> = BTreeSet::new();
         let mut used_row_xs: BTreeMap<usize, Vec<i32>> = BTreeMap::new();
+        let mut planned_taps = BTreeSet::new();
 
         // Items that are both consumed and produced by this same branch (catalyst self-loops
         // like Kovarex or Pentapod Egg) stay in the ordered adapter so feed stays East of tap.
@@ -605,14 +588,17 @@ impl<'a> ItemRouter<'a> {
             }
         }
         for (port, tracks) in resolved {
+            let input = port.rate < 0.0;
             let can_go_direct = !self.isolate_taps
                 && tracks.len() == 1
                 && !self_loop_items.contains(port.item)
                 && !used_direct_x.contains(&port.x)
+                && bus.can_attach_item(grid, tracks[0], port.x, input, &planned_taps)
                 && used_row_xs
                     .get(&tracks[0].physical_row)
                     .is_none_or(|xs| xs.iter().all(|&x| (x - port.x).abs() >= 3));
             if can_go_direct {
+                planned_taps.extend(bus.attachment_tiles(tracks[0], port.x, input));
                 used_direct_x.insert(port.x);
                 used_row_xs
                     .entry(tracks[0].physical_row)
@@ -621,7 +607,18 @@ impl<'a> ItemRouter<'a> {
                 direct_ports.push((port, tracks[0]));
             } else {
                 let slot = jogged_ports.len() as i32;
-                let x = right_end + 5 + 8 * slot;
+                let x = (next_jog_x..=next_jog_x + 32)
+                    .find(|&x| tracks.iter().enumerate().all(|(lane, track)| {
+                        bus.can_attach_item(grid, track, x + lane as i32 * 4, input, &planned_taps)
+                    }))
+                    .ok_or(LayoutError::BlockedBeltRoute {
+                        start: (next_jog_x, bus_top),
+                        end: (next_jog_x + 32, bus_top),
+                    })?;
+                next_jog_x = x + 8;
+                for (lane, track) in tracks.iter().enumerate() {
+                    planned_taps.extend(bus.attachment_tiles(track, x + lane as i32 * 4, input));
+                }
                 let row = bus_top + FIRST_JOG_ROW + JOG_ROW_PITCH * slot;
                 jogged_ports.push((port, tracks, x, row));
             }
@@ -632,6 +629,15 @@ impl<'a> ItemRouter<'a> {
                 branch: branch_idx,
                 height: 6,
             });
+        }
+
+        for &(port, track) in &direct_ports {
+            bus.protect_attachment_pins(track, port.x, port.rate < 0.0);
+        }
+        for (port, tracks, x, _) in &jogged_ports {
+            for (lane, track) in tracks.iter().enumerate() {
+                bus.protect_attachment_pins(track, x + lane as i32 * 4, port.rate < 0.0);
+            }
         }
 
         let mut last_input_x = BTreeMap::<usize, i32>::new();
@@ -758,7 +764,10 @@ impl<'a> ItemRouter<'a> {
                 for y in by0..=by1 {
                     for x in bx0..=bx1 {
                         if !grid.belt_tile_is_free(x, y) {
-                            rel_blocked.push((x - bx0, y - by0));
+                            let mouth_facing = grid.entity_at(x, y)
+                                .filter(|entity| entity.name == spec.underground_name)
+                                .map(|entity| crate::topology::dir(entity).as_u8());
+                            rel_blocked.push((x - bx0, y - by0, mouth_facing));
                         }
                     }
                 }
@@ -789,35 +798,7 @@ impl<'a> ItemRouter<'a> {
                     blocked: rel_blocked,
                 };
                 if let Some(cached_rel) = self.pf_cache.get(&cache_key) {
-                    Some(
-                        cached_rel
-                            .iter()
-                            .map(|rn| crate::pathfinder::RoutedNet {
-                                steps: rn
-                                    .steps
-                                    .iter()
-                                    .map(|st| match *st {
-                                        crate::pathfinder::RouteStep::Surface { x, y, dir } => {
-                                            crate::pathfinder::RouteStep::Surface {
-                                                x: x + bx0,
-                                                y: y + by0,
-                                                dir,
-                                            }
-                                        }
-                                        crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, dir } => {
-                                            crate::pathfinder::RouteStep::Underground {
-                                                x0: x0 + bx0,
-                                                y0: y0 + by0,
-                                                x1: x1 + bx0,
-                                                y1: y1 + by0,
-                                                dir,
-                                            }
-                                        }
-                                    })
-                                    .collect(),
-                            })
-                            .collect(),
-                    )
+                    Some(cached_rel.iter().map(|route| route.shifted_x(bx0)).collect())
                 } else {
                     let solved = crate::pathfinder::route_channel_nets(
                         grid,
@@ -830,33 +811,7 @@ impl<'a> ItemRouter<'a> {
                         by1,
                     );
                     if let Some(ref sol) = solved {
-                        let rel_sol: Vec<crate::pathfinder::RoutedNet> = sol
-                            .iter()
-                            .map(|rn| crate::pathfinder::RoutedNet {
-                                steps: rn
-                                    .steps
-                                    .iter()
-                                    .map(|st| match *st {
-                                        crate::pathfinder::RouteStep::Surface { x, y, dir } => {
-                                            crate::pathfinder::RouteStep::Surface {
-                                                x: x - bx0,
-                                                y: y - by0,
-                                                dir,
-                                            }
-                                        }
-                                        crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, dir } => {
-                                            crate::pathfinder::RouteStep::Underground {
-                                                x0: x0 - bx0,
-                                                y0: y0 - by0,
-                                                x1: x1 - bx0,
-                                                y1: y1 - by0,
-                                                dir,
-                                            }
-                                        }
-                                    })
-                                    .collect(),
-                            })
-                            .collect();
+                        let rel_sol = sol.iter().map(|route| route.shifted_x(-bx0)).collect();
                         self.pf_cache.insert(cache_key, rel_sol);
                     }
                     solved
@@ -930,71 +885,19 @@ fn place_straight_belts(
     dir: Direction,
     surface_entry: Option<i32>,
 ) -> Result<(), LayoutError> {
-    let len = span.len();
-    if len == 0 {
-        return Ok(());
-    }
-    let tile_at = |offset: usize| tile(span.start + offset as i32);
-    let is_free = |offset| {
-        let (x, y) = tile_at(offset);
-        grid.belt_tile_is_free(x, y)
+    let first = match dir {
+        Direction::East | Direction::South => span.start,
+        Direction::West | Direction::North => span.end - 1,
     };
-    let entry = surface_entry.map(|pos| (pos - span.start) as usize);
-    let max_span = spec.max_underground_span().max(0) as usize;
-    // A landing is viable only if the rest of the route is viable. In particular,
-    // a single free tile between obstacles cannot serve as two underground mouths.
-    let mut next = vec![None; len + 1];
-    next[len] = Some(len);
-    for i in (0..len).rev() {
-        if !is_free(i) {
-            continue;
-        }
-        if next[i + 1].is_some() {
-            next[i] = Some(i + 1);
-        } else {
-            for landing in i + 1..=i.saturating_add(max_span).min(len - 1) {
-                if entry.is_some_and(|entry| (i..=landing).contains(&entry)) {
-                    break;
-                }
-                let (x, y) = tile_at(landing);
-                if grid.entity_at(x, y).is_some_and(|e| {
-                    e.name == spec.underground_name && crate::topology::dir(e) == dir
-                }) {
-                    break;
-                }
-                if landing >= i + 2 && is_free(landing) && next[landing + 1].is_some() {
-                    next[i] = Some(landing + 1);
-                    break;
-                }
-            }
-        }
-    }
-    if next[0].is_none() {
-        return Err(LayoutError::BlockedBeltRoute {
-            start: tile_at(0),
-            end: tile_at(len - 1),
-        });
-    }
-
-    let (first, second) = if matches!(dir, Direction::East | Direction::South) {
-        ("input", "output")
-    } else {
-        ("output", "input")
-    };
-    let mut pos = 0;
-    while pos < len {
-        let (x, y) = tile_at(pos);
-        let following = next[pos].expect("route planned before placement");
-        if following == pos + 1 {
-            grid.place_belt_spec(spec, x, y, dir)?;
-        } else {
-            let (lx, ly) = tile_at(following - 1);
-            grid.place_underground_spec(spec, x, y, dir, first)?;
-            grid.place_underground_spec(spec, lx, ly, dir, second)?;
-        }
-        pos = following;
-    }
-    Ok(())
+    let route = crate::belt_routing::route_line(
+        tile(first),
+        span.len(),
+        dir,
+        spec.max_underground_span(),
+        surface_entry.map(&tile),
+        |at| crate::belt_routing::line_tile(grid, spec, at, dir),
+    )?;
+    crate::pathfinder::emit_routed_nets(grid, spec, &[route])
 }
 
 #[cfg(test)]
@@ -1032,7 +935,7 @@ mod tests {
                 is_overflow: false,
             })
             .collect::<Vec<_>>();
-        let mut router = ItemRouter::new(&tracks, &[("ore".into(), 45.0)], &BTreeSet::new(), 4, false, 30.0);
+        let mut router = ItemRouter::new(&tracks, &[("ore".into(), 45.0)], &BTreeSet::new(), 4, 30.0);
         let mut transfer = |rate| {
             router
                 .transfer(&ItemPort {

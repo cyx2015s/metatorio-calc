@@ -3386,17 +3386,29 @@ pub async fn generate_factory_blueprint(
 
         let v = &generated.verification;
         let verification_summary = format!(
-            "碰撞={} / 断电={} / 电网连通分量={} / 机械臂异常={} / 地下带异常={} / 信标覆盖异常={}",
+            "碰撞={} / 断电={} / 电网连通分量={} / 机械臂异常={} / 地下带异常={} / 物品运输异常={} / 信标覆盖异常={}",
             v.tile_collisions.len(),
             v.unpowered_entities.len(),
             v.power_grid_components,
             v.invalid_inserters.len(),
             v.unpaired_undergrounds.len(),
+            v.item_transport_errors.len(),
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
         if let Some(reason) = &generated.layout_report.routing_fallback {
-            warnings.push(format!("原布局未通过传送带布线检查，已改用通过校验的保守布线：{reason}"));
+            warnings.push(format!("原布局无法完成铺设，已重新布线：{reason}"));
+        }
+        if !v.passed {
+            warnings.push("已保留当前布局，可复制蓝图到游戏中检查。".into());
+            const MAX_TRANSPORT_DETAILS: usize = 8;
+            warnings.extend(v.item_transport_errors.iter().take(MAX_TRANSPORT_DETAILS).cloned());
+            if v.item_transport_errors.len() > MAX_TRANSPORT_DETAILS {
+                warnings.push(format!(
+                    "另有 {} 条物品运输诊断。",
+                    v.item_transport_errors.len() - MAX_TRANSPORT_DETAILS
+                ));
+            }
         }
         if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
             warnings.push(format!(

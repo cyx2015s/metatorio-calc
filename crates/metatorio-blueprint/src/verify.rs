@@ -33,13 +33,6 @@ pub struct VerificationReport {
     pub roundtrip_ok: bool,
 }
 
-impl VerificationReport {
-    #[track_caller]
-    pub(crate) fn assert_passed(&self, blueprint: &str) {
-        assert!(self.passed, "generated blueprint `{blueprint}` failed verification:\n{self:#?}");
-    }
-}
-
 pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     let name = e.name.as_str();
     if name == "recycler" {

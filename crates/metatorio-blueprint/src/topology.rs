@@ -213,12 +213,7 @@ fn relative(a: Direction, b: Direction) -> u16 {
     ((a.as_u8() + 16 - b.as_u8()) % 16 / 4) as u16
 }
 fn belt(e: &BlueprintEntity, spec: &crate::BeltSpec) -> bool {
-    e.name == spec.belt_name
-        || e.name == spec.underground_name
-        || e.name == spec.splitter_name
-        || e.name.ends_with("transport-belt")
-        || e.name.ends_with("underground-belt")
-        || e.name.ends_with("splitter")
+    crate::belt_routing::BeltPort::from_entity(e, spec).is_some()
 }
 fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
     match e.name.as_str() {
@@ -272,12 +267,12 @@ fn network(
         let id = e.entity_number;
         let d = dir(e);
         let (x, y, w, h) = g.rect(e);
-        if belt(e, &spec) {
-            let underground = e.io_type.is_some();
-            if !underground && w == 1 && h == 1 {
+        if let Some(mouth) = crate::belt_routing::BeltPort::from_entity(e, &spec) {
+            use crate::belt_routing::BeltPort;
+            if mouth == BeltPort::Surface {
                 ordinary_belts.insert(id);
             }
-            if underground && e.io_type.as_deref() == Some("input") {
+            if mouth == BeltPort::UndergroundInput {
                 if let Some(output) = underground_partner(e, (x, y), spec.max_underground_span(), |tile| {
                     tiles.get(&tile).copied()
                 }) {
@@ -292,16 +287,11 @@ fn network(
                 for cy in y..y + h {
                     let dst = step((cx, cy), d, 1);
                     let Some(t) = tiles.get(&dst) else { continue };
-                    if !belt(t, &spec) || t.entity_number == id {
+                    let Some(receiver) = BeltPort::from_entity(t, &spec) else { continue };
+                    if t.entity_number == id || !mouth.connects_to(d, receiver, dir(t)) {
                         continue;
                     }
                     let r = relative(d, dir(t));
-                    if r == 2
-                        || (t.name.ends_with("splitter") || t.name == spec.splitter_name) && r != 0
-                        || t.io_type.as_deref() == Some("output") && r == 0
-                    {
-                        continue;
-                    }
                     belts.link(
                         Port(id, split_half(e, (cx, cy))),
                         Port(t.entity_number, 4 * split_half(t, dst) + r),
@@ -704,20 +694,6 @@ pub(crate) fn verify_item_transport(
     errors.sort_unstable();
     errors.dedup();
     errors
-}
-
-pub(crate) fn describe_item_transport_errors(errors: &[String]) -> String {
-    const LIMIT: usize = 5;
-    let mut message = errors
-        .iter()
-        .take(LIMIT)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" / ");
-    if errors.len() > LIMIT {
-        message.push_str(&format!(" / {} more", errors.len() - LIMIT));
-    }
-    message
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

@@ -444,9 +444,6 @@ fn place(
     }
     for l in &mut report.bus_item_lanes {
         l.path = p.path(l.x_start, l.x_end, l.y);
-        if p.folded && l.x_start >= p.cut {
-            l.direction = (l.direction + 8) % 16;
-        }
         (l.x_start, l.y) = l.path[0];
         l.x_end = l.path.last().unwrap().0;
     }
@@ -483,9 +480,7 @@ pub(crate) fn optimize(
     let mut bend = candidate(&sheet, &r, opt, None).unwrap();
     bend.packing = Some(&packing);
     let (local, local_report) = place(&bp, &r, &sheet, &bend, opt, next_id);
-    let valid = compare_topology(&bp, &local, plan, ports, opt).is_ok()
-        && crate::verify::verify_layout(&local, opt, Some((plan, &local_report)), Some(ports), None)
-            .passed;
+    let valid = compare_topology(&bp, &local, plan, ports, opt).is_ok();
     let mut sources = vec![(&bp, &r, sheet)];
     if valid {
         sources.push((
@@ -531,13 +526,6 @@ pub(crate) fn optimize(
         let Ok(topology) = compare_topology(&bp, &compact, plan, ports, opt) else {
             continue;
         };
-        if ports.pipeline_extent() > 0 && topology.max_pipe_extent > ports.pipeline_extent() {
-            continue;
-        }
-        let check = crate::verify::verify_layout(&compact, opt, Some((plan, &report)), Some(ports), None);
-        if !check.passed {
-            continue;
-        }
         let straight_x = |x:i32| sheet.prefix[x.clamp(0, sheet.prefix.len() as i32 - 1) as usize];
         report.compaction = Some(CompactionReport {
             baseline_bounds: old,
