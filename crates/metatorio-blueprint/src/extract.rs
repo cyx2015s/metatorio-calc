@@ -186,10 +186,12 @@ fn mechanic_kind_label(m: &Mechanic) -> &'static str {
 /// into `k` parallel sub-branches so every sub-branch fits within 1 belt of throughput.
 pub(crate) fn split_high_throughput_branches(
     branches: Vec<BranchSpec>,
+    external_items: &[String],
     proto_meta: &FluidPortRegistry,
     belt_speed: f64,
     options: &crate::LayoutOptions,
 ) -> Vec<BranchSpec> {
+    let ext_set: std::collections::HashSet<&str> = external_items.iter().map(String::as_str).collect();
     const Z_SIGMA: f64 = 3.0; // 99.87% non-stall quantile
     const WINDOW_SEC: f64 = 2.0; // 2-second belt smoothing window
     let mut out = Vec::new();
@@ -231,8 +233,10 @@ pub(crate) fn split_high_throughput_branches(
             .item_inputs
             .iter()
             .enumerate()
-            .map(|(idx, (_, r))| {
-                let eff_cap = if use_paired_feeds
+            .map(|(idx, (item, r))| {
+                let is_internal = !ext_set.contains(item.as_str());
+                let eff_cap = if is_internal
+                    || use_paired_feeds
                     || (lane_share_west && idx < 2)
                     || (lane_share_east && (2..4).contains(&idx))
                 {
@@ -592,8 +596,19 @@ pub(crate) fn extract_with_options(
 
     // Split high-throughput branches (> 1 belt) into parallel sub-branches!
     raw_branches.sort_by(|a, b| a.recipe.cmp(&b.recipe).then(a.machine.cmp(&b.machine)));
+    let mut raw_sup: BTreeMap<String, f64> = BTreeMap::new();
+    let mut raw_dem: BTreeMap<String, f64> = BTreeMap::new();
+    for b in &raw_branches {
+        for (k, r) in &b.item_outputs { *raw_sup.entry(k.clone()).or_default() += *r; }
+        for (k, r) in &b.item_inputs { *raw_dem.entry(k.clone()).or_default() += *r; }
+    }
+    let ext_names: Vec<String> = raw_dem
+        .iter()
+        .filter(|(k, d)| **d > raw_sup.get(*k).copied().unwrap_or(0.0) + 1e-6)
+        .map(|(k, _)| k.clone())
+        .collect();
     let split_branches =
-        split_high_throughput_branches(raw_branches, proto_meta, belt_speed, options);
+        split_high_throughput_branches(raw_branches, &ext_names, proto_meta, belt_speed, options);
 
     // Aggregate external inputs and final target outputs before optimizing branch order.
     let mut item_supply: BTreeMap<String, f64> = BTreeMap::new();

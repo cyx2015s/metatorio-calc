@@ -186,7 +186,7 @@ impl Default for LayoutOptions {
             pole_name: "medium-electric-pole".to_string(),
             pole_wire_reach: 9.0,
             pole_supply_radius: 3,
-            double_row_threshold: 6,
+            double_row_threshold: 2,
             keep_bus_straight: false,
             include_port_labels: false,
             include_sandbox_io: false,
@@ -1068,7 +1068,15 @@ fn layout_with_channels(
                 .iter()
                 .map(|(_, r)| *r / n_machines.max(1) as f64)
                 .fold(0.0f64, f64::max);
-            let dr_in_arm = if dr_max_in_per_m > 3.5 { fast_arm } else { short_arm };
+            let dr_in_arm = if options.belt_stack_size > 1 && dr_max_in_per_m > 13.0
+                && let Some(stack_arm) = options.output_inserter_name.as_deref()
+            {
+                stack_arm
+            } else if dr_max_in_per_m > 3.5 {
+                fast_arm
+            } else {
+                short_arm
+            };
             let dr_out_arm = if options.belt_stack_size > 1
                 && let Some(stack_arm) = options.output_inserter_name.as_deref()
             {
@@ -1077,6 +1085,16 @@ fn layout_with_channels(
                 fast_arm
             } else {
                 short_arm
+            };
+            let dr_out_rate = if options.belt_stack_size > 1 && options.output_inserter_name.as_deref() == Some(dr_out_arm) {
+                (fluid_ports.arm_rate(dr_out_arm) * 0.70).clamp(4.0, 24.0)
+            } else {
+                (fluid_ports.arm_rate(dr_out_arm) * 0.48).clamp(2.5, 13.0)
+            };
+            let dr_extra_out_arms = if !is_direct_drop {
+                ((dr_max_out_per_m / dr_out_rate).ceil() as i32).clamp(1, mh)
+            } else {
+                1
             };
 
             // Place Left column machines + West inputs + Left center output inserter.
@@ -1114,7 +1132,11 @@ fn layout_with_channels(
                     }
                 }
                 if !is_direct_drop {
-                    grid.place_inserter(dr_out_arm, x_left_out_ins, my, Direction::West)?;
+                    for dy in 0..dr_extra_out_arms {
+                        if grid.is_free(x_left_out_ins, my + dy) {
+                            grid.place_inserter(dr_out_arm, x_left_out_ins, my + dy, Direction::West)?;
+                        }
+                    }
                 }
             }
 
@@ -1156,7 +1178,11 @@ fn layout_with_channels(
                     }
                 }
                 if !is_direct_drop {
-                    grid.place_inserter(dr_out_arm, x_right_out_ins, my, Direction::East)?;
+                    for dy in 0..dr_extra_out_arms {
+                        if grid.is_free(x_right_out_ins, my + dy) {
+                            grid.place_inserter(dr_out_arm, x_right_out_ins, my + dy, Direction::East)?;
+                        }
+                    }
                 }
             }
 
@@ -1810,7 +1836,11 @@ fn layout_with_channels(
                 .iter()
                 .map(|(_, r)| *r / n_machines.max(1) as f64)
                 .fold(0.0f64, f64::max);
-            let in_ins_name = if max_in_per_m > 3.5 {
+            let in_ins_name = if options.belt_stack_size > 1 && max_in_per_m > 13.0
+                && let Some(stack_arm) = options.output_inserter_name.as_deref()
+            {
+                stack_arm
+            } else if max_in_per_m > 3.5 {
                 fast_arm
             } else {
                 short_arm
@@ -1827,7 +1857,11 @@ fn layout_with_channels(
 
             // Realistic belt<->machine single-arm throughput from prototype rotation/stack speed:
             // chest-to-chest `arm_rate` is ~2x faster than belt-to-machine pickup/drop on 1-high belts.
-            let in_belt_rate = (fluid_ports.arm_rate(in_ins_name) * 0.48).clamp(2.5, 13.0);
+            let in_belt_rate = if options.belt_stack_size > 1 {
+                (fluid_ports.arm_rate(in_ins_name) * 0.70).clamp(4.0, 24.0)
+            } else {
+                (fluid_ports.arm_rate(in_ins_name) * 0.48).clamp(2.5, 13.0)
+            };
             let out_belt_rate = if options.belt_stack_size > 1 && options.output_inserter_name.as_deref() == Some(out_ins_name) {
                 (fluid_ports.arm_rate(out_ins_name) * 0.70).clamp(4.0, 24.0)
             } else {
