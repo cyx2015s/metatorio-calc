@@ -1,7 +1,7 @@
 //! Five independent two-lane feeds around a dry machine row. Paired machines
 //! share underground spans under the two outboard long inserter bases. A finite
 //! fan of terminating belts serves machines without compatible long inserters.
-use super::{BeltTier, BranchSpec, Direction, GridBuilder, ItemPort, LayoutError};
+use super::{BeltSpec, BranchSpec, Direction, GridBuilder, ItemPort, LayoutError};
 use crate::FluidPortRegistry;
 use Direction::{East, North, South, West};
 
@@ -164,12 +164,26 @@ impl Feeds {
             self.first_output_row
         }
     }
-    pub fn route<'a>(
+    pub fn ports<'a>(&self, branch: &'a BranchSpec) -> impl Iterator<Item = ItemPort<'a>> {
+        self.feeds
+            .iter()
+            .zip(branch.item_inputs.chunks(2))
+            .flat_map(|(feed, pair)| {
+                pair.iter()
+                    .zip([-2, 2])
+                    .map(move |((item, rate), offset)| ItemPort {
+                        item,
+                        rate: -*rate,
+                        x: feed.head + offset,
+                    })
+            })
+    }
+
+    pub fn route(
         &self,
         g: &mut GridBuilder,
-        t: BeltTier,
-        b: &'a BranchSpec,
-        ports: &mut Vec<ItemPort<'a>>,
+        t: &BeltSpec,
+        b: &BranchSpec,
         mx: i32,
         out: i32,
         top: i32,
@@ -193,27 +207,22 @@ impl Feeds {
         }
         for (i, f) in self.feeds.iter().enumerate() {
             let merge = top + 8;
-            for (j, (item, rate)) in b.item_inputs[2 * i..].iter().take(2).enumerate() {
+            for j in 0..b.item_inputs[2 * i..].len().min(2) {
                 let dx = if j == 0 { -2 } else { 2 };
                 let x = f.head + dx;
-                ports.push(ItemPort {
-                    item,
-                    rate: -*rate,
-                    x,
-                });
                 let mut y = top;
                 while y < merge {
                     if !g.is_free(x, y + 1) && y + 2 < merge {
-                        g.place_underground(t, x, y, South, "input")?;
-                        g.place_underground(t, x, y + 2, South, "output")?;
+                        g.place_underground_spec(t, x, y, South, "input")?;
+                        g.place_underground_spec(t, x, y + 2, South, "output")?;
                         y += 3;
                     } else {
-                        g.place_belt(t, x, y, South)?;
+                        g.place_belt_spec(t, x, y, South)?;
                         y += 1;
                     }
                 }
                 for step in 1..=2 {
-                    g.place_belt(
+                    g.place_belt_spec(
                         t,
                         f.head + step * dx.signum(),
                         merge,
@@ -223,11 +232,11 @@ impl Feeds {
             }
             let turn = merge + 2 + f.turn;
             for y in merge..turn {
-                g.place_belt(t, f.head, y, South)?;
+                g.place_belt_spec(t, f.head, y, South)?;
             }
             for x in f.head.min(f.rail)..=f.head.max(f.rail) {
                 if x != f.rail {
-                    g.place_belt(t, x, turn, if f.head < f.rail { East } else { West })?;
+                    g.place_belt_spec(t, x, turn, if f.head < f.rail { East } else { West })?;
                 }
             }
             let end = match f.pickup {
@@ -240,11 +249,11 @@ impl Feeds {
                 if let Pickup::Woven { offset: 0, .. } = f.pickup
                     && let Some(&exit) = mouths.get(&y)
                 {
-                    g.place_underground(t, f.rail, y, South, "input")?;
-                    g.place_underground(t, f.rail, exit, South, "output")?;
+                    g.place_underground_spec(t, f.rail, y, South, "input")?;
+                    g.place_underground_spec(t, f.rail, exit, South, "output")?;
                     y = exit + 1;
                 } else {
-                    g.place_belt(t, f.rail, y, South)?;
+                    g.place_belt_spec(t, f.rail, y, South)?;
                     y += 1;
                 }
             }
@@ -255,7 +264,7 @@ impl Feeds {
                 Pickup::Side { side, row } => {
                     let target = if side == West { mx - 2 } else { mx + mw + 1 };
                     for x in target.min(f.rail)..=target.max(f.rail) {
-                        g.place_belt(t, x, my + row, side.opposite())?;
+                        g.place_belt_spec(t, x, my + row, side.opposite())?;
                     }
                     g.place_inserter(
                         short,
@@ -289,11 +298,11 @@ impl Feeds {
             };
             while y < end {
                 if let Some(&exit) = mouths.get(&y) {
-                    g.place_underground(t, out, y, North, "output")?;
-                    g.place_underground(t, out, exit, North, "input")?;
+                    g.place_underground_spec(t, out, y, North, "output")?;
+                    g.place_underground_spec(t, out, exit, North, "input")?;
                     y = exit + 1;
                 } else {
-                    g.place_belt(t, out, y, North)?;
+                    g.place_belt_spec(t, out, y, North)?;
                     y += 1;
                 }
             }

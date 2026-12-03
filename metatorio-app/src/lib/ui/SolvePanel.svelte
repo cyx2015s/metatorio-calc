@@ -557,7 +557,7 @@
       </div>
       <div class="bp-checks">
         <label><input type="checkbox" bind:checked={bpPortLabels} /> 端口常量组合器标注</label>
-        <label><input type="checkbox" bind:checked={bpKeepStraight} /> 保持笔直主总线（不折叠）</label>
+        <label><input type="checkbox" bind:checked={bpKeepStraight} /> 保持主总线笔直（关闭分区自由接线和折叠）</label>
         <label title="自动生成电力接口、永续箱+装卸机/堆叠臂输入与销毁接口，方便沙盒一键实测"><input type="checkbox" bind:checked={bpSandboxIo} /> 附带沙盒测试接口（电力/永续箱/装卸机）</label>
       </div>
       {#if bpError}

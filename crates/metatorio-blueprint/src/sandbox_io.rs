@@ -362,8 +362,24 @@ pub fn attach_port_helpers(
         }
     }
 
-    // Track stacked feeder staging area on far West (`x <= -6`) so adjacent bus lanes never collide.
-    let mut next_stacked_y = report.bounding_box.1.min(-4) - 6;
+    // Pre-count stacked external item feeds so all feeder banks sit strictly West of every
+    // vertical `route_x` lane (eliminating cross-item belt collisions) with 7-tile vertical pitch
+    // and top+bottom pole rows (100% power coverage on both inserter rows!).
+    let total_stacked_feeds = if options.include_sandbox_io && eff_stack > 1 {
+        report
+            .bus_item_lanes
+            .iter()
+            .filter(|lane| {
+                lane.x_start == 0
+                    && lane.direction == Direction::East.as_u8()
+                    && ext_items.contains(lane.item.as_str())
+            })
+            .count() as i32
+    } else {
+        0
+    };
+    let stacked_banks_x_right = -4 - total_stacked_feeds * 2;
+    let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
     let mut stacked_feeder_idx = 0i32;
 
     // 2. Item Bus Inputs (West) & Drains (East / folded terminal).
@@ -429,15 +445,15 @@ pub fn attach_port_helpers(
                     let arms_per_lane =
                         ((needed_per_lane / (stack_arm_rate * 0.65)).ceil() as i32).clamp(2, 6);
                     let bank_y = next_stacked_y;
-                    next_stacked_y -= 6;
+                    next_stacked_y -= 7;
                     let route_x = sx - 3 - stacked_feeder_idx * 2;
                     stacked_feeder_idx += 1;
-                    let bank_x1 = route_x - 1;
+                    let bank_x1 = stacked_banks_x_right.min(route_x - 2);
                     let bank_x0 = bank_x1 - arms_per_lane - 1;
                     stacked_label_pos = Some((bank_x0 - 1, bank_y));
 
-                    // Belt inside the feeder bank (`bank_x0..=bank_x1`).
-                    for x in bank_x0..=bank_x1 {
+                    // Belt inside the feeder bank (`bank_x0..=bank_x1`) + horizontal bridge to `route_x - 1`.
+                    for x in bank_x0..route_x {
                         let _ = push_ent(
                             bp,
                             &mut occupied,
@@ -494,36 +510,38 @@ pub fn attach_port_helpers(
                             );
                         }
                     }
-                    // Power every arm in the feeder bank and bridge-wire back to the main grid!
+                    // Power BOTH North (`bank_y - 1`) and South (`bank_y + 1`) inserter rows + bridge to grid!
                     let (pw, ph) = pole_footprint;
                     let pole_step = ((pole_supply_radius * 2.0).floor() as i32 - 1).max(3);
-                    let mut px = bank_x0 + 1;
-                    while px <= bank_x0 + arms_per_lane {
-                        if let Some(pid) = push_ent(
-                            bp,
-                            &mut occupied,
-                            &options.pole_name,
-                            px,
-                            bank_y - 3,
-                            pw,
-                            ph,
-                            None,
-                            Box::new(|_| {}),
-                        ) {
-                            let cx = px as f64 + pw as f64 / 2.0;
-                            let cy = (bank_y - 3) as f64 + ph as f64 / 2.0;
-                            wire_pole_to_grid(
+                    for &pole_y in &[bank_y - 3, bank_y + 3] {
+                        let mut px = bank_x0;
+                        while px <= bank_x0 + arms_per_lane {
+                            if let Some(pid) = push_ent(
                                 bp,
                                 &mut occupied,
-                                &mut poles,
-                                &mut push_ent,
-                                pid,
-                                cx,
-                                cy,
-                            );
-                            poles.push((pid, cx, cy, px, bank_y - 3));
+                                &options.pole_name,
+                                px,
+                                pole_y,
+                                pw,
+                                ph,
+                                None,
+                                Box::new(|_| {}),
+                            ) {
+                                let cx = px as f64 + pw as f64 / 2.0;
+                                let cy = pole_y as f64 + ph as f64 / 2.0;
+                                wire_pole_to_grid(
+                                    bp,
+                                    &mut occupied,
+                                    &mut poles,
+                                    &mut push_ent,
+                                    pid,
+                                    cx,
+                                    cy,
+                                );
+                                poles.push((pid, cx, cy, px, pole_y));
+                            }
+                            px += pole_step;
                         }
-                        px += pole_step;
                     }
                     // Route East -> South/North -> East directly into `(sx, sy)`!
                     let vdir = if bank_y < sy {

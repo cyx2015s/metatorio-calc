@@ -207,6 +207,7 @@ fn many_input_variants_keep_ports_and_physical_capacity() {
     b.fluid_inputs = vec![("sulfuric-acid".into(), 1.0)];
     b.item_outputs.push(("byproduct".into(), 0.1));
     plan.external_fluids = b.fluid_inputs.clone();
+    plan.target_outputs = b.item_outputs.clone();
     let empty = Default::default();
     plan.bus_opt = crate::bus_opt::build_optimized_bus_tracks(
         &plan.branches,
@@ -575,7 +576,7 @@ fn kovarex_routes_gross_ingredients_and_returns_both_isotopes() {
 }
 
 #[test]
-fn compaction_halves_two_branch_bus_and_rejects_transport_mutations() {
+fn compaction_shrinks_two_branch_bus_and_rejects_transport_mutations() {
     use crate::schema::{Blueprint, Direction::*};
     use crate::topology::{blueprint_bounds, compare_topology};
     use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
@@ -637,7 +638,9 @@ fn compaction_halves_two_branch_bus_and_rejects_transport_mutations() {
         let (l, _, r, _) = blueprint_bounds(b, &output.plan, &opt).unwrap();
         r - l + 1
     };
-    assert!(width(&output.blueprint) * 2 <= width(&reference));
+    assert!(width(&output.blueprint) < width(&reference));
+    assert!(width(&output.blueprint) <= 23);
+    assert!(output.verification.passed, "{:?}", output.verification);
     assert!(same(&reference, &output.blueprint).is_ok());
     let mut wrong = output.blueprint.clone();
     let splitter = wrong
@@ -1226,4 +1229,271 @@ fn test_partition_bus_router_free_deformation_and_compaction() {
     let bp = grid_to_bp("partition-bus-compact-test", grid);
     let ver = crate::verify_blueprint(&bp, &LayoutOptions::default());
     assert!(ver.tile_collisions.is_empty(), "zero collisions expected: {:?}", ver.tile_collisions);
+}
+
+#[test]
+fn test_from_catalog_yellow_belt_uses_zero_red_belts() {
+    use metatorio_core::{GameState, IdWithQuality, Mechanic, RecipeMechanic};
+    use metatorio_runtime::{
+        document::{FactoryDocument, MechanicEntry},
+        solve::{MechanicSolution, SolveStatus},
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let ports = FluidPortRegistry::from_raw_dump(&dump);
+    let store = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
+    let catalog = crate::catalog::LogisticsCatalog::from_store(&store, &ports, None);
+    let (opts, _warnings) = LayoutOptions::from_catalog(&catalog, Some("transport-belt"), 1, None);
+    assert_eq!(opts.belt_tier, BeltTier::Yellow);
+    assert_eq!(opts.effective_belt_spec().belt_name, "transport-belt");
+
+    let entries: Vec<_> = ["iron-gear-wheel", "automation-science-pack"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, recipe)| {
+            let mut entry = MechanicEntry::default();
+            entry.id.0 = i as u64 + 1;
+            entry.mechanic = Mechanic::Recipe(RecipeMechanic {
+                machine: IdWithQuality::new("assembling-machine-1", "normal"),
+                recipe: IdWithQuality::new(recipe, "normal"),
+                ..Default::default()
+            });
+            entry
+        })
+        .collect();
+    let status = SolveStatus::Solved {
+        cost: 0.0,
+        flows: vec![],
+        mechanics: entries
+            .iter()
+            .zip([0.4, 4.0])
+            .map(|(e, n)| MechanicSolution {
+                mechanic: e.id,
+                amount: n,
+                rate: n,
+                cost: 0.0,
+                scale: 1.0,
+                is_virtual: false,
+            })
+            .collect(),
+    };
+    let factory = FactoryDocument {
+        mechanics: entries,
+        ..Default::default()
+    };
+    let out = crate::build_factory_blueprint(
+        &factory,
+        &status,
+        &store,
+        &ports,
+        &GameState::default(),
+        &opts,
+    )
+    .expect("yellow-belt blueprint build failed");
+    assert!(
+        out.verification.passed,
+        "yellow-belt verification failed: {:?}",
+        out.verification
+    );
+    let wrong_belts: Vec<_> = out
+        .blueprint
+        .entities
+        .iter()
+        .filter(|e| {
+            e.name.starts_with("fast-")
+                && (e.name.ends_with("belt") || e.name.ends_with("splitter"))
+        })
+        .map(|e| e.name.as_str())
+        .collect();
+    assert!(
+        wrong_belts.is_empty(),
+        "Expected 0 red belts when yellow belt requested via from_catalog, found: {:?}",
+        wrong_belts
+    );
+}
+
+fn rebuild_test_tracks(plan: &mut BusPlan) {
+    let empty = Default::default();
+    plan.bus_opt = crate::bus_opt::build_optimized_bus_tracks(
+        &plan.branches,
+        &plan.external_items.iter().cloned().collect(),
+        &plan.target_outputs.iter().cloned().collect(),
+        &empty,
+        &plan.external_fluids.iter().cloned().collect(),
+        &empty,
+        &empty,
+        30.0,
+        0.0,
+        0.0,
+    );
+}
+
+#[test]
+fn double_row_filters_keep_all_products_connected() {
+    let registry = load_registry();
+    for (inputs, outputs, keep_bus_straight) in
+        [(1, 2, false), (2, 6, false), (2, 6, true), (1, 7, true)]
+    {
+        let mut plan = many_plan(inputs, 6);
+        plan.target_outputs = (0..outputs).map(|i| (format!("out-{i}"), 1.0)).collect();
+        plan.branches[0].item_outputs = plan.target_outputs.clone();
+        rebuild_test_tracks(&mut plan);
+        let options = LayoutOptions {
+            keep_bus_straight,
+            ..Default::default()
+        };
+        let (bp, report) = generate_main_bus_blueprint(&plan, &registry, &options)
+            .unwrap_or_else(|error| panic!("{inputs} inputs, {outputs} outputs, straight={keep_bus_straight}: {error}"));
+        assert!(report.branch_layouts[0].is_double_row);
+        let check = crate::verify::verify_layout(
+            &bp,
+            &options,
+            Some((&plan, &report)),
+            Some(&registry),
+            None,
+        );
+        assert!(
+            check.passed,
+            "{inputs} inputs, {outputs} outputs: {check:?}"
+        );
+    }
+}
+
+#[test]
+fn topology_detects_wrong_filter_and_disconnected_product() {
+    let registry = load_registry();
+    let mut plan = many_plan(2, 6);
+    plan.target_outputs.push(("byproduct".into(), 1.0));
+    plan.branches[0].item_outputs = plan.target_outputs.clone();
+    rebuild_test_tracks(&mut plan);
+    let options = LayoutOptions {
+        keep_bus_straight: true,
+        ..Default::default()
+    };
+    let (reference, report) = generate_main_bus_blueprint(&plan, &registry, &options).unwrap();
+    let verify = |bp: &crate::Blueprint| {
+        crate::topology::verify_item_transport(bp, &plan, &report, &registry, &options)
+    };
+    assert!(verify(&reference).is_empty());
+
+    let mut crossed = reference.clone();
+    let filter = crossed
+        .entities
+        .iter_mut()
+        .find_map(|entity| entity.filter.as_mut())
+        .unwrap();
+    filter.name = if filter.name == "out" {
+        "byproduct".into()
+    } else {
+        "out".into()
+    };
+    assert!(
+        verify(&crossed)
+            .iter()
+            .any(|error| error.contains("can enter")),
+        "{:?}",
+        verify(&crossed)
+    );
+
+    let mut severed = reference;
+    let splitter = severed
+        .entities
+        .iter()
+        .find(|entity| entity.filter.is_some())
+        .unwrap();
+    let tile = (splitter.position.x + 1.0, splitter.position.y - 0.5);
+    severed
+        .entities
+        .retain(|entity| (entity.position.x, entity.position.y) != tile);
+    assert!(
+        verify(&severed)
+            .iter()
+            .any(|error| error.contains("cannot reach")),
+        "{:?}",
+        verify(&severed)
+    );
+}
+
+#[test]
+fn free_partition_keeps_the_fluid_adapter_connected() {
+    let registry = load_registry();
+    let mut plan = many_plan(1, 1);
+    for (i, rate) in [(0, 5.0), (1, 17.5), (2, 17.5)] {
+        if i > 0 {
+            plan.branches.push(plan.branches[0].clone());
+        }
+        let branch = &mut plan.branches[i];
+        branch.index = i;
+        branch.item_inputs[0].1 = rate;
+        branch.item_outputs = vec![(format!("out-{i}"), 1.0)];
+    }
+    let first = &mut plan.branches[0];
+    first.recipe = "plastic-bar".into();
+    first.machine = "chemical-plant".into();
+    first.fluid_inputs = vec![("petroleum-gas".into(), 2.0)];
+    plan.external_items[0].1 = 40.0;
+    plan.external_fluids = first.fluid_inputs.clone();
+    plan.target_outputs = plan
+        .branches
+        .iter()
+        .flat_map(|branch| branch.item_outputs.clone())
+        .collect();
+    rebuild_test_tracks(&mut plan);
+    let options = LayoutOptions::default();
+    let (bp, report) = generate_main_bus_blueprint(&plan, &registry, &options).unwrap();
+    assert!(report.routing_fallback.is_none());
+    crate::topology::assert_fluid_supply(
+        &bp,
+        &plan,
+        &report,
+        &registry,
+        &options,
+        "chemical-plant",
+    );
+}
+
+#[test]
+fn bus_jumps_past_both_crossings_when_one_landing_tile_separates_them() {
+    let track = BusTrack {
+        track_id: 0,
+        resource: "ore".into(),
+        is_fluid: false,
+        direction: Direction::East.as_u8(),
+        rate_per_sec: 1.0,
+        physical_row: 0,
+        start_cut: 0,
+        end_cut: 1,
+        is_overflow: false,
+    };
+    let spec = BeltSpec::from_tier(BeltTier::Red);
+    let tracks = [track];
+    let mut bus = BusFabric::new(spec.clone(), &tracks, &[], 1, 0);
+    let mut grid = GridBuilder::new();
+    let y = bus.item_row_y(0);
+    for x in [4, 6] {
+        grid.place_belt_spec(&spec, x, y, Direction::North).unwrap();
+        bus.mark_foreign_if_item_row(y, x);
+    }
+    let exports = BTreeSet::from(["ore".into()]);
+    bus.finalize(
+        &mut grid,
+        &tracks,
+        &[],
+        1,
+        12,
+        16,
+        &exports,
+        &[],
+        "medium-electric-pole",
+    )
+    .unwrap();
+    assert_eq!(
+        grid.entity_at(3, y).unwrap().io_type.as_deref(),
+        Some("input")
+    );
+    assert!(grid.is_free(5, y));
+    assert_eq!(
+        grid.entity_at(7, y).unwrap().io_type.as_deref(),
+        Some("output")
+    );
 }

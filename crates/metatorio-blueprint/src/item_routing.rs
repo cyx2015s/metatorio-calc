@@ -2,6 +2,9 @@
 use super::{BeltSpec, BusFabric, BusTrack, Direction, GridBuilder, LayoutError};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub(super) const FIRST_JOG_ROW: i32 = 5;
+pub(super) const JOG_ROW_PITCH: i32 = 3;
+
 pub(super) struct ItemPort<'a> {
     pub item: &'a str,
     pub rate: f64,
@@ -17,6 +20,7 @@ pub(super) struct ItemRouter<'a> {
     track_has_flow: BTreeMap<usize, bool>,
     num_branches: usize,
     keep_bus_straight: bool,
+    isolate_taps: bool,
     prev_part_right: i32,
     capacity: f64,
     /// Symmetry/template cache for PathFinder channel solutions keyed by relative net geometry.
@@ -70,12 +74,17 @@ impl<'a> ItemRouter<'a> {
             track_has_flow: tracks.iter().map(|t| (t.track_id, t.start_cut == 0)).collect(),
             num_branches,
             keep_bus_straight,
+            isolate_taps: false,
             prev_part_right: 0,
             flow: external.iter().cloned().collect(),
             capacity,
             pf_cache: HashMap::new(),
             free_part_cache: HashMap::new(),
         }
+    }
+
+    pub(super) fn isolate_taps(&mut self) {
+        self.isolate_taps = true;
     }
 
     pub(super) fn has_multiple_tracks(&self, item: &str) -> bool {
@@ -156,32 +165,27 @@ impl<'a> ItemRouter<'a> {
         }
     }
 
-    /// Unified Free-Evolution Partition Router for branches with a mixed multi-output belt
-    /// (`mixed_outputs.len() >= 2`) and/or 2-track ports:
-    /// Places ALL filter splitters (4 orientations x 2 filter sides, including bus-deferred
-    /// placement directly inside open item-bus rows!), 2-track merge/split splitters, and bus
-    /// T-splitters freely via `solve_free_partition`, trying progressively wider partition windows
-    /// `[x_left..=x_right]` until PathFinder converges with 0 conflicts!
-    /// Returns `Ok(Some(new_right_end))` on convergence, or `Ok(None)` to fall back cleanly.
-    pub(super) fn try_connect_branch_free_mixed(
+    /// Try routing the entire branch, committing track transfers only on success.
+    pub(super) fn try_connect_branch_free(
         &mut self,
         grid: &mut GridBuilder,
         bus: &mut BusFabric,
         spec: &BeltSpec,
-        input_ports: &[ItemPort],
-        mixed_src_x: i32,
-        mixed_outputs: &[(String, f64)],
+        ports: &[ItemPort],
+        mixed: Option<(i32, &[(String, f64)])>,
         fluid_columns: &[i32],
         local_top: i32,
         min_right_end: i32,
         branch_idx: usize,
-        parse_sig: impl Fn(&str) -> crate::schema::SignalId,
     ) -> Result<Option<i32>, LayoutError> {
-        if self.keep_bus_straight || mixed_outputs.len() < 2 || local_top < 2 {
+        if self.keep_bus_straight || local_top < 2 || (ports.is_empty() && mixed.is_none()) {
             return Ok(None);
         }
-        // Skip catalyst self-loop branches (same item in both input and mixed_outputs).
-        if input_ports.iter().any(|p| mixed_outputs.iter().any(|(o, _)| o == p.item)) {
+        // A catalyst must take its input before returning any product to the same track.
+        if ports.iter().filter(|p| p.rate < 0.0).any(|p| {
+            ports.iter().any(|q| q.rate > 0.0 && p.item == q.item)
+                || mixed.is_some_and(|(_, outputs)| outputs.iter().any(|(item, _)| item == p.item))
+        }) {
             return Ok(None);
         }
 
@@ -191,7 +195,7 @@ impl<'a> ItemRouter<'a> {
         // Group double-row paired same-item inputs (e.g. West & East `scrap` ports) into ONE combined
         // transfer so they share a single 1-to-2 or 2-to-2 free balancer splitter!
         let mut paired_map: BTreeMap<&str, Vec<&ItemPort>> = BTreeMap::new();
-        for p in input_ports {
+        for p in ports {
             paired_map.entry(p.item).or_default().push(p);
         }
         let mut resolved_inputs: Vec<(&ItemPort, Vec<&BusTrack>)> = Vec::new();
@@ -221,9 +225,17 @@ impl<'a> ItemRouter<'a> {
                 }
             }
         }
-        let mut resolved_mixed = Vec::with_capacity(mixed_outputs.len());
-        for (name, rate) in mixed_outputs {
-            let p = ItemPort { item: name.as_str(), rate: *rate, x: mixed_src_x };
+        let mut resolved_mixed = Vec::new();
+        let mixed_src_x = mixed.map(|(x, _)| x);
+        for (mixed_src_x, (name, rate)) in mixed
+            .into_iter()
+            .flat_map(|(x, outputs)| outputs.iter().map(move |output| (x, output)))
+        {
+            let p = ItemPort {
+                item: name.as_str(),
+                rate: *rate,
+                x: mixed_src_x,
+            };
             match self.transfer(&p) {
                 Ok(ts) if !ts.is_empty() && ts.len() <= 2 => resolved_mixed.push((name.clone(), ts)),
                 _ => {
@@ -351,7 +363,7 @@ impl<'a> ItemRouter<'a> {
                     dir: t.dir(),
                     has_west_anchor: w,
                     has_east_anchor: e,
-                    branch_x: mixed_src_x,
+                    branch_x: mixed_src_x.expect("mixed output has a source"),
                     is_branch_input: false,
                     is_overflow: t.is_overflow,
                 });
@@ -376,18 +388,24 @@ impl<'a> ItemRouter<'a> {
             }
         }
 
-        let min_px = input_ports.iter().map(|p| p.x).chain(std::iter::once(mixed_src_x)).min().unwrap();
-        let max_px = input_ports.iter().map(|p| p.x).chain(std::iter::once(mixed_src_x)).max().unwrap();
-        let x_left = (min_px - 1).max(self.prev_part_right + 2).max(2);
+        let terminal_xs = || ports.iter().map(|p| p.x).chain(mixed_src_x);
+        let min_px = terminal_xs().min().unwrap();
+        let max_px = terminal_xs().max().unwrap();
+        let x_left = (min_px - 1).max(self.prev_part_right + 1).max(2);
         let y_bot = local_top - 1;
-        if min_px <= x_left || !grid.is_free(mixed_src_x, y_bot) {
+        if min_px <= x_left || !terminal_xs().all(|x| grid.belt_tile_is_free(x, y_bot)) {
             self.flow = saved_flow;
             return Ok(None);
         }
 
-        // Check canonical relative-coordinate cache first (instant reuse for identical branches!).
-        let base_right = min_right_end.max(max_px + 2).max(x_left + 8);
-        let cache_key = if two_specs.is_empty() {
+        let base_right = if mixed.is_some() {
+            min_right_end.max(max_px + 2).max(x_left + 8)
+        } else {
+            (max_px + 2).max(x_left + 5)
+        };
+        let cache_key = if two_specs.is_empty()
+            && let Some(mixed_src_x) = mixed_src_x
+        {
             let mut rf_cols: Vec<i32> = fluid_columns
                 .iter()
                 .copied()
@@ -423,12 +441,12 @@ impl<'a> ItemRouter<'a> {
             let sp_ok = rel_sol.splitters.iter().all(|sp| {
                 let mut shifted = sp.clone();
                 shifted.x += x_left;
-                shifted.occupied_tiles().iter().all(|&(tx, ty)| grid.is_free(tx, ty))
+                shifted.occupied_tiles().iter().all(|&(tx, ty)| grid.belt_tile_is_free(tx, ty))
             });
             let nets_ok = sp_ok && rel_sol.nets.iter().all(|n| {
                 n.steps.iter().all(|st| match *st {
-                    crate::pathfinder::RouteStep::Surface { x, y, .. } => grid.is_free(x + x_left, y),
-                    crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, .. } => grid.is_free(x0 + x_left, y0) && grid.is_free(x1 + x_left, y1),
+                    crate::pathfinder::RouteStep::Surface { x, y, .. } => grid.belt_tile_is_free(x + x_left, y),
+                    crate::pathfinder::RouteStep::Underground { x0, y0, x1, y1, .. } => grid.belt_tile_is_free(x0 + x_left, y0) && grid.belt_tile_is_free(x1 + x_left, y1),
                 })
             });
             if nets_ok {
@@ -449,12 +467,17 @@ impl<'a> ItemRouter<'a> {
             Some(hit)
         } else {
             let mut found = None;
-            for extra_w in [0i32, 8, 16, 26, 36, 46] {
+            let widths: &[i32] = if mixed.is_some() {
+                &[0, 8, 16, 26, 36, 46]
+            } else {
+                &[0, 4, 8, 16]
+            };
+            for &extra_w in widths {
                 let x_right = base_right + extra_w;
                 let anchors_ok = all_active_tracks.iter().all(|&(t, w, e, _)| {
                     let yr = bus.item_row_y(t.physical_row);
-                    (!w || grid.is_free(x_left, yr)) && (!e || grid.is_free(x_right, yr))
-                }) && input_ports.iter().all(|p| grid.is_free(p.x, y_bot));
+                    (!w || grid.belt_tile_is_free(x_left, yr)) && (!e || grid.belt_tile_is_free(x_right, yr))
+                });
                 if !anchors_ok {
                     continue;
                 }
@@ -464,7 +487,7 @@ impl<'a> ItemRouter<'a> {
                     &single_specs,
                     &two_specs,
                     &dual_specs,
-                    Some((mixed_src_x, &filter_specs)),
+                    mixed_src_x.map(|x| (x, filter_specs.as_slice())),
                     &fluid_rows,
                     &pass_through_rows,
                     fluid_columns,
@@ -473,7 +496,7 @@ impl<'a> ItemRouter<'a> {
                     0,
                     y_bot,
                     y_bot,
-                    &parse_sig,
+                    super::parse_item_signal,
                 ) {
                     if let Some(k) = cache_key {
                         let rel_splitters = sol.splitters.iter().map(|sp| { let mut c = sp.clone(); c.x -= x_left; c }).collect();
@@ -523,7 +546,7 @@ impl<'a> ItemRouter<'a> {
                     }
                 }
                 self.prev_part_right = x_right;
-                return Ok(Some(x_right + 1));
+                return Ok(Some(min_right_end.max(x_right + 1)));
             }
         }
 
@@ -542,6 +565,20 @@ impl<'a> ItemRouter<'a> {
         right_end: i32,
         branch_idx: usize,
     ) -> Result<i32, LayoutError> {
+        if let Some(end) = self.try_connect_branch_free(
+            grid,
+            bus,
+            spec,
+            ports,
+            None,
+            fluid_columns,
+            local_top,
+            right_end,
+            branch_idx,
+        )? {
+            return Ok(end);
+        }
+
         let bus_top = bus.y_bus_end();
         let adapter = local_top != bus_top;
         let mut end = right_end;
@@ -557,7 +594,6 @@ impl<'a> ItemRouter<'a> {
         let mut jogged_ports: Vec<(&ItemPort, Vec<&BusTrack>, i32, i32)> = Vec::new();
         let mut used_direct_x: BTreeSet<i32> = BTreeSet::new();
         let mut used_row_xs: BTreeMap<usize, Vec<i32>> = BTreeMap::new();
-        let mut jog_idx = 0i32;
 
         // Items that are both consumed and produced by this same branch (catalyst self-loops
         // like Kovarex or Pentapod Egg) stay in the ordered adapter so feed stays East of tap.
@@ -567,222 +603,61 @@ impl<'a> ItemRouter<'a> {
                 self_loop_items.insert(p_in.item);
             }
         }
-        // Also collect free-placed 2-track splitters positioned right above `port.x` (no right-side exile!)
-        let mut free_splitters: Vec<(&ItemPort, Vec<&BusTrack>, i32, i32, crate::pathfinder::ChannelSplitter)> = Vec::new();
-        let mut reserved_sp_tiles: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
-
         for (port, tracks) in resolved {
-            let can_go_direct = tracks.len() == 1
+            let can_go_direct = !self.isolate_taps
+                && tracks.len() == 1
                 && !self_loop_items.contains(port.item)
                 && !used_direct_x.contains(&port.x)
                 && used_row_xs
                     .get(&tracks[0].physical_row)
-                    .is_none_or(|xs| xs.iter().all(|&ox| (ox - port.x).abs() >= 3));
-            if can_go_direct || !adapter {
-                if tracks.len() == 1 {
-                    used_direct_x.insert(port.x);
-                    used_row_xs
-                        .entry(tracks[0].physical_row)
-                        .or_default()
-                        .push(port.x);
-                    direct_ports.push((port, tracks[0]));
-                } else {
-                    let a = right_end + 5 + 8 * jog_idx;
-                    let row = bus_top + 5 + jog_idx * 3;
-                    jog_idx += 1;
-                    jogged_ports.push((port, tracks, a, row));
-                }
+                    .is_none_or(|xs| xs.iter().all(|&x| (x - port.x).abs() >= 3));
+            if can_go_direct || (!self.isolate_taps && !adapter && tracks.len() == 1) {
+                used_direct_x.insert(port.x);
+                used_row_xs
+                    .entry(tracks[0].physical_row)
+                    .or_default()
+                    .push(port.x);
+                direct_ports.push((port, tracks[0]));
             } else {
-                // For a 2-track merge/split port, try placing a free `ChannelSplitter` right near
-                // `port.x` inside the channel instead of exiling it to `right_end + 5 + 8 * k`!
-                let mut placed_free = false;
-                if tracks.len() == 2 && !self_loop_items.contains(port.item) && local_top >= bus_top + 5 {
-                    let tap0 = port.x;
-                    let t0_ok = !used_direct_x.contains(&tap0)
-                        && used_row_xs
-                            .get(&tracks[0].physical_row)
-                            .is_none_or(|xs| xs.iter().all(|&ox| (ox - tap0).abs() >= 3));
-                    let tap1_opt = if t0_ok {
-                        [3, -3, 2, -2, 4, -4, 5, -5, 6, -6].into_iter().map(|d| port.x + d).find(|&cand| {
-                            cand >= 2
-                                && !used_direct_x.contains(&cand)
-                                && !fluid_columns.contains(&cand)
-                                && ports.iter().all(|op| op.x == port.x || (op.x - cand).abs() >= 2)
-                                && used_row_xs
-                                    .get(&tracks[1].physical_row)
-                                    .is_none_or(|xs| xs.iter().all(|&ox| (ox - cand).abs() >= 3))
-                                && (tracks[0].physical_row != tracks[1].physical_row || (cand - tap0).abs() >= 3)
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some(tap1) = tap1_opt {
-                        let input = port.rate < 0.0;
-                        let dir = if input { Direction::South } else { Direction::North };
-                        let pref_y = bus_top + 1;
-                        if let Some((sx, sy)) = crate::pathfinder::find_free_splitter_spot(
-                            grid,
-                            dir,
-                            port.x,
-                            pref_y,
-                            (port.x - 3).max(2),
-                            port.x + 3,
-                            bus_top + 1,
-                            (local_top - 2).max(bus_top + 1),
-                            &reserved_sp_tiles,
-                            fluid_columns,
-                        ) {
-                            let priority = if input { "right" } else { "left" };
-                            let sp = crate::pathfinder::ChannelSplitter {
-                                x: sx,
-                                y: sy,
-                                dir,
-                                input_priority: Some(priority.into()),
-                                output_priority: Some(priority.into()),
-                                filter: None,
-                            };
-                            for &(tx, ty) in &sp.occupied_tiles() {
-                                reserved_sp_tiles.insert((tx, ty));
-                            }
-                            for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                                reserved_sp_tiles.insert((px, py));
-                            }
-                            used_direct_x.insert(tap0);
-                            used_direct_x.insert(tap1);
-                            used_row_xs.entry(tracks[0].physical_row).or_default().push(tap0);
-                            used_row_xs.entry(tracks[1].physical_row).or_default().push(tap1);
-                            free_splitters.push((port, tracks.clone(), tap0, tap1, sp));
-                            placed_free = true;
-                        }
-                    }
-                }
-                if !placed_free {
-                    let a = right_end + 5 + 8 * jog_idx;
-                    let row = bus_top + 5 + jog_idx * 3;
-                    jog_idx += 1;
-                    jogged_ports.push((port, tracks, a, row));
-                }
+                let slot = jogged_ports.len() as i32;
+                let x = right_end + 5 + 8 * slot;
+                let row = bus_top + FIRST_JOG_ROW + JOG_ROW_PITCH * slot;
+                jogged_ports.push((port, tracks, x, row));
             }
         }
 
-        // 0. Unified Partition-Level Free-Deformation Bus Router (when `!keep_bus_straight`):
-        //    Fixes ONLY the West/East partition boundary anchors and branch terminals; PathFinder
-        //    freely deforms active bus segments and places T-splitters inside `[x_left..=x_right]`!
-        if !self.keep_bus_straight
-            && !direct_ports.is_empty()
-            && free_splitters.is_empty()
-            && jogged_ports.is_empty()
-            && self_loop_items.is_empty()
-        {
-            let mut active_rows = BTreeSet::new();
-            let mut rows_unique = true;
-            for &(_, track) in &direct_ports {
-                if !active_rows.insert(track.physical_row) {
-                    rows_unique = false;
-                    break;
-                }
-            }
-            if rows_unique {
-                let min_px = direct_ports.iter().map(|(p, _)| p.x).min().unwrap();
-                let max_px = direct_ports.iter().map(|(p, _)| p.x).max().unwrap();
-                let x_left = (min_px - 1).max(self.prev_part_right + 2).max(2);
-                let x_right = (max_px + 1).max(x_left + 3);
-                let y_bot = local_top - 1;
-                if min_px > x_left && max_px < x_right && y_bot >= 1 {
-                    let mut specs = Vec::with_capacity(direct_ports.len());
-                    let mut anchors_free = true;
-                    for &(port, track) in &direct_ports {
-                        let y_row = bus.item_row_y(track.physical_row);
-                        let dir = track.dir();
-                        let is_in = port.rate < 0.0;
-                        let (has_west, has_east) = if dir == Direction::East {
-                            let w = self.track_has_flow.get(&track.track_id).copied().unwrap_or(true);
-                            let e = track.is_overflow
-                                || (track.end_cut > branch_idx + 1)
-                                || (track.end_cut >= self.num_branches && self.east_export_items.contains(&track.resource));
-                            (w, e)
-                        } else {
-                            let w = track.start_cut < branch_idx || track.start_cut == 0;
-                            let e = track.end_cut > branch_idx + 1;
-                            (w, e)
-                        };
-                        if (has_west && !grid.is_free(x_left, y_row))
-                            || (has_east && !grid.is_free(x_right, y_row))
-                            || !grid.is_free(port.x, y_bot)
-                        {
-                            anchors_free = false;
-                            break;
-                        }
-                        specs.push(crate::pathfinder::PartitionBusTrackSpec {
-                            y_row,
-                            dir,
-                            has_west_anchor: has_west,
-                            has_east_anchor: has_east,
-                            branch_x: port.x,
-                            is_branch_input: is_in,
-                            is_overflow: track.is_overflow,
-                        });
-                    }
-                    if anchors_free {
-                        let mut protected_rows: Vec<i32> = bus.fluid_row_ys().to_vec();
-                        for t in self.all_tracks {
-                            if !active_rows.contains(&t.physical_row) {
-                                let crosses = t.start_cut <= branch_idx
-                                    && (t.end_cut > branch_idx
-                                        || t.is_overflow
-                                        || (t.end_cut >= self.num_branches && self.east_export_items.contains(&t.resource)));
-                                if crosses {
-                                    protected_rows.push(bus.item_row_y(t.physical_row));
-                                }
-                            }
-                        }
-                        if let Some(sol) = crate::pathfinder::route_partition_bus_compact(
-                            grid,
-                            spec,
-                            &specs,
-                            &protected_rows,
-                            fluid_columns,
-                            x_left,
-                            x_right,
-                            0,
-                            y_bot,
-                            y_bot,
-                        ) {
-                            crate::pathfinder::emit_channel_splitters(grid, spec, &sol.splitters)?;
-                            crate::pathfinder::emit_routed_nets(grid, spec, &sol.nets)?;
-                            for ((port, track), sp) in direct_ports.iter().zip(specs.iter()) {
-                                bus.mark_partition_routed(track, x_left, x_right, sp.has_west_anchor, sp.has_east_anchor);
-                                if port.rate > 0.0 {
-                                    self.track_has_flow.insert(track.track_id, true);
-                                }
-                            }
-                            self.prev_part_right = x_right;
-                            return Ok(end.max(x_right + 1));
-                        }
-                    }
-                }
-            }
+        if !adapter && !jogged_ports.is_empty() {
+            return Err(LayoutError::RoutingChannel {
+                branch: branch_idx,
+                height: 6,
+            });
         }
 
-        // 1. Tap/feed all direct single-track ports right at `port.x`, plus free-placed 2-track splitters!
+        let mut last_input_x = BTreeMap::<usize, i32>::new();
         for &(port, track) in &direct_ports {
             if port.rate < 0.0 {
-                let is_last = track.end_cut == branch_idx + 1;
-                self.tap_or_direct(bus, grid, track, port.x, is_last)?;
+                last_input_x
+                    .entry(track.track_id)
+                    .and_modify(|x| *x = (*x).max(port.x))
+                    .or_insert(port.x);
+            }
+        }
+        for (port, tracks, x, _) in &jogged_ports {
+            if port.rate < 0.0 {
+                for (lane, track) in tracks.iter().enumerate() {
+                    last_input_x.insert(track.track_id, x + lane as i32 * 4);
+                }
+            }
+        }
+        let is_last_input = |track: &BusTrack, x| {
+            track.end_cut == branch_idx + 1 && last_input_x.get(&track.track_id) == Some(&x)
+        };
+        for &(port, track) in &direct_ports {
+            if port.rate < 0.0 {
+                self.tap_or_direct(bus, grid, track, port.x, is_last_input(track, port.x))?;
             } else {
                 self.feed_or_direct(bus, grid, track, port.x)?;
             }
-        }
-        for (port, tracks, tap0, tap1, sp) in &free_splitters {
-            if port.rate < 0.0 {
-                self.tap_or_direct(bus, grid, tracks[0], *tap0, tracks[0].end_cut == branch_idx + 1)?;
-                self.tap_or_direct(bus, grid, tracks[1], *tap1, tracks[1].end_cut == branch_idx + 1)?;
-            } else {
-                self.feed_or_direct(bus, grid, tracks[0], *tap0)?;
-                self.feed_or_direct(bus, grid, tracks[1], *tap1)?;
-            }
-            crate::pathfinder::emit_channel_splitters(grid, spec, std::slice::from_ref(sp))?;
-            end = end.max(*tap1 + 2).max(sp.x + 2);
         }
 
         // 2. Tap/feed & place 2-track splitter headers for jogged ports.
@@ -791,7 +666,7 @@ impl<'a> ItemRouter<'a> {
             for (j, track) in tracks.iter().enumerate() {
                 let x = *a + j as i32 * 4;
                 if input {
-                    self.tap_or_direct(bus, grid, track, x, track.end_cut == branch_idx + 1)?;
+                    self.tap_or_direct(bus, grid, track, x, is_last_input(track, x))?;
                 } else {
                     self.feed_or_direct(bus, grid, track, x)?;
                 }
@@ -815,6 +690,9 @@ impl<'a> ItemRouter<'a> {
                     e.output_priority = Some(priority.into());
                     e.input_priority = Some(priority.into());
                 })?;
+                if input {
+                    grid.reserve_unused_outlet(*a + 1, bus_top + 3);
+                }
             } else {
                 grid.place_belt_spec(spec, *a, bus_top + 2, dir)?;
             }
@@ -846,55 +724,6 @@ impl<'a> ItemRouter<'a> {
                     });
                 }
             }
-            for (port, _, tap0, tap1, sp) in &free_splitters {
-                let in_pins = sp.input_pins();
-                let out_pins = sp.output_pins();
-                x_min = x_min.min(port.x).min(*tap0).min(*tap1).min(sp.x);
-                x_max = x_max.max(port.x).max(*tap0).max(*tap1).max(sp.x + 1);
-                if port.rate < 0.0 {
-                    // South-facing merge splitter: bus taps (tap0, tap1) -> splitter inputs (right=priority, left=secondary),
-                    // splitter right (priority) output -> branch port!
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: (*tap0, bus_top),
-                        start_dir: Direction::South,
-                        end: in_pins[1], // right input (x = sp.x)
-                        end_dir: Direction::South,
-                    });
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: (*tap1, bus_top),
-                        start_dir: Direction::South,
-                        end: in_pins[0], // left input (x = sp.x + 1)
-                        end_dir: Direction::South,
-                    });
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: out_pins[1], // right output (x = sp.x)
-                        start_dir: Direction::South,
-                        end: (port.x, local_top - 1),
-                        end_dir: Direction::South,
-                    });
-                } else {
-                    // North-facing split splitter: branch port -> splitter left (priority) input,
-                    // splitter outputs (left=priority -> tap0, right=overflow -> tap1)!
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: (port.x, local_top - 1),
-                        start_dir: Direction::North,
-                        end: in_pins[0], // left input (x = sp.x)
-                        end_dir: Direction::North,
-                    });
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: out_pins[0], // left output (x = sp.x)
-                        start_dir: Direction::North,
-                        end: (*tap0, bus_top),
-                        end_dir: Direction::North,
-                    });
-                    pf_nets.push(crate::pathfinder::ChannelNet {
-                        start: out_pins[1], // right output (x = sp.x + 1)
-                        start_dir: Direction::North,
-                        end: (*tap1, bus_top),
-                        end_dir: Direction::North,
-                    });
-                }
-            }
             for (port, _, a, _) in &jogged_ports {
                 x_min = x_min.min(port.x).min(*a);
                 x_max = x_max.max(port.x).max(*a);
@@ -915,7 +744,7 @@ impl<'a> ItemRouter<'a> {
                 }
             }
 
-            let pf_routed = if !pf_nets.is_empty() && local_top > bus_top + 3 {
+            let pf_routed = if !self.isolate_taps && !pf_nets.is_empty() && local_top > bus_top + 3 {
                 let bx0 = x_min - 1;
                 let bx1 = x_max + 1;
                 let by0 = bus_top;
@@ -923,7 +752,7 @@ impl<'a> ItemRouter<'a> {
                 let mut rel_blocked = Vec::new();
                 for y in by0..=by1 {
                     for x in bx0..=bx1 {
-                        if !grid.is_free(x, y) {
+                        if !grid.belt_tile_is_free(x, y) {
                             rel_blocked.push((x - bx0, y - by0));
                         }
                     }
@@ -1034,37 +863,51 @@ impl<'a> ItemRouter<'a> {
             if let Some(routed) = pf_routed {
                 crate::pathfinder::emit_routed_nets(grid, spec, &routed)?;
             } else {
-                // Deterministic fallback: lay horizontal jog rows + vertical underground risers.
+                if let Some((_, _, _, last_row)) = jogged_ports.last()
+                    && *last_row >= local_top
+                {
+                    return Err(LayoutError::RoutingChannel {
+                        branch: branch_idx,
+                        height: *last_row - bus_top + 1,
+                    });
+                }
+                // Fall back to fixed jog rows, with vertical belts crossing underneath.
                 for (port, _, a, row) in &jogged_ports {
                     let input = port.rate < 0.0;
-                    let dir = if input { Direction::South } else { Direction::North };
-                    let horizontal = if input { Direction::West } else { Direction::East };
-                    for x in port.x..=*a {
-                        let turns = if input { x == port.x } else { x == *a };
-                        grid.place_belt_spec(spec, x, *row, if turns { dir } else { horizontal })?;
-                    }
+                    let dir = if input {
+                        Direction::South
+                    } else {
+                        Direction::North
+                    };
+                    let horizontal = if input {
+                        Direction::West
+                    } else {
+                        Direction::East
+                    };
+                    let (start, end, corner) = if input {
+                        (port.x + 1, *a + 1, port.x)
+                    } else {
+                        (port.x, *a, *a)
+                    };
+                    place_straight_belts(grid, spec, |x| (x, *row), start, end, horizontal)?;
+                    grid.place_belt_spec(spec, corner, *row, dir)?;
                 }
                 for &(port, _) in &direct_ports {
-                    let dir = if port.rate < 0.0 { Direction::South } else { Direction::North };
-                    vertical_belts(grid, spec, port.x, bus_top, local_top, dir)?;
+                    let dir = if port.rate < 0.0 {
+                        Direction::South
+                    } else {
+                        Direction::North
+                    };
+                    place_straight_belts(grid, spec, |y| (port.x, y), bus_top, local_top, dir)?;
                 }
                 for (port, _, a, row) in &jogged_ports {
-                    let dir = if port.rate < 0.0 { Direction::South } else { Direction::North };
-                    vertical_belts(grid, spec, *a, bus_top + 3, *row, dir)?;
-                    vertical_belts(grid, spec, port.x, *row + 1, local_top, dir)?;
-                }
-            }
-            for &x in fluid_columns {
-                let mut y = bus_top + 1;
-                while y <= local_top {
-                    if !grid.is_free(x, y + 1) && y < local_top {
-                        grid.place_pipe_to_ground(x, y, Direction::North)?;
-                        grid.place_pipe_to_ground(x, y + 2, Direction::South)?;
-                        y += 3;
+                    let dir = if port.rate < 0.0 {
+                        Direction::South
                     } else {
-                        grid.place_pipe(x, y)?;
-                        y += 1;
-                    }
+                        Direction::North
+                    };
+                    place_straight_belts(grid, spec, |y| (*a, y), bus_top + 3, *row, dir)?;
+                    place_straight_belts(grid, spec, |y| (port.x, y), *row + 1, local_top, dir)?;
                 }
             }
         }
@@ -1073,27 +916,42 @@ impl<'a> ItemRouter<'a> {
     }
 }
 
-fn vertical_belts(
+fn place_straight_belts(
     grid: &mut GridBuilder,
     spec: &BeltSpec,
-    x: i32,
-    mut y: i32,
+    tile: impl Fn(i32) -> (i32, i32),
+    mut pos: i32,
     end: i32,
     dir: Direction,
 ) -> Result<(), LayoutError> {
-    let (top, bottom) = if dir == Direction::South {
+    let (first, second) = if matches!(dir, Direction::East | Direction::South) {
         ("input", "output")
     } else {
         ("output", "input")
     };
-    while y < end {
-        if y + 1 < end && !grid.is_free(x, y + 1) {
-            grid.place_underground_spec(spec, x, y, dir, top)?;
-            grid.place_underground_spec(spec, x, y + 2, dir, bottom)?;
-            y += 3;
+    let is_free = |grid: &GridBuilder, pos| {
+        let (x, y) = tile(pos);
+        grid.belt_tile_is_free(x, y)
+    };
+    while pos < end {
+        let (x, y) = tile(pos);
+        if pos + 1 < end && !is_free(grid, pos + 1) {
+            let landing = (pos + 2..end).find(|&p| is_free(grid, p));
+            let required = landing.unwrap_or(end) - pos;
+            let available = spec.max_underground_span();
+            let Some(landing) = landing.filter(|_| required <= available) else {
+                return Err(LayoutError::UndergroundBeltSpan {
+                    required,
+                    available,
+                });
+            };
+            let (lx, ly) = tile(landing);
+            grid.place_underground_spec(spec, x, y, dir, first)?;
+            grid.place_underground_spec(spec, lx, ly, dir, second)?;
+            pos = landing + 1;
         } else {
             grid.place_belt_spec(spec, x, y, dir)?;
-            y += 1;
+            pos += 1;
         }
     }
     Ok(())

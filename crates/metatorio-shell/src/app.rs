@@ -3395,6 +3395,9 @@ pub async fn generate_factory_blueprint(
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
+        if let Some(reason) = &generated.layout_report.routing_fallback {
+            warnings.push(format!("原布局未通过传送带布线检查，已改用通过校验的保守布线：{reason}"));
+        }
         if !generated.plan.overflow_items.is_empty() || !generated.plan.overflow_fluids.is_empty() {
             warnings.push(format!(
                 "含溢流出口：{} 种物品、{} 种流体",

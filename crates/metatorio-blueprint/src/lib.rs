@@ -77,13 +77,6 @@ pub fn build_factory_blueprint(
     let (mut blueprint, mut layout_report) =
         generate_main_bus_blueprint(&plan, fluid_ports, options)
             .map_err(BlueprintPipelineError::Layout)?;
-    let verification = verify::verify_layout(
-        &blueprint,
-        options,
-        Some((&plan, &layout_report)),
-        Some(fluid_ports),
-        Some(store),
-    );
     if options.include_port_labels || options.include_sandbox_io {
         let catalog = LogisticsCatalog::from_store(store, fluid_ports, None);
         sandbox_io::attach_port_helpers(
@@ -94,6 +87,18 @@ pub fn build_factory_blueprint(
             Some(&catalog),
             options,
         );
+    }
+    let verification = verify::verify_layout(
+        &blueprint,
+        options,
+        Some((&plan, &layout_report)),
+        Some(fluid_ports),
+        Some(store),
+    );
+    if !verification.item_transport_errors.is_empty() {
+        return Err(BlueprintPipelineError::Layout(LayoutError::ItemTopology(
+            topology::describe_item_transport_errors(&verification.item_transport_errors),
+        )));
     }
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;

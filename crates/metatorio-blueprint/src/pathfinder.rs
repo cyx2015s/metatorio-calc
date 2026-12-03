@@ -10,7 +10,7 @@
 //!   conflicting nets until 0 surface and 0 underground-span conflicts remain.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crate::bus_fabric::BeltSpec;
 use crate::layout::{GridBuilder, LayoutError};
@@ -50,6 +50,53 @@ pub(crate) enum RouteStep {
 #[derive(Debug, Clone)]
 pub(crate) struct RoutedNet {
     pub steps: Vec<RouteStep>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BeltMouth {
+    Surface,
+    Input,
+    Output,
+}
+
+fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i32))> {
+    let mut tiles = HashMap::new();
+    for (net, route) in routes.iter().enumerate() {
+        let Some(route) = route else { continue };
+        for &step in &route.steps {
+            match step {
+                RouteStep::Surface { x, y, dir } => {
+                    tiles.insert((x, y), (net, dir, BeltMouth::Surface));
+                }
+                RouteStep::Underground {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    dir,
+                } => {
+                    tiles.insert((x0, y0), (net, dir, BeltMouth::Input));
+                    tiles.insert((x1, y1), (net, dir, BeltMouth::Output));
+                }
+            }
+        }
+    }
+    let mut contacts = Vec::new();
+    for (&(x, y), &(source, dir, mouth)) in &tiles {
+        if mouth == BeltMouth::Input {
+            continue;
+        }
+        let (dx, dy) = dir.delta();
+        let target = (x + dx, y + dy);
+        if let Some(&(dest, facing, target_mouth)) = tiles.get(&target)
+            && source != dest
+            && dir != facing.opposite()
+            && (target_mouth != BeltMouth::Output || dir != facing)
+        {
+            contacts.push((source, dest, target));
+        }
+    }
+    contacts
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -116,6 +163,30 @@ pub(crate) fn route_channel_nets(
     y_min: i32,
     y_max: i32,
 ) -> Option<Vec<RoutedNet>> {
+    route_channel_nets_guarded(
+        grid,
+        spec,
+        nets,
+        fluid_columns,
+        &[],
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+    )
+}
+
+pub(crate) fn route_channel_nets_guarded(
+    grid: &GridBuilder,
+    spec: &BeltSpec,
+    nets: &[ChannelNet],
+    fluid_columns: &[i32],
+    no_surface_rows: &[i32],
+    x_min: i32,
+    x_max: i32,
+    y_min: i32,
+    y_max: i32,
+) -> Option<Vec<RoutedNet>> {
     if nets.is_empty() {
         return Some(Vec::new());
     }
@@ -132,13 +203,17 @@ pub(crate) fn route_channel_nets(
     let mut blocked = vec![false; w * h];
     for y in y_min..=y_max {
         for x in x_min..=x_max {
-            if !grid.is_free(x, y) {
+            if !grid.belt_tile_is_free(x, y) {
                 blocked[idx_of(x, y)] = true;
             }
         }
     }
-    // Verify all net start/end terminals are inside bounds and free.
+    // Distinct nets may not share belt terminals.
+    let mut terminals = HashSet::new();
     for net in nets {
+        if !terminals.insert(net.start) || (net.end != net.start && !terminals.insert(net.end)) {
+            return None;
+        }
         if !in_bounds(net.start.0, net.start.1) || !in_bounds(net.end.0, net.end.1) {
             return None;
         }
@@ -148,9 +223,10 @@ pub(crate) fn route_channel_nets(
     }
 
     let fluid_col_set: HashSet<i32> = fluid_columns.iter().copied().collect();
+    let no_surf_set: HashSet<i32> = no_surface_rows.iter().copied().collect();
     // Fluid columns prefer underground belt crossings so the vertical pipe never gets pinched by
     // two adjacent horizontal belts (adding a small soft penalty on surface tiles in fluid columns).
-    let max_jump = (spec.max_underground_gap + 1).max(2);
+    let max_jump = spec.max_underground_span();
 
     // Congestion tables: surface tile occupancy + horizontal/vertical underground span occupancy.
     let n_cells = w * h;
@@ -259,12 +335,13 @@ pub(crate) fn route_channel_nets(
     let mut present_factor = 0.5f64;
 
     let max_iters = if nets.len() > 20 { 200 } else { MAX_ITERS };
+    let mut contacted = vec![false; nets.len()];
     for iter in 0..max_iters {
         let mut any_rerouted = false;
         for &net_i in &order {
             if iter > 0 {
                 if let Some(ref r) = routes[net_i] {
-                    if !route_has_conflict(r, &surf_occ, &ugh_occ, &ugv_occ) {
+                    if !contacted[net_i] && !route_has_conflict(r, &surf_occ, &ugh_occ, &ugv_occ) {
                         continue;
                     }
                     apply_route(r, -1, &mut surf_occ, &mut ugh_occ, &mut ugv_occ);
@@ -324,7 +401,7 @@ pub(crate) fn route_channel_nets(
                         continue;
                     }
                     let ni = idx_of(nx, ny);
-                    if blocked[ni] {
+                    if blocked[ni] || (no_surf_set.contains(&ny) && (nx, ny) != net.end) {
                         continue;
                     }
                     // On a fluid column, avoid placing a surface belt right next to another occupied row.
@@ -397,7 +474,7 @@ pub(crate) fn route_channel_nets(
                             break;
                         }
                         let ei = idx_of(ex, ey);
-                        if blocked[ei] {
+                        if blocked[ei] || (no_surf_set.contains(&ey) && (ex, ey) != net.end) {
                             continue;
                         }
                         let end_span = if span_occ[ei] > 0 {
@@ -417,7 +494,10 @@ pub(crate) fn route_channel_nets(
                         } else {
                             let ax = ex + dx;
                             let ay = ey + dy;
-                            if !in_bounds(ax, ay) || blocked[idx_of(ax, ay)] {
+                            if !in_bounds(ax, ay)
+                                || blocked[idx_of(ax, ay)]
+                                || (no_surf_set.contains(&ay) && (ax, ay) != net.end)
+                            {
                                 continue;
                             }
                             let ai = idx_of(ax, ay);
@@ -511,6 +591,13 @@ pub(crate) fn route_channel_nets(
                     break;
                 }
             }
+        }
+        contacted.fill(false);
+        for (source, target, (x, y)) in crossing_contacts(&routes) {
+            contacted[source] = true;
+            contacted[target] = true;
+            surf_hist[idx_of(x, y)] += 1.2;
+            conflicts += 1;
         }
         if conflicts == 0 && !pinch {
             let out: Option<Vec<RoutedNet>> = routes.into_iter().collect();
@@ -626,7 +713,7 @@ pub(crate) fn find_free_splitter_spot(
             let tiles = cand.occupied_tiles();
             if tiles
                 .iter()
-                .any(|&(tx, ty)| !grid.is_free(tx, ty) || reserved.contains(&(tx, ty)) || fluid_set.contains(&tx))
+                .any(|&(tx, ty)| !grid.belt_tile_is_free(tx, ty) || reserved.contains(&(tx, ty)) || fluid_set.contains(&tx))
             {
                 continue;
             }
@@ -635,7 +722,7 @@ pub(crate) fn find_free_splitter_spot(
                 .input_pins()
                 .iter()
                 .chain(cand.output_pins().iter())
-                .all(|&(px, py)| py >= 0 && !fluid_set.contains(&px) && grid.is_free(px, py) && !reserved.contains(&(px, py)));
+                .all(|&(px, py)| py >= 0 && !fluid_set.contains(&px) && grid.belt_tile_is_free(px, py) && !reserved.contains(&(px, py)));
             if !pins_ok {
                 continue;
             }
@@ -703,7 +790,7 @@ pub(crate) fn place_2d_filter_tree(
     //   filtered exits at `base_x + slot * 4 - 1` (`..., 11, 7, 3`), final unfiltered at `base_x - 1`!
     // All `k` exits sit at exact 2-tile uniform spacing (`-1, 1, 3, 5, ...`) with ZERO splitter collisions!
     let y_top = y_sort;
-    let y_bot = y_sort + 3;
+    let y_bot = y_sort + 4;
     let base_x = start_x + 2;
 
     // Entry belt from `start_x` to `base_x - 1` along `y_bot + 1` (East).
@@ -771,8 +858,10 @@ pub(crate) fn place_2d_filter_tree(
     }
 
     // Place Row 2 unfiltered remainder belts along `y_top + 1` (West).
-    // Final unfiltered item exits West past the last Row 2 splitter and turns North at `base_x - 1`!
-    let final_col = base_x - 1;
+    // An odd item count uses the leftmost splitter in both rows. Leave distinct
+    // columns for its filtered output and the final remainder.
+    let last_splitter_x = base_x + (half as i32 - rem as i32 + 1) * 4;
+    let final_col = (base_x - 1).min(last_splitter_x - 3);
     for j in 0..(rem.saturating_sub(1)) {
         let slot = (half as i32) - 1 - (j as i32);
         let sx = base_x + slot * 4;
@@ -798,19 +887,27 @@ pub(crate) fn place_2d_filter_tree(
     for &(_, _, col) in &row1_exits {
         x_min = x_min.min(col);
         x_max = x_max.max(col);
+        // Row 1 splitters face East -> output enters `(col, y_bot)` moving East!
+        // PathFinder MUST place a North surface corner belt at `(col, y_bot)` before diving underground!
         pf_nets.push(ChannelNet {
             start: (col, y_bot),
-            start_dir: Direction::North,
+            start_dir: Direction::East,
             end: (col, y_bus_end),
             end_dir: Direction::North,
         });
     }
-    for &(_, _, col) in &row2_exits {
+    for (idx_r2, &(_, _, col)) in row2_exits.iter().enumerate() {
         x_min = x_min.min(col);
         x_max = x_max.max(col);
+        // Row 2 splitters face West (except the final unfiltered belt which already turns North at `y_top + 1`).
+        let s_dir = if idx_r2 + 1 == row2_exits.len() {
+            Direction::North
+        } else {
+            Direction::West
+        };
         pf_nets.push(ChannelNet {
             start: (col, y_top),
-            start_dir: Direction::North,
+            start_dir: s_dir,
             end: (col, y_bus_end),
             end_dir: Direction::North,
         });
@@ -826,7 +923,7 @@ pub(crate) fn place_2d_filter_tree(
         y_bus_end,
         y_bot,
     )
-    .ok_or_else(|| LayoutError::ItemTrackCapacity("2d_filter_tree_pathfinder".to_string()))?;
+    .ok_or(LayoutError::FilterTreeRouting)?;
     emit_routed_nets(grid, spec, &routed)?;
 
     let mut ports_out = Vec::with_capacity(k);
@@ -870,6 +967,7 @@ pub(crate) struct PartitionBusSolution {
 /// direct-termination tracks, freely optimizes T-splitter positions on pass-through tracks,
 /// keeps `protected_rows` (pass-through bus lanes & fluid rows) clear for underground hops,
 /// and iteratively shrinks vertical routing height to find the most compact collision-free layout!
+#[allow(dead_code)]
 pub(crate) fn route_partition_bus_compact(
     grid: &GridBuilder,
     spec: &BeltSpec,
@@ -906,7 +1004,7 @@ pub(crate) fn route_partition_bus_compact(
         for y in y_bus_top..=y_bot {
             let is_prot = protected_set.contains(&y);
             for x in x_left..=x_right {
-                if !grid.is_free(x, y) || (is_prot && !reserved.contains(&(x, y))) {
+                if !grid.belt_tile_is_free(x, y) || (is_prot && !reserved.contains(&(x, y))) {
                     let _ = scratch.place_pipe(x, y);
                 }
             }
@@ -1195,7 +1293,7 @@ pub(crate) fn solve_free_partition(
             let is_fluid = fluid_row_set.contains(&y);
             let is_pass = pass_row_set.contains(&y);
             for x in x_left..=x_right {
-                if !grid.is_free(x, y) || (is_fluid && !reserved.contains(&(x, y))) {
+                if !grid.belt_tile_is_free(x, y) || (is_fluid && !reserved.contains(&(x, y))) {
                     let _ = scratch.place_pipe(x, y);
                     let _ = scratch_route.place_pipe(x, y);
                 } else if is_pass && !reserved.contains(&(x, y)) {
@@ -1715,11 +1813,20 @@ pub(crate) fn solve_free_partition(
         if emit_channel_splitters(&mut scratch_route, spec, &splitters).is_err() {
             continue;
         }
-        if let Some(mut routed) = route_channel_nets(
+        // An unused priority-splitter outlet can still spill when its priority
+        // lane backs up. Leave its mouth empty instead of routing another net there.
+        let connected_outlets: HashSet<_> = nets.iter().map(|net| net.start).collect();
+        for (x, y) in splitters.iter().flat_map(ChannelSplitter::output_pins) {
+            if !connected_outlets.contains(&(x, y)) && scratch_route.is_free(x, y) {
+                scratch_route.place_pipe(x, y).ok()?;
+            }
+        }
+        if let Some(mut routed) = route_channel_nets_guarded(
             &scratch_route,
             spec,
             &nets,
             fluid_columns,
+            pass_through_rows,
             x_in_l,
             x_in_r,
             y_bus_top,

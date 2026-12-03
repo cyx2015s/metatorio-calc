@@ -2,7 +2,7 @@
 use crate::fluid_ports::{external_pipe_tile_mirrored, rotate_offset};
 use crate::schema::{BlueprintEntity, Direction};
 use crate::{Blueprint, BusPlan, FluidPortRegistry, LayoutOptions};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 pub(crate) type Tile = (i32, i32);
 pub(crate) fn dir(e: &BlueprintEntity) -> Direction {
@@ -203,7 +203,7 @@ struct Network {
     ordinary_belts: HashSet<u32>,
     ordinary_pipes: HashSet<u32>,
 }
-fn split_half(e: &BlueprintEntity, (x, y): Tile) -> u16 {
+pub(crate) fn split_half(e: &BlueprintEntity, (x, y): Tile) -> u16 {
     let (dx, dy) = dir(e).delta();
     let lateral = (x as f64 + 0.5 - e.position.x) * (-dy as f64)
         + (y as f64 + 0.5 - e.position.y) * dx as f64;
@@ -385,6 +385,299 @@ fn network(
         ordinary_belts,
         ordinary_pipes,
     })
+}
+
+fn item_matches(item: &str, name: &str, quality: Option<&str>) -> bool {
+    let (item_name, item_quality) = item.split_once('@').unwrap_or((item, "normal"));
+    item_name == name && item_quality == quality.unwrap_or("normal")
+}
+
+#[derive(Default)]
+struct ItemTerminals {
+    sources: Vec<u32>,
+    producers: Vec<u32>,
+    consumers: Vec<u32>,
+    exports: Vec<u32>,
+}
+
+pub(crate) fn verify_item_transport(
+    bp: &Blueprint,
+    plan: &BusPlan,
+    layout: &crate::LayoutReport,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> Vec<String> {
+    let geometry = Geometry::new(plan, options);
+    let network = match network(bp, &geometry, ports, options) {
+        Ok(network) => network,
+        Err(error) => return vec![error],
+    };
+    let spec = options.effective_belt_spec();
+    let by_id: HashMap<_, _> = bp
+        .entities
+        .iter()
+        .map(|entity| (entity.entity_number, entity))
+        .collect();
+    let mut branch_types = HashMap::<&str, Vec<_>>::new();
+    for (summary, branch) in layout.branch_layouts.iter().zip(&plan.branches) {
+        branch_types
+            .entry(branch.machine.as_str())
+            .or_default()
+            .push((summary, branch));
+    }
+    let mut belt_tiles = HashMap::new();
+    let mut machines = HashMap::new();
+    let mut items = BTreeMap::<&str, ItemTerminals>::new();
+    for entity in &bp.entities {
+        let id = entity.entity_number;
+        if belt(entity, &spec) {
+            let (x, y, w, h) = geometry.rect(entity);
+            for tx in x..x + w {
+                for ty in y..y + h {
+                    belt_tiles.insert((tx, ty), entity);
+                }
+            }
+            continue;
+        }
+        let Some(branches) = branch_types.get(entity.name.as_str()) else {
+            continue;
+        };
+        let branch = branches.iter().find_map(|&(summary, branch)| {
+            (summary.rotated == (entity.position.y < -1.0)
+                && entity.position.x >= f64::from(summary.x_start)
+                && entity.position.x < f64::from(summary.x_end + 1)
+                && entity
+                    .recipe
+                    .as_ref()
+                    .is_none_or(|recipe| recipe == &branch.recipe))
+            .then_some(branch)
+        });
+        if let Some(branch) = branch {
+            machines.insert(id, branch);
+            for (item, rate) in &branch.item_inputs {
+                if *rate > 1e-6 {
+                    items.entry(item).or_default().consumers.push(id);
+                }
+            }
+            for (item, rate) in &branch.item_outputs {
+                if *rate > 1e-6 {
+                    items.entry(item).or_default().producers.push(id);
+                }
+            }
+        }
+    }
+
+    let external: HashSet<_> = plan
+        .external_items
+        .iter()
+        .filter(|(_, rate)| *rate > 1e-6)
+        .map(|(item, _)| item.as_str())
+        .collect();
+    let exported: HashSet<_> = plan
+        .target_outputs
+        .iter()
+        .chain(&plan.overflow_items)
+        .chain(&plan.terrain_demand_items)
+        .filter(|(item, rate)| *rate > 1e-6 && !item.starts_with("fluid:"))
+        .map(|(item, _)| item.as_str())
+        .collect();
+    let mut errors = Vec::new();
+    let mut bus_ownership = HashMap::<u32, Vec<(u16, &str)>>::new();
+    for lane in &layout.bus_item_lanes {
+        let item = lane.item.as_str();
+        for &(id, half) in &lane.belt_checkpoints {
+            if by_id.contains_key(&id) {
+                bus_ownership.entry(id).or_default().push((half, item));
+            }
+        }
+        let Some((&start, &end)) = lane.path.first().zip(lane.path.last()) else {
+            continue;
+        };
+        let track = plan.bus_opt.item_tracks.get(lane.lane_index);
+        let source =
+            lane.direction == Direction::East.as_u8() && start.0 == 0 && external.contains(item);
+        let export = lane.direction == Direction::East.as_u8()
+            && exported.contains(item)
+            && track.is_some_and(|track| track.is_overflow || track.end_cut >= plan.branches.len());
+        for (tile, required) in [(start, source), (end, export)] {
+            if let Some(&entity) = belt_tiles.get(&tile) {
+                if start != end || required {
+                    bus_ownership
+                        .entry(entity.entity_number)
+                        .or_default()
+                        .push((split_half(entity, tile), item));
+                }
+            } else if required {
+                errors.push(format!("missing belt terminal for {item} at {tile:?}"));
+            }
+        }
+        if source && let Some(entity) = belt_tiles.get(&start) {
+            items
+                .entry(item)
+                .or_default()
+                .sources
+                .push(entity.entity_number);
+        }
+        if export && let Some(entity) = belt_tiles.get(&end) {
+            items
+                .entry(item)
+                .or_default()
+                .exports
+                .push(entity.entity_number);
+        }
+    }
+
+    for &item in &exported {
+        if items.get(item).is_none_or(|terminals| terminals.exports.is_empty()) {
+            errors.push(format!("missing bus export for {item}"));
+        }
+    }
+
+    let mut outgoing = HashMap::<u32, Vec<Edge>>::new();
+    let mut incoming = HashMap::<u32, Vec<Edge>>::new();
+    for &(from, to) in &network.belts.edges {
+        outgoing.entry(from.0).or_default().push((from, to));
+        incoming.entry(to.0).or_default().push((from, to));
+    }
+    for (item, terminals) in items {
+        let allows = |from: Port, to: Port| {
+            let emitter = by_id[&from.0];
+            if let Some(filter) = &emitter.filter
+                && let Some(priority) = emitter.output_priority.as_deref()
+                && matches!(priority, "left" | "right")
+            {
+                let filtered_side = u16::from(priority == "right");
+                if (from.1 == filtered_side)
+                    != item_matches(item, &filter.name, filter.quality.as_deref())
+                {
+                    return false;
+                }
+            }
+            let receiver = by_id[&to.0];
+            receiver.use_filters != Some(true)
+                || receiver
+                    .filters
+                    .iter()
+                    .any(|filter| item_matches(item, &filter.name, filter.quality.as_deref()))
+        };
+        let mut delivered = HashSet::new();
+        let mut forward = HashSet::new();
+        let mut entered_wrong_bus = HashSet::new();
+        let mut queue: VecDeque<_> = terminals
+            .sources
+            .iter()
+            .chain(&terminals.producers)
+            .copied()
+            .collect();
+        while let Some(id) = queue.pop_front() {
+            if !forward.insert(id) {
+                continue;
+            }
+            for &(from, to) in outgoing.get(&id).into_iter().flatten() {
+                if !allows(from, to) {
+                    continue;
+                }
+                if let Some(branch) = machines.get(&to.0) {
+                    if delivered.insert(to.0)
+                        && !branch
+                            .item_inputs
+                            .iter()
+                            .any(|(accepted, _)| accepted == item)
+                    {
+                        errors.push(format!(
+                            "unexpected {item} can reach {} #{}",
+                            branch.recipe, to.0
+                        ));
+                    }
+                    continue;
+                }
+                if let Some(ends) = bus_ownership.get(&to.0) {
+                    // A splitter's two physical halves can be on different bus rows.
+                    let half = if to.1 >= INSERTER_CONTACT {
+                        (to.1 - INSERTER_CONTACT) / 4
+                    } else {
+                        to.1 / 4
+                    };
+                    let mut expected = ends
+                        .iter()
+                        .filter(|&&(side, _)| {
+                            by_id[&to.0].name != spec.splitter_name || half == side
+                        })
+                        .map(|&(_, expected)| expected);
+                    if let Some(first) = expected.next()
+                        && first != item
+                        && !expected.any(|accepted| accepted == item)
+                        && entered_wrong_bus.insert(first)
+                    {
+                        errors.push(format!("{item} can enter the {first} bus at #{}", to.0));
+                    }
+                }
+                queue.push_back(to.0);
+            }
+        }
+        for &id in &terminals.consumers {
+            if !delivered.contains(&id) {
+                errors.push(format!(
+                    "{item} cannot reach {} #{}",
+                    machines[&id].recipe, id
+                ));
+            }
+        }
+        for &id in &terminals.exports {
+            if !forward.contains(&id) {
+                errors.push(format!("{item} cannot reach its bus export #{}", id));
+            }
+        }
+
+        let mut supplied = HashSet::new();
+        let mut backward = HashSet::new();
+        let mut queue: VecDeque<_> = terminals
+            .consumers
+            .iter()
+            .chain(&terminals.exports)
+            .copied()
+            .collect();
+        while let Some(id) = queue.pop_front() {
+            if !backward.insert(id) {
+                continue;
+            }
+            for &(from, to) in incoming.get(&id).into_iter().flatten() {
+                if !allows(from, to) {
+                    continue;
+                }
+                if machines.contains_key(&from.0) {
+                    supplied.insert(from.0);
+                } else {
+                    queue.push_back(from.0);
+                }
+            }
+        }
+        for &id in &terminals.producers {
+            if !supplied.contains(&id) {
+                errors.push(format!(
+                    "{item} from {} #{} cannot reach a consumer or export",
+                    machines[&id].recipe, id
+                ));
+            }
+        }
+    }
+    errors.sort_unstable();
+    errors.dedup();
+    errors
+}
+
+pub(crate) fn describe_item_transport_errors(errors: &[String]) -> String {
+    const LIMIT: usize = 5;
+    let mut message = errors
+        .iter()
+        .take(LIMIT)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" / ");
+    if errors.len() > LIMIT {
+        message.push_str(&format!(" / {} more", errors.len() - LIMIT));
+    }
+    message
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -624,4 +917,48 @@ pub(crate) fn compute_max_pipe_extent(
         Ok(net) => largest_pipe_extent(bp, &net.pipes),
         Err(_) => 0,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_fluid_supply(
+    bp: &Blueprint,
+    plan: &BusPlan,
+    layout: &crate::LayoutReport,
+    registry: &FluidPortRegistry,
+    options: &LayoutOptions,
+    machine: &str,
+) {
+    let geometry = Geometry::new(plan, options);
+    let network = network(bp, &geometry, registry, options).unwrap();
+    let start = layout.bus_fluid_lanes[0].path[0];
+    let source = bp
+        .entities
+        .iter()
+        .find(|entity| {
+            let (x, y, _, _) = geometry.rect(entity);
+            entity.name == "pipe" && (x, y) == start
+        })
+        .unwrap();
+    let target = bp
+        .entities
+        .iter()
+        .find(|entity| entity.name == machine)
+        .unwrap();
+    let mut queue = VecDeque::from([source.entity_number]);
+    let mut seen = HashSet::new();
+    while let Some(id) = queue.pop_front() {
+        if seen.insert(id) {
+            queue.extend(
+                network
+                    .pipes
+                    .edges
+                    .iter()
+                    .filter_map(|&(a, b)| (a.0 == id).then_some(b.0)),
+            );
+        }
+    }
+    assert!(
+        seen.contains(&target.entity_number),
+        "{machine} has no connection to the fluid bus"
+    );
 }

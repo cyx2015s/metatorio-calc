@@ -21,6 +21,8 @@ pub struct VerificationReport {
     pub invalid_wires: Vec<String>,
     pub invalid_inserters: Vec<String>,
     pub unpaired_undergrounds: Vec<String>,
+    #[serde(default)]
+    pub item_transport_errors: Vec<String>,
     pub uncovered_beacons: Vec<String>,
     #[serde(default)]
     pub beacon_count_mismatches: Vec<String>,
@@ -373,7 +375,9 @@ pub(crate) fn verify_layout(
                     let nb = &bp.entities[idx];
                     let nb_dir = nb.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
                     let is_feeder = nb.name.ends_with("transport-belt")
-                        || (nb.name.ends_with("underground-belt") && nb.io_type.as_deref() == Some("output"));
+                        || nb.name.ends_with("splitter")
+                        || (nb.name.ends_with("underground-belt")
+                            && nb.io_type.as_deref() == Some("output"));
                     if is_feeder && nb_dir == side_dir {
                         unpaired_undergrounds.push(format!(
                             "side-loaded #{} ({}) at ({tx},{ty}) dir={dir:?} from ({},{}) {side_dir:?}",
@@ -444,12 +448,19 @@ pub(crate) fn verify_layout(
         (0, None)
     };
 
+    let item_transport_errors = match (generated, prototypes) {
+        (Some((plan, layout)), Some(ports)) => {
+            crate::topology::verify_item_transport(bp, plan, layout, ports, options)
+        }
+        _ => Vec::new(),
+    };
     let passed = tile_collisions.is_empty()
         && unpowered_entities.is_empty()
         && power_grid_components <= 1
         && invalid_wires.is_empty()
         && invalid_inserters.is_empty()
         && unpaired_undergrounds.is_empty()
+        && item_transport_errors.is_empty()
         && uncovered_beacons.is_empty()
         && beacon_count_mismatches.is_empty()
         && pipeline_extent_exceeded.is_none()
@@ -463,6 +474,7 @@ pub(crate) fn verify_layout(
         invalid_wires,
         invalid_inserters,
         unpaired_undergrounds,
+        item_transport_errors,
         uncovered_beacons,
         beacon_count_mismatches,
         max_pipe_extent,
