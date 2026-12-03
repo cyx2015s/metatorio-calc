@@ -229,6 +229,19 @@ fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
         _ => None,
     }
 }
+pub(crate) fn underground_partner<'a>(
+    input: &BlueprintEntity,
+    start: Tile,
+    span: i32,
+    entity_at: impl Fn(Tile) -> Option<&'a BlueprintEntity>,
+) -> Option<&'a BlueprintEntity> {
+    let direction = dir(input);
+    (1..=span)
+        .filter_map(|distance| entity_at(step(start, direction, distance)))
+        .find(|e| e.name == input.name && dir(e) == direction)
+        .filter(|e| e.io_type.as_deref() == Some("output"))
+}
+
 fn network(
     bp: &Blueprint,
     g: &Geometry,
@@ -265,19 +278,13 @@ fn network(
                 ordinary_belts.insert(id);
             }
             if underground && e.io_type.as_deref() == Some("input") {
-                for n in 1..=spec.max_underground_span() {
-                    if let Some(t) = tiles.get(&step((x, y), d, n))
-                        && t.name == e.name
-                        && dir(t) == d
-                    {
-                        if t.io_type.as_deref() == Some("output") {
-                            belts.link(
-                                Port(id, UNDERGROUND_BELT_PORT),
-                                Port(t.entity_number, UNDERGROUND_BELT_PORT),
-                            );
-                        }
-                        break;
-                    }
+                if let Some(output) = underground_partner(e, (x, y), spec.max_underground_span(), |tile| {
+                    tiles.get(&tile).copied()
+                }) {
+                    belts.link(
+                        Port(id, UNDERGROUND_BELT_PORT),
+                        Port(output.entity_number, UNDERGROUND_BELT_PORT),
+                    );
                 }
                 continue;
             }
@@ -533,6 +540,32 @@ pub(crate) fn verify_item_transport(
         }
     }
 
+    // The stacked sandbox uses ordinary inserters and belts, so the same
+    // directed graph can trace the real infinity-chest feed into each bus lane.
+    let verify_sandbox_feeds = options.include_sandbox_io && options.belt_stack_size > 1;
+    let mut sandbox_sources = BTreeMap::<String, Vec<u32>>::new();
+    if verify_sandbox_feeds {
+        for entity in &bp.entities {
+            if entity.name != "infinity-chest" {
+                continue;
+            }
+            let Some(filters) = entity.infinity_settings.as_ref()
+                .and_then(|settings| settings.get("filters"))
+                .and_then(serde_json::Value::as_array) else { continue };
+            for filter in filters {
+                if filter["mode"] != "at-least" {
+                    continue;
+                }
+                let Some(name) = filter["name"].as_str() else { continue };
+                let item = match filter["quality"].as_str() {
+                    Some(quality) if quality != "normal" => format!("{name}@{quality}"),
+                    _ => name.to_owned(),
+                };
+                sandbox_sources.entry(item).or_default().push(entity.entity_number);
+            }
+        }
+    }
+
     let mut outgoing = HashMap::<u32, Vec<Edge>>::new();
     let mut incoming = HashMap::<u32, Vec<Edge>>::new();
     for &(from, to) in &network.belts.edges {
@@ -563,12 +596,12 @@ pub(crate) fn verify_item_transport(
         let mut delivered = HashSet::new();
         let mut forward = HashSet::new();
         let mut entered_wrong_bus = HashSet::new();
-        let mut queue: VecDeque<_> = terminals
-            .sources
-            .iter()
-            .chain(&terminals.producers)
-            .copied()
-            .collect();
+        let inputs = if verify_sandbox_feeds {
+            sandbox_sources.get(item).map_or(&[][..], Vec::as_slice)
+        } else {
+            terminals.sources.as_slice()
+        };
+        let mut queue: VecDeque<_> = inputs.iter().chain(&terminals.producers).copied().collect();
         while let Some(id) = queue.pop_front() {
             if !forward.insert(id) {
                 continue;
@@ -613,6 +646,13 @@ pub(crate) fn verify_item_transport(
                     }
                 }
                 queue.push_back(to.0);
+            }
+        }
+        if verify_sandbox_feeds {
+            for &id in &terminals.sources {
+                if !forward.contains(&id) {
+                    errors.push(format!("sandbox feed for {item} cannot reach bus input #{id}"));
+                }
             }
         }
         for &id in &terminals.consumers {

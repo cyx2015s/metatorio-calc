@@ -146,7 +146,7 @@ impl<'a> ItemRouter<'a> {
         {
             bus.tap_item_direct(grid, track, x)
         } else {
-            bus.tap_item(grid, track, x)
+            bus.tap_item(grid, track, x, false)
         }
     }
 
@@ -612,7 +612,7 @@ impl<'a> ItemRouter<'a> {
                 && used_row_xs
                     .get(&tracks[0].physical_row)
                     .is_none_or(|xs| xs.iter().all(|&x| (x - port.x).abs() >= 3));
-            if can_go_direct || (!self.isolate_taps && !adapter && tracks.len() == 1) {
+            if can_go_direct {
                 used_direct_x.insert(port.x);
                 used_row_xs
                     .entry(tracks[0].physical_row)
@@ -667,7 +667,11 @@ impl<'a> ItemRouter<'a> {
             for (j, track) in tracks.iter().enumerate() {
                 let x = *a + j as i32 * 4;
                 if input {
-                    self.tap_or_direct(bus, grid, track, x, is_last_input(track, x))?;
+                    if self_loop_items.contains(port.item) {
+                        bus.tap_item(grid, track, x, true)?;
+                    } else {
+                        self.tap_or_direct(bus, grid, track, x, is_last_input(track, x))?;
+                    }
                 } else {
                     self.feed_or_direct(bus, grid, track, x)?;
                 }
@@ -890,7 +894,8 @@ impl<'a> ItemRouter<'a> {
                     } else {
                         (port.x, *a, *a)
                     };
-                    place_straight_belts(grid, spec, |x| (x, *row), start, end, horizontal)?;
+                    let entry = if input { end - 1 } else { start };
+                    place_straight_belts(grid, spec, |x| (x, *row), start..end, horizontal, Some(entry))?;
                     grid.place_belt_spec(spec, corner, *row, dir)?;
                 }
                 for &(port, _) in &direct_ports {
@@ -899,7 +904,7 @@ impl<'a> ItemRouter<'a> {
                     } else {
                         Direction::North
                     };
-                    place_straight_belts(grid, spec, |y| (port.x, y), bus_top, local_top, dir)?;
+                    place_straight_belts(grid, spec, |y| (port.x, y), bus_top..local_top, dir, None)?;
                 }
                 for (port, _, a, row) in &jogged_ports {
                     let dir = if port.rate < 0.0 {
@@ -907,8 +912,8 @@ impl<'a> ItemRouter<'a> {
                     } else {
                         Direction::North
                     };
-                    place_straight_belts(grid, spec, |y| (*a, y), bus_top + 3, *row, dir)?;
-                    place_straight_belts(grid, spec, |y| (port.x, y), *row + 1, local_top, dir)?;
+                    place_straight_belts(grid, spec, |y| (*a, y), bus_top + 3..*row, dir, None)?;
+                    place_straight_belts(grid, spec, |y| (port.x, y), *row + 1..local_top, dir, None)?;
                 }
             }
         }
@@ -921,39 +926,73 @@ fn place_straight_belts(
     grid: &mut GridBuilder,
     spec: &BeltSpec,
     tile: impl Fn(i32) -> (i32, i32),
-    mut pos: i32,
-    end: i32,
+    span: std::ops::Range<i32>,
     dir: Direction,
+    surface_entry: Option<i32>,
 ) -> Result<(), LayoutError> {
+    let len = span.len();
+    if len == 0 {
+        return Ok(());
+    }
+    let tile_at = |offset: usize| tile(span.start + offset as i32);
+    let is_free = |offset| {
+        let (x, y) = tile_at(offset);
+        grid.belt_tile_is_free(x, y)
+    };
+    let entry = surface_entry.map(|pos| (pos - span.start) as usize);
+    let max_span = spec.max_underground_span().max(0) as usize;
+    // A landing is viable only if the rest of the route is viable. In particular,
+    // a single free tile between obstacles cannot serve as two underground mouths.
+    let mut next = vec![None; len + 1];
+    next[len] = Some(len);
+    for i in (0..len).rev() {
+        if !is_free(i) {
+            continue;
+        }
+        if next[i + 1].is_some() {
+            next[i] = Some(i + 1);
+        } else {
+            for landing in i + 1..=i.saturating_add(max_span).min(len - 1) {
+                if entry.is_some_and(|entry| (i..=landing).contains(&entry)) {
+                    break;
+                }
+                let (x, y) = tile_at(landing);
+                if grid.entity_at(x, y).is_some_and(|e| {
+                    e.name == spec.underground_name && crate::topology::dir(e) == dir
+                }) {
+                    break;
+                }
+                if landing >= i + 2 && is_free(landing) && next[landing + 1].is_some() {
+                    next[i] = Some(landing + 1);
+                    break;
+                }
+            }
+        }
+    }
+    if next[0].is_none() {
+        return Err(LayoutError::BlockedBeltRoute {
+            start: tile_at(0),
+            end: tile_at(len - 1),
+        });
+    }
+
     let (first, second) = if matches!(dir, Direction::East | Direction::South) {
         ("input", "output")
     } else {
         ("output", "input")
     };
-    let is_free = |grid: &GridBuilder, pos| {
-        let (x, y) = tile(pos);
-        grid.belt_tile_is_free(x, y)
-    };
-    while pos < end {
-        let (x, y) = tile(pos);
-        if pos + 1 < end && !is_free(grid, pos + 1) {
-            let landing = (pos + 2..end).find(|&p| is_free(grid, p));
-            let required = landing.unwrap_or(end) - pos;
-            let available = spec.max_underground_span();
-            let Some(landing) = landing.filter(|_| required <= available) else {
-                return Err(LayoutError::UndergroundBeltSpan {
-                    required,
-                    available,
-                });
-            };
-            let (lx, ly) = tile(landing);
+    let mut pos = 0;
+    while pos < len {
+        let (x, y) = tile_at(pos);
+        let following = next[pos].expect("route planned before placement");
+        if following == pos + 1 {
+            grid.place_belt_spec(spec, x, y, dir)?;
+        } else {
+            let (lx, ly) = tile_at(following - 1);
             grid.place_underground_spec(spec, x, y, dir, first)?;
             grid.place_underground_spec(spec, lx, ly, dir, second)?;
-            pos = landing + 1;
-        } else {
-            grid.place_belt_spec(spec, x, y, dir)?;
-            pos += 1;
         }
+        pos = following;
     }
     Ok(())
 }
@@ -961,6 +1000,20 @@ fn place_straight_belts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_jog_keeps_its_entry_corner_and_jumps_past_a_short_landing() {
+        let mut grid = GridBuilder::new();
+        let spec = BeltSpec::from_tier(super::super::BeltTier::Yellow);
+        for x in [2, 4] {
+            grid.place_pipe(x, 0).unwrap();
+        }
+        place_straight_belts(&mut grid, &spec, |x| (x, 0), 0..7, Direction::East, Some(0)).unwrap();
+        assert!(grid.entity_at(0, 0).unwrap().io_type.is_none());
+        assert_eq!(grid.entity_at(1, 0).unwrap().io_type.as_deref(), Some("input"));
+        assert!(grid.is_free(3, 0));
+        assert_eq!(grid.entity_at(5, 0).unwrap().io_type.as_deref(), Some("output"));
+    }
 
     #[test]
     fn a_transfer_uses_each_parallel_or_opposing_track_it_crosses() {

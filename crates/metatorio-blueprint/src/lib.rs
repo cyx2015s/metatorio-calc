@@ -95,11 +95,7 @@ pub fn build_factory_blueprint(
         Some(fluid_ports),
         Some(store),
     );
-    if !verification.item_transport_errors.is_empty() {
-        return Err(BlueprintPipelineError::Layout(LayoutError::ItemTopology(
-            topology::describe_item_transport_errors(&verification.item_transport_errors),
-        )));
-    }
+    verification.assert_passed(&plan.name);
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
     Ok(GeneratedBlueprint {

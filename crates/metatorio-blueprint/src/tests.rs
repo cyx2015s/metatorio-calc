@@ -771,6 +771,22 @@ fn grid_to_bp(label: &str, grid: GridBuilder) -> crate::Blueprint {
 }
 
 #[test]
+fn underground_pairing_reports_shadowed_inputs_and_orphaned_outputs() {
+    let options = LayoutOptions::default();
+    let spec = options.effective_belt_spec();
+    let mut grid = GridBuilder::new();
+    for (x, kind) in [(0, "input"), (2, "input"), (4, "output"), (12, "output")] {
+        grid.place_underground_spec(&spec, x, 0, Direction::East, kind).unwrap();
+    }
+    let bp = grid_to_bp("underground-pairing", grid);
+    let check = crate::verify_blueprint(&bp, &options);
+    assert_eq!(check.unpaired_undergrounds.len(), 2, "{check:?}");
+    assert!(check.unpaired_undergrounds[0].contains("input at (0,0)"));
+    assert!(check.unpaired_undergrounds[1].contains("output at (12,0)"));
+    assert!(std::panic::catch_unwind(|| check.assert_passed("underground-pairing")).is_err());
+}
+
+#[test]
 fn test_verify_pipeline_extent_hard_gate() {
     let (_store, ports) = load_test_dump_store_and_ports();
     assert_eq!(ports.pipeline_extent(), 320);
@@ -1453,6 +1469,30 @@ fn free_partition_keeps_the_fluid_adapter_connected() {
 }
 
 #[test]
+fn ordinary_westbound_taps_leave_capacity_for_later_consumers() {
+    let spec = BeltSpec::from_tier(BeltTier::Red);
+    for overflow in [false, true] {
+        let tracks = [BusTrack {
+            track_id: 0,
+            resource: "electronic-circuit".into(),
+            is_fluid: false,
+            direction: Direction::West.as_u8(),
+            rate_per_sec: 10.0,
+            physical_row: 0,
+            start_cut: 0,
+            end_cut: 2,
+            is_overflow: overflow,
+        }];
+        let mut bus = BusFabric::new(spec.clone(), &tracks, &[], 1, 0);
+        let mut grid = GridBuilder::new();
+        bus.tap_item(&mut grid, &tracks[0], 6, false).unwrap();
+        let splitter = grid.entity_at(7, bus.item_row_y(0)).unwrap();
+        assert_eq!(splitter.name, spec.splitter_name);
+        assert_eq!(splitter.output_priority.as_deref(), overflow.then_some("left"));
+    }
+}
+
+#[test]
 fn bus_jumps_past_both_crossings_when_one_landing_tile_separates_them() {
     let track = BusTrack {
         track_id: 0,
@@ -1566,5 +1606,13 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
         let out = crate::build_factory_blueprint(&blue_doc, &status, &store, &ports, &GameState::default(), &opts)
             .unwrap_or_else(|e| panic!("blue_doc failed for {belt} x{stack} straight={straight}: {e}"));
         assert!(out.verification.passed, "{belt} x{stack} straight={straight}: {:?}", out.verification);
+        if stack == 4 && !straight {
+            let mut damaged = out.blueprint;
+            damaged.entities.retain(|entity| entity.name != "infinity-chest");
+            let errors = crate::topology::verify_item_transport(
+                &damaged, &out.plan, &out.layout_report, &ports, &opts,
+            );
+            assert!(errors.iter().any(|error| error.contains("sandbox feed for")));
+        }
     }
 }

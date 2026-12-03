@@ -249,6 +249,7 @@ impl BusFabric {
         grid: &mut GridBuilder,
         track: &BusTrack,
         exit_col: i32,
+        return_to_same_branch: bool,
     ) -> Result<(), LayoutError> {
         let row = track.physical_row;
         let y0 = self.item_row_y[row];
@@ -259,7 +260,12 @@ impl BusFabric {
         };
 
         // Place splitter at `(splitter_x, y0)` occupying `y0` and `y0 + 1`.
-        let tap_prio = if track.is_overflow || dir == Direction::West { Some(if dir == Direction::West { "left" } else { "right" }) } else { None };
+        // Reserve priority for recycling loops and consumption before overflow.
+        let tap_prio = (track.is_overflow || return_to_same_branch).then_some(if dir == Direction::West {
+            "left"
+        } else {
+            "right"
+        });
         grid.place_horiz_splitter_spec(&self.spec, splitter_x, y0, dir, tap_prio, None)?;
         self.row_blocked_x[row].insert(splitter_x, BlockKind::OwnSplitter);
         self.mark_foreign_if_item_row(y0 + 1, splitter_x);
@@ -324,7 +330,7 @@ impl BusFabric {
         let row = track.physical_row;
         let y0 = self.item_row_y[row];
         if !grid.is_free(exit_col, y0) {
-            return self.tap_item(grid, track, exit_col);
+            return self.tap_item(grid, track, exit_col, false);
         }
         grid.place_belt_spec(&self.spec, exit_col, y0, Direction::South)?;
         self.row_blocked_x[row].insert(exit_col, BlockKind::OwnSplitter);

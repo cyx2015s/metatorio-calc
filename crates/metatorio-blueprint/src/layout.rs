@@ -291,6 +291,7 @@ pub enum LayoutError {
         y: i32,
     },
     ItemTopology(String),
+    BlockedBeltRoute { start: (i32, i32), end: (i32, i32) },
     OccupiedSplitterOutlet { x: i32, y: i32 },
     UnsupportedInputCount {
         recipe: String,
@@ -338,6 +339,9 @@ impl std::fmt::Display for LayoutError {
             }
             Self::OccupiedSplitterOutlet { x, y } => {
                 write!(f, "belt at ({x}, {y}) would connect to an unused splitter outlet")
+            }
+            Self::BlockedBeltRoute { start, end } => {
+                write!(f, "no continuous belt route from {start:?} to {end:?}")
             }
             Self::ItemTopology(error) => write!(f, "item transport verification failed: {error}"),
             Self::MissingOutputPort(recipe) => {
@@ -698,6 +702,8 @@ pub fn generate_main_bus_blueprint(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
+    // Port helpers are attached after the layout has passed candidate verification.
+    let layout_options = LayoutOptions { include_sandbox_io: false, ..options.clone() };
     let attempt = |options: &LayoutOptions, separate_rows| {
         let (bp, report) = reference_layout_with_spacing(plan, fluid_ports, options, separate_rows)?;
         let (bp, report) = crate::compact::optimize(bp, report, plan, fluid_ports, options);
@@ -715,15 +721,16 @@ pub fn generate_main_bus_blueprint(
                 | LayoutError::OccupiedSplitterOutlet { .. }
                 | LayoutError::TileCollision { .. }
                 | LayoutError::UndergroundBeltSpan { .. }
+                | LayoutError::BlockedBeltRoute { .. }
                 | LayoutError::FluidCrossing { .. }
         )
     };
-    let error = match attempt(options, false) {
+    let error = match attempt(&layout_options, false) {
         Err(error) if retryable(&error) => error,
         result => return result,
     };
 
-    let straight = LayoutOptions { keep_bus_straight: true, ..options.clone() };
+    let straight = LayoutOptions { keep_bus_straight: true, ..layout_options };
     if !options.keep_bus_straight {
         match attempt(&straight, false) {
             Ok((bp, mut report)) => {
@@ -734,7 +741,12 @@ pub fn generate_main_bus_blueprint(
             Err(_) => {}
         }
     }
-    let (bp, mut report) = attempt(&straight, true)?;
+    let (bp, mut report) = match attempt(&straight, true) {
+        Err(LayoutError::ItemTopology(detail)) => {
+            panic!("generated blueprint `{}` failed item transport verification: {detail}", plan.name);
+        }
+        result => result?,
+    };
     report.routing_fallback = Some(error.to_string());
     Ok((bp, report))
 }

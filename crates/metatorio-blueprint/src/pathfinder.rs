@@ -1094,7 +1094,7 @@ pub(crate) fn route_partition_bus_compact(
                         break;
                     };
                     let (in_prio, out_prio) = if t.is_branch_input {
-                        let out_p = if t.is_overflow || dir == Direction::West {
+                        let out_p = if t.is_overflow {
                             Some(if dir == Direction::West { "left" } else { "right" }.to_string())
                         } else {
                             None
@@ -1357,7 +1357,7 @@ pub(crate) fn solve_free_partition(
                         return false;
                     };
                     let (in_prio, out_prio) = if is_input {
-                        let out_p = if is_overflow || d == Direction::West {
+                        let out_p = if is_overflow {
                             Some(if d == Direction::West { "left" } else { "right" }.to_string())
                         } else {
                             None

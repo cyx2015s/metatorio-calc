@@ -33,6 +33,13 @@ pub struct VerificationReport {
     pub roundtrip_ok: bool,
 }
 
+impl VerificationReport {
+    #[track_caller]
+    pub(crate) fn assert_passed(&self, blueprint: &str) {
+        assert!(self.passed, "generated blueprint `{blueprint}` failed verification:\n{self:#?}");
+    }
+}
+
 pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     let name = e.name.as_str();
     if name == "recycler" {
@@ -326,34 +333,24 @@ pub(crate) fn verify_layout(
 
     // Underground belt pairing check.
     let mut unpaired_undergrounds = Vec::new();
-    let max_span = options.effective_belt_spec().max_underground_span();
+    let spec = options.effective_belt_spec();
+    let is_underground = |name: &str| name == spec.underground_name || name.ends_with("underground-belt");
+    let mut paired_outputs = HashSet::new();
     for e in &bp.entities {
-        if !e.name.ends_with("underground-belt") || e.io_type.as_deref() != Some("input") {
+        if !is_underground(&e.name) || e.io_type.as_deref() != Some("input") {
             continue;
         }
-        let dir = e
-            .direction
-            .and_then(Direction::from_u8)
-            .unwrap_or(Direction::North);
+        let dir = crate::topology::dir(e);
         let (dx, dy) = dir.delta();
         let (tx, ty, _, _) = entity_top_left(e);
-        let mut paired = false;
-        for step in 1..=max_span {
-            let probe = (tx + dx * step, ty + dy * step);
-            if let Some(&idx) = tile_map.get(&probe) {
-                let target = &bp.entities[idx];
-                if target.name == e.name
-                    && target.direction == e.direction
-                    && target.io_type.as_deref() == Some("output")
-                {
-                    paired = true;
-                    break;
-                }
-            }
-        }
-        if !paired {
+        let partner = crate::topology::underground_partner(e, (tx, ty), spec.max_underground_span(), |tile| {
+            tile_map.get(&tile).map(|&idx| &bp.entities[idx])
+        });
+        if let Some(output) = partner {
+            paired_outputs.insert(output.entity_number);
+        } else {
             unpaired_undergrounds.push(format!(
-                "#{} ({}) at ({tx},{ty}) dir={dir:?}",
+                "#{} ({}) input at ({tx},{ty}) dir={dir:?} has no matching output",
                 e.entity_number, e.name
             ));
         }
@@ -387,6 +384,17 @@ pub(crate) fn verify_layout(
                     }
                 }
             }
+        }
+    }
+
+    for e in &bp.entities {
+        if is_underground(&e.name) && e.io_type.as_deref() == Some("output")
+            && !paired_outputs.contains(&e.entity_number)
+        {
+            let (x, y, _, _) = entity_top_left(e);
+            unpaired_undergrounds.push(format!(
+                "#{} ({}) output at ({x},{y}) has no matching input", e.entity_number, e.name
+            ));
         }
     }
 

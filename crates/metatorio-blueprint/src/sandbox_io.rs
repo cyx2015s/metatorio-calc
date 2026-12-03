@@ -106,6 +106,7 @@ pub fn attach_port_helpers(
     let pole_wire_reach = options.pole_wire_reach.max(6.0);
     let pole_supply_radius = (options.pole_supply_radius as f64).max(2.0);
 
+    let spec = options.effective_belt_spec();
     for e in &bp.entities {
         let d = e
             .direction
@@ -119,7 +120,9 @@ pub fn attach_port_helpers(
                 occupied.insert((tx0 + dx, ty0 + dy));
             }
         }
-        if e.name.ends_with("transport-belt") || e.name.ends_with("underground-belt") {
+        if e.name == spec.belt_name || e.name == spec.underground_name
+            || e.name.ends_with("transport-belt") || e.name.ends_with("underground-belt")
+        {
             let bd = e
                 .direction
                 .and_then(Direction::from_u8)
@@ -262,7 +265,6 @@ pub fn attach_port_helpers(
         bp.wires.push([prev_id, 5, target_id, 5]);
     };
 
-    let spec = options.effective_belt_spec();
     let eff_stack = options.belt_stack_size.max(1);
     let base_belt_ips = spec.items_per_sec / (eff_stack as f64);
     let loader_name = resolve_loader_name(store, base_belt_ips, &spec.belt_name);
@@ -291,77 +293,6 @@ pub fn attach_port_helpers(
         .map(|(k, _)| k.as_str())
         .collect();
 
-    // 1. Sandbox Power Interface (`electric-energy-interface` guaranteed powered & wired to grid!).
-    if options.include_sandbox_io && !poles.is_empty() {
-        let mut eei_placed = false;
-        let reach_i = pole_supply_radius.floor() as i32;
-        // First pass: place 2x2 EEI directly inside the supply area of an existing pole.
-        'pole_scan: for &(_pid, px, py, ptx, pty) in &poles {
-            for dy in -reach_i..=reach_i {
-                for dx in -reach_i..=reach_i {
-                    let ex = ptx + dx;
-                    let ey = pty + dy;
-                    let ecx = ex as f64 + 1.0;
-                    let ecy = ey as f64 + 1.0;
-                    if (ecx - px).abs() <= pole_supply_radius + 0.4
-                        && (ecy - py).abs() <= pole_supply_radius + 0.4
-                        && push_ent(
-                            bp,
-                            &mut occupied,
-                            "electric-energy-interface",
-                            ex,
-                            ey,
-                            2,
-                            2,
-                            None,
-                            Box::new(|_| {}),
-                        )
-                        .is_some()
-                    {
-                        eei_placed = true;
-                        break 'pole_scan;
-                    }
-                }
-            }
-        }
-        // Fallback: place EEI in clear space on the far West edge and bridge a pole chain into the grid.
-        if !eei_placed {
-            let ex = report.bounding_box.0 - 5;
-            let ey = poles[0].4 - 1;
-            if push_ent(
-                bp,
-                &mut occupied,
-                "electric-energy-interface",
-                ex,
-                ey,
-                2,
-                2,
-                None,
-                Box::new(|_| {}),
-            )
-            .is_some()
-            {
-                let (pw, ph) = pole_footprint;
-                if let Some(pid) = push_ent(
-                    bp,
-                    &mut occupied,
-                    &options.pole_name,
-                    ex + 2,
-                    ey,
-                    pw,
-                    ph,
-                    None,
-                    Box::new(|_| {}),
-                ) {
-                    let cx = (ex + 2) as f64 + pw as f64 / 2.0;
-                    let cy = ey as f64 + ph as f64 / 2.0;
-                    wire_pole_to_grid(bp, &mut occupied, &mut poles, &mut push_ent, pid, cx, cy);
-                    poles.push((pid, cx, cy, ex + 2, ey));
-                }
-            }
-        }
-    }
-
     // Pre-count stacked external item feeds so all feeder banks sit strictly West of every
     // vertical `route_x` lane (eliminating cross-item belt collisions) with 7-tile vertical pitch
     // and top+bottom pole rows (100% power coverage on both inserter rows!).
@@ -381,9 +312,16 @@ pub fn attach_port_helpers(
     let stacked_banks_x_right = -4 - total_stacked_feeds * 2;
     let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
     let mut stacked_feeder_idx = 0i32;
+    let mut feeder_poles = Vec::new();
+    let mut lanes: Vec<_> = report.bus_item_lanes.iter().collect();
+    if total_stacked_feeds > 0 {
+        // With deeper terminals first, each Eastbound tail passes below later
+        // feeders instead of crossing their Southbound belts.
+        lanes.sort_by_key(|lane| std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1)));
+    }
 
     // 2. Item Bus Inputs (West) & Drains (East / folded terminal).
-    for lane in &report.bus_item_lanes {
+    for lane in lanes {
         let base_item = lane.item.split('@').next().unwrap_or(&lane.item);
         let quality = lane.item.split('@').nth(1).unwrap_or("normal");
         let start_tile = lane.path.first().copied().unwrap_or((lane.x_start, lane.y));
@@ -529,16 +467,7 @@ pub fn attach_port_helpers(
                             ) {
                                 let cx = px as f64 + pw as f64 / 2.0;
                                 let cy = pole_y as f64 + ph as f64 / 2.0;
-                                wire_pole_to_grid(
-                                    bp,
-                                    &mut occupied,
-                                    &mut poles,
-                                    &mut push_ent,
-                                    pid,
-                                    cx,
-                                    cy,
-                                );
-                                poles.push((pid, cx, cy, px, pole_y));
+                                feeder_poles.push((pid, cx, cy, px, pole_y));
                             }
                             px += pole_step;
                         }
@@ -619,7 +548,11 @@ pub fn attach_port_helpers(
         }
 
         // 2B. Terminal item drain (targets, overflows, terrain demands) — works for ANY stack size via vanilla loader!
-        if drain_items.contains(lane.item.as_str()) {
+        if drain_items.contains(lane.item.as_str())
+            && lane.direction == Direction::East.as_u8()
+            && plan.bus_opt.item_tracks.get(lane.lane_index)
+                .is_some_and(|t| t.is_overflow || t.end_cut >= plan.branches.len())
+        {
             let (ex, ey) = end_tile;
             let term_dir = belt_dir_at
                 .get(&(ex, ey))
@@ -772,6 +705,83 @@ pub fn attach_port_helpers(
                     None,
                     Box::new(move |e| e.control_behavior = Some(cb)),
                 );
+            }
+        }
+    }
+
+    // Route pole bridges only after the feeder and drain geometry is occupied.
+    for (id, cx, cy, x, y) in feeder_poles {
+        wire_pole_to_grid(bp, &mut occupied, &mut poles, &mut push_ent, id, cx, cy);
+        poles.push((id, cx, cy, x, y));
+    }
+
+    // 1. Sandbox Power Interface (`electric-energy-interface` guaranteed powered & wired to grid!).
+    if options.include_sandbox_io && !poles.is_empty() {
+        let mut eei_placed = false;
+        let reach_i = pole_supply_radius.floor() as i32;
+        // First pass: place 2x2 EEI directly inside the supply area of an existing pole.
+        'pole_scan: for &(_pid, px, py, ptx, pty) in &poles {
+            for dy in -reach_i..=reach_i {
+                for dx in -reach_i..=reach_i {
+                    let ex = ptx + dx;
+                    let ey = pty + dy;
+                    let ecx = ex as f64 + 1.0;
+                    let ecy = ey as f64 + 1.0;
+                    if (ecx - px).abs() <= pole_supply_radius + 0.4
+                        && (ecy - py).abs() <= pole_supply_radius + 0.4
+                        && push_ent(
+                            bp,
+                            &mut occupied,
+                            "electric-energy-interface",
+                            ex,
+                            ey,
+                            2,
+                            2,
+                            None,
+                            Box::new(|_| {}),
+                        )
+                        .is_some()
+                    {
+                        eei_placed = true;
+                        break 'pole_scan;
+                    }
+                }
+            }
+        }
+        // Fallback: place EEI in clear space on the far West edge and bridge a pole chain into the grid.
+        if !eei_placed {
+            let ex = report.bounding_box.0 - 5;
+            let ey = poles[0].4 - 1;
+            if push_ent(
+                bp,
+                &mut occupied,
+                "electric-energy-interface",
+                ex,
+                ey,
+                2,
+                2,
+                None,
+                Box::new(|_| {}),
+            )
+            .is_some()
+            {
+                let (pw, ph) = pole_footprint;
+                if let Some(pid) = push_ent(
+                    bp,
+                    &mut occupied,
+                    &options.pole_name,
+                    ex + 2,
+                    ey,
+                    pw,
+                    ph,
+                    None,
+                    Box::new(|_| {}),
+                ) {
+                    let cx = (ex + 2) as f64 + pw as f64 / 2.0;
+                    let cy = ey as f64 + ph as f64 / 2.0;
+                    wire_pole_to_grid(bp, &mut occupied, &mut poles, &mut push_ent, pid, cx, cy);
+                    poles.push((pid, cx, cy, ex + 2, ey));
+                }
             }
         }
     }
