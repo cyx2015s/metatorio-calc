@@ -332,7 +332,7 @@ impl std::fmt::Display for LayoutError {
                 )
             }
             Self::FilterTreeRouting => {
-                write!(f, "could not connect the folded filter splitter exits")
+                write!(f, "could not route the mixed products to separate belt ports")
             }
             Self::FluidCrossing { x, y } => {
                 write!(f, "could not route the fluid manifold through ({x}, {y})")
@@ -505,21 +505,6 @@ impl GridBuilder {
         })
     }
 
-    pub(crate) fn place_horiz_filter_splitter_spec(
-        &mut self,
-        spec: &BeltSpec,
-        x: i32,
-        y: i32,
-        dir: Direction,
-        output_priority: Option<&str>,
-        filter: Option<SignalId>,
-    ) -> Result<u32, LayoutError> {
-        self.place_rect(&spec.splitter_name, x, y, 1, 2, Some(dir), |e| {
-            e.output_priority = output_priority.map(str::to_string);
-            e.filter = filter;
-        })
-    }
-
     pub(crate) fn place_horiz_splitter_spec(
         &mut self,
         spec: &BeltSpec,
@@ -662,7 +647,8 @@ fn place_fluid_manifold(
     Ok(())
 }
 
-fn place_filter_cascade<'a>(
+fn route_mixed_outputs<'a>(
+    router: &ItemRouter,
     grid: &mut GridBuilder,
     spec: &BeltSpec,
     outputs: &'a [(String, f64)],
@@ -673,43 +659,36 @@ fn place_filter_cascade<'a>(
     local_top: i32,
     machine_top: i32,
 ) -> Result<(), LayoutError> {
-    let entry_y = sort_y + 1;
-    debug_assert!(entry_y < machine_top);
-    for y in entry_y + 1..machine_top {
-        grid.place_belt_spec(spec, src_x, y, Direction::North)?;
-    }
-    for x in src_x..first_splitter_x {
-        grid.place_belt_spec(spec, x, entry_y, Direction::East)?;
-    }
-    let mut splitter_x = first_splitter_x;
-    for (idx, (item, rate)) in outputs.iter().enumerate() {
-        let (x, start_y) = if idx + 1 < outputs.len() {
-            grid.place_horiz_filter_splitter_spec(
-                spec,
-                splitter_x,
-                sort_y,
-                Direction::East,
-                Some("left"),
-                Some(parse_item_signal(item)),
-            )?;
-            for x in splitter_x + 1..splitter_x + 4 {
-                grid.place_belt_spec(spec, x, entry_y, Direction::East)?;
-            }
-            let exit_x = splitter_x + 1;
-            splitter_x += 4;
-            (exit_x, sort_y)
-        } else {
-            (splitter_x, entry_y)
-        };
-        for y in local_top..=start_y {
-            grid.place_belt_spec(spec, x, y, Direction::North)?;
+    let mut outputs: Vec<_> = outputs.iter().collect();
+    outputs.sort_by_key(|(item, _)| router.output_row(item));
+    let filters: Vec<_> = outputs
+        .iter()
+        .map(|(item, _)| parse_item_signal(item))
+        .collect();
+    let exits = grid.place_belt_batch(|grid| {
+        let exits = crate::pathfinder::route_output_filters(
+            grid,
+            spec,
+            &filters,
+            (src_x, sort_y + 1),
+            first_splitter_x,
+            local_top,
+        )?;
+        for y in sort_y + 2..machine_top {
+            grid.place_belt_spec(spec, src_x, y, Direction::North)?;
         }
-        ports.push(ItemPort {
-            item,
-            rate: *rate,
-            x,
-        });
-    }
+        Ok(exits)
+    })?;
+    ports.extend(
+        outputs
+            .into_iter()
+            .zip(exits)
+            .map(|((item, rate), x)| ItemPort {
+                item,
+                rate: *rate,
+                x,
+            }),
+    );
     Ok(())
 }
 
@@ -977,8 +956,7 @@ fn layout_with_channels(
         if use_double_row {
             prev_east_beacon = None;
             let num_item_outs = branch.item_outputs.len();
-            let y_sort = y_bus_end + if num_item_outs >= 6 { 1 } else { 4 };
-            let y_entry = y_sort + if num_item_outs >= 6 { 5 } else { 1 };
+            let y_entry = y_bus_end + 5;
             let y_branch_top = if num_item_outs >= 2 {
                 y_branch_top.max(y_entry + 2)
             } else {
@@ -1015,7 +993,7 @@ fn layout_with_channels(
             let x_east_near = x_east_ins + 1;
             let x_east_far = x_east_ins + 2;
 
-            let cascade_start_x = if west_inputs_count >= 2 {
+            let filter_start_x = if west_inputs_count >= 2 {
                 x_east_far + 6
             } else {
                 x_east_near + 4
@@ -1025,11 +1003,7 @@ fn layout_with_channels(
             } else {
                 x_east_near + 2
             };
-            let mut right_end = if num_item_outs >= 6 {
-                cascade_start_x + ((num_item_outs / 2) as i32) * 4 + 6
-            } else if num_item_outs >= 2 {
-                cascade_start_x + (num_item_outs as i32) * 4 + 4
-            } else if has_fluids {
+            let mut right_end = if has_fluids {
                 x_dr_east_fluid + dr_fluid_w + 2
             } else if west_inputs_count >= 2 {
                 x_east_far + 6
@@ -1213,7 +1187,7 @@ fn layout_with_channels(
                     grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
                 }
 
-                // East side tap (jumps cleanly underneath `y_sort..=y_sort+1` if multi-output cascade crosses!)
+                // East side tap crosses below the sorting adapter when needed.
                 let exit_xe = x_east_near;
                 ports.push(ItemPort {
                     item: item0,
@@ -1319,14 +1293,14 @@ fn layout_with_channels(
             } else {
                 None
             };
-            let fixed_sort = num_item_outs >= 2 && free_end.is_none();
+            let local_sort = num_item_outs >= 2 && free_end.is_none();
             for (i, x) in [x_east_near, x_east_far]
                 .into_iter()
                 .take(west_inputs_count)
                 .enumerate()
             {
                 let start = y_bus_end + if i == 0 { 0 } else { 2 };
-                if fixed_sort {
+                if local_sort {
                     let required = 2;
                     if belt_spec.max_underground_span() < required {
                         return Err(LayoutError::UndergroundBeltSpan {
@@ -1352,69 +1326,23 @@ fn layout_with_channels(
                         "output",
                     )?;
                 }
-                for y in (if fixed_sort { y_entry + 2 } else { start })..y_branch_top {
+                for y in (if local_sort { y_entry + 2 } else { start })..y_branch_top {
                     grid.place_belt_spec(&belt_spec, x, y, Direction::South)?;
                 }
             }
 
-            let cascade_start_x = fluid_columns
+            let filter_start_x = fluid_columns
                 .iter()
-                .fold(cascade_start_x, |start, &x| start.max(x + 2));
-            if fixed_sort && num_item_outs >= 6 && !separate_rows {
-                match grid.place_belt_batch(|grid| {
-                    crate::pathfinder::place_2d_filter_tree(
-                        grid,
-                        &belt_spec,
-                        &branch.item_outputs,
-                        cascade_start_x,
-                        y_sort,
-                        y_bus_end,
-                        parse_item_signal,
-                    )
-                }) {
-                    Ok((exits, tree_right)) => {
-                        right_end = right_end.max(tree_right + 2);
-                        for y in y_entry + 1..y_branch_top {
-                            grid.place_belt_spec(&belt_spec, x_center_out, y, Direction::North)?;
-                        }
-                        for x in x_center_out..cascade_start_x {
-                            grid.place_belt_spec(&belt_spec, x, y_entry, Direction::East)?;
-                        }
-                        ports.extend(branch.item_outputs.iter().zip(exits).map(
-                            |((item, rate), (_, _, x))| ItemPort {
-                                item,
-                                rate: *rate,
-                                x,
-                            },
-                        ));
-                    }
-                    Err(
-                        LayoutError::FilterTreeRouting
-                        | LayoutError::TileCollision { .. }
-                        | LayoutError::OccupiedSplitterOutlet { .. },
-                    ) => {
-                        place_filter_cascade(
-                            &mut grid,
-                            &belt_spec,
-                            &branch.item_outputs,
-                            &mut ports,
-                            x_center_out,
-                            cascade_start_x,
-                            y_entry - 1,
-                            y_bus_end,
-                            y_branch_top,
-                        )?;
-                    }
-                    Err(error) => return Err(error),
-                }
-            } else if fixed_sort {
-                place_filter_cascade(
+                .fold(filter_start_x, |start, &x| start.max(x + 2));
+            if local_sort {
+                route_mixed_outputs(
+                    &router,
                     &mut grid,
                     &belt_spec,
                     &branch.item_outputs,
                     &mut ports,
                     x_center_out,
-                    cascade_start_x,
+                    filter_start_x,
                     y_entry - 1,
                     y_bus_end,
                     y_branch_top,
@@ -1513,7 +1441,7 @@ fn layout_with_channels(
                 }
             }
 
-            if fixed_sort {
+            if local_sort {
                 right_end = ports
                     .iter()
                     .fold(right_end, |end, port| end.max(port.x + 2));
@@ -1705,15 +1633,7 @@ fn layout_with_channels(
         let x_east_far_belt = x_east_out_belt + 1;
         let has_east_far_belt = east_inputs_count > 0;
 
-        // Multi-output Filter Splitter Cascade width if `branch.item_outputs.len() >= 2`!
         let num_item_outs = branch.item_outputs.len();
-        let cascade_w = if num_item_outs >= 6 {
-            ((num_item_outs / 2) as i32) * 6 + 6
-        } else if num_item_outs >= 2 {
-            (num_item_outs as i32) * 4 + 4
-        } else {
-            0
-        };
 
         let east_fluid_count = fluid_bindings
             .iter()
@@ -1760,15 +1680,8 @@ fn layout_with_channels(
         } else {
             x_east_out_belt + 6
         };
-        let local_right = feeds
-            .as_ref()
-            .map_or(right_end, |f| right_end.max(f.right() + 2));
-        if cascade_w > 0 {
-            right_end = right_end.max(x_east_out_belt + cascade_w + 2);
-        }
-
-        if let Some(f) = &feeds {
-            right_end = right_end.max(f.right() + cascade_w + 6);
+        if let Some(feeds) = &feeds {
+            right_end = right_end.max(feeds.right() + 6);
         }
         let n_machines = branch.machine_count;
         let y_branch_bottom = y_branch_top + (n_machines as i32) * machine_pitch;
@@ -2256,7 +2169,7 @@ fn layout_with_channels(
                 Some((x_east_out_belt, &branch.item_outputs)),
                 &fluid_columns,
                 y_bus_end,
-                local_right.max(east_fluid_col + 1),
+                right_end.max(east_fluid_col + 1),
                 branch.index,
             )?
         } else {
@@ -2268,19 +2181,20 @@ fn layout_with_channels(
                 grid.place_belt_spec(&belt_spec, x_east_out_belt, y, Direction::North)?;
             }
         } else if num_item_outs >= 2 {
-            let cascade_start = feeds
+            let filter_start = feeds
                 .as_ref()
                 .map_or(x_east_out_belt + 1, |f| f.right().max(x_east_out_belt) + 4);
-            let cascade_start = fluid_columns
+            let filter_start = fluid_columns
                 .iter()
-                .fold(cascade_start, |start, &x| start.max(x + 2));
-            place_filter_cascade(
+                .fold(filter_start, |start, &x| start.max(x + 2));
+            route_mixed_outputs(
+                &router,
                 &mut grid,
                 &belt_spec,
                 &branch.item_outputs,
                 &mut ports,
                 x_east_out_belt,
-                cascade_start,
+                filter_start,
                 y_bus_end + 3,
                 y_bus_end,
                 y_branch_top,

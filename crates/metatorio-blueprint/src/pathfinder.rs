@@ -652,7 +652,7 @@ impl ChannelSplitter {
     }
 }
 
-/// Search for a free `2x1` North/South splitter position `(sx, sy)` inside `[x_min..=x_max] x [y_min..=y_max]`
+/// Search for a free splitter position `(sx, sy)` inside `[x_min..=x_max] x [y_min..=y_max]`
 /// closest to `preferred_x` (with free input/output pin clearance and avoiding `fluid_columns` and `reserved`).
 pub(crate) fn find_free_splitter_spot(
     grid: &GridBuilder,
@@ -723,181 +723,142 @@ pub(crate) fn emit_channel_splitters(
     Ok(())
 }
 
-/// Build a compact 2D folded serpentine filter-splitter tree for `K >= 6` multi-output branches
-/// (e.g. `scrap-recycling` with 12 outputs), cutting sorting-cascade width nearly in half!
-///
-/// Layout (all placed as `ChannelSplitter` nodes + PathFinder-routed exit belts):
-/// - Row 1 (`y_bot = y_top + 3`, going East): filters `items[0..half]` at `x = start_x + 4*i`,
-///   exiting North at `start_x + 4*i + 1` (interleaved odd offsets `+1, +5, +9, ...`).
-/// - U-turn North at `turn_x = start_x + 4*half` from `y_bot + 1` up to `y_top + 1`.
-/// - Row 2 (`y_top`, going West): filters `items[half..K-1]` at `x = start_x + 4*k + 2`,
-///   exiting North at `start_x + 4*k + 1`? Wait: West-facing splitter at `sx` exits North-West
-///   at `sx - 1` -> choose `sx = start_x + 4*k + 3` so its North-West exit is `start_x + 4*k + 2`
-///   (interleaved even offsets `+2, +6, +10, ...` — ZERO column collision with Row 1!).
-/// - Final item `items[K-1]` exits West from the last Row-2 splitter and turns North!
-///
-/// Returns `Vec<(item_name, rate, exit_x)>` ready for `ItemRouter`, plus the rightmost X used.
-pub(crate) fn place_2d_filter_tree(
+/// Route the same filter graph through a local adapter if the complete bus partition
+/// could not be routed as a unit. Each filter and its two edges are routed in a small channel.
+pub(crate) fn route_output_filters(
     grid: &mut GridBuilder,
     spec: &BeltSpec,
-    items: &[(String, f64)],
-    start_x: i32,
-    y_sort: i32,
-    y_bus_end: i32,
-    parse_sig: impl Fn(&str) -> crate::schema::SignalId,
-) -> Result<(Vec<(String, f64, i32)>, i32), LayoutError> {
-    let k = items.len();
-    assert!(k >= 4, "place_2d_filter_tree requires k >= 4");
-    let half = k / 2;
-    let rem = k - half;
-
-    // Ultra-compact 4-tile pitch, 5-tile tall 2-row serpentine filter tree:
-    // - Row 1 (East-facing) at `y_bot = y_sort + 3` (`y_bot, y_bot + 1`), splitters at `base_x + i * 4`:
-    //   filtered exits at `base_x + i * 4 + 1` (`1, 5, 9, ...`), jumping underground across Row 2!
-    // - Row 2 (West-facing) at `y_top = y_sort` (`y_top, y_top + 1`), splitters at `base_x + slot * 4`:
-    //   filtered exits at `base_x + slot * 4 - 1` (`..., 11, 7, 3`), final unfiltered at `base_x - 1`!
-    // All `k` exits sit at exact 2-tile uniform spacing (`-1, 1, 3, 5, ...`) with ZERO splitter collisions!
-    let y_top = y_sort;
-    let y_bot = y_sort + 4;
-    let base_x = start_x + 2;
-
-    // Entry belt from `start_x` to `base_x - 1` along `y_bot + 1` (East).
-    for x in start_x..base_x {
-        grid.place_belt_spec(spec, x, y_bot + 1, Direction::East)?;
+    filters: &[crate::schema::SignalId],
+    source: (i32, i32),
+    first_x: i32,
+    exit_y: i32,
+) -> Result<Vec<i32>, LayoutError> {
+    if filters.len() < 2 {
+        return Err(LayoutError::FilterTreeRouting);
     }
-
-    let mut splitters: Vec<ChannelSplitter> = Vec::with_capacity(k - 1);
-    let mut row1_exits: Vec<(String, f64, i32)> = Vec::with_capacity(half);
-    let mut row2_exits: Vec<(String, f64, i32)> = Vec::with_capacity(rem);
-
-    // Row 1 (East-facing): `i = 0..half`
-    for i in 0..half {
-        let sx = base_x + (i as i32) * 4;
-        let (ref name, rate) = items[i];
-        splitters.push(ChannelSplitter {
-            x: sx,
-            y: y_bot,
-            dir: Direction::East,
-            input_priority: None,
-            output_priority: Some("left".into()), // North = filtered
-            filter: Some(parse_sig(name)),
-        });
-        row1_exits.push((name.clone(), rate, sx + 1));
-    }
-
-    // Row 2 (West-facing): `j = 0..(rem - 1)` at `slot = half - 1 - j`
-    for j in 0..(rem.saturating_sub(1)) {
-        let slot = (half as i32) - 1 - (j as i32);
-        let sx = base_x + slot * 4;
-        let (ref name, rate) = items[half + j];
-        splitters.push(ChannelSplitter {
-            x: sx,
-            y: y_top,
-            dir: Direction::West,
-            input_priority: None,
-            output_priority: Some("right".into()), // North = filtered for West-facing splitter
-            filter: Some(parse_sig(name)),
-        });
-        row2_exits.push((name.clone(), rate, sx - 1));
-    }
-    emit_channel_splitters(grid, spec, &splitters)?;
-
-    // Place Row 1 unfiltered remainder belts along `y_bot + 1` (East) up to `actual_turn_x`.
-    let actual_turn_x = base_x + ((half as i32) - 1) * 4 + 3;
-    for i in 0..half {
-        let sx = base_x + (i as i32) * 4;
-        let stop = if i + 1 == half { actual_turn_x } else { sx + 4 };
-        for x in (sx + 1)..stop {
-            grid.place_belt_spec(spec, x, y_bot + 1, Direction::East)?;
+    for gap in [3, 4, 6] {
+        let x_max = first_x + gap * filters.len() as i32 + 6;
+        let mut scratch = GridBuilder::new();
+        for y in exit_y..=source.1 {
+            for x in source.0..=x_max {
+                if !grid.belt_tile_is_free(x, y) {
+                    scratch.place_pipe(x, y)?;
+                }
+            }
         }
-    }
-    // U-turn at `actual_turn_x`: climb North from `y_bot + 1` to `y_top + 1`, then face West into Row 2!
-    grid.place_belt_spec(spec, actual_turn_x, y_bot + 1, Direction::North)?;
-    for y in (y_top + 2)..=y_bot {
-        grid.place_belt_spec(spec, actual_turn_x, y, Direction::North)?;
-    }
-    grid.place_belt_spec(spec, actual_turn_x, y_top + 1, Direction::West)?;
-    // Connect U-turn `(actual_turn_x - 1 ..= first_row2_sx + 1)` West into first Row 2 splitter!
-    if rem >= 2 {
-        let first_r2_sx = base_x + ((half as i32) - 1) * 4;
-        for x in ((first_r2_sx + 1)..actual_turn_x).rev() {
-            grid.place_belt_spec(spec, x, y_top + 1, Direction::West)?;
-        }
-    }
-
-    // Place Row 2 unfiltered remainder belts along `y_top + 1` (West).
-    // An odd item count uses the leftmost splitter in both rows. Leave distinct
-    // columns for its filtered output and the final remainder.
-    let last_splitter_x = base_x + (half as i32 - rem as i32 + 1) * 4;
-    let final_col = (base_x - 1).min(last_splitter_x - 3);
-    for j in 0..(rem.saturating_sub(1)) {
-        let slot = (half as i32) - 1 - (j as i32);
-        let sx = base_x + slot * 4;
-        let next_stop = if j + 1 == rem - 1 { final_col } else { sx - 3 };
-        for x in (next_stop..sx).rev() {
-            let d = if j + 1 == rem - 1 && x == next_stop {
-                Direction::North
-            } else {
-                Direction::West
+        let mut splitters = Vec::new();
+        let mut routed = Vec::new();
+        let mut exits = Vec::new();
+        let mut remainder = source;
+        let mut remainder_dir = Direction::North;
+        let mut preferred_x = first_x;
+        // Once all other items have been removed, the remainder is the final product.
+        for filter in &filters[..filters.len() - 1] {
+            let reserved = HashSet::from([remainder]);
+            let Some((x, y)) = find_free_splitter_spot(
+                &scratch,
+                Direction::East,
+                preferred_x,
+                source.1 - 1,
+                preferred_x,
+                x_max - 3,
+                exit_y + 1,
+                source.1 - 1,
+                &reserved,
+                &[],
+            ) else {
+                break;
             };
-            grid.place_belt_spec(spec, x, y_top + 1, d)?;
+            let splitter = ChannelSplitter {
+                x,
+                y,
+                dir: Direction::East,
+                input_priority: None,
+                output_priority: Some("left".into()),
+                filter: Some(filter.clone()),
+            };
+            let [unused, input] = splitter.input_pins();
+            let [filtered, next] = splitter.output_pins();
+            let exit = (filtered.0, exit_y);
+            let Ok(stage) = scratch.place_belt_batch(|scratch| {
+                emit_channel_splitters(scratch, spec, std::slice::from_ref(&splitter))?;
+                scratch.place_pipe(unused.0, unused.1)?;
+                let nets = [
+                    ChannelNet {
+                        start: remainder,
+                        start_dir: remainder_dir,
+                        end: input,
+                        end_dir: Direction::East,
+                    },
+                    ChannelNet {
+                        start: filtered,
+                        start_dir: Direction::East,
+                        end: exit,
+                        end_dir: Direction::North,
+                    },
+                ];
+                let mut stage = route_channel_nets(
+                    scratch,
+                    spec,
+                    &nets,
+                    &[],
+                    remainder.0,
+                    x + 1,
+                    exit_y,
+                    source.1,
+                )
+                .ok_or(LayoutError::FilterTreeRouting)?;
+                stage.push(RoutedNet {
+                    steps: vec![RouteStep::Surface {
+                        x: next.0,
+                        y: next.1,
+                        dir: Direction::East,
+                    }],
+                });
+                emit_routed_nets(scratch, spec, &stage)?;
+                Ok(stage)
+            }) else {
+                break;
+            };
+            routed.extend(stage);
+            splitters.push(splitter);
+            exits.push(exit.0);
+            (remainder, remainder_dir) = ((next.0 + 1, next.1), Direction::East);
+            preferred_x = x + gap;
         }
-    }
-    let last_col = if rem >= 2 { final_col } else { actual_turn_x };
-    let (ref last_name, last_rate) = items[k - 1];
-    row2_exits.push((last_name.clone(), last_rate, last_col));
-
-    // Route ALL `k` filtered exits North to `y_bus_end` via PathFinder!
-    // Row 1 exits jump cleanly underground over Row 2's Westbound remainder belt!
-    let mut pf_nets = Vec::with_capacity(k);
-    let mut x_min = start_x.min(last_col);
-    let mut x_max = actual_turn_x;
-    for &(_, _, col) in &row1_exits {
-        x_min = x_min.min(col);
-        x_max = x_max.max(col);
-        // Row 1 splitters face East -> output enters `(col, y_bot)` moving East!
-        // PathFinder MUST place a North surface corner belt at `(col, y_bot)` before diving underground!
-        pf_nets.push(ChannelNet {
-            start: (col, y_bot),
-            start_dir: Direction::East,
-            end: (col, y_bus_end),
-            end_dir: Direction::North,
-        });
-    }
-    for (idx_r2, &(_, _, col)) in row2_exits.iter().enumerate() {
-        x_min = x_min.min(col);
-        x_max = x_max.max(col);
-        // Row 2 splitters face West (except the final unfiltered belt which already turns North at `y_top + 1`).
-        let s_dir = if idx_r2 + 1 == row2_exits.len() {
-            Direction::North
-        } else {
-            Direction::West
+        if exits.len() + 1 != filters.len() {
+            continue;
+        }
+        let Some(tail) = (remainder.0..=x_max).find_map(|last_x| {
+            let net = ChannelNet {
+                start: remainder,
+                start_dir: remainder_dir,
+                end: (last_x, exit_y),
+                end_dir: Direction::North,
+            };
+            route_channel_nets(
+                &scratch,
+                spec,
+                &[net],
+                &[],
+                remainder.0,
+                last_x,
+                exit_y,
+                source.1,
+            )
+            .map(|routes| (last_x, routes))
+        }) else {
+            continue;
         };
-        pf_nets.push(ChannelNet {
-            start: (col, y_top),
-            start_dir: s_dir,
-            end: (col, y_bus_end),
-            end_dir: Direction::North,
-        });
+        exits.push(tail.0);
+        routed.extend(tail.1);
+        grid.place_belt_batch(|grid| {
+            emit_channel_splitters(grid, spec, &splitters)?;
+            emit_routed_nets(grid, spec, &routed)
+        })?;
+        return Ok(exits);
     }
-
-    let routed = route_channel_nets(
-        grid,
-        spec,
-        &pf_nets,
-        &[],
-        x_min - 1,
-        x_max + 1,
-        y_bus_end,
-        y_bot,
-    )
-    .ok_or(LayoutError::FilterTreeRouting)?;
-    emit_routed_nets(grid, spec, &routed)?;
-
-    let mut ports_out = Vec::with_capacity(k);
-    ports_out.extend(row1_exits);
-    ports_out.extend(row2_exits);
-    Ok((ports_out, actual_turn_x + 1))
+    Err(LayoutError::FilterTreeRouting)
 }
 
 /// Specification of one active bus item inside a partition `[x_left ..= x_right]`.
@@ -1826,6 +1787,34 @@ pub(crate) fn solve_free_partition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_filter_graph_routes_around_a_blocked_splitter_site() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Red);
+        let mut grid = GridBuilder::new();
+        for y in 2..=4 {
+            grid.place_pipe(5, y).unwrap();
+        }
+        let outputs =
+            ["iron-plate", "copper-plate", "steel-plate"].map(|name| crate::schema::SignalId {
+                signal_type: Some("item".into()),
+                name: name.into(),
+                quality: None,
+            });
+        let exits = route_output_filters(&mut grid, &spec, &outputs, (1, 6), 5, 0).unwrap();
+        assert_eq!(exits.len(), outputs.len());
+        assert!(exits.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            grid.entities.iter().filter(|e| e.filter.is_some()).count(),
+            outputs.len() - 1,
+        );
+        for exit in exits {
+            assert_eq!(
+                crate::topology::dir(grid.entity_at(exit, 0).unwrap()),
+                Direction::North
+            );
+        }
+    }
 
     #[test]
     fn tunnel_can_cross_an_opposing_mouth_but_not_one_facing_its_direction() {

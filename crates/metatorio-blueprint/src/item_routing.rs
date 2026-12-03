@@ -84,6 +84,13 @@ impl<'a> ItemRouter<'a> {
         self.isolate_taps = true;
     }
 
+    pub(super) fn output_row(&self, item: &str) -> usize {
+        self.tracks
+            .get(item)
+            .and_then(|tracks| tracks.first())
+            .map_or(usize::MAX, |track| track.physical_row)
+    }
+
     pub(super) fn has_multiple_tracks(&self, item: &str) -> bool {
         self.tracks.get(item).is_some_and(|t| t.len() > 1)
     }
@@ -175,7 +182,10 @@ impl<'a> ItemRouter<'a> {
         min_right_end: i32,
         branch_idx: usize,
     ) -> Result<Option<i32>, LayoutError> {
-        if self.isolate_taps || local_top < 2 || (ports.is_empty() && mixed.is_none()) {
+        if (self.isolate_taps && mixed.is_none())
+            || local_top < 2
+            || (ports.is_empty() && mixed.is_none())
+        {
             return Ok(None);
         }
         // A catalyst must take its input before returning any product to the same track.
