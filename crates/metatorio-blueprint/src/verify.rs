@@ -309,9 +309,10 @@ pub(crate) fn verify_layout(
         let drop = (tx - dx * reach, ty - dy * reach);
         let p_ent = tile_map.get(&pickup).map(|&i| bp.entities[i].name.as_str());
         let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
+        let is_endpoint = |n: &str| is_machine(n) || n == "infinity-chest";
         let valid = match (p_ent, d_ent) {
             (Some(p), Some(d)) => {
-                (is_belt_like(p) && is_machine(d)) || (is_machine(p) && is_belt_like(d))
+                (is_belt_like(p) && is_endpoint(d)) || (is_endpoint(p) && is_belt_like(d))
             }
             _ => false,
         };

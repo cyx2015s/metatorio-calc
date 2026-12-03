@@ -446,7 +446,7 @@ pub fn attach_port_helpers(
                         ((needed_per_lane / (stack_arm_rate * 0.65)).ceil() as i32).clamp(2, 6);
                     let bank_y = next_stacked_y;
                     next_stacked_y -= 7;
-                    let route_x = sx - 3 - stacked_feeder_idx * 2;
+                    let route_x = sx - 3 - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
                     stacked_feeder_idx += 1;
                     let bank_x1 = stacked_banks_x_right.min(route_x - 2);
                     let bank_x0 = bank_x1 - arms_per_lane - 1;

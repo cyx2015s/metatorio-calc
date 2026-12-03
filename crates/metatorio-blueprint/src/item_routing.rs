@@ -19,6 +19,7 @@ pub(super) struct ItemRouter<'a> {
     east_export_items: BTreeSet<String>,
     track_has_flow: BTreeMap<usize, bool>,
     num_branches: usize,
+    #[allow(dead_code)]
     keep_bus_straight: bool,
     isolate_taps: bool,
     prev_part_right: i32,
@@ -178,7 +179,7 @@ impl<'a> ItemRouter<'a> {
         min_right_end: i32,
         branch_idx: usize,
     ) -> Result<Option<i32>, LayoutError> {
-        if self.keep_bus_straight || local_top < 2 || (ports.is_empty() && mixed.is_none()) {
+        if self.isolate_taps || local_top < 2 || (ports.is_empty() && mixed.is_none()) {
             return Ok(None);
         }
         // A catalyst must take its input before returning any product to the same track.

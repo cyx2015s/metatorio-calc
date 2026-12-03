@@ -1821,6 +1821,12 @@ pub(crate) fn solve_free_partition(
                 scratch_route.place_pipe(x, y).ok()?;
             }
         }
+        let connected_inputs: HashSet<_> = nets.iter().map(|net| net.end).collect();
+        for (x, y) in splitters.iter().flat_map(ChannelSplitter::input_pins) {
+            if !connected_inputs.contains(&(x, y)) && scratch_route.is_free(x, y) {
+                scratch_route.place_pipe(x, y).ok()?;
+            }
+        }
         if let Some(mut routed) = route_channel_nets_guarded(
             &scratch_route,
             spec,
