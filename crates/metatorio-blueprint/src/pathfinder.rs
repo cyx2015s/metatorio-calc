@@ -9,8 +9,11 @@
 //! - Negotiated congestion (`history` + escalating `present_factor`) rips up and reroutes only
 //!   conflicting nets until 0 surface and 0 underground-span conflicts remain.
 
+#[cfg(test)]
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashMap;
 
 use crate::belt_routing::BeltPort;
 pub(crate) use crate::belt_routing::{RouteStep, RoutedNet};
@@ -18,8 +21,11 @@ use crate::bus_fabric::BeltSpec;
 use crate::layout::{GridBuilder, LayoutError};
 use crate::schema::Direction;
 
+#[cfg(test)]
 const TURN_PENALTY: f64 = 0.35;
+#[cfg(test)]
 const UG_PENALTY: f64 = 2.2;
+#[cfg(test)]
 const MAX_ITERS: usize = 140;
 
 /// A single directed belt net to route inside the local channel box.
@@ -33,7 +39,30 @@ pub(crate) struct ChannelNet {
     pub end_dir: Direction,
 }
 
-fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i32))> {
+#[cfg(test)]
+#[inline]
+fn axis_of(d: Direction) -> usize {
+    match d {
+        Direction::East | Direction::West => 0,
+        Direction::North | Direction::South => 1,
+    }
+}
+
+pub(crate) fn crossing_contacts_pub(
+    routes: &[Option<RoutedNet>],
+    nets: &[ChannelNet],
+    grid: &GridBuilder,
+    spec: &BeltSpec,
+) -> Vec<(usize, Option<usize>, (i32, i32))> {
+    crossing_contacts(routes, nets, grid, spec)
+}
+
+fn crossing_contacts(
+    routes: &[Option<RoutedNet>],
+    nets: &[ChannelNet],
+    grid: &GridBuilder,
+    spec: &BeltSpec,
+) -> Vec<(usize, Option<usize>, (i32, i32))> {
     let mut tiles = HashMap::new();
     for (net, route) in routes.iter().enumerate() {
         let Some(route) = route else { continue };
@@ -59,16 +88,43 @@ fn crossing_contacts(routes: &[Option<RoutedNet>]) -> Vec<(usize, usize, (i32, i
     for (&(x, y), &(source, dir, mouth)) in &tiles {
         let (dx, dy) = dir.delta();
         let target = (x + dx, y + dy);
-        if let Some(&(dest, facing, target_mouth)) = tiles.get(&target)
-            && source != dest
-            && mouth.connects_to(dir, target_mouth, facing)
+        if let Some(&(dest, facing, target_mouth)) = tiles.get(&target) {
+            if source != dest && mouth.connects_to(dir, target_mouth, facing) {
+                contacts.push((source, Some(dest), target));
+            }
+        } else if let Some(ent) = grid.entity_at(target.0, target.1)
+            && let Some(target_mouth) = BeltPort::from_entity(ent, spec)
         {
-            contacts.push((source, dest, target));
+            let facing = crate::topology::dir(ent);
+            let is_intended_exit = (x, y) == nets[source].end && dir == nets[source].end_dir;
+            if !is_intended_exit && mouth.connects_to(dir, target_mouth, facing) {
+                contacts.push((source, None, (x, y)));
+            }
+        }
+        // Check if any adjacent static belt/splitter/boundary feeds unintentionally into `(x, y)`.
+        for &in_dir in &[Direction::North, Direction::East, Direction::South, Direction::West] {
+            let (idx, idy) = in_dir.delta();
+            let src = (x - idx, y - idy);
+            if tiles.contains_key(&src) {
+                continue;
+            }
+            if let Some(ent) = grid.entity_at(src.0, src.1)
+                && let Some(src_mouth) = BeltPort::from_entity(ent, spec)
+            {
+                let src_dir = crate::topology::dir(ent);
+                if src_dir == in_dir && src_mouth.connects_to(src_dir, mouth, dir) {
+                    let is_intended_entry = (x, y) == nets[source].start && src_dir == nets[source].start_dir;
+                    if !is_intended_entry {
+                        contacts.push((source, None, (x, y)));
+                    }
+                }
+            }
         }
     }
     contacts
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq)]
 struct HeapNode {
     f: f64,
@@ -78,8 +134,10 @@ struct HeapNode {
     dir_idx: u8,
 }
 
+#[cfg(test)]
 impl Eq for HeapNode {}
 
+#[cfg(test)]
 impl Ord for HeapNode {
     fn cmp(&self, other: &Self) -> Ordering {
         other
@@ -89,12 +147,14 @@ impl Ord for HeapNode {
     }
 }
 
+#[cfg(test)]
 impl PartialOrd for HeapNode {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn dir_to_idx(d: Direction) -> u8 {
     match d {
@@ -105,6 +165,7 @@ fn dir_to_idx(d: Direction) -> u8 {
     }
 }
 
+#[cfg(test)]
 #[inline]
 fn idx_to_dir(i: u8) -> Direction {
     match i {
@@ -118,6 +179,7 @@ fn idx_to_dir(i: u8) -> Direction {
 /// Route all `nets` inside `[x_min..=x_max] x [y_min..=y_max]` using PathFinder negotiated congestion.
 /// Returns `Some(routed_nets)` with 0 collisions and 0 underground interleaving conflicts, or `None`
 /// if the channel is too tight to converge within `MAX_ITERS` (caller falls back cleanly).
+#[cfg(test)]
 pub(crate) fn route_channel_nets(
     grid: &GridBuilder,
     spec: &BeltSpec,
@@ -141,6 +203,7 @@ pub(crate) fn route_channel_nets(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn route_channel_nets_guarded(
     grid: &GridBuilder,
     spec: &BeltSpec,
@@ -166,13 +229,13 @@ pub(crate) fn route_channel_nets_guarded(
 
     // Static obstacles from already-placed entities in `grid`.
     let mut blocked = vec![false; w * h];
-    let mut tunnel_mouth = vec![None; w * h];
+    let mut tunnel_mouth: Vec<Option<usize>> = vec![None; w * h];
     for y in y_min..=y_max {
         for x in x_min..=x_max {
             let index = idx_of(x, y);
             blocked[index] = !grid.belt_tile_is_free(x, y);
             if let Some(entity) = grid.entity_at(x, y).filter(|e| e.name == spec.underground_name) {
-                tunnel_mouth[index] = Some(crate::topology::dir(entity));
+                tunnel_mouth[index] = Some(axis_of(crate::topology::dir(entity)));
             }
         }
     }
@@ -197,20 +260,20 @@ pub(crate) fn route_channel_nets_guarded(
     // two adjacent horizontal belts (adding a small soft penalty on surface tiles in fluid columns).
     let max_jump = spec.max_underground_span();
 
-    // Underground pairs can cross facing different directions. Only a mouth
-    // facing the same direction can interrupt the intended pair.
+    // Factorio pairs same-tier underground belts strictly by axis (Horizontal E/W vs Vertical N/S):
+    // ANY intervening same-tier same-axis mouth (even opposite direction) breaks the tunnel!
     let n_cells = w * h;
     let mut surf_occ = vec![0u16; n_cells];
     let mut surf_hist = vec![0.0f64; n_cells];
-    let mut tunnel_occ: [Vec<u16>; 4] = std::array::from_fn(|_| vec![0; n_cells]);
-    let mut tunnel_hist: [Vec<f64>; 4] = std::array::from_fn(|_| vec![0.0; n_cells]);
+    let mut tunnel_occ: [Vec<u16>; 2] = std::array::from_fn(|_| vec![0; n_cells]);
+    let mut tunnel_hist: [Vec<f64>; 2] = std::array::from_fn(|_| vec![0.0; n_cells]);
 
     let mut routes: Vec<Option<RoutedNet>> = vec![None; nets.len()];
 
     let apply_route = |route: &RoutedNet,
                        delta: i32,
                        surf_occ: &mut [u16],
-                       tunnel_occ: &mut [Vec<u16>; 4]| {
+                       tunnel_occ: &mut [Vec<u16>; 2]| {
         for step in &route.steps {
             match *step {
                 RouteStep::Surface { x, y, .. } => {
@@ -223,7 +286,7 @@ pub(crate) fn route_channel_nets_guarded(
                     surf_occ[i0] = (surf_occ[i0] as i32 + delta).max(0) as u16;
                     surf_occ[i1] = (surf_occ[i1] as i32 + delta).max(0) as u16;
                     let (dx, dy) = dir.delta();
-                    let span_occ = &mut tunnel_occ[dir_to_idx(dir) as usize];
+                    let span_occ = &mut tunnel_occ[axis_of(dir)];
                     let mut cx = x0;
                     let mut cy = y0;
                     loop {
@@ -242,7 +305,7 @@ pub(crate) fn route_channel_nets_guarded(
 
     let route_has_conflict = |route: &RoutedNet,
                               surf_occ: &[u16],
-                              tunnel_occ: &[Vec<u16>; 4]|
+                              tunnel_occ: &[Vec<u16>; 2]|
      -> bool {
         for step in &route.steps {
             match *step {
@@ -264,7 +327,7 @@ pub(crate) fn route_channel_nets_guarded(
                         return true;
                     }
                     let (dx, dy) = dir.delta();
-                    let span_occ = &tunnel_occ[dir_to_idx(dir) as usize];
+                    let span_occ = &tunnel_occ[axis_of(dir)];
                     let mut cx = x0;
                     let mut cy = y0;
                     loop {
@@ -429,8 +492,9 @@ pub(crate) fn route_channel_nets_guarded(
                         continue;
                     }
                     let (dx, dy) = nd.delta();
-                    let span_occ = &tunnel_occ[nd_i as usize];
-                    let span_hist = &tunnel_hist[nd_i as usize];
+                    let ax = axis_of(nd);
+                    let span_occ = &tunnel_occ[ax];
+                    let span_hist = &tunnel_hist[ax];
                     let mut span_pen = 0.0f64;
 
                     // Accumulate underground span congestion along the jump.
@@ -445,7 +509,7 @@ pub(crate) fn route_channel_nets_guarded(
                             break;
                         }
                         let mi = idx_of(mx, my);
-                        if tunnel_mouth[mi] == Some(nd) {
+                        if tunnel_mouth[mi] == Some(ax) {
                             break;
                         }
                         if span_occ[mi] > 0 {
@@ -578,10 +642,14 @@ pub(crate) fn route_channel_nets_guarded(
             }
         }
         contacted.fill(false);
-        for (source, target, (x, y)) in crossing_contacts(&routes) {
+        for (source, target_opt, (x, y)) in crossing_contacts(&routes, nets, grid, spec) {
             contacted[source] = true;
-            contacted[target] = true;
-            surf_hist[idx_of(x, y)] += 1.2;
+            if let Some(target) = target_opt {
+                contacted[target] = true;
+            }
+            if in_bounds(x, y) {
+                surf_hist[idx_of(x, y)] += 1.2;
+            }
             conflicts += 1;
         }
         if conflicts == 0 && !pinch {
@@ -671,6 +739,7 @@ impl ChannelSplitter {
 
 /// Search for a free splitter position `(sx, sy)` inside `[x_min..=x_max] x [y_min..=y_max]`
 /// closest to `preferred_x` (with free input/output pin clearance and avoiding `fluid_columns` and `reserved`).
+#[cfg(test)]
 pub(crate) fn find_free_splitter_spot(
     grid: &GridBuilder,
     dir: Direction,
@@ -742,6 +811,7 @@ pub(crate) fn emit_channel_splitters(
 
 /// Route the same filter graph through a local adapter if the complete bus partition
 /// could not be routed as a unit. Each filter and its two edges are routed in a small channel.
+#[cfg(test)]
 pub(crate) fn route_output_filters(
     grid: &mut GridBuilder,
     spec: &BeltSpec,
@@ -899,6 +969,7 @@ pub(crate) struct PartitionBusTrackSpec {
 
 /// Result of `route_partition_bus_compact`: the minimum achievable channel height `best_y_bottom`,
 /// all free-placed T-splitters, and all converged belt routes.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct PartitionBusSolution {
     #[allow(dead_code)]
@@ -913,7 +984,7 @@ pub(crate) struct PartitionBusSolution {
 /// direct-termination tracks, freely optimizes T-splitter positions on pass-through tracks,
 /// keeps `protected_rows` (pass-through bus lanes & fluid rows) clear for underground hops,
 /// and iteratively shrinks vertical routing height to find the most compact collision-free layout!
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn route_partition_bus_compact(
     grid: &GridBuilder,
     spec: &BeltSpec,
@@ -1123,14 +1194,6 @@ pub(crate) fn route_partition_bus_compact(
     None
 }
 
-/// One item output carried on a branch's mixed output belt, to be freely filtered and routed
-/// directly to its target bus track inside the partition (including bus-deferred filtering!).
-#[derive(Debug, Clone)]
-pub(crate) struct FreeFilterItemSpec {
-    pub item_name: String,
-    pub tracks: Vec<PartitionBusTrackSpec>,
-}
-
 /// A 2-track branch input or output port (e.g. high-throughput `scrap` 2-belt feed) merged/split
 /// via a freely placed `ChannelSplitter` inside the SAME partition search (zero right-side exile!).
 #[derive(Debug, Clone)]
@@ -1147,664 +1210,6 @@ pub(crate) struct FreeDualInputSpec {
     pub west_x: i32,
     pub east_x: i32,
     pub tracks: Vec<PartitionBusTrackSpec>,
-}
-
-/// Unified Free-Evolution Partition Solver:
-/// Only the West/East partition boundary anchors `(x_left, y_row)` / `(x_right, y_row)` and
-/// machine-side belt endpoints are fixed. Every filter splitter (4 orientations x 2 filter sides),
-/// 2-track merge/split splitter, bus T-splitter, and connecting belt/underground is freely placed
-/// and routed across the ENTIRE open 2D partition canvas (including open/non-protected item-bus
-/// rows above the fluid bus!) by PathFinder A* + Negotiated Congestion.
-pub(crate) fn solve_free_partition(
-    grid: &GridBuilder,
-    spec: &BeltSpec,
-    single_tracks: &[PartitionBusTrackSpec],
-    two_track_ports: &[FreeTwoTrackPortSpec],
-    dual_inputs: &[FreeDualInputSpec],
-    mixed_output: Option<(i32, &[FreeFilterItemSpec])>,
-    fluid_rows: &[i32],
-    pass_through_rows: &[i32],
-    fluid_columns: &[i32],
-    x_left: i32,
-    x_right: i32,
-    y_bus_top: i32,
-    y_min_bottom: i32,
-    y_max_bottom: i32,
-    parse_sig: impl Fn(&str) -> crate::schema::SignalId,
-) -> Option<PartitionBusSolution> {
-    let fluid_row_set: HashSet<i32> = fluid_rows.iter().copied().collect();
-    let pass_row_set: HashSet<i32> = pass_through_rows.iter().copied().collect();
-    let fluid_set: HashSet<i32> = fluid_columns.iter().copied().collect();
-
-    for y_bot in y_min_bottom..=y_max_bottom {
-        let mut splitters: Vec<ChannelSplitter> = Vec::new();
-        let mut reserved: HashSet<(i32, i32)> = HashSet::new();
-        let mut nets: Vec<ChannelNet> = Vec::new();
-        let mut boundary_steps: Vec<RouteStep> = Vec::new();
-        let mut ok = true;
-
-        // 1. Reserve all fixed boundary anchors & branch terminals.
-        let mut anchor_specs: Vec<(i32, Direction, bool, bool)> = Vec::new();
-        for t in single_tracks {
-            anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
-            reserved.insert((t.branch_x, y_bot));
-            if !t.is_branch_input && y_bot > y_bus_top {
-                reserved.insert((t.branch_x, y_bot - 1));
-            }
-        }
-        for tp in two_track_ports {
-            reserved.insert((tp.branch_x, y_bot));
-            for t in &tp.tracks {
-                anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
-            }
-        }
-        for di in dual_inputs {
-            reserved.insert((di.west_x, y_bot));
-            reserved.insert((di.east_x, y_bot));
-            for t in &di.tracks {
-                anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
-            }
-        }
-        if let Some((src_x, items)) = mixed_output {
-            reserved.insert((src_x, y_bot));
-            if y_bot > y_bus_top {
-                reserved.insert((src_x, y_bot - 1));
-            }
-            for it in items {
-                for t in &it.tracks {
-                    anchor_specs.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
-                }
-            }
-        }
-        let x_in_l_pre = x_left + 1;
-        let x_in_r_pre = x_right - 1;
-        for (y_row, dir, has_w, has_e) in anchor_specs {
-            if has_w && reserved.insert((x_left, y_row)) {
-                boundary_steps.push(RouteStep::Surface { x: x_left, y: y_row, dir });
-                reserved.insert((x_in_l_pre, y_row));
-            }
-            if has_e && reserved.insert((x_right, y_row)) {
-                boundary_steps.push(RouteStep::Surface { x: x_right, y: y_row, dir });
-                reserved.insert((x_in_r_pre, y_row));
-            }
-        }
-
-        let x_in_l = x_left + 1;
-        let x_in_r = x_right - 1;
-        if x_in_l + 2 > x_in_r {
-            continue;
-        }
-
-        // Build two scratch grids:
-        // - `scratch` (for splitter placement): blocks `grid` obstacles + fluid rows + pass-through bus rows!
-        // - `scratch_route` (for PathFinder belt routing): blocks `grid` obstacles + fluid rows + boundary anchors,
-        //   leaving pass-through item rows crossable vertically (registered via `mark_foreign_if_item_row`)!
-        let mut scratch = GridBuilder::new();
-        let mut scratch_route = GridBuilder::new();
-        for y in y_bus_top..=y_bot {
-            let is_fluid = fluid_row_set.contains(&y);
-            let is_pass = pass_row_set.contains(&y);
-            for x in x_left..=x_right {
-                if !grid.belt_tile_is_free(x, y) || (is_fluid && !reserved.contains(&(x, y))) {
-                    let _ = scratch.place_pipe(x, y);
-                    if let Some(entity) = grid.entity_at(x, y).filter(|e| e.name == spec.underground_name)
-                        && let Some(kind) = entity.io_type.as_deref()
-                    {
-                        scratch_route.place_underground_spec(spec, x, y, crate::topology::dir(entity), kind).ok()?;
-                    } else {
-                        scratch_route.place_pipe(x, y).ok()?;
-                    }
-                } else if is_pass && !reserved.contains(&(x, y)) {
-                    let _ = scratch.place_pipe(x, y);
-                }
-            }
-        }
-        for step in &boundary_steps {
-            if let RouteStep::Surface { x, y, .. } = *step {
-                let _ = scratch.place_pipe(x, y);
-                let _ = scratch_route.place_pipe(x, y);
-            }
-        }
-
-        // Helper: connect a single bus track endpoint `(pin, pin_dir)` to its West/East boundary
-        // anchors, placing a free T-splitter ONLY if both anchors exist (`has_west && has_east`).
-        let connect_bus_track = |y_row: i32,
-                                     dir: Direction,
-                                     has_w: bool,
-                                     has_e: bool,
-                                     is_input: bool,
-                                     is_overflow: bool,
-                                     pin: (i32, i32),
-                                     pin_dir: Direction,
-                                     splitters: &mut Vec<ChannelSplitter>,
-                                     reserved: &mut HashSet<(i32, i32)>,
-                                     nets: &mut Vec<ChannelNet>|
-         -> bool {
-            match (dir, has_w, has_e) {
-                (Direction::East, true, false) if is_input => {
-                    nets.push(ChannelNet { start: (x_in_l, y_row), start_dir: Direction::East, end: pin, end_dir: pin_dir });
-                    true
-                }
-                (Direction::East, false, true) if !is_input => {
-                    nets.push(ChannelNet { start: pin, start_dir: pin_dir, end: (x_in_r, y_row), end_dir: Direction::East });
-                    true
-                }
-                (Direction::West, false, true) if is_input => {
-                    nets.push(ChannelNet { start: (x_in_r, y_row), start_dir: Direction::West, end: pin, end_dir: pin_dir });
-                    true
-                }
-                (Direction::West, true, false) if !is_input => {
-                    nets.push(ChannelNet { start: pin, start_dir: pin_dir, end: (x_in_l, y_row), end_dir: Direction::West });
-                    true
-                }
-                (d, true, true) if matches!(d, Direction::East | Direction::West) => {
-                    let pref_x = pin.0.clamp(x_in_l + 1, x_in_r - 1);
-                    let pref_y = y_row.clamp(y_bus_top, (y_bot - 2).max(y_bus_top));
-                    let Some((sx, sy)) = find_free_splitter_spot(
-                        &scratch,
-                        d,
-                        pref_x,
-                        pref_y,
-                        x_in_l + 1,
-                        x_in_r - 1,
-                        y_bus_top,
-                        (y_bot - 2).max(y_bus_top),
-                        reserved,
-                        fluid_columns,
-                    ) else {
-                        return false;
-                    };
-                    let (in_prio, out_prio) = if is_input {
-                        let out_p = if is_overflow {
-                            Some(if d == Direction::West { "left" } else { "right" }.to_string())
-                        } else {
-                            None
-                        };
-                        (None, out_p)
-                    } else {
-                        let p = if d == Direction::West { "right" } else { "left" }.to_string();
-                        (Some(p.clone()), Some(p))
-                    };
-                    let sp = ChannelSplitter {
-                        x: sx,
-                        y: sy,
-                        dir: d,
-                        input_priority: in_prio,
-                        output_priority: out_prio,
-                        filter: None,
-                    };
-                    for &(ox, oy) in &sp.occupied_tiles() {
-                        reserved.insert((ox, oy));
-                    }
-                    for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                        reserved.insert((px, py));
-                    }
-                    let in_pins = sp.input_pins();
-                    let out_pins = sp.output_pins();
-                    if d == Direction::East {
-                        if is_input {
-                            nets.push(ChannelNet { start: (x_in_l, y_row), start_dir: Direction::East, end: in_pins[0], end_dir: Direction::East });
-                            nets.push(ChannelNet { start: out_pins[0], start_dir: Direction::East, end: (x_in_r, y_row), end_dir: Direction::East });
-                            nets.push(ChannelNet { start: out_pins[1], start_dir: Direction::East, end: pin, end_dir: pin_dir });
-                        } else {
-                            nets.push(ChannelNet { start: (x_in_l, y_row), start_dir: Direction::East, end: in_pins[0], end_dir: Direction::East });
-                            nets.push(ChannelNet { start: pin, start_dir: pin_dir, end: in_pins[1], end_dir: Direction::East });
-                            nets.push(ChannelNet { start: out_pins[0], start_dir: Direction::East, end: (x_in_r, y_row), end_dir: Direction::East });
-                        }
-                    } else if is_input {
-                        nets.push(ChannelNet { start: (x_in_r, y_row), start_dir: Direction::West, end: in_pins[1], end_dir: Direction::West });
-                        nets.push(ChannelNet { start: out_pins[1], start_dir: Direction::West, end: (x_in_l, y_row), end_dir: Direction::West });
-                        nets.push(ChannelNet { start: out_pins[0], start_dir: Direction::West, end: pin, end_dir: pin_dir });
-                    } else {
-                        nets.push(ChannelNet { start: (x_in_r, y_row), start_dir: Direction::West, end: in_pins[1], end_dir: Direction::West });
-                        nets.push(ChannelNet { start: pin, start_dir: pin_dir, end: in_pins[0], end_dir: Direction::West });
-                        nets.push(ChannelNet { start: out_pins[1], start_dir: Direction::West, end: (x_in_l, y_row), end_dir: Direction::West });
-                    }
-                    splitters.push(sp);
-                    true
-                }
-                _ => false,
-            }
-        };
-
-        // 2. Single-track direct ports
-        for t in single_tracks {
-            let pin_dir = if t.is_branch_input { Direction::South } else { Direction::North };
-            if !connect_bus_track(
-                t.y_row,
-                t.dir,
-                t.has_west_anchor,
-                t.has_east_anchor,
-                t.is_branch_input,
-                t.is_overflow,
-                (t.branch_x, y_bot),
-                pin_dir,
-                &mut splitters,
-                &mut reserved,
-                &mut nets,
-            ) {
-                ok = false;
-                break;
-            }
-        }
-        if !ok {
-            continue;
-        }
-
-        // 3. Two-track merge/split ports placed freely inside the SAME partition!
-        for tp in two_track_ports {
-            let sp_dir = if tp.is_branch_input { Direction::South } else { Direction::North };
-            let pref_y = ((tp.tracks[0].y_row + y_bot) / 2).clamp(y_bus_top + 1, (y_bot - 2).max(y_bus_top + 1));
-            let Some((sx, sy)) = find_free_splitter_spot(
-                &scratch,
-                sp_dir,
-                tp.branch_x.clamp(x_in_l + 1, x_in_r - 2),
-                pref_y,
-                x_in_l + 1,
-                x_in_r - 2,
-                y_bus_top + 1,
-                (y_bot - 2).max(y_bus_top + 1),
-                &reserved,
-                fluid_columns,
-            ) else {
-                ok = false;
-                break;
-            };
-            let prio = if tp.is_branch_input { "right" } else { "left" };
-            let sp = ChannelSplitter {
-                x: sx,
-                y: sy,
-                dir: sp_dir,
-                input_priority: Some(prio.into()),
-                output_priority: Some(prio.into()),
-                filter: None,
-            };
-            for &(ox, oy) in &sp.occupied_tiles() {
-                reserved.insert((ox, oy));
-            }
-            for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                reserved.insert((px, py));
-            }
-            let in_pins = sp.input_pins();
-            let out_pins = sp.output_pins();
-            splitters.push(sp);
-
-            if tp.is_branch_input {
-                // South-facing merge splitter: tracks[0]->in[1](right/prio), tracks[1]->in[0](left), out[1]->branch_x!
-                if !connect_bus_track(tp.tracks[0].y_row, tp.tracks[0].dir, tp.tracks[0].has_west_anchor, tp.tracks[0].has_east_anchor, true, tp.tracks[0].is_overflow, in_pins[1], Direction::South, &mut splitters, &mut reserved, &mut nets)
-                    || !connect_bus_track(tp.tracks[1].y_row, tp.tracks[1].dir, tp.tracks[1].has_west_anchor, tp.tracks[1].has_east_anchor, true, tp.tracks[1].is_overflow, in_pins[0], Direction::South, &mut splitters, &mut reserved, &mut nets)
-                {
-                    ok = false;
-                    break;
-                }
-                nets.push(ChannelNet { start: out_pins[1], start_dir: Direction::South, end: (tp.branch_x, y_bot), end_dir: Direction::South });
-            } else {
-                // North-facing split splitter: branch_x->in[0](left/prio), out[0]->tracks[0], out[1]->tracks[1]!
-                nets.push(ChannelNet { start: (tp.branch_x, y_bot), start_dir: Direction::North, end: in_pins[0], end_dir: Direction::North });
-                if !connect_bus_track(tp.tracks[0].y_row, tp.tracks[0].dir, tp.tracks[0].has_west_anchor, tp.tracks[0].has_east_anchor, false, tp.tracks[0].is_overflow, out_pins[0], Direction::North, &mut splitters, &mut reserved, &mut nets)
-                    || !connect_bus_track(tp.tracks[1].y_row, tp.tracks[1].dir, tp.tracks[1].has_west_anchor, tp.tracks[1].has_east_anchor, false, tp.tracks[1].is_overflow, out_pins[1], Direction::North, &mut splitters, &mut reserved, &mut nets)
-                {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
-            continue;
-        }
-
-        // 3b. Double-row paired inputs (1-to-2 or 2-to-2 free balancer splitter inside the partition!)
-        for di in dual_inputs {
-            let mid_x = ((di.west_x + di.east_x) / 2).clamp(x_in_l + 1, x_in_r - 2);
-            let pref_y = ((di.tracks[0].y_row + y_bot) / 2).clamp(y_bus_top + 1, (y_bot - 2).max(y_bus_top + 1));
-            let Some((sx, sy)) = find_free_splitter_spot(
-                &scratch,
-                Direction::South,
-                mid_x,
-                pref_y,
-                x_in_l + 1,
-                x_in_r - 2,
-                y_bus_top + 1,
-                (y_bot - 2).max(y_bus_top + 1),
-                &reserved,
-                fluid_columns,
-            ) else {
-                ok = false;
-                break;
-            };
-            let sp = ChannelSplitter {
-                x: sx,
-                y: sy,
-                dir: Direction::South,
-                input_priority: None,
-                output_priority: None,
-                filter: None,
-            };
-            for &(ox, oy) in &sp.occupied_tiles() {
-                reserved.insert((ox, oy));
-            }
-            for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                reserved.insert((px, py));
-            }
-            let in_pins = sp.input_pins();
-            let out_pins = sp.output_pins();
-            splitters.push(sp);
-
-            // South-facing: out[1] = right (West side x), out[0] = left (East side x+1)!
-            if di.tracks.len() == 1 {
-                let t = &di.tracks[0];
-                if !connect_bus_track(t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, true, t.is_overflow, in_pins[1], Direction::South, &mut splitters, &mut reserved, &mut nets) {
-                    ok = false;
-                    break;
-                }
-            } else if di.tracks.len() == 2 {
-                let (t0, t1) = (&di.tracks[0], &di.tracks[1]);
-                if !connect_bus_track(t0.y_row, t0.dir, t0.has_west_anchor, t0.has_east_anchor, true, t0.is_overflow, in_pins[1], Direction::South, &mut splitters, &mut reserved, &mut nets)
-                    || !connect_bus_track(t1.y_row, t1.dir, t1.has_west_anchor, t1.has_east_anchor, true, t1.is_overflow, in_pins[0], Direction::South, &mut splitters, &mut reserved, &mut nets)
-                {
-                    ok = false;
-                    break;
-                }
-            } else {
-                ok = false;
-                break;
-            }
-            nets.push(ChannelNet { start: out_pins[1], start_dir: Direction::South, end: (di.west_x, y_bot), end_dir: Direction::South });
-            nets.push(ChannelNet { start: out_pins[0], start_dir: Direction::South, end: (di.east_x, y_bot), end_dir: Direction::South });
-        }
-        if !ok {
-            continue;
-        }
-
-        // 4. Free-Placed Multi-Output Filter Chain (4 orientations x 2 filter sides, freely placed
-        //    across BOTH open item-bus rows AND the tight channel below — zero hardcoded template!)
-        if let Some((src_x, raw_items)) = mixed_output {
-            if raw_items.len() >= 2 {
-                // Order items by descending `y_row` (lowest bus rows filtered first, highest rows
-                // deferred naturally up into the upper bus!).
-                let mut order: Vec<usize> = (0..raw_items.len()).collect();
-                order.sort_by_key(|&i| (std::cmp::Reverse(raw_items[i].tracks[0].y_row), raw_items[i].tracks[0].dir == Direction::East));
-
-                let mut cur_rem_pin = (src_x, y_bot);
-                let mut cur_rem_dir = Direction::North;
-
-                // Helper to connect a filtered output pin to 1 or 2 bus tracks!
-                let connect_item_tracks = |tracks: &[PartitionBusTrackSpec],
-                                           pin: (i32, i32),
-                                           pin_dir: Direction,
-                                           splitters: &mut Vec<ChannelSplitter>,
-                                           reserved: &mut HashSet<(i32, i32)>,
-                                           nets: &mut Vec<ChannelNet>|
-                 -> bool {
-                    if tracks.len() == 1 {
-                        let t = &tracks[0];
-                        connect_bus_track(t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, false, t.is_overflow, pin, pin_dir, splitters, reserved, nets)
-                    } else if tracks.len() == 2 {
-                        let pref_x = pin.0.clamp(x_in_l + 1, x_in_r - 2);
-                        let pref_y = ((pin.1 + tracks[0].y_row) / 2).clamp(y_bus_top + 1, (y_bot - 1).max(y_bus_top + 1));
-                        let Some((sx, sy)) = find_free_splitter_spot(
-                            &scratch,
-                            Direction::North,
-                            pref_x,
-                            pref_y,
-                            x_in_l + 1,
-                            x_in_r - 2,
-                            y_bus_top + 1,
-                            (y_bot - 1).max(y_bus_top + 1),
-                            reserved,
-                            fluid_columns,
-                        ) else {
-                            return false;
-                        };
-                        let sp = ChannelSplitter {
-                            x: sx,
-                            y: sy,
-                            dir: Direction::North,
-                            input_priority: Some("left".into()),
-                            output_priority: Some("left".into()),
-                            filter: None,
-                        };
-                        for &(ox, oy) in &sp.occupied_tiles() {
-                            reserved.insert((ox, oy));
-                        }
-                        for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                            reserved.insert((px, py));
-                        }
-                        let in_p = sp.input_pins()[0];
-                        let out_p = sp.output_pins();
-                        splitters.push(sp);
-                        nets.push(ChannelNet { start: pin, start_dir: pin_dir, end: in_p, end_dir: Direction::North });
-                        let (t0, t1) = (&tracks[0], &tracks[1]);
-                        connect_bus_track(t0.y_row, t0.dir, t0.has_west_anchor, t0.has_east_anchor, false, t0.is_overflow, out_p[0], Direction::North, splitters, reserved, nets)
-                            && connect_bus_track(t1.y_row, t1.dir, t1.has_west_anchor, t1.has_east_anchor, false, t1.is_overflow, out_p[1], Direction::North, splitters, reserved, nets)
-                    } else {
-                        false
-                    }
-                };
-
-                for (step_idx, &item_i) in order.iter().enumerate() {
-                    let it = &raw_items[item_i];
-                    let t0 = &it.tracks[0];
-                    let target_x = if t0.dir == Direction::West { x_in_l } else { x_in_r };
-                    let target_pt = (target_x, t0.y_row);
-
-                    if step_idx + 1 == order.len() {
-                        // Last unfiltered item: 0 filter splitters!
-                        if !connect_item_tracks(&it.tracks, cur_rem_pin, cur_rem_dir, &mut splitters, &mut reserved, &mut nets) {
-                            ok = false;
-                            break;
-                        }
-                        break;
-                    }
-
-                    let next_t0 = &raw_items[order[step_idx + 1]].tracks[0];
-                    let next_target_x = if next_t0.dir == Direction::West { x_in_l } else { x_in_r };
-                    let next_pt = (next_target_x, next_t0.y_row);
-
-                    // Graph Simplification Rule #1 (Filter+Merge Fusion):
-                    // If this item has 1 track with BOTH West and East anchors (`has_west && has_east`),
-                    // fuse the filter splitter and bus-merge T-splitter into ONE 2-in 2-out splitter:
-                    //   in[a] <- mixed remainder belt, in[1-a] <- upstream bus anchor (pure item_i)
-                    //   out[filt] -> downstream bus anchor (merged pure item_i!), out[rem] -> next filter!
-                    let can_fuse_merge = it.tracks.len() == 1
-                        && t0.has_west_anchor
-                        && t0.has_east_anchor
-                        && matches!(t0.dir, Direction::East | Direction::West);
-                    let bus_in_pt = if t0.dir == Direction::East { (x_in_l, t0.y_row) } else { (x_in_r, t0.y_row) };
-                    let bus_out_pt = if t0.dir == Direction::East { (x_in_r, t0.y_row) } else { (x_in_l, t0.y_row) };
-
-                    // Freely search ALL `(sx, sy)` in `[x_in_l+1..=x_in_r-1] x [y_bus_top..=y_bot-1]`,
-                    // ALL 4 orientations, and BOTH filter output sides (`left` / `right`)!
-                    let mut best_cand: Option<(i32, ChannelSplitter, (i32, i32), Option<(i32, i32)>, (i32, i32), (i32, i32))> = None;
-                    for &d in &[Direction::North, Direction::East, Direction::West, Direction::South] {
-                        let (w, h) = match d {
-                            Direction::North | Direction::South => (2, 1),
-                            Direction::East | Direction::West => (1, 2),
-                        };
-                        let y_hi = (y_bot - h).max(y_bus_top);
-                        let x_hi = (x_in_r - w).max(x_in_l + 1);
-                        for sy in y_bus_top..=y_hi {
-                            for sx in (x_in_l + 1)..=x_hi {
-                                let cand = ChannelSplitter {
-                                    x: sx,
-                                    y: sy,
-                                    dir: d,
-                                    input_priority: None,
-                                    output_priority: None,
-                                    filter: None,
-                                };
-                                let occ = cand.occupied_tiles();
-                                if occ.iter().any(|&(tx, ty)| {
-                                    !scratch.is_free(tx, ty)
-                                        || reserved.contains(&(tx, ty))
-                                        || fluid_set.contains(&tx)
-                                }) {
-                                    continue;
-                                }
-                                let in_pins = cand.input_pins();
-                                let out_pins = cand.output_pins();
-                                let pin_ok = |(px, py): (i32, i32)| {
-                                    px >= x_in_l
-                                        && px <= x_in_r
-                                        && py >= y_bus_top
-                                        && py <= y_bot
-                                        && scratch.is_free(px, py)
-                                        && !reserved.contains(&(px, py))
-                                        && !fluid_set.contains(&px)
-                                };
-                                if !pin_ok(out_pins[0]) || !pin_ok(out_pins[1]) {
-                                    continue;
-                                }
-                                let (in_pin, bus_merge_in_pin, in_dist) = if can_fuse_merge {
-                                    if !pin_ok(in_pins[0]) || !pin_ok(in_pins[1]) {
-                                        continue;
-                                    }
-                                    let c0 = (in_pins[0].0 - cur_rem_pin.0).abs() + (in_pins[0].1 - cur_rem_pin.1).abs()
-                                        + (in_pins[1].0 - bus_in_pt.0).abs() + (in_pins[1].1 - bus_in_pt.1).abs();
-                                    let c1 = (in_pins[1].0 - cur_rem_pin.0).abs() + (in_pins[1].1 - cur_rem_pin.1).abs()
-                                        + (in_pins[0].0 - bus_in_pt.0).abs() + (in_pins[0].1 - bus_in_pt.1).abs();
-                                    if c0 <= c1 {
-                                        (in_pins[0], Some(in_pins[1]), c0)
-                                    } else {
-                                        (in_pins[1], Some(in_pins[0]), c1)
-                                    }
-                                } else {
-                                    let ip = match (pin_ok(in_pins[0]), pin_ok(in_pins[1])) {
-                                        (true, true) => {
-                                            let d0 = (in_pins[0].0 - cur_rem_pin.0).abs() + (in_pins[0].1 - cur_rem_pin.1).abs();
-                                            let d1 = (in_pins[1].0 - cur_rem_pin.0).abs() + (in_pins[1].1 - cur_rem_pin.1).abs();
-                                            if d0 <= d1 { in_pins[0] } else { in_pins[1] }
-                                        }
-                                        (true, false) => in_pins[0],
-                                        (false, true) => in_pins[1],
-                                        (false, false) => continue,
-                                    };
-                                    (ip, None, (ip.0 - cur_rem_pin.0).abs() + (ip.1 - cur_rem_pin.1).abs())
-                                };
-                                for filt_side in 0..2usize {
-                                    let filt_pin = out_pins[filt_side];
-                                    let rem_pin = out_pins[1 - filt_side];
-                                    let filt_dist = (filt_pin.0 - target_pt.0).abs() + (filt_pin.1 - target_pt.1).abs();
-                                    let rem_dist = (rem_pin.0 - next_pt.0).abs() + (rem_pin.1 - next_pt.1).abs();
-                                    let row_dist = (filt_pin.1 - t0.y_row).abs();
-                                    let crowd_pen = if in_dist <= 1 { 8 } else { 0 };
-                                    let (rdx, rdy) = cur_rem_dir.delta();
-                                    let hairpin_pen = if (in_pin.0 - cur_rem_pin.0) * rdx + (in_pin.1 - cur_rem_pin.1) * rdy < 0 { 16 } else { 0 };
-                                    let guide_x = x_in_l + 2 + ((step_idx as i32) * (x_in_r - x_in_l - 4).max(1)) / (order.len().max(2) as i32);
-                                    let spread_pen = (sx - guide_x).abs();
-                                    let score = in_dist * 2 + filt_dist + row_dist * 3 + rem_dist + spread_pen * 2 + crowd_pen + hairpin_pen;
-                                    if best_cand.as_ref().is_none_or(|b| score < b.0) {
-                                        let sp = ChannelSplitter {
-                                            x: sx,
-                                            y: sy,
-                                            dir: d,
-                                            input_priority: None,
-                                            output_priority: Some(if filt_side == 0 { "left" } else { "right" }.into()),
-                                            filter: Some(parse_sig(&it.item_name)),
-                                        };
-                                        best_cand = Some((score, sp, in_pin, bus_merge_in_pin, filt_pin, rem_pin));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let Some((_, sp, in_pin, bus_merge_in_pin, filt_pin, rem_pin)) = best_cand else {
-                        ok = false;
-                        break;
-                    };
-                    let sp_dir = sp.dir;
-                    for &(ox, oy) in &sp.occupied_tiles() {
-                        reserved.insert((ox, oy));
-                    }
-                    reserved.insert(in_pin);
-                    if let Some(bm) = bus_merge_in_pin {
-                        reserved.insert(bm);
-                    }
-                    reserved.insert(filt_pin);
-                    reserved.insert(rem_pin);
-                    splitters.push(sp);
-
-                    // Chain net: previous remainder -> this filter splitter's mixed input!
-                    nets.push(ChannelNet {
-                        start: cur_rem_pin,
-                        start_dir: cur_rem_dir,
-                        end: in_pin,
-                        end_dir: sp_dir,
-                    });
-                    if let Some(bm) = bus_merge_in_pin {
-                        // FUSED 2-in 2-out Filter+Merge:
-                        // upstream bus anchor -> `bm` (second input of filter splitter),
-                        // `filt_pin` -> downstream bus anchor! ZERO extra T-splitter!
-                        nets.push(ChannelNet {
-                            start: bus_in_pt,
-                            start_dir: t0.dir,
-                            end: bm,
-                            end_dir: sp_dir,
-                        });
-                        nets.push(ChannelNet {
-                            start: filt_pin,
-                            start_dir: sp_dir,
-                            end: bus_out_pt,
-                            end_dir: t0.dir,
-                        });
-                    } else if !connect_item_tracks(
-                        &it.tracks,
-                        filt_pin,
-                        sp_dir,
-                        &mut splitters,
-                        &mut reserved,
-                        &mut nets,
-                    ) {
-                        ok = false;
-                        break;
-                    }
-                    cur_rem_pin = rem_pin;
-                    cur_rem_dir = sp_dir;
-                }
-            }
-        }
-        if !ok {
-            continue;
-        }
-
-        if emit_channel_splitters(&mut scratch_route, spec, &splitters).is_err() {
-            continue;
-        }
-        // An unused priority-splitter outlet can still spill when its priority
-        // lane backs up. Leave its mouth empty instead of routing another net there.
-        let connected_outlets: HashSet<_> = nets.iter().map(|net| net.start).collect();
-        for (x, y) in splitters.iter().flat_map(ChannelSplitter::output_pins) {
-            if !connected_outlets.contains(&(x, y)) && scratch_route.is_free(x, y) {
-                scratch_route.place_pipe(x, y).ok()?;
-            }
-        }
-        let connected_inputs: HashSet<_> = nets.iter().map(|net| net.end).collect();
-        for (x, y) in splitters.iter().flat_map(ChannelSplitter::input_pins) {
-            if !connected_inputs.contains(&(x, y)) && scratch_route.is_free(x, y) {
-                scratch_route.place_pipe(x, y).ok()?;
-            }
-        }
-        if let Some(mut routed) = route_channel_nets_guarded(
-            &scratch_route,
-            spec,
-            &nets,
-            fluid_columns,
-            pass_through_rows,
-            x_in_l,
-            x_in_r,
-            y_bus_top,
-            y_bot,
-        ) {
-            routed.push(RoutedNet { steps: boundary_steps });
-            return Some(PartitionBusSolution {
-                best_y_bottom: y_bot,
-                splitters,
-                nets: routed,
-            });
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1840,7 +1245,7 @@ mod tests {
     }
 
     #[test]
-    fn tunnel_can_cross_an_opposing_mouth_but_not_one_facing_its_direction() {
+    fn tunnel_blocks_same_axis_opposing_mouth_but_crosses_perpendicular() {
         let spec = BeltSpec::from_tier(crate::BeltTier::Red);
         let net = ChannelNet {
             start: (0, 0),
@@ -1848,7 +1253,12 @@ mod tests {
             end: (6, 0),
             end_dir: Direction::East,
         };
-        for (facing, routable) in [(Direction::East, false), (Direction::West, true)] {
+        for (facing, routable) in [
+            (Direction::East, false),
+            (Direction::West, false),
+            (Direction::North, true),
+            (Direction::South, true),
+        ] {
             let mut grid = GridBuilder::new();
             grid.place_pipe(2, 0).unwrap();
             grid.place_underground_spec(&spec, 3, 0, facing, "input").unwrap();

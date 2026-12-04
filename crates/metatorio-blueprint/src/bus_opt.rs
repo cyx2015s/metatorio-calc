@@ -259,22 +259,32 @@ pub fn build_optimized_bus_tracks(
         let mut last_touch: Option<usize> = first_touch;
 
         let mut peak_feedback = 0.0_f64;
+        let mut branch_envelopes: Vec<(bool, f64, f64)> = Vec::with_capacity(m);
         for (pos, b) in branches.iter().enumerate() {
             cuts.push(net);
+            let before = net;
+            let mut sum_in = 0.0;
+            let mut sum_out = 0.0;
             let mut touched = false;
             for (k, r) in &b.item_inputs {
                 if k == item {
-                    net -= *r;
+                    sum_in += *r;
                     touched = true;
                 }
             }
-            peak_feedback = peak_feedback.max(-net);
             for (k, r) in &b.item_outputs {
                 if k == item {
-                    net += *r;
+                    sum_out += *r;
                     touched = true;
                 }
             }
+            let after_in = before - sum_in;
+            peak_feedback = peak_feedback.max(-after_in);
+            let after = after_in + sum_out;
+            net = after;
+            let env_lo = before.min(after_in).min(after);
+            let env_hi = before.max(before + sum_out).max(after);
+            branch_envelopes.push((touched, env_lo, env_hi));
             if touched {
                 first_touch.get_or_insert(pos);
                 last_touch = Some(pos + 1);
@@ -303,37 +313,76 @@ pub fn build_optimized_bus_tracks(
         };
         let range = (first_touch.unwrap_or(0), last_touch.unwrap_or(m));
 
-        // Allocate Eastbound tracks (if any, or at least 1 if item is produced/consumed).
+        // Allocate Eastbound tracks with exact per-lane `[start_cut, end_cut]` intervals so
+        // upper lanes never generate dead-end belts or spurious T-splitters outside their
+        // active flow band (and can share physical rows via interval coloring!).
         let eff_east = if east_lanes == 0 && west_lanes == 0 {
             1
         } else {
             east_lanes
         };
         for lane in 0..eff_east {
+            let low = lane as f64 * eff_belt_cap;
+            let high = low + eff_belt_cap;
+            let mut l_start: Option<usize> = if ext > low + 1e-6 { Some(0) } else { None };
+            let mut l_end: Option<usize> = l_start;
+            for (pos, &(touched, env_lo, env_hi)) in branch_envelopes.iter().enumerate() {
+                let overlap = env_hi.min(high) - env_lo.max(low);
+                if (touched && overlap > 1e-9) || cuts[pos] > low + 1e-6 {
+                    l_start.get_or_insert(pos);
+                    if touched && overlap > 1e-9 {
+                        l_end = Some(pos + 1);
+                    }
+                }
+            }
+            let lane_ovf = ovf > 1e-6;
+            if cuts[m] > low + 1e-6 || lane_ovf {
+                l_start.get_or_insert(m);
+                l_end = Some(m);
+            }
+            let s_cut = l_start.unwrap_or(range.0);
+            let e_cut = l_end.unwrap_or(range.1).max(s_cut);
             let id = item_tracks.len();
             item_tracks.push(BusTrack {
                 track_id: id,
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::East.as_u8(),
-                rate_per_sec: (peak_east - lane as f64 * eff_belt_cap).clamp(0.0, eff_belt_cap),
+                rate_per_sec: (peak_east - low).clamp(0.0, eff_belt_cap),
                 physical_row: 0,
-                start_cut: range.0,
-                end_cut: range.1,
-                is_overflow: ovf > 1e-6,
+                start_cut: s_cut,
+                end_cut: e_cut,
+                is_overflow: lane_ovf,
             });
         }
         for lane in 0..west_lanes {
+            let low = lane as f64 * eff_belt_cap;
+            let high = low + eff_belt_cap;
+            let mut l_start: Option<usize> = None;
+            let mut l_end: Option<usize> = None;
+            for (pos, &(touched, env_lo, env_hi)) in branch_envelopes.iter().enumerate() {
+                let w_lo = -env_hi;
+                let w_hi = -env_lo;
+                let overlap = w_hi.min(high) - w_lo.max(low);
+                if (touched && overlap > 1e-9) || (-cuts[pos]) > low + 1e-6 {
+                    l_start.get_or_insert(pos);
+                    if touched && overlap > 1e-9 {
+                        l_end = Some(pos + 1);
+                    }
+                }
+            }
+            let s_cut = l_start.unwrap_or(range.0);
+            let e_cut = l_end.unwrap_or(range.1).max(s_cut);
             let id = item_tracks.len();
             item_tracks.push(BusTrack {
                 track_id: id,
                 resource: item.clone(),
                 is_fluid: false,
                 direction: Direction::West.as_u8(),
-                rate_per_sec: (peak_west - lane as f64 * eff_belt_cap).clamp(0.0, eff_belt_cap),
+                rate_per_sec: (peak_west - low).clamp(0.0, eff_belt_cap),
                 physical_row: 0,
-                start_cut: range.0,
-                end_cut: range.1,
+                start_cut: s_cut,
+                end_cut: e_cut,
                 is_overflow: false,
             });
         }

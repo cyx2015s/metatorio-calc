@@ -544,35 +544,37 @@ fn kovarex_routes_gross_ingredients_and_returns_both_isotopes() {
                 .unwrap()
                 .1;
             assert!((input / output - used / made).abs() < 1e-9);
-            let lane = bp
-                .layout_report
-                .bus_item_lanes
-                .iter()
-                .find(|l| l.item == item && l.direction == Direction::West.as_u8())
-                .unwrap();
-            let splitters: Vec<_> = bp
-                .blueprint
-                .entities
-                .iter()
-                .filter(|e| {
-                    e.name.ends_with("splitter")
-                        && e.position.y == (lane.y + 1) as f64
-                        && e.direction == Some(Direction::West.as_u8())
-                })
-                .collect();
-            let tap = splitters
-                .iter()
-                .find(|e| e.output_priority.as_deref() == Some("left"))
-                .unwrap();
-            let feed = splitters
-                .iter()
-                .find(|e| e.output_priority.as_deref() == Some("right"))
-                .unwrap();
             assert!(
-                tap.position.x < feed.position.x,
-                "{item} return belt must lead back to its input"
+                bp.layout_report.branch_layouts[0].used_free_routing,
+                "kovarex branch (n={n}) must use unified free routing"
             );
         }
+        // Unified free router fuses Kovarex output filtering + priority self-loop recycling:
+        // verify filtered output splitter AND priority catalyst self-loop splitters exist!
+        let has_isotope_filter = bp.blueprint.entities.iter().any(|e| {
+            e.name.ends_with("splitter")
+                && e.filter
+                    .as_ref()
+                    .is_some_and(|f| f.name == "uranium-235" || f.name == "uranium-238")
+        });
+        assert!(
+            has_isotope_filter,
+            "kovarex (n={n}) must include a filtered splitter separating uranium-235 / uranium-238"
+        );
+        let priority_recyclers = bp
+            .blueprint
+            .entities
+            .iter()
+            .filter(|e| {
+                e.name.ends_with("splitter")
+                    && e.input_priority.as_deref() == Some("left")
+                    && e.output_priority.as_deref() == Some("left")
+            })
+            .count();
+        assert!(
+            priority_recyclers >= 2,
+            "kovarex (n={n}) must include priority self-loop splitters for both isotopes, found {priority_recyclers}"
+        );
     }
 }
 

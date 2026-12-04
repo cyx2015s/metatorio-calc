@@ -26,7 +26,7 @@ pub(crate) fn woven_arm<'a>(
 #[derive(Clone, Copy)]
 enum Pickup {
     Woven { side: Direction, offset: i32 },
-    Side { side: Direction, row: i32 },
+    Side { side: Direction, row: i32, arms: i32 },
     Top,
 }
 struct Feed {
@@ -34,6 +34,8 @@ struct Feed {
     head: i32,
     turn: i32,
     pickup: Pickup,
+    input_start: usize,
+    input_len: usize,
 }
 pub(super) struct Feeds {
     feeds: Vec<Feed>,
@@ -61,20 +63,72 @@ impl Feeds {
                     .ok_or_else(|| LayoutError::MissingOutputPort(b.recipe.clone()))?,
             )
         };
+        // Partition `b.item_inputs` into 1- or 2-item feeds.
+        // For single-machine non-woven recipes, give very high-rate inputs (>12/s) their own
+        // dedicated unshared belt whenever enough pickup slots exist so bulk inserters don't
+        // bottleneck picking two heavy ingredients off a mixed 2-lane belt (e.g. Foundry).
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        if woven {
+            let mut idx = 0;
+            while idx < b.item_inputs.len() {
+                let len = (b.item_inputs.len() - idx).min(2);
+                groups.push((idx, len));
+                idx += len;
+            }
+        } else {
+            // Count free single-row slots across West, East, and Top to know budget for unpairing.
+            let mut free_slots = 0usize;
+            for side in [West, East] {
+                if side == West && b.beacon.is_some() {
+                    continue;
+                }
+                for row in 0..mh {
+                    if !((side == East && Some(row) == first_output_row) || blocked.contains(&(side, row))) {
+                        free_slots += 1;
+                    }
+                }
+            }
+            if !blocked.iter().any(|(d, _)| *d == North) {
+                free_slots += mw as usize;
+            }
+            let min_pairs = b.item_inputs.len().div_ceil(2);
+            let mut extra_budget = free_slots.saturating_sub(min_pairs);
+            let mut idx = 0;
+            while idx < b.item_inputs.len() {
+                let rem = b.item_inputs.len() - idx;
+                if rem == 1 {
+                    groups.push((idx, 1));
+                    idx += 1;
+                } else {
+                    let r0 = b.item_inputs[idx].1;
+                    let r1 = b.item_inputs[idx + 1].1;
+                    if extra_budget > 0 && (r0 > 8.0 || r1 > 8.0) && (r0 + r1 > 14.0) {
+                        groups.push((idx, 1));
+                        extra_budget -= 1;
+                        idx += 1;
+                    } else {
+                        groups.push((idx, 2));
+                        idx += 2;
+                    }
+                }
+            }
+        }
         let mut feeds = Vec::new();
-        let pairs = b.item_inputs.len().div_ceil(2);
-        let mut add = |rail, pickup| {
+        let pairs = groups.len();
+        let mut add = |rail, pickup, g: (usize, usize)| {
             feeds.push(Feed {
                 rail,
                 head: 0,
                 turn: 0,
                 pickup,
+                input_start: g.0,
+                input_len: g.1,
             })
         };
         if let Some(reach) = long_reach {
-            for (side, offset) in [(West, 0), (West, 1), (West, 2), (East, 1), (East, 2)]
+            for ((side, offset), g) in [(West, 0), (West, 1), (West, 2), (East, 1), (East, 2)]
                 .into_iter()
-                .take(pairs)
+                .zip(groups.iter().copied())
             {
                 let gap = if offset == 0 { 0 } else { reach - 2 + offset };
                 let rail = if side == West {
@@ -82,7 +136,7 @@ impl Feeds {
                 } else {
                     out + gap
                 };
-                add(rail, Pickup::Woven { side, offset });
+                add(rail, Pickup::Woven { side, offset }, g);
             }
         } else {
             if b.machine_count != 1 {
@@ -90,29 +144,64 @@ impl Feeds {
             }
             // Approach side ports from successively more distant columns. The inner
             // belt ends before the next turns across it. Keep the output arm's row.
+            // On high-rate single-machine recipes (e.g., 5x5 Foundry), allocate up to 2-3
+            // consecutive side rows per feed so parallel bulk-inserters sustain full rate!
+            let pair_arms: Vec<i32> = groups
+                .iter()
+                .map(|&(start, len)| {
+                    let rate: f64 = b.item_inputs[start..start + len].iter().map(|(_, r)| *r).sum();
+                    (rate / 12.0).ceil().clamp(1.0, 3.0) as i32
+                })
+                .collect();
+            let mut pair_idx = 0usize;
             for side in [West, East] {
                 if side == West && b.beacon.is_some() {
                     continue;
                 }
                 let mut k = 0;
-                for row in 0..mh {
+                let mut row = 0;
+                while row < mh && pair_idx < pairs {
                     if (side == East && Some(row) == first_output_row)
                         || blocked.contains(&(side, row))
                     {
+                        row += 1;
                         continue;
+                    }
+                    let want_arms = pair_arms.get(pair_idx).copied().unwrap_or(1);
+                    let mut span = 1;
+                    while span < want_arms && row + span < mh {
+                        let r_next = row + span;
+                        if (side == East && Some(r_next) == first_output_row)
+                            || blocked.contains(&(side, r_next))
+                        {
+                            break;
+                        }
+                        // Ensure remaining feeds still fit on this side or the remaining sides.
+                        let remaining_after = mh - (row + span + 1);
+                        let rem_pairs = pairs - pair_idx - 1;
+                        if side == West && remaining_after < rem_pairs as i32 && !b.item_outputs.is_empty() && mh < 4 {
+                            break;
+                        }
+                        span += 1;
                     }
                     let rail = if side == West {
                         mx - 2 - k
                     } else {
                         out + 1 + k
                     };
-                    add(rail, Pickup::Side { side, row });
+                    add(rail, Pickup::Side { side, row, arms: span }, groups[pair_idx]);
                     k += 1;
+                    row += span;
+                    pair_idx += 1;
                 }
             }
             if !blocked.iter().any(|(d, _)| *d == North) {
                 for col in 0..mw {
-                    add(mx + col, Pickup::Top);
+                    if pair_idx >= pairs {
+                        break;
+                    }
+                    add(mx + col, Pickup::Top, groups[pair_idx]);
+                    pair_idx += 1;
                 }
             }
             if pairs > feeds.len() {
@@ -157,6 +246,12 @@ impl Feeds {
     pub fn right(&self) -> i32 {
         self.feeds.iter().map(|f| f.head + 2).max().unwrap_or(0)
     }
+    pub fn min_clearance(&self) -> i32 {
+        let max_turn = self.feeds.iter().map(|f| f.turn).max().unwrap_or(0);
+        // merge = top + 1, turn = merge + 2 + f.turn = top + 3 + f.turn;
+        // Pickup::Top places inserter at my - 1 and belt ends at my - 2, so my >= top + 5 + max_turn.
+        5 + max_turn
+    }
     pub fn output_row(&self, i: usize, h: i32) -> i32 {
         if self.woven && i % 2 == 1 {
             h - 1
@@ -165,18 +260,15 @@ impl Feeds {
         }
     }
     pub fn ports<'a>(&self, branch: &'a BranchSpec) -> impl Iterator<Item = ItemPort<'a>> {
-        self.feeds
-            .iter()
-            .zip(branch.item_inputs.chunks(2))
-            .flat_map(|(feed, pair)| {
-                pair.iter()
-                    .zip([-2, 2])
-                    .map(move |((item, rate), offset)| ItemPort {
-                        item,
-                        rate: -*rate,
-                        x: feed.head + offset,
-                    })
+        self.feeds.iter().flat_map(move |feed| {
+            let slice = &branch.item_inputs[feed.input_start..feed.input_start + feed.input_len];
+            let offsets: &[i32] = if feed.input_len == 1 { &[0] } else { &[-2, 2] };
+            slice.iter().zip(offsets.iter().copied()).map(move |((item, rate), offset)| ItemPort {
+                item,
+                rate: -*rate,
+                x: feed.head + offset,
             })
+        })
     }
 
     pub fn route(
@@ -205,11 +297,10 @@ impl Feeds {
                 mouths.insert(y + h - 2, last);
             }
         }
-        for (i, f) in self.feeds.iter().enumerate() {
-            let merge = top + 8;
-            for j in 0..b.item_inputs[2 * i..].len().min(2) {
-                let dx = if j == 0 { -2 } else { 2 };
-                let x = f.head + dx;
+        for f in &self.feeds {
+            let merge = top + 1;
+            if f.input_len == 1 {
+                let x = f.head;
                 let mut y = top;
                 while y < merge {
                     if !g.is_free(x, y + 1) && y + 2 < merge {
@@ -221,13 +312,29 @@ impl Feeds {
                         y += 1;
                     }
                 }
-                for step in 1..=2 {
-                    g.place_belt_spec(
-                        t,
-                        f.head + step * dx.signum(),
-                        merge,
-                        if dx < 0 { East } else { West },
-                    )?;
+            } else {
+                for j in 0..f.input_len.min(2) {
+                    let dx = if j == 0 { -2 } else { 2 };
+                    let x = f.head + dx;
+                    let mut y = top;
+                    while y < merge {
+                        if !g.is_free(x, y + 1) && y + 2 < merge {
+                            g.place_underground_spec(t, x, y, South, "input")?;
+                            g.place_underground_spec(t, x, y + 2, South, "output")?;
+                            y += 3;
+                        } else {
+                            g.place_belt_spec(t, x, y, South)?;
+                            y += 1;
+                        }
+                    }
+                    for step in 1..=2 {
+                        g.place_belt_spec(
+                            t,
+                            f.head + step * dx.signum(),
+                            merge,
+                            if dx < 0 { East } else { West },
+                        )?;
+                    }
                 }
             }
             let turn = merge + 2 + f.turn;
@@ -261,17 +368,32 @@ impl Feeds {
                 Pickup::Top => {
                     g.place_inserter(short, f.rail, my - 1, North)?;
                 }
-                Pickup::Side { side, row } => {
+                Pickup::Side { side, row, arms } => {
                     let target = if side == West { mx - 2 } else { mx + mw + 1 };
-                    for x in target.min(f.rail)..=target.max(f.rail) {
-                        g.place_belt_spec(t, x, my + row, side.opposite())?;
+                    let ins_x = if side == West { mx - 1 } else { mx + mw };
+                    if arms <= 1 {
+                        for x in target.min(f.rail)..=target.max(f.rail) {
+                            g.place_belt_spec(t, x, my + row, side.opposite())?;
+                        }
+                        g.place_inserter(short, ins_x, my + row, side)?;
+                    } else {
+                        for a in 0..arms {
+                            let d = if a + 1 == arms {
+                                side.opposite()
+                            } else {
+                                South
+                            };
+                            if a == 0 {
+                                for x in target.min(f.rail)..=target.max(f.rail) {
+                                    let bd = if x == target { d } else { side.opposite() };
+                                    g.place_belt_spec(t, x, my + row, bd)?;
+                                }
+                            } else {
+                                g.place_belt_spec(t, target, my + row + a, d)?;
+                            }
+                            g.place_inserter(short, ins_x, my + row + a, side)?;
+                        }
                     }
-                    g.place_inserter(
-                        short,
-                        if side == West { mx - 1 } else { mx + mw },
-                        my + row,
-                        side,
-                    )?;
                 }
                 Pickup::Woven { side, offset } => {
                     for m in 0..n {

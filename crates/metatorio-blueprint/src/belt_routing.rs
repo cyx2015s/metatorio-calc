@@ -82,7 +82,8 @@ impl RoutedNet {
             (1..distance).all(|offset| {
                 grid.entity_at(x0 + dx * offset, y0 + dy * offset)
                     .is_none_or(|e| {
-                        e.name != spec.underground_name || crate::topology::dir(e) != dir
+                        e.name != spec.underground_name
+                            || !crate::topology::same_axis(crate::topology::dir(e), dir)
                     })
             })
         })
@@ -130,6 +131,7 @@ impl BeltPort {
 #[derive(Clone, Copy)]
 pub(crate) enum LineTile {
     Free,
+    #[cfg(test)]
     PreferUnderground,
     Blocked,
     /// A mouth of the same tier and direction can capture a crossing tunnel.
@@ -140,6 +142,7 @@ impl LineTile {
     fn placement_cost(self) -> Option<usize> {
         match self {
             Self::Free => Some(1),
+            #[cfg(test)]
             Self::PreferUnderground => Some(5),
             Self::Blocked | Self::UndergroundMouth => None,
         }
@@ -155,7 +158,8 @@ pub(crate) fn line_tile(
     if grid.belt_tile_is_free(x, y) {
         LineTile::Free
     } else if grid.entity_at(x, y).is_some_and(|entity| {
-        entity.name == spec.underground_name && crate::topology::dir(entity) == dir
+        entity.name == spec.underground_name
+            && crate::topology::same_axis(crate::topology::dir(entity), dir)
     }) {
         LineTile::UndergroundMouth
     } else {

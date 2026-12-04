@@ -12,6 +12,7 @@ pub mod layout;
 mod pathfinder;
 pub mod sandbox_io;
 pub mod schema;
+mod segment_router;
 pub mod verify;
 
 pub use bus_fabric::{BeltSpec, BusFabric};

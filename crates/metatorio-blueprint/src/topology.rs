@@ -224,6 +224,10 @@ fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
         _ => None,
     }
 }
+pub(crate) fn same_axis(a: Direction, b: Direction) -> bool {
+    a == b || a == b.opposite()
+}
+
 pub(crate) fn underground_partner<'a>(
     input: &BlueprintEntity,
     start: Tile,
@@ -231,10 +235,13 @@ pub(crate) fn underground_partner<'a>(
     entity_at: impl Fn(Tile) -> Option<&'a BlueprintEntity>,
 ) -> Option<&'a BlueprintEntity> {
     let direction = dir(input);
+    // Factorio pairs same-tier underground belts on the same axis (N/S or E/W):
+    // any intervening same-tier same-axis underground mouth (even facing the
+    // opposite direction!) interrupts the scan and breaks the pair.
     (1..=span)
         .filter_map(|distance| entity_at(step(start, direction, distance)))
-        .find(|e| e.name == input.name && dir(e) == direction)
-        .filter(|e| e.io_type.as_deref() == Some("output"))
+        .find(|e| e.name == input.name && same_axis(dir(e), direction))
+        .filter(|e| dir(e) == direction && e.io_type.as_deref() == Some("output"))
 }
 
 fn network(

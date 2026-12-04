@@ -264,7 +264,7 @@ pub struct BranchLayoutSummary {
 
 #[path = "item_routing.rs"]
 mod item_routing;
-use item_routing::{FIRST_JOG_ROW, ItemPort, ItemRouter, JOG_ROW_PITCH};
+use item_routing::{FluidPin, ItemPort, ItemRouter, LaneSharePort};
 #[path = "many_inputs.rs"]
 pub(crate) mod many_inputs;
 
@@ -393,6 +393,7 @@ impl GridBuilder {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn reserve_unused_outlet(&mut self, x: i32, y: i32) {
         self.unused_outlets.insert((x, y));
     }
@@ -507,6 +508,7 @@ impl GridBuilder {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn place_horiz_splitter_spec(
         &mut self,
         spec: &BeltSpec,
@@ -563,17 +565,26 @@ impl GridBuilder {
     }
 
     fn place_pole(&mut self, name: &str, tx: i32, ty: i32) -> Result<u32, LayoutError> {
-        let id = self.place_rect(name, tx, ty, 1, 1, None, |_| {})?;
+        let (pw, ph) = pole_footprint(name);
+        let id = self.place_rect(name, tx, ty, pw, ph, None, |_| {})?;
         self.poles.push((id, tx, ty));
         Ok(id)
     }
 
     pub(crate) fn place_pole_if_free(&mut self, name: &str, tx: i32, ty: i32) -> Option<u32> {
-        if self.is_free(tx, ty) {
+        let (pw, ph) = pole_footprint(name);
+        if (0..pw).all(|dx| (0..ph).all(|dy| self.is_free(tx + dx, ty + dy))) {
             self.place_pole(name, tx, ty).ok()
         } else {
             None
         }
+    }
+}
+
+pub(crate) fn pole_footprint(name: &str) -> (i32, i32) {
+    match name {
+        "substation" | "big-electric-pole" => (2, 2),
+        _ => (1, 1),
     }
 }
 
@@ -587,42 +598,6 @@ fn parse_item_signal(item_key: &str) -> SignalId {
         name,
         quality,
     }
-}
-
-fn connect_fluid_column(
-    grid: &mut GridBuilder,
-    bus: &mut BusFabric,
-    track: &BusTrack,
-    x: i32,
-    rate: f64,
-    local_top: i32,
-    pipe_span: i32,
-    isolated_taps: bool,
-) -> Result<(), LayoutError> {
-    bus.tap_fluid(grid, track, x, rate)?;
-    // Both routing modes see a complete riser. The isolated adapter reserves
-    // each fixed belt turn row for horizontal approaches next to a pipe column.
-    let bus_top = bus.y_bus_end();
-    let first_jog = bus_top + FIRST_JOG_ROW;
-    let is_jog_row = |y| y >= first_jog && (y - first_jog) % JOG_ROW_PITCH == 0;
-    let mut y = bus_top + 1;
-    while y <= local_top {
-        if isolated_taps {
-            let limit = local_top.min(y + pipe_span);
-            let landing = (y + 2..=limit).rev().find(|&land| {
-                !is_jog_row(land) && (land == local_top || !is_jog_row(land + 1))
-            });
-            if let Some(landing) = landing {
-                grid.place_pipe_to_ground(x, y, Direction::North)?;
-                grid.place_pipe_to_ground(x, landing, Direction::South)?;
-                y = landing + 1;
-                continue;
-            }
-        }
-        grid.place_pipe(x, y)?;
-        y += 1;
-    }
-    Ok(())
 }
 
 fn place_fluid_manifold(
@@ -649,71 +624,12 @@ fn place_fluid_manifold(
     Ok(())
 }
 
-fn route_mixed_outputs<'a>(
-    router: &ItemRouter,
-    grid: &mut GridBuilder,
-    spec: &BeltSpec,
-    outputs: &'a [(String, f64)],
-    ports: &mut Vec<ItemPort<'a>>,
-    src_x: i32,
-    first_splitter_x: i32,
-    sort_y: i32,
-    local_top: i32,
-    machine_top: i32,
-) -> Result<(), LayoutError> {
-    let mut outputs: Vec<_> = outputs.iter().collect();
-    outputs.sort_by_key(|(item, _)| router.output_row(item));
-    let filters: Vec<_> = outputs
-        .iter()
-        .map(|(item, _)| parse_item_signal(item))
-        .collect();
-    let exits = grid.place_belt_batch(|grid| {
-        let exits = crate::pathfinder::route_output_filters(
-            grid,
-            spec,
-            &filters,
-            (src_x, sort_y + 1),
-            first_splitter_x,
-            local_top,
-        )?;
-        for y in sort_y + 2..machine_top {
-            grid.place_belt_spec(spec, src_x, y, Direction::North)?;
-        }
-        Ok(exits)
-    })?;
-    ports.extend(
-        outputs
-            .into_iter()
-            .zip(exits)
-            .map(|((item, rate), x)| ItemPort {
-                item,
-                rate: *rate,
-                x,
-            }),
-    );
-    Ok(())
-}
-
 pub fn generate_main_bus_blueprint(
     plan: &BusPlan,
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
-    let (bp, report) = match reference_layout_with_spacing(plan, fluid_ports, options, false) {
-        Err(error @ (
-            LayoutError::OccupiedSplitterOutlet { .. }
-            | LayoutError::TileCollision { .. }
-            | LayoutError::UndergroundBeltSpan { .. }
-            | LayoutError::BlockedBeltRoute { .. }
-            | LayoutError::FluidCrossing { .. }
-        )) => {
-            // A placement error leaves no complete blueprint to export.
-            let (bp, mut report) = reference_layout_with_spacing(plan, fluid_ports, options, true)?;
-            report.routing_fallback = Some(error.to_string());
-            (bp, report)
-        }
-        result => result?,
-    };
+    let (bp, report) = reference_layout_inner(plan, fluid_ports, options)?;
     Ok(crate::compact::optimize(bp, report, plan, fluid_ports, options))
 }
 
@@ -723,18 +639,17 @@ pub(crate) fn reference_layout(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
-    reference_layout_with_spacing(plan, fluid_ports, options, false)
+    reference_layout_inner(plan, fluid_ports, options)
 }
 
-fn reference_layout_with_spacing(
+fn reference_layout_inner(
     plan: &BusPlan,
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
-    separate_rows: bool,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
     let mut channel_heights = BTreeMap::new();
     loop {
-        match layout_with_channels(plan, fluid_ports, options, &channel_heights, separate_rows) {
+        match layout_with_channels(plan, fluid_ports, options, &channel_heights) {
             Err(LayoutError::RoutingChannel { branch, height })
                 if channel_heights
                     .get(&branch)
@@ -752,7 +667,6 @@ fn layout_with_channels(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
     channel_heights: &BTreeMap<usize, i32>,
-    separate_rows: bool,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
     let mut grid = GridBuilder::new();
     let belt_spec = options.effective_belt_spec();
@@ -760,13 +674,12 @@ fn layout_with_channels(
     let packed_item_rows = plan.bus_opt.packed_item_rows;
     let packed_fluid_rows = plan.bus_opt.packed_fluid_rows;
     let pipe_span = fluid_ports.underground_pipe_span();
-    let mut bus = BusFabric::with_separated_rows(
+    let mut bus = BusFabric::new(
         belt_spec.clone(),
         &plan.bus_opt.item_tracks,
         &plan.bus_opt.fluid_tracks,
         packed_item_rows,
         packed_fluid_rows,
-        separate_rows,
     )
     .with_pipe_span(pipe_span)
     .with_pipeline_extent(fluid_ports.pipeline_extent());
@@ -777,20 +690,28 @@ fn layout_with_channels(
         .chain(plan.terrain_demand_items.iter())
         .map(|(k, _)| k.clone())
         .collect();
-    let mut router = ItemRouter::new(&plan.bus_opt.item_tracks, &plan.external_items, &east_export_set, plan.branches.len(), belt_spec.items_per_sec);
-    if separate_rows {
-        router.isolate_taps();
-    }
+    let mut router = ItemRouter::new(
+        &plan.bus_opt.item_tracks,
+        &plan.external_items,
+        &east_export_set,
+        plan.branches.len(),
+        belt_spec.items_per_sec,
+    );
     let mut fluid_track_by_name: BTreeMap<String, usize> = BTreeMap::new();
     for (idx, t) in plan.bus_opt.fluid_tracks.iter().enumerate() {
         fluid_track_by_name.insert(t.resource.clone(), idx);
     }
 
     let long_arm = fluid_ports.arm(2, &options.long_inserter_name);
+    let unstacked_lane_cap =
+        (belt_spec.items_per_sec / (options.belt_stack_size.max(1) as f64)) * 0.5;
+    let mut total_produced_by_item: BTreeMap<&str, f64> = BTreeMap::new();
+    for b in &plan.branches {
+        for (it, r) in &b.item_outputs {
+            *total_produced_by_item.entry(it.as_str()).or_insert(0.0) += *r;
+        }
+    }
     let mut cursor_x: i32 = 4;
-    // Per-branch minimum bus-to-machine routing buffer (computed individually per branch below
-    // instead of a giant global 12-tile gap).
-
 
     #[derive(Clone)]
     struct PrevEastBeaconCol {
@@ -800,7 +721,7 @@ fn layout_with_channels(
         modules: Vec<(String, String)>,
         size: (i32, i32),
         ys: Vec<i32>,
-        had_adapter: bool,
+        y_branch_top: i32,
     }
     let mut prev_east_beacon: Option<PrevEastBeaconCol> = None;
     let mut branch_summaries: Vec<BranchLayoutSummary> = Vec::new();
@@ -808,43 +729,21 @@ fn layout_with_channels(
     let mut total_beacons = 0usize;
 
     for branch in &plan.branches {
-        let mut ports = Vec::new();
-        let mut fluid_columns = Vec::new();
-        let multi_in = branch
-            .item_inputs
-            .iter()
-            .filter(|(item, _)| router.has_multiple_tracks(item))
-            .count();
-        let multi_out = branch
-            .item_outputs
-            .iter()
-            .filter(|(item, _)| router.has_multiple_tracks(item))
-            .count();
-        let self_loops = branch
-            .item_inputs
-            .iter()
-            .filter(|(item, _)| branch.item_outputs.iter().any(|(output, _)| output == item))
-            .count();
-        let jog_ports = 2 * multi_in + multi_out + 2 * self_loops;
-        let adapter_height = if self_loops > 0 {
-            4 + 2 * jog_ports as i32
-        } else if jog_ports > 0 {
-            (4 + jog_ports as i32).min(7)
-        } else {
-            0
-        };
-        let adapter_height =
-            adapter_height.max(channel_heights.get(&branch.index).copied().unwrap_or(0));
-        let solid_ports = 2 * branch.item_inputs.len() + branch.item_outputs.len();
-        let adapter_height = if separate_rows && solid_ports > 0 {
-            adapter_height.max(FIRST_JOG_ROW + JOG_ROW_PITCH * (solid_ports as i32 - 1) + 2)
-        } else {
-            adapter_height
-        };
-        let needs_adapter = adapter_height > 0;
-        let y_bus_end = bus.y_bus_end() + adapter_height;
+        let mut ports: Vec<ItemPort> = Vec::new();
+        let mut lane_shares: Vec<LaneSharePort> = Vec::new();
+        let mut fluid_pins: Vec<FluidPin> = Vec::new();
+        let extra_y_min = channel_heights.get(&branch.index).copied().unwrap_or(0);
         let input_count = branch.item_inputs.len();
-        let use_paired_feeds = input_count > 4 || (input_count >= 3 && long_arm.is_none());
+        let far_in_rate_per_m = branch
+            .item_inputs
+            .get(1)
+            .map_or(0.0, |(_, r)| *r / branch.machine_count.max(1) as f64);
+        let use_paired_feeds = input_count > 4
+            || (input_count >= 3 && long_arm.is_none())
+            || (input_count >= 3
+                && branch.machine_count == 1
+                && branch.beacon.is_none()
+                && far_in_rate_per_m > 10.5);
         let short_arm =
             if input_count == 0 && (branch.is_direct_drop || branch.item_outputs.is_empty()) {
                 options.inserter_name.as_str()
@@ -854,34 +753,6 @@ fn layout_with_channels(
                     .ok_or(LayoutError::MissingInserter(1))?
             };
         let fast_arm = fluid_ports.arm(1, "bulk-inserter").unwrap_or(short_arm);
-        let branch_extra_clearance = branch
-            .beacon
-            .as_ref()
-            .and_then(|b| b.geometry)
-            .map(|g| (g.radius + g.beacon_size.1 - 6).max(0))
-            .unwrap_or(0);
-        let branch_routing_height = if use_paired_feeds {
-            6 + branch_extra_clearance
-        } else if branch.beacon.is_some() {
-            (10 + branch_extra_clearance).max(10)
-        } else if branch.item_outputs.len() >= 6 {
-            7
-        } else if branch.item_inputs.len() >= 4 {
-            7
-        } else if branch.item_outputs.len() >= 2 {
-            6
-        } else if branch.item_inputs.len() >= 2 {
-            5
-        } else {
-            4
-        };
-        let y_branch_top = y_bus_end
-            + branch_routing_height
-            + if use_paired_feeds {
-                8 + 3 * input_count.div_ceil(2) as i32
-            } else {
-                0
-            };
         let (mw, mh) = branch.footprint;
         let is_direct_drop = branch.is_direct_drop;
         let has_beacon = branch.beacon.is_some();
@@ -958,22 +829,24 @@ fn layout_with_channels(
         if use_double_row {
             prev_east_beacon = None;
             let num_item_outs = branch.item_outputs.len();
-            let y_entry = y_bus_end + 5;
-            let y_branch_top = if num_item_outs >= 2 {
-                y_branch_top.max(y_entry + 2)
-            } else {
-                y_branch_top
-            };
             let n_machines = branch.machine_count;
             let left_n = (n_machines + 1) / 2;
             let right_n = n_machines / 2;
-            let dr_gap = if dr_north_cnt > 0 && dr_south_cnt > 0 { dr_north_cnt + dr_south_cnt + 1 } else { (dr_north_cnt + dr_south_cnt).max(1) };
+            let dr_gap = if dr_north_cnt > 0 && dr_south_cnt > 0 {
+                dr_north_cnt + dr_south_cnt + 1
+            } else {
+                (dr_north_cnt + dr_south_cnt).max(1)
+            };
             let machine_pitch = mh + dr_gap;
-            let y_branch_bottom = y_branch_top + (left_n as i32) * machine_pitch;
+            let branch_body_height = (left_n as i32) * machine_pitch + dr_north_cnt + dr_south_cnt;
 
-            let dr_fluid_w = if has_fluids { (dr_fluid_bindings.len() as i32) * 2 + 2 } else { 0 };
-            let left_tap_margin = if branch.item_inputs.is_empty() { 1 } else if west_inputs_count >= 2 { 2 } else { 1 };
-            let x_branch_start = cursor_x;
+            let dr_fluid_w = if has_fluids {
+                (dr_fluid_bindings.len() as i32) * 2 + 2
+            } else {
+                0
+            };
+            let left_tap_margin = 1;
+            let x_branch_start = cursor_x.max(router.prev_right() + 2);
             let x_dr_west_fluid = x_branch_start + left_tap_margin;
             let x_left_m = x_dr_west_fluid + dr_fluid_w + (west_belt_count as i32) + 1;
             let x_west_ins = x_left_m - 1;
@@ -981,7 +854,6 @@ fn layout_with_channels(
             let x_west_far = x_left_m - 3;
 
             let (x_left_out_ins, x_center_out, x_right_out_ins, x_right_m) = if is_direct_drop {
-                // Direct-drop recycler: Left faces East, Right faces West, both drop straight onto shared center belt!
                 (x_left_m + mw, x_left_m + mw, x_left_m + mw, x_left_m + mw + 1)
             } else {
                 let loi = x_left_m + mw;
@@ -995,23 +867,123 @@ fn layout_with_channels(
             let x_east_near = x_east_ins + 1;
             let x_east_far = x_east_ins + 2;
 
-            let filter_start_x = if west_inputs_count >= 2 {
-                x_east_far + 6
-            } else {
-                x_east_near + 4
-            };
             let x_dr_east_fluid = if west_inputs_count >= 2 {
                 x_east_far + 2
             } else {
                 x_east_near + 2
             };
-            let mut right_end = if has_fluids {
-                x_dr_east_fluid + dr_fluid_w + 2
+            let min_right_end = if has_fluids {
+                x_dr_east_fluid + dr_fluid_w
             } else if west_inputs_count >= 2 {
-                x_east_far + 6
+                x_east_far + 2
             } else {
-                x_east_near + 4
+                x_east_near + 2
             };
+
+            // Collect all branch-entry terminals at exact machine-column X coordinates!
+            if let Some((item0, rate0)) = branch.item_inputs.first() {
+                ports.push(ItemPort {
+                    item: item0,
+                    rate: -*rate0 * left_n as f64 / n_machines as f64,
+                    x: x_west_near,
+                });
+                ports.push(ItemPort {
+                    item: item0,
+                    rate: -*rate0 * right_n as f64 / n_machines as f64,
+                    x: x_east_near,
+                });
+            }
+            if let Some((item1, rate1)) = branch.item_inputs.get(1) {
+                ports.push(ItemPort {
+                    item: item1,
+                    rate: -*rate1 * left_n as f64 / n_machines as f64,
+                    x: x_west_far,
+                });
+                ports.push(ItemPort {
+                    item: item1,
+                    rate: -*rate1 * right_n as f64 / n_machines as f64,
+                    x: x_east_far,
+                });
+            }
+            if num_item_outs == 1 {
+                let (item, rate) = &branch.item_outputs[0];
+                ports.push(ItemPort {
+                    item,
+                    rate: *rate,
+                    x: x_center_out,
+                });
+            }
+            let mut fluid_manifolds = Vec::new();
+            let mut dr_north_rank = 0i32;
+            let mut dr_south_rank = 0i32;
+            for (idx, (name, port, rate)) in dr_fluid_bindings.iter().enumerate() {
+                let Some(&track_id) = fluid_track_by_name.get(*name) else {
+                    continue;
+                };
+                let col_idx = idx as i32;
+                let stagger = match port.map(|p| p.direction) {
+                    Some(Direction::North) => {
+                        let r = dr_north_rank;
+                        dr_north_rank += 1;
+                        r
+                    }
+                    Some(Direction::South) => {
+                        let r = dr_south_rank;
+                        dr_south_rank += 1;
+                        r
+                    }
+                    _ => 0,
+                };
+                let west_col = if dr_flush_side_pipe {
+                    x_left_m - 1
+                } else {
+                    x_dr_west_fluid + col_idx * 2
+                };
+                let east_col = if dr_flush_side_pipe {
+                    x_right_m + mw
+                } else {
+                    x_dr_east_fluid + col_idx * 2
+                };
+                for (f_col, xm, count_side, is_west_side) in [
+                    (west_col, x_left_m, left_n, true),
+                    (east_col, x_right_m, right_n, false),
+                ] {
+                    fluid_pins.push(FluidPin {
+                        track_id,
+                        x: f_col,
+                        signed_rate: rate * count_side as f64 / n_machines as f64,
+                    });
+                    fluid_manifolds.push((f_col, xm, count_side, is_west_side, stagger, port));
+                }
+            }
+
+            let y_bot_min = (bus.y_bus_end() + extra_y_min).max(2);
+            let y_bot_max = y_bot_min + 32;
+            let seg = router.connect_branch_unified(
+                &mut grid,
+                &mut bus,
+                &belt_spec,
+                &ports,
+                &lane_shares,
+                (num_item_outs >= 2).then_some((x_center_out, branch.item_outputs.as_slice())),
+                &fluid_pins,
+                &plan.bus_opt.fluid_tracks,
+                pipe_span,
+                y_bot_min,
+                y_bot_max,
+                branch_body_height,
+                x_branch_start,
+                min_right_end,
+                branch.index,
+            )?;
+
+            let y_entry_top = seg.y_bot + 1;
+            // Add +1 buffer row whenever North fluid ports exist so horizontal North spurs
+            // sit at `>= seg.y_bot + 2` and can NEVER touch segment pipes on `seg.y_bot`!
+            let dr_north_clearance = if dr_north_cnt > 0 { dr_north_cnt + 1 } else { 0 };
+            let y_branch_top = y_entry_top + dr_north_clearance;
+            let y_branch_bottom = y_branch_top + (left_n as i32) * machine_pitch;
+            let right_end = seg.x_right;
 
             let inv_id = if branch.machine.contains("furnace") || is_direct_drop {
                 INVENTORY_FURNACE_MODULES
@@ -1050,7 +1022,12 @@ fn layout_with_channels(
             } else {
                 short_arm
             };
-            let dr_out_arm = if options.belt_stack_size > 1
+            let dr_needs_stack_out = dr_max_out_per_m > 13.0
+                || branch.item_outputs.iter().any(|(it, _)| {
+                    total_produced_by_item.get(it.as_str()).copied().unwrap_or(0.0)
+                        > unstacked_lane_cap * 0.85
+                });
+            let dr_out_arm = if options.belt_stack_size > 1 && dr_needs_stack_out
                 && let Some(stack_arm) = options.output_inserter_name.as_deref()
             {
                 stack_arm
@@ -1070,7 +1047,70 @@ fn layout_with_channels(
                 1
             };
 
-            // Place Left column machines + West inputs + Left center output inserter.
+            let dr_in0_per_m = branch
+                .item_inputs
+                .first()
+                .map_or(0.0, |(_, r)| *r / n_machines.max(1) as f64);
+            let dr_in1_per_m = branch
+                .item_inputs
+                .get(1)
+                .map_or(0.0, |(_, r)| *r / n_machines.max(1) as f64);
+            let dr_in_rate = if options.belt_stack_size > 1
+                && options.output_inserter_name.as_deref() == Some(dr_in_arm)
+            {
+                (fluid_ports.arm_rate(dr_in_arm) * 0.70).clamp(4.0, 24.0)
+            } else {
+                (fluid_ports.arm_rate(dr_in_arm) * 0.48).clamp(2.5, 13.0)
+            };
+            let dr_needed_near = (dr_in0_per_m / dr_in_rate).ceil().max(1.0) as usize;
+            let dr_la_rate = long_arm
+                .map(|la| (fluid_ports.arm_rate(la) * 0.55).clamp(2.0, 3.3))
+                .unwrap_or(3.0);
+            let dr_needed_far = if west_inputs_count >= 2 {
+                (dr_in1_per_m / dr_la_rate).ceil().max(1.0) as usize
+            } else {
+                0
+            };
+
+            // Avoid placing input inserters on rows occupied by West/East side fluid ports (e.g. EM-plant!).
+            let dr_left_fluid_rows: Vec<i32> = dr_fluid_bindings
+                .iter()
+                .filter_map(|(_, p_opt, _)| *p_opt)
+                .filter(|p| matches!(p.direction, Direction::West | Direction::East))
+                .map(|p| {
+                    external_pipe_tile_mirrored(
+                        x_left_m,
+                        0,
+                        mw,
+                        mh,
+                        Direction::North,
+                        false,
+                        p,
+                    )
+                })
+                .filter(|((px, _), _)| *px == x_west_ins)
+                .map(|((_, py), _)| py)
+                .collect();
+            let dr_right_fluid_rows: Vec<i32> = dr_fluid_bindings
+                .iter()
+                .filter_map(|(_, p_opt, _)| *p_opt)
+                .filter(|p| matches!(p.direction, Direction::West | Direction::East))
+                .map(|p| {
+                    external_pipe_tile_mirrored(
+                        x_right_m,
+                        0,
+                        mw,
+                        mh,
+                        Direction::North,
+                        dr_west_mirrorable,
+                        p,
+                    )
+                })
+                .filter(|((px, _), _)| *px == x_east_ins)
+                .map(|((_, py), _)| py)
+                .collect();
+
+            // Place Left column machines + West inputs (parallelized near + far, skipping side fluid ports!) + Left center output inserter.
             for m_idx in 0..left_n {
                 let my = y_branch_top + (m_idx as i32) * machine_pitch;
                 let r_opt = recipe_opt.clone();
@@ -1094,14 +1134,34 @@ fn layout_with_channels(
                 total_machines += 1;
 
                 if !branch.item_inputs.is_empty() {
-                    grid.place_inserter(dr_in_arm, x_west_ins, my, Direction::West)?;
-                    if west_inputs_count >= 2 {
-                        grid.place_inserter(
-                            long_arm.ok_or(LayoutError::MissingInserter(2))?,
-                            x_west_ins,
-                            my + 1,
-                            Direction::West,
-                        )?;
+                    let free_rows: Vec<i32> = (0..mh)
+                        .filter(|r| !dr_left_fluid_rows.contains(r) && grid.is_free(x_west_ins, my + r))
+                        .collect();
+                    let mut ri = 0usize;
+                    let mut placed_near = 0usize;
+                    let mut placed_far = 0usize;
+                    if let Some(&r0) = free_rows.get(ri) {
+                        grid.place_inserter(dr_in_arm, x_west_ins, my + r0, Direction::West)?;
+                        placed_near += 1;
+                        ri += 1;
+                    }
+                    if west_inputs_count >= 2
+                        && let Some(&r1) = free_rows.get(ri)
+                    {
+                        let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                        grid.place_inserter(la, x_west_ins, my + r1, Direction::West)?;
+                        placed_far += 1;
+                        ri += 1;
+                    }
+                    for &r in &free_rows[ri..] {
+                        if placed_far < dr_needed_far {
+                            let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                            grid.place_inserter(la, x_west_ins, my + r, Direction::West)?;
+                            placed_far += 1;
+                        } else if placed_near < dr_needed_near {
+                            grid.place_inserter(dr_in_arm, x_west_ins, my + r, Direction::West)?;
+                            placed_near += 1;
+                        }
                     }
                 }
                 if !is_direct_drop {
@@ -1113,7 +1173,7 @@ fn layout_with_channels(
                 }
             }
 
-            // Place Right column machines (mirrored!) + East inputs + Right center output inserter.
+            // Place Right column machines (mirrored!) + East inputs (parallelized near + far, skipping side fluid ports!) + Right center output inserter.
             for m_idx in 0..right_n {
                 let my = y_branch_top + (m_idx as i32) * machine_pitch;
                 let r_opt = recipe_opt.clone();
@@ -1140,14 +1200,34 @@ fn layout_with_channels(
                 total_machines += 1;
 
                 if !branch.item_inputs.is_empty() {
-                    grid.place_inserter(dr_in_arm, x_east_ins, my, Direction::East)?;
-                    if west_inputs_count >= 2 {
-                        grid.place_inserter(
-                            long_arm.ok_or(LayoutError::MissingInserter(2))?,
-                            x_east_ins,
-                            my + 1,
-                            Direction::East,
-                        )?;
+                    let free_rows: Vec<i32> = (0..mh)
+                        .filter(|r| !dr_right_fluid_rows.contains(r) && grid.is_free(x_east_ins, my + r))
+                        .collect();
+                    let mut ri = 0usize;
+                    let mut placed_near = 0usize;
+                    let mut placed_far = 0usize;
+                    if let Some(&r0) = free_rows.get(ri) {
+                        grid.place_inserter(dr_in_arm, x_east_ins, my + r0, Direction::East)?;
+                        placed_near += 1;
+                        ri += 1;
+                    }
+                    if west_inputs_count >= 2
+                        && let Some(&r1) = free_rows.get(ri)
+                    {
+                        let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                        grid.place_inserter(la, x_east_ins, my + r1, Direction::East)?;
+                        placed_far += 1;
+                        ri += 1;
+                    }
+                    for &r in &free_rows[ri..] {
+                        if placed_far < dr_needed_far {
+                            let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                            grid.place_inserter(la, x_east_ins, my + r, Direction::East)?;
+                            placed_far += 1;
+                        } else if placed_near < dr_needed_near {
+                            grid.place_inserter(dr_in_arm, x_east_ins, my + r, Direction::East)?;
+                            placed_near += 1;
+                        }
                     }
                 }
                 if !is_direct_drop {
@@ -1159,205 +1239,27 @@ fn layout_with_channels(
                 }
             }
 
-            // Place outer input belts (West & East going South) + shared center output belt (going North)!
+            // Place outer input belts (starting directly at `y_entry_top = seg.y_bot + 1`!) + shared center output belt!
             if !branch.item_inputs.is_empty() {
-                for y in y_branch_top..y_branch_bottom {
+                for y in y_entry_top..y_branch_bottom {
                     grid.place_belt_spec(&belt_spec, x_west_near, y, Direction::South)?;
                     grid.place_belt_spec(&belt_spec, x_east_near, y, Direction::South)?;
                 }
                 if west_inputs_count >= 2 {
-                    for y in y_branch_top..y_branch_bottom {
+                    for y in y_entry_top..y_branch_bottom {
                         grid.place_belt_spec(&belt_spec, x_west_far, y, Direction::South)?;
                         grid.place_belt_spec(&belt_spec, x_east_far, y, Direction::South)?;
                     }
                 }
             }
-            for y in y_branch_top..y_branch_bottom {
+            for y in y_entry_top..y_branch_bottom {
                 grid.place_belt_spec(&belt_spec, x_center_out, y, Direction::North)?;
             }
 
-            // Route West Input 0 -> `x_west_near` & East Input 0 -> `x_east_near`!
-            if let Some((item0, rate0)) = branch.item_inputs.first() {
-                // West side tap
-                let exit_x = x_west_near;
-                ports.push(ItemPort {
-                    item: item0,
-                    rate: -*rate0 * left_n as f64 / n_machines as f64,
-                    x: exit_x,
-                });
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-
-                // East side tap crosses below the sorting adapter when needed.
-                let exit_xe = x_east_near;
-                ports.push(ItemPort {
-                    item: item0,
-                    rate: -*rate0 * right_n as f64 / n_machines as f64,
-                    x: exit_xe,
-                });
-            }
-
-            // Route West Input 1 -> `x_west_far` & East Input 1 -> `x_east_far`!
-            if let Some((item1, rate1)) = branch.item_inputs.get(1) {
-                // West side tap
-                let exit_x = x_branch_start + 1;
-                ports.push(ItemPort { item: item1, rate: -*rate1 * left_n as f64 / n_machines as f64, x: exit_x });
-                let turn_y = y_bus_end + 2;
-                for y in y_bus_end..turn_y {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-                for x in exit_x..x_west_far {
-                    grid.place_belt_spec(&belt_spec, x, turn_y, Direction::East)?;
-                }
-                for y in turn_y..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, x_west_far, y, Direction::South)?;
-                }
-
-                // East side tap
-                let desired_e = x_east_far + 3;
-                let exit_xe = desired_e;
-                ports.push(ItemPort { item: item1, rate: -*rate1 * right_n as f64 / n_machines as f64, x: exit_xe });
-                for y in y_bus_end..turn_y {
-                    grid.place_belt_spec(&belt_spec, exit_xe, y, Direction::South)?;
-                }
-                for x in (x_east_far + 1..=exit_xe).rev() {
-                    grid.place_belt_spec(&belt_spec, x, turn_y, Direction::West)?;
-                }
-            }
-
-            if num_item_outs == 1 {
-                let (item, rate) = &branch.item_outputs[0];
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, x_center_out, y, Direction::North)?;
-                }
-                ports.push(ItemPort {
-                    item,
-                    rate: *rate,
-                    x: x_center_out,
-                });
-            }
-
-            let mut fluid_manifolds = Vec::new();
-            for (idx, (name, port, rate)) in dr_fluid_bindings.iter().enumerate() {
-                let Some(&track_id) = fluid_track_by_name.get(*name) else {
-                    continue;
-                };
-                let stagger = idx as i32;
-                let west_col = if dr_flush_side_pipe {
-                    x_left_m - 1
-                } else {
-                    x_dr_west_fluid + stagger * 2
-                };
-                let east_col = if dr_flush_side_pipe {
-                    x_right_m + mw
-                } else {
-                    x_dr_east_fluid + stagger * 2
-                };
-                for (f_col, xm, count_side, is_west_side) in [
-                    (west_col, x_left_m, left_n, true),
-                    (east_col, x_right_m, right_n, false),
-                ] {
-                    connect_fluid_column(
-                        &mut grid,
-                        &mut bus,
-                        &plan.bus_opt.fluid_tracks[track_id],
-                        f_col,
-                        rate * count_side as f64 / n_machines as f64,
-                        y_bus_end,
-                        pipe_span,
-                        separate_rows,
-                    )?;
-                    fluid_columns.push(f_col);
-                    fluid_manifolds.push((f_col, xm, count_side, is_west_side, stagger, port));
-                }
-            }
-
-            let free_end = if num_item_outs >= 2 {
-                let routing_right = if has_fluids {
-                    x_dr_east_fluid + dr_fluid_w + 2
-                } else if west_inputs_count >= 2 {
-                    x_east_far + 4
-                } else {
-                    x_east_near + 3
-                };
-                router.try_connect_branch_free(
-                    &mut grid,
-                    &mut bus,
-                    &belt_spec,
-                    &ports,
-                    Some((x_center_out, &branch.item_outputs)),
-                    &fluid_columns,
-                    y_bus_end,
-                    routing_right,
-                    branch.index,
-                )?
-            } else {
-                None
-            };
-            let local_sort = num_item_outs >= 2 && free_end.is_none();
-            for (i, x) in [x_east_near, x_east_far]
-                .into_iter()
-                .take(west_inputs_count)
-                .enumerate()
-            {
-                let start = y_bus_end + if i == 0 { 0 } else { 2 };
-                if local_sort {
-                    let required = 2;
-                    if belt_spec.max_underground_span() < required {
-                        return Err(LayoutError::UndergroundBeltSpan {
-                            required,
-                            available: belt_spec.max_underground_span(),
-                        });
-                    }
-                    for y in start..y_entry - 1 {
-                        grid.place_belt_spec(&belt_spec, x, y, Direction::South)?;
-                    }
-                    grid.place_underground_spec(
-                        &belt_spec,
-                        x,
-                        y_entry - 1,
-                        Direction::South,
-                        "input",
-                    )?;
-                    grid.place_underground_spec(
-                        &belt_spec,
-                        x,
-                        y_entry + 1,
-                        Direction::South,
-                        "output",
-                    )?;
-                }
-                for y in (if local_sort { y_entry + 2 } else { start })..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, x, y, Direction::South)?;
-                }
-            }
-
-            let filter_start_x = fluid_columns
-                .iter()
-                .fold(filter_start_x, |start, &x| start.max(x + 2));
-            if local_sort {
-                route_mixed_outputs(
-                    &router,
-                    &mut grid,
-                    &belt_spec,
-                    &branch.item_outputs,
-                    &mut ports,
-                    x_center_out,
-                    filter_start_x,
-                    y_entry - 1,
-                    y_bus_end,
-                    y_branch_top,
-                )?;
-            } else if free_end.is_some() {
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, x_center_out, y, Direction::North)?;
-                }
-            }
-
+            // Place fluid manifolds starting right at `y_entry_top`!
             for (f_col, xm, count_side, is_west_side, stagger, port_opt) in fluid_manifolds {
                 let manifold_bottom = y_branch_bottom + dr_south_cnt;
-                place_fluid_manifold(&mut grid, f_col, y_bus_end + 1, manifold_bottom, pipe_span)?;
+                place_fluid_manifold(&mut grid, f_col, y_entry_top, manifold_bottom, pipe_span)?;
 
                 if let Some(port) = port_opt {
                     let is_mirrored = !is_west_side && dr_west_mirrorable;
@@ -1373,11 +1275,9 @@ fn layout_with_channels(
                             port,
                         );
                         if matches!(out_dir, Direction::West | Direction::East) {
-                            // Flush pipe: `f_col == port_x` is already directly adjacent to the machine port!
                             if f_col == port_x {
                                 continue;
                             }
-                            // Side port diving horizontally to outer fluid manifold under solid input belts.
                             if is_west_side {
                                 if f_col + 1 == port_x && grid.is_free(port_x, base_y) {
                                     grid.place_pipe(port_x, base_y)?;
@@ -1443,74 +1343,50 @@ fn layout_with_channels(
                 }
             }
 
-            if local_sort {
-                right_end = ports
-                    .iter()
-                    .fold(right_end, |end, port| end.max(port.x + 2));
-            }
-            let (right_end, used_free_routing) = match free_end {
-                Some(end) => (end, true),
-                None => router.connect_branch(
-                    &mut grid,
-                    &mut bus,
-                    &belt_spec,
-                    &ports,
-                    &fluid_columns,
-                    y_bus_end,
-                    right_end,
-                    branch.index,
-                )?,
+            let (_, pole_h) = pole_footprint(&options.pole_name);
+            let place_pole_safe = |grid: &mut GridBuilder, x: i32, y: i32| {
+                let in_seg = x >= seg.x_left && x <= seg.x_right;
+                if in_seg || (0..pole_h).all(|dy| !bus.is_bus_belt_or_pipe_row(y + dy)) {
+                    grid.place_pole_if_free(&options.pole_name, x, y)
+                } else {
+                    None
+                }
             };
-            // Place electric poles for Double-Row branch (West spine, Center spine, East spine, connected to bus backbone!).
             let bridge_x = x_branch_start - 1;
-            grid.place_pole_if_free(&options.pole_name, bridge_x, -1);
+            place_pole_safe(&mut grid, bridge_x, -pole_h);
             for &(gap_y, _) in bus.item_bundle_gaps() {
-                let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, gap_y)
-                    .or_else(|| grid.place_pole_if_free(&options.pole_name, bridge_x, gap_y + 1));
+                let _ = place_pole_safe(&mut grid, bridge_x, gap_y);
             }
-            let mut py = -1;
+            let mut py = -pole_h;
             while py + 6 < y_branch_top {
                 py += 6;
-                let safe_y = if py < y_bus_end {
-                    (py..y_bus_end).find(|&ry| !bus.is_bus_belt_or_pipe_row(ry)).unwrap_or(y_bus_end)
+                let safe_y = if py < y_entry_top {
+                    (py..y_entry_top)
+                        .find(|&ry| (0..pole_h).all(|dy| !bus.is_bus_belt_or_pipe_row(ry + dy)))
+                        .unwrap_or(y_entry_top)
                 } else {
                     py
                 };
-                let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, safe_y)
-                    .or_else(|| {
-                        if !bus.is_bus_belt_or_pipe_row(safe_y + 1) {
-                            grid.place_pole_if_free(&options.pole_name, bridge_x, safe_y + 1)
-                        } else {
-                            grid.place_pole_if_free(&options.pole_name, bridge_x + 1, safe_y)
-                        }
-                    });
+                let _ = place_pole_safe(&mut grid, bridge_x, safe_y)
+                    .or_else(|| place_pole_safe(&mut grid, bridge_x + 1, safe_y));
             }
-            let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, y_branch_top - 1)
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, bridge_x, y_branch_top - 2));
-            let mut hx = bridge_x;
-            while hx + 5 < x_east_ins {
-                hx += 5;
-                let _ = grid.place_pole_if_free(&options.pole_name, hx, y_branch_top - 1)
-                    .or_else(|| grid.place_pole_if_free(&options.pole_name, hx + 1, y_branch_top - 1))
-                    .or_else(|| grid.place_pole_if_free(&options.pole_name, hx, y_branch_top - 2));
-            }
-            grid.place_pole_if_free(&options.pole_name, x_west_ins, y_branch_top - 1);
-            grid.place_pole_if_free(&options.pole_name, x_east_ins, y_branch_top - 1);
+            place_pole_safe(&mut grid, x_west_ins, y_branch_top - 1);
+            place_pole_safe(&mut grid, x_east_ins, y_branch_top - 1);
             if !is_direct_drop {
-                grid.place_pole_if_free(&options.pole_name, x_left_out_ins, y_branch_top - 1);
-                grid.place_pole_if_free(&options.pole_name, x_right_out_ins, y_branch_top - 1);
+                place_pole_safe(&mut grid, x_left_out_ins, y_branch_top - 1);
+                place_pole_safe(&mut grid, x_right_out_ins, y_branch_top - 1);
             }
             for m_idx in 0..left_n {
                 let my = y_branch_top + (m_idx as i32) * machine_pitch;
                 let pole_y = if has_fluids { my + mh - 1 } else { my + mh };
-                grid.place_pole_if_free(&options.pole_name, x_west_ins, pole_y);
-                grid.place_pole_if_free(&options.pole_name, x_east_ins, pole_y);
+                place_pole_safe(&mut grid, x_west_ins, pole_y);
+                place_pole_safe(&mut grid, x_east_ins, pole_y);
                 if is_direct_drop {
-                    grid.place_pole_if_free(&options.pole_name, x_left_m + mw - 1, pole_y);
-                    grid.place_pole_if_free(&options.pole_name, x_right_m, pole_y);
+                    place_pole_safe(&mut grid, x_left_m + mw - 1, pole_y);
+                    place_pole_safe(&mut grid, x_right_m, pole_y);
                 } else {
-                    grid.place_pole_if_free(&options.pole_name, x_left_out_ins, pole_y);
-                    grid.place_pole_if_free(&options.pole_name, x_right_out_ins, pole_y);
+                    place_pole_safe(&mut grid, x_left_out_ins, pole_y);
+                    place_pole_safe(&mut grid, x_right_out_ins, pole_y);
                 }
             }
 
@@ -1524,7 +1400,7 @@ fn layout_with_channels(
                 x_end: right_end,
                 rotated: false,
                 is_double_row: true,
-                used_free_routing,
+                used_free_routing: true,
             });
             cursor_x = right_end + 2;
             continue;
@@ -1573,6 +1449,27 @@ fn layout_with_channels(
         let has_east_beacon = geometry.is_some_and(|g| g.dual_sided);
         let beacon_width = geometry.map_or(0, |g| g.beacon_size.0);
 
+        let n_machines = branch.machine_count;
+        let beacon_top_overhang = geometry.map_or(0, |g| {
+            g.tower_rows(mh, n_machines)
+                .into_iter()
+                .map(|o| (-o).max(0))
+                .max()
+                .unwrap_or(0)
+        });
+        let east_share_clearance = i32::from(!use_paired_feeds && east_inputs_count == 2);
+        // Add +1 buffer row whenever North fluid ports exist so horizontal North spurs
+        // sit at `>= seg.y_bot + 2` and can NEVER touch segment pipes on `seg.y_bot`!
+        let north_fluid_clearance = if north_port_count > 0 {
+            north_port_count + 1
+        } else {
+            0
+        };
+        let base_top_clearance = north_fluid_clearance
+            .max(beacon_top_overhang)
+            .max(east_share_clearance);
+        let y_bot_min = (bus.y_bus_end() + extra_y_min).max(2);
+
         // Horizontal geometry of this branch's exclusive X-band.
         let sr_flush_west_pipe = branch.item_inputs.is_empty()
             && west_fluid_count == 1
@@ -1587,18 +1484,53 @@ fn layout_with_channels(
         };
         let left_tap_margin = if use_paired_feeds {
             8 * (input_count.div_ceil(2) as i32) + 4
-        } else if branch.item_inputs.is_empty() {
-            1
-        } else if west_inputs_count >= 2 {
+        } else if lane_share_west {
             2
         } else {
             1
         };
         let west_beacon_w = beacon_width;
-        let cur_beacon_ys: Vec<i32> = geometry
-            .map(|g| g.tower_rows(mh, branch.machine_count).into_iter().map(|o| y_branch_top + o).collect())
-            .unwrap_or_default();
-        let share_prev_beacon_x = if let (Some(prev), Some(bc), Some(g)) = (&prev_east_beacon, &branch.beacon, geometry) {
+
+        // Precompute north/south fluid port stagger (independent of X/Y).
+        let mut north_stagger_map: Vec<(usize, f64)> = Vec::new();
+        let mut south_stagger_map: Vec<(usize, f64)> = Vec::new();
+        for (idx, (_, port_opt, _)) in fluid_bindings.iter().enumerate() {
+            if let Some(p) = port_opt {
+                match p.direction {
+                    Direction::North => north_stagger_map.push((idx, p.position.0)),
+                    Direction::South => south_stagger_map.push((idx, p.position.0)),
+                    _ => {}
+                }
+            }
+        }
+        north_stagger_map.sort_by(|a, b| b.1.total_cmp(&a.1));
+        south_stagger_map.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut port_stagger = vec![0i32; fluid_bindings.len()];
+        for (rank, &(idx, _)) in north_stagger_map.iter().enumerate() {
+            port_stagger[idx] = rank as i32;
+        }
+        for (rank, &(idx, _)) in south_stagger_map.iter().enumerate() {
+            port_stagger[idx] = rank as i32;
+        }
+
+        let num_item_outs = branch.item_outputs.len();
+        let east_fluid_count = fluid_bindings
+            .iter()
+            .filter(|(_, p, _)| p.is_none_or(|pd| pd.direction != Direction::West))
+            .count() as i32;
+
+        // Check if this branch can share the previous branch's East beacon column.
+        let mut share_prev_beacon_x = if let (Some(prev), Some(bc), Some(g)) =
+            (&prev_east_beacon, &branch.beacon, geometry)
+        {
+            let cur_beacon_ys: Vec<i32> = g
+                .tower_rows(mh, n_machines)
+                .into_iter()
+                .map(|o| prev.y_branch_top + o)
+                .collect();
+            let target_y_bot = prev.y_branch_top - 1 - base_top_clearance;
+            let shared_west_near_belt = prev.x + g.beacon_size.0;
+            let min_needed_x = shared_west_near_belt - i32::from(lane_share_west);
             let can_share = !use_paired_feeds
                 && west_fluid_count == 0
                 && west_belt_count <= 1
@@ -1607,87 +1539,267 @@ fn layout_with_channels(
                 && prev.modules == bc.modules_per_beacon
                 && prev.size == g.beacon_size
                 && prev.ys == cur_beacon_ys
-                && !prev.had_adapter
-                && !needs_adapter;
-            can_share.then_some(prev.x)
+                && target_y_bot >= y_bot_min
+                && min_needed_x > router.prev_right();
+            can_share.then_some((prev.x, prev.y_branch_top, target_y_bot))
         } else {
             None
         };
-        let x_branch_start = if let Some(sx) = share_prev_beacon_x {
-            sx + west_beacon_w
-        } else {
-            cursor_x
-        };
-        let x_west_fluid_start = x_branch_start + if share_prev_beacon_x.is_some() { 0 } else { left_tap_margin };
-        let x_west_beacon = share_prev_beacon_x.unwrap_or(x_west_fluid_start + west_fluid_space);
-        let x_west_belts_start = x_west_beacon + west_beacon_w;
-        let x_machine = x_west_belts_start + (west_belt_count as i32) + 1;
-        let x_west_ins = x_machine - 1;
-        let x_west_near_belt = x_machine - 2;
-        let x_west_far_belt = x_machine - 3;
 
-        // Direct-drop furnaces (`recycler`) drop directly onto `x_machine + mw` with NO output inserter!
-        let x_east_ins = x_machine + mw;
-        let x_east_out_belt = if is_direct_drop {
-            x_machine + mw
-        } else {
-            x_machine + mw + 1
-        };
-        let x_east_far_belt = x_east_out_belt + 1;
-        let has_east_far_belt = east_inputs_count > 0;
+        // Helper closure to compute X geometry, collect all terminals, and run the unified segment router.
+        // If beacon-sharing was attempted and its fixed `y_bot_max` proved too tight, retry unshared cleanly.
+        let mut attempts = 0usize;
+        let (
+            x_branch_start,
+            x_west_beacon,
+            x_machine,
+            x_west_ins,
+            x_west_near_belt,
+            x_west_far_belt,
+            x_east_ins,
+            x_east_out_belt,
+            x_east_far_belt,
+            has_east_far_belt,
+            feeds,
+            fluid_manifolds,
+            top_clearance,
+            branch_body_right,
+            seg,
+            shared_y_branch_top,
+        ) = loop {
+            attempts += 1;
+            ports.clear();
+            lane_shares.clear();
+            fluid_pins.clear();
 
-        let num_item_outs = branch.item_outputs.len();
+            let shared_x = share_prev_beacon_x.map(|(sx, _, _)| sx);
+            let x_branch_start = if let Some(sx) = shared_x {
+                sx + west_beacon_w
+            } else {
+                cursor_x
+            };
+            let x_west_fluid_start =
+                x_branch_start + if shared_x.is_some() { 0 } else { left_tap_margin };
+            let x_west_beacon = shared_x.unwrap_or(x_west_fluid_start + west_fluid_space);
+            let x_west_belts_start = x_west_beacon + west_beacon_w;
+            let x_machine = x_west_belts_start + (west_belt_count as i32) + 1;
+            let x_west_ins = x_machine - 1;
+            let x_west_near_belt = x_machine - 2;
+            let x_west_far_belt = x_machine - 3;
 
-        let east_fluid_count = fluid_bindings
-            .iter()
-            .filter(|(_, p, _)| p.is_none_or(|pd| pd.direction != Direction::West))
-            .count() as i32;
-        let fluid_manifold_x = if use_paired_feeds {
-            x_east_out_belt + mh + 2
-        } else if has_east_far_belt {
-            x_east_far_belt + 2
-        } else if !branch.item_outputs.is_empty() {
-            x_east_out_belt + 2
-        } else {
-            x_machine + mw + 2
+            // Direct-drop furnaces (`recycler`) drop directly onto `x_machine + mw` with NO output inserter!
+            let x_east_ins = x_machine + mw;
+            let x_east_out_belt = if is_direct_drop {
+                x_machine + mw
+            } else {
+                x_machine + mw + 1
+            };
+            let x_east_far_belt = x_east_out_belt + 1;
+            let has_east_far_belt = east_inputs_count > 0;
+
+            let fluid_manifold_x = if use_paired_feeds {
+                x_east_out_belt + mh + 2
+            } else if has_east_far_belt && east_inputs_count >= 2 {
+                // Leave room for the East opposing T-merge at `shared_x = x_east_far_belt + 1` (East arm at `+2`).
+                x_east_far_belt + 4
+            } else if has_east_far_belt {
+                x_east_far_belt + 2
+            } else if !branch.item_outputs.is_empty() {
+                x_east_out_belt + 2
+            } else {
+                x_machine + mw + 2
+            };
+
+            let feeds = if use_paired_feeds {
+                let blocked: Vec<_> = fluid_bindings
+                    .iter()
+                    .filter_map(|(_, p, _)| {
+                        let p = p.as_ref()?;
+                        let ((_, y), side) =
+                            external_pipe_tile(x_machine, 0, mw, mh, Direction::North, p);
+                        Some((side, y))
+                    })
+                    .collect();
+                Some(many_inputs::Feeds::new(
+                    branch,
+                    x_machine,
+                    x_east_out_belt,
+                    &blocked,
+                    (west_fluid_count > 0).then_some(x_west_fluid_start),
+                    (east_fluid_count > 0).then_some(fluid_manifold_x + 2 * (east_fluid_count - 1)),
+                    row_arm.map(|(_, n)| n),
+                )?)
+            } else {
+                None
+            };
+
+            let top_clearance = base_top_clearance
+                .max(feeds.as_ref().map_or(0, |f| f.min_clearance()));
+
+            // Collect solid item terminals (inputs, lane-shared opposing T-merges, paired feeds, single output).
+            if !use_paired_feeds {
+                if lane_share_west {
+                    if let (Some((item0, rate0)), Some((item1, rate1))) =
+                        (branch.item_inputs.first(), branch.item_inputs.get(1))
+                    {
+                        lane_shares.push(LaneSharePort {
+                            shared_x: x_west_near_belt,
+                            west_item: item1,
+                            west_rate: *rate1,
+                            east_item: item0,
+                            east_rate: *rate0,
+                        });
+                    }
+                } else {
+                    if let Some((item0, rate0)) = branch.item_inputs.first() {
+                        ports.push(ItemPort {
+                            item: item0,
+                            rate: -*rate0,
+                            x: x_west_near_belt,
+                        });
+                    }
+                    if let Some((item1, rate1)) = branch.item_inputs.get(1) {
+                        ports.push(ItemPort {
+                            item: item1,
+                            rate: -*rate1,
+                            x: x_west_far_belt,
+                        });
+                    }
+                }
+
+                if let (Some((item2, rate2)), Some((item3, rate3))) =
+                    (branch.item_inputs.get(2), branch.item_inputs.get(3))
+                {
+                    lane_shares.push(LaneSharePort {
+                        shared_x: x_east_far_belt + 1,
+                        west_item: item2,
+                        west_rate: *rate2,
+                        east_item: item3,
+                        east_rate: *rate3,
+                    });
+                } else if let Some((item2, rate2)) = branch.item_inputs.get(2) {
+                    ports.push(ItemPort {
+                        item: item2,
+                        rate: -*rate2,
+                        x: x_east_far_belt,
+                    });
+                }
+            }
+            if let Some(feeds) = &feeds {
+                ports.extend(feeds.ports(branch));
+            }
+            if num_item_outs == 1 {
+                let (item, rate) = &branch.item_outputs[0];
+                ports.push(ItemPort {
+                    item,
+                    rate: *rate,
+                    x: x_east_out_belt,
+                });
+            }
+
+            // Collect fluid manifold pins for unified pipe + belt routing.
+            let mut east_fluid_col = fluid_manifold_x;
+            let mut west_fluid_col = x_west_fluid_start;
+            let mut fluid_manifolds = Vec::new();
+            for (b_idx, (fluid_name, port_opt, signed_rate)) in fluid_bindings.iter().enumerate() {
+                let is_west_port = port_opt.is_some_and(|p| p.direction == Direction::West);
+                let f_col = if is_west_port {
+                    let c = west_fluid_col;
+                    west_fluid_col += 2;
+                    c
+                } else {
+                    let c = east_fluid_col;
+                    east_fluid_col += 2;
+                    c
+                };
+                if let Some(&f_tid) = fluid_track_by_name.get(*fluid_name) {
+                    fluid_pins.push(FluidPin {
+                        track_id: f_tid,
+                        x: f_col,
+                        signed_rate: *signed_rate,
+                    });
+                    fluid_manifolds.push((b_idx, *port_opt, f_col));
+                }
+            }
+
+            let mut branch_body_right = x_machine + mw - 1;
+            if !branch.item_outputs.is_empty() {
+                branch_body_right = branch_body_right.max(x_east_out_belt);
+            }
+            if has_east_far_belt {
+                branch_body_right =
+                    branch_body_right.max(x_east_far_belt + i32::from(east_inputs_count >= 2));
+            }
+            if has_east_beacon {
+                branch_body_right = branch_body_right.max(x_machine + mw + 2 + beacon_width - 1);
+            }
+            if east_fluid_count > 0 {
+                branch_body_right = branch_body_right.max(east_fluid_col - 1);
+            }
+            if let Some(feeds) = &feeds {
+                branch_body_right = branch_body_right.max(feeds.right());
+            }
+
+            // Keep segment right bound tight (especially when `has_east_beacon` so the next branch can share it!).
+            let min_right_end = if has_east_beacon {
+                x_east_out_belt + 1
+            } else {
+                branch_body_right + 1
+            };
+            let branch_body_height =
+                top_clearance + (n_machines as i32) * machine_pitch + south_port_count;
+            let y_bot_max = share_prev_beacon_x
+                .map_or(y_bot_min + 36, |(_, _, target_y_bot)| target_y_bot);
+
+            match router.connect_branch_unified(
+                &mut grid,
+                &mut bus,
+                &belt_spec,
+                &ports,
+                &lane_shares,
+                (num_item_outs >= 2).then_some((x_east_out_belt, branch.item_outputs.as_slice())),
+                &fluid_pins,
+                &plan.bus_opt.fluid_tracks,
+                pipe_span,
+                y_bot_min,
+                y_bot_max,
+                branch_body_height,
+                x_branch_start,
+                min_right_end,
+                branch.index,
+            ) {
+                Ok(seg) => {
+                    break (
+                        x_branch_start,
+                        x_west_beacon,
+                        x_machine,
+                        x_west_ins,
+                        x_west_near_belt,
+                        x_west_far_belt,
+                        x_east_ins,
+                        x_east_out_belt,
+                        x_east_far_belt,
+                        has_east_far_belt,
+                        feeds,
+                        fluid_manifolds,
+                        top_clearance,
+                        branch_body_right,
+                        seg,
+                        share_prev_beacon_x.map(|(_, prev_top, _)| prev_top),
+                    );
+                }
+                Err(_) if share_prev_beacon_x.is_some() && attempts == 1 => {
+                    share_prev_beacon_x = None;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         };
 
-        let feeds = if use_paired_feeds {
-            let blocked: Vec<_> = fluid_bindings
-                .iter()
-                .filter_map(|(_, p, _)| {
-                    let p = p.as_ref()?;
-                    let ((_, y), side) =
-                        external_pipe_tile(x_machine, 0, mw, mh, Direction::North, p);
-                    Some((side, y))
-                })
-                .collect();
-            Some(many_inputs::Feeds::new(
-                branch,
-                x_machine,
-                x_east_out_belt,
-                &blocked,
-                (west_fluid_count > 0).then_some(x_west_fluid_start),
-                (east_fluid_count > 0).then_some(fluid_manifold_x + 2 * (east_fluid_count - 1)),
-                row_arm.map(|(_, n)| n),
-            )?)
-        } else {
-            None
-        };
-        let mut right_end = if has_east_beacon {
-            x_machine + mw + 2 + beacon_width + 2
-        } else if east_fluid_count > 0 {
-            fluid_manifold_x + 2 * east_fluid_count + 2
-        } else if has_east_far_belt {
-            x_east_far_belt + if east_inputs_count >= 2 { 10 } else { 6 }
-        } else {
-            x_east_out_belt + 6
-        };
-        if let Some(feeds) = &feeds {
-            right_end = right_end.max(feeds.right() + 6);
-        }
-        let n_machines = branch.machine_count;
+        let y_entry_top = seg.y_bot + 1;
+        let y_branch_top = shared_y_branch_top.unwrap_or(y_entry_top + top_clearance);
         let y_branch_bottom = y_branch_top + (n_machines as i32) * machine_pitch;
+        let x_branch_end = seg.x_right.max(branch_body_right);
 
         // 1. Place machines + inserters.
         let inv_id = if branch.machine.contains("furnace") || is_direct_drop {
@@ -1753,7 +1865,12 @@ fn layout_with_channels(
             } else {
                 short_arm
             };
-            let out_ins_name = if options.belt_stack_size > 1
+            let needs_stack_out = max_out_per_m > 13.0
+                || branch.item_outputs.iter().any(|(it, _)| {
+                    total_produced_by_item.get(it.as_str()).copied().unwrap_or(0.0)
+                        > unstacked_lane_cap * 0.85
+                });
+            let out_ins_name = if options.belt_stack_size > 1 && needs_stack_out
                 && let Some(stack_arm) = options.output_inserter_name.as_deref()
             {
                 stack_arm
@@ -1770,7 +1887,9 @@ fn layout_with_channels(
             } else {
                 (fluid_ports.arm_rate(in_ins_name) * 0.48).clamp(2.5, 13.0)
             };
-            let out_belt_rate = if options.belt_stack_size > 1 && options.output_inserter_name.as_deref() == Some(out_ins_name) {
+            let out_belt_rate = if options.belt_stack_size > 1
+                && options.output_inserter_name.as_deref() == Some(out_ins_name)
+            {
                 (fluid_ports.arm_rate(out_ins_name) * 0.70).clamp(4.0, 24.0)
             } else {
                 (fluid_ports.arm_rate(out_ins_name) * 0.48).clamp(2.5, 13.0)
@@ -1791,43 +1910,93 @@ fn layout_with_channels(
                 .fluid_inputs
                 .iter()
                 .enumerate()
-                .filter_map(|(fi, (fnm, _))| fluid_ports.input_port_for_recipe(&branch.machine, &branch.recipe, fnm, fi))
+                .filter_map(|(fi, (fnm, _))| {
+                    fluid_ports.input_port_for_recipe(&branch.machine, &branch.recipe, fnm, fi)
+                })
                 .chain(
                     branch
                         .fluid_outputs
                         .iter()
                         .enumerate()
-                        .filter_map(|(fi, (fnm, _))| fluid_ports.output_port_for_recipe(&branch.machine, &branch.recipe, fnm, fi)),
+                        .filter_map(|(fi, (fnm, _))| {
+                            fluid_ports.output_port_for_recipe(
+                                &branch.machine,
+                                &branch.recipe,
+                                fnm,
+                                fi,
+                            )
+                        }),
                 )
                 .filter(|p| p.direction == Direction::West)
-                .map(|p| crate::fluid_ports::external_pipe_tile(x_machine, my, mw, mh, Direction::North, p).0.1 - my)
+                .map(|p| {
+                    crate::fluid_ports::external_pipe_tile(
+                        x_machine,
+                        my,
+                        mw,
+                        mh,
+                        Direction::North,
+                        p,
+                    )
+                    .0
+                    .1 - my
+                })
                 .collect();
 
-            // West input inserters (automatically parallelize up to `needed_in` arms on free non-fluid rows!).
+            // Reserve `r = mh - 1` for an electric pole on multi-machine close-packed beaconed rows (`machine_pitch == mh`)!
+            let reserve_pole_row = (n_machines > 1 && machine_pitch == mh && has_beacon && m_idx % 2 == 0).then_some(mh - 1);
+
+            // West input inserters (parallelize BOTH near and far arms separately on free non-fluid rows!).
             if !use_paired_feeds && !branch.item_inputs.is_empty() {
-                grid.place_inserter(in_ins_name, x_west_ins, my, Direction::West)?;
-                let mut placed_west_near = 1usize;
-                if west_inputs_count >= 2 && !lane_share_west {
-                    grid.place_inserter(
-                        long_arm.ok_or(LayoutError::MissingInserter(2))?,
-                        x_west_ins,
-                        my + 1,
-                        Direction::West,
-                    )?;
-                } else if lane_share_west {
-                    grid.place_inserter(in_ins_name, x_west_ins, my + 1, Direction::West)?;
+                let free_west_rows: Vec<i32> = (0..mh)
+                    .filter(|r| {
+                        !west_fluid_rows.contains(r)
+                            && reserve_pole_row != Some(*r)
+                            && grid.is_free(x_west_ins, my + r)
+                    })
+                    .collect();
+                let mut ri = 0usize;
+                let mut placed_west_near = 0usize;
+                let mut placed_west_far = 0usize;
+                let needed_west_near;
+                let needed_west_far;
+                if let Some(&r0) = free_west_rows.get(ri) {
+                    grid.place_inserter(in_ins_name, x_west_ins, my + r0, Direction::West)?;
                     placed_west_near += 1;
+                    ri += 1;
                 }
-                let needed_in = (west_sum_per_m / in_belt_rate).ceil().max(1.0) as usize;
-                for r in 1..(if mh == 4 { 3 } else { (mh - 1).min(2) }) {
-                    if placed_west_near >= needed_in {
-                        break;
+                if west_inputs_count >= 2 && !lane_share_west {
+                    let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                    if let Some(&r1) = free_west_rows.get(ri) {
+                        grid.place_inserter(la, x_west_ins, my + r1, Direction::West)?;
+                        placed_west_far += 1;
+                        ri += 1;
                     }
-                    if west_fluid_rows.contains(&r) || !grid.is_free(x_west_ins, my + r) {
-                        continue;
+                    let item0_per_m = branch.item_inputs[0].1 / n_machines.max(1) as f64;
+                    let item1_per_m = branch.item_inputs[1].1 / n_machines.max(1) as f64;
+                    let la_rate = (fluid_ports.arm_rate(la) * 0.55).clamp(2.0, 3.3);
+                    needed_west_near = (item0_per_m / in_belt_rate).ceil().max(1.0) as usize;
+                    needed_west_far = (item1_per_m / la_rate).ceil().max(1.0) as usize;
+                } else if lane_share_west {
+                    if let Some(&r1) = free_west_rows.get(ri) {
+                        grid.place_inserter(in_ins_name, x_west_ins, my + r1, Direction::West)?;
+                        placed_west_near += 1;
+                        ri += 1;
                     }
-                    grid.place_inserter(in_ins_name, x_west_ins, my + r, Direction::West)?;
-                    placed_west_near += 1;
+                    needed_west_near = (west_sum_per_m / in_belt_rate).ceil().max(1.0) as usize;
+                    needed_west_far = 0;
+                } else {
+                    needed_west_near = (west_sum_per_m / in_belt_rate).ceil().max(1.0) as usize;
+                    needed_west_far = 0;
+                }
+                for &r in &free_west_rows[ri..] {
+                    if placed_west_far < needed_west_far {
+                        let la = long_arm.ok_or(LayoutError::MissingInserter(2))?;
+                        grid.place_inserter(la, x_west_ins, my + r, Direction::West)?;
+                        placed_west_far += 1;
+                    } else if placed_west_near < needed_west_near {
+                        grid.place_inserter(in_ins_name, x_west_ins, my + r, Direction::West)?;
+                        placed_west_near += 1;
+                    }
                 }
             }
 
@@ -1858,11 +2027,15 @@ fn layout_with_channels(
                     let needed_out = (out_sum_per_m / out_belt_rate).ceil().max(1.0) as usize;
                     let mut placed_out = 1usize;
                     if !has_east_side_fluid {
-                        for r in 0..(if mh == 4 { 3 } else { (mh - 1).min(2) }) {
+                        for r in 0..mh {
                             if placed_out >= needed_out {
                                 break;
                             }
-                            if r == output_row || east_in_reserved == Some(r) || !grid.is_free(x_east_ins, my + r) {
+                            if r == output_row
+                                || east_in_reserved == Some(r)
+                                || reserve_pole_row == Some(r)
+                                || !grid.is_free(x_east_ins, my + r)
+                            {
                                 continue;
                             }
                             grid.place_inserter(out_ins_name, x_east_ins, my + r, Direction::West)?;
@@ -1887,15 +2060,18 @@ fn layout_with_channels(
                     .skip(2)
                     .map(|(_, r)| *r / n_machines.max(1) as f64)
                     .sum();
-                let la_rate = (fluid_ports.arm_rate(la) * 0.65).clamp(2.0, 4.5);
+                let la_rate = (fluid_ports.arm_rate(la) * 0.55).clamp(2.0, 3.3);
                 let needed_la = (east_sum_per_m / la_rate).ceil().max(1.0) as usize;
                 let mut placed_la = 1usize;
-                for r in 1..(if mh == 4 { 3 } else { (mh - 1).min(2) }) {
+                for r in 0..mh {
                     if placed_la >= needed_la {
                         break;
                     }
                     let ry = my + r;
-                    if ry == east_in_row || !grid.is_free(x_east_ins, ry) {
+                    if ry == east_in_row
+                        || reserve_pole_row == Some(r)
+                        || !grid.is_free(x_east_ins, ry)
+                    {
                         continue;
                     }
                     grid.place_inserter(la, x_east_ins, ry, Direction::East)?;
@@ -1904,24 +2080,33 @@ fn layout_with_channels(
             }
         }
 
-        // 2. Place branch solid belts.
+        // 2. Place branch solid belts starting directly at `y_entry_top = seg.y_bot + 1`!
         if !use_paired_feeds && !branch.item_inputs.is_empty() {
-            for y in y_branch_top..y_branch_bottom {
+            for y in y_entry_top..y_branch_bottom {
                 grid.place_belt_spec(&belt_spec, x_west_near_belt, y, Direction::South)?;
             }
             if west_inputs_count >= 2 && !lane_share_west {
-                for y in y_branch_top..y_branch_bottom {
+                for y in y_entry_top..y_branch_bottom {
                     grid.place_belt_spec(&belt_spec, x_west_far_belt, y, Direction::South)?;
                 }
             }
         }
-        if !use_paired_feeds && !branch.item_outputs.is_empty() {
-            for y in y_branch_top..y_branch_bottom {
+        if !branch.item_outputs.is_empty() {
+            let out_end = if use_paired_feeds {
+                y_branch_top
+            } else {
+                y_branch_bottom
+            };
+            for y in y_entry_top..out_end {
                 grid.place_belt_spec(&belt_spec, x_east_out_belt, y, Direction::North)?;
             }
         }
         if !use_paired_feeds && has_east_far_belt {
-            for y in y_branch_top..y_branch_bottom {
+            if east_inputs_count >= 2 {
+                // 1-tile West turn from `LaneSharePort` (`x_east_far_belt + 1`) into `x_east_far_belt`!
+                grid.place_belt_spec(&belt_spec, x_east_far_belt + 1, y_entry_top, Direction::West)?;
+            }
+            for y in y_entry_top..y_branch_bottom {
                 grid.place_belt_spec(&belt_spec, x_east_far_belt, y, Direction::South)?;
             }
         }
@@ -1956,254 +2141,14 @@ fn layout_with_channels(
                     modules: bc.modules_per_beacon.clone(),
                     size: g.beacon_size,
                     ys: east_ys,
-                    had_adapter: needs_adapter,
+                    y_branch_top,
                 });
             }
         }
         prev_east_beacon = new_east_beacon;
         total_beacons += branch_beacon_count;
 
-        let legacy_inputs = if use_paired_feeds {
-            &[][..]
-        } else {
-            branch.item_inputs.as_slice()
-        };
-        // 4. Route up to 4 solid item inputs from Main Bus -> Branch belts.
-        if !use_paired_feeds && lane_share_west {
-            // Opposing T-merge at `(x_west_near_belt, turn_y)`:
-            // `item0` enters from East (`x_west_near_belt + 1`) facing West (fills East lane 100%),
-            // `item1` enters from West (`x_west_near_belt - 1`) facing East (fills West lane 100%),
-            // and `(x_west_near_belt, turn_y)` runs South with NO straight belt behind it — zero lane blocking!
-            let turn_y = y_bus_end + 2;
-            if let Some((item0, rate0)) = legacy_inputs.first() {
-                let exit_x = x_west_near_belt + 1;
-                ports.push(ItemPort {
-                    item: item0,
-                    rate: -*rate0,
-                    x: exit_x,
-                });
-                for y in y_bus_end..turn_y {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-                grid.place_belt_spec(&belt_spec, exit_x, turn_y, Direction::West)?;
-            }
-            if let Some((item1, rate1)) = legacy_inputs.get(1) {
-                let exit_x = if share_prev_beacon_x.is_some() {
-                    x_west_near_belt - 1
-                } else {
-                    x_branch_start + 1
-                };
-                ports.push(ItemPort { item: item1, rate: -*rate1, x: exit_x });
-                let target_x = x_west_near_belt - 1;
-                for y in y_bus_end..turn_y {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-                if exit_x < target_x {
-                    for x in exit_x..=target_x {
-                        grid.place_belt_spec(&belt_spec, x, turn_y, Direction::East)?;
-                    }
-                } else {
-                    grid.place_belt_spec(&belt_spec, target_x, turn_y, Direction::East)?;
-                }
-            }
-            for y in turn_y..y_branch_top {
-                grid.place_belt_spec(&belt_spec, x_west_near_belt, y, Direction::South)?;
-            }
-        } else {
-            if let Some((item0, rate0)) = legacy_inputs.first() {
-                let exit_x = x_west_near_belt;
-                ports.push(ItemPort {
-                    item: item0,
-                    rate: -*rate0,
-                    x: exit_x,
-                });
-                for y in y_bus_end..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-            }
-
-            if let Some((item1, rate1)) = legacy_inputs.get(1) {
-                let exit_x = x_branch_start + 1;
-                ports.push(ItemPort { item: item1, rate: -*rate1, x: exit_x });
-                let target_x = x_west_far_belt;
-                let turn_y = y_bus_end + 2;
-                for y in y_bus_end..turn_y {
-                    grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-                }
-                if exit_x < target_x {
-                    for x in exit_x..target_x {
-                        grid.place_belt_spec(&belt_spec, x, turn_y, Direction::East)?;
-                    }
-                } else if exit_x > target_x {
-                    for x in (target_x + 1..=exit_x).rev() {
-                        grid.place_belt_spec(&belt_spec, x, turn_y, Direction::West)?;
-                    }
-                }
-                for y in turn_y..y_branch_top {
-                    grid.place_belt_spec(&belt_spec, target_x, y, Direction::South)?;
-                }
-            }
-        }
-
-        if let (Some((item2, rate2)), Some((item3, rate3))) =
-            (legacy_inputs.get(2), legacy_inputs.get(3))
-        {
-            // Opposing T-merge at `(merge_x, merge_y)`:
-            // `item2` enters from West (`merge_x - 1`) facing East, `item3` enters from East (`merge_x + 1`) facing West,
-            // `(merge_x, merge_y)` faces South (1 tile) then turns West to `x_east_far_belt` — zero lane blocking!
-            let merge_x = x_east_far_belt + 4;
-            let merge_y = y_bus_end + 3;
-
-            let exit2 = x_east_far_belt + 2;
-            ports.push(ItemPort {
-                item: item2,
-                rate: -*rate2,
-                x: exit2,
-            });
-            for y in y_bus_end..merge_y {
-                grid.place_belt_spec(&belt_spec, exit2, y, Direction::South)?;
-            }
-            for x in exit2..merge_x {
-                grid.place_belt_spec(&belt_spec, x, merge_y, Direction::East)?;
-            }
-
-            let exit3 = x_east_far_belt + 7;
-            ports.push(ItemPort {
-                item: item3,
-                rate: -*rate3,
-                x: exit3,
-            });
-            for y in y_bus_end..merge_y {
-                grid.place_belt_spec(&belt_spec, exit3, y, Direction::South)?;
-            }
-            for x in ((merge_x + 1)..=exit3).rev() {
-                grid.place_belt_spec(&belt_spec, x, merge_y, Direction::West)?;
-            }
-
-            grid.place_belt_spec(&belt_spec, merge_x, merge_y, Direction::South)?;
-            let turn_y = merge_y + 1;
-            for x in ((x_east_far_belt + 1)..=merge_x).rev() {
-                grid.place_belt_spec(&belt_spec, x, turn_y, Direction::West)?;
-            }
-            for y in turn_y..y_branch_top {
-                grid.place_belt_spec(&belt_spec, x_east_far_belt, y, Direction::South)?;
-            }
-        } else if let Some((item2, rate2)) = legacy_inputs.get(2) {
-            let exit_x = x_east_far_belt + 3;
-            ports.push(ItemPort { item: item2, rate: -*rate2, x: exit_x });
-            let turn_y = y_bus_end + 2;
-            for y in y_bus_end..turn_y {
-                grid.place_belt_spec(&belt_spec, exit_x, y, Direction::South)?;
-            }
-            for x in (x_east_far_belt + 1..=exit_x).rev() {
-                grid.place_belt_spec(&belt_spec, x, turn_y, Direction::West)?;
-            }
-            for y in turn_y..y_branch_top {
-                grid.place_belt_spec(&belt_spec, x_east_far_belt, y, Direction::South)?;
-            }
-        }
-
-        if let Some(feeds) = &feeds {
-            ports.extend(feeds.ports(branch));
-        }
-        if num_item_outs == 1 {
-            let (item, rate) = &branch.item_outputs[0];
-            ports.push(ItemPort {
-                item,
-                rate: *rate,
-                x: x_east_out_belt,
-            });
-        }
-
-        // 6. Route ALL 4-way prototype `fluid_boxes` ports (North, South, West, East)!
-        let mut north_stagger_map: Vec<(usize, f64)> = Vec::new();
-        let mut south_stagger_map: Vec<(usize, f64)> = Vec::new();
-        for (idx, (_, port_opt, _)) in fluid_bindings.iter().enumerate() {
-            if let Some(p) = port_opt {
-                match p.direction {
-                    Direction::North => north_stagger_map.push((idx, p.position.0)),
-                    Direction::South => south_stagger_map.push((idx, p.position.0)),
-                    _ => {}
-                }
-            }
-        }
-        north_stagger_map.sort_by(|a, b| b.1.total_cmp(&a.1));
-        south_stagger_map.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut port_stagger = vec![0i32; fluid_bindings.len()];
-        for (rank, &(idx, _)) in north_stagger_map.iter().enumerate() {
-            port_stagger[idx] = rank as i32;
-        }
-        for (rank, &(idx, _)) in south_stagger_map.iter().enumerate() {
-            port_stagger[idx] = rank as i32;
-        }
-
-        let mut east_fluid_col = fluid_manifold_x;
-        let mut west_fluid_col = x_west_fluid_start;
-
-        let mut fluid_manifolds = Vec::new();
-        for (b_idx, (fluid_name, port_opt, signed_rate)) in fluid_bindings.iter().enumerate() {
-            let is_west_port = port_opt.is_some_and(|p| p.direction == Direction::West);
-            let f_col = if is_west_port {
-                let c = west_fluid_col;
-                west_fluid_col += 2;
-                c
-            } else {
-                let c = east_fluid_col;
-                east_fluid_col += 2;
-                c
-            };
-
-            if let Some(&f_tid) = fluid_track_by_name.get(*fluid_name) {
-                let f_track = &plan.bus_opt.fluid_tracks[f_tid];
-                connect_fluid_column(
-                    &mut grid, &mut bus, f_track, f_col, *signed_rate, y_bus_end, pipe_span, separate_rows,
-                )?;
-                fluid_columns.push(f_col);
-                fluid_manifolds.push((b_idx, port_opt, f_col));
-            }
-        }
-
-        let free_end = if num_item_outs >= 2 {
-            router.try_connect_branch_free(
-                &mut grid,
-                &mut bus,
-                &belt_spec,
-                &ports,
-                Some((x_east_out_belt, &branch.item_outputs)),
-                &fluid_columns,
-                y_bus_end,
-                right_end.max(east_fluid_col + 1),
-                branch.index,
-            )?
-        } else {
-            None
-        };
-
-        if num_item_outs == 1 || free_end.is_some() {
-            for y in y_bus_end..y_branch_top {
-                grid.place_belt_spec(&belt_spec, x_east_out_belt, y, Direction::North)?;
-            }
-        } else if num_item_outs >= 2 {
-            let filter_start = feeds
-                .as_ref()
-                .map_or(x_east_out_belt + 1, |f| f.right().max(x_east_out_belt) + 4);
-            let filter_start = fluid_columns
-                .iter()
-                .fold(filter_start, |start, &x| start.max(x + 2));
-            route_mixed_outputs(
-                &router,
-                &mut grid,
-                &belt_spec,
-                &branch.item_outputs,
-                &mut ports,
-                x_east_out_belt,
-                filter_start,
-                y_bus_end + 3,
-                y_bus_end,
-                y_branch_top,
-            )?;
-        }
-
+        // 4. Route paired feeds (5+ input recipes) starting directly at `y_entry_top`!
         if let Some(feeds) = &feeds {
             feeds.route(
                 &mut grid,
@@ -2211,7 +2156,7 @@ fn layout_with_channels(
                 branch,
                 x_machine,
                 x_east_out_belt,
-                y_bus_end,
+                y_entry_top,
                 y_branch_top,
                 machine_pitch,
                 fast_arm,
@@ -2219,9 +2164,10 @@ fn layout_with_channels(
             )?;
         }
 
+        // 5. Place fluid manifolds starting directly at `y_entry_top` + connect machine fluid ports!
         for (b_idx, port_opt, f_col) in fluid_manifolds {
             let manifold_bottom = y_branch_bottom + south_port_count;
-            place_fluid_manifold(&mut grid, f_col, y_bus_end + 1, manifold_bottom, pipe_span)?;
+            place_fluid_manifold(&mut grid, f_col, y_entry_top, manifold_bottom, pipe_span)?;
 
             if let Some(port) = port_opt {
                 let stagger = port_stagger[b_idx];
@@ -2231,7 +2177,6 @@ fn layout_with_channels(
                         external_pipe_tile(x_machine, my, mw, mh, Direction::North, port);
                     match out_dir {
                         Direction::West => {
-                            // West side port (e.g. EM-plant): connect East from `f_col + 1` to `port_x`!
                             let start_x = f_col + 1;
                             if start_x == port_x {
                                 if grid.is_free(port_x, base_y) {
@@ -2247,7 +2192,6 @@ fn layout_with_channels(
                             }
                         }
                         Direction::East => {
-                            // East side port (e.g. EM-plant): connect West from `f_col - 1` to `port_x`!
                             let dive_x = f_col - 1;
                             if dive_x == port_x {
                                 if grid.is_free(port_x, base_y) {
@@ -2271,8 +2215,6 @@ fn layout_with_channels(
                                 }
                             }
                             let spur_y = base_y + stagger * step_y;
-                            // Perpendicular North/South port: ALWAYS place a plain `pipe` elbow at `(port_x, spur_y)`
-                            // so it connects vertically into the machine port AND horizontally to the adjacent underground pipe!
                             if grid.is_free(port_x, spur_y) {
                                 grid.place_pipe(port_x, spur_y)?;
                             }
@@ -2306,62 +2248,48 @@ fn layout_with_channels(
             }
         }
 
-        right_end = ports
-            .iter()
-            .fold(right_end, |end, port| end.max(port.x + 2));
-        let (x_branch_end, used_free_routing) = match free_end {
-            Some(end) => (end, true),
-            None => router.connect_branch(
-                &mut grid,
-                &mut bus,
-                &belt_spec,
-                &ports,
-                &fluid_columns,
-                y_bus_end,
-                right_end.max(east_fluid_col + 1),
-                branch.index,
-            )?,
+        // 6. Place electric poles to guarantee 100% power coverage + 1 connected power grid!
+        // NEVER place poles on inter-segment bus belt/fluid rows before `bus.finalize()`!
+        let (_, pole_h) = pole_footprint(&options.pole_name);
+        let place_pole_safe = |grid: &mut GridBuilder, x: i32, y: i32| {
+            let in_seg = x >= seg.x_left && x <= seg.x_right;
+            if in_seg || (0..pole_h).all(|dy| !bus.is_bus_belt_or_pipe_row(y + dy)) {
+                grid.place_pole_if_free(&options.pole_name, x, y)
+            } else {
+                None
+            }
         };
-        // 7. Place electric poles to guarantee 100% power coverage + 1 connected power grid!
         let bridge_x = x_branch_start - 1;
-        grid.place_pole_if_free(&options.pole_name, bridge_x, -1);
+        place_pole_safe(&mut grid, bridge_x, -pole_h);
         for &(gap_y, _) in bus.item_bundle_gaps() {
-            let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, gap_y)
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, bridge_x, gap_y + 1));
+            let _ = place_pole_safe(&mut grid, bridge_x, gap_y);
         }
-        let mut py = -1;
+        let mut py = -pole_h;
         while py + 6 < y_branch_top {
             py += 6;
-            let safe_y = if py < y_bus_end {
-                (py..y_bus_end)
-                    .find(|&ry| !bus.is_bus_belt_or_pipe_row(ry))
-                    .unwrap_or(y_bus_end)
+            let safe_y = if py < y_entry_top {
+                (py..y_entry_top)
+                    .find(|&ry| (0..pole_h).all(|dy| !bus.is_bus_belt_or_pipe_row(ry + dy)))
+                    .unwrap_or(y_entry_top)
             } else {
                 py
             };
-            let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, safe_y)
-                .or_else(|| {
-                    if !bus.is_bus_belt_or_pipe_row(safe_y + 1) {
-                        grid.place_pole_if_free(&options.pole_name, bridge_x, safe_y + 1)
-                    } else {
-                        grid.place_pole_if_free(&options.pole_name, bridge_x - 1, safe_y)
-                    }
-                })
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, bridge_x + 1, safe_y));
+            let _ = place_pole_safe(&mut grid, bridge_x, safe_y)
+                .or_else(|| place_pole_safe(&mut grid, bridge_x - 1, safe_y))
+                .or_else(|| place_pole_safe(&mut grid, bridge_x + 1, safe_y));
         }
-        let _ = grid.place_pole_if_free(&options.pole_name, bridge_x, y_branch_top - 1)
-            .or_else(|| grid.place_pole_if_free(&options.pole_name, bridge_x, y_branch_top - 2));
-        // Step horizontal bridge poles every <= 6 tiles across `y_branch_top - 1` (falling back to `-2` or `-3`)!
+        let _ = place_pole_safe(&mut grid, bridge_x, y_branch_top - 1)
+            .or_else(|| place_pole_safe(&mut grid, bridge_x, y_branch_top - 2));
         let mut hx = bridge_x;
         while hx + 5 < x_west_ins {
             hx += 5;
-            let _ = grid.place_pole_if_free(&options.pole_name, hx, y_branch_top - 1)
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, hx + 1, y_branch_top - 1))
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, hx - 1, y_branch_top - 1))
-                .or_else(|| grid.place_pole_if_free(&options.pole_name, hx, y_branch_top - 2));
+            let _ = place_pole_safe(&mut grid, hx, y_branch_top - 1)
+                .or_else(|| place_pole_safe(&mut grid, hx + 1, y_branch_top - 1))
+                .or_else(|| place_pole_safe(&mut grid, hx - 1, y_branch_top - 1))
+                .or_else(|| place_pole_safe(&mut grid, hx, y_branch_top - 2));
         }
-        let _ = grid.place_pole_if_free(&options.pole_name, x_west_ins, y_branch_top - 1)
-            .or_else(|| grid.place_pole_if_free(&options.pole_name, x_west_ins, y_branch_top - 2));
+        let _ = place_pole_safe(&mut grid, x_west_ins, y_branch_top - 1)
+            .or_else(|| place_pole_safe(&mut grid, x_west_ins, y_branch_top - 2));
 
         let east_pole_col = if is_direct_drop {
             x_east_out_belt + 1
@@ -2372,34 +2300,33 @@ fn layout_with_channels(
             let my = y_branch_top + (m_idx as i32) * machine_pitch;
             if use_paired_feeds {
                 for x in [x_west_ins, east_pole_col] {
-                    grid.place_pole_if_free(&options.pole_name, x, my + mh);
+                    place_pole_safe(&mut grid, x, my + mh);
                 }
-                grid.place_pole_if_free(&options.pole_name, x_west_ins, my + 1);
-                grid.place_pole_if_free(&options.pole_name, east_pole_col, my + 1);
+                place_pole_safe(&mut grid, x_west_ins, my + 1);
+                place_pole_safe(&mut grid, east_pole_col, my + 1);
             }
             if has_fluids {
-                grid.place_pole_if_free(&options.pole_name, x_west_ins, my + mh - 1);
-                grid.place_pole_if_free(&options.pole_name, east_pole_col, my + mh - 1);
+                place_pole_safe(&mut grid, x_west_ins, my + mh - 1);
+                place_pole_safe(&mut grid, east_pole_col, my + mh - 1);
                 if mh >= 4 {
-                    let _ = grid.place_pole_if_free(&options.pole_name, x_west_ins, my + 1)
-                        .or_else(|| grid.place_pole_if_free(&options.pole_name, x_west_ins, my + 2))
-                        .or_else(|| grid.place_pole_if_free(&options.pole_name, x_west_ins, my + 3));
-                    let _ = grid.place_pole_if_free(&options.pole_name, east_pole_col, my + 1)
-                        .or_else(|| grid.place_pole_if_free(&options.pole_name, east_pole_col, my + 2))
-                        .or_else(|| grid.place_pole_if_free(&options.pole_name, east_pole_col, my + 3));
+                    let _ = place_pole_safe(&mut grid, x_west_ins, my + 1)
+                        .or_else(|| place_pole_safe(&mut grid, x_west_ins, my + 2))
+                        .or_else(|| place_pole_safe(&mut grid, x_west_ins, my + 3));
+                    let _ = place_pole_safe(&mut grid, east_pole_col, my + 1)
+                        .or_else(|| place_pole_safe(&mut grid, east_pole_col, my + 2))
+                        .or_else(|| place_pole_safe(&mut grid, east_pole_col, my + 3));
                 }
             } else {
                 let gap_y = my + mh - i32::from(machine_pitch == mh);
-                grid.place_pole_if_free(&options.pole_name, x_west_ins, gap_y);
-                grid.place_pole_if_free(&options.pole_name, east_pole_col, gap_y);
+                place_pole_safe(&mut grid, x_west_ins, gap_y);
+                place_pole_safe(&mut grid, east_pole_col, gap_y);
             }
         }
         if !has_fluids {
-            grid.place_pole_if_free(&options.pole_name, east_pole_col, y_branch_top - 1);
+            place_pole_safe(&mut grid, east_pole_col, y_branch_top - 1);
         } else {
-            // Connect West and East pole spines cleanly on fluid branches where `y_branch_top - 1` may hold pipes!
-            let _ = grid.place_pole_if_free(&options.pole_name, east_pole_col, y_branch_top + mh - 1);
-            let _ = grid.place_pole_if_free(&options.pole_name, x_west_ins, y_branch_top + mh - 1);
+            let _ = place_pole_safe(&mut grid, east_pole_col, y_branch_top + mh - 1);
+            let _ = place_pole_safe(&mut grid, x_west_ins, y_branch_top + mh - 1);
         }
 
         branch_summaries.push(BranchLayoutSummary {
@@ -2412,10 +2339,10 @@ fn layout_with_channels(
             x_end: x_branch_end,
             rotated: false,
             is_double_row: false,
-            used_free_routing,
+            used_free_routing: true,
         });
 
-        cursor_x = x_branch_end + 2 + branch_extra_clearance;
+        cursor_x = x_branch_end + 2;
     }
 
     let x_bus_end = cursor_x + 2;
@@ -2443,13 +2370,15 @@ fn layout_with_channels(
         &options.pole_name,
     )?;
 
-    // 10. Horizontal Main Bus power backbone at `y = -1` every 7 tiles.
+    // 10. Horizontal Main Bus power backbone above `y = 0` (at `-ph` so 2x2 poles stay clear of row 0).
+    let (_, pole_h) = pole_footprint(&options.pole_name);
     let mut bx = 0;
     while bx <= x_bus_end {
-        grid.place_pole_if_free(&options.pole_name, bx, -1);
+        grid.place_pole_if_free(&options.pole_name, bx, -pole_h);
         bx += ((options.pole_wire_reach - 1.5).floor() as i32).max(4);
     }
 
+    ensure_all_electric_covered(&mut grid, options);
     bridge_power_grid_components(&mut grid, &options.pole_name, options.pole_wire_reach);
     let wires = build_pole_mst_wires(&grid.poles, options.pole_wire_reach);
 
@@ -2573,6 +2502,81 @@ pub(crate) fn build_pole_mst_wires(poles: &[(u32, i32, i32)], max_reach: f64) ->
         }
     }
     wires
+}
+
+fn ensure_all_electric_covered(
+    grid: &mut GridBuilder,
+    options: &LayoutOptions,
+) {
+    let (pw, ph) = pole_footprint(&options.pole_name);
+    // 1x1 poles (medium/small) have half-tile supply distance (3.5/2.5), while 2x2 poles
+    // (substation/big-electric-pole) have integer supply distance (9.0/2.0) around their 2x2 center!
+    let r = if pw == 1 {
+        options.pole_supply_radius as f64 + 0.5
+    } else {
+        options.pole_supply_radius as f64
+    };
+    let is_electric = |name: &str| {
+        name.starts_with("assembling-machine")
+            || name == "electric-furnace"
+            || name == "chemical-plant"
+            || name == "oil-refinery"
+            || name == "foundry"
+            || name == "electromagnetic-plant"
+            || name == "cryogenic-plant"
+            || name == "centrifuge"
+            || name == "recycler"
+            || name == "beacon"
+            || name == "pump"
+            || name.ends_with("inserter")
+    };
+    let consumers: Vec<(i32, i32, i32, i32)> = grid
+        .entities
+        .iter()
+        .filter(|e| is_electric(&e.name))
+        .map(|e| {
+            let sz = crate::verify::entity_size(e);
+            crate::verify::top_left(e, sz)
+        })
+        .collect();
+    for (tx, ty, w, h) in consumers {
+        let ex0 = tx as f64;
+        let ey0 = ty as f64;
+        let ex1 = (tx + w) as f64;
+        let ey1 = (ty + h) as f64;
+        let covered = grid.poles.iter().any(|&(_, px, py)| {
+            let pcx = px as f64 + pw as f64 / 2.0;
+            let pcy = py as f64 + ph as f64 / 2.0;
+            (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
+        });
+        if covered {
+            continue;
+        }
+        let cx = tx + w / 2;
+        let cy = ty + h / 2;
+        let max_rad = options.pole_supply_radius + w.max(h) + 2;
+        'find_spot: for rad in 1..=max_rad {
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
+                    if dx.abs().max(dy.abs()) != rad {
+                        continue;
+                    }
+                    let px = cx + dx;
+                    let py = cy + dy;
+                    let pcx = px as f64 + pw as f64 / 2.0;
+                    let pcy = py as f64 + ph as f64 / 2.0;
+                    if (pcx - r) < ex1
+                        && (pcx + r) > ex0
+                        && (pcy - r) < ey1
+                        && (pcy + r) > ey0
+                        && grid.place_pole_if_free(&options.pole_name, px, py).is_some()
+                    {
+                        break 'find_spot;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn bridge_power_grid_components(grid: &mut GridBuilder, pole_name: &str, wire_reach: f64) {

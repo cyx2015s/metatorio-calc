@@ -170,13 +170,34 @@ impl<'a> Sheet<'a> {
             }
             let span = self.tunnel_span;
             for x in (cut - span)..cut {
-                if let Some(e) = self.tiles.get(&(x, y))
-                    && (e.io_type.is_some() || e.name == "pipe-to-ground")
-                    && matches!(dir(e), Direction::East | Direction::West)
-                    && (cut..=x + span)
-                        .any(|cx| self.tiles.get(&(cx, y)).is_some_and(|t| t.name == e.name))
-                {
-                    return None;
+                if let Some(e) = self.tiles.get(&(x, y)) {
+                    let goes_east_underground = if e.name == "pipe-to-ground" {
+                        dir(e) == Direction::West
+                    } else if e.io_type.is_some() {
+                        (dir(e) == Direction::East && e.io_type.as_deref() == Some("input"))
+                            || (dir(e) == Direction::West && e.io_type.as_deref() == Some("output"))
+                    } else {
+                        false
+                    };
+                    if !goes_east_underground {
+                        continue;
+                    }
+                    // Only blocks `cut` if NOT already paired before `cut` AND paired with a mouth at `>= cut`!
+                    let closed_before_cut = ((x + 1)..cut).any(|mx| {
+                        self.tiles.get(&(mx, y)).is_some_and(|t| {
+                            t.name == e.name && matches!(dir(t), Direction::East | Direction::West)
+                        })
+                    });
+                    if !closed_before_cut
+                        && (cut..=x + span).any(|cx| {
+                            self.tiles.get(&(cx, y)).is_some_and(|t| {
+                                t.name == e.name
+                                    && matches!(dir(t), Direction::East | Direction::West)
+                            })
+                        })
+                    {
+                        return None;
+                    }
                 }
             }
         }
@@ -396,6 +417,17 @@ fn place(
     }
     let mut placed = Vec::new();
     let mut pole_positions = HashSet::new();
+    let (pw, ph) = crate::layout::pole_footprint(&opt.pole_name);
+    let rect_free = |occ: &HashSet<(i32, i32)>, px: i32, py: i32| {
+        (0..pw).all(|dx| (0..ph).all(|dy| !occ.contains(&(px + dx, py + dy))))
+    };
+    let mark_rect = |occ: &mut HashSet<(i32, i32)>, px: i32, py: i32| {
+        for dx in 0..pw {
+            for dy in 0..ph {
+                occ.insert((px + dx, py + dy));
+            }
+        }
+    };
     for (e, x, y) in poles {
         if pole_positions.contains(&(x, y)) {
             continue;
@@ -410,20 +442,101 @@ fn place(
             (1, 1),
             (-1, -1),
             (1, -1),
+            (-2, 0),
+            (2, 0),
+            (0, 2),
+            (0, -2),
         ]
         .into_iter()
         .map(|(dx, dy)| (x + dx, y + dy))
-        .find(|t| !occ.contains(t));
+        .find(|&(tx, ty)| rect_free(&occ, tx, ty));
         if let Some((tx, ty)) = pos {
-            occ.insert((tx, ty));
+            mark_rect(&mut occ, tx, ty);
             pole_positions.insert((tx, ty));
             placed.push((e.entity_number, tx, ty));
             let mut t = e.clone();
             t.position = Position {
-                x: tx as f64 + 0.5,
-                y: ty as f64 + 0.5,
+                x: tx as f64 + pw as f64 / 2.0,
+                y: ty as f64 + ph as f64 / 2.0,
             };
             bp.entities.push(t);
+        }
+    }
+    // Ensure every electric consumer remains covered after fold pole nudging (critical for 2x2 substations!).
+    {
+        let r = if pw == 1 {
+            opt.pole_supply_radius as f64 + 0.5
+        } else {
+            opt.pole_supply_radius as f64
+        };
+        let is_electric = |name: &str| {
+            name.starts_with("assembling-machine")
+                || name == "electric-furnace"
+                || name == "chemical-plant"
+                || name == "oil-refinery"
+                || name == "foundry"
+                || name == "electromagnetic-plant"
+                || name == "cryogenic-plant"
+                || name == "centrifuge"
+                || name == "recycler"
+                || name == "beacon"
+                || name == "pump"
+                || name.ends_with("inserter")
+        };
+        let consumers: Vec<(i32, i32, i32, i32)> = bp
+            .entities
+            .iter()
+            .filter(|e| is_electric(&e.name))
+            .map(|e| {
+                let sz = crate::verify::entity_size(e);
+                crate::verify::top_left(e, sz)
+            })
+            .collect();
+        let mut next_cov_id = bp.entities.iter().map(|e| e.entity_number).max().unwrap_or(0) + 1;
+        for (tx, ty, w, h) in consumers {
+            let (ex0, ey0, ex1, ey1) = (tx as f64, ty as f64, (tx + w) as f64, (ty + h) as f64);
+            let covered = placed.iter().any(|&(_, px, py)| {
+                let pcx = px as f64 + pw as f64 / 2.0;
+                let pcy = py as f64 + ph as f64 / 2.0;
+                (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
+            });
+            if covered {
+                continue;
+            }
+            let cx = tx + w / 2;
+            let cy = ty + h / 2;
+            let max_rad = opt.pole_supply_radius + w.max(h) + 2;
+            'find_cov: for rad in 1..=max_rad {
+                for dy in -rad..=rad {
+                    for dx in -rad..=rad {
+                        if dx.abs().max(dy.abs()) != rad {
+                            continue;
+                        }
+                        let px = cx + dx;
+                        let py = cy + dy;
+                        let pcx = px as f64 + pw as f64 / 2.0;
+                        let pcy = py as f64 + ph as f64 / 2.0;
+                        if (pcx - r) < ex1
+                            && (pcx + r) > ex0
+                            && (pcy - r) < ey1
+                            && (pcy + r) > ey0
+                            && rect_free(&occ, px, py)
+                        {
+                            mark_rect(&mut occ, px, py);
+                            pole_positions.insert((px, py));
+                            if let Some(mut pole_ent) = bp.entities.iter().find(|e| e.name == opt.pole_name).cloned() {
+                                let id = next_cov_id;
+                                next_cov_id += 1;
+                                pole_ent.entity_number = id;
+                                pole_ent.position = Position { x: pcx, y: pcy };
+                                placed.push((id, px, py));
+                                bp.entities.push(pole_ent);
+                            }
+                            break 'find_cov;
+                        }
+                    }
+                }
+            }
         }
     }
     {
@@ -477,12 +590,15 @@ fn place(
                         let py = ty + dy;
                         let da2 = ((px - a.0) as f64).powi(2) + ((py - a.1) as f64).powi(2);
                         let db2 = ((px - b.0) as f64).powi(2) + ((py - b.1) as f64).powi(2);
-                        if da2 <= reach_sq && db2 < d2 - 1.0 && !occ.contains(&(px, py)) {
-                            occ.insert((px, py));
+                        if da2 <= reach_sq && db2 < d2 - 1.0 && rect_free(&occ, px, py) {
+                            mark_rect(&mut occ, px, py);
                             placed.push((next_id, px, py));
                             if let Some(mut pole_ent) = bp.entities.iter().find(|e| e.name == opt.pole_name).cloned() {
                                 pole_ent.entity_number = next_id;
-                                pole_ent.position = Position { x: px as f64 + 0.5, y: py as f64 + 0.5 };
+                                pole_ent.position = Position {
+                                    x: px as f64 + pw as f64 / 2.0,
+                                    y: py as f64 + ph as f64 / 2.0,
+                                };
                                 bp.entities.push(pole_ent);
                             }
                             next_id += 1;
@@ -568,34 +684,40 @@ pub(crate) fn optimize(
             for pair in report.branch_layouts.windows(2) {
                 if let Some(p) = (pair[0].x_end + 1..=pair[1].x_start)
                     .filter_map(|x| candidate(sheet, report, opt, Some(x)))
-                    .min_by_key(|p| p.width)
+                    .min_by_key(|p| (i64::from(p.width) * i64::from(p.height), p.width))
                 {
                     layouts.push((p, index, straight_width));
                 }
             }
         }
     }
-    layouts.sort_by_key(|(p, _, _)| {
-        (
-            p.width * 2 > width,
-            i64::from(p.width) * i64::from(p.height),
-            p.width,
-        )
-    });
-    let mut fallback = None;
+    layouts.sort_by_key(|(p, _, _)| (i64::from(p.width) * i64::from(p.height), p.width));
+    let mut best_result: Option<(i64, i32, (Blueprint, LayoutReport))> = None;
     for (p, index, straight_width) in layouts {
+        let est_area = i64::from(p.width) * i64::from(p.height);
+        if let Some((best_area, best_w, _)) = &best_result
+            && (est_area, p.width) >= (*best_area, *best_w)
+        {
+            break;
+        }
         let (input, source, sheet) = &sources[index];
         let (compact, mut report) = place(input, source, sheet, &p, opt, next_id);
         let b = report.bounding_box;
         let new_width = b.2 - b.0 + 1;
         let area = i64::from(new_width) * i64::from(b.3 - b.1 + 1);
-        if new_width >= width || area > i64::from(width) * i64::from(old.3 - old.1 + 1) {
+        let old_area = i64::from(width) * i64::from(old.3 - old.1 + 1);
+        if area > old_area || (area == old_area && new_width >= width) {
+            continue;
+        }
+        if let Some((best_area, best_w, _)) = &best_result
+            && (area, new_width) >= (*best_area, *best_w)
+        {
             continue;
         }
         let Ok(topology) = compare_topology(&bp, &compact, plan, ports, opt) else {
             continue;
         };
-        let straight_x = |x:i32| sheet.prefix[x.clamp(0, sheet.prefix.len() as i32 - 1) as usize];
+        let straight_x = |x: i32| sheet.prefix[x.clamp(0, sheet.prefix.len() as i32 - 1) as usize];
         report.compaction = Some(CompactionReport {
             baseline_bounds: old,
             straight_width,
@@ -607,12 +729,7 @@ pub(crate) fn optimize(
             folded: p.folded,
             topology,
         });
-        if opt.keep_bus_straight || new_width * 2 <= width {
-            return (compact, report);
-        }
-        if fallback.as_ref().is_none_or(|(best, _)| new_width < *best) {
-            fallback = Some((new_width, (compact, report)));
-        }
+        best_result = Some((area, new_width, (compact, report)));
     }
-    fallback.map_or((bp, r), |(_, result)| result)
+    best_result.map_or((bp, r), |(_, _, result)| result)
 }

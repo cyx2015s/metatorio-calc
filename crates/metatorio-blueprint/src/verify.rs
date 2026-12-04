@@ -67,7 +67,7 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
         | "centrifuge"
         | "biochamber"
         | "beacon" => (3, 3),
-        "stone-furnace" | "steel-furnace" | "substation" | "electric-energy-interface" => (2, 2),
+        "stone-furnace" | "steel-furnace" | "substation" | "big-electric-pole" | "electric-energy-interface" => (2, 2),
         _ => (1, 1),
     }
 }
@@ -221,7 +221,12 @@ pub(crate) fn verify_layout(
         .collect();
 
     let mut unpowered_entities = Vec::new();
-    let r = options.pole_supply_radius as f64 + 0.5;
+    let is_2x2_pole = matches!(options.pole_name.as_str(), "substation" | "big-electric-pole");
+    let r = if is_2x2_pole {
+        options.pole_supply_radius as f64
+    } else {
+        options.pole_supply_radius as f64 + 0.5
+    };
     for e in &bp.entities {
         if !is_electric(&e.name) && arm_reach(&e.name).is_none() {
             continue;
@@ -231,9 +236,9 @@ pub(crate) fn verify_layout(
         let ey0 = ty as f64;
         let ex1 = (tx + w) as f64;
         let ey1 = (ty + h) as f64;
-        let covered = poles.iter().any(|&(_, px, py)| {
-            let pcx = px as f64 + 0.5;
-            let pcy = py as f64 + 0.5;
+        let covered = poles.iter().any(|&(pidx, _, _)| {
+            let pcx = bp.entities[pidx].position.x;
+            let pcy = bp.entities[pidx].position.y;
             // Supply box [pcx - r, pcx + r] x [pcy - r, pcy + r] strictly overlaps entity box.
             (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
         });
