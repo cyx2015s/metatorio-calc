@@ -417,7 +417,7 @@ impl FluidPortRegistry {
         60.0 / (2.0 * (0.5 / rotation).ceil() + (1.0 / extension).ceil() + 8.0)
     }
 
-    pub(crate) fn pipeline_extent(&self) -> i32 {
+    pub fn pipeline_extent(&self) -> i32 {
         self.pipeline_extent.unwrap_or(320)
     }
 

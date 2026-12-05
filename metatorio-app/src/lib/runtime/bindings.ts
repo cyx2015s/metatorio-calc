@@ -25,7 +25,8 @@ export const commands = {
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
-	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, beltTier: string | null, stackSize: number | null, keepBusStraight: boolean | null, includePortLabels: boolean | null, includeSandboxIo: boolean | null) => __TAURI_INVOKE<BlueprintExportResult>("generate_factory_blueprint", { project, factory, beltTier, stackSize, keepBusStraight, includePortLabels, includeSandboxIo }),
+	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory }),
+	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
 	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
 	getDocument: () => __TAURI_INVOKE<AppDocument_Serialize>("get_document"),
@@ -359,18 +360,304 @@ export type BeaconLayoutStrategy =
  *  GUI 与消息共用的工程文件打开入口：绝不覆盖无关未保存项目的保存路径，
  *  重复打开同一文件时也不丢弃内存中的未保存编辑。
  */
-export type BlueprintExportResult = {
+export type BlueprintBeltOption = {
+	belt_name: string,
+	underground_name: string,
+	splitter_name: string,
+	base_items_per_sec: number | null,
+	max_underground_gap: number,
+};
+
+export type BlueprintBounds = {
+	min_x: number,
+	min_y: number,
+	max_x: number,
+	max_y: number,
+	width: number,
+	height: number,
+	area: number,
+};
+
+export type BlueprintColdStartLoop = BlueprintColdStartLoop_Serialize | BlueprintColdStartLoop_Deserialize;
+
+export type BlueprintColdStartLoop_Deserialize = {
+	recipes: string[],
+	loop_items: BlueprintResourceRef_Deserialize[],
+	loop_fluids: BlueprintResourceRef_Deserialize[],
+	suggested_seed: BlueprintResourceRef_Deserialize,
+};
+
+export type BlueprintColdStartLoop_Serialize = {
+	recipes: string[],
+	loop_items: BlueprintResourceRef_Serialize[],
+	loop_fluids: BlueprintResourceRef_Serialize[],
+	suggested_seed: BlueprintResourceRef_Serialize,
+};
+
+export type BlueprintCompactionSummary = {
+	folded: boolean,
+	straight_width: number,
+	baseline_bounds: BlueprintBounds,
+};
+
+export type BlueprintConvertedTerrain = BlueprintConvertedTerrain_Serialize | BlueprintConvertedTerrain_Deserialize;
+
+export type BlueprintConvertedTerrain_Deserialize = {
+	kind: string,
+	description: string,
+	amount: number | null,
+	converted_outputs: BlueprintPortFlow_Deserialize[],
+	converted_inputs: BlueprintPortFlow_Deserialize[],
+};
+
+export type BlueprintConvertedTerrain_Serialize = {
+	kind: string,
+	description: string,
+	amount: number | null,
+	converted_outputs: BlueprintPortFlow_Serialize[],
+	converted_inputs: BlueprintPortFlow_Serialize[],
+};
+
+export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | BlueprintEffectiveOptions_Deserialize;
+
+export type BlueprintEffectiveOptions_Deserialize = {
+	belt_name: string,
+	belt_items_per_sec: number | null,
+	stack_size: number,
+	pole_name: string,
+	inserter_name: string,
+	long_inserter_name: string,
+	output_inserter_name?: string | null,
+	double_row_threshold: number,
+	max_bundle_lanes: number,
+	keep_bus_straight: boolean,
+	include_port_labels: boolean,
+	include_sandbox_io: boolean,
+};
+
+export type BlueprintEffectiveOptions_Serialize = {
+	belt_name: string,
+	belt_items_per_sec: number | null,
+	stack_size: number,
+	pole_name: string,
+	inserter_name: string,
+	long_inserter_name: string,
+	output_inserter_name: string | null,
+	double_row_threshold: number,
+	max_bundle_lanes: number,
+	keep_bus_straight: boolean,
+	include_port_labels: boolean,
+	include_sandbox_io: boolean,
+};
+
+export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
+
+export type BlueprintExportResult_Deserialize = {
 	blueprint_string: string,
 	label: string,
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
 	total_poles: number,
+	total_wires: number,
 	bus_item_rows: number,
 	bus_fluid_rows: number,
+	bounding_box: BlueprintBounds,
+	compaction?: BlueprintCompactionSummary | null,
+	cold_start_loops: BlueprintColdStartLoop_Deserialize[],
+	converted_terrain_mechanics: BlueprintConvertedTerrain_Deserialize[],
+	ports: BlueprintPortSummary_Deserialize,
+	verification: BlueprintVerificationDetail_Deserialize,
+	effective_options: BlueprintEffectiveOptions_Deserialize,
 	verification_passed: boolean,
 	verification_summary: string,
 	warnings: string[],
+};
+
+export type BlueprintExportResult_Serialize = {
+	blueprint_string: string,
+	label: string,
+	total_entities: number,
+	total_machines: number,
+	total_beacons: number,
+	total_poles: number,
+	total_wires: number,
+	bus_item_rows: number,
+	bus_fluid_rows: number,
+	bounding_box: BlueprintBounds,
+	compaction: BlueprintCompactionSummary | null,
+	cold_start_loops: BlueprintColdStartLoop_Serialize[],
+	converted_terrain_mechanics: BlueprintConvertedTerrain_Serialize[],
+	ports: BlueprintPortSummary_Serialize,
+	verification: BlueprintVerificationDetail_Serialize,
+	effective_options: BlueprintEffectiveOptions_Serialize,
+	verification_passed: boolean,
+	verification_summary: string,
+	warnings: string[],
+};
+
+export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | BlueprintGenerateOptions_Deserialize;
+
+export type BlueprintGenerateOptions_Deserialize = {
+	belt_name?: string | null,
+	stack_size?: number | null,
+	pole_name?: string | null,
+	inserter_name?: string | null,
+	long_inserter_name?: string | null,
+	output_inserter_name?: string | null,
+	double_row_threshold?: number | null,
+	max_bundle_lanes?: number | null,
+	keep_bus_straight?: boolean | null,
+	include_port_labels?: boolean | null,
+	include_sandbox_io?: boolean | null,
+};
+
+export type BlueprintGenerateOptions_Serialize = {
+	belt_name: string | null,
+	stack_size: number | null,
+	pole_name: string | null,
+	inserter_name: string | null,
+	long_inserter_name: string | null,
+	output_inserter_name: string | null,
+	double_row_threshold: number | null,
+	max_bundle_lanes: number | null,
+	keep_bus_straight: boolean | null,
+	include_port_labels: boolean | null,
+	include_sandbox_io: boolean | null,
+};
+
+export type BlueprintInserterOption = {
+	name: string,
+	reach: number,
+	bulk: boolean,
+	max_belt_stack_size: number,
+	hand_capacity: number,
+	estimated_items_per_sec: number | null,
+};
+
+export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
+
+export type BlueprintLogisticsCatalog_Deserialize = {
+	belts: BlueprintBeltOption[],
+	poles: BlueprintPoleOption[],
+	inserters: BlueprintInserterOption[],
+	max_achievable_belt_stack_size: number,
+	tech_max_belt_stack_size: number,
+	default_belt_name?: string | null,
+	default_pole_name: string,
+	default_inserter_name: string,
+	default_long_inserter_name: string,
+	default_output_inserter_name?: string | null,
+	default_double_row_threshold: number,
+	default_max_bundle_lanes: number,
+};
+
+export type BlueprintLogisticsCatalog_Serialize = {
+	belts: BlueprintBeltOption[],
+	poles: BlueprintPoleOption[],
+	inserters: BlueprintInserterOption[],
+	max_achievable_belt_stack_size: number,
+	tech_max_belt_stack_size: number,
+	default_belt_name: string | null,
+	default_pole_name: string,
+	default_inserter_name: string,
+	default_long_inserter_name: string,
+	default_output_inserter_name: string | null,
+	default_double_row_threshold: number,
+	default_max_bundle_lanes: number,
+};
+
+export type BlueprintPoleOption = {
+	name: string,
+	footprint_w: number,
+	footprint_h: number,
+	wire_reach: number | null,
+	supply_radius: number | null,
+	wire_bundle_cap: number,
+};
+
+export type BlueprintPortFlow = BlueprintPortFlow_Serialize | BlueprintPortFlow_Deserialize;
+
+export type BlueprintPortFlow_Deserialize = {
+	resource: BlueprintResourceRef_Deserialize,
+	rate: number | null,
+};
+
+export type BlueprintPortFlow_Serialize = {
+	resource: BlueprintResourceRef_Serialize,
+	rate: number | null,
+};
+
+export type BlueprintPortSummary = BlueprintPortSummary_Serialize | BlueprintPortSummary_Deserialize;
+
+export type BlueprintPortSummary_Deserialize = {
+	external_items: BlueprintPortFlow_Deserialize[],
+	external_fluids: BlueprintPortFlow_Deserialize[],
+	target_outputs: BlueprintPortFlow_Deserialize[],
+	overflow_items: BlueprintPortFlow_Deserialize[],
+	overflow_fluids: BlueprintPortFlow_Deserialize[],
+	terrain_demand_items: BlueprintPortFlow_Deserialize[],
+	terrain_demand_fluids: BlueprintPortFlow_Deserialize[],
+};
+
+export type BlueprintPortSummary_Serialize = {
+	external_items: BlueprintPortFlow_Serialize[],
+	external_fluids: BlueprintPortFlow_Serialize[],
+	target_outputs: BlueprintPortFlow_Serialize[],
+	overflow_items: BlueprintPortFlow_Serialize[],
+	overflow_fluids: BlueprintPortFlow_Serialize[],
+	terrain_demand_items: BlueprintPortFlow_Serialize[],
+	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
+};
+
+export type BlueprintResourceRef = BlueprintResourceRef_Serialize | BlueprintResourceRef_Deserialize;
+
+export type BlueprintResourceRef_Deserialize = {
+	kind: string,
+	name: string,
+	quality?: string | null,
+};
+
+export type BlueprintResourceRef_Serialize = {
+	kind: string,
+	name: string,
+	quality: string | null,
+};
+
+export type BlueprintVerificationDetail = BlueprintVerificationDetail_Serialize | BlueprintVerificationDetail_Deserialize;
+
+export type BlueprintVerificationDetail_Deserialize = {
+	passed: boolean,
+	power_grid_components: number,
+	max_pipe_extent: number,
+	pipeline_limit: number,
+	pipeline_extent_exceeded?: string | null,
+	roundtrip_ok: boolean,
+	tile_collisions: string[],
+	unpowered_entities: string[],
+	invalid_wires: string[],
+	invalid_inserters: string[],
+	unpaired_undergrounds: string[],
+	item_transport_errors: string[],
+	uncovered_beacons: string[],
+	beacon_count_mismatches: string[],
+};
+
+export type BlueprintVerificationDetail_Serialize = {
+	passed: boolean,
+	power_grid_components: number,
+	max_pipe_extent: number,
+	pipeline_limit: number,
+	pipeline_extent_exceeded: string | null,
+	roundtrip_ok: boolean,
+	tile_collisions: string[],
+	unpowered_entities: string[],
+	invalid_wires: string[],
+	invalid_inserters: string[],
+	unpaired_undergrounds: string[],
+	item_transport_errors: string[],
+	uncovered_beacons: string[],
+	beacon_count_mismatches: string[],
 };
 
 /**  锅炉组件。 */

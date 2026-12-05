@@ -230,25 +230,27 @@ async fn auto_plan_universe(
 
 #[tauri::command]
 #[specta::specta]
+async fn get_blueprint_logistics_catalog(
+    host: HostState<'_>,
+    project: ProjectId,
+    factory: FactoryId,
+) -> Result<metatorio_shell::app::BlueprintLogisticsCatalog, String> {
+    metatorio_shell::app::get_blueprint_logistics_catalog(&host_of(&host), project, factory).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn generate_factory_blueprint(
     host: HostState<'_>,
     project: ProjectId,
     factory: FactoryId,
-    belt_tier: Option<String>,
-    stack_size: Option<u32>,
-    keep_bus_straight: Option<bool>,
-    include_port_labels: Option<bool>,
-    include_sandbox_io: Option<bool>,
+    options: Option<metatorio_shell::app::BlueprintGenerateOptions>,
 ) -> Result<metatorio_shell::app::BlueprintExportResult, String> {
     metatorio_shell::app::generate_factory_blueprint(
         &host_of(&host),
         project,
         factory,
-        belt_tier,
-        stack_size,
-        keep_bus_straight,
-        include_port_labels,
-        include_sandbox_io,
+        options.unwrap_or_default(),
     )
     .await
 }

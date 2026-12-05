@@ -3289,6 +3289,189 @@ pub struct ProjectFileOpen {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+pub struct BlueprintBeltOption {
+    pub belt_name: String,
+    pub underground_name: String,
+    pub splitter_name: String,
+    pub base_items_per_sec: f64,
+    pub max_underground_gap: i32,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintPoleOption {
+    pub name: String,
+    pub footprint_w: i32,
+    pub footprint_h: i32,
+    pub wire_reach: f64,
+    pub supply_radius: f64,
+    pub wire_bundle_cap: i32,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintInserterOption {
+    pub name: String,
+    pub reach: i32,
+    pub bulk: bool,
+    pub max_belt_stack_size: u32,
+    pub hand_capacity: u32,
+    pub estimated_items_per_sec: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintLogisticsCatalog {
+    pub belts: Vec<BlueprintBeltOption>,
+    pub poles: Vec<BlueprintPoleOption>,
+    pub inserters: Vec<BlueprintInserterOption>,
+    pub max_achievable_belt_stack_size: u32,
+    pub tech_max_belt_stack_size: u32,
+    pub default_belt_name: Option<String>,
+    pub default_pole_name: String,
+    pub default_inserter_name: String,
+    pub default_long_inserter_name: String,
+    pub default_output_inserter_name: Option<String>,
+    pub default_double_row_threshold: u32,
+    pub default_max_bundle_lanes: i32,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct BlueprintGenerateOptions {
+    pub belt_name: Option<String>,
+    pub stack_size: Option<u32>,
+    pub pole_name: Option<String>,
+    pub inserter_name: Option<String>,
+    pub long_inserter_name: Option<String>,
+    pub output_inserter_name: Option<String>,
+    pub double_row_threshold: Option<u32>,
+    pub max_bundle_lanes: Option<i32>,
+    pub keep_bus_straight: Option<bool>,
+    pub include_port_labels: Option<bool>,
+    pub include_sandbox_io: Option<bool>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintResourceRef {
+    pub kind: String,
+    pub name: String,
+    pub quality: Option<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintPortFlow {
+    pub resource: BlueprintResourceRef,
+    pub rate: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintBounds {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub max_x: i32,
+    pub max_y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub area: i32,
+}
+
+impl BlueprintBounds {
+    fn from_tuple((min_x, min_y, max_x, max_y): (i32, i32, i32, i32)) -> Self {
+        let width = (max_x - min_x + 1).max(0);
+        let height = (max_y - min_y + 1).max(0);
+        Self {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            width,
+            height,
+            area: width * height,
+        }
+    }
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintCompactionSummary {
+    pub folded: bool,
+    pub straight_width: i32,
+    pub baseline_bounds: BlueprintBounds,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintColdStartLoop {
+    pub recipes: Vec<String>,
+    pub loop_items: Vec<BlueprintResourceRef>,
+    pub loop_fluids: Vec<BlueprintResourceRef>,
+    pub suggested_seed: BlueprintResourceRef,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintConvertedTerrain {
+    pub kind: String,
+    pub description: String,
+    pub amount: f64,
+    pub converted_outputs: Vec<BlueprintPortFlow>,
+    pub converted_inputs: Vec<BlueprintPortFlow>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintPortSummary {
+    pub external_items: Vec<BlueprintPortFlow>,
+    pub external_fluids: Vec<BlueprintPortFlow>,
+    pub target_outputs: Vec<BlueprintPortFlow>,
+    pub overflow_items: Vec<BlueprintPortFlow>,
+    pub overflow_fluids: Vec<BlueprintPortFlow>,
+    pub terrain_demand_items: Vec<BlueprintPortFlow>,
+    pub terrain_demand_fluids: Vec<BlueprintPortFlow>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintVerificationDetail {
+    pub passed: bool,
+    pub power_grid_components: usize,
+    pub max_pipe_extent: i32,
+    pub pipeline_limit: i32,
+    pub pipeline_extent_exceeded: Option<String>,
+    pub roundtrip_ok: bool,
+    pub tile_collisions: Vec<String>,
+    pub unpowered_entities: Vec<String>,
+    pub invalid_wires: Vec<String>,
+    pub invalid_inserters: Vec<String>,
+    pub unpaired_undergrounds: Vec<String>,
+    pub item_transport_errors: Vec<String>,
+    pub uncovered_beacons: Vec<String>,
+    pub beacon_count_mismatches: Vec<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintEffectiveOptions {
+    pub belt_name: String,
+    pub belt_items_per_sec: f64,
+    pub stack_size: u32,
+    pub pole_name: String,
+    pub inserter_name: String,
+    pub long_inserter_name: String,
+    pub output_inserter_name: Option<String>,
+    pub double_row_threshold: u32,
+    pub max_bundle_lanes: i32,
+    pub keep_bus_straight: bool,
+    pub include_port_labels: bool,
+    pub include_sandbox_io: bool,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct BlueprintExportResult {
     pub blueprint_string: String,
     pub label: String,
@@ -3296,25 +3479,94 @@ pub struct BlueprintExportResult {
     pub total_machines: usize,
     pub total_beacons: usize,
     pub total_poles: usize,
+    pub total_wires: usize,
     pub bus_item_rows: usize,
     pub bus_fluid_rows: usize,
+    pub bounding_box: BlueprintBounds,
+    pub compaction: Option<BlueprintCompactionSummary>,
+    pub cold_start_loops: Vec<BlueprintColdStartLoop>,
+    pub converted_terrain_mechanics: Vec<BlueprintConvertedTerrain>,
+    pub ports: BlueprintPortSummary,
+    pub verification: BlueprintVerificationDetail,
+    pub effective_options: BlueprintEffectiveOptions,
     pub verification_passed: bool,
     pub verification_summary: String,
     pub warnings: Vec<String>,
 }
 
-/// 为指定普通工厂生成 Factorio 2.1 主总线蓝图字符串与统计报告。
-pub async fn generate_factory_blueprint(
-    host: &Arc<dyn Host>,
+fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRef {
+    if force_fluid {
+        let clean = raw.strip_prefix("fluid:").unwrap_or(raw);
+        return BlueprintResourceRef {
+            kind: "fluid".to_string(),
+            name: clean.to_string(),
+            quality: None,
+        };
+    }
+    if let Some(fluid_name) = raw.strip_prefix("fluid:") {
+        return BlueprintResourceRef {
+            kind: "fluid".to_string(),
+            name: fluid_name.to_string(),
+            quality: None,
+        };
+    }
+    let clean = raw.strip_prefix("item:").unwrap_or(raw);
+    if let Some((name, quality)) = clean.split_once('@') {
+        BlueprintResourceRef {
+            kind: "item".to_string(),
+            name: name.to_string(),
+            quality: (!quality.is_empty() && quality != metatorio_core::NORMAL_QUALITY)
+                .then(|| quality.to_string()),
+        }
+    } else {
+        BlueprintResourceRef {
+            kind: "item".to_string(),
+            name: clean.to_string(),
+            quality: None,
+        }
+    }
+}
+
+fn map_port_flows(entries: &[(String, f64)], force_fluid: bool) -> Vec<BlueprintPortFlow> {
+    entries
+        .iter()
+        .map(|(raw, rate)| BlueprintPortFlow {
+            resource: parse_blueprint_resource(raw, force_fluid),
+            rate: *rate,
+        })
+        .collect()
+}
+
+fn load_blueprint_logistics_context(
+    snapshot: &metatorio_runtime::SolveSnapshot,
+    dump_path: &std::path::Path,
+) -> Result<
+    (
+        metatorio_blueprint::FluidPortRegistry,
+        metatorio_core::accessibility::Accessibility,
+        metatorio_blueprint::LogisticsCatalog,
+    ),
+    String,
+> {
+    let raw = std::fs::read(dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
+    let dump: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
+    let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+    let access = snapshot.resolve_accessibility();
+    fluid_ports.retain_available_inserters(&snapshot.store, &access);
+    let catalog = metatorio_blueprint::LogisticsCatalog::from_store(
+        &snapshot.store,
+        &fluid_ports,
+        Some(&access),
+    );
+    Ok((fluid_ports, access, catalog))
+}
+
+async fn resolve_blueprint_snapshot_and_dump(
+    state: &AppState,
     project: ProjectId,
     factory: FactoryId,
-    belt_tier: Option<String>,
-    stack_size: Option<u32>,
-    keep_bus_straight: Option<bool>,
-    include_port_labels: Option<bool>,
-    include_sandbox_io: Option<bool>,
-) -> Result<BlueprintExportResult, String> {
-    let state = host.state();
+) -> Result<(metatorio_runtime::SolveSnapshot, PathBuf), String> {
     let snapshot = factory_snapshot(state, project, factory).await?;
     let ctx_id = with_runtime(state, |runtime| {
         Ok(snapshot
@@ -3325,14 +3577,101 @@ pub async fn generate_factory_blueprint(
             .unwrap_or_default())
     })?;
     let dump_path = context_dump_path(state, &ctx_id)?;
+    Ok((snapshot, dump_path))
+}
+
+/// 查询当前工程与科技树下可用于蓝图生成的传送带、电线杆、机械臂与堆叠上限目录。
+pub async fn get_blueprint_logistics_catalog(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    factory: FactoryId,
+) -> Result<BlueprintLogisticsCatalog, String> {
+    let state = host.state();
+    let (snapshot, dump_path) = resolve_blueprint_snapshot_and_dump(state, project, factory).await?;
 
     tokio::task::spawn_blocking(move || {
-        let raw = std::fs::read(&dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
-        let dump: serde_json::Value =
-            serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
-        let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
-        let access = snapshot.resolve_accessibility();
-        fluid_ports.retain_available_inserters(&snapshot.store, &access);
+        let (_fluid_ports, _access, catalog) =
+            load_blueprint_logistics_context(&snapshot, &dump_path)?;
+        let max_stack = catalog.max_achievable_belt_stack_size();
+        let (default_opts, _) = metatorio_blueprint::LayoutOptions::from_catalog(
+            &catalog,
+            None,
+            1,
+            None,
+        );
+        let default_output_inserter_name = if max_stack > 1 {
+            catalog
+                .pick_inserter(1, 10.0, max_stack, None)
+                .map(|ins| ins.name.clone())
+        } else {
+            None
+        };
+        let default_max_bundle_lanes = default_opts.effective_belt_spec().bundle_size();
+
+        Ok(BlueprintLogisticsCatalog {
+            belts: catalog
+                .belts
+                .iter()
+                .map(|b| BlueprintBeltOption {
+                    belt_name: b.belt_name.clone(),
+                    underground_name: b.underground_name.clone(),
+                    splitter_name: b.splitter_name.clone(),
+                    base_items_per_sec: b.base_items_per_sec,
+                    max_underground_gap: b.max_underground_gap,
+                })
+                .collect(),
+            poles: catalog
+                .poles
+                .iter()
+                .map(|p| BlueprintPoleOption {
+                    name: p.name.clone(),
+                    footprint_w: p.footprint.0,
+                    footprint_h: p.footprint.1,
+                    wire_reach: p.wire_reach,
+                    supply_radius: p.supply_radius,
+                    wire_bundle_cap: (p.wire_reach.floor() as i32 - 3).max(2),
+                })
+                .collect(),
+            inserters: catalog
+                .inserters
+                .iter()
+                .map(|i| BlueprintInserterOption {
+                    name: i.name.clone(),
+                    reach: i.reach,
+                    bulk: i.bulk,
+                    max_belt_stack_size: i.max_belt_stack_size,
+                    hand_capacity: i.hand_capacity,
+                    estimated_items_per_sec: i.estimated_items_per_sec,
+                })
+                .collect(),
+            max_achievable_belt_stack_size: max_stack,
+            tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
+            default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
+            default_pole_name: default_opts.pole_name,
+            default_inserter_name: default_opts.inserter_name,
+            default_long_inserter_name: default_opts.long_inserter_name,
+            default_output_inserter_name,
+            default_double_row_threshold: default_opts.double_row_threshold.max(2) as u32,
+            default_max_bundle_lanes,
+        })
+    })
+    .await
+    .map_err(|e| format!("读取蓝图物流目录线程异常: {e}"))?
+}
+
+/// 为指定普通工厂生成 Factorio 2.1 主总线蓝图字符串与结构化报告。
+pub async fn generate_factory_blueprint(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    factory: FactoryId,
+    opts: BlueprintGenerateOptions,
+) -> Result<BlueprintExportResult, String> {
+    let state = host.state();
+    let (snapshot, dump_path) = resolve_blueprint_snapshot_and_dump(state, project, factory).await?;
+
+    tokio::task::spawn_blocking(move || {
+        let (fluid_ports, access, catalog) =
+            load_blueprint_logistics_context(&snapshot, &dump_path)?;
 
         let solve_res = metatorio_runtime::solve::solve_snapshot(&snapshot)
             .map_err(|e| format!("工厂求解失败，无法生成蓝图: {e}"))?;
@@ -3340,14 +3679,7 @@ pub async fn generate_factory_blueprint(
             return Err("当前工厂未处于已求解状态，请先完成求解或自动规划。".to_string());
         }
 
-        let access_opts = metatorio_runtime::solve::accessibility_options(&snapshot.project_doc.settings);
-        let access = metatorio_core::accessibility::compute_accessibility(&snapshot.store, &access_opts);
-        let catalog = metatorio_blueprint::LogisticsCatalog::from_store(
-            &snapshot.store,
-            &fluid_ports,
-            Some(&access),
-        );
-        let belt_proto_name: Option<&str> = match belt_tier.as_deref() {
+        let belt_proto_name: Option<&str> = match opts.belt_name.as_deref() {
             None | Some("") | Some("auto") => None,
             Some("yellow") => Some("transport-belt"),
             Some("red") => Some("fast-transport-belt"),
@@ -3355,16 +3687,106 @@ pub async fn generate_factory_blueprint(
             Some("turbo") => Some("turbo-transport-belt"),
             Some(custom) => Some(custom),
         };
-        let requested_stack = stack_size.unwrap_or(1).clamp(1, 4);
-        let (mut options, catalog_warnings) = metatorio_blueprint::LayoutOptions::from_catalog(
+        let pole_proto_name: Option<&str> = match opts.pole_name.as_deref() {
+            None | Some("") | Some("auto") => None,
+            Some(custom) => Some(custom),
+        };
+        let requested_stack = opts.stack_size.unwrap_or(1).max(1);
+        let (mut options, mut catalog_warnings) = metatorio_blueprint::LayoutOptions::from_catalog(
             &catalog,
             belt_proto_name,
             requested_stack,
-            None,
+            pole_proto_name,
         );
-        options.keep_bus_straight = keep_bus_straight.unwrap_or(false);
-        options.include_port_labels = include_port_labels.unwrap_or(false);
-        options.include_sandbox_io = include_sandbox_io.unwrap_or(false);
+
+        if let Some(req_belt) = belt_proto_name
+            && catalog.belt_by_name(req_belt).is_none()
+        {
+            catalog_warnings.push(format!(
+                "请求的传送带「{req_belt}」当前未解锁或不存在，已自动回退为「{}」",
+                options.effective_belt_spec().belt_name
+            ));
+        }
+        if let Some(req_pole) = pole_proto_name
+            && catalog.pole_by_name(req_pole).is_none()
+        {
+            catalog_warnings.push(format!(
+                "请求的电线杆「{req_pole}」当前未解锁或不存在，已自动回退为「{}」",
+                options.pole_name
+            ));
+        }
+
+        if let Some(name) = opts
+            .inserter_name
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto")
+        {
+            if catalog.inserters.iter().any(|i| i.name == name && i.reach == 1) {
+                options.inserter_name = name.to_string();
+            } else {
+                catalog_warnings.push(format!(
+                    "请求的短机械臂「{name}」不可用（需 1 格供电直臂），已保持默认「{}」",
+                    options.inserter_name
+                ));
+            }
+        }
+        if let Some(name) = opts
+            .long_inserter_name
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto")
+        {
+            if catalog.inserters.iter().any(|i| i.name == name && i.reach == 2) {
+                options.long_inserter_name = name.to_string();
+            } else {
+                catalog_warnings.push(format!(
+                    "请求的长机械臂「{name}」不可用（需 2 格供电直臂），已保持默认「{}」",
+                    options.long_inserter_name
+                ));
+            }
+        }
+        if let Some(name) = opts
+            .output_inserter_name
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "auto")
+        {
+            if name == "none" {
+                options.output_inserter_name = None;
+            } else if let Some(ins) = catalog.inserters.iter().find(|i| i.name == name && i.reach == 1) {
+                if options.belt_stack_size > 1 && ins.max_belt_stack_size < options.belt_stack_size {
+                    catalog_warnings.push(format!(
+                        "指定的输出机械臂「{name}」最大堆叠层数为 {}，低于当前请求的 {} 层",
+                        ins.max_belt_stack_size, options.belt_stack_size
+                    ));
+                }
+                options.output_inserter_name = Some(name.to_string());
+            } else {
+                catalog_warnings.push(format!(
+                    "请求的输出机械臂「{name}」不可用（需 1 格供电直臂），已保持自动选择"
+                ));
+            }
+        }
+
+        if let Some(threshold) = opts.double_row_threshold {
+            options.double_row_threshold = (threshold as usize).max(2);
+        }
+        if let Some(lanes) = opts.max_bundle_lanes {
+            let clamped = lanes.max(2);
+            if let Some(spec) = &mut options.belt_spec {
+                spec.max_bundle_lanes = Some(clamped);
+                if let Some(pole) = catalog.pole_by_name(&options.pole_name) {
+                    let rec = pole.max_bundle_lanes(spec.max_underground_gap);
+                    if clamped > rec {
+                        catalog_warnings.push(format!(
+                            "单束最大车道数 {clamped} 超过当前电线杆/地下带推荐上限 {rec}，可能导致跨束布线或供电受限"
+                        ));
+                    }
+                }
+            }
+        }
+        options.keep_bus_straight = opts.keep_bus_straight.unwrap_or(false);
+        options.include_port_labels = opts.include_port_labels.unwrap_or(false);
+        options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
+
         let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
             &snapshot.store,
             &snapshot.project_doc,
@@ -3424,6 +3846,22 @@ pub async fn generate_factory_blueprint(
             ));
         }
 
+        let effective_spec = options.effective_belt_spec();
+        let effective_options = BlueprintEffectiveOptions {
+            belt_name: effective_spec.belt_name.clone(),
+            belt_items_per_sec: effective_spec.items_per_sec,
+            stack_size: options.belt_stack_size,
+            pole_name: options.pole_name.clone(),
+            inserter_name: options.inserter_name.clone(),
+            long_inserter_name: options.long_inserter_name.clone(),
+            output_inserter_name: options.output_inserter_name.clone(),
+            double_row_threshold: options.double_row_threshold.max(2) as u32,
+            max_bundle_lanes: effective_spec.bundle_size(),
+            keep_bus_straight: options.keep_bus_straight,
+            include_port_labels: options.include_port_labels,
+            include_sandbox_io: options.include_sandbox_io,
+        };
+
         Ok(BlueprintExportResult {
             blueprint_string: generated.blueprint_string,
             label: generated.layout_report.label,
@@ -3431,8 +3869,72 @@ pub async fn generate_factory_blueprint(
             total_machines: generated.layout_report.total_machines,
             total_beacons: generated.layout_report.total_beacons,
             total_poles: generated.layout_report.total_poles,
+            total_wires: generated.layout_report.total_wires,
             bus_item_rows: generated.plan.bus_opt.packed_item_rows,
             bus_fluid_rows: generated.plan.bus_opt.packed_fluid_rows,
+            bounding_box: BlueprintBounds::from_tuple(generated.layout_report.bounding_box),
+            compaction: generated.layout_report.compaction.map(|c| BlueprintCompactionSummary {
+                folded: c.folded,
+                straight_width: c.straight_width,
+                baseline_bounds: BlueprintBounds::from_tuple(c.baseline_bounds),
+            }),
+            cold_start_loops: generated
+                .plan
+                .cold_start_loops
+                .iter()
+                .map(|l| BlueprintColdStartLoop {
+                    recipes: l.recipes.clone(),
+                    loop_items: l
+                        .loop_items
+                        .iter()
+                        .map(|r| parse_blueprint_resource(r, false))
+                        .collect(),
+                    loop_fluids: l
+                        .loop_fluids
+                        .iter()
+                        .map(|r| parse_blueprint_resource(r, true))
+                        .collect(),
+                    suggested_seed: parse_blueprint_resource(&l.suggested_seed, false),
+                })
+                .collect(),
+            converted_terrain_mechanics: generated
+                .plan
+                .converted_terrain_mechanics
+                .iter()
+                .map(|m| BlueprintConvertedTerrain {
+                    kind: m.kind.clone(),
+                    description: m.description.clone(),
+                    amount: m.amount,
+                    converted_outputs: map_port_flows(&m.converted_outputs, false),
+                    converted_inputs: map_port_flows(&m.converted_inputs, false),
+                })
+                .collect(),
+            ports: BlueprintPortSummary {
+                external_items: map_port_flows(&generated.plan.external_items, false),
+                external_fluids: map_port_flows(&generated.plan.external_fluids, true),
+                target_outputs: map_port_flows(&generated.plan.target_outputs, false),
+                overflow_items: map_port_flows(&generated.plan.overflow_items, false),
+                overflow_fluids: map_port_flows(&generated.plan.overflow_fluids, true),
+                terrain_demand_items: map_port_flows(&generated.plan.terrain_demand_items, false),
+                terrain_demand_fluids: map_port_flows(&generated.plan.terrain_demand_fluids, true),
+            },
+            verification: BlueprintVerificationDetail {
+                passed: v.passed,
+                power_grid_components: v.power_grid_components,
+                max_pipe_extent: v.max_pipe_extent,
+                pipeline_limit: fluid_ports.pipeline_extent(),
+                pipeline_extent_exceeded: v.pipeline_extent_exceeded.clone(),
+                roundtrip_ok: v.roundtrip_ok,
+                tile_collisions: v.tile_collisions.clone(),
+                unpowered_entities: v.unpowered_entities.clone(),
+                invalid_wires: v.invalid_wires.clone(),
+                invalid_inserters: v.invalid_inserters.clone(),
+                unpaired_undergrounds: v.unpaired_undergrounds.clone(),
+                item_transport_errors: v.item_transport_errors.clone(),
+                uncovered_beacons: v.uncovered_beacons.clone(),
+                beacon_count_mismatches: v.beacon_count_mismatches.clone(),
+            },
+            effective_options,
             verification_passed: v.passed,
             verification_summary,
             warnings,

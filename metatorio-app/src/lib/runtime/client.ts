@@ -19,24 +19,12 @@ const commands = new Proxy(generatedCommands, {
 export const dispatch = commands.dispatch;
 export const getDocument = commands.getDocument;
 export const universePreview = commands.universePreview;
+export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
 export const generateFactoryBlueprint = (
   project: number,
   factory: number,
-  beltTier: string | null = null,
-  stackSize: number | null = null,
-  keepBusStraight: boolean | null = null,
-  includePortLabels: boolean | null = null,
-  includeSandboxIo: boolean | null = null,
-) =>
-  commands.generateFactoryBlueprint(
-    project,
-    factory,
-    beltTier,
-    stackSize,
-    keepBusStraight,
-    includePortLabels,
-    includeSandboxIo,
-  );
+  options: import("./types").BlueprintGenerateOptions | null = null,
+) => commands.generateFactoryBlueprint(project, factory, options);
 
 export const solveUniverse = commands.solveUniverse;
 export const autoPlanUniverse = commands.autoPlanUniverse;

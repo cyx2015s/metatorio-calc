@@ -52,6 +52,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 allowed_modules,
                 dispatch,
                 solve_universe,
+                get_blueprint_logistics_catalog,
                 generate_factory_blueprint,
                 auto_plan_universe,
                 universe_preview,
