@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { describeLayoutComparison } from "$lib/cluster";
   import { compactNumber } from "$lib/format";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
@@ -20,6 +21,8 @@
     factoryName = "",
     timeScale = "seconds",
     solveKey = "",
+    presetClusterLayout = null,
+    presetSeq = 0,
   }: {
     open: boolean;
     projectId: number | null;
@@ -27,6 +30,8 @@
     factoryName?: string;
     timeScale?: TimeScale;
     solveKey?: string;
+    presetClusterLayout?: boolean | null;
+    presetSeq?: number;
   } = $props();
 
   type ModalTab = "overview" | "ports" | "verify";
@@ -59,6 +64,7 @@
 
   let lastGeneratedSignature = $state<string | null>(null);
   let lastScopeKey = "";
+  let lastPresetSeq = 0;
   let prevOpen = false;
   let loadSeq = 0;
   let generateSeq = 0;
@@ -270,6 +276,11 @@
   $effect(() => {
     const scopeKey = `${projectId ?? ""}:${factoryId ?? ""}:${solveKey}`;
     const scopeChanged = scopeKey !== lastScopeKey;
+    const presetChanged = presetSeq !== lastPresetSeq && presetClusterLayout !== null;
+    if (presetChanged) {
+      lastPresetSeq = presetSeq;
+      clusterLayout = presetClusterLayout;
+    }
     if (scopeChanged) {
       lastScopeKey = scopeKey;
       ++loadSeq;
@@ -280,7 +291,7 @@
       lastGeneratedSignature = null;
       activeTab = "overview";
     }
-    if (open && (!prevOpen || scopeChanged)) {
+    if (open && (!prevOpen || scopeChanged || presetChanged)) {
       copied = false;
       void loadCatalogAndGenerate();
     }
@@ -360,6 +371,10 @@
 
   const diagBadgeCount = $derived(
     (result?.warnings.length ?? 0) + verificationIssueCount,
+  );
+
+  const comparisonView = $derived(
+    result?.layout_comparison ? describeLayoutComparison(result.layout_comparison) : null,
   );
 </script>
 
@@ -446,14 +461,58 @@
       <div class="bp-body">
         <!-- ── 参数配置区 ── -->
         <section class="bp-config-card">
-          <div class="bp-config-grid">
-            <div class="field">
-              <label for="bp-layout">布局策略</label>
-              <select id="bp-layout" bind:value={clusterLayout}>
-                <option value={false}>旧版主总线</option>
-                <option value={true}>聚类优化主总线</option>
-              </select>
+          <div class="bp-strategy-section">
+            <div class="bp-strategy-head">
+              <span class="eyebrow">布局策略</span>
+              <span class="bp-strategy-hint">切换策略后点击「立即更新」或「重新生成」生效</span>
             </div>
+            <div class="bp-strategy-grid" role="radiogroup" aria-label="布局策略">
+              <button
+                type="button"
+                class="bp-strategy-card"
+                class:active={!clusterLayout}
+                role="radio"
+                aria-checked={!clusterLayout}
+                onclick={() => (clusterLayout = false)}
+                onkeydown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    clusterLayout = true;
+                  }
+                }}
+              >
+                <span class="bp-strategy-top">
+                  <span class="bp-radio-dot" aria-hidden="true"></span>
+                  <strong>旧版主总线</strong>
+                  <span class="bp-strategy-tag">默认</span>
+                </span>
+                <span class="bp-strategy-desc">按拓扑顺序铺设经典主总线，构建快且结构稳定。</span>
+              </button>
+              <button
+                type="button"
+                class="bp-strategy-card"
+                class:active={clusterLayout}
+                role="radio"
+                aria-checked={clusterLayout}
+                onclick={() => (clusterLayout = true)}
+                onkeydown={(e) => {
+                  if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    clusterLayout = false;
+                  }
+                }}
+              >
+                <span class="bp-strategy-top">
+                  <span class="bp-radio-dot" aria-hidden="true"></span>
+                  <strong>聚类优化主总线</strong>
+                  <span class="bp-strategy-tag">自动择优</span>
+                </span>
+                <span class="bp-strategy-desc">按功能区物流二维块级摆位，仅在占地与管网更优且校核通过时采用。</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="bp-config-grid">
             <div class="field">
               <label for="bp-belt">传送带系列</label>
               <div class="bp-select-wrap">
@@ -561,79 +620,83 @@
             </div>
 
             {#if advancedOpen}
-              <div class="bp-advanced-grid">
-                <div class="field">
-                  <label for="bp-ins-short">基础短臂（1 格）</label>
-                  <select id="bp-ins-short" bind:value={inserterName} disabled={catalogLoading}>
-                    <option value="auto">
-                      自动（推荐：{catalog ? runtime.localizedName("entity", catalog.default_inserter_name) : "…"}）
-                    </option>
-                    {#each reach1Inserters as ins (ins.name)}
-                      <option value={ins.name}>
-                        {runtime.localizedName("entity", ins.name)} · {compactNumber(ins.estimated_items_per_sec)}/s · 手容量 {ins.hand_capacity}
+              <div class="bp-advanced-rows">
+                <div class="bp-advanced-grid">
+                  <div class="field">
+                    <label for="bp-ins-short">基础短臂（1 格）</label>
+                    <select id="bp-ins-short" bind:value={inserterName} disabled={catalogLoading}>
+                      <option value="auto">
+                        自动（推荐：{catalog ? runtime.localizedName("entity", catalog.default_inserter_name) : "…"}）
                       </option>
-                    {/each}
-                  </select>
-                </div>
+                      {#each reach1Inserters as ins (ins.name)}
+                        <option value={ins.name}>
+                          {runtime.localizedName("entity", ins.name)} · {compactNumber(ins.estimated_items_per_sec)}/s · 手容量 {ins.hand_capacity}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
 
-                <div class="field">
-                  <label for="bp-ins-long">长臂（2 格）</label>
-                  <select id="bp-ins-long" bind:value={longInserterName} disabled={catalogLoading}>
-                    <option value="auto">
-                      自动（推荐：{catalog ? runtime.localizedName("entity", catalog.default_long_inserter_name) : "…"}）
-                    </option>
-                    {#each reach2Inserters as ins (ins.name)}
-                      <option value={ins.name}>
-                        {runtime.localizedName("entity", ins.name)} · {compactNumber(ins.estimated_items_per_sec)}/s · 手容量 {ins.hand_capacity}
+                  <div class="field">
+                    <label for="bp-ins-long">长臂（2 格）</label>
+                    <select id="bp-ins-long" bind:value={longInserterName} disabled={catalogLoading}>
+                      <option value="auto">
+                        自动（推荐：{catalog ? runtime.localizedName("entity", catalog.default_long_inserter_name) : "…"}）
                       </option>
-                    {/each}
-                  </select>
-                </div>
+                      {#each reach2Inserters as ins (ins.name)}
+                        <option value={ins.name}>
+                          {runtime.localizedName("entity", ins.name)} · {compactNumber(ins.estimated_items_per_sec)}/s · 手容量 {ins.hand_capacity}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
 
-                <div class="field">
-                  <label for="bp-ins-stack">堆叠输出专用臂</label>
-                  <select id="bp-ins-stack" bind:value={outputInserterName} disabled={catalogLoading}>
-                    <option value="auto">
-                      自动（{catalog?.default_output_inserter_name
-                        ? `堆叠>1 时用 ${runtime.localizedName("entity", catalog.default_output_inserter_name)}`
-                        : "按堆叠层数匹配"}）
-                    </option>
-                    <option value="none">不指定专用输出臂</option>
-                    {#each reach1Inserters as ins (ins.name)}
-                      <option value={ins.name}>
-                        {runtime.localizedName("entity", ins.name)} · 堆叠上限 {ins.max_belt_stack_size} 层 · {compactNumber(ins.estimated_items_per_sec)}/s
+                  <div class="field">
+                    <label for="bp-ins-stack">堆叠输出专用臂</label>
+                    <select id="bp-ins-stack" bind:value={outputInserterName} disabled={catalogLoading}>
+                      <option value="auto">
+                        自动（{catalog?.default_output_inserter_name
+                          ? `堆叠>1 时用 ${runtime.localizedName("entity", catalog.default_output_inserter_name)}`
+                          : "按堆叠层数匹配"}）
                       </option>
-                    {/each}
-                  </select>
+                      <option value="none">不指定专用输出臂</option>
+                      {#each reach1Inserters as ins (ins.name)}
+                        <option value={ins.name}>
+                          {runtime.localizedName("entity", ins.name)} · 堆叠上限 {ins.max_belt_stack_size} 层 · {compactNumber(ins.estimated_items_per_sec)}/s
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
                 </div>
 
-                <div class="field">
-                  <label
-                    for="bp-double-row"
-                    title="单个配方分支的机器数 ≥ 此阈值且几何条件满足时启用对称双排共享布局（默认 2）"
-                  >双排布局阈值</label>
-                  <input
-                    id="bp-double-row"
-                    type="number"
-                    min="2"
-                    step="1"
-                    bind:value={doubleRowThreshold}
-                  />
-                </div>
+                <div class="bp-advanced-numeric">
+                  <div class="field">
+                    <label
+                      for="bp-double-row"
+                      title="单个配方分支的机器数 ≥ 此阈值且几何条件满足时启用对称双排共享布局（默认 2）"
+                    >双排布局阈值</label>
+                    <input
+                      id="bp-double-row"
+                      type="number"
+                      min="2"
+                      step="1"
+                      bind:value={doubleRowThreshold}
+                    />
+                  </div>
 
-                <div class="field">
-                  <label
-                    for="bp-bundle-lanes"
-                    title="控制主总线每束紧密并排的传送带数（束间留 1 格通道用于地下带跨跃与纵向电线杆桥接）"
-                  >单束最大车道数</label>
-                  <input
-                    id="bp-bundle-lanes"
-                    type="number"
-                    min="2"
-                    step="1"
-                    placeholder={`自动 (${recommendedBundleLanes})`}
-                    bind:value={maxBundleLanesText}
-                  />
+                  <div class="field">
+                    <label
+                      for="bp-bundle-lanes"
+                      title="控制主总线每束紧密并排的传送带数（束间留 1 格通道用于地下带跨跃与纵向电线杆桥接）"
+                    >单束最大车道数</label>
+                    <input
+                      id="bp-bundle-lanes"
+                      type="number"
+                      min="2"
+                      step="1"
+                      placeholder={`自动 (${recommendedBundleLanes})`}
+                      bind:value={maxBundleLanesText}
+                    />
+                  </div>
                 </div>
               </div>
             {/if}
@@ -663,18 +726,74 @@
             </div>
           {/if}
 
-          {#if result.layout_comparison}
-            {@const comparison = result.layout_comparison}
-            <p class="muted">
-              {comparison.used_candidate ? "已采用聚类布局" : "已保留旧版布局"}
-              · 旧版面积 {comparison.baseline_area ?? "未生成"} 格²
-              · 聚类候选面积 {comparison.candidate_area ?? "未生成"} 格²
-              {#if comparison.candidate_area !== null && !comparison.candidate_verified}（校核未通过）{/if}
-              {#if comparison.baseline_pipe_extent != null && comparison.candidate_pipe_extent != null &&
-                (comparison.baseline_pipe_extent > 0 || comparison.candidate_pipe_extent > 0)}
-                · 最大管网跨度 {comparison.baseline_pipe_extent} → {comparison.candidate_pipe_extent} 格
+          {#if comparisonView}
+            <section
+              class="bp-comparison-card"
+              class:tone-ok={comparisonView.tone === "ok"}
+              class:tone-warn={comparisonView.tone === "warn"}
+              aria-label="聚类布局对比结果"
+            >
+              <div class="bp-compare-head">
+                <div class="bp-compare-title">
+                  <span class="eyebrow">布局对比</span>
+                  <strong>{comparisonView.headline}</strong>
+                </div>
+                <span
+                  class="chip"
+                  class:ok={comparisonView.tone === "ok"}
+                  class:warn={comparisonView.tone === "warn"}
+                  class:muted={comparisonView.tone === "muted"}
+                >
+                  {comparisonView.badge}
+                </span>
+              </div>
+
+              <div class="bp-compare-metrics" class:has-pipe={comparisonView.showPipeExtent}>
+                <div class="bp-compare-cell">
+                  <span class="muted">占地面积</span>
+                  <span class="bp-compare-val mono">
+                    <span>{comparisonView.baselineArea != null ? comparisonView.baselineArea.toLocaleString("zh-CN") : "未生成"}</span>
+                    <span class="bp-arrow" aria-hidden="true">→</span>
+                    <strong>{comparisonView.candidateArea != null ? comparisonView.candidateArea.toLocaleString("zh-CN") : "未生成"}</strong>
+                    <span class="muted">格²</span>
+                    {#if comparisonView.areaDeltaPct !== null}
+                      <span
+                        class="bp-delta"
+                        class:better={comparisonView.areaDeltaPct < -0.05}
+                        class:worse={comparisonView.areaDeltaPct > 0.05}
+                      >
+                        {comparisonView.areaDeltaPct > 0 ? "+" : ""}{comparisonView.areaDeltaPct.toFixed(1)}%
+                      </span>
+                    {/if}
+                  </span>
+                </div>
+
+                {#if comparisonView.showPipeExtent}
+                  <div class="bp-compare-cell">
+                    <span class="muted">最大管网跨度</span>
+                    <span class="bp-compare-val mono">
+                      <span>{comparisonView.baselinePipeExtent}</span>
+                      <span class="bp-arrow" aria-hidden="true">→</span>
+                      <strong>{comparisonView.candidatePipeExtent}</strong>
+                      <span class="muted">格</span>
+                      {#if comparisonView.pipeDelta !== null && comparisonView.pipeDelta !== 0}
+                        <span
+                          class="bp-delta"
+                          class:better={comparisonView.pipeDelta < 0}
+                          class:worse={comparisonView.pipeDelta > 0}
+                        >
+                          {comparisonView.pipeDelta > 0 ? "+" : ""}{comparisonView.pipeDelta} 格
+                        </span>
+                      {/if}
+                    </span>
+                  </div>
+                {/if}
+              </div>
+
+              {#if comparisonView.reason}
+                <p class="bp-compare-reason">{comparisonView.reason}</p>
               {/if}
-            </p>
+            </section>
           {/if}
           <!-- ── 冷启动闭环提醒 ── -->
           {#if result.cold_start_loops.length > 0}
@@ -748,6 +867,10 @@
           <!-- ── 实际生效参数摘要 ── -->
           <div class="bp-effective-strip">
             <span class="eyebrow">实际生效</span>
+            <span class="bp-effective-tag">
+              {result.layout_comparison?.used_candidate ? "聚类优化布局" : "旧版主总线"}
+            </span>
+            <span class="bp-sep">·</span>
             <span class="bp-effective-item">
               <Icon type="item" name={result.effective_options.belt_name} size={15} />
               <span>{runtime.localizedName("item", result.effective_options.belt_name)}</span>
@@ -1029,7 +1152,7 @@
   }
 
   .bp-modal {
-    width: min(760px, 100%);
+    width: min(800px, 100%);
     max-height: min(86vh, 840px);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
@@ -1085,6 +1208,123 @@
     background: var(--panel-elev);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
+  }
+
+  .bp-strategy-section {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .bp-strategy-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .bp-strategy-hint {
+    color: var(--faint);
+    font-size: 10px;
+  }
+
+  .bp-strategy-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  @media (max-width: 640px) {
+    .bp-strategy-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .bp-strategy-card {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    text-align: left;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition:
+      border-color var(--transition-fast),
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .bp-strategy-card:hover {
+    color: var(--text);
+    background: var(--card-hover);
+    border-color: var(--line-strong);
+  }
+
+  .bp-strategy-card.active {
+    color: var(--text);
+    background: var(--accent-dim);
+    border-color: var(--accent-line);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .bp-strategy-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+  }
+
+  .bp-strategy-top strong {
+    font-weight: 650;
+  }
+
+  .bp-radio-dot {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    border: 1.5px solid var(--line-strong);
+    background: var(--input-bg);
+    position: relative;
+  }
+
+  .bp-strategy-card.active .bp-radio-dot {
+    border-color: var(--accent);
+  }
+
+  .bp-strategy-card.active .bp-radio-dot::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .bp-strategy-tag {
+    margin-left: auto;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--panel-elev);
+    border: 1px solid var(--line);
+    color: var(--faint);
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .bp-strategy-card.active .bp-strategy-tag {
+    color: var(--text);
+    border-color: var(--accent-line);
+  }
+
+  .bp-strategy-desc {
+    padding-left: 17px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.4;
   }
 
   .bp-config-grid {
@@ -1219,14 +1459,26 @@
     font-size: 10.5px;
   }
 
+  .bp-advanced-rows {
+    display: grid;
+    gap: 8px;
+  }
+
   .bp-advanced-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px 10px;
   }
 
+  .bp-advanced-numeric {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 10px;
+  }
+
   @media (max-width: 680px) {
-    .bp-advanced-grid {
+    .bp-advanced-grid,
+    .bp-advanced-numeric {
       grid-template-columns: 1fr;
     }
   }
@@ -1252,6 +1504,116 @@
     border-radius: var(--radius-sm);
     font-size: 11px;
     color: var(--text);
+  }
+
+  .bp-comparison-card {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--panel-elev);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+  }
+
+  .bp-comparison-card.tone-ok {
+    background: color-mix(in srgb, var(--ok-dim) 60%, var(--panel-elev));
+    border-color: var(--ok-line);
+    border-left-color: var(--ok);
+  }
+
+  .bp-comparison-card.tone-warn {
+    background: color-mix(in srgb, var(--warn-dim) 60%, var(--panel-elev));
+    border-color: var(--warn-line);
+    border-left-color: var(--warn);
+  }
+
+  .bp-compare-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .bp-compare-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bp-compare-title strong {
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .bp-compare-metrics {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .bp-compare-metrics.has-pipe {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  @media (max-width: 640px) {
+    .bp-compare-metrics.has-pipe {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .bp-compare-cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    background: color-mix(in srgb, var(--panel) 78%, transparent);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    font-size: 10.5px;
+  }
+
+  .bp-compare-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .bp-arrow {
+    color: var(--faint);
+  }
+
+  .bp-delta {
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--panel-elev);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 9.5px;
+    font-weight: 650;
+    line-height: 1.5;
+  }
+
+  .bp-delta.better {
+    color: var(--ok);
+    background: var(--ok-dim);
+    border-color: var(--ok-line);
+  }
+
+  .bp-delta.worse {
+    color: var(--warn);
+    background: var(--warn-dim);
+    border-color: var(--warn-line);
+  }
+
+  .bp-compare-reason {
+    margin: 0;
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.4;
   }
 
   .bp-alert-warn {
@@ -1345,6 +1707,16 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     font-size: 10.5px;
+  }
+
+  .bp-effective-tag {
+    padding: 1px 6px;
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    color: var(--text);
+    font-size: 10px;
+    font-weight: 600;
   }
 
   .bp-effective-item {

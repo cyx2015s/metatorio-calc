@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { ActiveClusterZone } from "$lib/cluster";
   import { runtime } from "$lib/runtime/store.svelte";
   import { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
@@ -34,11 +35,14 @@
     onFilterActiveChange,
     onFilterClose,
     locationFilter,
+    activeClusterZone = null,
     focusRequest = null,
     traceRequest = null,
     onTraceFlow,
     onRevealInList,
     onRevealInNetwork,
+    onClearClusterZone,
+    onSwitchView,
     searchFocusSeq = 0,
   }: {
     project: number | null;
@@ -54,11 +58,14 @@
     onFilterActiveChange: (active: boolean) => void;
     onFilterClose: () => void;
     locationFilter?: Location | null;
+    activeClusterZone?: ActiveClusterZone | null;
     focusRequest?: MechanicFocusRequest | null;
     traceRequest?: FlowTraceRequest | null;
     onTraceFlow?: FlowTraceHandler;
     onRevealInList?: (mechanicId: number) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
+    onClearClusterZone?: () => void;
+    onSwitchView?: (view: MechanicViewMode) => void;
     searchFocusSeq?: number;
   } = $props();
 
@@ -174,6 +181,9 @@
         workspace.textQuery = "";
         if (locationFilter === undefined) workspace.locationFilter = null;
       }
+      if (activeClusterZone && !activeClusterZone.mechanicIds.includes(targetId)) {
+        onClearClusterZone?.();
+      }
       highlightMechanicId = targetId;
       highlightSeq += 1;
     });
@@ -194,8 +204,14 @@
   let visibleIds = $derived(workspace.visibleIds);
   let filterActive = $derived(workspace.active);
   const effectiveLocationFilter = $derived(locationFilter !== undefined ? locationFilter : workspace.locationFilter);
+  const listVisibleIds = $derived.by(() => {
+    if (!activeClusterZone) return visibleIds;
+    const zoneSet = new Set(activeClusterZone.mechanicIds);
+    if (visibleIds === null) return activeClusterZone.mechanicIds;
+    return visibleIds.filter((id) => zoneSet.has(id));
+  });
   const hasVisibleListEntries = $derived.by(() => {
-    const visibleSet = visibleIds === null ? null : new Set(visibleIds);
+    const visibleSet = listVisibleIds === null ? null : new Set(listVisibleIds);
     const locKey = effectiveLocationFilter ? locationKey(effectiveLocationFilter) : null;
     return entries.some(
       (entry) =>
@@ -225,7 +241,28 @@
     />
   {/key}
 {/if}
-{#if (filterActive || effectiveLocationFilter != null || groupLocations) && view === 'list'}<div class="filter-order-note">筛选或地点聚类时暂停手动排序，关闭后恢复原始顺序。</div>{/if}
+{#if activeClusterZone && view === 'list'}
+  <div class="cluster-filter-bar" role="status" aria-label="功能区列表筛选">
+    <span class="cluster-filter-dot" aria-hidden="true"></span>
+    <span class="cluster-filter-text">
+      当前仅显示功能区：<strong>{activeClusterZone.label}</strong>
+      <span class="mono muted">（{activeClusterZone.mechanicIds.length} 个机制）</span>
+    </span>
+    <div class="cluster-filter-actions">
+      {#if onSwitchView}
+        <button type="button" class="btn cluster-bar-btn" onclick={() => onSwitchView('network')}>
+          在网络中高亮
+        </button>
+      {/if}
+      {#if onClearClusterZone}
+        <button type="button" class="btn ghost cluster-bar-btn" onclick={onClearClusterZone}>
+          显示全部
+        </button>
+      {/if}
+    </div>
+  </div>
+{/if}
+{#if (filterActive || effectiveLocationFilter != null || groupLocations || activeClusterZone != null) && view === 'list'}<div class="filter-order-note">筛选或分区视图下暂停手动排序，关闭后恢复原始顺序。</div>{/if}
 
 {#if project !== null && factory !== null && actions && view === 'network'}
   {#key scope}
@@ -237,9 +274,12 @@
       {mergeRecipes}
       {groupLocations}
       locationFilter={effectiveLocationFilter}
+      {activeClusterZone}
       focusRequest={networkFocusRequest}
       onFocusHandled={(seq) => (consumedNetworkFocusSeq = seq)}
       {onRevealInList}
+      {onClearClusterZone}
+      onSwitchToList={onSwitchView ? () => onSwitchView('list') : undefined}
       {searchFocusSeq}
       {actions}
       {solutions}
@@ -258,7 +298,7 @@
         {project}
         {factory}
         {entries}
-        {visibleIds}
+        visibleIds={listVisibleIds}
         {mergeRecipes}
         {groupLocations}
         locationFilter={effectiveLocationFilter}
@@ -276,7 +316,10 @@
   {/if}
 {:else}
   <div class="empty-state">
-    {#if filterActive}
+    {#if activeClusterZone}
+      <strong>当前功能区没有匹配的机制</strong>
+      <span>可点击上方「显示全部」退出功能区筛选，或清除其他筛选条件。</span>
+    {:else if filterActive}
       <strong>没有匹配的机制</strong>
       <span>可更换搜索关键词、消耗或产出条件，或清除筛选查看全部机制。读取进度见筛选栏。</span>
     {:else if effectiveLocationFilter && entries.length > 0}
@@ -296,6 +339,43 @@
 {/if}
 
 <style>
+  .cluster-filter-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 6px 10px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .cluster-filter-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .cluster-filter-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .cluster-filter-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+  .cluster-bar-btn {
+    min-height: 22px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
   .filter-order-note { flex: 0 0 auto; color: var(--muted); font-size: 12px; padding-top: 6px; }
   .empty-state { display: grid; justify-items: center; gap: 6px; padding: 56px 24px; color: var(--muted);
     border: 1px dashed var(--line-strong); border-radius: var(--radius); text-align: center; }

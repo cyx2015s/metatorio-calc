@@ -7,8 +7,8 @@
   import type { Core, ElementDefinition, StylesheetJson } from 'cytoscape';
   import type { ElkNode } from 'elkjs/lib/elk-api';
   import { runtime } from '$lib/runtime/store.svelte';
-  import {analyzeFactoryClusters,beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
-  import type { FactoryClusterReport } from '$lib/runtime/bindings';
+  import {beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
+  import type { ActiveClusterZone } from '$lib/cluster';
   import { buildNetwork, networkFlowKey, networkRate, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
@@ -42,8 +42,11 @@
     filterOpen,
     onFilterClose,
     locationFilter = null,
+    activeClusterZone = null,
     focusRequest = null,
     onRevealInList,
+    onClearClusterZone,
+    onSwitchToList,
     searchFocusSeq = 0,
     onFocusHandled,
   }: MechanicViewProps & {
@@ -53,8 +56,11 @@
     filterOpen: boolean;
     onFilterClose: () => void;
     locationFilter?: Location | null;
+    activeClusterZone?: ActiveClusterZone | null;
     focusRequest?: { mechanicId?: number; flow?: DualVar; location?: Location; seq: number } | null;
     onRevealInList?: (mechanicId: number) => void;
+    onClearClusterZone?: () => void;
+    onSwitchToList?: () => void;
     searchFocusSeq?: number;
     onFocusHandled?: (seq: number) => void;
   } = $props();
@@ -85,21 +91,6 @@
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.document?.projects.find(p => p.id === project));
   const factoryDocument = $derived(actions.commands.scope.kind === "universe" ? null : document?.factories.find(f => f.id === factory));
-  let showClusters = $state(false);
-  let clusterReport = $state<FactoryClusterReport | null>(null);
-  let clusterError = $state('');
-  $effect(() => {
-    clusterReport = null;
-    clusterError = '';
-    if (!showClusters || !solved || !factoryDocument) return;
-    void document?.settings;
-    void runtime.flowRevision;
-    let active = true;
-    analyzeFactoryClusters(project, factory)
-      .then(report => { if (active) clusterReport = report; })
-      .catch(error => { if (active) clusterError = String(error); });
-    return () => { active = false; };
-  });
   const universeDocument = $derived(actions.commands.scope.kind === 'universe' ? document?.universes?.find(u => u.id === factory) : null);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
   $effect(() => {
@@ -123,15 +114,6 @@
   const graphNodeByMechanic = $derived(new Map(
     model.nodes.flatMap(node => node.entries.map(entry => [entry.id, node] as const)),
   ));
-
-  function clusterName(key: string): string {
-    const target = key.startsWith('target:');
-    const [name, quality] = (target ? key.slice(7) : key).split('@', 2);
-    const label = target
-      ? (['item', 'fluid'] as const).map(kind => runtime.localizedName(kind, name)).find(value => value !== name) ?? name
-      : runtime.localizedName('recipe', name);
-    return quality ? `${label} (${runtime.localizedName('quality', quality)})` : label;
-  }
   const nodeById = $derived(new Map(model.nodes.map(node => [node.id, node])));
   const searchableNodes = $derived(model.nodes.map(node => ({ node, searchKey: normalizeSearch(node.search) })));
   const needle = $derived(normalizeSearch(query));
@@ -205,6 +187,8 @@
       {selector: '.dimmed', style: {opacity: 0.16}},
       {selector: 'node.chain-highlight', style: {'border-color': p.highlight, 'border-width': 3}},
       {selector: 'edge.chain-highlight', style: {width: 2.5, 'line-color': p.highlight, 'target-arrow-color': p.highlight, opacity: 1}},
+      {selector: 'node.cluster-highlight', style: {'border-color': p.highlight, 'border-width': 3.5}},
+      {selector: 'edge.cluster-highlight', style: {width: 2.2, 'line-color': p.highlight, 'target-arrow-color': p.highlight, opacity: 0.95}},
       {selector: ':selected, .search-match', style: {'border-color': '#d49b14', 'border-width': 4, 'line-color': '#d49b14', 'target-arrow-color': '#d49b14'}},
     ];
   }
@@ -237,7 +221,7 @@
       selectedMechanic = null;
       if (cy && !cy.destroyed()) {
         cy.batch(() => {
-          cy!.elements().unselect().removeClass('dimmed chain-highlight');
+          cy!.elements().unselect().removeClass('dimmed chain-highlight cluster-highlight');
         });
       }
     } else if (preferredMechanicId !== undefined) {
@@ -320,17 +304,80 @@
     for (const id of downstream) highlightNodes.add(id);
     return { nodes: highlightNodes, edges: highlightEdges };
   }
-  function applyChainHighlight() {
+  function computeClusterHighlightIds(): { nodes: Set<string>; edges: Set<string> } | null {
+    if (!activeClusterZone || activeClusterZone.mechanicIds.length === 0) return null;
+    const mechIds = new Set(activeClusterZone.mechanicIds);
+    const highlightNodes = new Set<string>();
+    const highlightEdges = new Set<string>();
+    for (const node of model.nodes) {
+      if (node.entries.some(entry => mechIds.has(entry.id))) {
+        highlightNodes.add(node.id);
+      }
+    }
+    if (highlightNodes.size === 0) return null;
+    // 同时高亮与分区成员相连的中间流节点与边，使分区内物料脉络保持连续可读。
+    const flowTouches = new Map<string, number>();
+    for (const edge of model.edges) {
+      const sHit = highlightNodes.has(edge.source);
+      const tHit = highlightNodes.has(edge.target);
+      if (sHit && tHit) {
+        highlightEdges.add(edge.id);
+      } else if (sHit) {
+        const targetNode = nodeById.get(edge.target);
+        if (targetNode?.kind === 'flow') {
+          flowTouches.set(targetNode.id, (flowTouches.get(targetNode.id) ?? 0) + 1);
+        }
+      } else if (tHit) {
+        const sourceNode = nodeById.get(edge.source);
+        if (sourceNode?.kind === 'flow') {
+          flowTouches.set(sourceNode.id, (flowTouches.get(sourceNode.id) ?? 0) + 1);
+        }
+      }
+    }
+    for (const [flowId, touches] of flowTouches) {
+      if (touches >= 1) highlightNodes.add(flowId);
+    }
+    for (const edge of model.edges) {
+      if (highlightNodes.has(edge.source) && highlightNodes.has(edge.target)) {
+        highlightEdges.add(edge.id);
+      }
+    }
+    return { nodes: highlightNodes, edges: highlightEdges };
+  }
+  function fitClusterZone() {
+    if (!cy || cy.destroyed() || !activeClusterZone) return;
+    const mechIds = new Set(activeClusterZone.mechanicIds);
+    const matchedIds = model.nodes
+      .filter(node => node.entries.some(entry => mechIds.has(entry.id)))
+      .map(node => node.id);
+    if (matchedIds.length === 0) return;
+    let collection = cy.collection();
+    for (const id of matchedIds) {
+      const ele = cy.getElementById(id);
+      if (!ele.empty()) collection = collection.union(ele);
+    }
+    if (collection.empty()) return;
+    cy.animate({ fit: { eles: collection, padding: 60 }, duration: 180 });
+  }
+  function applyGraphHighlight() {
     if (!cy || cy.destroyed()) return;
     const chain = computeChainIds();
+    const cluster = chain ? null : computeClusterHighlightIds();
     cy.batch(() => {
       const targets = cy!.elements().not('[kind="location"]');
-      targets.removeClass('dimmed chain-highlight');
-      if (!chain) return;
-      for (const ele of targets) {
-        const id = ele.id();
-        const hit = ele.isNode() ? chain.nodes.has(id) : chain.edges.has(id);
-        ele.addClass(hit ? 'chain-highlight' : 'dimmed');
+      targets.removeClass('dimmed chain-highlight cluster-highlight');
+      if (chain) {
+        for (const ele of targets) {
+          const id = ele.id();
+          const hit = ele.isNode() ? chain.nodes.has(id) : chain.edges.has(id);
+          ele.addClass(hit ? 'chain-highlight' : 'dimmed');
+        }
+      } else if (cluster) {
+        for (const ele of targets) {
+          const id = ele.id();
+          const hit = ele.isNode() ? cluster.nodes.has(id) : cluster.edges.has(id);
+          ele.addClass(hit ? 'cluster-highlight' : 'dimmed');
+        }
       }
     });
   }
@@ -465,7 +512,19 @@
     return () => { clearTimeout(timer); if (generation === revision) generation++; };
   });
   $effect(() => { needle; matches; renderRevision; highlight(); });
-  $effect(() => { selectedNode; selectedEdge; chainScope; renderRevision; model; applyChainHighlight(); });
+  $effect(() => { selectedNode; selectedEdge; chainScope; activeClusterZone; renderRevision; model; applyGraphHighlight(); });
+  let lastFocusedClusterKey = '';
+  $effect(() => {
+    const key = activeClusterZone?.key ?? '';
+    if (!key) {
+      lastFocusedClusterKey = '';
+      return;
+    }
+    if (key !== lastFocusedClusterKey && ready && !busy && renderRevision > 0) {
+      lastFocusedClusterKey = key;
+      fitClusterZone();
+    }
+  });
   $effect(() => { if (searchIndex >= Math.min(100, matches.length)) searchIndex = 0; });
   // 图标大小调整只更新画布样式，不重新布局，也不重置平移或缩放。
   $effect(() => { if (ready && cy) { iconScale; cy.style(styles()); } });
@@ -719,42 +778,45 @@
 
 <section class="network-view" use:rememberMechanicScroll={scrollState} aria-label="机制网络视图" data-network-ready={ready && !busy && renderRevision > 0}>
   <div class="network-toolbar">
-    <div class="network-search" bind:this={searchBox}>
-      <input bind:this={searchInput} aria-label="搜索网络节点" placeholder="搜索名称、ID、品质或温度…"
-        role="combobox" aria-autocomplete="list" aria-expanded={searchOpen} aria-controls={searchResultsId}
-        aria-activedescendant={searchOpen && matches[searchIndex] ? `${searchResultsId}-${searchIndex}` : undefined}
-        bind:value={query} onfocus={() => searchOpen = true} oninput={() => { searchOpen = true; searchIndex = 0; }} onkeydown={searchKey} />
-      {#if searchOpen}
-        <div class="search-dropdown">
-          <div class="search-count">{matches.length} 个{needle ? '匹配' : '节点'}</div>
-          <div id={searchResultsId} class="search-results" role="listbox" aria-label="网络节点搜索结果">
-            {#each matches.slice(0, 100) as node, i (node.id)}
-              <button id={`${searchResultsId}-${i}`} class="search-result" role="option" aria-selected={searchIndex === i}
-                onpointermove={() => searchIndex = i} onpointerdown={event => event.preventDefault()} onclick={() => choose(node.id)}>{#if node.location}<LocationIcon location={node.location} size={18}/>{/if}{node.label.replaceAll('\n', ' · ')}</button>
-            {:else}<span class="no-matches">没有匹配的节点</span>{/each}
+    <div class="net-group">
+      <div class="network-search" bind:this={searchBox}>
+        <input bind:this={searchInput} aria-label="搜索网络节点" placeholder="搜索名称、ID、品质或温度…"
+          role="combobox" aria-autocomplete="list" aria-expanded={searchOpen} aria-controls={searchResultsId}
+          aria-activedescendant={searchOpen && matches[searchIndex] ? `${searchResultsId}-${searchIndex}` : undefined}
+          bind:value={query} onfocus={() => searchOpen = true} oninput={() => { searchOpen = true; searchIndex = 0; }} onkeydown={searchKey} />
+        {#if searchOpen}
+          <div class="search-dropdown">
+            <div class="search-count">{matches.length} 个{needle ? '匹配' : '节点'}</div>
+            <div id={searchResultsId} class="search-results" role="listbox" aria-label="网络节点搜索结果">
+              {#each matches.slice(0, 100) as node, i (node.id)}
+                <button id={`${searchResultsId}-${i}`} class="search-result" role="option" aria-selected={searchIndex === i}
+                  onpointermove={() => searchIndex = i} onpointerdown={event => event.preventDefault()} onclick={() => choose(node.id)}>{#if node.location}<LocationIcon location={node.location} size={18}/>{/if}{node.label.replaceAll('\n', ' · ')}</button>
+              {:else}<span class="no-matches">没有匹配的节点</span>{/each}
+            </div>
+            {#if matches.length > 100}<div class="search-count">仅列出前 100 个，请搜索缩小范围。</div>{/if}
           </div>
-          {#if matches.length > 100}<div class="search-count">仅列出前 100 个，请搜索缩小范围。</div>{/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
+      {#if needle}<button class="btn" disabled={!ready || !matches.length} onclick={() => choose(matches[0].id)}>定位匹配</button>{/if}
     </div>
-    <button class="btn" disabled={!ready || busy} onclick={relayout}>重排</button>
-    <button class="btn" disabled={!ready} onclick={fitGraph}>适应窗口</button>
-    {#if needle}<button class="btn" disabled={!ready || !matches.length} onclick={() => choose(matches[0].id)}>定位匹配</button>{/if}
-    <button class="btn" disabled={!ready || busy || exporting} onclick={exportPng}>{exporting ? '导出中…' : '导出 PNG'}</button>
-    {#if factoryDocument && (solved || showClusters)}
-      <button class="btn" aria-pressed={showClusters} onclick={() => showClusters = !showClusters}>
-        {showClusters ? '收起聚类分析' : '聚类分析'}
-      </button>
-    {/if}
-    {#if exporting}<button class="btn" disabled={exportCancelled} onclick={()=>exportCancelled=true}>取消导出</button>{/if}
-    <label title="图标与网络文字同比缩放，保持节点位置和画布缩放">显示大小
-      <select aria-label="网络显示大小" bind:value={iconScale}>
-        {#each [0.75, 1, 1.25, 1.5, 2] as scale}<option value={scale}>{scale * 100}%</option>{/each}
-      </select>
-    </label>
-    <label><input type="checkbox" bind:checked={collapse} />折叠中间流</label>
-    <label><input type="checkbox" bind:checked={showUtilities} />能量与污染</label>
-    <label><input type="checkbox" bind:checked={onlyEnabled} />仅启用</label>
+    <span class="net-sep" aria-hidden="true"></span>
+    <div class="net-group">
+      <label><input type="checkbox" bind:checked={collapse} />折叠中间流</label>
+      <label><input type="checkbox" bind:checked={showUtilities} />能量与污染</label>
+      <label><input type="checkbox" bind:checked={onlyEnabled} />仅启用</label>
+    </div>
+    <div class="net-group net-group-end">
+      <label title="图标与网络文字同比缩放，保持节点位置和画布缩放">大小
+        <select aria-label="网络显示大小" bind:value={iconScale}>
+          {#each [0.75, 1, 1.25, 1.5, 2] as scale}<option value={scale}>{scale * 100}%</option>{/each}
+        </select>
+      </label>
+      <span class="net-sep" aria-hidden="true"></span>
+      <button class="btn" disabled={!ready || busy} onclick={relayout}>重排</button>
+      <button class="btn" disabled={!ready} onclick={fitGraph}>适应窗口</button>
+      <button class="btn" disabled={!ready || busy || exporting} onclick={exportPng}>{exporting ? '导出中…' : '导出 PNG'}</button>
+      {#if exporting}<button class="btn" disabled={exportCancelled} onclick={()=>exportCancelled=true}>取消导出</button>{/if}
+    </div>
   </div>
   <div class="network-status" role="status">
     <span class="status-pill">{model.nodes.filter(node => node.kind === 'mechanic').length} 个机制节点 · {model.edges.length} 条关系</span>
@@ -763,59 +825,28 @@
     {#if workspace.pending}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
-  {#snippet clusterMembers(members: FactoryClusterReport['unassigned'])}
-    <ul>
-      {#each members as member (member.mechanic)}
-        {@const entry = entryById.get(member.mechanic)}
-        <li>
-          {clusterName(member.name)}
-          · {compactNumber(member.machines)} {entry ? mechanicUnit(entry) : '系数'}
-          {#if member.share != null && member.share < 1}· {compactNumber(member.share * 100)}% 产能{/if}
-          <button class="btn" type="button"
-            disabled={!ready || busy || !graphNodeByMechanic.has(member.mechanic)}
-            onclick={() => focusMechanicInGraph(member.mechanic)}>定位</button>
-        </li>
-      {/each}
-    </ul>
-  {/snippet}
-  {#if showClusters && factoryDocument}
-    <section class="network-clusters" aria-label="工厂聚类分析">
-      {#if !solved}
-        <p>求解当前工厂后可查看聚类。</p>
-      {:else if clusterError}
-        <p role="alert">{clusterError}</p>
-      {:else if clusterReport}
-        <p>按显式生产目标分析整个工厂。跨区运输量为估算，物品按极速传送带折算。</p>
-        <p>
-          {clusterReport.zones.length} 个功能区 · {clusterReport.inter_zone_links} 类跨区连接
-          · {compactNumber(clusterReport.inter_zone_transport)} 运输当量
-          · {clusterReport.cyclic_groups} 组循环
-          · {clusterReport.split_mechanics} 个机制建议分区复制
-          · 因机器取整需额外 {compactNumber(clusterReport.extra_rounded_machines)} 台
-        </p>
-        {#each clusterReport.zones as zone}
-          <details>
-            <summary>{clusterName(zone.name)} · {zone.members.length} 个机制</summary>
-            {@render clusterMembers(zone.members)}
-          </details>
-        {/each}
-        {#if clusterReport.unassigned.length}
-          <details>
-            <summary>公共设施与边界机制 · {clusterReport.unassigned.length} 个机制</summary>
-            {@render clusterMembers(clusterReport.unassigned)}
-          </details>
-        {/if}
-      {:else}
-        <p role="status">正在分析工厂聚类…</p>
-      {/if}
-    </section>
-  {/if}
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}
   <div class="export-status" role="status" aria-live="polite" aria-atomic="true">{exportStatus}</div>
   {#if exportError}<div class="network-error" role="alert">{exportError}</div>{/if}
   <div class="network-stage" class:has-details={!!(selectedNode || selectedEdge)}>
     <!-- Keyboard focus returns here when the node editor is closed. -->
     <div class="network-canvas" bind:this={container} role="group" tabindex="-1" aria-label="生产网络画布"></div>
+    {#if activeClusterZone}
+      <div class="cluster-hud" role="status" aria-label="当前高亮功能区">
+        <span class="cluster-hud-dot" aria-hidden="true"></span>
+        <span class="cluster-hud-text">
+          功能区：<strong>{activeClusterZone.label}</strong>
+          <span class="mono muted">· {activeClusterZone.mechanicIds.length} 机制</span>
+        </span>
+        <button type="button" class="hud-btn" disabled={!ready} onclick={fitClusterZone}>居中</button>
+        {#if onSwitchToList}
+          <button type="button" class="hud-btn" onclick={onSwitchToList}>列表</button>
+        {/if}
+        {#if onClearClusterZone}
+          <button type="button" class="hud-btn" aria-label="清除分区高亮" title="清除分区高亮" onclick={onClearClusterZone}>×</button>
+        {/if}
+      </div>
+    {/if}
     <div class="zoom-hud" role="group" aria-label="画布缩放控制">
       <button type="button" class="hud-btn" disabled={!ready} aria-label="缩小画布" title="缩小画布" onclick={() => zoomStep(1 / 1.25)}>−</button>
       <button type="button" class="hud-btn hud-zoom mono" disabled={!ready} title="点击复位为 100%" onclick={resetZoom}>{Math.round(currentZoom * 100)}%</button>
@@ -970,17 +1001,57 @@
   }
   .network-toolbar, .network-status, .node-options, .variant-options { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
   .network-toolbar {
-    gap: 4px;
+    gap: 5px 6px;
     padding: 5px 8px;
     background: var(--panel-elev);
     border-bottom: 1px solid var(--line);
   }
+  .net-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .net-group-end {
+    margin-left: auto;
+  }
+  .net-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--line);
+    flex: 0 0 auto;
+  }
   .network-toolbar .btn { min-height: 24px; padding: 0 7px; font-size: 11px; }
-  .network-clusters { padding: 8px; max-height: 18rem; overflow: auto; font-size: 12px; }
-  .network-clusters p { margin: 4px 0; color: var(--muted); }
-  .network-clusters summary { cursor: pointer; padding: 3px 0; }
-  .network-clusters ul { margin: 4px 0; padding-inline-start: 24px; }
-  .network-clusters .btn { min-height: 22px; padding: 0 6px; font-size: 11px; }
+  .cluster-hud {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    z-index: 11;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: calc(100% - 16px);
+    padding: 3px 6px 3px 9px;
+    background: var(--surface-glass, var(--panel));
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-sm, var(--shadow));
+    font-size: 11px;
+  }
+  .cluster-hud-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .cluster-hud-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .network-search { position: relative; min-width: 120px; width: 158px; max-width: 100%; }
   .network-search input {
     width: 100%;

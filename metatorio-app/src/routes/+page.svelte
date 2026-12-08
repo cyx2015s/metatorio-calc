@@ -2,6 +2,7 @@
   // Metatorio 主界面：紧凑布局，圆角卡片分区；游戏内物品一律图标按钮，
   // 一般操作一律文字按钮。
   import { onMount, tick } from "svelte";
+  import type { ActiveClusterZone } from "$lib/cluster";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { suggest } from "$lib/runtime/client";
@@ -280,6 +281,9 @@
   let mechanicView = $state<MechanicViewMode>(DEFAULT_MECHANIC_VIEW);
   let filterOpen = $state(false);
   let filterActive = $state(false);
+  let solveTab = $state<"flows" | "bom" | "clusters">("flows");
+  let blueprintOpen = $state(false);
+  let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   let solve = $derived(universe ? null : runtime.solve);
   let solveMap = $derived(
@@ -505,12 +509,33 @@
 
   let lastScopeTag = $state("");
   $effect(() => {
-    const nextTag = `${runtime.selectedProjectId ?? 0}:${runtime.selectedUniverseId ?? 0}`;
+    const nextTag = `${runtime.selectedProjectId ?? 0}:${runtime.selectedUniverseId ?? 0}:${runtime.selectedFactoryId ?? 0}`;
     if (nextTag !== lastScopeTag) {
       lastScopeTag = nextTag;
       universeLocationFilter = null;
+      activeClusterZone = null;
     }
   });
+
+  $effect(() => {
+    if (!solved || universe) {
+      activeClusterZone = null;
+    }
+  });
+
+  function openClusterPanel() {
+    rightCollapsed = false;
+    savedBeforeFullCanvas = null;
+    solveTab = "clusters";
+  }
+
+  function handleRevealMechanic(mechanicId: number) {
+    if (mechanicView === "network") {
+      handleRevealInNetwork(mechanicId);
+    } else {
+      handleRevealInList(mechanicId);
+    }
+  }
 
   const universeLocations = $derived.by(() => {
     if (!universe) return [] as { location: Location; key: string; label: string; count: number }[];
@@ -576,6 +601,9 @@
     if (universe && universeLocationFilter) {
       const entry = mechanics.find((m) => m.id === mechanicId);
       ensureUniverseLocationVisible(entry?.location);
+    }
+    if (activeClusterZone && !activeClusterZone.mechanicIds.includes(mechanicId)) {
+      activeClusterZone = null;
     }
     mechanicView = "list";
     workspaceFocusRequest = { mechanicId, targetView: "list", seq: ++linkageSeq };
@@ -833,6 +861,24 @@
         },
       },
       {
+        id: "analysis:clusters",
+        group: "规划与设置",
+        label: "查看工厂功能分区建议",
+        disabled: !solved || !!universe,
+        keywords: "cluster partition zone 聚类 分区 推荐",
+        action: openClusterPanel,
+      },
+      {
+        id: "export:blueprint",
+        group: "规划与设置",
+        label: "生成 Factorio 主总线蓝图…",
+        disabled: !solved || !!universe,
+        keywords: "blueprint export main bus 蓝图 导出 主总线",
+        action: () => {
+          blueprintOpen = true;
+        },
+      },
+      {
         id: "scale:seconds",
         group: "规划与设置",
         label: "时间刻度：每秒 (/s)",
@@ -937,6 +983,7 @@
   function hasOpenModal(): boolean {
     return Boolean(
       commandPaletteOpen ||
+        blueprintOpen ||
         selector ||
         flowSelector ||
         prefsOpen ||
@@ -1285,126 +1332,133 @@
     <section class="col center">
       <div class="center-header">
         <div class="toolbar">
-          <button
-            class="btn primary"
-            title="自动规划：按规划偏好的枚举列表生成候选机制 → 选优 → 回写机制列表。总是按严格供给求解，并在完成后自动开启严格供给"
-            onclick={() => (universe ? autoPlanUniverse() : runtime.autoPlan().catch(() => {}))}
-            disabled={universeBusy || runtime.autoPlanning || !factory}
-          >
-            {universeBusy || runtime.autoPlanning ? "规划中…" : "自动规划"}
-          </button>
-          <button
-            class="btn"
-            title="打开规划偏好（机器偏好 / 替代数量 / 枚举插件与插件塔）"
-            disabled={!project}
-            onclick={() => (prefsOpen = true)}
-          >
-            ⚙ 偏好
-          </button>
-          {#if runtime.autoPlanning}
-            <AutoPlanProgress progress={runtime.autoPlanProgress} />
-          {/if}
-          {#if factory}
+          <div class="toolbar-group">
+            <button
+              class="btn primary"
+              title="自动规划：按规划偏好的枚举列表生成候选机制 → 选优 → 回写机制列表。总是按严格供给求解，并在完成后自动开启严格供给"
+              onclick={() => (universe ? autoPlanUniverse() : runtime.autoPlan().catch(() => {}))}
+              disabled={universeBusy || runtime.autoPlanning || !factory}
+            >
+              {universeBusy || runtime.autoPlanning ? "规划中…" : "自动规划"}
+            </button>
             <button
               class="btn"
-              title="选择机制类型并添加到当前工厂"
-              onclick={(event) => {
-                const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                if (addMechMenuPos) {
-                  addMechMenuPos = null;
-                  return;
-                }
-                // 下拉菜单：优先向下，底部空间不足时向上翻转。
-                const estimate = 356;
-                const below = window.innerHeight - rect.bottom - 8;
-                const above = rect.top - 8;
-                addMechMenuPos = {
-                  top:
-                    below >= estimate || below >= above
-                      ? rect.bottom + 4
-                      : Math.max(8, rect.top - estimate),
-                  right: Math.max(8, window.innerWidth - rect.right),
-                };
-              }}
+              title="打开规划偏好（机器偏好 / 替代数量 / 枚举插件与插件塔）"
+              disabled={!project}
+              onclick={() => (prefsOpen = true)}
             >
-              + 添加机制{addMechMenuPos ? " ▴" : " ▾"}
+              ⚙ 偏好
             </button>
-          {/if}
-          <button
-            class="btn"
-            class:active={filterOpen || filterActive}
-            aria-expanded={filterOpen}
-            title="按消耗或产出对象筛选机制；仅影响显示，不改变工厂或求解"
-            onclick={() => (filterOpen = !filterOpen)}
-            disabled={!factory}
-          >筛选{filterActive ? " · 已启用" : ""}</button>
-          {#if universe}
-            {#each ["rocket-export", "orbital-drop"] as direction}
+            {#if runtime.autoPlanning}
+              <AutoPlanProgress progress={runtime.autoPlanProgress} />
+            {/if}
+            {#if factory}
               <button
                 class="btn"
-                disabled={runtime.universeAddLocation.kind !== "planet"}
-                title={runtime.universeAddLocation.kind !== "planet"
-                  ? direction === "rocket-export"
-                    ? "当前新增地点为「太空」，不可发运：火箭发运只能从非太空星球发出，请先选择非太空星球"
-                    : "当前新增地点为「太空」，不可投送：轨道投送只能投送到非太空星球，请先选择非太空星球"
-                  : direction === "rocket-export"
-                    ? `从当前所选星球发往太空；消耗物品与火箭载荷；每件成本：重量（kg）× ${project?.settings.orbital_transport_costs?.rocket_export_per_kg ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.rocket_export_per_kg}`
-                    : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
-                onclick={() => {
-                  const location = runtime.universeAddLocation;
-                  if (location.kind !== "planet") return;
-                  selector = {
-                    kind: "item",
-                    kinds: [],
-                    title: direction === "rocket-export" ? "选择火箭发运物品" : "选择轨道投送物品",
-                    onSelect: (name, quality) =>
-                      direction === "rocket-export"
-                        ? runtime.addUniverseRocketExport(location, { id: name, quality })
-                        : runtime.addUniverseOrbitalDrop(location, { id: name, quality }),
+                title="选择机制类型并添加到当前工厂"
+                onclick={(event) => {
+                  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+                  if (addMechMenuPos) {
+                    addMechMenuPos = null;
+                    return;
+                  }
+                  // 下拉菜单：优先向下，底部空间不足时向上翻转。
+                  const estimate = 356;
+                  const below = window.innerHeight - rect.bottom - 8;
+                  const above = rect.top - 8;
+                  addMechMenuPos = {
+                    top:
+                      below >= estimate || below >= above
+                        ? rect.bottom + 4
+                        : Math.max(8, rect.top - estimate),
+                    right: Math.max(8, window.innerWidth - rect.right),
                   };
                 }}
               >
-                + {direction === "rocket-export" ? "火箭发运" : "轨道投送"}
+                + 添加机制{addMechMenuPos ? " ▴" : " ▾"}
               </button>
-            {/each}
-            {#if runtime.universeAddLocation.kind !== "planet" && universeLocations.length === 0}
-              <span class="scope-space-hint" role="status">当前地点为太空，发运/投送需先选择星球</span>
             {/if}
-          {/if}
-          <div class="view-switch" role="group" aria-label="机制展示方式">
-            <button
-              class="btn"
-              class:active={mechanicView === "list"}
-              aria-pressed={mechanicView === "list"}
-              onclick={() => (mechanicView = "list")}
-            >列表</button>
-            <button
-              class="btn"
-              class:active={mechanicView === "network"}
-              aria-pressed={mechanicView === "network"}
-              onclick={() => (mechanicView = "network")}
-            >网络</button>
+            {#if universe}
+              {#each ["rocket-export", "orbital-drop"] as direction}
+                <button
+                  class="btn"
+                  disabled={runtime.universeAddLocation.kind !== "planet"}
+                  title={runtime.universeAddLocation.kind !== "planet"
+                    ? direction === "rocket-export"
+                      ? "当前新增地点为「太空」，不可发运：火箭发运只能从非太空星球发出，请先选择非太空星球"
+                      : "当前新增地点为「太空」，不可投送：轨道投送只能投送到非太空星球，请先选择非太空星球"
+                    : direction === "rocket-export"
+                      ? `从当前所选星球发往太空；消耗物品与火箭载荷；每件成本：重量（kg）× ${project?.settings.orbital_transport_costs?.rocket_export_per_kg ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.rocket_export_per_kg}`
+                      : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
+                  onclick={() => {
+                    const location = runtime.universeAddLocation;
+                    if (location.kind !== "planet") return;
+                    selector = {
+                      kind: "item",
+                      kinds: [],
+                      title: direction === "rocket-export" ? "选择火箭发运物品" : "选择轨道投送物品",
+                      onSelect: (name, quality) =>
+                        direction === "rocket-export"
+                          ? runtime.addUniverseRocketExport(location, { id: name, quality })
+                          : runtime.addUniverseOrbitalDrop(location, { id: name, quality }),
+                    };
+                  }}
+                >
+                  + {direction === "rocket-export" ? "火箭发运" : "轨道投送"}
+                </button>
+              {/each}
+              {#if runtime.universeAddLocation.kind !== "planet" && universeLocations.length === 0}
+                <span class="scope-space-hint" role="status">当前地点为太空，发运/投送需先选择星球</span>
+              {/if}
+            {/if}
           </div>
-          {#if mechanicView === "network"}
-            {@const isFullCanvas = leftCollapsed && rightCollapsed}
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <div class="toolbar-group">
             <button
               class="btn"
-              class:active={isFullCanvas}
-              aria-pressed={isFullCanvas}
-              title={isFullCanvas ? "恢复左右侧栏" : "同时折叠左右侧栏，全宽查看网络画布"}
-              onclick={toggleFullCanvas}
-            >
-              {isFullCanvas ? "恢复侧栏" : "全宽画布"}
-            </button>
-          {/if}
-          {#if universe}<label class="check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
+              class:active={filterOpen || filterActive}
+              aria-expanded={filterOpen}
+              title="按消耗或产出对象筛选机制；仅影响显示，不改变工厂或求解"
+              onclick={() => (filterOpen = !filterOpen)}
+              disabled={!factory}
+            >筛选{filterActive ? " · 已启用" : ""}</button>
+            <div class="view-switch" role="group" aria-label="机制展示方式">
+              <button
+                class="btn"
+                class:active={mechanicView === "list"}
+                aria-pressed={mechanicView === "list"}
+                onclick={() => (mechanicView = "list")}
+              >列表</button>
+              <button
+                class="btn"
+                class:active={mechanicView === "network"}
+                aria-pressed={mechanicView === "network"}
+                onclick={() => (mechanicView = "network")}
+              >网络</button>
+            </div>
+            {#if mechanicView === "network"}
+              {@const isFullCanvas = leftCollapsed && rightCollapsed}
+              <button
+                class="btn"
+                class:active={isFullCanvas}
+                aria-pressed={isFullCanvas}
+                title={isFullCanvas ? "恢复左右侧栏" : "同时折叠左右侧栏，全宽查看网络画布"}
+                onclick={toggleFullCanvas}
+              >
+                {isFullCanvas ? "恢复侧栏" : "全宽画布"}
+              </button>
+            {/if}
+            {#if universe}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
+          </div>
+
           {#if !runtime.activeContext}
             <span class="chip warn">未载入游戏数据</span>
           {/if}
           <span class="spacer"></span>
           <div class="toolbar-stats">
-            <span class="chip">{mechanics.length} 机制</span>
-            <span class="chip">{targets.length} 目标</span>
+            <span class="chip mono">{mechanics.length} 机制 · {targets.length} 目标</span>
             {#if runtime.solveError}<span class="chip warn">求解错误</span>{/if}
           </div>
           <div class="menu-wrap">
@@ -1412,7 +1466,7 @@
               class="icon-btn"
               aria-label="更多机制操作"
               aria-expanded={mechMenuOpen}
-              title="更多机制操作：保留已有机制、清理未用、按流量排序、配方合并"
+              title="更多机制操作：功能分区建议、保留已有机制、清理未用、按流量排序、配方合并"
               onclick={() => {
                 mechMenuOpen = !mechMenuOpen;
               }}
@@ -1421,6 +1475,16 @@
               <div class="menu-catcher" aria-hidden="true" onclick={() => (mechMenuOpen = false)}></div>
               <div class="menu toolbar-menu">
                 <div class="menu-label">机制列表</div>
+                {#if !universe}
+                  <button
+                    disabled={!solved}
+                    title="在右侧结果栏打开工厂功能分区建议（列表与网络视图通用）"
+                    onclick={() => {
+                      mechMenuOpen = false;
+                      openClusterPanel();
+                    }}
+                  >功能分区建议</button>
+                {/if}
                 {#if planning}
                   <label
                     class="menu-check"
@@ -1517,6 +1581,7 @@
         groupLocations={!!universe && groupLocations}
         view={mechanicView}
         locationFilter={universe ? universeLocationFilter : null}
+        {activeClusterZone}
         focusRequest={workspaceFocusRequest}
         traceRequest={workspaceTraceRequest}
         {searchFocusSeq}
@@ -1525,6 +1590,8 @@
         onTraceFlow={handleTraceFlow}
         onRevealInList={handleRevealInList}
         onRevealInNetwork={handleRevealInNetwork}
+        onClearClusterZone={() => (activeClusterZone = null)}
+        onSwitchView={(nextView) => (mechanicView = nextView)}
       />
     </section>
 
@@ -1578,6 +1645,8 @@
     <!-- 右栏：求解结果（数据上下文移到顶部「数据」入口） -->
     <aside class="col rail rail-right" class:collapsed={rightCollapsed} aria-hidden={rightCollapsed || undefined}>
       <SolvePanel
+        bind:activeTab={solveTab}
+        bind:bpOpen={blueprintOpen}
         solve={universe ? null : solve}
         universeSolve={universe ? runtime.universeSolve : null}
         error={universe ? runtime.universeSolveError : runtime.solveError}
@@ -1585,6 +1654,12 @@
         busy={universe ? universeBusy || runtime.universeSolving : !!runtime.solving}
         {mechanics}
         solutions={solveMap}
+        {activeClusterZone}
+        currentView={mechanicView}
+        onSelectClusterZone={(zone) => (activeClusterZone = zone)}
+        onRevealMechanic={handleRevealMechanic}
+        onRevealInList={handleRevealInList}
+        onRevealInNetwork={handleRevealInNetwork}
         onSuggest={openSuggestions}
         onTraceFlow={handleTraceFlow}
         onAddExternalInput={handleAddExternalInputFromDiagnostic}
@@ -2003,8 +2078,27 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    padding: 12px 0 10px;
+    gap: 6px 8px;
+    padding: 10px 0 9px;
+  }
+
+  .toolbar-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .toolbar-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    flex: 0 0 auto;
+  }
+
+  .toolbar-check {
+    margin: 0;
+    font-size: 11px;
   }
 
   .toolbar .btn.active {

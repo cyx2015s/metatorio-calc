@@ -1,12 +1,15 @@
 <script lang="ts">
+  import type { ActiveClusterZone } from "$lib/cluster";
   import { diagnosticFrom } from "$lib/diagnostic";
   import { isEnergyFlow } from "$lib/dual-var";
   import { locationKey } from "$lib/mechanics/located";
   import { networkFlowKey, networkRate } from "$lib/mechanics/network";
+  import type { MechanicViewMode } from "$lib/mechanics/workspace";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     DualVar,
     Location,
+    MechanicEntry,
     RuntimeDiagnostic,
     SolveResult,
     UniverseSolveResult,
@@ -18,6 +21,7 @@
     type BomRawEntry,
   } from "./BuildingSummary.svelte";
   import DiagnosticView from "./DiagnosticView.svelte";
+  import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
   import OptimizationSummary from "./OptimizationSummary.svelte";
@@ -40,6 +44,14 @@
     onSuggest,
     mechanics,
     solutions,
+    activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
+    bpOpen = $bindable(false),
+    activeClusterZone = null,
+    currentView = "list",
+    onSelectClusterZone,
+    onRevealMechanic,
+    onRevealInList,
+    onRevealInNetwork,
     onTraceFlow,
     onAddExternalInput,
     onAddTarget,
@@ -53,15 +65,24 @@
     onSuggest?: (flow: DualVar, location?: Location) => void;
     mechanics?: readonly BomRawEntry[];
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
+    activeTab?: "flows" | "bom" | "clusters";
+    bpOpen?: boolean;
+    activeClusterZone?: ActiveClusterZone | null;
+    currentView?: MechanicViewMode;
+    onSelectClusterZone?: (zone: ActiveClusterZone | null) => void;
+    onRevealMechanic?: (mechanicId: number) => void;
+    onRevealInList?: (mechanicId: number) => void;
+    onRevealInNetwork?: (mechanicId: number) => void;
     onTraceFlow?: (flow: DualVar, mode: TraceMode, location?: Location) => void;
     onAddExternalInput?: (flow: DualVar, location?: Location) => void;
     onAddTarget?: (flow: DualVar, location?: Location) => void;
     onDisableStrictSink?: () => void;
   } = $props();
 
-  let activeTab = $state<"flows" | "bom">("flows");
   let showResiduals = $state(false);
-  let bpOpen = $state(false);
+  let bpPresetCluster = $state<boolean | null>(null);
+  let bpPresetSeq = $state(0);
+  let clusterZoneCount = $state<number | null>(null);
   let groupOpen = $state({
     inputs: true,
     outputs: true,
@@ -94,7 +115,30 @@
   });
 
   const canShowBom = $derived(!!(mechanics && mechanics.length > 0));
-  const currentTab = $derived(activeTab === "bom" && canShowBom ? "bom" : "flows");
+  const canShowClusters = $derived(!!(status && !located && runtime.selectedProjectId != null && runtime.selectedFactoryId != null));
+  const currentTab = $derived(
+    activeTab === "clusters" && canShowClusters
+      ? "clusters"
+      : activeTab === "bom" && canShowBom
+        ? "bom"
+        : "flows",
+  );
+  const ordinaryMechanics = $derived(
+    canShowClusters && mechanics ? (mechanics as readonly MechanicEntry[]) : [],
+  );
+
+  $effect(() => {
+    void solveKey;
+    clusterZoneCount = null;
+  });
+
+  function openBlueprintModal(presetCluster: boolean | null = null) {
+    if (presetCluster !== null) {
+      bpPresetCluster = presetCluster;
+      bpPresetSeq += 1;
+    }
+    bpOpen = true;
+  }
 
   const bomCount = $derived.by(() => {
     if (!canShowBom || !mechanics) return 0;
@@ -313,22 +357,9 @@
 <section class="panel solve-panel">
   <div class="solve-head">
     <div class="title">求解结果</div>
-    <div class="solve-head-right">
-      {#if status && !located}
-        <button
-          type="button"
-          class="btn bp-trigger-btn"
-          disabled={busy}
-          title="为当前已求解工厂配置并生成 Factorio 2.1 主总线蓝图"
-          onclick={() => (bpOpen = true)}
-        >
-          生成蓝图…
-        </button>
-      {/if}
-      <span class="chip" class:ok={solved} class:warn={!!error || !!failed || !!ordinaryFailure || busy}>
-        {busy ? "求解中" : solved ? "已求解" : failed || ordinaryFailure ? "未求解" : "待求解"}
-      </span>
-    </div>
+    <span class="chip" class:ok={solved} class:warn={!!error || !!failed || !!ordinaryFailure || busy}>
+      {busy ? "求解中" : solved ? "已求解" : failed || ordinaryFailure ? "未求解" : "待求解"}
+    </span>
   </div>
 
   {#if error}
@@ -349,7 +380,20 @@
 
   {#if solved}
     <div class="cost-block">
-      <span class="eyebrow">总成本</span>
+      <div class="cost-head">
+        <span class="eyebrow">总成本</span>
+        {#if status && !located}
+          <button
+            type="button"
+            class="btn bp-trigger-btn"
+            disabled={busy}
+            title="为当前已求解工厂配置并生成 Factorio 2.1 主总线蓝图"
+            onclick={() => openBlueprintModal(null)}
+          >
+            生成蓝图…
+          </button>
+        {/if}
+      </div>
       <strong class="mono cost-value">{cost.toFixed(3)}</strong>
       <span class="cost-note">机制与外部输入成本之和 · 结果随编辑自动刷新</span>
     </div>
@@ -358,8 +402,13 @@
       <OptimizationSummary report={(universeSolve ?? solve)!.report} />
     {/if}
 
-    {#if canShowBom}
-      <div class="solve-tabs" role="tablist" aria-label="求解结果视图">
+    {#if canShowBom || canShowClusters}
+      <div
+        class="solve-tabs"
+        class:three-tabs={canShowBom && canShowClusters}
+        role="tablist"
+        aria-label="求解结果视图"
+      >
         <button
           type="button"
           class="solve-tab"
@@ -371,17 +420,34 @@
           <span>流平衡</span>
           <span class="tab-count mono">{partitionedRows.effectiveCount}</span>
         </button>
-        <button
-          type="button"
-          class="solve-tab"
-          class:active={currentTab === "bom"}
-          role="tab"
-          aria-selected={currentTab === "bom"}
-          onclick={() => (activeTab = "bom")}
-        >
-          <span>建筑清单</span>
-          <span class="tab-count mono">{bomCount}</span>
-        </button>
+        {#if canShowBom}
+          <button
+            type="button"
+            class="solve-tab"
+            class:active={currentTab === "bom"}
+            role="tab"
+            aria-selected={currentTab === "bom"}
+            onclick={() => (activeTab = "bom")}
+          >
+            <span>建筑清单</span>
+            <span class="tab-count mono">{bomCount}</span>
+          </button>
+        {/if}
+        {#if canShowClusters}
+          <button
+            type="button"
+            class="solve-tab"
+            class:active={currentTab === "clusters"}
+            role="tab"
+            aria-selected={currentTab === "clusters"}
+            onclick={() => (activeTab = "clusters")}
+          >
+            <span>功能分区</span>
+            {#if clusterZoneCount !== null}
+              <span class="tab-count mono">{clusterZoneCount}</span>
+            {/if}
+          </button>
+        {/if}
       </div>
     {:else}
       <div class="section-head">
@@ -390,7 +456,24 @@
       </div>
     {/if}
 
-    {#if currentTab === "bom" && canShowBom && mechanics}
+    {#if currentTab === "clusters" && canShowClusters}
+      <div class="tab-body">
+        <FactoryClusterSummary
+          projectId={runtime.selectedProjectId}
+          factoryId={runtime.selectedFactoryId}
+          {solveKey}
+          mechanics={ordinaryMechanics}
+          activeZone={activeClusterZone}
+          {currentView}
+          onSelectZone={onSelectClusterZone}
+          {onRevealMechanic}
+          {onRevealInList}
+          {onRevealInNetwork}
+          onOpenClusterBlueprint={() => openBlueprintModal(true)}
+          onZoneCountChange={(count) => (clusterZoneCount = count)}
+        />
+      </div>
+    {:else if currentTab === "bom" && canShowBom && mechanics}
       <div class="tab-body">
         <BuildingSummary
           {mechanics}
@@ -505,6 +588,8 @@
   factoryName={runtime.selectedFactory?.name ?? ""}
   {timeScale}
   {solveKey}
+  presetClusterLayout={bpPresetCluster}
+  presetSeq={bpPresetSeq}
 />
 
 <style>
@@ -514,6 +599,7 @@
     border: 0;
     border-radius: 0;
     box-shadow: none;
+    container-type: inline-size;
   }
   .solve-head, .section-head {
     display: flex;
@@ -543,12 +629,18 @@
     display: grid;
     gap: 4px;
     margin: 14px 0 14px;
-    padding: 12px 14px;
+    padding: 11px 13px;
     background: var(--panel-elev);
     border: 1px solid var(--line);
     border-left: 2px solid var(--accent);
     border-radius: var(--radius);
     box-shadow: var(--shadow-sm, var(--shadow));
+  }
+  .cost-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
   .cost-value {
     font-size: 28px;
@@ -564,29 +656,43 @@
   .solve-tabs {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
+    gap: 3px;
     padding: 3px;
     margin-bottom: 10px;
     background: var(--panel-elev);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
   }
+  .solve-tabs.three-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .solve-tab {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: 4px;
+    min-width: 0;
     min-height: 26px;
-    padding: 3px 8px;
+    padding: 3px 6px;
     color: var(--muted);
     background: transparent;
     border: 0;
     border-radius: 3px;
     font-size: 11px;
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition: color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
+  }
+  @container (max-width: 260px) {
+    .solve-tabs.three-tabs .solve-tab {
+      padding: 3px 4px;
+      font-size: 10.5px;
+    }
+    .solve-tabs.three-tabs .tab-count {
+      display: none;
+    }
   }
   .solve-tab:hover {
     color: var(--text);
@@ -783,11 +889,6 @@
     text-align: center;
   }
 
-  .solve-head-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
   .bp-trigger-btn {
     min-height: 22px;
     padding: 0 8px;

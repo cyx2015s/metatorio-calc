@@ -30,6 +30,7 @@
     "test:network-scope-switch-browser": "node tests/network-scope-switch-browser.cjs",
     "test:recipe-fluid-input-browser": "node tests/recipe-fluid-input-browser.cjs",
     "test:network": "node --test tests/network.test.mjs tests/cluster-transport.test.mjs",
+    "test:cluster": "node --test tests/cluster.test.mjs",
     "test:network-browser": "node tests/network-browser.cjs",
     "test:network-tiles-browser": "node tests/network-tiles-browser.cjs",
     "test:external-inputs": "node --test tests/external-input-shortcuts.test.mjs",
