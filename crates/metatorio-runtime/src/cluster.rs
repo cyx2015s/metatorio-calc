@@ -1,0 +1,1164 @@
+//! 实验性功能：基于有向流图与部分子集节点分裂的工厂自动分区（FAFP-NS）。
+//!
+//! 从已求解的 `FactoryDocument` + `SolveStatus::Solved` 提取物理物料流图，
+//! 对比无向 Louvain 社区发现、流归因硬划分与支持部分子集分裂的 FAFP-NS 算法。
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+use metatorio_core::{Context, DualVar, GameState, Mechanic, NORMAL_QUALITY};
+use metatorio_data::store::PrototypeStore;
+
+use crate::document::{FactoryDocument, ProjectDocument};
+use crate::id::MechanicId;
+use crate::solve::{SolveStatus, apply_environment_to_game_state, make_game_state};
+
+/// 物料流类别：固体按传送带带宽折算，流体按管道当量折算。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FlowKind {
+    Item,
+    Fluid,
+}
+
+type Material = (String, FlowKind);
+
+/// 工厂流图中的节点（对应求解后非零的物理机制，或边界外部输入/生产目标）。
+#[derive(Debug, Clone)]
+pub struct MechanicNode {
+    pub id: usize,
+    pub mechanic_id: Option<MechanicId>,
+    pub name: String,
+    pub machine: String,
+    pub machines: f64,
+    pub is_external_source: bool,
+    pub is_target_sink: bool,
+    pub distinct_outputs: usize,
+    pub setup_complexity: f64,
+}
+
+/// 有向物理物料流边。
+#[derive(Debug, Clone)]
+pub struct FlowEdge {
+    pub from: usize,
+    pub to: usize,
+    pub item: String,
+    pub kind: FlowKind,
+    pub rate: f64,
+    pub logistics_weight: f64,
+}
+
+/// 从 `metatorio-runtime` 求解结果抽取的物理生产流图。
+#[derive(Debug, Clone)]
+pub struct FactoryGraph {
+    pub name: String,
+    pub nodes: Vec<MechanicNode>,
+    pub edges: Vec<FlowEdge>,
+}
+
+impl FactoryGraph {
+    pub fn tarjan_sccs(&self) -> Vec<Vec<usize>> {
+        let n = self.nodes.len();
+        let mut adj = vec![Vec::new(); n];
+        for e in &self.edges {
+            if !self.nodes[e.from].is_external_source
+                && !self.nodes[e.to].is_external_source
+                && !self.nodes[e.from].is_target_sink
+                && !self.nodes[e.to].is_target_sink
+            {
+                adj[e.from].push(e.to);
+            }
+        }
+
+        struct State<'a> {
+            adj: &'a [Vec<usize>],
+            index: usize,
+            indices: Vec<Option<usize>>,
+            lowlink: Vec<usize>,
+            on_stack: Vec<bool>,
+            stack: Vec<usize>,
+            sccs: Vec<Vec<usize>>,
+        }
+
+        fn strongconnect(v: usize, st: &mut State<'_>) {
+            st.indices[v] = Some(st.index);
+            st.lowlink[v] = st.index;
+            st.index += 1;
+            st.stack.push(v);
+            st.on_stack[v] = true;
+
+            for &w in &st.adj[v] {
+                if st.indices[w].is_none() {
+                    strongconnect(w, st);
+                    st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
+                } else if st.on_stack[w] {
+                    st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
+                }
+            }
+
+            if st.lowlink[v] == st.indices[v].unwrap() {
+                let mut scc = Vec::new();
+                while let Some(w) = st.stack.pop() {
+                    st.on_stack[w] = false;
+                    scc.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                st.sccs.push(scc);
+            }
+        }
+
+        let mut st = State {
+            adj: &adj,
+            index: 0,
+            indices: vec![None; n],
+            lowlink: vec![0; n],
+            on_stack: vec![false; n],
+            stack: Vec::new(),
+            sccs: Vec::new(),
+        };
+        for v in 0..n {
+            if !self.nodes[v].is_external_source
+                && !self.nodes[v].is_target_sink
+                && st.indices[v].is_none()
+            {
+                strongconnect(v, &mut st);
+            }
+        }
+        st.sccs
+    }
+
+    pub fn topo_order(&self) -> Vec<usize> {
+        let n = self.nodes.len();
+        let mut in_deg = vec![0usize; n];
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for e in &self.edges {
+            adj[e.from].push(e.to);
+            in_deg[e.to] += 1;
+        }
+        let mut q: VecDeque<usize> = (0..n).filter(|&i| in_deg[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        while let Some(u) = q.pop_front() {
+            order.push(u);
+            for &v in &adj[u] {
+                in_deg[v] -= 1;
+                if in_deg[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        order.extend((0..n).filter(|&i| in_deg[i] > 0));
+        order
+    }
+}
+
+fn format_dual_key(dual: &DualVar) -> Option<Material> {
+    match dual {
+        DualVar::Item(iq) => {
+            let name = if iq.quality == NORMAL_QUALITY {
+                iq.id.clone()
+            } else {
+                format!("{}@{}", iq.id, iq.quality)
+            };
+            Some((name, FlowKind::Item))
+        }
+        DualVar::Fluid { name, .. } => Some((name.clone(), FlowKind::Fluid)),
+        DualVar::RocketWeightCapacity => {
+            Some(("rocket-weight-capacity".to_string(), FlowKind::Item))
+        }
+        _ => None,
+    }
+}
+
+fn mechanic_display(m: &Mechanic) -> (String, String, bool, f64) {
+    match m {
+        Mechanic::Recipe(rm) => {
+            let name = if rm.recipe.quality == NORMAL_QUALITY {
+                rm.recipe.id.clone()
+            } else {
+                format!("{}@{}", rm.recipe.id, rm.recipe.quality)
+            };
+            let complexity = match rm.machine.id.as_str() {
+                "oil-refinery" => 2.2,
+                "chemical-plant" | "cryogenic-plant" => 1.25,
+                "foundry" | "electromagnetic-plant" => 1.35,
+                "recycler" => 1.4,
+                "electric-furnace" | "steel-furnace" | "stone-furnace" => 0.85,
+                _ => 1.0,
+            };
+            (name, rm.machine.id.clone(), false, complexity)
+        }
+        Mechanic::Mining(mm) => (
+            format!("mine:{}", mm.resource),
+            mm.machine.id.clone(),
+            true,
+            0.0,
+        ),
+        Mechanic::TileExtract(te) => (
+            format!("extract:{}", te.tile),
+            te.machine.id.clone(),
+            true,
+            0.0,
+        ),
+        Mechanic::Plant(pm) => (
+            format!("plant:{}", pm.seed.id),
+            "agricultural-tower".to_string(),
+            true,
+            0.0,
+        ),
+        Mechanic::Spoil(sm) => (
+            format!("spoil:{}", sm.item.id),
+            "spoil".to_string(),
+            false,
+            0.6,
+        ),
+        Mechanic::ItemLaunch(il) => (
+            format!("launch:{}", il.item.id),
+            "rocket-silo".to_string(),
+            false,
+            1.5,
+        ),
+        other => (format!("{other:?}"), "other".to_string(), true, 0.0),
+    }
+}
+
+/// 从真实求解结果抽取物流带宽加权有向流图。
+pub fn extract_factory_graph(
+    project: &ProjectDocument,
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    belt_speed: f64,
+) -> Result<FactoryGraph, String> {
+    let mut game = make_game_state(store, project);
+    apply_environment_to_game_state(
+        store,
+        &mut game,
+        factory.settings.planet.as_deref(),
+        factory.settings.surface.as_deref(),
+    );
+    extract_factory_graph_with_game(factory, status, store, &game, belt_speed)
+}
+
+pub fn extract_factory_graph_with_game(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    game: &GameState,
+    belt_speed: f64,
+) -> Result<FactoryGraph, String> {
+    let SolveStatus::Solved { mechanics, .. } = status else {
+        return Err(format!("工厂未求解成功: {status:?}"));
+    };
+    if !belt_speed.is_finite() || belt_speed <= 0.0 {
+        return Err("传送带速率必须为正的有限值".into());
+    }
+    let ctx = Context::new(store, game);
+    let entry_by_id: HashMap<MechanicId, &Mechanic> = factory
+        .mechanics
+        .iter()
+        .map(|e| (e.id, &e.mechanic))
+        .collect();
+
+    let mut nodes: Vec<MechanicNode> = Vec::new();
+    let mut producers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();
+    let mut consumers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();
+
+    for sol in mechanics {
+        if sol.is_virtual || sol.amount <= 1e-9 {
+            continue;
+        }
+        let Some(&mech) = entry_by_id.get(&sol.mechanic) else {
+            continue;
+        };
+        if matches!(
+            mech,
+            Mechanic::ItemFuel(_)
+                | Mechanic::FluidFuel(_)
+                | Mechanic::FluidHeat(_)
+                | Mechanic::Generator(_)
+                | Mechanic::Boiler(_)
+                | Mechanic::Reactor(_)
+                | Mechanic::FusionReactor(_)
+                | Mechanic::FusionGenerator(_)
+                | Mechanic::Solar(_)
+                | Mechanic::TileDispose(_)
+        ) {
+            continue;
+        }
+
+        let (name, machine, is_terrain_source, setup_complexity) = mechanic_display(mech);
+        let exp = metatorio_core::expand::expand([(0usize, mech)], &ctx);
+
+        let mut in_map: BTreeMap<Material, f64> = BTreeMap::new();
+        let mut out_map: BTreeMap<Material, f64> = BTreeMap::new();
+
+        for v in &exp.variables {
+            for (dual, &r_per_m) in &v.flow {
+                let rate = r_per_m * sol.amount;
+                if rate.abs() <= 1e-9 {
+                    continue;
+                }
+                let Some(key) = format_dual_key(dual) else {
+                    continue;
+                };
+                if rate < 0.0 {
+                    *in_map.entry(key).or_default() += -rate;
+                } else {
+                    *out_map.entry(key).or_default() += rate;
+                }
+            }
+        }
+
+        if in_map.is_empty() && out_map.is_empty() {
+            continue;
+        }
+
+        let id = nodes.len();
+        let distinct_outputs = out_map.len().max(1);
+        nodes.push(MechanicNode {
+            id,
+            mechanic_id: Some(sol.mechanic),
+            name,
+            machine,
+            machines: sol.amount,
+            is_external_source: is_terrain_source,
+            is_target_sink: false,
+            distinct_outputs,
+            setup_complexity,
+        });
+
+        for (k, r) in out_map {
+            producers.entry(k).or_default().push((id, r));
+        }
+        if !is_terrain_source {
+            for (k, r) in in_map {
+                consumers.entry(k).or_default().push((id, r));
+            }
+        }
+    }
+
+    let mut targets = BTreeMap::new();
+    for t in &factory.targets {
+        if t.amount <= 1e-9 {
+            continue;
+        }
+        let Some(key) = format_dual_key(&t.flow) else {
+            continue;
+        };
+        *targets.entry(key).or_insert(0.0) += t.amount;
+    }
+    for (key, rate) in targets {
+        let sink_id = nodes.len();
+        nodes.push(MechanicNode {
+            id: sink_id,
+            mechanic_id: None,
+            name: format!("target:{}", key.0),
+            machine: "target".to_string(),
+            machines: 0.0,
+            is_external_source: false,
+            is_target_sink: true,
+            distinct_outputs: 0,
+            setup_complexity: 0.0,
+        });
+        consumers.entry(key).or_default().push((sink_id, rate));
+    }
+
+    for (key, cons_list) in &consumers {
+        let total_cons: f64 = cons_list.iter().map(|(_, r)| *r).sum();
+        let total_prod: f64 = producers
+            .get(key)
+            .map(|pl| pl.iter().map(|(_, r)| *r).sum())
+            .unwrap_or(0.0);
+        if total_cons > total_prod + 1e-6 {
+            let ext_id = nodes.len();
+            nodes.push(MechanicNode {
+                id: ext_id,
+                mechanic_id: None,
+                name: format!("ext:{}", key.0),
+                machine: "external".to_string(),
+                machines: 0.0,
+                is_external_source: true,
+                is_target_sink: false,
+                distinct_outputs: 1,
+                setup_complexity: 0.0,
+            });
+            producers
+                .entry(key.clone())
+                .or_default()
+                .push((ext_id, total_cons - total_prod));
+        }
+    }
+
+    let mut edges: Vec<FlowEdge> = Vec::new();
+    for (key, cons_list) in &consumers {
+        let (item, kind) = key;
+        let Some(prod_list) = producers.get(key) else {
+            continue;
+        };
+        let total_prod: f64 = prod_list.iter().map(|(_, r)| *r).sum();
+        if total_prod <= 1e-12 {
+            continue;
+        }
+        for &(v, c_rate) in cons_list {
+            for &(u, p_rate) in prod_list {
+                if u == v {
+                    continue;
+                }
+                let flow_rate = c_rate * (p_rate / total_prod);
+                if flow_rate <= 1e-9 {
+                    continue;
+                }
+                let logistics_weight = match kind {
+                    FlowKind::Item => flow_rate / belt_speed,
+                    FlowKind::Fluid => (flow_rate / 1200.0) * 0.25,
+                };
+                edges.push(FlowEdge {
+                    from: u,
+                    to: v,
+                    item: item.clone(),
+                    kind: *kind,
+                    rate: flow_rate,
+                    logistics_weight,
+                });
+            }
+        }
+    }
+
+    Ok(FactoryGraph {
+        name: factory.name.clone(),
+        nodes,
+        edges,
+    })
+}
+
+/// Baseline A: 标准无向加权 Louvain（仅对内部节点聚类，不允许分裂）
+pub fn louvain_baseline(g: &FactoryGraph, resolution: f64) -> Vec<usize> {
+    let n = g.nodes.len();
+    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    let mut k = vec![0.0f64; n];
+    let mut two_m = 0.0f64;
+
+    for e in &g.edges {
+        if g.nodes[e.from].is_external_source || g.nodes[e.to].is_target_sink {
+            continue;
+        }
+        let w = e.logistics_weight;
+        adj[e.from].push((e.to, w));
+        adj[e.to].push((e.from, w));
+        k[e.from] += w;
+        k[e.to] += w;
+        two_m += 2.0 * w;
+    }
+
+    let mut comm: Vec<usize> = (0..n).collect();
+    if two_m <= 1e-12 {
+        return comm;
+    }
+    let mut sigma_tot = k.clone();
+
+    for _ in 0..50 {
+        let mut moved = false;
+        for u in 0..n {
+            if g.nodes[u].is_external_source || g.nodes[u].is_target_sink {
+                continue;
+            }
+            let c_old = comm[u];
+            let k_u = k[u];
+            sigma_tot[c_old] -= k_u;
+
+            let mut neigh_w: BTreeMap<usize, f64> = BTreeMap::new();
+            for &(v, w) in &adj[u] {
+                *neigh_w.entry(comm[v]).or_insert(0.0) += w;
+            }
+            let w_old = *neigh_w.get(&c_old).unwrap_or(&0.0);
+
+            let mut best_c = c_old;
+            let mut best_gain = 0.0;
+            for (&c_new, &w_new) in &neigh_w {
+                let gain = (w_new - w_old) / two_m
+                    - resolution * k_u * (sigma_tot[c_new] - sigma_tot[c_old]) / (two_m * two_m);
+                if gain > best_gain + 1e-12 {
+                    best_gain = gain;
+                    best_c = c_new;
+                }
+            }
+            comm[u] = best_c;
+            sigma_tot[best_c] += k_u;
+            if best_c != c_old {
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+
+    let mut remap = BTreeMap::new();
+    let mut next_id = 0;
+    for u in 0..n {
+        if g.nodes[u].is_external_source || g.nodes[u].is_target_sink {
+            continue;
+        }
+        let c = comm[u];
+        let id = *remap.entry(c).or_insert_with(|| {
+            let v = next_id;
+            next_id += 1;
+            v
+        });
+        comm[u] = id;
+    }
+    comm
+}
+
+/// 节点在分区方案中的归属状态（支持部分子集分裂！）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodePlacement {
+    Boundary,
+    SingleZone(usize),
+    SharedUtility,
+    /// 部分子集分裂：`zones` 中每个区建有独立副本；
+    /// 其中 `primary`（需求最大的主区）同时兜底供应未建副本的小需求区。
+    SplitAcrossZones {
+        primary: usize,
+        zones: Vec<usize>,
+    },
+}
+
+impl NodePlacement {
+    /// 计算节点在各个副本区的精确产能占比（严格守恒，总和 = 1.0）。
+    /// 对于未建独立副本的小需求区，其份额归并到 `primary` 区的副本中（由 `primary` 跨区导出）。
+    pub fn zone_shares(&self, attr_u: &[f64]) -> Vec<(Option<usize>, f64)> {
+        match self {
+            NodePlacement::Boundary | NodePlacement::SharedUtility => vec![(None, 1.0)],
+            NodePlacement::SingleZone(z) => vec![(Some(*z), 1.0)],
+            NodePlacement::SplitAcrossZones { primary, zones } => {
+                let total: f64 = attr_u.iter().sum();
+                if total <= 1e-12 {
+                    return vec![(Some(*primary), 1.0)];
+                }
+                let mut uncovered = 0.0f64;
+                for (z, &val) in attr_u.iter().enumerate() {
+                    if !zones.contains(&z) {
+                        uncovered += val;
+                    }
+                }
+                zones
+                    .iter()
+                    .map(|&z| {
+                        let base = attr_u[z];
+                        let share = if z == *primary {
+                            (base + uncovered) / total
+                        } else {
+                            base / total
+                        };
+                        (Some(z), share)
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SplitCostConfig {
+    /// 跨分区传输 1 条满蓝带（45/s）的物流惩罚权重
+    pub inter_zone_flow_cost: f64,
+    /// 每多一种跨分区传输的“不同物料种类”接口惩罚
+    pub inter_zone_type_cost: f64,
+    /// 每多拆出 1 个节点副本的基础建造成本（空间/站台/心智开销）
+    pub base_split_setup_cost: f64,
+    /// 绝对取整浪费惩罚：每多耗 1 台向上取整机器的代价
+    pub rounding_machine_cost: f64,
+    /// 相对取整浪费惩罚：多耗机器数 / 原总机器数（天然抑制 0.6 台拆成 1+1 台的 100% 浪费，无需硬编码阈值）
+    pub relative_rounding_cost: f64,
+    /// 多产物耦合配方（distinct_outputs > 1）的不可拆惩罚倍数
+    pub multi_output_penalty: f64,
+    /// 原始外部资源是否视为各区可直供（火车/矿区）
+    pub raw_input_is_free_per_zone: bool,
+    /// 未拆分的多区共享节点被强塞入单个功能区时的归因不纯度惩罚
+    pub shared_impurity_penalty: f64,
+}
+
+impl Default for SplitCostConfig {
+    fn default() -> Self {
+        Self {
+            inter_zone_flow_cost: 1.0,
+            inter_zone_type_cost: 0.35,
+            base_split_setup_cost: 0.45,
+            rounding_machine_cost: 0.15,
+            relative_rounding_cost: 0.90,
+            multi_output_penalty: 3.5,
+            raw_input_is_free_per_zone: true,
+            shared_impurity_penalty: 0.90,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PartitionResult {
+    pub zone_names: Vec<String>,
+    pub placements: Vec<NodePlacement>,
+    pub attribution: Vec<Vec<f64>>,
+    pub total_cost: f64,
+    pub inter_zone_belt_flow: f64,
+    pub inter_zone_distinct_links: usize,
+    pub split_node_count: usize,
+    pub extra_rounded_machines: f64,
+    pub cyclic_scc_count: usize,
+}
+
+fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<(usize, String)>, HashSet<usize>) {
+    let sinks: Vec<usize> = g
+        .nodes
+        .iter()
+        .filter(|n| n.is_target_sink)
+        .map(|n| n.id)
+        .collect();
+
+    let mut peeled_boundary = HashSet::new();
+    let upstream_internal = |target: usize| -> Vec<usize> {
+        let mut seen = HashSet::new();
+        let mut res = Vec::new();
+        for e in &g.edges {
+            if e.to == target && !g.nodes[e.from].is_external_source && seen.insert(e.from) {
+                res.push(e.from);
+            }
+        }
+        res
+    };
+
+    if sinks.len() == 1 {
+        let mut cur = sinks[0];
+        for _ in 0..3 {
+            let ups = upstream_internal(cur);
+            if ups.len() == 1 {
+                peeled_boundary.insert(ups[0]);
+                cur = ups[0];
+            } else if ups.len() >= 2 {
+                let seeds = ups
+                    .into_iter()
+                    .map(|id| (id, g.nodes[id].name.clone()))
+                    .collect();
+                return (seeds, peeled_boundary);
+            } else {
+                break;
+            }
+        }
+        return (vec![(cur, g.nodes[cur].name.clone())], peeled_boundary);
+    }
+
+    if sinks.len() > 1 {
+        let mut seeds = Vec::new();
+        let mut seen = HashSet::new();
+        for s in sinks {
+            let ups = upstream_internal(s);
+            if ups.len() == 1 && seen.insert(ups[0]) {
+                seeds.push((ups[0], g.nodes[ups[0]].name.clone()));
+            } else if seen.insert(s) {
+                seeds.push((s, g.nodes[s].name.clone()));
+            }
+        }
+        return (seeds, peeled_boundary);
+    }
+
+    (Vec::new(), peeled_boundary)
+}
+
+fn compute_flow_attribution(
+    g: &FactoryGraph,
+    seeds: &[(usize, String)],
+    peeled_boundary: &HashSet<usize>,
+) -> Vec<Vec<f64>> {
+    let n = g.nodes.len();
+    let k = seeds.len();
+    let mut p = vec![vec![0.0f64; k]; n];
+
+    let seed_map: HashMap<usize, usize> = seeds
+        .iter()
+        .enumerate()
+        .map(|(z, &(id, _))| {
+            p[id][z] = 1.0;
+            (id, z)
+        })
+        .collect();
+
+    let mut out_edges: Vec<Vec<&FlowEdge>> = vec![Vec::new(); n];
+    for e in &g.edges {
+        out_edges[e.from].push(e);
+    }
+
+    let mut order = g.topo_order();
+    order.reverse();
+
+    for _ in 0..30 {
+        let mut max_diff = 0.0f64;
+        for &u in &order {
+            if seed_map.contains_key(&u)
+                || g.nodes[u].is_target_sink
+                || peeled_boundary.contains(&u)
+            {
+                continue;
+            }
+            let total_out: f64 = out_edges[u]
+                .iter()
+                .filter(|e| {
+                    (!g.nodes[e.to].is_target_sink && !peeled_boundary.contains(&e.to))
+                        || seed_map.contains_key(&e.to)
+                })
+                .map(|e| e.logistics_weight)
+                .sum();
+            if total_out <= 1e-12 {
+                continue;
+            }
+            let mut next_p = vec![0.0f64; k];
+            for e in &out_edges[u] {
+                if (g.nodes[e.to].is_target_sink || peeled_boundary.contains(&e.to))
+                    && !seed_map.contains_key(&e.to)
+                {
+                    continue;
+                }
+                let frac = e.logistics_weight / total_out;
+                for z in 0..k {
+                    next_p[z] += frac * p[e.to][z];
+                }
+            }
+            for z in 0..k {
+                max_diff = max_diff.max((next_p[z] - p[u][z]).abs());
+            }
+            p[u] = next_p;
+        }
+        if max_diff < 1e-9 {
+            break;
+        }
+    }
+    p
+}
+
+/// 辅助：按归因份额从大到小排序的活跃功能区列表
+fn ranked_active_zones(attr_u: &[f64]) -> Vec<usize> {
+    let mut zs: Vec<usize> = (0..attr_u.len()).filter(|&z| attr_u[z] > 1e-4).collect();
+    zs.sort_by(|&a, &b| attr_u[b].partial_cmp(&attr_u[a]).unwrap());
+    zs
+}
+
+fn evaluate_plan(
+    g: &FactoryGraph,
+    placements: &[NodePlacement],
+    attr: &[Vec<f64>],
+    peeled_boundary: &HashSet<usize>,
+    cfg: &SplitCostConfig,
+) -> (f64, f64, usize, usize, f64) {
+    let mut inter_zone_flow = 0.0f64;
+    let mut cross_types = HashSet::new();
+
+    for e in &g.edges {
+        let (u, v) = (e.from, e.to);
+        if g.nodes[v].is_target_sink || peeled_boundary.contains(&v) {
+            continue;
+        }
+        if g.nodes[u].is_external_source && cfg.raw_input_is_free_per_zone {
+            continue;
+        }
+
+        // 部分子集分裂下的精确路由：
+        // 若 u 在 v 所在区建有副本则就地直连；否则由 u 的 primary 副本跨区供料。
+        if let NodePlacement::SplitAcrossZones {
+            primary: u_pri,
+            zones: u_zs,
+        } = &placements[u]
+        {
+            match &placements[v] {
+                NodePlacement::SingleZone(zv) => {
+                    if !u_zs.contains(zv) {
+                        inter_zone_flow += e.logistics_weight;
+                        cross_types.insert((Some(*u_pri), Some(*zv), e.kind, e.item.as_str()));
+                    }
+                    continue;
+                }
+                NodePlacement::SplitAcrossZones { .. } => {
+                    for (zv_opt, frac) in placements[v].zone_shares(&attr[v]) {
+                        let Some(vz) = zv_opt else { continue };
+                        if !u_zs.contains(&vz) {
+                            let flow = e.logistics_weight * frac;
+                            if flow > 1e-9 {
+                                inter_zone_flow += flow;
+                                cross_types.insert((
+                                    Some(*u_pri),
+                                    Some(vz),
+                                    e.kind,
+                                    e.item.as_str(),
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                NodePlacement::SharedUtility | NodePlacement::Boundary => {
+                    inter_zone_flow += e.logistics_weight;
+                    cross_types.insert((Some(*u_pri), None, e.kind, e.item.as_str()));
+                    continue;
+                }
+            }
+        }
+
+        let from = match placements[u] {
+            NodePlacement::SingleZone(z) => Some(z),
+            _ => None,
+        };
+        let mut record = |to, weight| {
+            if from != to && weight > 1e-9 {
+                inter_zone_flow += weight;
+                cross_types.insert((from, to, e.kind, e.item.as_str()));
+            }
+        };
+        match placements[v] {
+            NodePlacement::SingleZone(z) => record(Some(z), e.logistics_weight),
+            NodePlacement::SharedUtility | NodePlacement::Boundary => {
+                record(None, e.logistics_weight);
+            }
+            NodePlacement::SplitAcrossZones { .. } => {
+                for (z, share) in placements[v].zone_shares(&attr[v]) {
+                    record(z, share * e.logistics_weight);
+                }
+            }
+        }
+    }
+
+    let (
+        mut split_setup_cost,
+        mut extra_rounded,
+        mut rounding_penalty_total,
+        mut split_count,
+        mut impurity_cost,
+    ) = (0.0, 0.0, 0.0, 0usize, 0.0);
+
+    for (u, pl) in placements.iter().enumerate() {
+        let node = &g.nodes[u];
+        match pl {
+            NodePlacement::SplitAcrossZones { zones, .. } if zones.len() > 1 => {
+                split_count += 1;
+                let extra_copies = (zones.len() - 1) as f64;
+                let multi_out_mult = if node.distinct_outputs > 1 {
+                    cfg.multi_output_penalty * (node.distinct_outputs as f64)
+                } else {
+                    1.0
+                };
+                split_setup_cost += extra_copies
+                    * cfg.base_split_setup_cost
+                    * node.setup_complexity
+                    * multi_out_mult;
+
+                let base_ceil = node.machines.ceil().max(1.0);
+                let split_ceil: f64 = pl
+                    .zone_shares(&attr[u])
+                    .into_iter()
+                    .map(|(_, frac)| (node.machines * frac).ceil())
+                    .sum();
+                let delta = (split_ceil - base_ceil).max(0.0);
+                extra_rounded += delta;
+                // 绝对多耗机器数 + 相对冗余比例（无硬编码阈值，自然惩罚 0.6 台拆 2 台的 +100% 冗余）
+                rounding_penalty_total += cfg.rounding_machine_cost * delta
+                    + cfg.relative_rounding_cost * (delta / base_ceil);
+            }
+            NodePlacement::SingleZone(z) => {
+                let non_self = (1.0 - attr[u][*z]).max(0.0);
+                if non_self > 0.25 {
+                    impurity_cost += cfg.shared_impurity_penalty * non_self * node.setup_complexity;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let total_cost = cfg.inter_zone_flow_cost * inter_zone_flow
+        + cfg.inter_zone_type_cost * (cross_types.len() as f64)
+        + split_setup_cost
+        + rounding_penalty_total
+        + impurity_cost;
+
+    (
+        total_cost,
+        inter_zone_flow,
+        cross_types.len(),
+        split_count,
+        extra_rounded,
+    )
+}
+
+/// FAFP-NS 主入口（支持部分子集分裂 + 尺度不变取整惩罚 + Tarjan SCC 闭环保护）。
+pub fn fafp_ns_partition(
+    g: &FactoryGraph,
+    cfg: &SplitCostConfig,
+    allow_splitting: bool,
+) -> PartitionResult {
+    let sccs = g.tarjan_sccs();
+    let mut node_to_cyclic_scc: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut cyclic_scc_count = 0usize;
+    for scc in &sccs {
+        if scc.len() > 1 {
+            cyclic_scc_count += 1;
+            for &u in scc {
+                node_to_cyclic_scc.insert(u, scc.clone());
+            }
+        }
+    }
+
+    let (seeds, peeled_boundary) = discover_zone_seeds(g);
+    let k = seeds.len();
+    let zone_names: Vec<String> = seeds.iter().map(|(_, name)| name.clone()).collect();
+    let attr = compute_flow_attribution(g, &seeds, &peeled_boundary);
+    if k == 0 {
+        return PartitionResult {
+            zone_names,
+            placements: g
+                .nodes
+                .iter()
+                .map(|node| {
+                    if node.is_external_source || node.is_target_sink {
+                        NodePlacement::Boundary
+                    } else {
+                        NodePlacement::SharedUtility
+                    }
+                })
+                .collect(),
+            attribution: attr,
+            total_cost: 0.0,
+            inter_zone_belt_flow: 0.0,
+            inter_zone_distinct_links: 0,
+            split_node_count: 0,
+            extra_rounded_machines: 0.0,
+            cyclic_scc_count,
+        };
+    }
+
+    let n = g.nodes.len();
+    let mut placements = vec![NodePlacement::Boundary; n];
+    for u in 0..n {
+        if g.nodes[u].is_external_source
+            || g.nodes[u].is_target_sink
+            || peeled_boundary.contains(&u)
+        {
+            placements[u] = NodePlacement::Boundary;
+            continue;
+        }
+        let best_z = (0..k)
+            .max_by(|&a, &b| attr[u][a].partial_cmp(&attr[u][b]).unwrap())
+            .unwrap_or(0);
+        placements[u] = NodePlacement::SingleZone(best_z);
+    }
+
+    // 锁定闭环 SCC 的统一归属
+    for scc in &sccs {
+        if scc.len() > 1 {
+            let mut sum_attr = vec![0.0f64; k];
+            for &u in scc {
+                for z in 0..k {
+                    sum_attr[z] += attr[u][z];
+                }
+            }
+            let best_z = (0..k)
+                .max_by(|&a, &b| sum_attr[a].partial_cmp(&sum_attr[b]).unwrap())
+                .unwrap_or(0);
+            for &u in scc {
+                if !peeled_boundary.contains(&u) {
+                    placements[u] = NodePlacement::SingleZone(best_z);
+                }
+            }
+        }
+    }
+
+    let mut in_neighbors = vec![Vec::new(); n];
+    let mut out_neighbors = vec![Vec::new(); n];
+    for e in &g.edges {
+        if !g.nodes[e.from].is_external_source {
+            in_neighbors[e.to].push(e.from);
+            out_neighbors[e.from].push(e.to);
+        }
+    }
+
+    let seed_set: HashSet<usize> = seeds.iter().map(|&(id, _)| id).collect();
+    let mut cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+
+    for _ in 0..25 {
+        let mut improved = false;
+
+        for u in 0..n {
+            if g.nodes[u].is_external_source
+                || g.nodes[u].is_target_sink
+                || peeled_boundary.contains(&u)
+                || seed_set.contains(&u)
+                || node_to_cyclic_scc.contains_key(&u)
+            {
+                continue;
+            }
+            let ranked = ranked_active_zones(&attr[u]);
+            if ranked.len() <= 1 {
+                let target = NodePlacement::SingleZone(ranked.first().copied().unwrap_or(0));
+                if placements[u] != target {
+                    placements[u] = target;
+                    cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+                    improved = true;
+                }
+                continue;
+            }
+
+            let mut candidates: Vec<NodePlacement> = ranked
+                .iter()
+                .map(|&z| NodePlacement::SingleZone(z))
+                .collect();
+            candidates.push(NodePlacement::SharedUtility);
+
+            if allow_splitting {
+                // 部分子集分裂：按需求占比降序尝试所有前缀 Top-r (r = 2..=ranked.len())
+                let primary = ranked[0];
+                for r in 2..=ranked.len() {
+                    candidates.push(NodePlacement::SplitAcrossZones {
+                        primary,
+                        zones: ranked[..r].to_vec(),
+                    });
+                }
+            }
+
+            let mut best_pl = placements[u].clone();
+            let mut best_eval = cur_eval;
+            for cand in candidates {
+                placements[u] = cand.clone();
+                let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+                if ev.0 + 1e-9 < best_eval.0 {
+                    best_eval = ev;
+                    best_pl = cand;
+                }
+            }
+            placements[u] = best_pl;
+            if best_eval.0 + 1e-9 < cur_eval.0 {
+                cur_eval = best_eval;
+                improved = true;
+            }
+        }
+
+        // 多产物耦合块整体迁入 SharedUtility
+        for u in 0..n {
+            if g.nodes[u].distinct_outputs > 1 && placements[u] == NodePlacement::SharedUtility {
+                for &v in &out_neighbors[u] {
+                    if !g.nodes[v].is_target_sink
+                        && !peeled_boundary.contains(&v)
+                        && !seed_set.contains(&v)
+                        && !node_to_cyclic_scc.contains_key(&v)
+                        && placements[v] != NodePlacement::SharedUtility
+                        && in_neighbors[v]
+                            .iter()
+                            .all(|&p| p == u || placements[p] == NodePlacement::SharedUtility)
+                    {
+                        let orig = placements[v].clone();
+                        placements[v] = NodePlacement::SharedUtility;
+                        let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+                        if ev.0 + 1e-9 < cur_eval.0 {
+                            cur_eval = ev;
+                            improved = true;
+                        } else {
+                            placements[v] = orig;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 上游链联合部分分裂移动（例如绿板 + 铜线 + 铜板一起对 Top-r 大区做部分分裂）
+        if allow_splitting {
+            for u in 0..n {
+                if g.nodes[u].is_external_source
+                    || g.nodes[u].is_target_sink
+                    || peeled_boundary.contains(&u)
+                    || seed_set.contains(&u)
+                    || node_to_cyclic_scc.contains_key(&u)
+                    || matches!(placements[u], NodePlacement::SplitAcrossZones { .. })
+                {
+                    continue;
+                }
+                let ranked_u = ranked_active_zones(&attr[u]);
+                if ranked_u.len() <= 1 {
+                    continue;
+                }
+                let mut chain = vec![u];
+                for &p in &in_neighbors[u] {
+                    if g.nodes[p].distinct_outputs == 1
+                        && !seed_set.contains(&p)
+                        && !node_to_cyclic_scc.contains_key(&p)
+                        && ranked_active_zones(&attr[p]).len() > 1
+                    {
+                        chain.push(p);
+                    }
+                }
+                if chain.len() <= 1 {
+                    continue;
+                }
+
+                let saved: Vec<_> = chain
+                    .iter()
+                    .map(|&id| (id, placements[id].clone()))
+                    .collect();
+                let mut best_r_eval = cur_eval;
+                let mut best_chain_pls: Option<Vec<(usize, NodePlacement)>> = None;
+
+                for r in 2..=ranked_u.len() {
+                    let target_set: Vec<usize> = ranked_u[..r].to_vec();
+                    let mut trial = Vec::with_capacity(chain.len());
+                    for &id in &chain {
+                        let r_id = ranked_active_zones(&attr[id]);
+                        let mut sub: Vec<usize> = r_id
+                            .iter()
+                            .copied()
+                            .filter(|z| target_set.contains(z))
+                            .collect();
+                        if sub.len() < 2 {
+                            sub = r_id.iter().take(2).copied().collect();
+                        }
+                        let pl = if sub.len() >= 2 {
+                            NodePlacement::SplitAcrossZones {
+                                primary: sub[0],
+                                zones: sub,
+                            }
+                        } else {
+                            NodePlacement::SingleZone(r_id[0])
+                        };
+                        placements[id] = pl.clone();
+                        trial.push((id, pl));
+                    }
+                    let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+                    if ev.0 + 1e-9 < best_r_eval.0 {
+                        best_r_eval = ev;
+                        best_chain_pls = Some(trial);
+                    }
+                }
+
+                if let Some(best_pls) = best_chain_pls {
+                    for (id, pl) in best_pls {
+                        placements[id] = pl;
+                    }
+                    cur_eval = best_r_eval;
+                    improved = true;
+                } else {
+                    for (id, pl) in saved {
+                        placements[id] = pl;
+                    }
+                }
+            }
+        }
+
+        if !improved {
+            break;
+        }
+    }
+
+    PartitionResult {
+        zone_names,
+        placements,
+        attribution: attr,
+        total_cost: cur_eval.0,
+        inter_zone_belt_flow: cur_eval.1,
+        inter_zone_distinct_links: cur_eval.2,
+        split_node_count: cur_eval.3,
+        extra_rounded_machines: cur_eval.4,
+        cyclic_scc_count,
+    }
+}

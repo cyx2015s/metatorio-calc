@@ -151,8 +151,21 @@ pub fn optimize_branch_order(
     proto_meta: &FluidPortRegistry,
     belt_speed: f64,
 ) -> (Vec<usize>, f64, f64) {
+    improve_branch_order(
+        branches, external_items, target_items, proto_meta, belt_speed,
+        (0..branches.len()).collect(),
+    )
+}
+
+pub(crate) fn improve_branch_order(
+    branches: &[BranchSpec],
+    external_items: &BTreeMap<String, f64>,
+    target_items: &BTreeMap<String, f64>,
+    proto_meta: &FluidPortRegistry,
+    belt_speed: f64,
+    mut order: Vec<usize>,
+) -> (Vec<usize>, f64, f64) {
     let m = branches.len();
-    let mut order: Vec<usize> = (0..m).collect();
     if m <= 1 {
         let c = evaluate_order_cost(branches, &order, external_items, target_items, proto_meta, belt_speed);
         return (order, c, c);

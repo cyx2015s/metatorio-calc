@@ -53,6 +53,7 @@
   let doubleRowThreshold = $state<number>(2);
   let maxBundleLanesText = $state<string>("");
   let keepBusStraight = $state<boolean>(false);
+  let clusterLayout = $state(false);
   let includePortLabels = $state<boolean>(true);
   let includeSandboxIo = $state<boolean>(false);
 
@@ -60,6 +61,7 @@
   let lastScopeKey = "";
   let prevOpen = false;
   let loadSeq = 0;
+  let generateSeq = 0;
 
   const bpBackdrop = createBackdropClose(() => {
     open = false;
@@ -67,6 +69,7 @@
 
   function currentOptionsSignature(): string {
     return JSON.stringify({
+      clusterLayout,
       beltName,
       stackSize,
       poleName,
@@ -186,6 +189,7 @@
     const cleanDoubleRow = Math.max(2, Math.round(Number(doubleRowThreshold) || 2));
 
     return {
+      cluster_layout: clusterLayout,
       belt_name: beltName === "auto" ? null : beltName,
       stack_size: cleanStack,
       pole_name: poleName === "auto" ? null : poleName,
@@ -230,19 +234,22 @@
   }
 
   async function runGenerate() {
+    const seq = ++generateSeq;
     generating = true;
     genError = null;
     copied = false;
     const sig = currentOptionsSignature();
     try {
       const res = await runtime.generateSelectedFactoryBlueprint(buildGenerateOptions());
+      if (seq !== generateSeq || !open) return;
       result = res;
       lastGeneratedSignature = sig;
     } catch (e) {
+      if (seq !== generateSeq || !open) return;
       result = null;
       genError = e instanceof Error ? e.message : String(e);
     } finally {
-      generating = false;
+      if (seq === generateSeq) generating = false;
     }
   }
 
@@ -262,14 +269,18 @@
 
   $effect(() => {
     const scopeKey = `${projectId ?? ""}:${factoryId ?? ""}:${solveKey}`;
-    if (scopeKey !== lastScopeKey) {
+    const scopeChanged = scopeKey !== lastScopeKey;
+    if (scopeChanged) {
       lastScopeKey = scopeKey;
+      ++loadSeq;
+      ++generateSeq;
+      generating = false;
       result = null;
       genError = null;
       lastGeneratedSignature = null;
       activeTab = "overview";
     }
-    if (open && !prevOpen) {
+    if (open && (!prevOpen || scopeChanged)) {
       copied = false;
       void loadCatalogAndGenerate();
     }
@@ -436,6 +447,13 @@
         <!-- ── 参数配置区 ── -->
         <section class="bp-config-card">
           <div class="bp-config-grid">
+            <div class="field">
+              <label for="bp-layout">布局策略</label>
+              <select id="bp-layout" bind:value={clusterLayout}>
+                <option value={false}>旧版主总线</option>
+                <option value={true}>聚类优化主总线</option>
+              </select>
+            </div>
             <div class="field">
               <label for="bp-belt">传送带系列</label>
               <div class="bp-select-wrap">
@@ -645,6 +663,19 @@
             </div>
           {/if}
 
+          {#if result.layout_comparison}
+            {@const comparison = result.layout_comparison}
+            <p class="muted">
+              {comparison.used_candidate ? "已采用聚类布局" : "已保留旧版布局"}
+              · 旧版面积 {comparison.baseline_area ?? "未生成"} 格²
+              · 聚类候选面积 {comparison.candidate_area ?? "未生成"} 格²
+              {#if comparison.candidate_area !== null && !comparison.candidate_verified}（校核未通过）{/if}
+              {#if comparison.baseline_pipe_extent != null && comparison.candidate_pipe_extent != null &&
+                (comparison.baseline_pipe_extent > 0 || comparison.candidate_pipe_extent > 0)}
+                · 最大管网跨度 {comparison.baseline_pipe_extent} → {comparison.candidate_pipe_extent} 格
+              {/if}
+            </p>
+          {/if}
           <!-- ── 冷启动闭环提醒 ── -->
           {#if result.cold_start_loops.length > 0}
             <div class="bp-alert-warn" role="status">

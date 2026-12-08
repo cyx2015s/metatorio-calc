@@ -5,19 +5,22 @@ pub mod bus_fabric;
 pub mod bus_opt;
 pub mod catalog;
 pub mod compact;
-pub mod topology;
 pub mod extract;
+pub mod floorplan;
 pub mod fluid_ports;
 pub mod layout;
 mod pathfinder;
 pub mod sandbox_io;
 pub mod schema;
 mod segment_router;
+pub mod topology;
 pub mod verify;
 
 pub use bus_fabric::{BeltSpec, BusFabric};
 pub use bus_opt::{BusOptimizationReport, BusTrack, SegmentFlowSummary};
-pub use extract::{BusPlan, ColdStartLoop, ConvertedTerrainMechanic, ExtractError, extract_bus_plan};
+pub use extract::{
+    BusPlan, ColdStartLoop, ConvertedTerrainMechanic, ExtractError, extract_bus_plan,
+};
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{BeltTier, LayoutError, LayoutOptions, LayoutReport, generate_main_bus_blueprint};
 pub use schema::{
@@ -27,6 +30,9 @@ pub use verify::{VerificationReport, verify_blueprint, verify_blueprint_with_pro
 
 use metatorio_core::GameState;
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::cluster::{
+    SplitCostConfig, extract_factory_graph_with_game, fafp_ns_partition,
+};
 use metatorio_runtime::document::FactoryDocument;
 use metatorio_runtime::solve::SolveStatus;
 
@@ -37,6 +43,80 @@ pub struct GeneratedBlueprint {
     pub blueprint_string: String,
     pub layout_report: LayoutReport,
     pub verification: VerificationReport,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClusteredLayoutComparison {
+    pub baseline_area: Option<i64>,
+    pub candidate_area: Option<i64>,
+    pub baseline_pipe_extent: Option<i32>,
+    pub candidate_pipe_extent: Option<i32>,
+    pub candidate_verified: bool,
+    pub used_candidate: bool,
+}
+
+/// Try a cluster-seeded bus order. When both builds pass verification, it must
+/// save area and improve the area weighted by the longest pipeline extent.
+pub fn build_clustered_factory_blueprint(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    game: &GameState,
+    options: &LayoutOptions,
+) -> Result<(GeneratedBlueprint, ClusteredLayoutComparison), BlueprintPipelineError> {
+    let baseline = build_factory_blueprint(factory, status, store, fluid_ports, game, options);
+    let belt_speed = options.effective_belt_spec().items_per_sec;
+    let candidate = extract_factory_graph_with_game(factory, status, store, game, belt_speed)
+        .ok()
+        .and_then(|graph| {
+            let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), false);
+            floorplan::cluster_branch_ranks(&graph, &partition)
+        })
+        .and_then(|ranks| {
+            let plan = extract::extract_with_branch_ranks(
+                factory,
+                status,
+                store,
+                fluid_ports,
+                game,
+                belt_speed,
+                options,
+                Some(&ranks),
+            )
+            .ok()?;
+            finish_blueprint(plan, store, fluid_ports, options).ok()
+        });
+
+    fn area(bp: &GeneratedBlueprint) -> i64 {
+        let (x0, y0, x1, y1) = bp.layout_report.bounding_box;
+        (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1)
+    }
+    let weighted_area = |bp: &GeneratedBlueprint| {
+        i128::from(area(bp)) * i128::from(bp.verification.max_pipe_extent.max(1))
+    };
+    let mut comparison = ClusteredLayoutComparison {
+        baseline_area: baseline.as_ref().ok().map(area),
+        candidate_area: candidate.as_ref().map(area),
+        baseline_pipe_extent: baseline
+            .as_ref()
+            .ok()
+            .map(|bp| bp.verification.max_pipe_extent),
+        candidate_pipe_extent: candidate.as_ref().map(|bp| bp.verification.max_pipe_extent),
+        candidate_verified: candidate.as_ref().is_some_and(|bp| bp.verification.passed),
+        used_candidate: false,
+    };
+    if let Some(candidate) = candidate
+        && candidate.verification.passed
+        && !baseline.as_ref().is_ok_and(|bp| {
+            bp.verification.passed
+                && (area(bp) <= area(&candidate) || weighted_area(bp) <= weighted_area(&candidate))
+        })
+    {
+        comparison.used_candidate = true;
+        return Ok((candidate, comparison));
+    }
+    baseline.map(|bp| (bp, comparison))
 }
 
 #[derive(Debug)]
@@ -76,6 +156,15 @@ pub fn build_factory_blueprint(
         options,
     )
     .map_err(BlueprintPipelineError::Extract)?;
+    finish_blueprint(plan, store, fluid_ports, options)
+}
+
+fn finish_blueprint(
+    plan: BusPlan,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
     let (mut blueprint, mut layout_report) =
         generate_main_bus_blueprint(&plan, fluid_ports, options)
             .map_err(BlueprintPipelineError::Layout)?;

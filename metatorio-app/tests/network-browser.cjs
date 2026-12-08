@@ -7,7 +7,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     const page = await browser.newPage({viewport: {width: 1600, height: 1100}, deviceScaleFactor: 2, acceptDownloads: true});
     page.setDefaultTimeout(30000);
     const errors = [], requests = [];
-    page.on('pageerror', error => errors.push(String(error)));
+    page.on('pageerror', error => errors.push(error.stack ?? String(error)));
     page.on('request', request => requests.push(request.url()));
     await seed(page, 96);
     await page.addInitScript(() => {
@@ -15,8 +15,50 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       localStorage.setItem('metatorio-mono-font', 'Consolas');
       const raw = window.__TAURI_INTERNALS__.invoke;
       window.__pngExports = [];
+      window.__blueprintModes = [];
       let failed = false;
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'get_blueprint_logistics_catalog') {
+          return {belts: [], poles: [], inserters: [], max_achievable_belt_stack_size: 1,
+            tech_max_belt_stack_size: 1, default_belt_name: null, default_pole_name: 'small-electric-pole',
+            default_inserter_name: 'inserter', default_long_inserter_name: 'long-handed-inserter',
+            default_output_inserter_name: null,
+            default_double_row_threshold: 2, default_max_bundle_lanes: 6};
+        }
+        if (command === 'generate_factory_blueprint') {
+          const clustered = args.options.cluster_layout;
+          window.__blueprintModes.push(clustered);
+          return {
+            label: '测试蓝图', blueprint_string: '0test', layout_comparison: clustered
+              ? {baseline_area: 120, candidate_area: 100, baseline_pipe_extent: 0,
+                candidate_pipe_extent: 0, candidate_verified: true, used_candidate: true}
+              : null,
+            total_entities: 2, total_machines: 1, total_beacons: 0, total_poles: 1, total_wires: 0,
+            bus_item_rows: 1, bus_fluid_rows: 0, compaction: null,
+            bounding_box: {min_x: 0, min_y: 0, max_x: 9, max_y: 9, width: 10, height: 10, area: 100},
+            cold_start_loops: [], converted_terrain_mechanics: [],
+            ports: {external_items: [], external_fluids: [], target_outputs: [],
+              overflow_items: [], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
+            verification_passed: true, verification_summary: '', warnings: [],
+            verification: {passed: true, power_grid_components: 1, max_pipe_extent: 0,
+              pipeline_limit: 320, pipeline_extent_exceeded: null, roundtrip_ok: true,
+              tile_collisions: [], unpowered_entities: [], invalid_wires: [],
+              invalid_inserters: [], unpaired_undergrounds: [], item_transport_errors: [],
+              uncovered_beacons: [], beacon_count_mismatches: []},
+            effective_options: {belt_name: 'transport-belt', belt_items_per_sec: 15, stack_size: 1,
+              pole_name: 'small-electric-pole', inserter_name: 'inserter',
+              long_inserter_name: 'long-handed-inserter', output_inserter_name: null,
+              max_bundle_lanes: 6, double_row_threshold: 2, keep_bus_straight: false,
+              include_port_labels: true, include_sandbox_io: false},
+          };
+        }
+        if (command === 'analyze_factory_clusters') {
+          return {
+            zones: [{name: 'iron-plate', members: [{mechanic: 1, name: 'iron-plate', machines: 1 / 3, share: 1}]}],
+            unassigned: [], inter_zone_links: 0, inter_zone_transport: 0,
+            split_mechanics: 0, extra_rounded_machines: 0, cyclic_groups: 0,
+          };
+        }
         if (command === 'icon') {
           const canvas = document.createElement('canvas');
           canvas.width = canvas.height = 32;
@@ -99,6 +141,27 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     const stageBox = await graph.locator('.network-stage').boundingBox(), graphBox = await graph.boundingBox();
     assert.ok(Math.abs(graphBox.y + graphBox.height - (stageBox.y + stageBox.height)) < 3, 'canvas fills the bottom of the network workspace');
     assert.equal(await graph.getByRole('link', {name: '来源与许可', exact: true}).count(), 0);
+    assert.equal(await graph.getByRole('region', {name: '工厂聚类分析'}).count(), 0);
+    await graph.getByRole('button', {name: '聚类分析', exact: true}).click();
+    const clusters = graph.getByRole('region', {name: '工厂聚类分析'});
+    await clusters.getByText('铁板 · 1 个机制', {exact: true}).click();
+    await clusters.getByRole('button', {name: '定位', exact: true}).waitFor();
+    await graph.getByRole('button', {name: '收起聚类分析', exact: true}).click();
+    await clusters.waitFor({state: 'detached'});
+    assert.deepEqual(await graph.locator('.network-canvas').boundingBox(), canvasBeforeLegend);
+    await page.getByRole('button', {name: '生成蓝图…', exact: true}).click();
+    const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 主总线蓝图', exact: true});
+    const layout = blueprint.getByLabel('布局策略', {exact: true});
+    await blueprint.getByText('物理校核通过', {exact: true}).waitFor();
+    assert.equal(await layout.locator('option:checked').textContent(), '旧版主总线');
+    await layout.selectOption({label: '聚类优化主总线'});
+    await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
+    await blueprint.getByText(/已采用聚类布局/).waitFor();
+    await layout.selectOption({label: '旧版主总线'});
+    await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
+    await blueprint.getByText(/已采用聚类布局/).waitFor({state: 'detached'});
+    assert.deepEqual(await page.evaluate(() => window.__blueprintModes), [false, true, false]);
+    await blueprint.getByRole('button', {name: '关闭', exact: true}).click();
     assert.equal(await graph.locator('.node-directory').count(), 0, 'search results do not take a separate row');
     const search = graph.getByRole('combobox', {name: '搜索网络节点'});
     const canvasBounds = await graph.locator('.network-canvas').boundingBox();

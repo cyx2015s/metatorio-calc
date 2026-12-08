@@ -54,6 +54,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 solve_universe,
                 get_blueprint_logistics_catalog,
                 generate_factory_blueprint,
+                analyze_factory_clusters,
                 auto_plan_universe,
                 universe_preview,
                 get_document,

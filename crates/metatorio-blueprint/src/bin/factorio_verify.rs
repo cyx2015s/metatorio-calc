@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use metatorio_blueprint::{
     BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
-    build_factory_blueprint, encode_blueprint_string, sandbox_io,
+    build_clustered_factory_blueprint, build_factory_blueprint, encode_blueprint_string, sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
@@ -1284,6 +1284,8 @@ fn run_factorio_batch(
         .arg(&mods_dir)
         .arg("--create")
         .arg(&save_path)
+        .arg("--map-gen-seed")
+        .arg("42")
         .output()
         .expect("failed to launch factorio --create");
     if !create_out.status.success() {
@@ -1351,6 +1353,7 @@ fn main() {
     let mut window_ticks: u32 = 7200;
     let mut min_ratio: f64 = 0.95;
     let mut skip_factorio = false;
+    let mut cluster_layout = false;
     let mut compare_path: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
@@ -1362,6 +1365,7 @@ fn main() {
             "--window-ticks" => window_ticks = args.next().expect("missing --window-ticks").parse().unwrap(),
             "--min-ratio" => min_ratio = args.next().expect("missing --min-ratio").parse().unwrap(),
             "--skip-factorio" => skip_factorio = true,
+            "--cluster-layout" => cluster_layout = true,
             "--compare" => compare_path = Some(PathBuf::from(args.next().expect("missing --compare"))),
             other => panic!("unknown arg: {other}"),
         }
@@ -1456,14 +1460,21 @@ fn main() {
             });
             continue;
         }
-        let build_res = build_factory_blueprint(
-            factory,
-            &solve_res.status,
-            &store,
-            &fluid_ports,
-            &game,
-            &options,
-        );
+        let build_res = if cluster_layout {
+            build_clustered_factory_blueprint(
+                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
+            ).map(|(blueprint, comparison)| {
+                println!("  [LAYOUT] {:38} | area={:?}->{:?} pipe={:?}->{:?} selected={}",
+                    cfg.slug, comparison.baseline_area, comparison.candidate_area,
+                    comparison.baseline_pipe_extent, comparison.candidate_pipe_extent,
+                    if comparison.used_candidate { "clustered" } else { "legacy" });
+                blueprint
+            })
+        } else {
+            build_factory_blueprint(
+                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
+            )
+        };
         let build_time_ms = t0.elapsed().as_millis();
 
         match build_res {

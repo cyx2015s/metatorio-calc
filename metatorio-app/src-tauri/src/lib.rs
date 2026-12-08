@@ -240,6 +240,16 @@ async fn get_blueprint_logistics_catalog(
 
 #[tauri::command]
 #[specta::specta]
+async fn analyze_factory_clusters(
+    host: HostState<'_>,
+    project: ProjectId,
+    factory: FactoryId,
+) -> Result<metatorio_shell::app::FactoryClusterReport, String> {
+    metatorio_shell::app::analyze_factory_clusters(&host_of(&host), project, factory).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn generate_factory_blueprint(
     host: HostState<'_>,
     project: ProjectId,

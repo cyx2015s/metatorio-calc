@@ -20,6 +20,7 @@ export const dispatch = commands.dispatch;
 export const getDocument = commands.getDocument;
 export const universePreview = commands.universePreview;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
+export const analyzeFactoryClusters = commands.analyzeFactoryClusters;
 export const generateFactoryBlueprint = (
   project: number,
   factory: number,

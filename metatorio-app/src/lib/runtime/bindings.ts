@@ -27,6 +27,7 @@ export const commands = {
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
+	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
 	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
 	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
 	getDocument: () => __TAURI_INVOKE<AppDocument_Serialize>("get_document"),
@@ -453,6 +454,7 @@ export type BlueprintEffectiveOptions_Serialize = {
 export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
 
 export type BlueprintExportResult_Deserialize = {
+	layout_comparison?: BlueprintLayoutComparison_Deserialize | null,
 	blueprint_string: string,
 	label: string,
 	total_entities: number,
@@ -475,6 +477,7 @@ export type BlueprintExportResult_Deserialize = {
 };
 
 export type BlueprintExportResult_Serialize = {
+	layout_comparison: BlueprintLayoutComparison_Serialize | null,
 	blueprint_string: string,
 	label: string,
 	total_entities: number,
@@ -499,6 +502,7 @@ export type BlueprintExportResult_Serialize = {
 export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | BlueprintGenerateOptions_Deserialize;
 
 export type BlueprintGenerateOptions_Deserialize = {
+	cluster_layout?: boolean | null,
 	belt_name?: string | null,
 	stack_size?: number | null,
 	pole_name?: string | null,
@@ -513,6 +517,7 @@ export type BlueprintGenerateOptions_Deserialize = {
 };
 
 export type BlueprintGenerateOptions_Serialize = {
+	cluster_layout: boolean | null,
 	belt_name: string | null,
 	stack_size: number | null,
 	pole_name: string | null,
@@ -533,6 +538,26 @@ export type BlueprintInserterOption = {
 	max_belt_stack_size: number,
 	hand_capacity: number,
 	estimated_items_per_sec: number | null,
+};
+
+export type BlueprintLayoutComparison = BlueprintLayoutComparison_Serialize | BlueprintLayoutComparison_Deserialize;
+
+export type BlueprintLayoutComparison_Deserialize = {
+	baseline_area?: number | null,
+	candidate_area?: number | null,
+	baseline_pipe_extent?: number | null,
+	candidate_pipe_extent?: number | null,
+	candidate_verified: boolean,
+	used_candidate: boolean,
+};
+
+export type BlueprintLayoutComparison_Serialize = {
+	baseline_area: number | null,
+	candidate_area: number | null,
+	baseline_pipe_extent: number | null,
+	candidate_pipe_extent: number | null,
+	candidate_verified: boolean,
+	used_candidate: boolean,
 };
 
 export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
@@ -1184,6 +1209,28 @@ export type FactoryAction_Serialize = ({ "set-name": {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
 } }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
+
+export type FactoryClusterMember = {
+	mechanic: MechanicId,
+	name: string,
+	machines: number | null,
+	share: number | null,
+};
+
+export type FactoryClusterReport = {
+	zones: FactoryClusterZone[],
+	unassigned: FactoryClusterMember[],
+	inter_zone_links: number,
+	inter_zone_transport: number | null,
+	split_mechanics: number,
+	extra_rounded_machines: number | null,
+	cyclic_groups: number,
+};
+
+export type FactoryClusterZone = {
+	name: string,
+	members: FactoryClusterMember[],
+};
 
 export type FactoryContextAction = FactoryContextAction_Serialize | FactoryContextAction_Deserialize;
 

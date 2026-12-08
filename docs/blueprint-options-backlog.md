@@ -2,6 +2,19 @@
 
 本文记录 `metatorio-blueprint` 后端已经实现并验证、但目前尚未通过 `metatorio-shell` / Tauri IPC 暴露给前端 UI（`metatorio-app/src/lib/ui/SolvePanel.svelte`）的可调选项与诊断信息，便于后续分批补齐。
 
+## 聚类分析与可选布局
+
+普通工厂求解后，可在生产网络中打开「聚类分析」。分区从显式物料目标向上游归因，报告功能区成员、共享与边界机制、跨区运输当量、生产循环和建议拆分的产能份额。分析按物品品质区分物品，流体按名称汇总。
+
+蓝图面板默认使用「旧版主总线」。选择「聚类优化主总线」后，生成器以功能区间的物流量为权重做二维块级摆位，用摆位结果初始化总线分支顺序，再通过现有布线器铺设同一工厂。两种布局均通过校核时，仅在候选的占地和「占地 × 最大管网跨度」均下降时采用候选。无管网时跨度按 1 格计。选择旧版并重新生成可恢复原有蓝图生成流程。
+
+用同一台 Factorio 比较两种布局的建造和实测产量。
+
+```sh
+cargo run --release -p metatorio-blueprint --bin factorio_verify -- --out-dir target/factorio-verify-legacy
+cargo run --release -p metatorio-blueprint --bin factorio_verify -- --cluster-layout --out-dir target/factorio-verify-clustered --compare target/factorio-verify-legacy/suite_report.json
+```
+
 ---
 
 ## 1. 当前前端已开放的选项（基线）

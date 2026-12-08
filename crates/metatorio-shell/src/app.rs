@@ -3339,6 +3339,7 @@ pub struct BlueprintLogisticsCatalog {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct BlueprintGenerateOptions {
+    pub cluster_layout: Option<bool>,
     pub belt_name: Option<String>,
     pub stack_size: Option<u32>,
     pub pole_name: Option<String>,
@@ -3473,6 +3474,7 @@ pub struct BlueprintEffectiveOptions {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintExportResult {
+    pub layout_comparison: Option<BlueprintLayoutComparison>,
     pub blueprint_string: String,
     pub label: String,
     pub total_entities: usize,
@@ -3492,6 +3494,106 @@ pub struct BlueprintExportResult {
     pub verification_passed: bool,
     pub verification_summary: String,
     pub warnings: Vec<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintLayoutComparison {
+    pub baseline_area: Option<i64>,
+    pub candidate_area: Option<i64>,
+    pub baseline_pipe_extent: Option<i32>,
+    pub candidate_pipe_extent: Option<i32>,
+    pub candidate_verified: bool,
+    pub used_candidate: bool,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryClusterMember {
+    pub mechanic: metatorio_runtime::id::MechanicId,
+    pub name: String,
+    pub machines: f64,
+    pub share: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryClusterZone {
+    pub name: String,
+    pub members: Vec<FactoryClusterMember>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryClusterReport {
+    pub zones: Vec<FactoryClusterZone>,
+    pub unassigned: Vec<FactoryClusterMember>,
+    pub inter_zone_links: usize,
+    pub inter_zone_transport: f64,
+    pub split_mechanics: usize,
+    pub extra_rounded_machines: f64,
+    pub cyclic_groups: usize,
+}
+
+pub async fn analyze_factory_clusters(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    factory: FactoryId,
+) -> Result<FactoryClusterReport, String> {
+    use metatorio_runtime::cluster::{SplitCostConfig, extract_factory_graph, fafp_ns_partition};
+
+    let snapshot = factory_snapshot(host.state(), project, factory).await?;
+    tokio::task::spawn_blocking(move || {
+        let solved = metatorio_runtime::solve::solve_snapshot(&snapshot)
+            .map_err(|e| format!("工厂求解失败: {e}"))?;
+        let graph = extract_factory_graph(
+            &snapshot.project_doc,
+            &snapshot.factory_doc,
+            &solved.status,
+            &snapshot.store,
+            45.0, // Standard express belt equivalent for comparing factory analyses.
+        )?;
+        let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), true);
+        let mut zones: Vec<_> = partition
+            .zone_names
+            .iter()
+            .map(|name| FactoryClusterZone {
+                name: name.clone(),
+                members: Vec::new(),
+            })
+            .collect();
+        let mut unassigned = Vec::new();
+        for node in &graph.nodes {
+            let Some(mechanic) = node.mechanic_id else {
+                continue;
+            };
+            for (zone, share) in partition.placements[node.id].zone_shares(&partition.attribution[node.id]) {
+                let member = FactoryClusterMember {
+                    mechanic,
+                    name: node.name.clone(),
+                    machines: node.machines * share,
+                    share,
+                };
+                if let Some(zone) = zone {
+                    zones[zone].members.push(member);
+                } else {
+                    unassigned.push(member);
+                }
+            }
+        }
+        zones.retain(|zone| !zone.members.is_empty());
+        Ok(FactoryClusterReport {
+            zones,
+            unassigned,
+            inter_zone_links: partition.inter_zone_distinct_links,
+            inter_zone_transport: partition.inter_zone_belt_flow,
+            split_mechanics: partition.split_node_count,
+            extra_rounded_machines: partition.extra_rounded_machines,
+            cyclic_groups: partition.cyclic_scc_count,
+        })
+    })
+    .await
+    .map_err(|e| format!("聚类分析线程异常: {e}"))?
 }
 
 fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRef {
@@ -3796,14 +3898,37 @@ pub async fn generate_factory_blueprint(
             &snapshot.store, &mut game, snapshot.factory_doc.settings.planet.as_deref(),
             snapshot.factory_doc.settings.surface.as_deref(),
         );
-        let generated = metatorio_blueprint::build_factory_blueprint(
-            &snapshot.factory_doc,
-            &solve_res.status,
-            &snapshot.store,
-            &fluid_ports,
-            &game,
-            &options,
-        )
+        let (generated, layout_comparison) = if opts.cluster_layout.unwrap_or_default() {
+            metatorio_blueprint::build_clustered_factory_blueprint(
+                &snapshot.factory_doc,
+                &solve_res.status,
+                &snapshot.store,
+                &fluid_ports,
+                &game,
+                &options,
+            )
+            .map(|(blueprint, comparison)| {
+                let comparison = BlueprintLayoutComparison {
+                    baseline_area: comparison.baseline_area,
+                    candidate_area: comparison.candidate_area,
+                    baseline_pipe_extent: comparison.baseline_pipe_extent,
+                    candidate_pipe_extent: comparison.candidate_pipe_extent,
+                    candidate_verified: comparison.candidate_verified,
+                    used_candidate: comparison.used_candidate,
+                };
+                (blueprint, Some(comparison))
+            })
+        } else {
+            metatorio_blueprint::build_factory_blueprint(
+                &snapshot.factory_doc,
+                &solve_res.status,
+                &snapshot.store,
+                &fluid_ports,
+                &game,
+                &options,
+            )
+            .map(|blueprint| (blueprint, None))
+        }
         .map_err(|e| format!("蓝图生成失败: {e}"))?;
 
         let v = &generated.verification;
@@ -3863,6 +3988,7 @@ pub async fn generate_factory_blueprint(
         };
 
         Ok(BlueprintExportResult {
+            layout_comparison,
             blueprint_string: generated.blueprint_string,
             label: generated.layout_report.label,
             total_entities: generated.layout_report.total_entities,

@@ -351,6 +351,19 @@ pub(crate) fn extract_with_options(
     belt_speed: f64,
     options: &crate::LayoutOptions,
 ) -> Result<BusPlan, ExtractError> {
+    extract_with_branch_ranks(factory, status, store, proto_meta, game, belt_speed, options, None)
+}
+
+pub(crate) fn extract_with_branch_ranks(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    proto_meta: &FluidPortRegistry,
+    game: &GameState,
+    belt_speed: f64,
+    options: &crate::LayoutOptions,
+    ranks: Option<&std::collections::HashMap<metatorio_runtime::id::MechanicId, usize>>,
+) -> Result<BusPlan, ExtractError> {
     let SolveStatus::Solved { mechanics, .. } = status else {
         return Err(ExtractError::NotSolved(format!("{status:?}")));
     };
@@ -403,6 +416,7 @@ pub(crate) fn extract_with_options(
         let Some(&mechanic) = entry_by_id.get(&sol.mechanic) else {
             continue;
         };
+        let branch_rank = ranks.and_then(|ranks| ranks.get(&sol.mechanic)).copied();
 
         let flows: Vec<_> = match mechanic {
             Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, &ctx)
@@ -505,7 +519,7 @@ pub(crate) fn extract_with_options(
 
                 item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 raw_branches.push(BranchSpec {
-                    index: 0,
+                    index: branch_rank.unwrap_or(usize::MAX),
                     recipe: rm.recipe.id.clone(),
                     recipe_quality: rm.recipe.quality.clone(),
                     machine: rm.machine.id.clone(),
@@ -536,7 +550,7 @@ pub(crate) fn extract_with_options(
                 // 48-slot steel chest * 50 items/slot = 2400 capacity; keep >= 2 chests for smooth buffering.
                 let chests = ((rate * spoil_sec) / 2400.0).ceil().max(2.0) as usize;
                 raw_branches.push(BranchSpec {
-                    index: 0,
+                    index: branch_rank.unwrap_or(usize::MAX),
                     recipe: format!("spoil-buffer:{}", sp.item.id),
                     recipe_quality: sp.item.quality.clone(),
                     machine: "steel-chest".to_string(),
@@ -719,13 +733,17 @@ pub(crate) fn extract_with_options(
         *east_exit_items.entry(k.clone()).or_insert(0.0) += *v;
     }
 
-    let (best_order, initial_cost, optimized_cost) = optimize_branch_order(
-        &split_branches,
-        &external_items_map,
-        &east_exit_items,
-        proto_meta,
-        belt_speed,
-    );
+    let (best_order, initial_cost, optimized_cost) = if ranks.is_some() {
+        let mut order: Vec<_> = (0..split_branches.len()).collect();
+        order.sort_by_key(|&i| split_branches[i].index);
+        crate::bus_opt::improve_branch_order(
+            &split_branches, &external_items_map, &east_exit_items, proto_meta, belt_speed, order,
+        )
+    } else {
+        optimize_branch_order(
+            &split_branches, &external_items_map, &east_exit_items, proto_meta, belt_speed,
+        )
+    };
 
     let branches: Vec<BranchSpec> = best_order
         .into_iter()

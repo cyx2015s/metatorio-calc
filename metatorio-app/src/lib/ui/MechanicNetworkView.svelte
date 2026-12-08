@@ -7,7 +7,8 @@
   import type { Core, ElementDefinition, StylesheetJson } from 'cytoscape';
   import type { ElkNode } from 'elkjs/lib/elk-api';
   import { runtime } from '$lib/runtime/store.svelte';
-  import {beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
+  import {analyzeFactoryClusters,beginNetworkPng,writeNetworkPngTile,finishNetworkPng,abortNetworkPng} from '$lib/runtime/client';
+  import type { FactoryClusterReport } from '$lib/runtime/bindings';
   import { buildNetwork, networkFlowKey, networkRate, networkIconQualities, type NetworkContribution, type NetworkEdge, type NetworkViewState } from '$lib/mechanics/network';
   import type { MechanicViewProps } from '$lib/mechanics/workspace';
   import type { DualVar, Location, MechanicEntry } from '$lib/runtime/types';
@@ -84,6 +85,21 @@
   let unfilterAttemptSeq = 0;
   const document = $derived(runtime.document?.projects.find(p => p.id === project));
   const factoryDocument = $derived(actions.commands.scope.kind === "universe" ? null : document?.factories.find(f => f.id === factory));
+  let showClusters = $state(false);
+  let clusterReport = $state<FactoryClusterReport | null>(null);
+  let clusterError = $state('');
+  $effect(() => {
+    clusterReport = null;
+    clusterError = '';
+    if (!showClusters || !solved || !factoryDocument) return;
+    void document?.settings;
+    void runtime.flowRevision;
+    let active = true;
+    analyzeFactoryClusters(project, factory)
+      .then(report => { if (active) clusterReport = report; })
+      .catch(error => { if (active) clusterError = String(error); });
+    return () => { active = false; };
+  });
   const universeDocument = $derived(actions.commands.scope.kind === 'universe' ? document?.universes?.find(u => u.id === factory) : null);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
   $effect(() => {
@@ -104,6 +120,18 @@
     localize: (kind, name) => runtime.localizedName(kind, name), timeScale,
     mergeRecipes, collapse, showUtilities, onlyEnabled, isolateLocations: groupLocations, locationFilter}));
   const entryById = $derived(new Map(entries.map(entry => [entry.id, entry])));
+  const graphNodeByMechanic = $derived(new Map(
+    model.nodes.flatMap(node => node.entries.map(entry => [entry.id, node] as const)),
+  ));
+
+  function clusterName(key: string): string {
+    const target = key.startsWith('target:');
+    const [name, quality] = (target ? key.slice(7) : key).split('@', 2);
+    const label = target
+      ? (['item', 'fluid'] as const).map(kind => runtime.localizedName(kind, name)).find(value => value !== name) ?? name
+      : runtime.localizedName('recipe', name);
+    return quality ? `${label} (${runtime.localizedName('quality', quality)})` : label;
+  }
   const nodeById = $derived(new Map(model.nodes.map(node => [node.id, node])));
   const searchableNodes = $derived(model.nodes.map(node => ({ node, searchKey: normalizeSearch(node.search) })));
   const needle = $derived(normalizeSearch(query));
@@ -307,7 +335,7 @@
     });
   }
   function focusMechanicInGraph(mechanicId: number) {
-    const node = model.nodes.find(n => n.entries.some(e => e.id === mechanicId));
+    const node = graphNodeByMechanic.get(mechanicId);
     if (!node) return false;
     choose(node.id, mechanicId);
     return true;
@@ -713,6 +741,11 @@
     <button class="btn" disabled={!ready} onclick={fitGraph}>适应窗口</button>
     {#if needle}<button class="btn" disabled={!ready || !matches.length} onclick={() => choose(matches[0].id)}>定位匹配</button>{/if}
     <button class="btn" disabled={!ready || busy || exporting} onclick={exportPng}>{exporting ? '导出中…' : '导出 PNG'}</button>
+    {#if factoryDocument && (solved || showClusters)}
+      <button class="btn" aria-pressed={showClusters} onclick={() => showClusters = !showClusters}>
+        {showClusters ? '收起聚类分析' : '聚类分析'}
+      </button>
+    {/if}
     {#if exporting}<button class="btn" disabled={exportCancelled} onclick={()=>exportCancelled=true}>取消导出</button>{/if}
     <label title="图标与网络文字同比缩放，保持节点位置和画布缩放">显示大小
       <select aria-label="网络显示大小" bind:value={iconScale}>
@@ -730,6 +763,53 @@
     {#if workspace.pending}<span>展开 {workspace.completed} / {entries.length}</span>{/if}
     {#if workspace.failures.length}<span class="warn">{workspace.failures.length} 个机制展开失败</span><button class="btn status-btn" onclick={() => workspace.retry++}>重试展开</button>{/if}
   </div>
+  {#snippet clusterMembers(members: FactoryClusterReport['unassigned'])}
+    <ul>
+      {#each members as member (member.mechanic)}
+        {@const entry = entryById.get(member.mechanic)}
+        <li>
+          {clusterName(member.name)}
+          · {compactNumber(member.machines)} {entry ? mechanicUnit(entry) : '系数'}
+          {#if member.share != null && member.share < 1}· {compactNumber(member.share * 100)}% 产能{/if}
+          <button class="btn" type="button"
+            disabled={!ready || busy || !graphNodeByMechanic.has(member.mechanic)}
+            onclick={() => focusMechanicInGraph(member.mechanic)}>定位</button>
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
+  {#if showClusters && factoryDocument}
+    <section class="network-clusters" aria-label="工厂聚类分析">
+      {#if !solved}
+        <p>求解当前工厂后可查看聚类。</p>
+      {:else if clusterError}
+        <p role="alert">{clusterError}</p>
+      {:else if clusterReport}
+        <p>按显式生产目标分析整个工厂。跨区运输量为估算，物品按极速传送带折算。</p>
+        <p>
+          {clusterReport.zones.length} 个功能区 · {clusterReport.inter_zone_links} 类跨区连接
+          · {compactNumber(clusterReport.inter_zone_transport)} 运输当量
+          · {clusterReport.cyclic_groups} 组循环
+          · {clusterReport.split_mechanics} 个机制建议分区复制
+          · 因机器取整需额外 {compactNumber(clusterReport.extra_rounded_machines)} 台
+        </p>
+        {#each clusterReport.zones as zone}
+          <details>
+            <summary>{clusterName(zone.name)} · {zone.members.length} 个机制</summary>
+            {@render clusterMembers(zone.members)}
+          </details>
+        {/each}
+        {#if clusterReport.unassigned.length}
+          <details>
+            <summary>公共设施与边界机制 · {clusterReport.unassigned.length} 个机制</summary>
+            {@render clusterMembers(clusterReport.unassigned)}
+          </details>
+        {/if}
+      {:else}
+        <p role="status">正在分析工厂聚类…</p>
+      {/if}
+    </section>
+  {/if}
   {#if error}<div class="network-error" role="alert">{error}<button class="btn" onclick={relayout}>重试布局</button></div>{/if}
   <div class="export-status" role="status" aria-live="polite" aria-atomic="true">{exportStatus}</div>
   {#if exportError}<div class="network-error" role="alert">{exportError}</div>{/if}
@@ -896,6 +976,11 @@
     border-bottom: 1px solid var(--line);
   }
   .network-toolbar .btn { min-height: 24px; padding: 0 7px; font-size: 11px; }
+  .network-clusters { padding: 8px; max-height: 18rem; overflow: auto; font-size: 12px; }
+  .network-clusters p { margin: 4px 0; color: var(--muted); }
+  .network-clusters summary { cursor: pointer; padding: 3px 0; }
+  .network-clusters ul { margin: 4px 0; padding-inline-start: 24px; }
+  .network-clusters .btn { min-height: 22px; padding: 0 6px; font-size: 11px; }
   .network-search { position: relative; min-width: 120px; width: 158px; max-width: 100%; }
   .network-search input {
     width: 100%;
