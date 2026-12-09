@@ -664,23 +664,108 @@ fn discover_zone_seeds(g: &FactoryGraph) -> (Vec<(usize, String)>, HashSet<usize
     (Vec::new(), peeled_boundary)
 }
 
+// Keep small catalyst loops together. In a larger SCC, use roughly sqrt(n)
+// connected regions, retaining demand seeds and preferentially keeping high-volume
+// exchanges local. Every node in a region anchors upstream attribution to its zone.
+const MIN_REGIONAL_CYCLE: usize = 8;
+
+fn refine_cycle_seeds(
+    g: &FactoryGraph,
+    sccs: &[Vec<usize>],
+    seeds: &mut Vec<(usize, String)>,
+    peeled_boundary: &mut HashSet<usize>,
+) -> Vec<Option<usize>> {
+    let n = g.nodes.len();
+    let mut zones = vec![None; n];
+    for (zone, (id, _)) in seeds.iter().enumerate() {
+        zones[*id] = Some(zone);
+    }
+    let mut component = vec![None; n];
+    let mut large = Vec::new();
+    for scc in sccs.iter().filter(|s| s.len() >= MIN_REGIONAL_CYCLE) {
+        for &u in scc {
+            component[u] = Some(large.len());
+            peeled_boundary.remove(&u);
+        }
+        large.push(scc);
+    }
+    if large.is_empty() {
+        return zones;
+    }
+
+    let mut exchanges = vec![BTreeMap::new(); large.len()];
+    for e in &g.edges {
+        if let Some(id) = component[e.from]
+            && component[e.to] == Some(id)
+            && e.from != e.to
+        {
+            let pair = (e.from.min(e.to), e.from.max(e.to));
+            *exchanges[id].entry(pair).or_insert(0.0_f64) += e.logistics_weight;
+        }
+    }
+    fn root(parents: &mut [usize], mut u: usize) -> usize {
+        while parents[u] != u {
+            parents[u] = parents[parents[u]];
+            u = parents[u];
+        }
+        u
+    }
+    let mut parents: Vec<_> = (0..n).collect();
+    let mut size = vec![1; n];
+    for (scc, weights) in large.into_iter().zip(exchanges) {
+        let mut edges: Vec<_> = weights.into_iter().collect();
+        edges.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let target = scc.len().isqrt();
+        let mut groups = scc.len();
+        // The size cap keeps equal-weight rings balanced. Relax it for stars
+        // and hubs where the cap would otherwise leave many singleton zones.
+        for cap in [scc.len().div_ceil(target), usize::MAX] {
+            for &((u, v), _) in &edges {
+                if groups <= target {
+                    break;
+                }
+                let mut a = root(&mut parents, u);
+                let mut b = root(&mut parents, v);
+                if a == b || size[a] + size[b] > cap || (zones[a].is_some() && zones[b].is_some()) {
+                    continue;
+                }
+                if size[a] < size[b] {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                parents[b] = a;
+                size[a] += size[b];
+                zones[a] = zones[a].or(zones[b]);
+                groups -= 1;
+            }
+        }
+    }
+    // Allocate names in mechanic order, independent of Tarjan traversal order.
+    for u in 0..n {
+        if component[u].is_some() {
+            let r = root(&mut parents, u);
+            let zone = *zones[r].get_or_insert_with(|| {
+                seeds.push((u, g.nodes[u].name.clone()));
+                seeds.len() - 1
+            });
+            zones[u] = Some(zone);
+        }
+    }
+    zones
+}
+
 fn compute_flow_attribution(
     g: &FactoryGraph,
-    seeds: &[(usize, String)],
+    seed_zones: &[Option<usize>],
+    k: usize,
     peeled_boundary: &HashSet<usize>,
 ) -> Vec<Vec<f64>> {
     let n = g.nodes.len();
-    let k = seeds.len();
     let mut p = vec![vec![0.0f64; k]; n];
-
-    let seed_map: HashMap<usize, usize> = seeds
-        .iter()
-        .enumerate()
-        .map(|(z, &(id, _))| {
-            p[id][z] = 1.0;
-            (id, z)
-        })
-        .collect();
+    for (u, &zone) in seed_zones.iter().enumerate() {
+        if let Some(z) = zone {
+            p[u][z] = 1.0;
+        }
+    }
 
     let mut out_edges: Vec<Vec<&FlowEdge>> = vec![Vec::new(); n];
     for e in &g.edges {
@@ -693,9 +778,7 @@ fn compute_flow_attribution(
     for _ in 0..30 {
         let mut max_diff = 0.0f64;
         for &u in &order {
-            if seed_map.contains_key(&u)
-                || g.nodes[u].is_target_sink
-                || peeled_boundary.contains(&u)
+            if seed_zones[u].is_some() || g.nodes[u].is_target_sink || peeled_boundary.contains(&u)
             {
                 continue;
             }
@@ -703,7 +786,7 @@ fn compute_flow_attribution(
                 .iter()
                 .filter(|e| {
                     (!g.nodes[e.to].is_target_sink && !peeled_boundary.contains(&e.to))
-                        || seed_map.contains_key(&e.to)
+                        || seed_zones[e.to].is_some()
                 })
                 .map(|e| e.logistics_weight)
                 .sum();
@@ -713,7 +796,7 @@ fn compute_flow_attribution(
             let mut next_p = vec![0.0f64; k];
             for e in &out_edges[u] {
                 if (g.nodes[e.to].is_target_sink || peeled_boundary.contains(&e.to))
-                    && !seed_map.contains_key(&e.to)
+                    && seed_zones[e.to].is_none()
                 {
                     continue;
                 }
@@ -885,28 +968,19 @@ fn evaluate_plan(
     )
 }
 
-/// FAFP-NS 主入口（支持部分子集分裂 + 尺度不变取整惩罚 + Tarjan SCC 闭环保护）。
+/// 按需求归属进行 FAFP-NS 分区。小环整体归区，大型强连通分量按物流权重细分。
 pub fn fafp_ns_partition(
     g: &FactoryGraph,
     cfg: &SplitCostConfig,
     allow_splitting: bool,
 ) -> PartitionResult {
     let sccs = g.tarjan_sccs();
-    let mut node_to_cyclic_scc: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut cyclic_scc_count = 0usize;
-    for scc in &sccs {
-        if scc.len() > 1 {
-            cyclic_scc_count += 1;
-            for &u in scc {
-                node_to_cyclic_scc.insert(u, scc.clone());
-            }
-        }
-    }
-
-    let (seeds, peeled_boundary) = discover_zone_seeds(g);
+    let cyclic_scc_count = sccs.iter().filter(|scc| scc.len() > 1).count();
+    let (mut seeds, mut peeled_boundary) = discover_zone_seeds(g);
+    let seed_zones = refine_cycle_seeds(g, &sccs, &mut seeds, &mut peeled_boundary);
     let k = seeds.len();
     let zone_names: Vec<String> = seeds.iter().map(|(_, name)| name.clone()).collect();
-    let attr = compute_flow_attribution(g, &seeds, &peeled_boundary);
+    let attr = compute_flow_attribution(g, &seed_zones, k, &peeled_boundary);
     if k == 0 {
         return PartitionResult {
             zone_names,
@@ -941,15 +1015,18 @@ pub fn fafp_ns_partition(
             placements[u] = NodePlacement::Boundary;
             continue;
         }
-        let best_z = (0..k)
-            .max_by(|&a, &b| attr[u][a].partial_cmp(&attr[u][b]).unwrap())
-            .unwrap_or(0);
-        placements[u] = NodePlacement::SingleZone(best_z);
+        let best_z = seed_zones[u].or_else(|| {
+            (0..k)
+                .filter(|&z| attr[u][z] > 0.0)
+                .max_by(|&a, &b| attr[u][a].total_cmp(&attr[u][b]))
+        });
+        placements[u] = best_z.map_or(NodePlacement::SharedUtility, NodePlacement::SingleZone);
     }
 
-    // 锁定闭环 SCC 的统一归属
+    let mut locked = vec![false; n];
+    // Small feedback loops retain the original whole-component assignment.
     for scc in &sccs {
-        if scc.len() > 1 {
+        if (2..MIN_REGIONAL_CYCLE).contains(&scc.len()) {
             let mut sum_attr = vec![0.0f64; k];
             for &u in scc {
                 for z in 0..k {
@@ -957,11 +1034,13 @@ pub fn fafp_ns_partition(
                 }
             }
             let best_z = (0..k)
-                .max_by(|&a, &b| sum_attr[a].partial_cmp(&sum_attr[b]).unwrap())
-                .unwrap_or(0);
+                .filter(|&z| sum_attr[z] > 0.0)
+                .max_by(|&a, &b| sum_attr[a].total_cmp(&sum_attr[b]));
             for &u in scc {
+                locked[u] = true;
                 if !peeled_boundary.contains(&u) {
-                    placements[u] = NodePlacement::SingleZone(best_z);
+                    placements[u] =
+                        best_z.map_or(NodePlacement::SharedUtility, NodePlacement::SingleZone);
                 }
             }
         }
@@ -976,7 +1055,9 @@ pub fn fafp_ns_partition(
         }
     }
 
-    let seed_set: HashSet<usize> = seeds.iter().map(|&(id, _)| id).collect();
+    for (u, zone) in seed_zones.iter().enumerate() {
+        locked[u] |= zone.is_some();
+    }
     let mut cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
 
     for _ in 0..25 {
@@ -986,14 +1067,16 @@ pub fn fafp_ns_partition(
             if g.nodes[u].is_external_source
                 || g.nodes[u].is_target_sink
                 || peeled_boundary.contains(&u)
-                || seed_set.contains(&u)
-                || node_to_cyclic_scc.contains_key(&u)
+                || locked[u]
             {
                 continue;
             }
             let ranked = ranked_active_zones(&attr[u]);
             if ranked.len() <= 1 {
-                let target = NodePlacement::SingleZone(ranked.first().copied().unwrap_or(0));
+                let target = ranked
+                    .first()
+                    .copied()
+                    .map_or(NodePlacement::SharedUtility, NodePlacement::SingleZone);
                 if placements[u] != target {
                     placements[u] = target;
                     cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
@@ -1042,8 +1125,7 @@ pub fn fafp_ns_partition(
                 for &v in &out_neighbors[u] {
                     if !g.nodes[v].is_target_sink
                         && !peeled_boundary.contains(&v)
-                        && !seed_set.contains(&v)
-                        && !node_to_cyclic_scc.contains_key(&v)
+                        && !locked[v]
                         && placements[v] != NodePlacement::SharedUtility
                         && in_neighbors[v]
                             .iter()
@@ -1069,8 +1151,7 @@ pub fn fafp_ns_partition(
                 if g.nodes[u].is_external_source
                     || g.nodes[u].is_target_sink
                     || peeled_boundary.contains(&u)
-                    || seed_set.contains(&u)
-                    || node_to_cyclic_scc.contains_key(&u)
+                    || locked[u]
                     || matches!(placements[u], NodePlacement::SplitAcrossZones { .. })
                 {
                     continue;
@@ -1082,8 +1163,7 @@ pub fn fafp_ns_partition(
                 let mut chain = vec![u];
                 for &p in &in_neighbors[u] {
                     if g.nodes[p].distinct_outputs == 1
-                        && !seed_set.contains(&p)
-                        && !node_to_cyclic_scc.contains_key(&p)
+                        && !locked[p]
                         && ranked_active_zones(&attr[p]).len() > 1
                     {
                         chain.push(p);

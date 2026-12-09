@@ -122,6 +122,7 @@ fn ten_inputs_share_five_belts_in_a_close_packed_row() {
         let (bp, layout) = generate_main_bus_blueprint(&plan, &reg, &opt).unwrap();
         let check = crate::verify::verify_layout(&bp, &opt, Some((&plan, &layout)), Some(&reg), None);
         assert!(check.passed, "{check:?}");
+        assert_eq!(layout.mixed_belt_inputs.len(), 5);
         crate::topology::assert_paired_feeds(&bp, &layout, &plan, &reg, &opt);
         let mut rows: Vec<_> = bp
             .entities
@@ -636,15 +637,16 @@ fn compaction_shrinks_two_branch_bus_and_rejects_transport_mutations() {
     )
     .unwrap();
     let (reference, _) = crate::layout::reference_layout(&output.plan, &ports, &opt).unwrap();
+    let (compact, _) = generate_main_bus_blueprint(&output.plan, &ports, &opt).unwrap();
     let same = |a: &Blueprint, b: &Blueprint| compare_topology(a, b, &output.plan, &ports, &opt);
     let width = |b| {
         let (l, _, r, _) = blueprint_bounds(b, &output.plan, &opt).unwrap();
         r - l + 1
     };
-    assert!(width(&output.blueprint) < width(&reference));
+    assert!(width(&compact) < width(&reference));
     assert!(output.verification.passed, "{:?}", output.verification);
-    assert!(same(&reference, &output.blueprint).is_ok());
-    let mut wrong = output.blueprint.clone();
+    assert!(same(&reference, &compact).is_ok());
+    let mut wrong = compact;
     let splitter = wrong
         .entities
         .iter_mut()
@@ -1788,4 +1790,43 @@ fn minimal_single_mechanic_suite() {
             c.label, bw, c.max_width, w, h
         );
     }
+}
+
+#[test]
+fn mixed_branch_belt_reserves_each_side_for_its_ingredient() {
+    let ports = load_registry();
+    let options = LayoutOptions::default();
+    let plan = many_plan(3, 5);
+    let (bp, mut report) = crate::layout::generate_rows(
+        &plan,
+        &ports,
+        &options,
+        crate::layout::RowPacking::AdjacentWithMixedBelts,
+    )
+    .unwrap();
+    let errors = crate::topology::verify_item_transport(&bp, &plan, &report, &ports, &options);
+    assert!(errors.is_empty(), "{errors:?}");
+    let pair = report.mixed_belt_inputs.values_mut().next().unwrap();
+    assert_eq!(pair.left, "in-00");
+    assert_eq!(pair.right, "in-01");
+    std::mem::swap(&mut pair.left, &mut pair.right);
+    let errors = crate::topology::verify_item_transport(&bp, &plan, &report, &ports, &options);
+    assert!(
+        errors.iter().any(|s| s.contains("lane reserved for")),
+        "{errors:?}"
+    );
+
+    use crate::belt_lanes::{BeltLanes, LaneFlow};
+    let demand = BeltLanes {
+        left: LaneFlow {
+            item: "iron",
+            rate: 16.0,
+        },
+        right: LaneFlow {
+            item: "copper",
+            rate: 1.0,
+        },
+    };
+    assert!(!demand.fits(30.0));
+    assert!(demand.fits(60.0));
 }

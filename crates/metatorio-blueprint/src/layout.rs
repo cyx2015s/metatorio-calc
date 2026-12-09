@@ -203,6 +203,9 @@ pub struct LayoutReport {
     pub total_poles: usize,
     pub total_wires: usize,
     pub bus_item_lanes: Vec<BusLaneSummary>,
+    /// Opposing side-loads at branch inputs, keyed by the physical merge belt ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mixed_belt_inputs: BTreeMap<u32, BeltLanes<String>>,
     pub bus_fluid_lanes: Vec<FluidLaneSummary>,
     pub branch_layouts: Vec<BranchLayoutSummary>,
     pub bounding_box: (i32, i32, i32, i32),
@@ -264,6 +267,7 @@ pub struct BranchLayoutSummary {
 
 #[path = "item_routing.rs"]
 mod item_routing;
+use crate::belt_lanes::{BeltLanes, LaneFlow};
 use item_routing::{FluidPin, ItemPort, ItemRouter, LaneSharePort};
 #[path = "many_inputs.rs"]
 pub(crate) mod many_inputs;
@@ -629,8 +633,80 @@ pub fn generate_main_bus_blueprint(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
-    let (bp, report) = reference_layout_inner(plan, fluid_ports, options)?;
-    Ok(crate::compact::optimize(bp, report, plan, fluid_ports, options))
+    generate_rows(plan, fluid_ports, options, RowPacking::Spaced)
+}
+
+fn west_lane_flows(branch: &BranchSpec) -> Option<BeltLanes<LaneFlow<'_>>> {
+    let [(left, left_rate), (right, right_rate), ..] = branch.item_inputs.as_slice() else {
+        return None;
+    };
+    Some(BeltLanes {
+        left: LaneFlow {
+            item: left,
+            rate: *left_rate,
+        },
+        right: LaneFlow {
+            item: right,
+            rate: *right_rate,
+        },
+    })
+}
+
+pub(crate) fn can_pack_machine_rows(branch: &BranchSpec) -> bool {
+    branch.machine_count > 1
+        && branch.footprint.1 >= 3
+        && branch.beacon.is_none()
+        && branch.fluid_inputs.is_empty()
+        && branch.fluid_outputs.is_empty()
+        && !branch.is_spoil_buffer
+        && !branch.is_direct_drop
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowPacking {
+    Spaced,
+    Adjacent,
+    AdjacentWithMixedBelts,
+}
+
+fn can_share_west_belt(branch: &BranchSpec, belt_rate: f64) -> bool {
+    can_pack_machine_rows(branch)
+        && (3..=4).contains(&branch.item_inputs.len())
+        && branch.catalyst_items.is_empty()
+        && west_lane_flows(branch).is_some_and(|flows| flows.fits(belt_rate))
+}
+
+pub(crate) fn packing_candidates(
+    plan: &BusPlan,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> impl Iterator<Item = RowPacking> {
+    let belt_rate = options.effective_belt_spec().items_per_sec;
+    let adjacent = plan.branches.iter().any(can_pack_machine_rows);
+    let mixed = fluid_ports.arm(2, &options.long_inserter_name).is_some()
+        && plan.branches.iter().any(|b| can_share_west_belt(b, belt_rate));
+    [
+        adjacent.then_some(RowPacking::Adjacent),
+        mixed.then_some(RowPacking::AdjacentWithMixedBelts),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub(crate) fn generate_rows(
+    plan: &BusPlan,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    packing: RowPacking,
+) -> Result<(Blueprint, LayoutReport), LayoutError> {
+    let (bp, report) = reference_layout_inner(plan, fluid_ports, options, packing)?;
+    Ok(crate::compact::optimize(
+        bp,
+        report,
+        plan,
+        fluid_ports,
+        options,
+    ))
 }
 
 #[cfg(test)]
@@ -639,17 +715,18 @@ pub(crate) fn reference_layout(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
-    reference_layout_inner(plan, fluid_ports, options)
+    reference_layout_inner(plan, fluid_ports, options, RowPacking::Spaced)
 }
 
 fn reference_layout_inner(
     plan: &BusPlan,
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
+    packing: RowPacking,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
     let mut channel_heights = BTreeMap::new();
     loop {
-        match layout_with_channels(plan, fluid_ports, options, &channel_heights) {
+        match layout_with_channels(plan, fluid_ports, options, &channel_heights, packing) {
             Err(LayoutError::RoutingChannel { branch, height })
                 if channel_heights
                     .get(&branch)
@@ -667,6 +744,7 @@ fn layout_with_channels(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
     channel_heights: &BTreeMap<usize, i32>,
+    packing: RowPacking,
 ) -> Result<(Blueprint, LayoutReport), LayoutError> {
     let mut grid = GridBuilder::new();
     let belt_spec = options.effective_belt_spec();
@@ -724,6 +802,7 @@ fn layout_with_channels(
         y_branch_top: i32,
     }
     let mut prev_east_beacon: Option<PrevEastBeaconCol> = None;
+    let mut mixed_belt_inputs = BTreeMap::new();
     let mut branch_summaries: Vec<BranchLayoutSummary> = Vec::new();
     let mut total_machines = 0usize;
     let mut total_beacons = 0usize;
@@ -754,12 +833,19 @@ fn layout_with_channels(
             };
         let fast_arm = fluid_ports.arm(1, "bulk-inserter").unwrap_or(short_arm);
         let (mw, mh) = branch.footprint;
+        let close_packed = packing != RowPacking::Spaced && can_pack_machine_rows(branch);
         let is_direct_drop = branch.is_direct_drop;
         let has_beacon = branch.beacon.is_some();
         let west_inputs_count = branch.item_inputs.len().min(2);
         let east_inputs_count = branch.item_inputs.len().saturating_sub(2).min(2);
 
-        let lane_share_west = (has_beacon || long_arm.is_none()) && west_inputs_count >= 2;
+        // A three/four-input column can free its outer west belt by putting
+        // its first two ingredients on opposite sides of the inner belt.
+        let compact_pair = packing == RowPacking::AdjacentWithMixedBelts
+            && !use_paired_feeds
+            && can_share_west_belt(branch, belt_spec.items_per_sec);
+        let lane_share_west =
+            (compact_pair || has_beacon || long_arm.is_none()) && west_inputs_count >= 2;
         let west_belt_count = if use_paired_feeds && has_beacon {
             1
         } else if use_paired_feeds {
@@ -832,7 +918,7 @@ fn layout_with_channels(
             let n_machines = branch.machine_count;
             let left_n = (n_machines + 1) / 2;
             let right_n = n_machines / 2;
-            let dr_gap = if dr_north_cnt > 0 && dr_south_cnt > 0 {
+            let dr_gap = if close_packed { 0 } else if dr_north_cnt > 0 && dr_south_cnt > 0 {
                 dr_north_cnt + dr_south_cnt + 1
             } else {
                 (dr_north_cnt + dr_south_cnt).max(1)
@@ -1378,7 +1464,7 @@ fn layout_with_channels(
             }
             for m_idx in 0..left_n {
                 let my = y_branch_top + (m_idx as i32) * machine_pitch;
-                let pole_y = if has_fluids { my + mh - 1 } else { my + mh };
+                let pole_y = if has_fluids || close_packed { my + mh - 1 } else { my + mh };
                 place_pole_safe(&mut grid, x_west_ins, pole_y);
                 place_pole_safe(&mut grid, x_east_ins, pole_y);
                 if is_direct_drop {
@@ -1423,7 +1509,7 @@ fn layout_with_channels(
                 }
             }
         }
-        let machine_gap = if north_port_count > 0 && south_port_count > 0 { north_port_count + south_port_count + 1 } else { (north_port_count + south_port_count).max(1) };
+        let machine_gap = if close_packed { 0 } else if north_port_count > 0 && south_port_count > 0 { north_port_count + south_port_count + 1 } else { (north_port_count + south_port_count).max(1) };
         let geometry = if let Some(b) = &branch.beacon {
             let gap = if has_fluids || mh < 3 { machine_gap } else { 0 };
             // Older serialized bus plans carry only the vanilla tower count and share.
@@ -1639,15 +1725,10 @@ fn layout_with_channels(
             // Collect solid item terminals (inputs, lane-shared opposing T-merges, paired feeds, single output).
             if !use_paired_feeds {
                 if lane_share_west {
-                    if let (Some((item0, rate0)), Some((item1, rate1))) =
-                        (branch.item_inputs.first(), branch.item_inputs.get(1))
-                    {
+                    if let Some(lanes) = west_lane_flows(branch) {
                         lane_shares.push(LaneSharePort {
                             shared_x: x_west_near_belt,
-                            west_item: item1,
-                            west_rate: *rate1,
-                            east_item: item0,
-                            east_rate: *rate0,
+                            lanes,
                         });
                     }
                 } else {
@@ -1667,16 +1748,8 @@ fn layout_with_channels(
                     }
                 }
 
-                if let (Some((item2, rate2)), Some((item3, rate3))) =
-                    (branch.item_inputs.get(2), branch.item_inputs.get(3))
-                {
-                    lane_shares.push(LaneSharePort {
-                        shared_x: x_east_far_belt + 1,
-                        west_item: item2,
-                        west_rate: *rate2,
-                        east_item: item3,
-                        east_rate: *rate3,
-                    });
+                if let [_, _, west, east, ..] = branch.item_inputs.as_slice() {
+                    lane_shares.push(LaneSharePort::southbound(x_east_far_belt + 1, west, east));
                 } else if let Some((item2, rate2)) = branch.item_inputs.get(2) {
                     ports.push(ItemPort {
                         item: item2,
@@ -1797,6 +1870,9 @@ fn layout_with_channels(
         };
 
         let y_entry_top = seg.y_bot + 1;
+        for port in &lane_shares {
+            port.record(seg.y_bot, &grid, belt_spec.items_per_sec, &mut mixed_belt_inputs)?;
+        }
         let y_branch_top = shared_y_branch_top.unwrap_or(y_entry_top + top_clearance);
         let y_branch_bottom = y_branch_top + (n_machines as i32) * machine_pitch;
         let x_branch_end = seg.x_right.max(branch_body_right);
@@ -2162,6 +2238,9 @@ fn layout_with_channels(
                 fast_arm,
                 row_arm,
             )?;
+            for port in feeds.shared_inputs(branch) {
+                port.record(y_entry_top + 1, &grid, belt_spec.items_per_sec, &mut mixed_belt_inputs)?;
+            }
         }
 
         // 5. Place fluid manifolds starting directly at `y_entry_top` + connect machine fluid ports!
@@ -2448,6 +2527,7 @@ fn layout_with_channels(
         total_poles,
         total_wires,
         bus_item_lanes,
+        mixed_belt_inputs,
         bus_fluid_lanes,
         branch_layouts: branch_summaries,
         compaction: None,

@@ -64,6 +64,8 @@ struct Port(u32, u16);
 const UNDERGROUND_BELT_PORT: u16 = 8;
 const INSERTER_CONTACT: u16 = 16;
 const RECYCLER_CHUTE: u16 = 32;
+#[path = "transport_lanes.rs"]
+mod transport_lanes;
 type Edge = (Port, Port);
 #[derive(Default)]
 struct Graph {
@@ -398,6 +400,7 @@ fn item_matches(item: &str, name: &str, quality: Option<&str>) -> bool {
 
 #[derive(Default)]
 struct ItemTerminals {
+    assigned_lanes: Vec<transport_lanes::Point>,
     sources: Vec<u32>,
     producers: Vec<u32>,
     consumers: Vec<u32>,
@@ -531,6 +534,16 @@ pub(crate) fn verify_item_transport(
         }
     }
 
+    for (&id, pair) in &layout.mixed_belt_inputs {
+        for side in crate::belt_lanes::BeltSide::BOTH {
+            items
+                .entry(pair.get(side))
+                .or_default()
+                .assigned_lanes
+                .push(transport_lanes::Point(id, Some(side)));
+        }
+    }
+
     for &item in &exported {
         if items.get(item).is_none_or(|terminals| terminals.exports.is_empty()) {
             errors.push(format!("missing bus export for {item}"));
@@ -563,16 +576,12 @@ pub(crate) fn verify_item_transport(
         }
     }
 
-    let mut outgoing = HashMap::<u32, Vec<Edge>>::new();
-    let mut incoming = HashMap::<u32, Vec<Edge>>::new();
-    for &(from, to) in &network.belts.edges {
-        outgoing.entry(from.0).or_default().push((from, to));
-        incoming.entry(to.0).or_default().push((from, to));
-    }
+    let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec);
     for (item, terminals) in items {
         let allows = |from: Port, to: Port| {
             let emitter = by_id[&from.0];
-            if let Some(filter) = &emitter.filter
+            if from.1 < 2
+                && let Some(filter) = &emitter.filter
                 && let Some(priority) = emitter.output_priority.as_deref()
                 && matches!(priority, "left" | "right")
             {
@@ -598,12 +607,16 @@ pub(crate) fn verify_item_transport(
         } else {
             terminals.sources.as_slice()
         };
-        let mut queue: VecDeque<_> = inputs.iter().chain(&terminals.producers).copied().collect();
+        let mut queue: VecDeque<_> = inputs
+            .iter()
+            .chain(&terminals.producers)
+            .flat_map(|&id| lanes.points(id))
+            .collect();
         while let Some(id) = queue.pop_front() {
             if !forward.insert(id) {
                 continue;
             }
-            for &(from, to) in outgoing.get(&id).into_iter().flatten() {
+            for &(next, (from, to)) in lanes.outgoing.get(&id).into_iter().flatten() {
                 if !allows(from, to) {
                     continue;
                 }
@@ -642,12 +655,29 @@ pub(crate) fn verify_item_transport(
                         errors.push(format!("{item} can enter the {first} bus at #{}", to.0));
                     }
                 }
-                queue.push_back(to.0);
+                if let Some(side) = next.1
+                    && let Some(pair) = layout.mixed_belt_inputs.get(&next.0)
+                    && pair.get(side) != item
+                {
+                    errors.push(format!(
+                        "{item} enters {side:?} lane reserved for {} at #{}",
+                        pair.get(side), next.0
+                    ));
+                }
+                queue.push_back(next);
+            }
+        }
+        for point in terminals.assigned_lanes {
+            if !forward.contains(&point) {
+                errors.push(format!(
+                    "{item} cannot reach its assigned {:?} lane at #{}",
+                    point.1.unwrap(), point.0
+                ));
             }
         }
         if verify_sandbox_feeds {
             for &id in &terminals.sources {
-                if !forward.contains(&id) {
+                if !lanes.points(id).any(|p| forward.contains(&p)) {
                     errors.push(format!("sandbox feed for {item} cannot reach bus input #{id}"));
                 }
             }
@@ -661,7 +691,7 @@ pub(crate) fn verify_item_transport(
             }
         }
         for &id in &terminals.exports {
-            if !forward.contains(&id) {
+            if !lanes.points(id).any(|p| forward.contains(&p)) {
                 errors.push(format!("{item} cannot reach its bus export #{}", id));
             }
         }
@@ -672,20 +702,20 @@ pub(crate) fn verify_item_transport(
             .consumers
             .iter()
             .chain(&terminals.exports)
-            .copied()
+            .flat_map(|&id| lanes.points(id))
             .collect();
         while let Some(id) = queue.pop_front() {
             if !backward.insert(id) {
                 continue;
             }
-            for &(from, to) in incoming.get(&id).into_iter().flatten() {
+            for &(prev, (from, to)) in lanes.incoming.get(&id).into_iter().flatten() {
                 if !allows(from, to) {
                     continue;
                 }
                 if machines.contains_key(&from.0) {
                     supplied.insert(from.0);
                 } else {
-                    queue.push_back(from.0);
+                    queue.push_back(prev);
                 }
             }
         }

@@ -313,7 +313,7 @@ pub fn build_optimized_bus_tracks(
         let peak_west = cuts.iter().copied().fold(peak_feedback, |acc, v| acc.max(-v));
         // Externally fed items use both lanes (full belt_speed); internally produced items
         // unload from branch inserters onto a single belt lane (0.5 * belt_speed effective cap).
-        let eff_belt_cap = if ext > 1e-6 { belt_speed } else { belt_speed * 0.5 };
+        let eff_belt_cap = crate::belt_lanes::bus_band_capacity(belt_speed, ext > 1e-6);
         let east_lanes = if peak_east > 1e-6 {
             (peak_east / eff_belt_cap).ceil().max(1.0) as usize
         } else {

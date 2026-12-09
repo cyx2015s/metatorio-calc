@@ -339,7 +339,6 @@ pub(crate) fn verify_layout(
             continue;
         }
         let dir = crate::topology::dir(e);
-        let (dx, dy) = dir.delta();
         let (tx, ty, _, _) = entity_top_left(e);
         let partner = crate::topology::underground_partner(e, (tx, ty), spec.max_underground_span(), |tile| {
             tile_map.get(&tile).map(|&idx| &bp.entities[idx])
@@ -351,37 +350,6 @@ pub(crate) fn verify_layout(
                 "#{} ({}) input at ({tx},{ty}) dir={dir:?} has no matching output",
                 e.entity_number, e.name
             ));
-        }
-        // Side-loading check: an underground-belt input hood blocks one lane if fed perpendicularly
-        // without an aligned rear belt feeding straight into it.
-        let back_aligned = tile_map.get(&(tx - dx, ty - dy)).is_some_and(|&idx| {
-            let b = &bp.entities[idx];
-            (b.name.ends_with("transport-belt")
-                || (b.name.ends_with("underground-belt") && b.io_type.as_deref() == Some("output"))
-                || b.name.ends_with("splitter"))
-                && b.direction.and_then(Direction::from_u8).unwrap_or(Direction::North) == dir
-        });
-        if !back_aligned {
-            for &side_dir in &[Direction::North, Direction::East, Direction::South, Direction::West] {
-                if side_dir == dir || side_dir == dir.opposite() {
-                    continue;
-                }
-                let (sdx, sdy) = side_dir.delta();
-                if let Some(&idx) = tile_map.get(&(tx - sdx, ty - sdy)) {
-                    let nb = &bp.entities[idx];
-                    let nb_dir = nb.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
-                    let is_feeder = nb.name.ends_with("transport-belt")
-                        || nb.name.ends_with("splitter")
-                        || (nb.name.ends_with("underground-belt")
-                            && nb.io_type.as_deref() == Some("output"));
-                    if is_feeder && nb_dir == side_dir {
-                        unpaired_undergrounds.push(format!(
-                            "side-loaded #{} ({}) at ({tx},{ty}) dir={dir:?} from ({},{}) {side_dir:?}",
-                            e.entity_number, e.name, tx - sdx, ty - sdy
-                        ));
-                    }
-                }
-            }
         }
     }
 

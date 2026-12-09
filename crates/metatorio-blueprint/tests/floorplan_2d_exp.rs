@@ -15,6 +15,7 @@ use metatorio_blueprint::floorplan::{
 };
 use metatorio_blueprint::{
     FluidPortRegistry, LayoutOptions, build_clustered_factory_blueprint, build_factory_blueprint,
+    extract_bus_plan, generate_main_bus_blueprint,
 };
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
@@ -178,6 +179,25 @@ fn exp_six_science_height_stratified_2d_floorplan() {
             .unwrap();
     let (fw, fh, f_fill) = blueprint_fill_metrics(&flat_bp);
     let flat_area = fw * fh;
+    // Compare against a fully routed throughput-only plan for the identical solve.
+    let original = extract_bus_plan(
+        factory,
+        &solve_res.status,
+        &store,
+        &ports,
+        &game,
+        options.effective_belt_spec().items_per_sec,
+    )
+    .unwrap();
+    let (_, original_layout) = generate_main_bus_blueprint(&original, &ports, &options).unwrap();
+    let (left, top, right, bottom) = original_layout.bounding_box;
+    assert!(flat_bp.verification.passed);
+    assert!(flat_area < (right - left + 1) * (bottom - top + 1));
+    assert_eq!(
+        original_layout.total_machines,
+        flat_bp.layout_report.total_machines
+    );
+    assert_eq!(original.target_outputs, flat_bp.plan.target_outputs);
     let (export, comparison) = build_clustered_factory_blueprint(
         factory,
         &solve_res.status,

@@ -1,5 +1,6 @@
 //! Factorio 2.1 Main Bus blueprint generator for `metatorio-calc`.
 
+pub mod belt_lanes;
 mod belt_routing;
 pub mod bus_fabric;
 pub mod bus_opt;
@@ -45,6 +46,13 @@ pub struct GeneratedBlueprint {
     pub verification: VerificationReport,
 }
 
+impl LayoutReport {
+    fn area(&self) -> i64 {
+        let (x0, y0, x1, y1) = self.bounding_box;
+        (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClusteredLayoutComparison {
     pub baseline_area: Option<i64>,
@@ -88,16 +96,12 @@ pub fn build_clustered_factory_blueprint(
             finish_blueprint(plan, store, fluid_ports, options).ok()
         });
 
-    fn area(bp: &GeneratedBlueprint) -> i64 {
-        let (x0, y0, x1, y1) = bp.layout_report.bounding_box;
-        (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1)
-    }
     let weighted_area = |bp: &GeneratedBlueprint| {
-        i128::from(area(bp)) * i128::from(bp.verification.max_pipe_extent.max(1))
+        i128::from(bp.layout_report.area()) * i128::from(bp.verification.max_pipe_extent.max(1))
     };
     let mut comparison = ClusteredLayoutComparison {
-        baseline_area: baseline.as_ref().ok().map(area),
-        candidate_area: candidate.as_ref().map(area),
+        baseline_area: baseline.as_ref().ok().map(|bp| bp.layout_report.area()),
+        candidate_area: candidate.as_ref().map(|bp| bp.layout_report.area()),
         baseline_pipe_extent: baseline
             .as_ref()
             .ok()
@@ -110,7 +114,8 @@ pub fn build_clustered_factory_blueprint(
         && candidate.verification.passed
         && !baseline.as_ref().is_ok_and(|bp| {
             bp.verification.passed
-                && (area(bp) <= area(&candidate) || weighted_area(bp) <= weighted_area(&candidate))
+                && (bp.layout_report.area() <= candidate.layout_report.area()
+                    || weighted_area(bp) <= weighted_area(&candidate))
         })
     {
         comparison.used_candidate = true;
@@ -165,27 +170,20 @@ fn finish_blueprint(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
-    let (mut blueprint, mut layout_report) =
-        generate_main_bus_blueprint(&plan, fluid_ports, options)
-            .map_err(BlueprintPipelineError::Layout)?;
-    if options.include_port_labels || options.include_sandbox_io {
-        let catalog = LogisticsCatalog::from_store(store, fluid_ports, None);
-        sandbox_io::attach_port_helpers(
-            &mut blueprint,
-            &mut layout_report,
-            &plan,
-            store,
-            Some(&catalog),
-            options,
-        );
+    let (blueprint, report) = generate_main_bus_blueprint(&plan, fluid_ports, options)
+        .map_err(BlueprintPipelineError::Layout)?;
+    let (mut blueprint, mut layout_report, mut verification) =
+        finish_layout(blueprint, report, &plan, store, fluid_ports, options);
+    for packing in layout::packing_candidates(&plan, fluid_ports, options) {
+        let Ok((packed, report)) = layout::generate_rows(&plan, fluid_ports, options, packing) else {
+            continue;
+        };
+        let (packed, report, check) =
+            finish_layout(packed, report, &plan, store, fluid_ports, options);
+        if check.passed && (!verification.passed || report.area() < layout_report.area()) {
+            (blueprint, layout_report, verification) = (packed, report, check);
+        }
     }
-    let verification = verify::verify_layout(
-        &blueprint,
-        options,
-        Some((&plan, &layout_report)),
-        Some(fluid_ports),
-        Some(store),
-    );
     let blueprint_string =
         encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
     Ok(GeneratedBlueprint {
@@ -195,6 +193,35 @@ fn finish_blueprint(
         layout_report,
         verification,
     })
+}
+
+fn finish_layout(
+    mut blueprint: Blueprint,
+    mut layout_report: LayoutReport,
+    plan: &BusPlan,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> (Blueprint, LayoutReport, VerificationReport) {
+    if options.include_port_labels || options.include_sandbox_io {
+        let catalog = LogisticsCatalog::from_store(store, fluid_ports, None);
+        sandbox_io::attach_port_helpers(
+            &mut blueprint,
+            &mut layout_report,
+            plan,
+            store,
+            Some(&catalog),
+            options,
+        );
+    }
+    let verification = verify::verify_layout(
+        &blueprint,
+        options,
+        Some((plan, &layout_report)),
+        Some(fluid_ports),
+        Some(store),
+    );
+    (blueprint, layout_report, verification)
 }
 
 #[cfg(test)]

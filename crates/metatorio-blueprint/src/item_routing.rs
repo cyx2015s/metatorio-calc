@@ -6,6 +6,7 @@
 //! search via `segment_router::solve_unified_segment`, and commits all belts, splitters, and pipes
 //! with ZERO rigid staircase fallback.
 
+use crate::belt_lanes::{BeltLanes, LaneFlow};
 use super::{BeltSpec, BusFabric, BusTrack, Direction, GridBuilder, LayoutError};
 use crate::pathfinder::{
     FreeDualInputSpec, FreeTwoTrackPortSpec, PartitionBusTrackSpec,
@@ -25,10 +26,55 @@ pub(super) struct ItemPort<'a> {
 
 pub(super) struct LaneSharePort<'a> {
     pub shared_x: i32,
-    pub west_item: &'a str,
-    pub west_rate: f64,
-    pub east_item: &'a str,
-    pub east_rate: f64,
+    /// Southbound branch stem: east feed enters its left lane.
+    pub lanes: BeltLanes<LaneFlow<'a>>,
+}
+
+impl<'a> LaneSharePort<'a> {
+    pub fn southbound(shared_x: i32, west: &'a (String, f64), east: &'a (String, f64)) -> Self {
+        Self {
+            shared_x,
+            lanes: BeltLanes {
+                left: LaneFlow {
+                    item: &east.0,
+                    rate: east.1,
+                },
+                right: LaneFlow {
+                    item: &west.0,
+                    rate: west.1,
+                },
+            },
+        }
+    }
+
+    pub fn record(
+        &self,
+        y: i32,
+        grid: &GridBuilder,
+        belt_rate: f64,
+        inputs: &mut BTreeMap<u32, BeltLanes<String>>,
+    ) -> Result<(), LayoutError> {
+        if !self.lanes.fits(belt_rate) {
+            return Err(LayoutError::ItemTrackCapacity(format!(
+                "{} / {} at ({}, {y})",
+                self.lanes.left.item, self.lanes.right.item, self.shared_x
+            )));
+        }
+        let belt = grid.entity_at(self.shared_x, y).ok_or_else(|| {
+            LayoutError::ItemTrackCapacity(format!(
+                "missing shared input belt at ({}, {y})",
+                self.shared_x
+            ))
+        })?;
+        inputs.insert(
+            belt.entity_number,
+            BeltLanes {
+                left: self.lanes.left.item.to_owned(),
+                right: self.lanes.right.item.to_owned(),
+            },
+        );
+        Ok(())
+    }
 }
 
 pub(super) struct FluidPin {
@@ -147,11 +193,10 @@ impl<'a> ItemRouter<'a> {
         let (lo, hi) = (before.min(*net), before.max(*net));
         let mut chosen = Vec::new();
         let mut covered = 0.0;
-        let cap = if self.external_items.contains(port.item) {
-            self.capacity
-        } else {
-            self.capacity * 0.5
-        };
+        let cap = crate::belt_lanes::bus_band_capacity(
+            self.capacity,
+            self.external_items.contains(port.item),
+        );
         for (dir, start, end) in [(Direction::West, -hi, -lo), (Direction::East, lo, hi)] {
             for (i, &track) in tracks.iter().filter(|t| t.dir() == dir).enumerate() {
                 let low = i as f64 * cap;
@@ -300,13 +345,13 @@ impl<'a> ItemRouter<'a> {
         let mut resolved_shares: Vec<(i32, Vec<&BusTrack>, Vec<&BusTrack>)> = Vec::new();
         for ls in lane_shares {
             let pw = ItemPort {
-                item: ls.west_item,
-                rate: -ls.west_rate,
+                item: ls.lanes.right.item,
+                rate: -ls.lanes.right.rate,
                 x: ls.shared_x - 1,
             };
             let pe = ItemPort {
-                item: ls.east_item,
-                rate: -ls.east_rate,
+                item: ls.lanes.left.item,
+                rate: -ls.lanes.left.rate,
                 x: ls.shared_x + 1,
             };
             let tw = self.transfer(&pw).inspect_err(|_| {
@@ -397,11 +442,10 @@ impl<'a> ItemRouter<'a> {
             if track.is_overflow {
                 return true;
             }
-            let cap = if self.external_items.contains(&track.resource) {
-                self.capacity
-            } else {
-                self.capacity * 0.5
-            };
+            let cap = crate::belt_lanes::bus_band_capacity(
+                self.capacity,
+                self.external_items.contains(&track.resource),
+            );
             let lane_idx = self
                 .tracks
                 .get(track.resource.as_str())

@@ -240,7 +240,7 @@ pub(crate) fn split_high_throughput_branches(
                     || (lane_share_west && idx < 2)
                     || (lane_share_east && (2..4).contains(&idx))
                 {
-                    belt_speed * 0.5
+                    crate::belt_lanes::lane_capacity(belt_speed)
                 } else {
                     belt_speed
                 };
@@ -256,9 +256,9 @@ pub(crate) fn split_high_throughput_branches(
         // Direct-drop machines (e.g. recycler) drop 1-high unstacked items onto one belt lane,
         // even when `belt_stack_size > 1` (unlike stack-inserter outputs).
         let output_capacity = if b.is_direct_drop {
-            (belt_speed / (options.belt_stack_size.max(1) as f64)) * 0.5
+            crate::belt_lanes::lane_capacity(belt_speed / options.belt_stack_size.max(1) as f64)
         } else {
-            belt_speed * 0.5
+            crate::belt_lanes::lane_capacity(belt_speed)
         };
         let mut out_splits = (sum_out / output_capacity).ceil().max(1.0) as usize;
         if let Some(stats) = proto_meta.recipe_output_stats(&b.recipe)

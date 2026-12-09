@@ -259,6 +259,20 @@ impl Feeds {
             self.first_output_row
         }
     }
+    pub(super) fn shared_inputs<'a>(
+        &'a self,
+        branch: &'a BranchSpec,
+    ) -> impl Iterator<Item = super::LaneSharePort<'a>> {
+        self.feeds
+            .iter()
+            .filter(|feed| feed.input_len == 2)
+            .map(move |feed| {
+                let west = &branch.item_inputs[feed.input_start];
+                let east = &branch.item_inputs[feed.input_start + 1];
+                super::LaneSharePort::southbound(feed.head, west, east)
+            })
+    }
+
     pub fn ports<'a>(&self, branch: &'a BranchSpec) -> impl Iterator<Item = ItemPort<'a>> {
         self.feeds.iter().flat_map(move |feed| {
             let slice = &branch.item_inputs[feed.input_start..feed.input_start + feed.input_len];
