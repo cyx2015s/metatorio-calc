@@ -25,7 +25,7 @@ impl Context<'_> {
 /// 游戏进程状态（暂定名）：实时加成、解锁进度等会话级数据。
 ///
 /// 与原型数据分离（原型不可变、进程可变）；默认值 = "无加成、仅 normal 品质"。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GameState {
     pub reactor_neighbours: std::collections::BTreeMap<String, u8>,
     /// 品质列表（索引 = 品质等级，0 = normal；含解锁上限）。

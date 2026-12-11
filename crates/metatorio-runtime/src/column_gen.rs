@@ -128,6 +128,7 @@ struct RecipePricingGroup {
     beacons: Vec<BeaconConfig>,
     allowed_modules: Vec<IdWithQuality>,
     combos: Vec<ComboCandidate>,
+    expanded: Vec<PricingSlot>,
     fast_electric: Option<FastElectricRecipe>,
 }
 
@@ -138,6 +139,7 @@ struct MiningPricingGroup {
     beacons: Vec<BeaconConfig>,
     allowed_modules: Vec<IdWithQuality>,
     combos: Vec<ComboCandidate>,
+    expanded: Vec<PricingSlot>,
 }
 
 #[derive(Debug, Clone)]
@@ -823,6 +825,7 @@ fn enumerate_seed_and_groups(
                             machine: machine.clone(),
                             beacons: beacon_cfg.clone(),
                             allowed_modules: allowed_modules.clone(),
+                            expanded: Vec::new(),
                             combos: deduped.clone(),
                             fast_electric,
                         }));
@@ -1005,6 +1008,7 @@ fn enumerate_seed_and_groups(
                             machine: machine.clone(),
                             beacons: beacon_cfg.clone(),
                             allowed_modules: allowed_modules.clone(),
+                            expanded: Vec::new(),
                             combos: deduped,
                         }));
                     }
@@ -1022,6 +1026,16 @@ fn enumerate_seed_and_groups(
     )
 }
 
+fn separate_item_flows(inputs: &[(DualVar, f64)], outputs: &[RecipeItemOut]) -> bool {
+    outputs.iter().all(|out| {
+        out.base >= 0.0
+            && out.prod >= 0.0
+            && !inputs
+                .iter()
+                .any(|(input, _)| out.dual_vars.contains(input))
+    })
+}
+
 /// 对单个配方定价组执行纯标量检验数扫描，返回最负检验数的 `(combo_idx, reduced_cost)`。
 fn price_recipe_group(
     group: &RecipePricingGroup,
@@ -1029,6 +1043,7 @@ fn price_recipe_group(
     ctx: &Context,
     duals: &AIndexMap<DualVar, f64>,
     phase1_zero_cost: bool,
+    item_penalty:f64,
     tol: f64,
 ) -> Option<(usize, f64)> {
     let pi_elec = duals.get(&DualVar::Electricity).copied().unwrap_or(0.0);
@@ -1043,8 +1058,9 @@ fn price_recipe_group(
 
     let mut v_in = 0.0;
     for (var, amt) in &fast.ingredients {
-        if let Some(&pi) = duals.get(var) {
-            v_in += pi * amt;
+        v_in += duals.get(var).copied().unwrap_or(0.0) * amt;
+        if matches!(var,DualVar::Item(_)){
+            v_in += item_penalty * amt;
         }
     }
 
@@ -1086,7 +1102,7 @@ fn price_recipe_group(
             let table: Vec<_> = out
                 .dual_vars
                 .iter()
-                .map(|var| duals.get(var).copied().unwrap_or(0.0))
+                .map(|var| duals.get(var).copied().unwrap_or(0.0) - item_penalty)
                 .collect();
             (out.base, out.prod, out.affected_by_quality, table)
         })
@@ -1145,6 +1161,34 @@ fn price_recipe_group(
     best
 }
 
+// The game state and costs are fixed during a planning run. Allocate
+// after pruning, when only the added flags can change. Share one budget
+// across locations, and expand overflow candidates normally.
+const MAX_PRICING_SLOTS: usize = 16_384;
+type PricingSlot = std::sync::OnceLock<Option<(metatorio_core::Flow, f64)>>;
+fn reserve_pricing_slots<'a>(groups: impl Iterator<Item = &'a mut PricingGroup>, penalty: f64) {
+    let mut remaining = MAX_PRICING_SLOTS;
+    for group in groups {
+        let (slots, len) = match group {
+            PricingGroup::Recipe(rg) => {
+                if rg.fast_electric.as_ref().is_some_and(|fast| {
+                    penalty <= 0.0 || separate_item_flows(&fast.ingredients, &fast.item_outputs)
+                }) {
+                    continue;
+                }
+                (&mut rg.expanded, rg.combos.len())
+            }
+            PricingGroup::Mining(mg) => (&mut mg.expanded, mg.combos.len()),
+        };
+        let count = remaining.min(len);
+        slots.resize_with(count, Default::default);
+        remaining -= count;
+        if remaining == 0 {
+            break;
+        }
+    }
+}
+
 fn price_via_expand(
     group: &PricingGroup,
     combos: &[ComboCandidate],
@@ -1154,24 +1198,36 @@ fn price_via_expand(
     phase1_zero_cost: bool,
     tol: f64,
 ) -> Option<(usize, f64)> {
+    let slots = match group {
+        PricingGroup::Recipe(rg) => &rg.expanded,
+        PricingGroup::Mining(mg) => &mg.expanded,
+    };
     let mut best: Option<(usize, f64)> = None;
     for (idx, combo) in combos.iter().enumerate() {
         if combo.added {
             continue;
         }
-        let mech = group.materialize(idx);
-        let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
-        let Some(var) = exp.variables.first() else {
+        let expand = || {
+            let mech = group.materialize(idx);
+            let exp = metatorio_core::expand::expand([(0usize, &mech)], ctx);
+            let var = exp.variables.into_iter().next()?;
+            let cost = var.cost + crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs);
+            Some((var.flow, cost))
+        };
+        let overflow;
+        let column = if let Some(slot) = slots.get(idx) {
+            slot.get_or_init(expand)
+        } else {
+            overflow = expand();
+            &overflow
+        };
+        let Some((flow, full_cost)) = column else {
             continue;
         };
-        let cost = if phase1_zero_cost {
-            0.0
-        } else {
-            var.cost + crate::solve::recipe_item_flow_penalty(&mech, &var.flow, costs)
-        };
+        let cost = if phase1_zero_cost { 0.0 } else { *full_cost };
         let mut dot = 0.0;
         let mut abs_dot = 0.0;
-        for (k, &v) in &var.flow {
+        for (k, &v) in flow {
             if let Some(&pi) = duals.get(k) {
                 let term = pi * v;
                 dot += term;
@@ -1752,6 +1808,14 @@ fn price_all_groups(
     phase1_zero_cost: bool,
     tol: f64,
 ) -> Vec<(usize, usize, f64)> {
+    // For disjoint item inputs/outputs, sum |net flow| is linear. Charge
+    // inputs and discount outputs, including qualities with zero dual.
+    // Catalysts and other returns need the exact net flow after expansion.
+    let penalty = if phase1_zero_cost || costs.item_flow_penalty_per_sec <= 0.0 {
+        0.0
+    } else {
+        costs.item_flow_penalty_per_sec
+    };
     // 组间独立定价，按原枚举顺序收集，让并行调度不影响加列顺序。
     groups
         .par_iter()
@@ -1760,10 +1824,21 @@ fn price_all_groups(
         .filter_map(|(idx, group)| {
             let hit = match group {
                 PricingGroup::Recipe(rg) => match &rg.fast_electric {
-                    Some(fast) if costs.item_flow_penalty_per_sec <= 0.0 => {
-                        price_recipe_group(rg, fast, ctx, duals, phase1_zero_cost, tol)
+                    Some(fast)
+                        if penalty == 0.0
+                            || separate_item_flows(&fast.ingredients, &fast.item_outputs) =>
+                    {
+                        price_recipe_group(rg, fast, ctx, duals, phase1_zero_cost, penalty, tol)
                     }
-                    _ => price_via_expand(group, &rg.combos, ctx, costs, duals, phase1_zero_cost, tol),
+                    _ => price_via_expand(
+                        group,
+                        &rg.combos,
+                        ctx,
+                        costs,
+                        duals,
+                        phase1_zero_cost,
+                        tol,
+                    ),
                 },
                 PricingGroup::Mining(mg) => {
                     price_via_expand(group, &mg.combos, ctx, costs, duals, phase1_zero_cost, tol)
@@ -1811,6 +1886,7 @@ pub fn solve_autoplan_column_gen(
     );
     let seed_candidates = seed_problem.flows.len();
     let useful_rows = prune_single_factory_backward_cone(&mut seed_problem, &mut groups, ctx);
+    reserve_pricing_slots(groups.iter_mut(), costs.item_flow_penalty_per_sec);
     let mut master =
         HighsColumnGenMaster::from_seed_with_useful_rows(&seed_problem, useful_rows)
             .map_err(|e| (format!("初始化列生成主问题失败: {e:?}"), Vec::new()))?;
@@ -1860,7 +1936,7 @@ pub fn solve_autoplan_column_gen(
     for _ in 0..MAX_PHASE2_ROUNDS {
         let t_solve = Instant::now();
         let state = master
-            .solve_phase2()
+            .solve_phase2_sparse()
             .map_err(|e| (format!("列生成 Phase II 求解失败: {e:?}"), Vec::new()))?;
         stats.master_solve_ms += t_solve.elapsed().as_secs_f64() * 1000.0;
 
@@ -2844,6 +2920,10 @@ pub fn solve_universe_autoplan_column_gen(
         &transport_pool,
         store,
     );
+    reserve_pricing_slots(
+        loc_pricings.iter_mut().flat_map(|lp| lp.groups.iter_mut()),
+        project_doc.settings.orbital_transport_costs.item_flow_penalty_per_sec,
+    );
     if std::env::var_os("METATORIO_CG_TRACE").is_some() {
         let after_groups: usize = loc_pricings.iter().map(|lp| lp.groups.len()).sum();
         eprintln!(
@@ -3003,7 +3083,7 @@ pub fn solve_universe_autoplan_column_gen(
         crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
         let t_solve = Instant::now();
         let state = master
-            .solve_phase2()
+            .solve_phase2_sparse()
             .map_err(|e| (format!("宇宙列生成 Phase II 求解失败: {e:?}"), Vec::new()))?;
         stats.master_solve_ms += t_solve.elapsed().as_secs_f64() * 1000.0;
 
@@ -3191,6 +3271,20 @@ mod tests {
 
     fn item_var(name: &str) -> DualVar {
         DualVar::Item(IdWithQuality::new(name, "normal"))
+    }
+
+    #[test]
+    fn penalties_require_netting_even_for_one_overlapping_quality() {
+        let inputs = [(item_var("catalyst"), 1.0)];
+        let mut outputs = [RecipeItemOut {
+            dual_vars: vec![item_var("product")],
+            base: 1.0,
+            prod: 0.0,
+            affected_by_quality: true,
+        }];
+        assert!(separate_item_flows(&inputs, &outputs));
+        outputs[0].dual_vars.push(item_var("catalyst"));
+        assert!(!separate_item_flows(&inputs, &outputs));
     }
 
     fn fluid_var(name: &str) -> DualVar {

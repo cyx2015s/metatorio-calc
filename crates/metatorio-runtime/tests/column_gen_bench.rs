@@ -237,6 +237,13 @@ fn benchmark_quality_tiers_real_dump() {
         run_one(&format!("proc-unit ({quality})"), &store, &doc);
     }
 
+    let mut penalized = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
+    penalized.projects[0]
+        .settings
+        .orbital_transport_costs
+        .item_flow_penalty_per_sec = 0.005;
+    run_one("proc-unit (rare, penalty)", &store, &penalized);
+
     // 2. 传说品质 + 插件塔方案（组合数翻倍）
     let doc_beacon = make_nauvis_project(
         "processing-unit",
@@ -461,5 +468,36 @@ fn benchmark_universe_quantum_processor_real_dump() {
             Vec::new(),
         );
         run_one_universe(&format!("quantum-proc@nauvis ({quality})"), &store, &doc);
+    }
+}
+
+#[test]
+#[ignore = "release pricing timings with real Space Age data"]
+fn pricing_timings() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let store = load_real_store();
+    for penalty in [0.0, 0.005] {
+        let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
+        doc.projects[0]
+            .settings
+            .orbital_transport_costs
+            .item_flow_penalty_per_sec = penalty;
+        let project = &doc.projects[0];
+        for _ in 0..5 {
+            let mut rt = Runtime::from_document(doc.clone());
+            rt.install_context(
+                project.context_id.clone().unwrap_or_else(|| "bench".into()),
+                store.clone(),
+            );
+            let start = Instant::now();
+            let result = rt.auto_plan(project.id, project.factories[0].id).unwrap();
+            let SolveStatus::Solved { cost, .. } = result.status else {
+                panic!("planning failed")
+            };
+            eprintln!(
+                "penalty={penalty} elapsed={:?} cost={cost}",
+                start.elapsed()
+            );
+        }
     }
 }

@@ -1223,6 +1223,7 @@ pub struct ProjectSnapshot {
 #[derive(Default, Debug)]
 struct EditSessions {
     factory: metatorio_solver::EditSession,
+    prepared: Mutex<Option<Arc<FactoryTemplate>>>,
     universe: metatorio_solver::EditSession,
 }
 
@@ -1361,6 +1362,7 @@ pub fn solve_snapshot_with(
         snapshot.factory,
         accessibility,
         Some(&snapshot.edit_sessions.factory),
+        Some(&snapshot.edit_sessions.prepared),
     )?;
     result.revision = snapshot.revision;
     Ok(result)
@@ -1530,6 +1532,9 @@ pub fn plan_auto_plan_with_progress(
         );
         match cg_result {
             Ok((used, _cost, stats)) => {
+                if profile {
+                    eprintln!("[CG] {stats:?}");
+                }
                 let candidates_used = used.len();
                 phase("column-gen-complete", candidates_used);
                 return Ok((
@@ -1903,14 +1908,61 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
     }
 }
 
+// One immutable template per runtime. An in-flight snapshot can retain
+// its own Arc without holding the slot lock during a native solve.
+#[derive(Debug)]
+struct FactoryTemplate {
+    store: std::sync::Weak<PrototypeStore>,
+    game: GameState,
+    factory: FactoryDocument,
+    costs: crate::document::OrbitalTransportCosts,
+    solver: metatorio_solver::LpSolver,
+    lp: metatorio_solver::PreparedTargets<DualVar, ExpandedVarId>,
+    variable_costs: HashMap<ExpandedVarId, f64>,
+}
+
+impl FactoryTemplate {
+    fn matches(
+        &self,
+        store: &Arc<PrototypeStore>,
+        game: &GameState,
+        f: &FactoryDocument,
+        settings: &ProjectSettings,
+    ) -> bool {
+        let old = &self.factory;
+        self.store.as_ptr() == Arc::as_ptr(store)
+            && self.solver == settings.solver
+            && self.costs == settings.orbital_transport_costs
+            && &self.game == game
+            && old.settings == f.settings
+            && old.strict_source == f.strict_source
+            && old.strict_sink == f.strict_sink
+            && old.external_inputs == f.external_inputs
+            && old.targets.len() == f.targets.len()
+            && old
+                .targets
+                .iter()
+                .zip(&f.targets)
+                .all(|(a, b)| a.flow == b.flow)
+            && old.target_expressions.len() == f.target_expressions.len()
+            && old
+                .target_expressions
+                .iter()
+                .zip(&f.target_expressions)
+                .all(|(a, b)| a.terms == b.terms)
+            && old.mechanics == f.mechanics
+    }
+}
+
 fn solve_document(
-    prototype: &PrototypeStore,
+    prototype: &Arc<PrototypeStore>,
     project: &ProjectDocument,
     factory: &FactoryDocument,
     project_id: ProjectId,
     factory_id: FactoryId,
     accessibility: &metatorio_core::Accessibility,
     session: Option<&metatorio_solver::EditSession>,
+    templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
     let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
@@ -1920,6 +1972,33 @@ fn solve_document(
         factory.settings.planet.as_deref(),
         factory.settings.surface.as_deref(),
     );
+    let target = factory
+        .targets
+        .iter()
+        .fold(AIndexMap::default(), |mut target, item| {
+            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
+            target
+        });
+    if let (Some(session), Some(slot)) = (session, templates)
+        && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
+        && cached.matches(prototype, &game, factory, &project.settings)
+    {
+        let amounts: Vec<_> = target
+            .values()
+            .copied()
+            .chain(factory.target_expressions.iter().map(|e| e.constant))
+            .collect();
+        if let Some(solution) = cached.lp.resolve(&amounts, session) {
+            check_solve_cancelled()?;
+            return Ok(factory_result(
+                solution,
+                &cached.variable_costs,
+                project_id,
+                factory_id,
+            ));
+        }
+        check_solve_cancelled()?;
+    }
     let context = Context::new(prototype, &game);
     let expansion = metatorio_core::expand::expand(
         factory
@@ -1951,13 +2030,6 @@ fn solve_document(
         flows.insert(flow_id, (variable.flow, cost));
     }
 
-    let target = factory
-        .targets
-        .iter()
-        .fold(AIndexMap::default(), |mut target, item| {
-            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
-            target
-        });
     let sources: Flow = factory
         .external_inputs
         .iter()
@@ -2008,9 +2080,34 @@ fn solve_document(
         }));
 
     check_solve_cancelled()?;
-    let solution = problem.solve_for_edit(session, |_| {});
+    let mut prepared = None;
+    let solution = problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared));
     check_solve_cancelled()?;
-    Ok(match solution {
+    let result = factory_result(solution, &variable_costs, project_id, factory_id);
+    if let (Some(slot), Some(lp)) = (templates, prepared) {
+        let next = Arc::new(FactoryTemplate {
+            store: Arc::downgrade(prototype),
+            game,
+            factory: factory.clone(),
+            costs: project.settings.orbital_transport_costs,
+            solver: project.settings.solver,
+            lp,
+            variable_costs,
+        });
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(next);
+        }
+    }
+    Ok(result)
+}
+
+fn factory_result(
+    solution: SolverSolution<DualVar, ExpandedVarId>,
+    variable_costs: &HashMap<ExpandedVarId, f64>,
+    project_id: ProjectId,
+    factory_id: FactoryId,
+) -> SolveResult {
+    match solution {
         SolverSolution::Solved {
             prim,
             prim_scale,
@@ -2069,7 +2166,7 @@ fn solve_document(
                 description,
             },
         },
-    })
+    }
 }
 
 /// 零成本转换流：表达流之间的子类型关系，复刻原版 planner.rs:264-316 并扩展。
@@ -2503,7 +2600,7 @@ mod tests {
         );
         runtime.auto_plan(project, factory).unwrap();
         let target = runtime.state.factory(project, factory).unwrap().targets[0].id;
-        let mut timings = [Vec::new(), Vec::new()];
+        let mut timings = [Vec::new(), Vec::new(), Vec::new()];
         for i in 0..101 {
             runtime
                 .dispatch(AppMessage::Factory {
@@ -2517,8 +2614,8 @@ mod tests {
                 .unwrap();
             let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
             let access = snapshot.resolve_accessibility();
-            let mut costs = [0.0; 2];
-            for mode in [i % 2, 1 - i % 2] {
+            let mut costs = [0.0; 3];
+            for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
                 let start = Instant::now();
                 let result = solve_document(
                     &snapshot.store,
@@ -2527,7 +2624,8 @@ mod tests {
                     project,
                     factory,
                     &access,
-                    (mode == 1).then_some(&snapshot.edit_sessions.factory),
+                    (mode != 0).then_some(&snapshot.edit_sessions.factory),
+                    (mode == 2).then_some(&snapshot.edit_sessions.prepared),
                 )
                 .unwrap();
                 if i > 0 {
@@ -2538,9 +2636,11 @@ mod tests {
                 };
                 costs[mode] = cost;
             }
-            assert!((costs[0] - costs[1]).abs() < 1e-8 * costs[0].abs().max(1.0));
+            for cost in &costs[1..] {
+                assert!((costs[0] - cost).abs() < 1e-8 * costs[0].abs().max(1.0));
+            }
         }
-        for (name, mut times) in ["cold", "edit"].into_iter().zip(timings) {
+        for (name, mut times) in ["cold", "edit", "prepared"].into_iter().zip(timings) {
             times.sort();
             eprintln!("{name} median={:?} p95={:?}", times[49], times[94]);
         }
@@ -4108,6 +4208,36 @@ mod tests {
             snapshot.revision
         );
         assert_eq!(snapshot.revision, runtime.state.revision);
+        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
+
+        let cached = || {
+            snapshot
+                .edit_sessions
+                .prepared
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap()
+        };
+        let initial = cached();
+        let mut duplicate = snapshot.clone();
+        duplicate
+            .factory_doc
+            .targets
+            .push(snapshot.factory_doc.targets[0].clone());
+        duplicate.factory_doc.targets[0].amount = 0.0;
+        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
+        let merged = cached();
+        assert!(!Arc::ptr_eq(&initial, &merged));
+        duplicate.factory_doc.targets[0].amount = 2.0;
+        duplicate.factory_doc.targets[1].amount -= 2.0;
+        assert_eq!(solve_snapshot(&duplicate).unwrap(), after);
+        assert!(Arc::ptr_eq(&merged, &cached()));
+        duplicate.factory_doc.mechanics[0].enabled = false;
+        assert!(matches!(
+            solve_snapshot(&duplicate).unwrap().status,
+            SolveStatus::NotSolved { .. }
+        ));
         assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
     }
 

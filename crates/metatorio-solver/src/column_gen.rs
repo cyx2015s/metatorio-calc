@@ -335,6 +335,19 @@ where
     }
 
     pub fn solve_phase2(&mut self) -> Result<MasterSolveState<I, F>, ResolutionError> {
+        self.solve_phase2_inner(false)
+    }
+
+    /// Planning only needs the support. Keep even tiny nonzero values since
+    /// they can be essential upstream inputs.
+    pub fn solve_phase2_sparse(&mut self) -> Result<MasterSolveState<I, F>, ResolutionError> {
+        self.solve_phase2_inner(true)
+    }
+
+    fn solve_phase2_inner(
+        &mut self,
+        sparse: bool,
+    ) -> Result<MasterSolveState<I, F>, ResolutionError> {
         let use_fresh_presolve =
             self.prefer_fresh_presolve || self.num_cols() >= FRESH_PRESOLVE_COLS;
         let solved = if use_fresh_presolve {
@@ -372,8 +385,9 @@ where
                 let primal_flows = self
                     .flow_ids
                     .iter()
-                    .cloned()
                     .zip(col_vals[first_flow..].iter().copied())
+                    .filter(|&(_, value)| !sparse || value != 0.0)
+                    .map(|(id, value)| (id.clone(), value))
                     .collect();
                 let effective_duals = self.extract_effective_duals(row_duals);
                 Ok(MasterSolveState::Optimal {
@@ -571,10 +585,17 @@ mod tests {
         fast.insert("B", 1.0);
         master.add_flow(2, fast, 2.0);
 
-        let state2 = master.solve_phase2().unwrap();
-        let MasterSolveState::Optimal { cost: cost2, .. } = state2 else {
+        let state2 = master.solve_phase2_sparse().unwrap();
+        let MasterSolveState::Optimal {
+            cost: cost2,
+            primal_flows,
+            ..
+        } = state2
+        else {
             panic!("expected Optimal after add_flow");
         };
+        assert_eq!(primal_flows.len(), 1);
+        assert_eq!(primal_flows[&2], 1.0);
         assert!((cost2 - 3.0).abs() < 1e-9, "cost2={cost2}");
     }
 

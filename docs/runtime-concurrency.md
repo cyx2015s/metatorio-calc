@@ -113,3 +113,21 @@ for command in &outcome.commands {
 - LP 求解器本身不可中断：现在的策略是「不启动过期任务」，不做 mid-solve 取消。
 - 两个客户端同时改同一工厂仍是「后写覆盖」；求解结果按 revision 丢弃过期值，
   但文档层面的冲突提示尚未实现（见 `docs/mcp-design.md` 决策 45）。
+
+## 交互求解和列生成的性能验证
+
+普通工厂在每个 Runtime 中保留最近一次成功构建的 LP 模板。快照共享这个槽位，取出不可变模板后立即释放锁。复用前逐项核对原型库实例、游戏状态、求解器、物流成本、工厂设置、供需模式、外部输入、机制和目标结构。目标量和表达式常数可独立变化。重复目标按首次出现的顺序合并，然后更新末尾的目标等式并重新求解。求解失败时，完整重建以提供诊断。模板不保存求解结果，跨版本复用也不会改变结果所属的快照版本。
+
+HiGHS 在普通工厂和宇宙工厂各有一个独立的后台模型。矩阵结构兼容时可以复用基，并发占用时独立求解。宇宙工厂仍会重新展开机制并组装矩阵。
+
+自动规划的列生成独立于交互缓存。对输入和输出没有同品质同物品重叠的电驱配方，可把物品流量惩罚直接加到输入单价、从输出单价扣除。有返还的配方按每个物品的净流量计算惩罚。采矿等需要展开的候选在一次规划中最多缓存 16,384 个组合的流和成本，所有星球共用这个额度。超过额度仍照常计算。每轮用当前对偶价格重新定价，第一阶段忽略真实成本。
+
+在仓库根目录用 nightly 和真实 Space Age 数据运行以下 PowerShell 命令。第一项轮换测量冷求解、仅复用 HiGHS 模型和额外复用 LP 模板，排除快照、可达性计算和界面开销。第二项对照全量枚举。第三项输出稀有处理器规划中枚举、主问题和定价的分段耗时。
+
+```powershell
+cargo test --release -p metatorio-runtime --no-default-features --features highs --lib target_edit_timings -- --ignored --nocapture
+cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench benchmark_quality_tiers_real_dump -- --nocapture
+$env:METATORIO_PLAN_PROFILE = "1"
+cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench pricing_timings -- --ignored --nocapture
+Remove-Item Env:METATORIO_PLAN_PROFILE
+```

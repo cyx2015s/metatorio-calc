@@ -52,6 +52,7 @@ impl LpSolution {
 }
 
 /// 解析后的一行约束：sum(coeff * x) {==,<=} rhs（rhs = -表达式常数项）。
+#[derive(Debug, Clone)]
 pub(crate) struct ParsedRow {
     pub(crate) is_equality: bool,
     pub(crate) rhs: f64,
@@ -233,108 +234,166 @@ pub(crate) fn solve_for_edit(
     solver: LpSolver,
     _session: Option<&EditSession>,
 ) -> Result<LpSolution, ResolutionError> {
-    crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-    if !solver.is_available() {
-        return Err(ResolutionError::Str(solver.unavailable_reason()));
-    }
-    let defs = variables.into_definitions();
-    for expression in std::iter::once(&minimise).chain(constraints.iter().map(|c| c.expression())) {
-        if !expression.constant().is_finite()
-            || expression
-                .linear_coefficients()
-                .any(|(v, a)| v.0 >= defs.len() || !a.is_finite())
-        {
-            return Err(ResolutionError::Other(
-                "invalid LP expression: nonfinite value or undeclared variable",
-            ));
-        }
-    }
-    // 后端无关的变量编号按声明顺序分配。
-    let objective: Vec<(usize, f64)> = minimise
-        .linear_coefficients()
-        .map(|(var, coeff)| (var.0, coeff))
-        .collect();
-    let rows: Vec<ParsedRow> = constraints
-        .into_iter()
-        .map(|constraint| ParsedRow {
-            is_equality: constraint.is_equality(),
-            rhs: -constraint.expression().constant(),
-            terms: constraint
-                .expression()
-                .linear_coefficients()
-                .map(|(var, coeff)| (var.0, coeff))
-                .collect(),
-        })
-        .collect();
-
-    if defs.is_empty() {
-        for row in &rows {
-            if (row.is_equality && row.rhs.abs() > 1e-12) || (!row.is_equality && row.rhs < 0.0) {
-                return Err(ResolutionError::Infeasible);
-            }
-        }
-        return Ok(assemble(
-            Vec::new(),
-            vec![1.0; rows.len()],
-            minimise.constant(),
-            SolveReport {
-                solver,
-                ..SolveReport::default()
-            },
-        ));
-    }
-
-    #[cfg(any(
-        feature = "clarabel",
-        feature = "highs",
-        feature = "microlp",
-        feature = "soplex"
-    ))]
-    {
-        let row_count = rows.len();
-        let (values, linear_cost) = match (solver, _session) {
-            #[cfg(feature = "highs")]
-            (LpSolver::Highs, Some(session)) if rows.iter().all(|r| !r.terms.is_empty()) => session
-                .solve(edits::Matrix {
-                    defs,
-                    objective,
-                    rows,
-                })?,
-            _ => {
-                let values = match solver {
-                    #[cfg(feature = "soplex")]
-                    LpSolver::Soplex => crate::soplex_backend::solve(&defs, &objective, &rows)?,
-                    #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
-                    _ => good_lp_backend::solve(solver, &defs, &objective, &rows)?,
-                    #[cfg(not(any(feature = "clarabel", feature = "highs", feature = "microlp")))]
-                    _ => return Err(ResolutionError::Str(solver.unavailable_reason())),
-                };
-                let cost = objective.iter().map(|&(i, c)| c * values[i]).sum::<f64>();
-                (values, cost)
-            }
-        };
-        crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-        let report = SolveReport {
-            variables_before: values.len(),
-            variables_after: values.iter().filter(|value| **value != 0.0).count(),
-            solver,
-        };
-        Ok(assemble(
-            values,
-            vec![1.0; row_count],
-            linear_cost + minimise.constant(),
-            report,
-        ))
-    }
-    #[cfg(not(any(
-        feature = "clarabel",
-        feature = "highs",
-        feature = "microlp",
-        feature = "soplex"
-    )))]
-    Err(ResolutionError::Str(solver.unavailable_reason()))
+    PreparedLp::parse(minimise, constraints, variables, solver)?.solve(_session)
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedLp {
+    defs: Vec<VariableDefinition>,
+    objective: Vec<(usize, f64)>,
+    constant: f64,
+    rows: Vec<ParsedRow>,
+    solver: LpSolver,
+}
+
+impl PreparedLp {
+    pub(crate) fn parse(
+        minimise: Expression,
+        constraints: Vec<Constraint>,
+        variables: ProblemVariables,
+        solver: LpSolver,
+    ) -> Result<Self, ResolutionError> {
+        crate::control::check_cancelled().map_err(ResolutionError::Str)?;
+        if !solver.is_available() {
+            return Err(ResolutionError::Str(solver.unavailable_reason()));
+        }
+        let defs = variables.into_definitions();
+        for expression in
+            std::iter::once(&minimise).chain(constraints.iter().map(|c| c.expression()))
+        {
+            if !expression.constant().is_finite()
+                || expression
+                    .linear_coefficients()
+                    .any(|(v, a)| v.0 >= defs.len() || !a.is_finite())
+            {
+                return Err(ResolutionError::Other(
+                    "invalid LP expression: nonfinite value or undeclared variable",
+                ));
+            }
+        }
+        // 后端无关的变量编号按声明顺序分配。
+        let objective: Vec<(usize, f64)> = minimise
+            .linear_coefficients()
+            .map(|(var, coeff)| (var.0, coeff))
+            .collect();
+        let rows: Vec<ParsedRow> = constraints
+            .into_iter()
+            .map(|constraint| ParsedRow {
+                is_equality: constraint.is_equality(),
+                rhs: -constraint.expression().constant(),
+                terms: constraint
+                    .expression()
+                    .linear_coefficients()
+                    .map(|(var, coeff)| (var.0, coeff))
+                    .collect(),
+            })
+            .collect();
+
+        Ok(Self {
+            defs,
+            objective,
+            rows,
+            solver,
+            constant: minimise.constant(),
+        })
+    }
+    pub(crate) fn with_targets(&self, targets: &[f64]) -> Option<Self> {
+        let start = self.rows.len().checked_sub(targets.len())?;
+        let mut next = self.clone();
+        for (row, &rhs) in next.rows[start..].iter_mut().zip(targets) {
+            if !row.is_equality || !rhs.is_finite() {
+                return None;
+            }
+            row.rhs = rhs;
+        }
+        Some(next)
+    }
+    pub(crate) fn solve(
+        self,
+        _session: Option<&EditSession>,
+    ) -> Result<LpSolution, ResolutionError> {
+        crate::control::check_cancelled().map_err(ResolutionError::Str)?;
+        let Self {
+            defs,
+            objective,
+            rows,
+            solver,
+            constant,
+        } = self;
+        if defs.is_empty() {
+            for row in &rows {
+                if (row.is_equality && row.rhs.abs() > 1e-12) || (!row.is_equality && row.rhs < 0.0)
+                {
+                    return Err(ResolutionError::Infeasible);
+                }
+            }
+            return Ok(assemble(
+                Vec::new(),
+                vec![1.0; rows.len()],
+                constant,
+                SolveReport {
+                    solver,
+                    ..SolveReport::default()
+                },
+            ));
+        }
+
+        #[cfg(any(
+            feature = "clarabel",
+            feature = "highs",
+            feature = "microlp",
+            feature = "soplex"
+        ))]
+        {
+            let row_count = rows.len();
+            let (values, linear_cost) = match (solver, _session) {
+                #[cfg(feature = "highs")]
+                (LpSolver::Highs, Some(session)) if rows.iter().all(|r| !r.terms.is_empty()) => {
+                    session.solve(edits::Matrix {
+                        defs,
+                        objective,
+                        rows,
+                    })?
+                }
+                _ => {
+                    let values = match solver {
+                        #[cfg(feature = "soplex")]
+                        LpSolver::Soplex => crate::soplex_backend::solve(&defs, &objective, &rows)?,
+                        #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
+                        _ => good_lp_backend::solve(solver, &defs, &objective, &rows)?,
+                        #[cfg(not(any(
+                            feature = "clarabel",
+                            feature = "highs",
+                            feature = "microlp"
+                        )))]
+                        _ => return Err(ResolutionError::Str(solver.unavailable_reason())),
+                    };
+                    let cost = objective.iter().map(|&(i, c)| c * values[i]).sum::<f64>();
+                    (values, cost)
+                }
+            };
+            crate::control::check_cancelled().map_err(ResolutionError::Str)?;
+            let report = SolveReport {
+                variables_before: values.len(),
+                variables_after: values.iter().filter(|value| **value != 0.0).count(),
+                solver,
+            };
+            Ok(assemble(
+                values,
+                vec![1.0; row_count],
+                linear_cost + constant,
+                report,
+            ))
+        }
+        #[cfg(not(any(
+            feature = "clarabel",
+            feature = "highs",
+            feature = "microlp",
+            feature = "soplex"
+        )))]
+        Err(ResolutionError::Str(solver.unavailable_reason()))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

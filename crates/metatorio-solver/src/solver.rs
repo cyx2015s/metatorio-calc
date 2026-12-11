@@ -1,4 +1,4 @@
-use crate::lp_model::{IntoAffineExpression, variable};
+use crate::lp_model::variable;
 
 use crate::concept::{AIndexMap, AIndexSet, Flow, ItemIdent};
 use crate::lp::SolveReport;
@@ -40,6 +40,76 @@ pub struct FlowSpec<I: ItemIdent> {
 pub struct ProblemSize {
     pub variables: usize,
     pub constraints: usize,
+}
+
+/// Immutable matrix and result mapping for repeated target edits.
+#[derive(Debug)]
+pub struct PreparedTargets<I: ItemIdent, R: ItemIdent> {
+    lp: crate::lp::PreparedLp,
+    flow_vars: AIndexMap<R, crate::lp_model::Variable>,
+    item_to_constraint: AIndexMap<I, usize>,
+    flows: AIndexMap<R, FlowSpec<I>>,
+    count: usize,
+}
+impl<I: ItemIdent, R: ItemIdent> PreparedTargets<I, R> {
+    /// On failure the caller rebuilds the problem for full diagnostics.
+    pub fn resolve(
+        &self,
+        targets: &[f64],
+        session: &crate::lp::EditSession,
+    ) -> Option<SolverSolution<I, R>> {
+        if targets.len() != self.count {
+            return None;
+        }
+        let sol = self.lp.with_targets(targets)?.solve(Some(session)).ok()?;
+        Some(decode_solution(
+            sol,
+            &self.flow_vars,
+            &self.item_to_constraint,
+            &self.flows,
+        ))
+    }
+}
+fn decode_solution<I: ItemIdent, R: ItemIdent>(
+    sol: crate::lp::LpSolution,
+    flow_vars: &AIndexMap<R, crate::lp_model::Variable>,
+    item_to_constraint: &AIndexMap<I, usize>,
+    flows: &AIndexMap<R, FlowSpec<I>>,
+) -> SolverSolution<I, R> {
+    let global_scale = sol.global_scale;
+    let mut sum = Flow::default();
+    let mut prim = Flow::default();
+    let mut prim_scale = Flow::default();
+
+    for (f_id, var) in flow_vars {
+        let cur_prim_scale = sol.prim_scale(*var);
+        // value 已是原问题空间的取值（后端与缩放都对调用方透明）。
+        let value = sol.value(*var);
+
+        prim.insert(f_id.clone(), value);
+
+        prim_scale.insert(f_id.clone(), cur_prim_scale);
+        for (item_id, &amount) in &flows[f_id].coefficients {
+            let entry = sum.entry(item_id.clone()).or_insert(0.0);
+            *entry += amount * value;
+        }
+    }
+    SolverSolution::Solved {
+        prim,
+        prim_scale,
+        dual: None,
+        dual_scale: item_to_constraint
+            .iter()
+            .map(|(item_id, &c_idx)| {
+                let dual_scale = sol.dual_scales[c_idx];
+                (item_id.clone(), dual_scale)
+            })
+            .collect(),
+        sum,
+        cost: sol.cost,
+        global_scale,
+        report: sol.report,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -316,10 +386,24 @@ where
 
     /// Only interactive solves opt in. Planning keeps its own column-generation model.
     pub fn solve_for_edit(
+        self,
+        session: Option<&crate::lp::EditSession>,
+        progress: impl FnMut(ProblemSize),
+    ) -> SolverSolution<I, R> {
+        self.solve_and_prepare(session, progress, None)
+    }
+
+    /// Capture only a successful solve. Target rows are the final equalities,
+    /// in exactly the order of SolverData::target.
+    pub fn solve_and_prepare(
         mut self,
         session: Option<&crate::lp::EditSession>,
         mut progress: impl FnMut(ProblemSize),
+        mut prepared: Option<&mut Option<PreparedTargets<I, R>>>,
     ) -> SolverSolution<I, R> {
+        if let Some(slot) = prepared.as_deref_mut() {
+            *slot = None;
+        }
         if self.flows.is_empty() && self.sources.is_empty() {
             return SolverSolution::NotSolved {
                 no_provider: vec![],
@@ -516,9 +600,7 @@ where
                 }
             }
         }
-        for source_var in source_vars.values() {
-            constraints.push(source_var.into_expression().geq(0.0));
-        }
+        // Source nonnegativity is already a column bound.
         // 添加求解目标的限制
 
         for (expr, target) in target_exprs.into_iter().zip(&self.target) {
@@ -554,51 +636,33 @@ where
             variables: problem_variables.iter_variables_with_def().count(),
             constraints: constraints.len(),
         });
-        let solution = crate::lp::solve_for_edit(
+        let mut template = None;
+        let solution = crate::lp::PreparedLp::parse(
             optimization_expr,
             constraints,
             problem_variables,
             self.solver,
-            session,
-        );
-
+        )
+        .and_then(|lp| {
+            if prepared.is_some() {
+                template = Some(lp.clone());
+            }
+            lp.solve(session)
+        });
         match solution {
             Ok(sol) => {
                 log::info!("求解器：求解成功，开始构建结果");
-                let global_scale = sol.global_scale;
-                let mut sum = Flow::default();
-                let mut prim = Flow::default();
-                let mut prim_scale = Flow::default();
-
-                for (f_id, var) in &flow_vars {
-                    let cur_prim_scale = sol.prim_scale(*var);
-                    // value 已是原问题空间的取值（后端与缩放都对调用方透明）。
-                    let value = sol.value(*var);
-
-                    prim.insert(f_id.clone(), value);
-
-                    prim_scale.insert(f_id.clone(), cur_prim_scale);
-                    for (item_id, &amount) in &self.flows[f_id].coefficients {
-                        let entry = sum.entry(item_id.clone()).or_insert(0.0);
-                        *entry += amount * value;
-                    }
+                let result = decode_solution(sol, &flow_vars, &item_to_constraint, &self.flows);
+                if let (Some(slot), Some(lp)) = (prepared, template) {
+                    *slot = Some(PreparedTargets {
+                        lp,
+                        flow_vars,
+                        item_to_constraint,
+                        flows: self.flows,
+                        count: self.target.len(),
+                    });
                 }
-                SolverSolution::Solved {
-                    prim,
-                    prim_scale,
-                    dual: None,
-                    dual_scale: item_to_constraint
-                        .iter()
-                        .map(|(item_id, &c_idx)| {
-                            let dual_scale = sol.dual_scales[c_idx];
-                            (item_id.clone(), dual_scale)
-                        })
-                        .collect(),
-                    sum,
-                    cost: sol.cost,
-                    global_scale,
-                    report: sol.report,
-                }
+                result
             }
             Err(err) => {
                 log::error!("求解器：求解失败，错误信息: {:?}", err);
@@ -792,12 +856,12 @@ mod tests {
             .with_strict_sink(true)
             .solve_with_progress(|size| sizes.push(size));
         assert!(matches!(result, SolverSolution::Solved { .. }));
-        // Mechanism + external source; ore balance + source bound row + target.
+        // Mechanism + external source; ore balance + target.
         assert_eq!(
             sizes,
             vec![ProblemSize {
                 variables: 2,
-                constraints: 3
+                constraints: 2
             }]
         );
     }
@@ -1288,6 +1352,34 @@ mod tests {
         };
         assert!((prim["x"] - 2.0).abs() < 1e-6);
         assert!((prim["y"] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prepared_targets_reprice_independent_equalities_and_recover_from_failure() {
+        let mut data = SolverData::new_simple(
+            AIndexMap::from_iter([("a", 5.0), ("b", 1.0)]),
+            AIndexMap::from_iter([
+                ("x", (AIndexMap::from_iter([("a", 1.0), ("b", 1.0)]), 1.0)),
+                ("y", (AIndexMap::from_iter([("a", 1.0)]), 2.0)),
+            ]),
+        );
+        data.target[0].coefficients.insert("b", 1.0);
+        let mut template = None;
+        let session = crate::lp::EditSession::default();
+        let _ = data.solve_and_prepare(Some(&session), |_| {}, Some(&mut template));
+        let template = template.unwrap();
+        assert!(template.resolve(&[1.0], &session).is_none());
+        assert!(template.resolve(&[1.0, <f64>::NAN], &session).is_none());
+        assert!(template.resolve(&[1.0, 2.0], &session).is_none());
+        let Some(SolverSolution::Solved {
+            prim, cost, sum, ..
+        }) = template.resolve(&[7.0, 3.0], &session)
+        else {
+            panic!("expected feasible targets")
+        };
+        assert!((prim["x"] - 3.0).abs() < 1e-6);
+        assert!((sum["a"] - 4.0).abs() < 1e-6);
+        assert!((cost - 5.0).abs() < 1e-6);
     }
 
     #[test]
