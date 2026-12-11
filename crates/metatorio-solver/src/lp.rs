@@ -2,11 +2,7 @@
 //!
 //! 这里不再做求解后的原问题复核、证书拒绝或回退重试。所选后端返回什么
 //! 状态就向调用方暴露什么状态：不可行、无界、数值失败、超时都由后端原样
-//! 报告。需要更强保证的调用方应显式选用带证书的后端，而不是在适配层再判一次。
-#[cfg(feature = "rust-lp")]
-use std::time::Instant;
-
-use crate::concept::AIndexMap;
+//! 报告。
 use crate::lp_model::{
     Constraint, Expression, ProblemVariables, ResolutionError, Variable, VariableDefinition,
 };
@@ -21,60 +17,11 @@ pub struct SolveReport {
     pub variables_after: usize,
     /// 本次实际选用的后端。
     pub solver: LpSolver,
-    /// 以下字段由仍带证书的 Rust based 后端填写；其他后端保持默认值。
-    pub exact_primal_verified: bool,
-    pub exact_optimality_verified: bool,
-    pub certified_relative_gap: Option<f64>,
-    pub relative_primal_verified: bool,
-    pub maximum_relative_balance_error: Option<f64>,
-    pub balance_tolerance: Option<f64>,
-    pub relative_duality_gap: Option<f64>,
-    pub optimization: Option<OptimizationReport>,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OptimizationTermination {
-    Optimal,
-    TimeLimit,
-    #[default]
-    SearchStopped,
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PivotCostChange {
-    pub pivot: usize,
-    pub cost_before: f64,
-    pub cost_after: f64,
-    pub decrease: f64,
-}
-
-/// 自动规划回写子集之前所搜模型的诊断记录。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct OptimizationReport {
-    pub optimality_proven: bool,
-    pub termination_reason: OptimizationTermination,
-    pub elapsed_seconds: f64,
-    pub time_limit_seconds: f64,
-    pub recent_pivot_cost_changes: Vec<PivotCostChange>,
-    #[serde(default)]
-    pub floating_search_pivots: Option<usize>,
-    #[serde(default)]
-    pub optimization_pivots: Option<usize>,
-    #[serde(default)]
-    pub improving_pivots: Option<usize>,
-    #[serde(default)]
-    pub optimization_elapsed_seconds: Option<f64>,
-    #[serde(default)]
-    pub first_feasible_seconds: Option<f64>,
 }
 
 /// 求解结果（原问题空间）。
 pub struct LpSolution {
-    values: AIndexMap<Variable, f64>,
+    values: Vec<f64>,
     /// 上层按约束下标读取还原比例；两个后端都已还原原问题空间，恒为 1.0。
     pub dual_scales: Vec<f64>,
     pub cost: f64,
@@ -87,7 +34,7 @@ pub struct LpSolution {
 impl LpSolution {
     /// 变量在原问题空间的取值；没有记录（变量不存在）的为 0。
     pub fn value(&self, var: Variable) -> f64 {
-        self.values.get(&var).copied().unwrap_or(0.0)
+        self.values.get(var.0).copied().unwrap_or(0.0)
     }
 
     /// 后端已经还原原问题空间的值，恒为 1.0。
@@ -237,28 +184,15 @@ mod good_lp_backend {
                 #[cfg(not(feature = "microlp"))]
                 return Err(ResolutionError::Str(solver.unavailable_reason()));
             }
-            LpSolver::Soplex | LpSolver::RustBased => {
-                Err(ResolutionError::Str(solver.unavailable_reason()))
-            }
+            LpSolver::Soplex => Err(ResolutionError::Str(solver.unavailable_reason())),
         }
     }
 }
 
 /// 把求解结果装入应用变量表。
-fn assemble(
-    values: Vec<f64>,
-    dual_scales: Vec<f64>,
-    cost: f64,
-    report: SolveReport,
-    orig_vars: &[Variable],
-) -> LpSolution {
-    let values_map: AIndexMap<Variable, f64> = orig_vars
-        .iter()
-        .zip(values.iter())
-        .map(|(var, value)| (*var, *value))
-        .collect();
+fn assemble(values: Vec<f64>, dual_scales: Vec<f64>, cost: f64, report: SolveReport) -> LpSolution {
     LpSolution {
-        values: values_map,
+        values,
         dual_scales,
         cost,
         global_scale: 1.0,
@@ -266,9 +200,6 @@ fn assemble(
     }
 }
 
-/// 使用默认后端求解连续 LP；项目级调用走 solve_lp_named 并传入项目设置。
-/// 默认值由编译进来的 feature 决定：优先 HiGHS，其次 Clarabel、microlp，
-/// 最后才是 Rust based。
 pub fn solve_lp(
     minimise: Expression,
     constraints: Vec<Constraint>,
@@ -284,40 +215,11 @@ pub fn solve_lp_with_solver(
     variables: ProblemVariables,
     solver: LpSolver,
 ) -> Result<LpSolution, ResolutionError> {
-    solve_lp_impl(minimise, constraints, variables, solver, Vec::new())
-}
-
-pub(crate) fn solve_lp_named(
-    minimise: Expression,
-    constraints: Vec<Constraint>,
-    variables: ProblemVariables,
-    solver: LpSolver,
-    labels: Vec<String>,
-) -> Result<LpSolution, ResolutionError> {
-    solve_lp_impl(minimise, constraints, variables, solver, labels)
-}
-
-fn solve_lp_impl(
-    minimise: Expression,
-    constraints: Vec<Constraint>,
-    variables: ProblemVariables,
-    solver: LpSolver,
-    labels: Vec<String>,
-) -> Result<LpSolution, ResolutionError> {
     crate::control::check_cancelled().map_err(ResolutionError::Str)?;
     if !solver.is_available() {
         return Err(ResolutionError::Str(solver.unavailable_reason()));
     }
-    #[cfg(not(feature = "rust-lp"))]
-    let _ = labels;
-    let defs: Vec<VariableDefinition> = variables
-        .iter_variables_with_def()
-        .map(|(_, def)| def.clone())
-        .collect();
-    let orig_vars: Vec<Variable> = variables
-        .iter_variables_with_def()
-        .map(|(var, _)| var)
-        .collect();
+    let defs = variables.into_definitions();
     for expression in std::iter::once(&minimise).chain(constraints.iter().map(|c| c.expression())) {
         if !expression.constant().is_finite()
             || expression
@@ -330,25 +232,19 @@ fn solve_lp_impl(
         }
     }
     // 后端无关的变量编号按声明顺序分配。
-    let index_of: AIndexMap<Variable, usize> = variables
-        .iter_variables_with_def()
-        .enumerate()
-        .map(|(index, (var, _))| (var, index))
-        .collect();
     let objective: Vec<(usize, f64)> = minimise
-        .clone()
         .linear_coefficients()
-        .filter_map(|(var, coeff)| index_of.get(&var).map(|&index| (index, coeff)))
+        .map(|(var, coeff)| (var.0, coeff))
         .collect();
     let rows: Vec<ParsedRow> = constraints
-        .iter()
+        .into_iter()
         .map(|constraint| ParsedRow {
             is_equality: constraint.is_equality(),
             rhs: -constraint.expression().constant(),
             terms: constraint
                 .expression()
                 .linear_coefficients()
-                .filter_map(|(var, coeff)| index_of.get(&var).map(|&index| (index, coeff)))
+                .map(|(var, coeff)| (var.0, coeff))
                 .collect(),
         })
         .collect();
@@ -367,13 +263,7 @@ fn solve_lp_impl(
                 solver,
                 ..SolveReport::default()
             },
-            &orig_vars,
         ));
-    }
-
-    #[cfg(feature = "rust-lp")]
-    if solver == LpSolver::RustBased {
-        return solve_rust_backend(minimise, defs, orig_vars, objective, rows, labels, solver);
     }
 
     #[cfg(feature = "soplex")]
@@ -394,9 +284,7 @@ fn solve_lp_impl(
                 variables_before: defs.len(),
                 variables_after: variables_used,
                 solver,
-                ..SolveReport::default()
             },
-            &orig_vars,
         ));
     }
 
@@ -418,122 +306,12 @@ fn solve_lp_impl(
                 variables_before: defs.len(),
                 variables_after: variables_used,
                 solver,
-                ..SolveReport::default()
             },
-            &orig_vars,
         ))
     }
 
     #[cfg(not(any(feature = "clarabel", feature = "highs", feature = "microlp")))]
     Err(ResolutionError::Str(solver.unavailable_reason()))
-}
-
-#[cfg(feature = "rust-lp")]
-fn solve_rust_backend(
-    minimise: Expression,
-    defs: Vec<VariableDefinition>,
-    orig_vars: Vec<Variable>,
-    objective: Vec<(usize, f64)>,
-    rows: Vec<ParsedRow>,
-    labels: Vec<String>,
-    solver: LpSolver,
-) -> Result<LpSolution, ResolutionError> {
-    use crate::lp_experiments::{Row, Snapshot, capture, column};
-
-    let mut objective_terms: Vec<_> = objective.iter().map(|(i, a)| (*i, a.to_bits())).collect();
-    objective_terms.sort_by_key(|(i, _)| *i);
-    let snapshot = Snapshot {
-        format_version: 1,
-        columns: defs.iter().enumerate().map(|(i, d)| column(d, i)).collect(),
-        rows: rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let mut terms: Vec<_> = row.terms.iter().map(|(i, a)| (*i, a.to_bits())).collect();
-                terms.sort_by_key(|(i, _)| *i);
-                Row {
-                    label: labels.get(i).cloned().unwrap_or_else(|| format!("r{i}")),
-                    equality: row.is_equality,
-                    rhs_bits: row.rhs.to_bits(),
-                    terms,
-                }
-            })
-            .collect(),
-        objective: objective_terms,
-        objective_offset_bits: minimise.constant().to_bits(),
-        production_rhs_scale_bits: 1.0f64.to_bits(),
-    };
-    let captured = capture(&snapshot);
-    let start = Instant::now();
-    let result = crate::lp_hybrid::solve_rust_certified(&snapshot, captured.as_deref())
-        .map_err(crate::lp_hybrid::Failure::resolution_error)?;
-    crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-    let variables_used = result.values.iter().filter(|x| **x != 0.0).count();
-    let balance_error = result
-        .relative
-        .as_ref()
-        .map(|(a, b)| {
-            Ok::<_, String>(
-                a.balance_error_upper_bound()?
-                    .max(b.balance_error_upper_bound()?),
-            )
-        })
-        .transpose()
-        .map_err(ResolutionError::Str)?;
-    let relative_gap = result
-        .relative
-        .as_ref()
-        .map(|(a, b)| {
-            Ok::<_, String>(
-                a.duality_gap_upper_bound()?
-                    .ok_or("missing relative duality gap")?
-                    .max(
-                        b.duality_gap_upper_bound()?
-                            .ok_or("missing rounded relative duality gap")?,
-                    ),
-            )
-        })
-        .transpose()
-        .map_err(ResolutionError::Str)?;
-    let cost = objective
-        .iter()
-        .map(|(index, coeff)| coeff * result.values[*index])
-        .sum::<f64>()
-        + minimise.constant();
-    eprintln!(
-        "[LP-EXACT backend={solver}] columns={} support={} pivots={} full_primal={} full_optimal={} elapsed={:.2}s",
-        defs.len(),
-        variables_used,
-        result.pivots,
-        result.certificate.primal_feasible,
-        result.certificate.optimal,
-        start.elapsed().as_secs_f64()
-    );
-    Ok(assemble(
-        result.values,
-        vec![1.0; rows.len()],
-        cost,
-        SolveReport {
-            variables_before: defs.len(),
-            variables_after: variables_used,
-            solver,
-            exact_primal_verified: result.certificate.primal_feasible,
-            exact_optimality_verified: result.certificate.optimal,
-            certified_relative_gap: result
-                .certificate
-                .relative_gap_upper_bound()
-                .map_err(ResolutionError::Str)?,
-            relative_primal_verified: result
-                .relative
-                .as_ref()
-                .is_some_and(|(a, b)| a.accepted && b.accepted),
-            maximum_relative_balance_error: balance_error,
-            balance_tolerance: balance_error.map(|_| 1e-12),
-            relative_duality_gap: relative_gap,
-            optimization: result.optimization,
-        },
-        &orig_vars,
-    ))
 }
 
 #[cfg(test)]
@@ -552,7 +330,6 @@ mod tests {
                     LpSolver::Highs => cfg!(feature = "highs"),
                     LpSolver::Microlp => cfg!(feature = "microlp"),
                     LpSolver::Soplex => cfg!(feature = "soplex"),
-                    LpSolver::RustBased => cfg!(feature = "rust-lp"),
                 }
             );
         }
@@ -665,7 +442,10 @@ mod tests {
 
             let trivial_feasible = solve_lp_with_solver(
                 Expression::from(3.5),
-                vec![Expression::from(0.0).eq(0.0), Expression::from(0.0).leq(1.0)],
+                vec![
+                    Expression::from(0.0).eq(0.0),
+                    Expression::from(0.0).leq(1.0),
+                ],
                 ProblemVariables::new(),
                 solver,
             )

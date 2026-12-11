@@ -1,10 +1,5 @@
-//! Diagnostic collection, deliberately separate from the feasibility regressions.
 use super::*;
-use std::{
-    collections::BTreeSet,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::io::Write;
 
 /// User's two-mechanism factory, evaluated without changing its external inputs.
 /// The mod dump is deliberately supplied outside the repository fixture.
@@ -61,9 +56,7 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
             };
             let record = match result {
                 Ok(result) => {
-                    if matches!(result.status, SolveStatus::Solved { .. }) {
-                        assert_certified(&result);
-                    } else {
+                    if !matches!(result.status, SolveStatus::Solved { .. }) {
                         failures.push(format!("strict={strict} auto={auto}: {:?}", result.status));
                     }
                     json!({"result":result})
@@ -91,19 +84,6 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
     assert!(failures.is_empty(), "quantum-dot failures: {failures:?}");
 }
 
-fn snapshots(directory: &Path) -> BTreeSet<PathBuf> {
-    std::fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .collect()
-}
-
-/// Read-only project replay. Overrides change only the first target's item and
-/// quality; all enumeration, imports, costs and strictness stay in the fixture.
 #[tokio::test]
 #[ignore = "requires unique LP_BENCH_REPORT; optional LP_BENCH_PROJECT; serialized real-asset benchmark"]
 async fn project_file_auto_plan_benchmark() {
@@ -161,8 +141,7 @@ async fn project_file_auto_plan_benchmark() {
     .unwrap();
     output.flush().unwrap();
     eprintln!("[PROJECT-BENCH] auto_plan_ms={elapsed_ms}");
-    let result = result.expect("project replay must return a certified result");
-    assert_certified(&result);
+    let result = result.expect("project replay must return a result");
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
 }
 
@@ -218,110 +197,7 @@ async fn lengden_legendary_lds_auto_plan() {
         &record,
     )
     .unwrap();
-    let result = result.expect("lengden auto-plan must have a certified result");
-    assert_certified(&result);
+    let result = result.expect("lengden auto-plan must have a result");
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
     eprintln!("[LENGDEN] solved ms={}", begun.elapsed().as_millis());
-}
-
-#[tokio::test]
-#[ignore = "captures historical failing requests; diagnostic outcomes are not pass-rate assertions"]
-async fn experiment_capture_failure_requests() {
-    let _permit = GATE.acquire().await.unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let request_path = std::env::var_os("LP_REQUESTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("crates/metatorio-shell/src/mcp/auto_plan_assets_tests/fixtures/lp-failure-requests.jsonl"));
-    let directory = PathBuf::from(
-        std::env::var_os("METATORIO_LP_CAPTURE_DIR").expect("METATORIO_LP_CAPTURE_DIR is required"),
-    );
-    std::fs::create_dir_all(&directory).unwrap();
-    let offset = std::env::var("LP_REQUEST_OFFSET")
-        .map(|v| v.parse::<usize>().unwrap())
-        .unwrap_or(0);
-    let limit = std::env::var("LP_REQUEST_LIMIT")
-        .map(|v| v.parse::<usize>().unwrap())
-        .unwrap_or(usize::MAX);
-    let requests: Vec<Value> = std::fs::read_to_string(request_path)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|row| {
-            row["error_summary"].as_str().unwrap().contains("校验")
-                || row["error_summary"].as_str().unwrap().contains("无界")
-        })
-        .skip(offset)
-        .take(limit)
-        .collect();
-    assert!(!requests.is_empty(), "no selected diagnostic requests");
-    let output_path = directory.join(format!("request-outcomes-{offset}.jsonl"));
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output_path)
-        .unwrap();
-    let mut counts = std::collections::BTreeMap::new();
-    for (index, request) in requests.iter().enumerate() {
-        let asset = request["asset"].as_str().unwrap();
-        assert!(matches!(asset, BASE | MODDED));
-        eprintln!(
-            "[LP-REQUEST] {} {asset}/{}",
-            offset + index,
-            request["item"]
-        );
-        let before = snapshots(&directory);
-        let mcp = handler(asset);
-        let start_time = Instant::now();
-        let ids = start(&mcp, request["arguments"].clone()).await;
-        let state = finish(&mcp, &ids).await;
-        let status = state["auto_plan"]["status"].as_str().unwrap();
-        let captured: Vec<_> = snapshots(&directory).difference(&before).cloned().collect();
-        let error = state["auto_plan"]["error"]
-            .as_str()
-            .map(|s| s.split('；').next().unwrap());
-        let record = json!({"request_index":offset+index,"request":request,"status":status,"error_summary":error,
-            "elapsed_ms":start_time.elapsed().as_millis(),"snapshot_paths":captured,
-            "report":state["auto_plan"]["result"]["report"]});
-        writeln!(output, "{record}").unwrap();
-        output.flush().unwrap();
-        assert!(!captured.is_empty(), "LP capture did not occur");
-        assert!(matches!(status, "done" | "failed"));
-        *counts.entry(status.to_string()).or_insert(0usize) += 1;
-        if status == "done" {
-            assert_solved(&mcp, &ids, &state);
-            let backend =
-                std::env::var("METATORIO_LP_BACKEND").unwrap_or_else(|_| "rust-certified".into());
-            if matches!(
-                backend.as_str(),
-                "hybrid-exact" | "rust-exact" | "rust-verified"
-            ) {
-                assert_eq!(
-                    state["auto_plan"]["result"]["report"]["exact_primal_verified"],
-                    true
-                );
-                if matches!(backend.as_str(), "rust-exact" | "rust-verified") {
-                    assert_eq!(
-                        state["auto_plan"]["result"]["report"]["exact_optimality_verified"],
-                        true
-                    );
-                }
-            }
-        } else {
-            assert!(
-                state["auto_plan"]["error"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("自动规划未求解："),
-                "infrastructure failure: {state}"
-            );
-        }
-    }
-    eprintln!("[LP-REQUEST-OUTCOMES] {counts:?}; diagnostic collection only");
-    if std::env::var("LP_REQUIRE_SOLVED").as_deref() == Ok("1") {
-        assert_eq!(
-            counts.get("failed").copied().unwrap_or(0),
-            0,
-            "strict experimental pipeline regression failed; inspect saved request outcomes"
-        );
-    }
 }

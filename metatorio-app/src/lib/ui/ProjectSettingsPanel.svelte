@@ -129,7 +129,6 @@
         <option value="soplex">SoPlex</option>
         <option value="clarabel">Clarabel</option>
         <option value="microlp">microlp</option>
-        <option value="rust-certified">Rust based</option>
       </select>
       <span class="muted">项目级设置；切换后重新求解全部工厂。</span>
     </div>

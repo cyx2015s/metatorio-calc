@@ -390,8 +390,6 @@ where
                 }
                 definition = definition.min(fixed).max(fixed);
             }
-            #[cfg(feature = "rust-lp")]
-            let definition = definition.name(format!("flow:{f_id:?}"));
             let var = problem_variables.add(definition);
             flow_vars.insert(f_id.clone(), var);
         }
@@ -432,8 +430,6 @@ where
 
         for (item_id, _) in &self.sources {
             let definition = variable().min(0);
-            #[cfg(feature = "rust-lp")]
-            let definition = definition.name(format!("source:{item_id:?}"));
             let var = problem_variables.add(definition);
             source_vars.insert(item_id.clone(), var);
             let entry = item_balances.entry(item_id.clone()).or_default();
@@ -441,8 +437,6 @@ where
         }
         for (item_id, _) in &self.sinks {
             let definition = variable().min(0);
-            #[cfg(feature = "rust-lp")]
-            let definition = definition.name(format!("sink:{item_id:?}"));
             let var = problem_variables.add(definition);
             sink_vars.insert(item_id.clone(), var);
             let entry = item_balances.entry(item_id.clone()).or_default();
@@ -554,23 +548,12 @@ where
             variables: problem_variables.iter_variables_with_def().count(),
             constraints: constraints.len(),
         });
-        let solution = {
-            let mut labels: Vec<_> = (0..constraints.len()).map(|i| format!("r{i}")).collect();
-            for (item, index) in &item_to_constraint {
-                labels[*index] = format!("balance:{item:?}");
-            }
-            let start = constraints.len() - self.target.len();
-            for (index, target) in self.target.iter().enumerate() {
-                labels[start + index] = format!("target:{target:?}");
-            }
-            crate::lp::solve_lp_named(
-                optimization_expr,
-                constraints,
-                problem_variables,
-                self.solver,
-                labels,
-            )
-        };
+        let solution = crate::lp::solve_lp_with_solver(
+            optimization_expr,
+            constraints,
+            problem_variables,
+            self.solver,
+        );
 
         match solution {
             Ok(sol) => {

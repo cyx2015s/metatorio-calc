@@ -535,7 +535,6 @@ async fn fulgora_strict_quality_comparison() {
         let result = runtime.auto_plan(project_id, factory_id);
         let record = match result {
             Ok(result) => {
-                assert_certified(&result);
                 assert!(matches!(result.status, SolveStatus::Solved { .. }));
                 json!({"quality":quality,"status":"solved","result":result})
             }

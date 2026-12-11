@@ -25,8 +25,8 @@
 - `node --test tests/factory-signature.test.mjs`
 - `npm run test:update-chain-browser`：主动延迟旧文档／派生数据请求，交错选择和编辑，验证
   实际 DOM、求解缓存隔离、版本拒绝与并发 busy 状态。
-- `cargo test -p metatorio-runtime --no-default-features --features microlp,rust-lp --lib`
-- `cargo test -p metatorio-shell --no-default-features --features microlp,rust-lp --lib -- --skip auto_plan_assets_tests`
+- `cargo test -p metatorio-runtime --no-default-features --features microlp --lib`
+- `cargo test -p metatorio-shell --no-default-features --features microlp --lib -- --skip auto_plan_assets_tests`
 - `npm run test:network-scope-switch-browser`：覆盖宇宙/普通作用域切换时的状态捕获与卸载销毁隔离（`MechanicNetworkView` 卸载只读捕获的本地状态，不触碰已切换后的父级派生链）。
 
 仍有可优化的成本：新增机制后再指定原型、批量配置插件等复合操作，会发送多条独立

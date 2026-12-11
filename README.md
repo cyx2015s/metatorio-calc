@@ -14,12 +14,11 @@
 
 ## 功能概览
 
-- **五种可选线性规划（LP）后端**：
+- **四种可选线性规划（LP）后端**：
   - **HiGHS**（新项目默认）：C++ 单纯形求解器，包含针对数值退化循环的重试阶梯；
   - **SoPlex**：通过内置补丁和 `Boost.Multiprecision` 运行在精确有理数模式，消除浮点舍入误差；
   - **Clarabel**：纯 Rust 内点法求解器；
-  - **microlp**：纯 Rust 单纯形求解器；
-  - **rust-certified**（界面显示 `Rust based`）：自研纯 Rust 精确重构与基验证引擎（传统默认，为兼容旧工程保留该序列化 ID）。
+  - **microlp**：纯 Rust 单纯形求解器。
 - **太空时代（Space Age）与跨星球宇宙工厂**：
   - 支持 2.0 / 2.1 与太空时代 DLC 机制：星球环境参数、火箭运力（按重量或槽位）、轨道空投、变质周期、聚变反应堆/发电机、虚拟科研与多品质分布；
   - **宇宙工厂（Universe Factory）**：将多个行星地表与太空轨道放入同一张 LP 模型联合求解，详见 [宇宙工厂设计与数学模型](docs/universe-factory.md)。
@@ -123,7 +122,7 @@
 > [!NOTE]
 > 如需在没有 C++ / CMake / LLVM 环境的机器上仅验证纯 Rust 代码，可关闭默认特性并启用纯 Rust 后端：
 > ```sh
-> cargo test --workspace --no-default-features --features clarabel,microlp,rust-lp
+> cargo test --workspace --no-default-features --features clarabel,microlp
 > ```
 
 ### 环境安装
@@ -146,7 +145,7 @@ sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchel
 
 ```sh
 # 1. 纯 Rust 单纯形求解器单测（无需 C++ 工具链，最快）
-cargo test -p metatorio-solver --no-default-features --features microlp,rust-lp
+cargo test -p metatorio-solver --no-default-features --features microlp
 
 # 2. 全工作区 Rust 测试（需 C++17 / CMake / libclang）
 cargo test --workspace

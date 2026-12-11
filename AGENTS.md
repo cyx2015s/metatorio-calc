@@ -27,12 +27,12 @@ Metatorio 是一个针对《异星工厂》（Factorio 2.0+ 及 Space Age 太空
 ┌─────────▼────────┐      ┌─────────▼────────┐      ┌─────────▼──────────┐
 │ metatorio-solver │      │  metatorio-core  │      │   metatorio-data   │
 │ (LP建模与后端调度)│      │(机制物理展开/流) │      │(原型存储/容错解析) │
-└─────────┬────────┘      └──────────────────┘      └─────────▲──────────┘
-          │ 依赖                                              │
-┌─────────▼────────┐                                ┌─────────┴──────────┐
-│   metatorio-lp   │                                │metatorio-data-     │
-│(有理数重构/基验证)│                                │codegen (代码生成器)│
-└──────────────────┘                                └────────────────────┘
+└──────────────────┘      └──────────────────┘      └─────────▲──────────┘
+                                                              │
+                                                    ┌─────────┴──────────┐
+                                                    │metatorio-data-     │
+                                                    │codegen (代码生成器)│
+                                                    └────────────────────┘
 ```
 
 ### 核心设计原则
@@ -41,8 +41,8 @@ Metatorio 是一个针对《异星工厂》（Factorio 2.0+ 及 Space Age 太空
    `metatorio-core`、`metatorio-solver`、`metatorio-runtime` 没有任何 GUI 框架或 Webview 依赖。所有计算输入与输出均为纯数据结构，可以在命令行与 CI 环境独立测试。
 2. **单向消息流与不可变事务历史**：
    所有状态变更都通过派发强类型消息 `AppMessage` 完成。`RuntimeState::dispatch` 是应用状态流转的单一入口，内置细粒度的 Undo/Redo 历史快照。
-3. **有理数精确验证与数值稳定性**：
-   针对复杂生产网络与极端模组可能产生的浮点病态矩阵，项目研发了 `metatorio-lp`，支持将输入视为完全精确的二进制有理数，并提供基解验证（Basis Verification）与不可行性证书推导。
+3. **求解后端选择与数值稳定性**
+   默认使用 HiGHS，精确有理数计算可选 SoPlex。旧工程的已移除后端标识在反序列化时迁移到当前构建的默认后端。
 4. **强类型零漂移 IPC 契约**：
    Rust 桌面端与前端 Svelte 之间通过 `tauri-specta` 自动生成强类型的 TypeScript 绑定（`bindings.ts`），严禁手写前后端接口胶水代码。
 
@@ -53,8 +53,7 @@ Metatorio 是一个针对《异星工厂》（Factorio 2.0+ 及 Space Age 太空
 | Crate 目录 | 角色定位 | 核心职责与关键结构 | 约束与禁止行为 |
 | :--- | :--- | :--- | :--- |
 | `crates/metatorio-core` | **领域核心层** | 物理机制展开（`expand`）、流标识（`DualVar`）、生产单元（`Mechanic`）、多星球位置（`Location`）、科技可达性（`Accessibility`）、产能（`productivity`）。 | **禁止** 引入任何求解器或 UI 依赖；保持纯代数与物理逻辑。 |
-| `crates/metatorio-lp` | **纯数学内核** | 纯 Rust 连续 LP 精确有理数重构与基验证。提供 `Rational` (`BigRational`) 运算、对偶修复（`DualRepair`）、稀疏分解。 | **禁止** 引入特定游戏领域逻辑，保持通用运筹学计算。 |
-| `crates/metatorio-solver` | **求解器调度** | 将工厂抽象为 LP 矩阵（`SolverData`），统一封装 HiGHS、SoPlex、Clarabel、microlp 与自研 LP 后端。 | 负责数学规划建模，输出 `SolverSolution` 与不可行证书。 |
+| `crates/metatorio-solver` | **求解器调度** | 将工厂抽象为 LP 矩阵（`SolverData`），统一封装 HiGHS、SoPlex、Clarabel、microlp。 | 负责数学规划建模，输出 `SolverSolution` 与不可行诊断。 |
 | `crates/metatorio-data` | **原型数据仓储** | 存储并高效索引游戏原型（`PrototypeStore`）。处理 Lua dump 的宽松容错反序列化（`lenient`）、配方重量推导（`item_weight`）与聚变参数计算。 | 原型结构体由 `metatorio-data-codegen` 在 `build.rs` 编译期自动生成。 |
 | `crates/metatorio-data-codegen` | **代码生成器** | 解析官方 `schema/prototype-api.json`，在编译期生成强类型的 Rust 原型组件。 | 仅在构建期由 `metatorio-data` 调用。 |
 | `crates/metatorio-icons` | **原生图标渲染** | 无需启动 Factorio，在进程内直接读取 Mod zip 或本地目录图片，按游戏图层规则与品质像素级渲染合成 PNG。 | 内部使用直通 Alpha（Straight Alpha），与导出的预乘 Alpha 对齐。 |
@@ -135,7 +134,7 @@ pub fn expand<'a, C>(
 
 ```sh
 # 1. 求解器内核单测（纯 Rust 单纯形模式，无需 C++ 工具链，耗时极短）
-cargo test -p metatorio-solver --no-default-features --features microlp,rust-lp
+cargo test -p metatorio-solver --no-default-features --features microlp
 
 # 2. 核心领域物理层单测
 cargo test -p metatorio-core
@@ -144,7 +143,7 @@ cargo test -p metatorio-core
 cargo test --workspace
 
 # 4. 纯 Rust 模式全工作区测试（当本地环境缺少 CMake/C++ 工具链时）
-cargo test --workspace --no-default-features --features clarabel,microlp,rust-lp
+cargo test --workspace --no-default-features --features clarabel,microlp
 
 # 5. 星际物流与宇宙工厂回归测试
 cargo test -p metatorio-runtime --test orbital_cargo

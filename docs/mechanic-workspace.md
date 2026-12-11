@@ -160,7 +160,7 @@ planet 图标，太空使用 `space-platform-starter-pack` 图标。文字名称
 `METATORIO_CONTEXT_DUMP` 可指定原型 dump。该测试使用 SoPlex，只在测试副本中应用新惩罚系数，
 不修改输入工程。随后将输出路径作为 `METATORIO_NETWORK_FIXTURE` 运行
 `tests/saved-universe-export-browser.cjs`，逐个验证普通和聚类 PNG 的原尺寸导出。
-先执行 `cargo build -p metatorio-shell --no-default-features --features microlp,rust-lp --example network-png-bridge`，
+先执行 `cargo build -p metatorio-shell --no-default-features --features microlp --example network-png-bridge`，
 也可用 `METATORIO_PNG_BRIDGE` 指定此测试桥的路径。
 图形由真实 Svelte/Cytoscape 分区绘制，图标与保存对话框使用模拟 IPC；分区经测试桥调用
 实际 Rust 解码、条带合成及流式编码，将最终 PNG 写入本地文件。

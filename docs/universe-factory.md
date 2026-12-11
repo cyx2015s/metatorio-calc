@@ -77,5 +77,5 @@
 
 运行测试命令：
 ```powershell
-cargo test -p metatorio-runtime --no-default-features --features microlp,rust-lp,soplex --test orbital_cargo
+cargo test -p metatorio-runtime --no-default-features --features microlp,soplex --test orbital_cargo
 ```

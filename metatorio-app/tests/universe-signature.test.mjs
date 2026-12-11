@@ -15,6 +15,6 @@ test('numerical changes invalidate only the affected universe, while project inp
  document.projects[0].universes[0].external_inputs[0].penalty=8;
  const after=universeSolveSignatures(document);
  assert.notEqual(after.get('1:3'),before.get('1:3'));assert.equal(after.get('1:7'),before.get('1:7'));
- document.projects[0].settings.solver='rust-certified';
+ document.projects[0].settings.solver='highs';
  assert.notEqual(universeSolveSignatures(document).get('1:7'),after.get('1:7'));
 });

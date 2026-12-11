@@ -4,7 +4,6 @@
   "description": "",
   "type": "module",
   "scripts": {
-    "test:optimization": "node --test tests/optimization.test.mjs",
     "test:project-estimates-browser": "node tests/project-estimates-browser.cjs",
     "test:universe-sources-browser": "node tests/universe-sources-browser.cjs",
     "test:reorder-browser": "node tests/reorder-browser.cjs",

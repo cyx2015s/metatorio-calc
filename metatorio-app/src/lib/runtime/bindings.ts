@@ -1951,26 +1951,7 @@ export type LocatedMechanic_Serialize = {
  */
 export type Location = { kind: "planet"; name: string } | { kind: "space" };
 
-export type LpSolver = LpSolver_Serialize | LpSolver_Deserialize;
-
-export type LpSolver_Deserialize = "clarabel" | "highs" | "microlp" | "soplex" | 
-/**
- *  传统纯 Rust 认证后端。序列化 ID 仍保留 `rust-certified` 以兼容已有工程文件，
- *  同时也接受别名 `rust-based`。
- */
-"rust-certified" | 
-/**
- *  传统纯 Rust 认证后端。序列化 ID 仍保留 `rust-certified` 以兼容已有工程文件，
- *  同时也接受别名 `rust-based`。
- */
-"rust-based";
-
-export type LpSolver_Serialize = "clarabel" | "highs" | "microlp" | "soplex" | 
-/**
- *  传统纯 Rust 认证后端。序列化 ID 仍保留 `rust-certified` 以兼容已有工程文件，
- *  同时也接受别名 `rust-based`。
- */
-"rust-certified";
+export type LpSolver = "clarabel" | "highs" | "microlp" | "soplex";
 
 export type Mechanic = Mechanic_Serialize | Mechanic_Deserialize;
 
@@ -2311,39 +2292,6 @@ export type ModuleConfig_Serialize = {
 	beacons: BeaconConfig_Serialize[],
 };
 
-/**  自动规划回写子集之前所搜模型的诊断记录。 */
-export type OptimizationReport = OptimizationReport_Serialize | OptimizationReport_Deserialize;
-
-/**  自动规划回写子集之前所搜模型的诊断记录。 */
-export type OptimizationReport_Deserialize = {
-	optimality_proven: boolean,
-	termination_reason: OptimizationTermination,
-	elapsed_seconds: number | null,
-	time_limit_seconds: number | null,
-	recent_pivot_cost_changes: PivotCostChange[],
-	floating_search_pivots?: number | null,
-	optimization_pivots?: number | null,
-	improving_pivots?: number | null,
-	optimization_elapsed_seconds?: number | null,
-	first_feasible_seconds?: number | null,
-};
-
-/**  自动规划回写子集之前所搜模型的诊断记录。 */
-export type OptimizationReport_Serialize = {
-	optimality_proven: boolean,
-	termination_reason: OptimizationTermination,
-	elapsed_seconds: number | null,
-	time_limit_seconds: number | null,
-	recent_pivot_cost_changes: PivotCostChange[],
-	floating_search_pivots: number | null,
-	optimization_pivots: number | null,
-	improving_pivots: number | null,
-	optimization_elapsed_seconds: number | null,
-	first_feasible_seconds: number | null,
-};
-
-export type OptimizationTermination = "optimal" | "time-limit" | "search-stopped";
-
 /**
  *  行星与太空之间的货运机制。
  * 
@@ -2401,13 +2349,6 @@ export type OrbitalTransportCosts_Serialize = {
 	 *  惩罚单台机器需要过高物品流速的极端加速方案；默认 0.0。
 	 */
 	item_flow_penalty_per_sec: number | null,
-};
-
-export type PivotCostChange = {
-	pivot: number,
-	cost_before: number | null,
-	cost_after: number | null,
-	decrease: number | null,
 };
 
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
@@ -2677,7 +2618,7 @@ export type ProjectAction_Deserialize = ({ "set-name": {
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
 /**  选择该项目使用的 LP 后端。 */
 ({ "set-solver": {
-	solver: LpSolver_Deserialize,
+	solver: LpSolver,
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-reactor-neighbours": {
 	estimates: { [key in string]: number },
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
@@ -2759,7 +2700,7 @@ export type ProjectAction_Serialize = ({ "set-name": {
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
 /**  选择该项目使用的 LP 后端。 */
 ({ "set-solver": {
-	solver: LpSolver_Serialize,
+	solver: LpSolver,
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-reactor-neighbours": {
 	estimates: { [key in string]: number },
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
@@ -2841,8 +2782,7 @@ export type ProjectSettings_Deserialize = {
 	quality_limit?: string | null,
 	/**  项目级主品质：所有工厂/宇宙工厂共享同一品质口径。 */
 	major_quality?: string,
-	/**  项目级 LP 后端。旧文档没有该字段时沿用 Rust based（序列化 id 为 rust-certified）。 */
-	solver?: LpSolver_Deserialize,
+	solver?: LpSolver,
 };
 
 export type ProjectSettings_Serialize = {
@@ -2878,8 +2818,7 @@ export type ProjectSettings_Serialize = {
 	quality_limit: string | null,
 	/**  项目级主品质：所有工厂/宇宙工厂共享同一品质口径。 */
 	major_quality: string,
-	/**  项目级 LP 后端。旧文档没有该字段时沿用 Rust based（序列化 id 为 rust-certified）。 */
-	solver: LpSolver_Serialize,
+	solver: LpSolver,
 };
 
 export type PrototypeDetail = PrototypeDetail_Serialize | PrototypeDetail_Deserialize;
@@ -3498,22 +3437,7 @@ export type SolveDiagnostics_Deserialize = {
 	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
 	variables_before: number,
 	variables_after: number,
-	/**  本次求解使用的后端。旧结果没有该字段时按 Rust based（rust-certified）解释。 */
-	solver?: LpSolver_Deserialize,
-	/**  所返回工厂 LP 的精确证书；自动规划后指的是写回后的工厂，而非完整候选规划模型。 */
-	exact_primal_verified?: boolean,
-	/**  仅针对返回工厂当前机制的最优性证明，不代表全部自动规划候选的全局最优性。 */
-	exact_optimality_verified?: boolean,
-	/**  返回工厂 LP（自动规划写回后）的优化记录。 */
-	optimization?: OptimizationReport_Deserialize | null,
-	/**  自动规划写回前完整候选 LP 的优化记录。 */
-	planning_optimization?: OptimizationReport_Deserialize | null,
-	/**  所返回工厂 LP 的已认证成本下界（展示用，向上取整）。 */
-	certified_relative_gap?: number | null,
-	relative_primal_verified?: boolean,
-	maximum_relative_balance_error?: number | null,
-	balance_tolerance?: number | null,
-	relative_duality_gap?: number | null,
+	solver?: LpSolver,
 	/**  自动规划回写候选的过滤阈值与数量。 */
 	writeback_cutoff: number | null,
 	candidates_total: number,
@@ -3526,22 +3450,7 @@ export type SolveDiagnostics_Serialize = {
 	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
 	variables_before: number,
 	variables_after: number,
-	/**  本次求解使用的后端。旧结果没有该字段时按 Rust based（rust-certified）解释。 */
-	solver: LpSolver_Serialize,
-	/**  所返回工厂 LP 的精确证书；自动规划后指的是写回后的工厂，而非完整候选规划模型。 */
-	exact_primal_verified: boolean,
-	/**  仅针对返回工厂当前机制的最优性证明，不代表全部自动规划候选的全局最优性。 */
-	exact_optimality_verified: boolean,
-	/**  返回工厂 LP（自动规划写回后）的优化记录。 */
-	optimization?: OptimizationReport_Serialize,
-	/**  自动规划写回前完整候选 LP 的优化记录。 */
-	planning_optimization?: OptimizationReport_Serialize,
-	/**  所返回工厂 LP 的已认证成本下界（展示用，向上取整）。 */
-	certified_relative_gap: number | null,
-	relative_primal_verified: boolean,
-	maximum_relative_balance_error: number | null,
-	balance_tolerance: number | null,
-	relative_duality_gap: number | null,
+	solver: LpSolver,
 	/**  自动规划回写候选的过滤阈值与数量。 */
 	writeback_cutoff: number | null,
 	candidates_total: number,

@@ -108,13 +108,8 @@ pub struct ProjectSettings {
     /// 项目级主品质：所有工厂/宇宙工厂共享同一品质口径。
     #[serde(default = "default_major_quality")]
     pub major_quality: String,
-    /// 项目级 LP 后端。旧文档没有该字段时沿用 Rust based（序列化 id 为 rust-certified）。
-    #[serde(default = "legacy_project_solver")]
+    #[serde(default)]
     pub solver: LpSolver,
-}
-
-fn legacy_project_solver() -> LpSolver {
-    LpSolver::RustBased
 }
 
 fn default_major_quality() -> String {
@@ -642,9 +637,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_project_settings_stay_on_rust_and_new_projects_pick_a_compiled_solver() {
+    fn legacy_project_settings_migrate_to_the_default_solver() {
         let legacy: ProjectSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(legacy.solver, LpSolver::RustBased);
+        assert_eq!(legacy.solver, LpSolver::default());
+        for id in ["rust-certified", "rust-based"] {
+            let project: ProjectSettings =
+                serde_json::from_value(serde_json::json!({"solver": id})).unwrap();
+            assert_eq!(project.solver, LpSolver::default());
+            assert_eq!(
+                serde_json::to_value(project).unwrap()["solver"],
+                LpSolver::default().as_str()
+            );
+        }
+        assert!(serde_json::from_str::<ProjectSettings>(r#"{"solver":"unknown"}"#).is_err());
         let fresh = ProjectSettings::default();
         assert!(fresh.solver.is_available());
         assert_eq!(fresh.solver, LpSolver::default());

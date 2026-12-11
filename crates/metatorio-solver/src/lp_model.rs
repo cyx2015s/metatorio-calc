@@ -58,6 +58,9 @@ impl ProblemVariables {
         self.definitions.push(definition);
         variable
     }
+    pub(crate) fn into_definitions(self) -> Vec<VariableDefinition> {
+        self.definitions
+    }
     pub fn iter_variables_with_def(&self) -> impl Iterator<Item = (Variable, &VariableDefinition)> {
         self.definitions
             .iter()

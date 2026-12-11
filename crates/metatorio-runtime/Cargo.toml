@@ -8,11 +8,10 @@ license = "MIT"
 [features]
 specta = ["dep:specta", "metatorio-core/specta", "metatorio-solver/specta"]
 default = ["all-lp"]
-all-lp = ["clarabel", "highs", "microlp", "rust-lp", "soplex"]
+all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["metatorio-solver/clarabel"]
 highs = ["metatorio-solver/highs", "dep:rayon"]
 microlp = ["metatorio-solver/microlp"]
-rust-lp = ["metatorio-solver/rust-lp"]
 soplex = ["metatorio-solver/soplex"]
 
 [dependencies]

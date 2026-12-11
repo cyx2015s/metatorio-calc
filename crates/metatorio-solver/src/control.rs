@@ -52,15 +52,6 @@ pub fn check_cancelled() -> Result<(), String> {
     }
 }
 
-#[cfg(feature = "rational-lp")]
-pub(crate) fn exact_control(deadline: std::time::Instant) -> crate::lp_rational::SolveControl {
-    let control = crate::lp_rational::SolveControl::with_deadline(deadline);
-    CURRENT.with(|slot| match slot.borrow().as_ref() {
-        Some(token) => control.with_cancellation(token.0.clone()),
-        None => control,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,17 +69,5 @@ mod tests {
             assert!(check_cancelled().is_err());
         });
         assert!(check_cancelled().is_ok());
-    }
-
-    #[cfg(feature = "rational-lp")]
-    #[test]
-    fn exact_control_observes_later_external_cancellation() {
-        let token = CancellationToken::default();
-        let control = token.scope(|| {
-            exact_control(std::time::Instant::now() + std::time::Duration::from_secs(60))
-        });
-        assert!(!control.is_cancelled());
-        token.cancel();
-        assert!(control.is_cancelled());
     }
 }

@@ -7,10 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 mod import_location_tests;
-#[cfg(feature = "rust-lp")]
-mod lp_experiment_tests;
-#[cfg(feature = "rust-lp")]
-mod morning_matrix;
+mod project_regressions;
 
 const BASE: &str = "data-raw-dump.json";
 const MODDED: &str = "data-raw-dump-heavily-modded.json";
@@ -108,57 +105,10 @@ async fn finish(mcp: &MetatorioMcp, ids: &Value) -> Value {
     }
 }
 
-fn assert_certified(result: &metatorio_runtime::SolveResult) {
-    if result.report.solver == metatorio_solver::LpSolver::RustBased {
-        if !result.report.exact_primal_verified {
-            assert!(
-                result.report.relative_primal_verified,
-                "missing full-model relative feasibility evidence"
-            );
-            assert!(
-                result
-                    .report
-                    .maximum_relative_balance_error
-                    .is_some_and(|e| (0.0..=1e-12f64.next_up()).contains(&e))
-            );
-            assert!(
-                result
-                    .report
-                    .relative_duality_gap
-                    .is_some_and(|g| (0.0..=1e-12f64.next_up()).contains(&g))
-            );
-            assert_eq!(result.report.balance_tolerance, Some(1e-12));
-            assert!(!result.report.exact_optimality_verified);
-            assert!(result.report.certified_relative_gap.is_none());
-            return;
-        }
-        if let Some(optimization) = &result.report.optimization
-            && !optimization.optimality_proven
-        {
-            assert!(!result.report.exact_optimality_verified);
-            assert_ne!(
-                optimization.termination_reason,
-                metatorio_solver::OptimizationTermination::Optimal
-            );
-            // Anytime results require primal feasibility, not a dual bound.
-            return;
-        }
-        let gap = result
-            .report
-            .certified_relative_gap
-            .expect("missing full-model gap bound");
-        assert!(
-            (0.0..=1e-12f64.next_up()).contains(&gap),
-            "unaccepted certified gap {gap}"
-        );
-    }
-}
-
 fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     assert_eq!(state["auto_plan"]["status"], "done", "{state}");
     let result: metatorio_runtime::SolveResult =
         serde_json::from_value(state["auto_plan"]["result"].clone()).unwrap();
-    assert_certified(&result);
     let SolveStatus::Solved {
         cost,
         mechanics,
@@ -204,7 +154,6 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let rechecked = runtime
         .solve_factory(project, factory)
         .expect("solve written document");
-    assert_certified(&rechecked);
     let SolveStatus::Solved { cost: new_cost, .. } = rechecked.status else {
         panic!("written factory is infeasible: {rechecked:?}");
     };

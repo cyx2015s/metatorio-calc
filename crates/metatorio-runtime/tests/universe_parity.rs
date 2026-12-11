@@ -202,33 +202,6 @@ fn unfinished_card_tolerance_parity() {
 }
 
 #[test]
-#[cfg(feature = "rust-lp")]
-fn tiny_required_machine_writeback_parity() {
-    let plate = json!({"Item":{"id":"plate","quality":"normal"}});
-    let mut r = setup(
-        json!({"id":2,"targets":[{"id":10,"flow":plate,"amount":1}],"external_inputs":[{"id":11,"flow":"Electricity","penalty":0}]}),
-        json!({"id":3,"targets":[{"id":20,"flow":{"location":location(),"flow":plate},"amount":1}],"external_inputs":[{"id":21,"flow":{"location":location(),"flow":"Electricity"},"penalty":0}]}),
-    );
-    r.install_context("audit".into(),PrototypeStore::load(&json!({"item":{"plate":{"stack_size":100}},"planet":{"nauvis":{}},"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},"recipe":{"fast":{"category":"crafting","energy_required":1,"ingredients":[],"results":[{"type":"item","name":"plate","amount":1}]}},"assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1000000000000.0,"module_slots":0,"energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}})).unwrap());
-    r.state.document.projects[0].settings.solver = metatorio_solver::LpSolver::RustBased;
-    let a = r.auto_plan(ProjectId(1), FactoryId(2));
-    let b = r.auto_plan_universe(ProjectId(1), UniverseId(3));
-    let b = b.unwrap();
-    assert!(b.report.relative_primal_verified);
-    assert!(b.report.exact_primal_verified);
-    assert!(b.report.planning_optimization.is_some());
-    assert_eq!(b.report.candidates_used, 1);
-    assert!(matches!(
-        a.unwrap().status,
-        metatorio_runtime::SolveStatus::Solved { .. }
-    ));
-    assert!(matches!(
-        b.status,
-        metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
-    ));
-}
-
-#[test]
 fn stale_universe_snapshot_rejects_writeback_but_ignores_unrelated_factory_changes() {
     let mut runtime = setup(json!({"id":2}), json!({"id":3}));
     let snapshot = runtime

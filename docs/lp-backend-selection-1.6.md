@@ -10,11 +10,8 @@
 | `highs` | HiGHS | 原生单纯形 |
 | `microlp` | microlp | 纯 Rust 单纯形 |
 | `soplex` | SoPlex | 内置 patched `soplex-sys`，exact rational MPS 路径 |
-| `rust-certified` | Rust based（序列化 id 仍为 `rust-certified`） | 当前仍保留内部证书 |
 
-默认构建启用五个 feature。新项目使用编译进来的首选后端（有 HiGHS 时默认
-`highs`，否则 Clarabel / microlp / SoPlex / Rust based）；旧文档没有 `solver`
-字段时按 Rust based（序列化 id `rust-certified`）解释。
+默认构建包含四个后端。新项目、缺少 `solver` 的旧项目，以及使用 `rust-certified` 或 `rust-based` 的旧项目，按 HiGHS、Clarabel、microlp、SoPlex 的顺序选择当前构建支持的首个后端。再次保存时会写入新标识。旧版专属的证书和换基统计不再生成。其他未知标识仍会报错。
 
 SoPlex 选项通过本地 `vendor/soplex-sys` patch 内置编译（C++17、MSVC `/EHsc`、
 Windows `libsoplex.lib` 链接名修正），并带上 `vendor/boost` 的
@@ -37,7 +34,7 @@ Boost.Multiprecision 头文件。适配器写稀疏 MPS，把 read/solve/check/s
 ## 构建
 
 ```powershell
-# 五个后端
+# 四个后端
 cargo build -p metatorio-headless
 
 # 只编一个纯 Rust 后端
@@ -48,7 +45,7 @@ cargo build -p metatorio-headless --no-default-features --features microlp
 ## 代码入口
 
 - `metatorio-solver/src/lp_solver.rs`：枚举、feature 可用性、默认值；
-- `metatorio-solver/src/lp.rs`：五个后端的直接分发；
+- `metatorio-solver/src/lp.rs`：四个后端的直接分发；
 - `metatorio-solver/src/soplex_backend.rs`：SoPlex MPS 适配；
 - `metatorio-runtime/src/document.rs`：项目设置；
 - `metatorio-app/src/routes/+page.svelte`：项目设置中的后端下拉框。

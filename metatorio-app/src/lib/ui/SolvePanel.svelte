@@ -24,7 +24,6 @@
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
-  import OptimizationSummary from "./OptimizationSummary.svelte";
 
   type TraceMode = "producers" | "consumers" | "network" | "suggest";
 
@@ -397,10 +396,6 @@
       <strong class="mono cost-value">{cost.toFixed(3)}</strong>
       <span class="cost-note">机制与外部输入成本之和 · 结果随编辑自动刷新</span>
     </div>
-
-    {#if (universeSolve ?? solve)?.report}
-      <OptimizationSummary report={(universeSolve ?? solve)!.report} />
-    {/if}
 
     {#if canShowBom || canShowClusters}
       <div

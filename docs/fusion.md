@@ -35,6 +35,6 @@
 ## 回归
 
 - `cargo test -p metatorio-core --test fusion`：真实 assets 与小型原型，温度、品质、燃料、返液、供暖和成本。
-- `cargo test -p metatorio-runtime --no-default-features --features microlp,rust-lp --test fusion`：项目设置、历史/缓存、枚举、普通和宇宙规划回写。
-- `cargo test -p metatorio-shell --no-default-features --features microlp,rust-lp --lib fusion_tests`：目录、悬停、品质和建议。
+- `cargo test -p metatorio-runtime --no-default-features --features microlp --test fusion`：项目设置、历史/缓存、枚举、普通和宇宙规划回写。
+- `cargo test -p metatorio-shell --no-default-features --features microlp --lib fusion_tests`：目录、悬停、品质和建议。
 - `pnpm test:fusion-browser`：共享编辑器、继承/手动邻居、燃料选择、温度和网络品质图标。

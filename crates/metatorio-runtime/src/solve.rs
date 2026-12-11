@@ -64,41 +64,13 @@ pub struct SolveDiagnostics {
     /// 求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。
     pub variables_before: usize,
     pub variables_after: usize,
-    /// 本次求解使用的后端。旧结果没有该字段时按 Rust based（rust-certified）解释。
-    #[serde(default = "legacy_solver")]
+    #[serde(default)]
     pub solver: metatorio_solver::LpSolver,
-    /// 所返回工厂 LP 的精确证书；自动规划后指的是写回后的工厂，而非完整候选规划模型。
-    #[serde(default)]
-    pub exact_primal_verified: bool,
-    /// 仅针对返回工厂当前机制的最优性证明，不代表全部自动规划候选的全局最优性。
-    #[serde(default)]
-    pub exact_optimality_verified: bool,
-    /// 返回工厂 LP（自动规划写回后）的优化记录。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub optimization: Option<metatorio_solver::OptimizationReport>,
-    /// 自动规划写回前完整候选 LP 的优化记录。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub planning_optimization: Option<metatorio_solver::OptimizationReport>,
-    /// 所返回工厂 LP 的已认证成本下界（展示用，向上取整）。
-    #[serde(default)]
-    pub certified_relative_gap: Option<f64>,
-    #[serde(default)]
-    pub relative_primal_verified: bool,
-    #[serde(default)]
-    pub maximum_relative_balance_error: Option<f64>,
-    #[serde(default)]
-    pub balance_tolerance: Option<f64>,
-    #[serde(default)]
-    pub relative_duality_gap: Option<f64>,
     /// 自动规划回写候选的过滤阈值与数量。
     pub writeback_cutoff: f64,
     pub candidates_total: usize,
     pub candidates_considered: usize,
     pub candidates_used: usize,
-}
-
-fn legacy_solver() -> metatorio_solver::LpSolver {
-    metatorio_solver::LpSolver::RustBased
 }
 
 impl SolveDiagnostics {
@@ -108,14 +80,6 @@ impl SolveDiagnostics {
             variables_before: report.variables_before,
             variables_after: report.variables_after,
             solver: report.solver,
-            exact_primal_verified: report.exact_primal_verified,
-            exact_optimality_verified: report.exact_optimality_verified,
-            optimization: report.optimization,
-            certified_relative_gap: report.certified_relative_gap,
-            relative_primal_verified: report.relative_primal_verified,
-            maximum_relative_balance_error: report.maximum_relative_balance_error,
-            balance_tolerance: report.balance_tolerance,
-            relative_duality_gap: report.relative_duality_gap,
             ..Self::default()
         }
     }
@@ -980,7 +944,7 @@ pub fn attach_universe_plan_report(
     attach_planning_diagnostics(&mut result.report, report);
 }
 
-/// 普通工厂规模记录对应候选 LP；宇宙工厂保留写回后重解的规模，两者均不替代各自的验证证据。
+/// 普通工厂规模记录对应候选 LP；宇宙工厂保留写回后重解的规模。
 pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport) {
     result.report.variables_before = report.variables_before;
     result.report.variables_after = report.variables_after;
@@ -989,7 +953,6 @@ pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport)
 }
 
 fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoPlanReport) {
-    diagnostics.planning_optimization = report.planning_optimization;
     diagnostics.candidates_total = report.candidates_total;
     diagnostics.candidates_considered = report.candidates_considered;
     diagnostics.candidates_used = report.candidates_used;
@@ -1043,7 +1006,6 @@ pub fn plan_universe_with_progress(
                     variables_before: stats.final_cols,
                     variables_after: candidates_used,
                     solver: project_doc.settings.solver,
-                    planning_optimization: None,
                     ..Default::default()
                 };
                 return Ok((used, report));
@@ -1217,7 +1179,6 @@ pub fn plan_universe_with_progress(
         variables_before: planned.report.variables_before,
         variables_after: planned.report.variables_after,
         solver: planned.report.solver,
-        planning_optimization: planned.report.optimization,
         ..Default::default()
     };
     Ok((used, report))
@@ -1557,7 +1518,6 @@ pub fn plan_auto_plan_with_progress(
                         variables_before: stats.final_cols,
                         variables_after: candidates_used,
                         solver: project_doc.settings.solver,
-                        planning_optimization: None,
                     },
                 ));
             }
@@ -1663,7 +1623,6 @@ pub fn plan_auto_plan_with_progress(
             variables_before: report.variables_before,
             variables_after: report.variables_after,
             solver: project_doc.settings.solver,
-            planning_optimization: report.optimization.clone(),
         },
     ))
 }
@@ -1862,8 +1821,6 @@ pub struct AutoPlanReport {
     pub variables_after: usize,
     /// 本次自动规划使用的后端。
     pub solver: metatorio_solver::LpSolver,
-    /// 完整候选模型的优化记录，在写回子集重解后仍保留。
-    pub planning_optimization: Option<metatorio_solver::OptimizationReport>,
 }
 
 /// 一次求解结果里每机制的用量。
@@ -2499,28 +2456,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn plan_reports_preserve_writeback_evidence_and_universe_dimensions() {
-        let factory_optimization = metatorio_solver::OptimizationReport {
-            optimality_proven: true,
-            termination_reason: metatorio_solver::OptimizationTermination::Optimal,
-            elapsed_seconds: 0.2,
-            time_limit_seconds: 30.0,
-            recent_pivot_cost_changes: vec![],
-            ..Default::default()
-        };
-        let planning_optimization = metatorio_solver::OptimizationReport {
-            optimality_proven: false,
-            termination_reason: metatorio_solver::OptimizationTermination::TimeLimit,
-            elapsed_seconds: 30.1,
-            time_limit_seconds: 30.0,
-            recent_pivot_cost_changes: vec![metatorio_solver::PivotCostChange {
-                pivot: 42,
-                cost_before: 10.0,
-                cost_after: 8.0,
-                decrease: 2.0,
-            }],
-            ..Default::default()
-        };
+    fn plan_reports_preserve_writeback_counts_and_universe_dimensions() {
         let mut result = crate::SolveResult {
             revision: 0,
             project: ProjectId(1),
@@ -2529,8 +2465,6 @@ mod tests {
                 variables_before: 7,
                 variables_after: 3,
                 solver: metatorio_solver::LpSolver::Microlp,
-                exact_optimality_verified: true,
-                optimization: Some(factory_optimization.clone()),
                 ..Default::default()
             },
             status: SolveStatus::Solved {
@@ -2547,7 +2481,6 @@ mod tests {
             candidates_total: 100,
             candidates_considered: 90,
             candidates_used: 2,
-            planning_optimization: Some(planning_optimization.clone()),
         };
         let mut universe = crate::universe::UniverseSolveResult {
             revision: 1,
@@ -2562,17 +2495,7 @@ mod tests {
         };
         attach_universe_plan_report(&mut universe, report.clone());
         attach_auto_plan_report(&mut result, report);
-        assert_eq!(result.report.optimization, Some(factory_optimization));
-        assert_eq!(
-            result.report.planning_optimization,
-            Some(planning_optimization)
-        );
-        assert!(result.report.exact_optimality_verified);
         let json = serde_json::to_value(&result).unwrap();
-        assert_eq!(
-            json["report"]["planning_optimization"]["termination_reason"],
-            "time-limit"
-        );
         assert_eq!(json["report"]["variables_before"], 100);
         assert_eq!(result.report.variables_after, 2);
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Soplex);
@@ -2583,62 +2506,6 @@ mod tests {
             ..result.report
         };
         assert_eq!(universe.report, expected);
-    }
-
-    #[test]
-    fn optimization_diagnostics_roundtrip_keeps_planning_and_factory_evidence_separate() {
-        let factory = metatorio_solver::OptimizationReport {
-            optimality_proven: true,
-            termination_reason: metatorio_solver::OptimizationTermination::Optimal,
-            elapsed_seconds: 0.2,
-            time_limit_seconds: 30.0,
-            recent_pivot_cost_changes: vec![],
-            ..Default::default()
-        };
-        let planning = metatorio_solver::OptimizationReport {
-            optimality_proven: false,
-            termination_reason: metatorio_solver::OptimizationTermination::TimeLimit,
-            elapsed_seconds: 30.1,
-            time_limit_seconds: 30.0,
-            recent_pivot_cost_changes: vec![metatorio_solver::PivotCostChange {
-                pivot: 42,
-                cost_before: 10.0,
-                cost_after: 8.0,
-                decrease: 2.0,
-            }],
-            ..Default::default()
-        };
-        let mut diagnostics = SolveDiagnostics::from_solver(metatorio_solver::SolveReport {
-            exact_optimality_verified: true,
-            optimization: Some(factory.clone()),
-            ..Default::default()
-        });
-        diagnostics.planning_optimization = Some(planning.clone());
-        let value = serde_json::to_value(&diagnostics).unwrap();
-        assert_eq!(value["optimization"]["termination_reason"], "optimal");
-        assert_eq!(
-            value["planning_optimization"]["termination_reason"],
-            "time-limit"
-        );
-        assert_eq!(
-            value["planning_optimization"]["recent_pivot_cost_changes"][0]["decrease"],
-            2.0
-        );
-        let roundtrip: SolveDiagnostics = serde_json::from_value(value).unwrap();
-        assert_eq!(roundtrip.optimization, Some(factory));
-        assert_eq!(roundtrip.planning_optimization, Some(planning));
-        assert!(roundtrip.exact_optimality_verified);
-    }
-
-    #[test]
-    fn legacy_diagnostics_do_not_infer_optimization_from_subset_certificate() {
-        let mut value = serde_json::to_value(SolveDiagnostics::default()).unwrap();
-        assert!(value.get("optimization").is_none());
-        assert!(value.get("planning_optimization").is_none());
-        value["exact_optimality_verified"] = json!(true);
-        let legacy: SolveDiagnostics = serde_json::from_value(value).unwrap();
-        assert!(legacy.optimization.is_none());
-        assert!(legacy.planning_optimization.is_none());
     }
 
     #[test]
@@ -4055,22 +3922,6 @@ mod tests {
     /// 都是当时的结果。这是「锁外求解 + revision 戳」的前提。
     #[test]
     fn solve_snapshot_is_decoupled_from_later_document_edits() {
-        // Independent solves have different wall times; compare all semantic
-        // results and certificate evidence while ignoring only this telemetry.
-        fn semantic(mut result: SolveResult) -> SolveResult {
-            for report in [
-                &mut result.report.optimization,
-                &mut result.report.planning_optimization,
-            ] {
-                if let Some(report) = report {
-                    report.elapsed_seconds = 0.0;
-                    report.optimization_elapsed_seconds =
-                        report.optimization_elapsed_seconds.map(|_| 0.0);
-                    report.first_feasible_seconds = report.first_feasible_seconds.map(|_| 0.0);
-                }
-            }
-            result
-        }
         let mut runtime = load_runtime();
         let project = new_project(&mut runtime);
         runtime
@@ -4144,13 +3995,13 @@ mod tests {
             .unwrap();
         let after = runtime.solve_factory(project, factory).unwrap();
         assert_ne!(
-            semantic(after.clone()),
-            semantic(before.clone()),
+            after,
+            before,
             "改目标量后求解结果应变化"
         );
         assert_eq!(
-            semantic(solve_snapshot(&snapshot).unwrap()),
-            semantic(before),
+            solve_snapshot(&snapshot).unwrap(),
+            before,
             "快照必须与后续文档改动解耦"
         );
         assert!(snapshot.revision < runtime.state.revision);
@@ -4166,10 +4017,7 @@ mod tests {
             snapshot.revision
         );
         assert_eq!(snapshot.revision, runtime.state.revision);
-        assert_eq!(
-            semantic(solve_snapshot(&snapshot).unwrap()),
-            semantic(after)
-        );
+        assert_eq!(solve_snapshot(&snapshot).unwrap(), after);
     }
 
     /// 落盘必须是「临时文件 + 改名」，且能覆盖已存在的文件（Windows 上

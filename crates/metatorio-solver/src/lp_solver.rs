@@ -6,22 +6,17 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LpSolver {
     Clarabel,
     Highs,
     Microlp,
     Soplex,
-    /// 传统纯 Rust 认证后端。序列化 ID 仍保留 `rust-certified` 以兼容已有工程文件，
-    /// 同时也接受别名 `rust-based`。
-    #[serde(rename = "rust-certified", alias = "rust-based")]
-    RustBased,
 }
 
 impl Default for LpSolver {
     fn default() -> Self {
-        // 只要编译了成熟后端就优先作为默认选项；仅纯 Rust 构建时回落到旧版 Rust 后端。
         if cfg!(feature = "highs") {
             Self::Highs
         } else if cfg!(feature = "clarabel") {
@@ -31,19 +26,13 @@ impl Default for LpSolver {
         } else if cfg!(feature = "soplex") {
             Self::Soplex
         } else {
-            Self::RustBased
+            Self::Highs
         }
     }
 }
 
 impl LpSolver {
-    pub const ALL: [Self; 5] = [
-        Self::Clarabel,
-        Self::Highs,
-        Self::Microlp,
-        Self::Soplex,
-        Self::RustBased,
-    ];
+    pub const ALL: [Self; 4] = [Self::Clarabel, Self::Highs, Self::Microlp, Self::Soplex];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -51,7 +40,6 @@ impl LpSolver {
             Self::Highs => "highs",
             Self::Microlp => "microlp",
             Self::Soplex => "soplex",
-            Self::RustBased => "rust-certified",
         }
     }
 
@@ -61,7 +49,6 @@ impl LpSolver {
             Self::Highs => "HiGHS",
             Self::Microlp => "microlp",
             Self::Soplex => "SoPlex",
-            Self::RustBased => "Rust based",
         }
     }
 
@@ -71,7 +58,6 @@ impl LpSolver {
             Self::Highs => cfg!(feature = "highs"),
             Self::Microlp => cfg!(feature = "microlp"),
             Self::Soplex => cfg!(feature = "soplex"),
-            Self::RustBased => cfg!(feature = "rust-lp"),
         }
     }
 
@@ -98,8 +84,18 @@ impl std::str::FromStr for LpSolver {
             "highs" => Ok(Self::Highs),
             "microlp" => Ok(Self::Microlp),
             "soplex" => Ok(Self::Soplex),
-            "rust-certified" | "rust-based" => Ok(Self::RustBased),
             _ => Err(format!("unknown LP solver: {value}")),
+        }
+    }
+}
+
+// Only persisted legacy IDs migrate. Never advertise them as available solvers.
+impl<'de> Deserialize<'de> for LpSolver {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        match id.as_str() {
+            "rust-certified" | "rust-based" => Ok(Self::default()),
+            _ => id.parse().map_err(serde::de::Error::custom),
         }
     }
 }

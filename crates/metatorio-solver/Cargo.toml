@@ -8,14 +8,11 @@ license = "MIT"
 [features]
 specta = ["dep:specta"]
 default = ["all-lp"]
-all-lp = ["clarabel", "highs", "microlp", "rust-lp", "soplex"]
+all-lp = ["clarabel", "highs", "microlp", "soplex"]
 clarabel = ["dep:good_lp", "good_lp/clarabel"]
 highs = ["dep:good_lp", "good_lp/highs", "dep:highs", "dep:highs-sys"]
 microlp = ["dep:good_lp", "good_lp/microlp"]
 soplex = ["dep:soplex-rs"]
-rust-lp = ["rational-lp", "dep:serde_json", "dep:num-rational", "dep:num-traits"]
-rational-lp = ["dep:metatorio-lp"]
-lp-experiments = ["highs", "rust-lp"]
 
 [dependencies]
 specta = { workspace = true, optional = true }
@@ -28,92 +25,4 @@ serde = { version = "1", features = ["derive"] }
 schemars = "1"
 highs = { version = "2.4", optional = true }
 highs-sys = { version = "1.15", optional = true }
-serde_json = { version = "1", optional = true }
-num-rational = { version = "0.4", optional = true }
-num-traits = { version = "0.2", optional = true }
-metatorio-lp = { path = "../metatorio-lp", optional = true }
 soplex-rs = { version = "0.3.4", optional = true }
-
-[[example]]
-name = "lp_replay"
-required-features = ["lp-experiments"]
-
-[[example]]
-name = "lp_certify"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_from_zero"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_dual_from_zero"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_float_propose"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_route_propose"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_column_geometry"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_rust_support"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_cross_verify"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_verify_witnesses"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_refine_candidate"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_certified_candidate"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_cost_bounds"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_application_replay"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_anytime_replay"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_hint_profile"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_column_seed"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_relative_hint"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_zero_projection"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_row_frontier"
-required-features = ["rust-lp"]
-
-[[example]]
-name = "lp_compare_snapshots"
-required-features = ["rust-lp"]
