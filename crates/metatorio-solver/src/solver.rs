@@ -310,8 +310,14 @@ where
     }
 
     /// Report actual LP dimensions once built, before entering any backend.
-    pub fn solve_with_progress(
+    pub fn solve_with_progress(self, progress: impl FnMut(ProblemSize)) -> SolverSolution<I, R> {
+        self.solve_for_edit(None, progress)
+    }
+
+    /// Only interactive solves opt in. Planning keeps its own column-generation model.
+    pub fn solve_for_edit(
         mut self,
+        session: Option<&crate::lp::EditSession>,
         mut progress: impl FnMut(ProblemSize),
     ) -> SolverSolution<I, R> {
         if self.flows.is_empty() && self.sources.is_empty() {
@@ -548,11 +554,12 @@ where
             variables: problem_variables.iter_variables_with_def().count(),
             constraints: constraints.len(),
         });
-        let solution = crate::lp::solve_lp_with_solver(
+        let solution = crate::lp::solve_for_edit(
             optimization_expr,
             constraints,
             problem_variables,
             self.solver,
+            session,
         );
 
         match solution {

@@ -8,6 +8,14 @@ use crate::lp_model::{
 };
 use crate::lp_solver::LpSolver;
 
+#[cfg(feature = "highs")]
+mod edits;
+#[cfg(feature = "highs")]
+pub use edits::EditSession;
+#[cfg(not(feature = "highs"))]
+#[derive(Debug, Default)]
+pub struct EditSession;
+
 /// 一次求解的记录（随结果返回给上层）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SolveReport {
@@ -150,7 +158,7 @@ mod good_lp_backend {
             .collect())
     }
 
-    fn map_error(error: good_lp::ResolutionError) -> ResolutionError {
+    pub(super) fn map_error(error: good_lp::ResolutionError) -> ResolutionError {
         match error {
             good_lp::ResolutionError::Infeasible => ResolutionError::Infeasible,
             good_lp::ResolutionError::Unbounded => ResolutionError::Unbounded,
@@ -215,6 +223,16 @@ pub fn solve_lp_with_solver(
     variables: ProblemVariables,
     solver: LpSolver,
 ) -> Result<LpSolution, ResolutionError> {
+    solve_for_edit(minimise, constraints, variables, solver, None)
+}
+
+pub(crate) fn solve_for_edit(
+    minimise: Expression,
+    constraints: Vec<Constraint>,
+    variables: ProblemVariables,
+    solver: LpSolver,
+    _session: Option<&EditSession>,
+) -> Result<LpSolution, ResolutionError> {
     crate::control::check_cancelled().map_err(ResolutionError::Str)?;
     if !solver.is_available() {
         return Err(ResolutionError::Str(solver.unavailable_reason()));
@@ -266,51 +284,54 @@ pub fn solve_lp_with_solver(
         ));
     }
 
-    #[cfg(feature = "soplex")]
-    if solver == LpSolver::Soplex {
-        let values = crate::soplex_backend::solve(&defs, &objective, &rows)?;
-        crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-        let cost = objective
-            .iter()
-            .map(|(index, coeff)| coeff * values[*index])
-            .sum::<f64>()
-            + minimise.constant();
-        let variables_used = values.iter().filter(|value| **value != 0.0).count();
-        return Ok(assemble(
-            values,
-            vec![1.0; rows.len()],
-            cost,
-            SolveReport {
-                variables_before: defs.len(),
-                variables_after: variables_used,
-                solver,
-            },
-        ));
-    }
-
-    #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
+    #[cfg(any(
+        feature = "clarabel",
+        feature = "highs",
+        feature = "microlp",
+        feature = "soplex"
+    ))]
     {
-        let values = good_lp_backend::solve(solver, &defs, &objective, &rows)?;
+        let row_count = rows.len();
+        let (values, linear_cost) = match (solver, _session) {
+            #[cfg(feature = "highs")]
+            (LpSolver::Highs, Some(session)) if rows.iter().all(|r| !r.terms.is_empty()) => session
+                .solve(edits::Matrix {
+                    defs,
+                    objective,
+                    rows,
+                })?,
+            _ => {
+                let values = match solver {
+                    #[cfg(feature = "soplex")]
+                    LpSolver::Soplex => crate::soplex_backend::solve(&defs, &objective, &rows)?,
+                    #[cfg(any(feature = "clarabel", feature = "highs", feature = "microlp"))]
+                    _ => good_lp_backend::solve(solver, &defs, &objective, &rows)?,
+                    #[cfg(not(any(feature = "clarabel", feature = "highs", feature = "microlp")))]
+                    _ => return Err(ResolutionError::Str(solver.unavailable_reason())),
+                };
+                let cost = objective.iter().map(|&(i, c)| c * values[i]).sum::<f64>();
+                (values, cost)
+            }
+        };
         crate::control::check_cancelled().map_err(ResolutionError::Str)?;
-        let cost = objective
-            .iter()
-            .map(|(index, coeff)| coeff * values[*index])
-            .sum::<f64>()
-            + minimise.constant();
-        let variables_used = values.iter().filter(|value| **value != 0.0).count();
+        let report = SolveReport {
+            variables_before: values.len(),
+            variables_after: values.iter().filter(|value| **value != 0.0).count(),
+            solver,
+        };
         Ok(assemble(
             values,
-            vec![1.0; rows.len()],
-            cost,
-            SolveReport {
-                variables_before: defs.len(),
-                variables_after: variables_used,
-                solver,
-            },
+            vec![1.0; row_count],
+            linear_cost + minimise.constant(),
+            report,
         ))
     }
-
-    #[cfg(not(any(feature = "clarabel", feature = "highs", feature = "microlp")))]
+    #[cfg(not(any(
+        feature = "clarabel",
+        feature = "highs",
+        feature = "microlp",
+        feature = "soplex"
+    )))]
     Err(ResolutionError::Str(solver.unavailable_reason()))
 }
 

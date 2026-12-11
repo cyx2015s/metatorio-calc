@@ -4425,14 +4425,7 @@ pub async fn solve_universe_offlock(
             },
             move |snapshot| {
                 with_snapshot_accessibility(cache.as_ref(), snapshot, |accessibility| {
-                    let mut result = metatorio_runtime::solve_universe(
-                        &snapshot.store,
-                        &snapshot.project_doc,
-                        &snapshot.universe_doc,
-                        accessibility,
-                    )?;
-                    result.revision = snapshot.revision;
-                    Ok(result)
+                    snapshot.solve_with(accessibility)
                 })
             },
         )

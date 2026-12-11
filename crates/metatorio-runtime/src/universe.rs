@@ -559,6 +559,17 @@ pub fn solve_universe_with_progress(
     accessibility: &metatorio_core::Accessibility,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
+    solve_universe_inner(store, project, universe, accessibility, None, progress)
+}
+
+pub(crate) fn solve_universe_inner(
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+    session: Option<&metatorio_solver::EditSession>,
+    progress: impl FnMut(metatorio_solver::ProblemSize),
+) -> Result<UniverseSolveResult, String> {
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     let base = make_game_state_with_accessibility(store, project, accessibility);
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
@@ -668,20 +679,20 @@ pub fn solve_universe_with_progress(
     problem.strict_sink = universe.strict_sink;
     problem.unconstrained = unconstrained;
     problem.solver = project.settings.solver;
-    let flow_specs = problem.flows.clone();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    let solution = problem.solve_with_progress(progress);
+    let solution = problem.solve_for_edit(session, progress);
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
 
-    let (prim, prim_scale, dual_scale, report, cost) = match solution {
+    let (prim, prim_scale, dual_scale, flow_totals, report, cost) = match solution {
         SolverSolution::Solved {
             prim,
             prim_scale,
             dual_scale,
+            sum,
             report,
             cost,
             ..
-        } => (prim, prim_scale, dual_scale, report, cost),
+        } => (prim, prim_scale, dual_scale, sum, report, cost),
         SolverSolution::NotSolved {
             no_provider,
             no_consumer,
@@ -701,15 +712,8 @@ pub fn solve_universe_with_progress(
         }
     };
 
-    let mut flow_totals: SolverFlow<LocatedDualVar> = SolverFlow::default();
     let mut mechanic_amounts: HashMap<MechanicId, (Location, f64, f64, f64)> = HashMap::new();
     for (id, value) in &prim {
-        let Some(spec) = flow_specs.get(id) else {
-            continue;
-        };
-        for (flow, coefficient) in &spec.coefficients {
-            *flow_totals.entry((*flow).clone()).or_insert(0.0) += *coefficient * value;
-        }
         if let Some(origin) = origins.get(id) {
             let entry = mechanic_amounts
                 .entry(origin.mechanic)
@@ -864,6 +868,37 @@ mod tests {
                 && flow.flow.flow == DualVar::Item(item("iron-ore"))
                 && flow.amount > 0.9
         }));
+
+        #[cfg(feature = "highs")]
+        {
+            let session = metatorio_solver::EditSession::default();
+            let mut edited = universe;
+            for amount in [1.0, 4.0, 0.25, 1.0] {
+                edited.targets[0].amount = amount;
+                edited.target_expressions[0].constant = 2.0 * amount;
+                let warm = solve_universe_inner(
+                    &store,
+                    &project,
+                    &edited,
+                    &Default::default(),
+                    Some(&session),
+                    |_| {},
+                )
+                .unwrap();
+                let cold = solve_universe(&store, &project, &edited, &Default::default()).unwrap();
+                let UniverseSolveStatus::Solved { cost, flows, .. } = warm.status else {
+                    panic!("expected feasible edit");
+                };
+                let UniverseSolveStatus::Solved { cost: expected, .. } = cold.status else {
+                    panic!("expected feasible reference");
+                };
+                assert!((cost - expected).abs() < 1e-8 * expected.abs().max(1.0));
+                for term in &edited.target_expressions[0].terms {
+                    let actual = flows.iter().find(|f| f.flow == term.flow).unwrap();
+                    assert!((actual.amount - amount).abs() < 1e-8);
+                }
+            }
+        }
     }
     #[test]
     fn transfer_consumes_local_rocket_weight_capacity() {

@@ -192,6 +192,7 @@ pub struct Runtime {
     /// 上下文 → 可达性依赖图（一次构建缓存，供 milestone_order /
     /// compute_accessibility 复用，避免每交互重建全图）。
     graph_cache: Mutex<HashMap<String, Arc<metatorio_core::GraphData>>>,
+    edit_sessions: Arc<EditSessions>,
 }
 
 impl Runtime {
@@ -207,6 +208,7 @@ impl Runtime {
             accessibilities: Mutex::new(HashMap::new()),
             accessibility_epoch: AtomicU64::new(0),
             graph_cache: Mutex::new(HashMap::new()),
+            edit_sessions: Arc::default(),
         }
     }
 
@@ -651,16 +653,11 @@ impl Runtime {
         project: ProjectId,
         universe: crate::id::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self.project_snapshot(project)?;
-        let universe_doc = self.state.universe(project, universe)?.clone();
+        let snapshot = self.universe_snapshot_inputs(project, universe)?;
         let accessibility = snapshot.resolve_accessibility();
-        crate::universe::solve_universe(
-            &snapshot.store,
-            &snapshot.project_doc,
-            &universe_doc,
-            &accessibility,
-        )
-        .map_err(RuntimeError::InvalidValue)
+        snapshot
+            .solve_with(&accessibility)
+            .map_err(RuntimeError::InvalidValue)
     }
 
     pub fn universe_snapshot_inputs(
@@ -696,6 +693,7 @@ impl Runtime {
     pub fn project_snapshot(&self, project_id: ProjectId) -> Result<ProjectSnapshot, RuntimeError> {
         let project_doc = self.state.project(project_id)?.clone();
         Ok(ProjectSnapshot {
+            edit_sessions: self.edit_sessions.clone(),
             project: project_id,
             revision: self.state.revision,
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
@@ -930,6 +928,24 @@ pub struct UniverseSnapshot {
     pub inputs: ProjectSnapshot,
     pub universe_doc: crate::document::UniverseDocument,
 }
+impl UniverseSnapshot {
+    pub fn solve_with(
+        &self,
+        accessibility: &Accessibility,
+    ) -> Result<crate::universe::UniverseSolveResult, String> {
+        let mut result = crate::universe::solve_universe_inner(
+            &self.store,
+            &self.project_doc,
+            &self.universe_doc,
+            accessibility,
+            Some(&self.edit_sessions.universe),
+            |_| {},
+        )?;
+        result.revision = self.revision;
+        Ok(result)
+    }
+}
+
 impl std::ops::Deref for UniverseSnapshot {
     type Target = ProjectSnapshot;
     fn deref(&self) -> &Self::Target {
@@ -1198,9 +1214,16 @@ pub struct ProjectSnapshot {
     pub graph: Arc<metatorio_core::GraphData>,
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
     accessibility_options: AccessibilityOptions,
+    edit_sessions: Arc<EditSessions>,
     /// 已缓存的可达性结果；为 `None` 时需在锁外计算。
     accessibility: Option<Accessibility>,
     pub project_doc: ProjectDocument,
+}
+
+#[derive(Default, Debug)]
+struct EditSessions {
+    factory: metatorio_solver::EditSession,
+    universe: metatorio_solver::EditSession,
 }
 
 impl ProjectSnapshot {
@@ -1337,6 +1360,7 @@ pub fn solve_snapshot_with(
         snapshot.project,
         snapshot.factory,
         accessibility,
+        Some(&snapshot.edit_sessions.factory),
     )?;
     result.revision = snapshot.revision;
     Ok(result)
@@ -1886,6 +1910,7 @@ fn solve_document(
     project_id: ProjectId,
     factory_id: FactoryId,
     accessibility: &metatorio_core::Accessibility,
+    session: Option<&metatorio_solver::EditSession>,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
     let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
@@ -1983,7 +2008,7 @@ fn solve_document(
         }));
 
     check_solve_cancelled()?;
-    let solution = problem.solve();
+    let solution = problem.solve_for_edit(session, |_| {});
     check_solve_cancelled()?;
     Ok(match solution {
         SolverSolution::Solved {
@@ -2454,6 +2479,72 @@ mod tests {
     use metatorio_core::IdWithQuality;
     use metatorio_data::store::PrototypeStore;
     use serde_json::json;
+
+    #[cfg(feature = "highs")]
+    #[test]
+    #[ignore = "release timing with the real Space Age dump"]
+    fn target_edit_timings() {
+        use std::time::Instant;
+        let mut doc: AppDocument =
+            serde_json::from_str(include_str!("../tests/data/legendary-biter-egg.json")).unwrap();
+        let project = doc.projects[0].id;
+        let factory = doc.projects[0].factories[0].id;
+        doc.projects[0].context_id = Some("edit-bench".into());
+        doc.projects[0].settings.solver = metatorio_solver::LpSolver::Highs;
+        let mut runtime = Runtime::from_document(doc);
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/data-raw-dump.json"
+        ))
+        .unwrap();
+        runtime.install_context(
+            "edit-bench".into(),
+            PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap(),
+        );
+        runtime.auto_plan(project, factory).unwrap();
+        let target = runtime.state.factory(project, factory).unwrap().targets[0].id;
+        let mut timings = [Vec::new(), Vec::new()];
+        for i in 0..101 {
+            runtime
+                .dispatch(AppMessage::Factory {
+                    project,
+                    factory,
+                    action: FactoryAction::Target(crate::message::TargetAction::SetAmount {
+                        target,
+                        amount: 1.0 + (i % 11) as f64,
+                    }),
+                })
+                .unwrap();
+            let snapshot = runtime.solve_snapshot_inputs(project, factory).unwrap();
+            let access = snapshot.resolve_accessibility();
+            let mut costs = [0.0; 2];
+            for mode in [i % 2, 1 - i % 2] {
+                let start = Instant::now();
+                let result = solve_document(
+                    &snapshot.store,
+                    &snapshot.project_doc,
+                    &snapshot.factory_doc,
+                    project,
+                    factory,
+                    &access,
+                    (mode == 1).then_some(&snapshot.edit_sessions.factory),
+                )
+                .unwrap();
+                if i > 0 {
+                    timings[mode].push(start.elapsed());
+                }
+                let SolveStatus::Solved { cost, .. } = result.status else {
+                    panic!("edit failed")
+                };
+                costs[mode] = cost;
+            }
+            assert!((costs[0] - costs[1]).abs() < 1e-8 * costs[0].abs().max(1.0));
+        }
+        for (name, mut times) in ["cold", "edit"].into_iter().zip(timings) {
+            times.sort();
+            eprintln!("{name} median={:?} p95={:?}", times[49], times[94]);
+        }
+    }
 
     #[test]
     fn plan_reports_preserve_writeback_counts_and_universe_dimensions() {

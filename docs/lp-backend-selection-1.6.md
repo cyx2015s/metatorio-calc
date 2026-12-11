@@ -24,10 +24,11 @@ Boost.Multiprecision 头文件。适配器写稀疏 MPS，把 read/solve/check/s
 
 - 用原始 LP 复核返回解；
 - 拒绝证书未接受的解；
-- 在失败后换策略重试；
+- 在失败后切换到其他后端；
 - 在自动规划回写后重建子模型做自检；
 - 把写回方案放宽到 LP 支持的并集。
 
+HiGHS 的[交互式热启动](../crates/metatorio-solver/README.md)未成功时使用同一后端独立重算。
 所选后端返回 `Ok` 就直接使用；`Infeasible`、`Unbounded`、数值错误和
 超时按其原始错误返回。后端不可用（未编译对应 feature）返回明确错误。
 

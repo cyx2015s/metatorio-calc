@@ -39,6 +39,11 @@ impl CancellationToken {
     }
 }
 
+#[cfg(feature = "highs")]
+pub(crate) fn current_token() -> Option<CancellationToken> {
+    CURRENT.with(|slot| slot.borrow().clone())
+}
+
 /// 取消只表示计算未完成，绝不等价于不可行证明。
 pub fn check_cancelled() -> Result<(), String> {
     if CURRENT.with(|slot| {
