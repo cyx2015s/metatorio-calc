@@ -72,6 +72,18 @@ pub struct Expression {
     constant: f64,
 }
 impl Expression {
+    /// Avoid allocating a temporary one-term map for every nonzero.
+    pub(crate) fn add_term(&mut self, var: Variable, coef: f64) {
+        *self.terms.entry(var).or_default() += coef;
+    }
+
+    pub(crate) fn add_scaled(&mut self, scale: f64, row: &Self) {
+        self.constant += scale * row.constant;
+        for (v, a) in row.linear_coefficients() {
+            self.add_term(v, scale * a);
+        }
+    }
+
     pub fn constant(&self) -> f64 {
         self.constant
     }
@@ -125,7 +137,7 @@ impl<T: Into<Expression>> AddAssign<T> for Expression {
         let rhs = rhs.into();
         self.constant += rhs.constant;
         for (v, a) in rhs.terms {
-            *self.terms.entry(v).or_insert(0.0) += a;
+            self.add_term(v, a);
         }
     }
 }

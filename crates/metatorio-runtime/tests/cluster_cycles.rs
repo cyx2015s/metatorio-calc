@@ -106,3 +106,59 @@ fn new_cycle_zones_only_claim_connected_production() {
             .all(|pl| *pl == NodePlacement::SharedUtility)
     );
 }
+
+#[test]
+fn parallel_suppliers_share_one_interface_until_both_split() {
+    let mut g = ring(4, &[2, 3]);
+    g.edges.drain(..4);
+    for u in 0..2 {
+        g.nodes[u].machines = 2.0;
+        for v in 2..4 {
+            g.edges.push(FlowEdge {
+                from: u,
+                to: v,
+                item: "plate".into(),
+                kind: FlowKind::Item,
+                rate: 1.0,
+                logistics_weight: 1.0,
+            });
+        }
+    }
+    let cfg = SplitCostConfig::default();
+    let hard = fafp_ns_partition(&g, &cfg, false);
+    assert_eq!(hard.inter_zone_distinct_links, 1);
+    assert_eq!(hard.inter_zone_belt_flow, 2.0);
+    let split = fafp_ns_partition(&g, &cfg, true);
+    assert_eq!(split.split_node_count, 2);
+    assert_eq!(split.inter_zone_distinct_links, 0);
+    assert_eq!(split.total_cost, 2.0 * cfg.base_split_setup_cost);
+}
+
+#[test]
+#[ignore = "release timing"]
+fn shared_inputs_timing() {
+    let mut g = ring(208, &(200..208).collect::<Vec<_>>());
+    g.edges.drain(..208);
+    for u in 0..200 {
+        for v in 200..208 {
+            g.edges.push(FlowEdge {
+                from: u,
+                to: v,
+                item: format!("input-{}", u % 20),
+                kind: FlowKind::Item,
+                rate: 1.0,
+                logistics_weight: 1.0,
+            });
+        }
+    }
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let p = fafp_ns_partition(&g, &SplitCostConfig::default(), true);
+        eprintln!(
+            "partition {:?} {} {}",
+            start.elapsed(),
+            p.total_cost,
+            p.split_node_count
+        );
+    }
+}

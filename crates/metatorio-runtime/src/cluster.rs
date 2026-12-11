@@ -824,148 +824,233 @@ fn ranked_active_zones(attr_u: &[f64]) -> Vec<usize> {
     zs
 }
 
-fn evaluate_plan(
-    g: &FactoryGraph,
+type Link<'a> = (Option<usize>, Option<usize>, FlowKind, &'a str);
+
+struct PlanScorer<'a> {
+    g: &'a FactoryGraph,
+    attr: &'a [Vec<f64>],
+    cfg: &'a SplitCostConfig,
+    active_edges: Vec<usize>,
+    incident: Vec<Vec<usize>>,
+    links: HashMap<Link<'a>, usize>,
+}
+
+impl<'a> PlanScorer<'a> {
+    fn new(
+        g: &'a FactoryGraph,
+        attr: &'a [Vec<f64>],
+        cfg: &'a SplitCostConfig,
+        peeled: &HashSet<usize>,
+        placements: &[NodePlacement],
+    ) -> Self {
+        let mut active_edges = Vec::new();
+        let mut incident = vec![Vec::new(); g.nodes.len()];
+        let mut links = HashMap::new();
+        for (i, e) in g.edges.iter().enumerate() {
+            if g.nodes[e.to].is_target_sink
+                || peeled.contains(&e.to)
+                || (g.nodes[e.from].is_external_source && cfg.raw_input_is_free_per_zone)
+            {
+                continue;
+            }
+            active_edges.push(i);
+            incident[e.from].push(i);
+            if e.from != e.to {
+                incident[e.to].push(i);
+            }
+            visit_links(e, placements, attr, |key, _| {
+                *links.entry(key).or_default() += 1
+            });
+        }
+        Self {
+            g,
+            attr,
+            cfg,
+            active_edges,
+            incident,
+            links,
+        }
+    }
+
+    // Detach the affected edges once. Unchanged flow and node costs cancel,
+    // and a link still used elsewhere never incurs a second interface charge.
+    fn choose<T: IntoIterator<Item = NodePlacement>>(
+        &mut self,
+        placements: &mut [NodePlacement],
+        nodes: &[usize],
+        alternatives: impl IntoIterator<Item = T>,
+        force: bool,
+    ) -> bool {
+        let mut union;
+        let edges = if nodes.len() == 1 {
+            &self.incident[nodes[0]]
+        } else {
+            union = nodes
+                .iter()
+                .flat_map(|&u| self.incident[u].iter().copied())
+                .collect::<Vec<_>>();
+            union.sort_unstable();
+            union.dedup();
+            &union
+        };
+        for &i in edges {
+            visit_links(&self.g.edges[i], placements, self.attr, |key, _| {
+                let count = self.links.get_mut(&key).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    self.links.remove(&key);
+                }
+            });
+        }
+        let mut local = HashSet::new();
+        let mut cost = |plan: &[NodePlacement]| {
+            local.clear();
+            self.evaluate(plan, nodes.iter().copied(), edges.iter().copied(), |key| {
+                !self.links.contains_key(&key) && local.insert(key)
+            })
+            .0
+        };
+        let mut best_cost = cost(placements);
+        let mut best: Vec<_> = nodes.iter().map(|&u| placements[u].clone()).collect();
+        let mut changed = false;
+        for trial in alternatives {
+            for (&u, pl) in nodes.iter().zip(trial) {
+                placements[u] = pl;
+            }
+            let score = cost(placements);
+            if force || score + 1e-9 < best_cost {
+                best_cost = score;
+                for (&u, pl) in nodes.iter().zip(&mut best) {
+                    pl.clone_from(&placements[u]);
+                }
+                changed = true;
+            }
+        }
+        for (&u, pl) in nodes.iter().zip(best) {
+            placements[u] = pl;
+        }
+        for &i in edges {
+            visit_links(&self.g.edges[i], placements, self.attr, |key, _| {
+                *self.links.entry(key).or_default() += 1;
+            });
+        }
+        changed
+    }
+
+    fn evaluate(
+        &self,
+        placements: &[NodePlacement],
+        nodes: impl Iterator<Item = usize>,
+        edges: impl Iterator<Item = usize>,
+        mut first: impl FnMut(Link<'a>) -> bool,
+    ) -> (f64, f64, usize, usize, f64) {
+        let Self { g, attr, cfg, .. } = self;
+        let mut inter_zone_flow = 0.0;
+        let mut cross_types = 0;
+        for i in edges {
+            visit_links(&g.edges[i], placements, attr, |key, weight| {
+                inter_zone_flow += weight;
+                cross_types += usize::from(first(key));
+            });
+        }
+        let (
+            mut split_setup_cost,
+            mut extra_rounded,
+            mut rounding_penalty_total,
+            mut split_count,
+            mut impurity_cost,
+        ) = (0.0, 0.0, 0.0, 0usize, 0.0);
+
+        for u in nodes {
+            let pl = &placements[u];
+            let node = &g.nodes[u];
+            match pl {
+                NodePlacement::SplitAcrossZones { zones, .. } if zones.len() > 1 => {
+                    split_count += 1;
+                    let extra_copies = (zones.len() - 1) as f64;
+                    let multi_out_mult = if node.distinct_outputs > 1 {
+                        cfg.multi_output_penalty * (node.distinct_outputs as f64)
+                    } else {
+                        1.0
+                    };
+                    split_setup_cost += extra_copies
+                        * cfg.base_split_setup_cost
+                        * node.setup_complexity
+                        * multi_out_mult;
+
+                    let base_ceil = node.machines.ceil().max(1.0);
+                    let split_ceil: f64 = pl
+                        .zone_shares(&attr[u])
+                        .into_iter()
+                        .map(|(_, frac)| (node.machines * frac).ceil())
+                        .sum();
+                    let delta = (split_ceil - base_ceil).max(0.0);
+                    extra_rounded += delta;
+                    // 绝对多耗机器数 + 相对冗余比例（无硬编码阈值，自然惩罚 0.6 台拆 2 台的 +100% 冗余）
+                    rounding_penalty_total += cfg.rounding_machine_cost * delta
+                        + cfg.relative_rounding_cost * (delta / base_ceil);
+                }
+                NodePlacement::SingleZone(z) => {
+                    let non_self = (1.0 - attr[u][*z]).max(0.0);
+                    if non_self > 0.25 {
+                        impurity_cost +=
+                            cfg.shared_impurity_penalty * non_self * node.setup_complexity;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let total_cost = cfg.inter_zone_flow_cost * inter_zone_flow
+            + cfg.inter_zone_type_cost * (cross_types as f64)
+            + split_setup_cost
+            + rounding_penalty_total
+            + impurity_cost;
+
+        (
+            total_cost,
+            inter_zone_flow,
+            cross_types,
+            split_count,
+            extra_rounded,
+        )
+    }
+}
+
+fn visit_links<'a>(
+    e: &'a FlowEdge,
     placements: &[NodePlacement],
     attr: &[Vec<f64>],
-    peeled_boundary: &HashSet<usize>,
-    cfg: &SplitCostConfig,
-) -> (f64, f64, usize, usize, f64) {
-    let mut inter_zone_flow = 0.0f64;
-    let mut cross_types = HashSet::new();
-
-    for e in &g.edges {
-        let (u, v) = (e.from, e.to);
-        if g.nodes[v].is_target_sink || peeled_boundary.contains(&v) {
-            continue;
-        }
-        if g.nodes[u].is_external_source && cfg.raw_input_is_free_per_zone {
-            continue;
-        }
-
-        // 部分子集分裂下的精确路由：
-        // 若 u 在 v 所在区建有副本则就地直连；否则由 u 的 primary 副本跨区供料。
-        if let NodePlacement::SplitAcrossZones {
-            primary: u_pri,
-            zones: u_zs,
-        } = &placements[u]
-        {
-            match &placements[v] {
-                NodePlacement::SingleZone(zv) => {
-                    if !u_zs.contains(zv) {
-                        inter_zone_flow += e.logistics_weight;
-                        cross_types.insert((Some(*u_pri), Some(*zv), e.kind, e.item.as_str()));
-                    }
-                    continue;
-                }
-                NodePlacement::SplitAcrossZones { .. } => {
-                    for (zv_opt, frac) in placements[v].zone_shares(&attr[v]) {
-                        let Some(vz) = zv_opt else { continue };
-                        if !u_zs.contains(&vz) {
-                            let flow = e.logistics_weight * frac;
-                            if flow > 1e-9 {
-                                inter_zone_flow += flow;
-                                cross_types.insert((
-                                    Some(*u_pri),
-                                    Some(vz),
-                                    e.kind,
-                                    e.item.as_str(),
-                                ));
-                            }
-                        }
-                    }
-                    continue;
-                }
-                NodePlacement::SharedUtility | NodePlacement::Boundary => {
-                    inter_zone_flow += e.logistics_weight;
-                    cross_types.insert((Some(*u_pri), None, e.kind, e.item.as_str()));
-                    continue;
-                }
+    mut emit: impl FnMut(Link<'a>, f64),
+) {
+    let (u, v) = (e.from, e.to);
+    let from = match &placements[u] {
+        NodePlacement::SingleZone(z) => Some(*z),
+        NodePlacement::SplitAcrossZones { primary, .. } => Some(*primary),
+        _ => None,
+    };
+    let mut route = |to: Option<usize>, weight: f64| {
+        if let NodePlacement::SplitAcrossZones { zones, .. } = &placements[u] {
+            if to.is_some_and(|z| zones.contains(&z)) {
+                return;
             }
+            if matches!(placements[v], NodePlacement::SplitAcrossZones { .. }) && weight <= 1e-9 {
+                return;
+            }
+        } else if from == to || weight <= 1e-9 {
+            return;
         }
-
-        let from = match placements[u] {
-            NodePlacement::SingleZone(z) => Some(z),
-            _ => None,
-        };
-        let mut record = |to, weight| {
-            if from != to && weight > 1e-9 {
-                inter_zone_flow += weight;
-                cross_types.insert((from, to, e.kind, e.item.as_str()));
-            }
-        };
-        match placements[v] {
-            NodePlacement::SingleZone(z) => record(Some(z), e.logistics_weight),
-            NodePlacement::SharedUtility | NodePlacement::Boundary => {
-                record(None, e.logistics_weight);
-            }
-            NodePlacement::SplitAcrossZones { .. } => {
-                for (z, share) in placements[v].zone_shares(&attr[v]) {
-                    record(z, share * e.logistics_weight);
-                }
+        emit((from, to, e.kind, &e.item), weight);
+    };
+    match placements[v] {
+        NodePlacement::SingleZone(z) => route(Some(z), e.logistics_weight),
+        NodePlacement::SharedUtility | NodePlacement::Boundary => route(None, e.logistics_weight),
+        NodePlacement::SplitAcrossZones { .. } => {
+            for (z, share) in placements[v].zone_shares(&attr[v]) {
+                route(z, share * e.logistics_weight);
             }
         }
     }
-
-    let (
-        mut split_setup_cost,
-        mut extra_rounded,
-        mut rounding_penalty_total,
-        mut split_count,
-        mut impurity_cost,
-    ) = (0.0, 0.0, 0.0, 0usize, 0.0);
-
-    for (u, pl) in placements.iter().enumerate() {
-        let node = &g.nodes[u];
-        match pl {
-            NodePlacement::SplitAcrossZones { zones, .. } if zones.len() > 1 => {
-                split_count += 1;
-                let extra_copies = (zones.len() - 1) as f64;
-                let multi_out_mult = if node.distinct_outputs > 1 {
-                    cfg.multi_output_penalty * (node.distinct_outputs as f64)
-                } else {
-                    1.0
-                };
-                split_setup_cost += extra_copies
-                    * cfg.base_split_setup_cost
-                    * node.setup_complexity
-                    * multi_out_mult;
-
-                let base_ceil = node.machines.ceil().max(1.0);
-                let split_ceil: f64 = pl
-                    .zone_shares(&attr[u])
-                    .into_iter()
-                    .map(|(_, frac)| (node.machines * frac).ceil())
-                    .sum();
-                let delta = (split_ceil - base_ceil).max(0.0);
-                extra_rounded += delta;
-                // 绝对多耗机器数 + 相对冗余比例（无硬编码阈值，自然惩罚 0.6 台拆 2 台的 +100% 冗余）
-                rounding_penalty_total += cfg.rounding_machine_cost * delta
-                    + cfg.relative_rounding_cost * (delta / base_ceil);
-            }
-            NodePlacement::SingleZone(z) => {
-                let non_self = (1.0 - attr[u][*z]).max(0.0);
-                if non_self > 0.25 {
-                    impurity_cost += cfg.shared_impurity_penalty * non_self * node.setup_complexity;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let total_cost = cfg.inter_zone_flow_cost * inter_zone_flow
-        + cfg.inter_zone_type_cost * (cross_types.len() as f64)
-        + split_setup_cost
-        + rounding_penalty_total
-        + impurity_cost;
-
-    (
-        total_cost,
-        inter_zone_flow,
-        cross_types.len(),
-        split_count,
-        extra_rounded,
-    )
 }
 
 /// 按需求归属进行 FAFP-NS 分区。小环整体归区，大型强连通分量按物流权重细分。
@@ -1058,7 +1143,8 @@ pub fn fafp_ns_partition(
     for (u, zone) in seed_zones.iter().enumerate() {
         locked[u] |= zone.is_some();
     }
-    let mut cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+    let rankings: Vec<_> = attr.iter().map(|row| ranked_active_zones(row)).collect();
+    let mut scorer = PlanScorer::new(g, &attr, cfg, &peeled_boundary, &placements);
 
     for _ in 0..25 {
         let mut improved = false;
@@ -1071,52 +1157,32 @@ pub fn fafp_ns_partition(
             {
                 continue;
             }
-            let ranked = ranked_active_zones(&attr[u]);
+            let ranked = &rankings[u];
             if ranked.len() <= 1 {
                 let target = ranked
                     .first()
                     .copied()
                     .map_or(NodePlacement::SharedUtility, NodePlacement::SingleZone);
                 if placements[u] != target {
-                    placements[u] = target;
-                    cur_eval = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
+                    scorer.choose(&mut placements, &[u], [[target]], true);
                     improved = true;
                 }
                 continue;
             }
 
-            let mut candidates: Vec<NodePlacement> = ranked
+            let candidates = ranked
                 .iter()
-                .map(|&z| NodePlacement::SingleZone(z))
-                .collect();
-            candidates.push(NodePlacement::SharedUtility);
-
-            if allow_splitting {
-                // 部分子集分裂：按需求占比降序尝试所有前缀 Top-r (r = 2..=ranked.len())
-                let primary = ranked[0];
-                for r in 2..=ranked.len() {
-                    candidates.push(NodePlacement::SplitAcrossZones {
-                        primary,
-                        zones: ranked[..r].to_vec(),
-                    });
-                }
-            }
-
-            let mut best_pl = placements[u].clone();
-            let mut best_eval = cur_eval;
-            for cand in candidates {
-                placements[u] = cand.clone();
-                let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
-                if ev.0 + 1e-9 < best_eval.0 {
-                    best_eval = ev;
-                    best_pl = cand;
-                }
-            }
-            placements[u] = best_pl;
-            if best_eval.0 + 1e-9 < cur_eval.0 {
-                cur_eval = best_eval;
-                improved = true;
-            }
+                .map(|&z| [NodePlacement::SingleZone(z)])
+                .chain([[NodePlacement::SharedUtility]])
+                .chain(
+                    (2..=if allow_splitting { ranked.len() } else { 0 }).map(|r| {
+                        [NodePlacement::SplitAcrossZones {
+                            primary: ranked[0],
+                            zones: ranked[..r].to_vec(),
+                        }]
+                    }),
+                );
+            improved |= scorer.choose(&mut placements, &[u], candidates, false);
         }
 
         // 多产物耦合块整体迁入 SharedUtility
@@ -1131,15 +1197,12 @@ pub fn fafp_ns_partition(
                             .iter()
                             .all(|&p| p == u || placements[p] == NodePlacement::SharedUtility)
                     {
-                        let orig = placements[v].clone();
-                        placements[v] = NodePlacement::SharedUtility;
-                        let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
-                        if ev.0 + 1e-9 < cur_eval.0 {
-                            cur_eval = ev;
-                            improved = true;
-                        } else {
-                            placements[v] = orig;
-                        }
+                        improved |= scorer.choose(
+                            &mut placements,
+                            &[v],
+                            [[NodePlacement::SharedUtility]],
+                            false,
+                        );
                     }
                 }
             }
@@ -1156,7 +1219,7 @@ pub fn fafp_ns_partition(
                 {
                     continue;
                 }
-                let ranked_u = ranked_active_zones(&attr[u]);
+                let ranked_u = &rankings[u];
                 if ranked_u.len() <= 1 {
                     continue;
                 }
@@ -1164,7 +1227,8 @@ pub fn fafp_ns_partition(
                 for &p in &in_neighbors[u] {
                     if g.nodes[p].distinct_outputs == 1
                         && !locked[p]
-                        && ranked_active_zones(&attr[p]).len() > 1
+                        && rankings[p].len() > 1
+                        && !chain.contains(&p)
                     {
                         chain.push(p);
                     }
@@ -1173,55 +1237,25 @@ pub fn fafp_ns_partition(
                     continue;
                 }
 
-                let saved: Vec<_> = chain
-                    .iter()
-                    .map(|&id| (id, placements[id].clone()))
-                    .collect();
-                let mut best_r_eval = cur_eval;
-                let mut best_chain_pls: Option<Vec<(usize, NodePlacement)>> = None;
-
-                for r in 2..=ranked_u.len() {
-                    let target_set: Vec<usize> = ranked_u[..r].to_vec();
-                    let mut trial = Vec::with_capacity(chain.len());
-                    for &id in &chain {
-                        let r_id = ranked_active_zones(&attr[id]);
-                        let mut sub: Vec<usize> = r_id
+                let trials = (2..=ranked_u.len()).map(|r| {
+                    let target = &ranked_u[..r];
+                    chain.iter().map(|&id| {
+                        let ranked = &rankings[id];
+                        let mut zones: Vec<_> = ranked
                             .iter()
                             .copied()
-                            .filter(|z| target_set.contains(z))
+                            .filter(|z| target.contains(z))
                             .collect();
-                        if sub.len() < 2 {
-                            sub = r_id.iter().take(2).copied().collect();
+                        if zones.len() < 2 {
+                            zones = ranked[..2].to_vec();
                         }
-                        let pl = if sub.len() >= 2 {
-                            NodePlacement::SplitAcrossZones {
-                                primary: sub[0],
-                                zones: sub,
-                            }
-                        } else {
-                            NodePlacement::SingleZone(r_id[0])
-                        };
-                        placements[id] = pl.clone();
-                        trial.push((id, pl));
-                    }
-                    let ev = evaluate_plan(g, &placements, &attr, &peeled_boundary, cfg);
-                    if ev.0 + 1e-9 < best_r_eval.0 {
-                        best_r_eval = ev;
-                        best_chain_pls = Some(trial);
-                    }
-                }
-
-                if let Some(best_pls) = best_chain_pls {
-                    for (id, pl) in best_pls {
-                        placements[id] = pl;
-                    }
-                    cur_eval = best_r_eval;
-                    improved = true;
-                } else {
-                    for (id, pl) in saved {
-                        placements[id] = pl;
-                    }
-                }
+                        NodePlacement::SplitAcrossZones {
+                            primary: zones[0],
+                            zones,
+                        }
+                    })
+                });
+                improved |= scorer.choose(&mut placements, &chain, trials, false);
             }
         }
 
@@ -1230,6 +1264,15 @@ pub fn fafp_ns_partition(
         }
     }
 
+    // Recompute the reported metrics in original edge order without accumulating deltas.
+    let mut seen = HashSet::new();
+    let cur_eval = scorer.evaluate(
+        &placements,
+        0..n,
+        scorer.active_edges.iter().copied(),
+        |key| seen.insert(key),
+    );
+    debug_assert_eq!(seen.len(), scorer.links.len());
     PartitionResult {
         zone_names,
         placements,

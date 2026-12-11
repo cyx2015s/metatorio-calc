@@ -362,10 +362,14 @@ where
         );
 
         let mut problem_variables = crate::lp_model::ProblemVariables::new();
-        let mut item_in_targets = AIndexSet::default();
-        for target in &self.target {
-            for (i_id, _coef) in target.coefficients.iter() {
-                item_in_targets.insert(i_id.clone());
+        // Preserve first-seen item order and target membership (even zero terms).
+        let mut targets_by_item = AIndexMap::<I, Vec<(usize, f64)>>::default();
+        for (index, target) in self.target.iter().enumerate() {
+            for (item, &coef) in &target.coefficients {
+                targets_by_item
+                    .entry(item.clone())
+                    .or_default()
+                    .push((index, coef));
             }
         }
         // 用户提供的流编号 -> 变量的映射
@@ -393,7 +397,7 @@ where
         }
         phase("variables-ready", flow_vars.len());
 
-        let mut item_balances = AIndexMap::default();
+        let mut item_balances = AIndexMap::<I, crate::lp_model::Expression>::default();
 
         log::info!(
             "求解器：开始构建物品平衡表达式：一共有 {} 个配方变量",
@@ -417,9 +421,10 @@ where
         for (f_id, flow_spec) in &self.flows {
             let var = flow_vars.get(f_id).unwrap();
             for (item_id, &amount) in &flow_spec.coefficients {
-                *item_balances
+                item_balances
                     .entry(item_id.clone())
-                    .or_insert(crate::lp_model::Expression::from(0.0)) += amount * *var;
+                    .or_default()
+                    .add_term(*var, amount);
             }
         }
         log::info!("求解器：一共有 {} 个物品需要平衡", item_balances.len(),);
@@ -431,10 +436,8 @@ where
             let definition = definition.name(format!("source:{item_id:?}"));
             let var = problem_variables.add(definition);
             source_vars.insert(item_id.clone(), var);
-            let entry = item_balances
-                .entry(item_id.clone())
-                .or_insert(crate::lp_model::Expression::from(0.0));
-            *entry += 1.0 * var;
+            let entry = item_balances.entry(item_id.clone()).or_default();
+            entry.add_term(var, 1.0);
         }
         for (item_id, _) in &self.sinks {
             let definition = variable().min(0);
@@ -442,10 +445,8 @@ where
             let definition = definition.name(format!("sink:{item_id:?}"));
             let var = problem_variables.add(definition);
             sink_vars.insert(item_id.clone(), var);
-            let entry = item_balances
-                .entry(item_id.clone())
-                .or_insert(crate::lp_model::Expression::from(0.0));
-            *entry -= 1.0 * var;
+            let entry = item_balances.entry(item_id.clone()).or_default();
+            entry.add_term(var, -1.0);
         }
         let mut no_providers: AIndexSet<I> = item_balances.keys().cloned().collect();
         let mut no_consumers: AIndexSet<I> = item_balances.keys().cloned().collect();
@@ -471,10 +472,20 @@ where
             constraints.push(constraint);
             item_to_constraint.insert(item_id.clone(), constraints.len() - 1);
         };
-        for (item_id, expr) in &item_balances {
+        let mut target_exprs = vec![crate::lp_model::Expression::default(); self.target.len()];
+        for (item, terms) in &targets_by_item {
+            if let Some(balance) = item_balances.get(item) {
+                for &(index, coef) in terms {
+                    if coef != 0.0 {
+                        target_exprs[index].add_scaled(coef, balance);
+                    }
+                }
+            }
+        }
+        for (item_id, expr) in item_balances {
             // 污染这类「指标」完全不受约束：没有污染时吸收污染的建筑照样正常工作，
             // 有污染时也不要求"吸收量 = 排放量"（那会把吸收变成了需求）。
-            if self.unconstrained.contains(item_id) {
+            if self.unconstrained.contains(&item_id) {
                 continue;
             }
             // **目标物品由目标约束独占管辖**（下面 `target_expr == constant`），
@@ -482,26 +493,26 @@ where
             // `== constant`，任何非零目标都必然不可行——严格产出模式因此从来没有
             // 真正跑通过（这是它一直坏着的根因，也是 `force_zero_items` 当初被加进来的
             // 原因：它在局部模拟「不允许剩余」，因为全局的严格产出是坏的）。
-            if !item_in_targets.contains(item_id) {
+            if !targets_by_item.contains_key(&item_id) {
                 // 严格模式下，不能凭空输入。非严格模式下，有来源的物品不能有凭空输入。
                 // 非目标物品，不能为负
                 if self.strict_source {
                     // 不能从外部借用
                     if self.strict_sink {
                         // 必须配平
-                        add_constraint(item_id, expr.clone().eq(0.0));
+                        add_constraint(&item_id, expr.eq(0.0));
                     } else {
                         // 不用配平
-                        add_constraint(item_id, expr.clone().geq(0.0));
+                        add_constraint(&item_id, expr.geq(0.0));
                     }
-                } else if no_providers.contains(item_id) {
+                } else if no_providers.contains(&item_id) {
                     // 需要借用，不用限制
                 } else if self.strict_sink {
                     // 必须配平
-                    add_constraint(item_id, expr.clone().eq(0.0));
+                    add_constraint(&item_id, expr.eq(0.0));
                 } else {
                     // 不用配平
-                    add_constraint(item_id, expr.clone().geq(0.0));
+                    add_constraint(&item_id, expr.geq(0.0));
                 }
             }
         }
@@ -510,39 +521,21 @@ where
         }
         // 添加求解目标的限制
 
-        let mut target_exprs = vec![crate::lp_model::Expression::from(0.0); self.target.len()];
-        for item in &item_in_targets {
-            for (target_idx, target) in self.target.iter().enumerate() {
-                if let Some(&coef) = target.coefficients.get(item) {
-                    if coef == 0.0 {
-                        continue;
-                    }
-                    // 分离数量级平衡和问题构造后就成平凡的了
-                    target_exprs[target_idx] += coef
-                        * item_balances
-                            .get(item)
-                            .cloned()
-                            .unwrap_or(crate::lp_model::Expression::from(0.0));
-                }
-            }
-        }
-        for (t_idx, target) in self.target.iter().enumerate() {
-            let target_expr = &target_exprs[t_idx];
-            let constant = target.constant;
-            constraints.push(target_expr.clone().eq(constant));
+        for (expr, target) in target_exprs.into_iter().zip(&self.target) {
+            constraints.push(expr.eq(target.constant));
         }
         let mut optimization_expr = crate::lp_model::Expression::from(0.0);
         for (flow_id, flow_spec) in &self.flows {
             let var = flow_vars.get(flow_id).unwrap();
-            optimization_expr += flow_spec.cost * *var;
+            optimization_expr.add_term(*var, flow_spec.cost);
         }
         for (item_id, cost) in &self.sources {
             let var = source_vars.get(item_id).unwrap();
-            optimization_expr += *cost * *var;
+            optimization_expr.add_term(*var, *cost);
         }
         for (item_id, cost) in &self.sinks {
             let var = sink_vars.get(item_id).unwrap();
-            optimization_expr += *cost * *var;
+            optimization_expr.add_term(*var, *cost);
         }
         if !no_providers.is_empty() {
             log::warn!("没有来源的物品：{:?}个", no_providers.len());
@@ -571,7 +564,7 @@ where
                 labels[start + index] = format!("target:{target:?}");
             }
             crate::lp::solve_lp_named(
-                optimization_expr.clone(),
+                optimization_expr,
                 constraints,
                 problem_variables,
                 self.solver,
@@ -1286,5 +1279,52 @@ mod tests {
             solver: crate::lp_solver::LpSolver::default(),
         };
         assert!(matches!(data.solve(), SolverSolution::NotSolved { .. }));
+    }
+
+    #[test]
+    fn overlapping_sparse_targets_combine_signed_terms() {
+        let mut data = SolverData::new_simple(
+            AIndexMap::from_iter([("a", 5.0), ("b", 1.0)]),
+            AIndexMap::from_iter([
+                ("x", (AIndexMap::from_iter([("a", 1.0), ("b", 1.0)]), 1.0)),
+                ("y", (AIndexMap::from_iter([("a", 1.0)]), 2.0)),
+            ]),
+        );
+        data.target[0].coefficients.insert("b", 1.0);
+        data.target[1].coefficients.insert("a", -1.0);
+        data.target[1].constant = -1.0;
+        let SolverSolution::Solved { prim, .. } = data.solve() else {
+            panic!("expected feasible targets")
+        };
+        assert!((prim["x"] - 2.0).abs() < 1e-6);
+        assert!((prim["y"] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "release timing"]
+    fn sparse_model_timing() {
+        for targets in [1usize, 2000] {
+            for _ in 0..7 {
+                let flows = (0..20000)
+                    .map(|i| {
+                        (
+                            i,
+                            (
+                                AIndexMap::from_iter([
+                                    (i % targets, 1.0),
+                                    (targets + i % 500, -1.0),
+                                ]),
+                                1.0,
+                            ),
+                        )
+                    })
+                    .collect();
+                let data = SolverData::new_simple((0..targets).map(|i| (i, 1.0)).collect(), flows);
+                let start = Instant::now();
+                let result =
+                    data.solve_with_progress(|_| eprintln!("prep {targets} {:?}", start.elapsed()));
+                assert!(matches!(result, SolverSolution::Solved { .. }));
+            }
+        }
     }
 }
