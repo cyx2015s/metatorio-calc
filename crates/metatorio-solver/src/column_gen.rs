@@ -51,6 +51,9 @@ where
 {
     model: Option<Model>,
     strict_sink: bool,
+    has_positive_fixed: bool,
+    compact_phase_one: bool,
+    repair_ids: Vec<F>,
     unconstrained: AIndexSet<I>,
     /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
     /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
@@ -214,6 +217,12 @@ where
             // Build once on first solve, after the caller chooses the presolve policy.
             model: None,
             strict_sink: data.strict_sink,
+            repair_ids: Vec::new(),
+            compact_phase_one: false,
+            has_positive_fixed: data
+                .flows
+                .values()
+                .any(|spec| spec.fixed.is_some_and(|x| x > 0.0)),
             unconstrained: data.unconstrained.clone(),
             useful_rows,
             targets_by_item,
@@ -224,6 +233,18 @@ where
             prefer_fresh_presolve: false,
             primal_reoptimization: false,
         })
+    }
+
+    /// Strict universe plans have two artificial columns per balance.
+    /// Ordinary plans keep balance slacks to localize missing inputs.
+    pub fn use_compact_phase_one(&mut self) {
+        self.compact_phase_one = self.strict_sink && !self.has_positive_fixed;
+    }
+
+    /// Alternatives from the last strict, sparse optimum. Use before adding
+    /// more columns, to recover a numerically fragile writeback.
+    pub fn zero_reduced_cost_flows(&self) -> &[F] {
+        &self.repair_ids
     }
 
     pub fn num_cols(&self) -> usize {
@@ -309,6 +330,9 @@ where
 
     fn solve_fresh_presolved(&self) -> Result<highs::SolvedModel, ResolutionError> {
         let mut model = self.rebuild_model()?;
+        if self.strict_sink {
+            let _ = model.try_set_option("simplex_scale_strategy", 1_i32);
+        }
         let _ = model.try_set_option("time_limit", 10.0_f64);
         let mut attempt = model
             .try_solve()
@@ -348,6 +372,7 @@ where
         &mut self,
         sparse: bool,
     ) -> Result<MasterSolveState<I, F>, ResolutionError> {
+        self.repair_ids.clear();
         let use_fresh_presolve =
             self.prefer_fresh_presolve || self.num_cols() >= FRESH_PRESOLVE_COLS;
         let solved = if use_fresh_presolve {
@@ -360,7 +385,13 @@ where
             // HiGHS accumulates time across solves on the same instance.
             // SAFETY: model owns this live solver handle exclusively.
             unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
-            let _ = model.try_set_option("time_limit", 8.0_f64);
+            // Long runs of degenerate pivots on equality-heavy models can
+            // cost more than restarting with presolve. This only limits
+            // the first attempt; an interrupted solution is never used.
+            let _ = model.try_set_option(
+                "time_limit",
+                if self.strict_sink { 2.0_f64 } else { 8.0_f64 },
+            );
             match model.try_solve() {
                 Ok(s)
                     if matches!(
@@ -382,6 +413,15 @@ where
                 let row_duals = sol.dual_rows();
 
                 let first_flow = self.num_cols() - self.flow_ids.len();
+                if sparse && self.strict_sink {
+                    self.repair_ids.extend(
+                        self.flow_ids
+                            .iter()
+                            .zip(&sol.dual_columns()[first_flow..])
+                            .filter(|(_, rc)| rc.abs() <= 1e-7)
+                            .map(|(id, _)| id.clone()),
+                    );
+                }
                 let primal_flows = self
                     .flow_ids
                     .iter()
@@ -417,13 +457,18 @@ where
         result
     }
 
-    /// 构造并求解 Phase I 辅助问题（所有真实列成本为 0，每行引入非负人工变量且成本为 1）。
+    /// Minimize the sum of artificial variables with zero cost on real columns.
     pub fn solve_phase1(&self) -> Result<Phase1State<I>, ResolutionError> {
         let mut pb = self.problem.clone();
-        for &(row, _) in self.item_to_row.values() {
-            pb.add_column(1.0, 0.0.., [(row, 1.0)]);
-            if self.strict_sink {
-                pb.add_column(1.0, 0.0.., [(row, -1.0)]);
+        // All balances have zero RHS. Unless a positive fixed flow prevents
+        // the all-zero solution, relaxing just the targets guarantees Phase I
+        // feasibility. Its optimum is zero iff the original LP is feasible.
+        if !self.compact_phase_one {
+            for &(row, _) in self.item_to_row.values() {
+                pb.add_column(1.0, 0.0.., [(row, 1.0)]);
+                if self.strict_sink {
+                    pb.add_column(1.0, 0.0.., [(row, -1.0)]);
+                }
             }
         }
         for &(row, _) in &self.target_rows {
@@ -511,6 +556,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_one_can_repair_forced_imbalance() {
+        let mut data = SolverData::new_simple(
+            AIndexMap::from_iter([("target", 1.0)]),
+            AIndexMap::from_iter([(1, (Flow::from_iter([("target", 1.0), ("waste", 1.0)]), 1.0))]),
+        );
+        data.strict_sink = true;
+        for fixed in [None, Some(1.0)] {
+            data.flows[&1].fixed = fixed;
+            let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+            master.use_compact_phase_one();
+            let state = master.solve_phase1().unwrap();
+            assert!((state.artificial_sum - 1.0).abs() < 1e-9);
+            assert!(state.effective_duals["waste"] < 0.0);
+            master.add_flow(2, Flow::from_iter([("waste", -1.0)]), 1.0);
+            assert!(master.solve_phase1().unwrap().artificial_sum < 1e-9);
+        }
+    }
 
     #[test]
     fn fixed_seed_survives_reoptimization_with_overlapping_targets() {

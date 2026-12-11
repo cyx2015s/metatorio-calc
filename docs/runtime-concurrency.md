@@ -131,3 +131,18 @@ $env:METATORIO_PLAN_PROFILE = "1"
 cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench pricing_timings -- --ignored --nocapture
 Remove-Item Env:METATORIO_PLAN_PROFILE
 ```
+
+### 使用外部工程测试宇宙自动规划
+
+准备一份包含单个项目和单个宇宙工厂的完整工程，以及它对应的原型数据。测试在内存中选择 HiGHS，按工程设置运行自动规划，计时包含机制回写和重解，排除加载游戏数据的时间。对没有显式外部供给的虚拟科研目标，按地点和科技包合并目标量并逐项核对实际产量。
+
+```powershell
+$env:METATORIO_STRESS_DOC = 'D:\bench\project.metatorio'
+$env:METATORIO_STRESS_DUMP = 'D:\bench\data-raw-dump.json'
+$env:METATORIO_CG_TRACE = '1'
+cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench stress_universe_file -- --ignored --nocapture
+```
+
+默认只打印结果。运行前设置 `METATORIO_STRESS_OUTPUT` 为新的文件路径，可以导出验证通过的工程。已有文件不会被覆盖。保持 `METATORIO_FULL_ENUM_AUTOPLAN` 未设置，避免切换到全量枚举。
+
+严格产出时，列生成收敛后再单独验证所选机制。若缩小后的模型无法复现主问题成本，尝试补入检验数接近零的备选列，再筛选并复算。验证失败时返回诊断，避免提交无法重解的规划结果。HiGHS 可能因时间限制切换算法，因此相同输入的轮数和同成本方案可能不同。

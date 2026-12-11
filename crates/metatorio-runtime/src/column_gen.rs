@@ -2741,6 +2741,89 @@ fn prune_universe_backward_cone(
     Some(useful)
 }
 
+// Rebuilding the sparse support with presolve can expose a flow that the
+// larger master balanced only within its feasibility tolerance. Re-optimize
+// over nearly zero reduced-cost alternatives, then verify the compact result.
+fn verify_strict_support(
+    store: &PrototypeStore,
+    project: &crate::document::ProjectDocument,
+    universe: &crate::document::UniverseDocument,
+    accessibility: &Accessibility,
+    active: &[crate::document::UniverseMechanicEntry],
+    mut selected: HashSet<MechanicId>,
+    alternatives: impl Iterator<Item = MechanicId>,
+    master_cost: f64,
+) -> Result<Vec<metatorio_core::LocatedMechanic>, (String, Vec<metatorio_core::LocatedDualVar>)> {
+    use crate::universe::UniverseSolveStatus;
+    let mut probe = crate::document::UniverseDocument {
+        id: universe.id,
+        targets: universe.targets.clone(),
+        target_expressions: universe.target_expressions.clone(),
+        external_inputs: universe.external_inputs.clone(),
+        strict_source: true,
+        strict_sink: true,
+        ..Default::default()
+    };
+    let mut solve_subset = |ids: &HashSet<MechanicId>| {
+        probe.mechanics = active
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .cloned()
+            .collect();
+        let result = crate::universe::solve_universe(store, project, &probe, accessibility)
+            .map_err(|e| (e, Vec::new()))?;
+        match result.status {
+            UniverseSolveStatus::Solved {
+                cost, mechanics, ..
+            } if cost.is_finite() && cost <= master_cost + master_cost.abs().max(1.0) * 1e-6 => {
+                Ok(mechanics)
+            }
+            UniverseSolveStatus::NotSolved {
+                description,
+                no_provider,
+                ..
+            } => Err((
+                format!("宇宙自动规划回写验证失败：{description}"),
+                no_provider,
+            )),
+            _ => Err(("宇宙自动规划回写成本偏离主问题".into(), Vec::new())),
+        }
+    };
+    let mut repaired = false;
+    let solution = match solve_subset(&selected) {
+        Ok(solution) => solution,
+        Err(initial_error) => {
+            crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
+            let initial_count = selected.len();
+            selected.extend(alternatives);
+            if selected.len() == initial_count {
+                return Err(initial_error);
+            }
+            repaired = true;
+            solve_subset(&selected)?
+        }
+    };
+    let compact: HashSet<_> = solution
+        .into_iter()
+        .filter(|m| m.amount != 0.0)
+        .map(|m| m.mechanic)
+        .collect();
+    if compact.len() < selected.len() {
+        if let Err(error) = solve_subset(&compact) {
+            if repaired {
+                return Err(error);
+            }
+            // The original support was verified; trimming it was optional.
+            return Ok(active
+                .iter()
+                .filter(|e| selected.contains(&e.id))
+                .map(|e| e.mechanic.clone())
+                .collect());
+        }
+    }
+    Ok(probe.mechanics.into_iter().map(|e| e.mechanic).collect())
+}
+
 /// 运行基于 HiGHS 延迟列生成的多星球宇宙工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
 pub fn solve_universe_autoplan_column_gen(
     store: &PrototypeStore,
@@ -2942,6 +3025,7 @@ pub fn solve_universe_autoplan_column_gen(
     )
     .map_err(|e| (format!("初始化宇宙列生成主问题失败: {e:?}"), Vec::new()))?;
     drop(seed_problem);
+    master.use_compact_phase_one();
     master.use_primal_reoptimization();
     on_solving(master.num_cols(), master.num_rows());
 
@@ -3216,20 +3300,32 @@ pub fn solve_universe_autoplan_column_gen(
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if local_w.is_empty() && trans_w.is_empty() {
-                    let mut seen_ids: HashSet<MechanicId> = HashSet::new();
-                    let mut used: Vec<LocatedMechanic> = Vec::new();
-                    for (var_id, amount) in primal_flows {
-                        if amount == 0.0 {
-                            continue;
-                        }
-                        if let Some(&mech_id) = var_to_mechanic.get(&var_id)
-                            && seen_ids.insert(mech_id)
-                            && let Some(index) = mech_id.0.checked_sub(1).map(|i| i as usize)
-                            && let Some(entry) = active_entries.get(index)
-                        {
-                            used.push(entry.mechanic.clone());
-                        }
-                    }
+                    let selected: HashSet<_> = primal_flows
+                        .keys()
+                        .filter_map(|id| var_to_mechanic.get(id).copied())
+                        .collect();
+                    let used = if universe_doc.strict_sink {
+                        let alternatives = master
+                            .zero_reduced_cost_flows()
+                            .iter()
+                            .filter_map(|id| var_to_mechanic.get(id).copied());
+                        verify_strict_support(
+                            store,
+                            project_doc,
+                            universe_doc,
+                            accessibility,
+                            &active_entries,
+                            selected,
+                            alternatives,
+                            cost,
+                        )?
+                    } else {
+                        active_entries
+                            .into_iter()
+                            .filter(|entry| selected.contains(&entry.id))
+                            .map(|entry| entry.mechanic)
+                            .collect()
+                    };
                     return Ok((used, cost, stats));
                 }
 
@@ -3271,6 +3367,52 @@ mod tests {
 
     fn item_var(name: &str) -> DualVar {
         DualVar::Item(IdWithQuality::new(name, "normal"))
+    }
+
+    #[test]
+    fn strict_writeback_rechecks_missing_orbital_drop() {
+        use crate::document::{
+            LocatedTarget, ProjectDocument, UniverseDocument, UniverseMechanicEntry,
+        };
+        use metatorio_core::{LocatedMechanic, OrbitalCargoMechanic};
+        let store = PrototypeStore::load(&serde_json::json!({
+            "item":{"iron-chunk":{"type":"item","name":"iron-chunk","stack_size":50}},
+            "asteroid-chunk":{"direct":{"minable":{"mining_time":1,"result":"iron-chunk"}}}
+        }))
+        .unwrap();
+        let universe = UniverseDocument {
+            targets: vec![LocatedTarget {
+                flow: LocatedDualVar::new(Location::planet("nauvis"), item_var("iron-chunk")),
+                amount: 1.0,
+                ..Default::default()
+            }],
+            strict_source: true,
+            strict_sink: true,
+            ..Default::default()
+        };
+        let drop = LocatedMechanic::OrbitalDrop(OrbitalCargoMechanic {
+            location: Location::planet("nauvis"),
+            item: IdWithQuality::new("iron-chunk", "normal"),
+        });
+        let active = [UniverseMechanicEntry {
+            id: MechanicId(1),
+            enabled: true,
+            mechanic: drop.clone(),
+        }];
+        let check = |alternative: Option<MechanicId>| {
+            verify_strict_support(
+                &store,
+                &ProjectDocument::default(),
+                &universe,
+                &Default::default(),
+                &active,
+                HashSet::new(),
+                alternative.into_iter(),
+                100.0,
+            )
+        };
+        assert!(check(None).is_err());
+        assert_eq!(check(Some(MechanicId(1))).unwrap(), vec![drop]);
     }
 
     #[test]

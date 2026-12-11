@@ -1014,6 +1014,9 @@ pub fn plan_universe_with_progress(
             },
         ) {
             Ok((used, _cost, stats)) => {
+                if std::env::var_os("METATORIO_CG_TRACE").is_some() {
+                    eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
+                }
                 let candidates_used = used.len();
                 let report = AutoPlanReport {
                     candidates_total: stats.final_cols,

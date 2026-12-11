@@ -501,3 +501,75 @@ fn pricing_timings() {
         }
     }
 }
+
+/// Run on an external project without checking its data into the repository.
+/// Set METATORIO_STRESS_DOC and METATORIO_STRESS_DUMP to absolute paths.
+#[test]
+#[ignore = "requires an external universe and its game dump"]
+fn stress_universe_file() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none());
+    let read = |name| std::fs::read(std::env::var_os(name).expect(name)).unwrap();
+    let mut doc: AppDocument = serde_json::from_slice(&read("METATORIO_STRESS_DOC")).unwrap();
+    let [project] = doc.projects.as_mut_slice() else {
+        panic!("expected one project")
+    };
+    let [universe] = project.universes.as_slice() else {
+        panic!("expected one universe")
+    };
+    let id = project.id;
+    let uid = universe.id;
+    let mut expected = std::collections::HashMap::new();
+    for target in &universe.targets {
+        if matches!(target.flow.flow, DualVar::VirtualScience(_))
+            && !universe
+                .external_inputs
+                .iter()
+                .any(|source| source.flow == target.flow)
+        {
+            *expected.entry(target.flow.clone()).or_insert(0.0) += target.amount;
+        }
+    }
+    let context = project.context_id.clone().expect("missing context");
+    eprintln!(
+        "targets={} expressions={} inputs={} backend={:?} -> HiGHS",
+        universe.targets.len(),
+        universe.target_expressions.len(),
+        universe.external_inputs.len(),
+        project.settings.solver
+    );
+    project.settings.solver = LpSolver::Highs;
+    let mut rt = Runtime::from_document(doc);
+    let dump = read("METATORIO_STRESS_DUMP");
+    rt.install_context(
+        context,
+        PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
+    );
+    let start = Instant::now();
+    let result = rt.auto_plan_universe(id, uid).unwrap();
+    let elapsed = start.elapsed();
+    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
+        result.status
+    else {
+        panic!("writeback failed: {:?}", result.status)
+    };
+    assert!(cost.is_finite());
+    eprintln!(
+        "elapsed={elapsed:?} cost={cost} columns={} used={}",
+        result.report.candidates_total, result.report.candidates_used
+    );
+    for (target, amount) in expected {
+        let actual = flows
+            .iter()
+            .find(|f| f.flow == target)
+            .map_or(0.0, |f| f.amount);
+        eprintln!("{target:?} expected={amount} actual={actual}");
+        assert!((actual - amount).abs() <= 1e-7 * amount.abs().max(1.0));
+    }
+    // Only export a validated plan, and never replace an existing file.
+    if let Some(path) = std::env::var_os("METATORIO_STRESS_OUTPUT") {
+        let doc = rt.document_for_save(id).unwrap();
+        let file = std::fs::File::create_new(path).unwrap();
+        serde_json::to_writer_pretty(file, &doc).unwrap();
+    }
+}
