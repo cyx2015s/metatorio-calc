@@ -12,6 +12,7 @@
 //!      只把检验数 `< -tol` 的组合实例化并通过 `HighsColumnGenMaster::add_flow` 热启动追加。
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -70,9 +71,26 @@ pub struct ColumnGenStats {
     pub pricing_ms: f64,
 }
 
+type ModuleCounts = (Arc<[usize]>, usize);
+type ModuleTemplates = AIndexMap<(usize, usize, bool), Vec<ModuleCounts>>;
+
+fn cached_combinations(
+    templates: &mut ModuleTemplates,
+    modules: usize,
+    slots: usize,
+    quality: bool,
+) -> &[ModuleCounts] {
+    templates.entry((modules, slots, quality)).or_insert_with(|| {
+        module_combinations(modules, slots, quality)
+            .into_iter()
+            .map(|(counts, dup)| (counts.into(), dup))
+            .collect()
+    })
+}
+
 #[derive(Debug, Clone)]
 struct ComboCandidate {
-    counts: Vec<usize>,
+    counts: Arc<[usize]>,
     dup: usize,
     effective: Effect,
     added: bool,
@@ -574,6 +592,9 @@ fn enumerate_seed_and_groups(
     let mut seeds = Vec::new();
     let mut groups = Vec::new();
     let mut recipe_seed_links = Vec::new();
+    // Counts depend only on slot geometry. Share them across recipes, beacons
+    // and qualities, keeping effects and mutable pricing flags group-local.
+    let mut templates = AIndexMap::default();
     let mut raw_full_candidates = 0usize;
     let mut total_unique_candidates = 0usize;
 
@@ -683,8 +704,9 @@ fn enumerate_seed_and_groups(
                     .is_some_and(|module| module.effect.quality > 0.0)
             });
             let module_slots = machine_component.module_slots.map(|s| s as usize).unwrap_or(0);
-            let raw_combos =
-                module_combinations(allowed_modules.len(), module_slots, quality_involved);
+            let raw_combos = cached_combinations(
+                &mut templates, allowed_modules.len(), module_slots, quality_involved,
+            );
             let mod_effects = precompute_module_effects(store, ctx, &allowed_modules);
 
             let active_beacons = crate::auto_plan::beacon_variants(store, &beacons, &machine_record.name, Some(recipe), uses_beacons);
@@ -722,7 +744,7 @@ fn enumerate_seed_and_groups(
                     );
                     if seen.insert(effect_key(&eff)) {
                         deduped.push(ComboCandidate {
-                            counts,
+                            counts: counts.into(),
                             dup,
                             effective: eff,
                             added: true,
@@ -733,7 +755,7 @@ fn enumerate_seed_and_groups(
                 let seed_count = deduped.len();
 
                 // 再放其余混合组合（延迟定价）
-                for (counts, dup) in &raw_combos {
+                for (counts, dup) in raw_combos {
                     let eff = compute_effective(
                         &mod_effects,
                         counts,
@@ -892,8 +914,9 @@ fn enumerate_seed_and_groups(
                         .is_some_and(|module| module.effect.quality > 0.0)
                 });
                 let module_slots = drill.module_slots.map(|s| s as usize).unwrap_or(0);
-                let raw_combos =
-                    module_combinations(allowed_modules.len(), module_slots, quality_involved);
+                let raw_combos = cached_combinations(
+                    &mut templates, allowed_modules.len(), module_slots, quality_involved,
+                );
                 let mod_effects = precompute_module_effects(store, ctx, &allowed_modules);
 
                 let active_beacons = crate::auto_plan::beacon_variants(store, &beacons, &drill_record.name, None, uses_beacons);
@@ -928,7 +951,7 @@ fn enumerate_seed_and_groups(
                         );
                         if seen.insert(effect_key(&eff)) {
                             deduped.push(ComboCandidate {
-                                counts,
+                                counts: counts.into(),
                                 dup,
                                 effective: eff,
                                 added: true,
@@ -937,7 +960,7 @@ fn enumerate_seed_and_groups(
                     }
 
                     let seed_count = deduped.len();
-                    for (counts, dup) in &raw_combos {
+                    for (counts, dup) in raw_combos {
                         let eff = compute_effective(
                             &mod_effects,
                             counts,

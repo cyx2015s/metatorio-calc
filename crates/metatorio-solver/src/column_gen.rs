@@ -9,7 +9,7 @@ use highs::{ColProblem, HighsModelStatus, Model, Row, Sense};
 
 use crate::concept::{AIndexMap, AIndexSet, Flow, ItemIdent};
 use crate::lp_model::ResolutionError;
-use crate::solver::{SolverData, TargetSpec};
+use crate::solver::SolverData;
 
 const FRESH_PRESOLVE_COLS: usize = 60_000;
 
@@ -55,8 +55,7 @@ where
     /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
     /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
     useful_rows: Option<AIndexSet<I>>,
-    item_in_targets: AIndexSet<I>,
-    targets: Vec<TargetSpec<I>>,
+    targets_by_item: AIndexMap<I, Vec<(usize, f64)>>,
     /// 定价过程中只追加行列，使热启动、预求解和 Phase I 共用相同的行号。
     problem: ColProblem,
     /// 物品 -> (HiGHS Row 句柄, 行在 dual_rows 中的下标)
@@ -89,25 +88,27 @@ where
         useful_rows: Option<AIndexSet<I>>,
     ) -> Result<Self, ResolutionError> {
         let useful_rows = if data.strict_sink { None } else { useful_rows };
-        let mut item_in_targets: AIndexSet<I> = AIndexSet::default();
-        for target in &data.target {
+        let mut targets_by_item = AIndexMap::<I, Vec<(usize, f64)>>::default();
+        for (idx, target) in data.target.iter().enumerate() {
             for (item, &coef) in &target.coefficients {
                 if coef != 0.0 {
-                    item_in_targets.insert(item.clone());
+                    targets_by_item
+                        .entry(item.clone())
+                        .or_default()
+                        .push((idx, coef));
                 }
             }
         }
 
-        let keep_positive_item = |item: &I| -> bool {
-            useful_rows.as_ref().is_none_or(|u| u.contains(item))
-        };
+        let keep_positive_item =
+            |item: &I| -> bool { useful_rows.as_ref().is_none_or(|u| u.contains(item)) };
 
         let mut balance_items: AIndexSet<I> = AIndexSet::default();
         for spec in data.flows.values() {
             for (item, &coef) in &spec.coefficients {
                 if coef != 0.0
                     && !data.unconstrained.contains(item)
-                    && !item_in_targets.contains(item)
+                    && !targets_by_item.contains_key(item)
                     && (coef < 0.0 || keep_positive_item(item))
                 {
                     balance_items.insert(item.clone());
@@ -116,14 +117,14 @@ where
         }
         for item in data.sources.keys() {
             if !data.unconstrained.contains(item)
-                && !item_in_targets.contains(item)
+                && !targets_by_item.contains_key(item)
                 && keep_positive_item(item)
             {
                 balance_items.insert(item.clone());
             }
         }
         for item in data.sinks.keys() {
-            if !data.unconstrained.contains(item) && !item_in_targets.contains(item) {
+            if !data.unconstrained.contains(item) && !targets_by_item.contains_key(item) {
                 balance_items.insert(item.clone());
             }
         }
@@ -155,18 +156,11 @@ where
             if data.unconstrained.contains(item) {
                 return Vec::new();
             }
-            if item_in_targets.contains(item) {
-                let mut acc: AIndexMap<usize, (Row, f64)> = AIndexMap::default();
-                for (t_idx, target) in data.target.iter().enumerate() {
-                    if let Some(&t_coef) = target.coefficients.get(item)
-                        && t_coef != 0.0
-                    {
-                        let (row, r_idx) = target_rows[t_idx];
-                        let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                        entry.1 += sign * t_coef;
-                    }
-                }
-                acc.into_values().filter(|(_, v)| *v != 0.0).collect()
+            if let Some(terms) = targets_by_item.get(item) {
+                terms
+                    .iter()
+                    .map(|&(idx, coef)| (target_rows[idx].0, sign * coef))
+                    .collect()
             } else if let Some(&(row, _)) = item_to_row.get(item) {
                 vec![(row, sign)]
             } else {
@@ -194,15 +188,10 @@ where
                 if coef == 0.0 || data.unconstrained.contains(item) {
                     continue;
                 }
-                if item_in_targets.contains(item) {
-                    for (t_idx, target) in data.target.iter().enumerate() {
-                        if let Some(&t_coef) = target.coefficients.get(item)
-                            && t_coef != 0.0
-                        {
-                            let (row, r_idx) = target_rows[t_idx];
-                            let entry = acc.entry(r_idx).or_insert((row, 0.0));
-                            entry.1 += t_coef * coef;
-                        }
+                if let Some(terms) = targets_by_item.get(item) {
+                    for &(idx, weight) in terms {
+                        let (row, r_idx) = target_rows[idx];
+                        acc.entry(r_idx).or_insert((row, 0.0)).1 += weight * coef;
                     }
                 } else if let Some(&(row, r_idx)) = item_to_row.get(item) {
                     let entry = acc.entry(r_idx).or_insert((row, 0.0));
@@ -210,23 +199,24 @@ where
                 }
             }
             let factors: Vec<(Row, f64)> = acc.into_values().filter(|(_, v)| *v != 0.0).collect();
-            pb.add_column(spec.cost, 0.0.., factors);
+            if let Some(fixed) = spec.fixed {
+                if !fixed.is_finite() || fixed < 0.0 {
+                    return Err(ResolutionError::Other("invalid fixed flow"));
+                }
+                pb.add_column(spec.cost, fixed..=fixed, factors);
+            } else {
+                pb.add_column(spec.cost, 0.0.., factors);
+            }
             flow_ids.push(flow_id.clone());
         }
 
-        let mut model = pb
-            .clone()
-            .try_optimise(Sense::Minimise)
-            .map_err(|e| ResolutionError::Str(format!("HiGHS init failed: {e:?}")))?;
-        model.make_quiet();
-
         Ok(Self {
-            model: Some(model),
+            // Build once on first solve, after the caller chooses the presolve policy.
+            model: None,
             strict_sink: data.strict_sink,
             unconstrained: data.unconstrained.clone(),
             useful_rows,
-            item_in_targets,
-            targets: data.target.clone(),
+            targets_by_item,
             problem: pb,
             item_to_row,
             target_rows,
@@ -266,25 +256,17 @@ where
             if coef == 0.0 || self.unconstrained.contains(item) {
                 continue;
             }
-            if self.item_in_targets.contains(item) {
-                for (t_idx, target) in self.targets.iter().enumerate() {
-                    if let Some(&t_coef) = target.coefficients.get(item)
-                        && t_coef != 0.0
-                    {
-                        let (row, r_idx) = self.target_rows[t_idx];
-                        let entry = row_factors.entry(r_idx).or_insert((row, 0.0));
-                        entry.1 += t_coef * coef;
-                    }
+            if let Some(terms) = self.targets_by_item.get(item) {
+                for &(idx, weight) in terms {
+                    let (row, r_idx) = self.target_rows[idx];
+                    row_factors.entry(r_idx).or_insert((row, 0.0)).1 += weight * coef;
                 }
             } else {
                 let (row, r_idx) = if let Some(&existing) = self.item_to_row.get(item) {
                     existing
                 } else if coef > 0.0
                     && !self.strict_sink
-                    && self
-                        .useful_rows
-                        .as_ref()
-                        .is_some_and(|u| !u.contains(item))
+                    && self.useful_rows.as_ref().is_some_and(|u| !u.contains(item))
                 {
                     continue;
                 } else {
@@ -496,16 +478,16 @@ where
                 effective.insert(item.clone(), d);
             }
         }
-        for (t_idx, target) in self.targets.iter().enumerate() {
-            let (_, r_idx) = self.target_rows[t_idx];
-            let td = row_duals.get(r_idx).copied().unwrap_or(0.0);
-            if td == 0.0 {
-                continue;
-            }
-            for (item, &t_coef) in &target.coefficients {
-                if t_coef != 0.0 {
-                    *effective.entry(item.clone()).or_insert(0.0) += t_coef * td;
+        for (item, terms) in &self.targets_by_item {
+            let mut value = None;
+            for &(idx, coef) in terms {
+                let dual = row_duals[self.target_rows[idx].1];
+                if dual != 0.0 {
+                    *value.get_or_insert(0.0) += coef * dual;
                 }
+            }
+            if let Some(value) = value {
+                effective.insert(item.clone(), value);
             }
         }
         effective
@@ -515,6 +497,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_seed_survives_reoptimization_with_overlapping_targets() {
+        let mut data = SolverData::new_simple(
+            AIndexMap::from_iter([("a", 5.0), ("b", 1.0)]),
+            AIndexMap::from_iter([
+                (1, (Flow::from_iter([("a", 1.0)]), 8.0)),
+                (2, (Flow::from_iter([("b", 1.0)]), 2.0)),
+                (3, (Flow::from_iter([("a", 1.0)]), 4.0)),
+            ]),
+        );
+        data.target[0].coefficients.insert("b", 1.0);
+        data.flows[&1].fixed = Some(1.0);
+        let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+        master.use_primal_reoptimization();
+        let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
+            panic!()
+        };
+        assert!((cost - 22.0).abs() < 1e-9);
+        master.add_flow(4, Flow::from_iter([("a", 1.0), ("b", 1.0)]), 1.0);
+        for fresh in [false, true] {
+            master.set_prefer_fresh_presolve(fresh);
+            let MasterSolveState::Optimal {
+                cost, primal_flows, ..
+            } = master.solve_phase2().unwrap()
+            else {
+                panic!()
+            };
+            assert!((cost - 17.0).abs() < 1e-9);
+            assert_eq!(primal_flows[&1], 1.0);
+        }
+        data.flows[&1].fixed = Some(-1.0);
+        assert!(HighsColumnGenMaster::from_seed(&data).is_err());
+    }
 
     #[test]
     fn phase2_dual_sign_and_incremental_add_col() {
