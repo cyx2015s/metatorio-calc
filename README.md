@@ -26,7 +26,7 @@
   - 除固定产出速率外，支持任意线性与比率目标表达式（例如科研包跨品质加权成本，或不同中间体形态的运输开销对比）。
 - **自动规划（Auto-Planner）**：
   - 按科技树可达性与表面建造条件枚举配方、机器、插件与插件塔组合，一次性交给 LP 求解并写回非零机制。
-- **[工厂蓝图](docs/blueprint-options-backlog.md)**：从求解结果生成可导入的蓝图。支持[无总线紧排](docs/dense-blueprints.md)、机器间直插和双侧出货，也可以指定主总线布局。可用 [Factorio 实机验证](docs/blueprint-verification.md)测量持续交付。
+- **[工厂蓝图](docs/blueprint-options-backlog.md)** 可从求解结果生成可导入的蓝图，支持自适应布局和指定主总线布局。[无总线紧排](docs/dense-blueprints.md)支持机器四边进出料、直插和外部流体输入。可用 [Factorio 实机验证](docs/blueprint-verification.md)测量持续交付。
 - **游戏数据直读与进程内图标渲染**：
   - 仅调用游戏无头命令行导出数据与本地化文本，图标由 `metatorio-icons` 直接读取游戏目录及 Mod zip 像素级合成，避免 `--dump-icon-sprites` 在 Steam 下弹出确认框打断流程。
 - **桌面界面与 MCP 接入**：
