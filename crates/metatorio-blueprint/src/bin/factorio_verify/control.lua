@@ -201,14 +201,35 @@ local function start_factory(run, case)
 end
 
 local function init_all()
-  local force = game.forces.player
-  force.research_all_technologies()
+  -- Fixed recipes were solved without recipe productivity research.
+  -- Keep the researched inserter bonuses and isolate them from the
+  -- ordinary scenarios, even when both run on the same map.
+  local ordinary = game.forces.player
+  ordinary.research_all_technologies()
+  local fixed
+  local function case_force(case)
+    if not case.ignore_productivity then return ordinary end
+    if not fixed then
+      fixed = game.create_force("metatorio-fixed")
+      fixed.research_all_technologies()
+      for _, tech in pairs(fixed.technologies) do
+        for _, effect in pairs(tech.prototype.effects or {}) do
+          if effect.type == "change-recipe-productivity" then
+            tech.researched = false
+            break
+          end
+        end
+      end
+    end
+    return fixed
+  end
   storage.runs = {}
   storage.initialized = true
   storage.placed_tick = game.tick
   storage.results = {}
 
   for idx, case in ipairs(cfg.cases) do
+    local force = case_force(case)
     local sname = "mv_" .. idx
     local half_w = math.max(96, math.ceil(case.bp_width / 2) + 64)
     local half_h = math.max(96, math.ceil(case.bp_height / 2) + 64)
@@ -290,6 +311,7 @@ local function init_all()
     local drain_chests, dx, dy = hook_drains(surf, case, failure_reasons)
 
     storage.runs[idx] = {
+      force = force,
       slug = case.slug,
       surface_name = sname,
       dx = dx, dy = dy,
@@ -377,8 +399,9 @@ local function observe_perishables(run, elapsed, records)
   end
 end
 
-local function snapshot_crafted(surf, targets)
-  local stats = game.forces.player.get_item_production_statistics(surf)
+local function snapshot_crafted(run)
+  local targets = run.targets
+  local stats = run.force.get_item_production_statistics(game.surfaces[run.surface_name])
   local out = {}
   for _, t in ipairs(targets) do
     local key = t.name .. "@" .. t.quality
@@ -518,7 +541,7 @@ end
 -- or touch the inventories. The first checkpoint is the end of warmup.
 local function sample_intermediates(run, elapsed)
   if not run.intermediates then return end
-  local stats = game.forces.player.get_item_production_statistics(game.surfaces[run.surface_name])
+  local stats = run.force.get_item_production_statistics(game.surfaces[run.surface_name])
   local counts = {}
   for _,m in ipairs(run.intermediates) do
     local item = {name=m.name, quality=m.quality}
@@ -530,7 +553,7 @@ end
 -- Subtract local production if a recipe also returns an import. Transfers
 -- into inventories and stock on input belts are outside the recipe counts.
 local function sample_inputs(run, elapsed, start, w1_end, w2_end)
-  local surf, force = game.surfaces[run.surface_name], game.forces.player
+  local surf, force = game.surfaces[run.surface_name], run.force
   local items = force.get_item_production_statistics(surf)
   local fluids = force.get_fluid_production_statistics(surf)
   for _, m in ipairs(run.inputs) do
@@ -889,16 +912,16 @@ local function measure(run, elapsed)
     if elapsed % 30 == 0 then drain_and_record(run, nil) end
   elseif elapsed == w1_start then
     drain_and_record(run, nil)
-    run.w0_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
+    run.w0_crafted = snapshot_crafted(run)
   elseif elapsed <= w1_end then
     if elapsed % 15 == 0 or elapsed == w1_end then drain_and_record(run, run.w1_delivered) end
     if elapsed == w1_end then
-      run.w1_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
+      run.w1_crafted = snapshot_crafted(run)
     end
   elseif elapsed <= w2_end then
     if elapsed % 15 == 0 or elapsed == w2_end then drain_and_record(run, run.w2_delivered) end
     if elapsed == w2_end then
-      run.w2_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
+      run.w2_crafted = snapshot_crafted(run)
     end
   else
     local sample = (elapsed - w2_end) % cfg.window_ticks == 0 or elapsed == finish

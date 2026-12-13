@@ -669,6 +669,8 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         ("r06_repeat_processor_32", 32, BeltTier::Blue),  // 80
         ("r07_repeat_processor_48", 48, BeltTier::Turbo), // 120
         ("r08_repeat_processor_64", 64, BeltTier::Turbo), // 160
+        ("r19_repeat_processor_96", 96, BeltTier::Turbo), // 240
+        ("r20_repeat_processor_128", 128, BeltTier::Turbo), // 320
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![("processing-unit", f64::from(machines) / 8.)];
@@ -1514,6 +1516,7 @@ fn suite_errors(metrics: &[ScenarioMetrics], skip_factorio: bool) -> Vec<String>
 
 struct PreparedCase {
     slug: String,
+    ignore_productivity: bool,
     planet: String,
     blueprint_string: String,
     expected_entities: usize,
@@ -1596,6 +1599,7 @@ fn write_factorio_mod(
     for c in cases {
         data_lua.push_str("    {\n");
         data_lua.push_str(&format!("      slug = {:?},\n", c.slug));
+        data_lua.push_str(&format!("      ignore_productivity = {},\n", c.ignore_productivity));
         data_lua.push_str(&format!("      planet = {:?},\n", c.planet));
         data_lua.push_str(&format!("      expected_entities = {},\n", c.expected_entities));
         data_lua.push_str(&format!("      bp_width = {},\n", c.bp_width));
@@ -2334,6 +2338,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         })
                         .collect();
                     prepared.push(PreparedCase {
+                        ignore_productivity: project.settings.ignore_productivity,
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
                         blueprint_string: io_bp_str,
