@@ -32,18 +32,23 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           window.__blueprintModes.push(clustered);
           window.__singleBus.push(args.options.single_bus);
           window.__pacing.push(args.options.pace_recovery);
-          const divided = !clustered && !args.options.single_bus;
+          const dense = !clustered && !args.options.single_bus && window.__denseFixture === true;
+          const divided = !dense && !clustered && !args.options.single_bus;
           const iron = {resource: {kind: 'item', name: 'iron-plate', quality: 'normal'}, rate: 3};
           const water = {resource: {kind: 'fluid', name: 'water'}, rate: 60, temperature: [15, 15]};
           const product = {resource: {kind: 'item', name: 'iron-gear-wheel'}, rate: 1.5};
           const second = {resource: {kind: 'item', name: 'sulfur'}, rate: 4};
           return {
-            label: '测试蓝图', balanced_bands: false, blueprint_string: '0test', layout_comparison: clustered
+            label: '测试蓝图', dense, machine_area: divided ? 27 : 18, balanced_bands: false, blueprint_string: '0test', layout_comparison: clustered
               ? {baseline_area: 120, candidate_area: 100, baseline_pipe_extent: 0,
                 candidate_pipe_extent: 0, candidate_verified: true, used_candidate: true, decision: 'Adopted'}
               : null,
             additional_machines: divided ? 1 : 0,
-            production_lines: divided ? [
+            production_lines: dense ? [
+              {bounds: {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100},
+                machines: 2, connections: [
+                  {x: -5, y: -3, output: false, flow: iron}, {x: 4, y: 1, output: true, flow: product}]},
+            ] : divided ? [
               {bounds: {min_x: -5, min_y: -4, max_x: 4, max_y: -1, width: 10, height: 4, area: 40},
                 machines: 1, connections: [
                   {x: -5, y: -3, output: false, flow: iron}, {x: 4, y: -2, output: true, flow: product}]},
@@ -61,16 +66,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
                 ]},
             ],
             total_entities: 12, total_machines: divided ? 3 : 2, total_beacons: 0, total_poles: 1, total_wires: 0,
-            bus_item_rows: 1, bus_fluid_rows: 0, compaction: null,
+            bus_item_rows: dense ? 0 : 1, bus_fluid_rows: 0, compaction: null,
             bounding_box: {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100},
-            cold_start_loops: [{
+            cold_start_loops: dense ? [] : [{
               recipes: ['bioflux'], loop_items: [{kind: 'item', name: 'nutrients', quality: 'normal'}],
               loop_fluids: [], suggested_seed: {kind: 'item', name: 'nutrients', quality: 'normal'},
               seeds: [{recipe: 'bioflux', recipe_quality: 'normal', machine: 'biochamber',
                 machine_quality: 'normal', resource: {kind: 'item', name: 'nutrients', quality: 'normal'},
                 fuel: true, per_machine: 10, machines: 2}],
             }], converted_terrain_mechanics: [],
-            ports: {external_items: [iron], external_fluids: [water], target_outputs: [product, second],
+            ports: {external_items: [iron], external_fluids: dense ? [] : [water], target_outputs: dense ? [product] : [product, second],
               overflow_items: [], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
             verification_passed: true, verification_summary: '', warnings: [],
             verification: {passed: true, power_grid_components: 1, max_pipe_extent: 0,
@@ -197,9 +202,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await clusterHud.waitFor({state: 'detached'});
     await waitFor(async () => await graph.locator('.network-canvas').evaluate(node => node._cyreg.cy.elements('.cluster-highlight').length === 0));
     await page.getByRole('button', {name: '生成蓝图…', exact: true}).click();
-    const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 主总线蓝图', exact: true});
+    const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 工厂蓝图', exact: true});
     const strategyGroup = blueprint.getByRole('radiogroup', {name: '布局策略', exact: true});
-    const adaptiveRadio = strategyGroup.getByRole('radio', {name: /自适应主总线/});
+    const adaptiveRadio = strategyGroup.getByRole('radio', {name: /自适应布局/});
     const clusterRadio = strategyGroup.getByRole('radio', {name: /聚类优化主总线/});
     await blueprint.getByText('静态校验通过', {exact: true}).waitFor();
     await blueprint.getByText('每台燃料槽放 10 个', {exact: true}).waitFor();
@@ -248,9 +253,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await comparisonCard.waitFor();
     await comparisonCard.getByText('已采用聚类布局', {exact: true}).waitFor();
     await comparisonCard.getByText('-16.7%', {exact: true}).waitFor();
+    await page.evaluate(() => { window.__denseFixture = true; });
     await adaptiveRadio.click();
     await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
     await comparisonCard.waitFor({state: 'detached'});
+    await blueprint.getByText('无总线紧排', {exact: true}).waitFor();
+    await blueprint.getByText('18.0%', {exact: true}).waitFor();
+    assert.equal(await blueprint.getByText('总线轨道', {exact: true}).count(), 0);
+    await blueprint.getByRole('tab', {name: /接驳端口/}).click();
+    const denseMap = blueprint.getByRole('group', {name: '紧排接驳图', exact: true});
+    await denseMap.waitFor();
+    assert.equal(await denseMap.locator('.pin').count(), 2);
     await blueprint.getByRole('button', {name: '关闭', exact: true}).click();
     // 从功能分区面板一键进入聚类优化蓝图生成。
     await clusters.getByRole('button', {name: '用聚类优化生成蓝图…', exact: true}).click();

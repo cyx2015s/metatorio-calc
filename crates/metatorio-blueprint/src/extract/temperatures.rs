@@ -8,7 +8,7 @@ use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Temperatures(BTreeMap<String, [i32; 2]>);
+pub(crate) struct Temperatures(BTreeMap<String, [i32; 2]>);
 
 fn intersection([a, b]: [i32; 2], [c, d]: [i32; 2]) -> Option<[i32; 2]> {
     let result = [a.max(c), b.min(d)];

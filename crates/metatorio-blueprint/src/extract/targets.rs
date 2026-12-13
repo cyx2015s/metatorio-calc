@@ -10,7 +10,7 @@ use super::{ExtractError, item_bus_key};
 /// Ordinary targets add. Expression terms constrain the SAME balance however
 /// many equations mention it. A negative balance is a required input, already
 /// accounted for in supply minus demand, and must not cancel its own import.
-pub(super) fn exports(
+pub(crate) fn exports(
     factory: &FactoryDocument,
     solved: &[FlowBalance],
     temperatures: &mut super::temperatures::Temperatures,

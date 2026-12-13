@@ -386,7 +386,7 @@
             type="button"
             class="btn bp-trigger-btn"
             disabled={busy}
-            title="为当前已求解工厂配置并生成 Factorio 2.1 主总线蓝图"
+            title="为当前已求解工厂配置并生成 Factorio 2.1 蓝图"
             onclick={() => openBlueprintModal(null)}
           >
             生成蓝图…

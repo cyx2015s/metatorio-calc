@@ -258,8 +258,8 @@ export function describeLayoutComparison(
         decision === "OnlyValid"
           ? "聚类方案是本次唯一通过静态校验的布局。"
           : areaDeltaPct != null && areaDeltaPct < 0
-          ? `相较自适应主总线节省 ${Math.abs(areaDeltaPct).toFixed(1)}% 占地且通过静态校验。`
-          : "聚类候选通过静态校验并优于自适应主总线。",
+          ? `相较自适应布局节省 ${Math.abs(areaDeltaPct).toFixed(1)}% 占地且通过静态校验。`
+          : "聚类候选通过静态校验并优于自适应布局。",
       baselineArea,
       candidateArea,
       areaDeltaPct,
@@ -275,7 +275,7 @@ export function describeLayoutComparison(
       tone: "warn",
       headline: "已保留自适应布局",
       badge: "候选未通过校核",
-      reason: "聚类候选未能通过静态校验，已自动回退至自适应主总线。",
+      reason: "聚类候选未能通过静态校验，已自动回退至自适应布局。",
       baselineArea,
       candidateArea,
       areaDeltaPct,

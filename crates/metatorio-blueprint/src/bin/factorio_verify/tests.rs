@@ -21,6 +21,15 @@ fn generate_configured(
     scale: f64,
     settings: impl FnOnce(&mut LayoutOptions),
 ) -> metatorio_blueprint::GeneratedBlueprint {
+    generate_with(prefix, scale, settings, false)
+}
+
+fn generate_with(
+    prefix: &str,
+    scale: f64,
+    settings: impl FnOnce(&mut LayoutOptions),
+    bus_only: bool,
+) -> metatorio_blueprint::GeneratedBlueprint {
     let (store, ports) = data();
     let cfg = scale_scenario(
         build_scenarios()
@@ -44,8 +53,8 @@ fn generate_configured(
     );
     let mut options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
     settings(&mut options);
-    let out =
-        build_factory_blueprint(factory, &solve.status, store, ports, &game, &options).unwrap();
+    let build = if bus_only { metatorio_blueprint::build_bus_blueprint } else { build_factory_blueprint };
+    let out = build(factory, &solve.status, store, ports, &game, &options).unwrap();
     assert!(out.verification.passed, "{:?}", out.verification);
     assert_eq!(out.plan.target_outputs.len(), cfg.targets.len());
     for (target, rate) in &cfg.targets {
@@ -560,16 +569,94 @@ fn folding_must_not_join_overlong_pipeline_extents() {
 }
 
 #[test]
+fn dense_export_uses_both_sides_and_powers_flush_rows() {
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("d02_", 1., |o| options = o.clone());
+    let r = &bp.layout_report;
+    assert!(r.dense);
+    assert_eq!((r.total_machines, r.additional_machines), (6, 0));
+    let (x, y, right, bottom) = r.bounding_box;
+    assert!((right - x + 1) * (bottom - y + 1) <= 99);
+    let ports = r.production_ports(&bp.plan, 0).unwrap();
+    assert_eq!(ports.len(), 2);
+    let exit = ports.iter().find(|p| p.output).unwrap();
+    assert_eq!(exit.resource, "copper-cable");
+    assert!((exit.rate - 30.).abs() < 1e-8);
+    assert!(exit.rate > options.effective_belt_spec().items_per_sec / 2.);
+    for row in &r.branch_layouts {
+        assert_eq!(row.x_end - row.x_start + 1, 3 * row.machine_count as i32);
+    }
+    let (store, meta) = data();
+    let mut broken = bp.blueprint.clone();
+    broken.entities.retain(|e| e.name != options.long_inserter_name);
+    let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
+    assert!(!v.passed && !v.item_transport_errors.is_empty());
+    for o in [false, true] {
+        let forced = generate_configured("d02_", 1., |options| {
+            options.keep_bus_straight = o;
+            options.single_bus = !o;
+        });
+        assert!(!forced.layout_report.dense);
+    }
+}
+
+#[test]
+fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
+    let (store, meta) = data();
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("s15_", 1., |o| {
+        o.include_port_labels = true;
+        options = o.clone();
+    });
+    let r = &bp.layout_report;
+    assert!(r.dense);
+    assert_eq!(r.total_machines, 35);
+    assert!(!r.bus_item_lanes.iter().any(|l| l.item == "copper-cable"));
+    let connections = r.production_ports(&bp.plan, 0).unwrap();
+    assert_eq!(connections.len(), bp.blueprint.entities.iter()
+        .filter(|e| e.name == "constant-combinator").count());
+    for (key, rate) in [("iron-plate", 35.), ("copper-plate", 52.5), ("electronic-circuit", 35.)] {
+        let sum: f64 = connections.iter().filter(|p| p.resource == key).map(|p| p.rate).sum();
+        assert!((sum - rate).abs() < 1e-8);
+    }
+    let mut broken = bp.blueprint.clone();
+    let arms: Vec<_> = broken.entities.iter().filter(|e| {
+        let y = e.position.y.floor() as i32;
+        e.name == options.inserter_name
+            && r.branch_layouts.iter().any(|b| b.machine_rows.unwrap().1 == y - 1)
+            && r.branch_layouts.iter().any(|b| b.machine_rows.unwrap().0 == y + 1)
+    }).map(|e| e.entity_number).collect();
+    assert!(arms.len() >= 28);
+    broken.entities.retain(|e| e.entity_number != arms[0]);
+    let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
+    assert!(!v.passed && v.item_transport_errors.iter().any(|e| e.contains("dense:")));
+}
+
+#[test]
+fn dense_results_are_repeatable_and_respect_area_ordering() {
+    for slug in ["d01_", "d03_", "d04_", "d05_"] {
+        let bp = generate_case(slug);
+        assert!(bp.layout_report.dense, "{slug}");
+        let area = |bp: &metatorio_blueprint::GeneratedBlueprint| {
+            let (x,y,r,b) = bp.layout_report.bounding_box;
+            (r-x+1)*(b-y+1)
+        };
+        assert!(area(&bp) < area(&generate_with(slug, 1., |_| {}, true)));
+        assert_eq!(bp.blueprint_string, generate_case(slug).blueprint_string);
+    }
+}
+
+#[test]
 fn full_belts_allow_local_transfers_and_repeated_lines_without_extra_machines() {
     for (single, straight, lines, max_area) in [
         (false, false, 2, 5500),
         (true, false, 1, 6500),
         (false, true, 1, 6500),
     ] {
-        let bp = generate_configured("s15_", 1., |o| {
+        let bp = generate_with("s15_", 1., |o| {
             o.single_bus = single;
             o.keep_bus_straight = straight;
-        });
+        }, true);
         let r = &bp.layout_report;
         assert_eq!(bp.plan.bus_opt.lines.len().max(1), lines);
         assert_eq!((r.total_machines, r.additional_machines), (42, 0));
@@ -594,7 +681,7 @@ fn full_belts_allow_local_transfers_and_repeated_lines_without_extra_machines() 
 
 #[test]
 fn large_regular_factories_reuse_the_template_beyond_the_subset_search_limit() {
-    let bp = generate_scaled("s15_", 10.);
+    let bp = generate_with("s15_", 10., |_| {}, true);
     let layout = &bp.layout_report;
     let (left, top, right, bottom) = layout.bounding_box;
     let width = right - left + 1;

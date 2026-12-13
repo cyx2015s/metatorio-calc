@@ -871,9 +871,9 @@
       {
         id: "export:blueprint",
         group: "规划与设置",
-        label: "生成 Factorio 主总线蓝图…",
+        label: "生成 Factorio 工厂蓝图…",
         disabled: !solved || !!universe,
-        keywords: "blueprint export main bus 蓝图 导出 主总线",
+        keywords: "blueprint export main bus dense 蓝图 导出 主总线 紧排",
         action: () => {
           blueprintOpen = true;
         },

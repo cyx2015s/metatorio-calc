@@ -1,0 +1,367 @@
+//! Cover the machines and arms on a completed layout. A site is a possible
+//! top-left pole tile, so a pole may occupy any hole, including an arm slot.
+use std::collections::HashMap;
+
+use crate::layout::power::{bridge, extend};
+use crate::schema::{Blueprint, BlueprintEntity, WIRE_CONNECTOR_POLE_COPPER};
+use crate::{LayoutOptions, verify::top_left};
+
+type Rect = (i32, i32, i32, i32);
+type Point = (u32, i32, i32);
+
+struct Sites {
+    left: i32,
+    top: i32,
+    cols: i32,
+    rows: i32,
+    pole: (i32, i32),
+    free: Vec<bool>,
+}
+
+impl Sites {
+    fn xy(&self, id: usize) -> (i32, i32) {
+        (
+            self.left + id as i32 % self.cols,
+            self.top + id as i32 / self.cols,
+        )
+    }
+
+    fn available(&self, (x, y): (i32, i32)) -> bool {
+        let (x, y) = (x - self.left, y - self.top);
+        (0..self.cols).contains(&x)
+            && (0..self.rows).contains(&y)
+            && self.free[(y * self.cols + x) as usize]
+    }
+
+    fn range(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> impl Iterator<Item = usize> + use<> {
+        let xs = (x0 - self.left).max(0)..(x1 - self.left).min(self.cols);
+        let ys = (y0 - self.top).max(0)..(y1 - self.top).min(self.rows);
+        let stride = self.cols;
+        ys.flat_map(move |y| xs.clone().map(move |x| (y * stride + x) as usize))
+    }
+
+    fn block(&mut self, (x, y, w, h): Rect) {
+        for i in self.range(x - self.pole.0 + 1, y - self.pole.1 + 1, x + w, y + h) {
+            self.free[i] = false;
+        }
+    }
+}
+
+struct Network {
+    poles: Vec<Point>,
+    wires: Vec<[u32; 4]>,
+}
+
+// A short-wire pole can cover all consumers but leave a disconnected
+// grid every few machines. Each horizontal gap wider than one wire needs
+// its own relay. Try all such gaps before running individual path searches.
+fn relay_gaps(sites: &mut Sites, poles: &[Point], reach: f64) -> Vec<(i32, i32)> {
+    let mut order: Vec<_> = poles.iter().map(|&(_, x, y)| (x, y)).collect();
+    order.sort_unstable();
+    let mut relays = Vec::new();
+    let (pw, ph) = sites.pole;
+    for pair in order.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        if f64::from(x1 - x0) <= reach {
+            continue;
+        }
+        let x = x0 + (x1 - x0) / 2;
+        for y in [y0 + (y1 - y0) / 2, y0, y1] {
+            if sites.available((x, y))
+                && f64::from(x - x0).hypot(f64::from(y - y0)) <= reach
+                && f64::from(x - x1).hypot(f64::from(y - y1)) <= reach
+            {
+                sites.block((x, y, pw, ph));
+                relays.push((x, y));
+                break;
+            }
+        }
+    }
+    relays
+}
+
+fn cover(
+    bounds: Rect,
+    obstacles: &[Rect],
+    loads: &[Rect],
+    first: u32,
+    options: &LayoutOptions,
+) -> Option<Network> {
+    let (left, top, width, height) = bounds;
+    let (pw, ph) = options.pole_size();
+    let (cols, rows) = (width - pw + 1, height - ph + 1);
+    if cols <= 0 || rows <= 0 {
+        return None;
+    }
+    let mut sites = Sites {
+        left,
+        top,
+        cols,
+        rows,
+        pole: (pw, ph),
+        free: vec![true; cols.checked_mul(rows)? as usize],
+    };
+    for &rect in obstacles {
+        sites.block(rect);
+    }
+
+    // The supply square must *strictly* overlap a consumer. Clip the
+    // integer interval of valid pole origins for each axis independently.
+    let radius = options.supply_distance();
+    let span = |p: i32| {
+        let half = f64::from(p) / 2.;
+        (
+            (-radius - half).floor() as i32 + 1,
+            (radius - half).ceil() as i32,
+        )
+    };
+    let ((x0, x1), (y0, y1)) = (span(pw), span(ph));
+    let mut serves = vec![Vec::new(); sites.free.len()];
+    let mut choices = Vec::with_capacity(loads.len());
+    for (i, &(x, y, w, h)) in loads.iter().enumerate() {
+        let mut ids = Vec::new();
+        for id in sites.range(x + x0, y + y0, x + w + x1, y + h + y1) {
+            if sites.free[id] {
+                ids.push(id);
+                serves[id].push(i);
+            }
+        }
+        if ids.is_empty() {
+            return None;
+        }
+        choices.push((i, ids));
+    }
+
+    // Give the least flexible consumers first choice. Prefer sites that
+    // power many still-unserved entities. The final tie-break is geometric.
+    choices.sort_unstable_by_key(|(i, ids)| (ids.len(), loads[*i]));
+    let mut powered = vec![false; loads.len()];
+    let mut poles = Vec::new();
+    for (i, ids) in choices {
+        if powered[i] {
+            continue;
+        }
+        let id = ids
+            .into_iter()
+            .filter(|&s| sites.free[s])
+            .max_by_key(|&s| serves[s].iter().filter(|&&j| !powered[j]).count())?;
+        for &j in &serves[id] {
+            powered[j] = true;
+        }
+        let (x, y) = sites.xy(id);
+        sites.block((x, y, pw, ph));
+        poles.push((first + poles.len() as u32, x, y));
+    }
+
+    let reach = options.pole_wire_reach;
+    loop {
+        let wires = extend(&poles, 0, reach, WIRE_CONNECTOR_POLE_COPPER);
+        if wires.len() + 1 == poles.len() {
+            return Some(Network { poles, wires });
+        }
+        if poles.len() - wires.len() > 2 {
+            let relays = relay_gaps(&mut sites, &poles, reach);
+            if !relays.is_empty() {
+                for (x, y) in relays {
+                    poles.push((first + poles.len() as u32, x, y));
+                }
+                continue;
+            }
+        }
+        let path = bridge(&poles, reach, (pw, ph), |p| sites.available(p));
+        if path.is_empty() {
+            return None;
+        }
+        for (x, y) in path {
+            if !sites.available((x, y)) {
+                return None;
+            }
+            sites.block((x, y, pw, ph));
+            poles.push((first + poles.len() as u32, x, y));
+        }
+    }
+}
+
+/// Machines have explicit footprints. Every other entity in a dense
+/// strip occupies one tile. The east and west faces remain open for belts.
+pub(super) fn power(
+    bp: &mut Blueprint,
+    options: &LayoutOptions,
+    machines: &[(u32, i32, i32)],
+) -> Result<(), String> {
+    let sizes: HashMap<_, _> = machines.iter().map(|&(id, w, h)| (id, (w, h))).collect();
+    let mut obstacles = Vec::with_capacity(bp.entities.len());
+    let mut loads = Vec::new();
+    let mut first = 1;
+    for e in &bp.entities {
+        first = first.max(e.entity_number + 1);
+        let size = sizes.get(&e.entity_number);
+        let rect = top_left(e, size.copied().unwrap_or((1, 1)));
+        obstacles.push(rect);
+        if size.is_some()
+            || e.name == options.inserter_name
+            || e.name == options.long_inserter_name
+            || options.output_inserter_name.as_ref() == Some(&e.name)
+        {
+            loads.push(rect);
+        }
+    }
+    if loads.is_empty() {
+        return Ok(());
+    }
+    let left = obstacles.iter().map(|r| r.0).min().unwrap();
+    let top = obstacles.iter().map(|r| r.1).min().unwrap();
+    let width = obstacles.iter().map(|r| r.0 + r.2).max().unwrap() - left;
+    let height = obstacles.iter().map(|r| r.1 + r.3).max().unwrap() - top;
+    let (pw, ph) = options.pole_size();
+    // Only try boundary strips after exhausting the original envelope.
+    // Commit no entities until a fully connected solution exists.
+    for extra in 0..=2 * ph {
+        let best = (0.max(extra - ph)..=extra.min(ph))
+            .filter_map(|above| {
+                cover(
+                    (left, top - above, width, height + extra),
+                    &obstacles,
+                    &loads,
+                    first,
+                    options,
+                )
+            })
+            .min_by_key(|n| n.poles.len());
+        if let Some(network) = best {
+            for (id, x, y) in network.poles {
+                let cx = f64::from(x) + f64::from(pw) / 2.;
+                let cy = f64::from(y) + f64::from(ph) / 2.;
+                bp.entities
+                    .push(BlueprintEntity::new(id, &options.pole_name, cx, cy));
+            }
+            bp.wires.extend(network.wires);
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "no connected {} coverage for dense strip",
+        options.pole_name
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::verify_blueprint;
+
+    #[test]
+    fn ten_flush_machines_share_their_arm_rows_with_poles() {
+        let options = LayoutOptions::default();
+        let mut bp = Blueprint::new("flush", None, vec![]);
+        let mut machines = Vec::new();
+        for i in 0..10 {
+            let x = -15. + 3. * f64::from(i);
+            let id = 10 * i + 1;
+            machines.push((id, 3, 3));
+            bp.entities.push(BlueprintEntity::new(
+                id,
+                "assembling-machine-3",
+                x + 1.5,
+                0.5,
+            ));
+            for (offset, y) in [(1, -1.5), (5, 2.5)] {
+                bp.entities.push(BlueprintEntity::new(
+                    id + offset,
+                    &options.inserter_name,
+                    x + 0.5,
+                    y,
+                ));
+                for j in 0..3 {
+                    bp.entities.push(BlueprintEntity::new(
+                        id + offset + j + 1,
+                        "transport-belt",
+                        x + f64::from(j) + 0.5,
+                        y + y.signum(),
+                    ));
+                }
+            }
+        }
+        let before = bp.entities.len();
+        power(&mut bp, &options, &machines).unwrap();
+        let poles = &bp.entities[before..];
+        // Each side needs 5 poles. Any reachable free site can serve at
+        // most 2 arms on that side and cannot reach the far side.
+        assert_eq!(poles.len(), 10);
+        for p in poles {
+            assert!((-15.0..15.0).contains(&p.position.x));
+            assert!(matches!(p.position.y, -1.5 | 2.5));
+        }
+        let report = verify_blueprint(&bp, &options);
+        assert!(report.tile_collisions.is_empty());
+        assert!(report.unpowered_entities.is_empty());
+        assert!(report.invalid_wires.is_empty());
+        assert_eq!(report.power_grid_components, 1);
+    }
+
+    #[test]
+    fn two_tile_pole_fits_outside_a_solid_machine_without_blocking_ends() {
+        let mut options = LayoutOptions::default();
+        options.set_pole(&crate::PoleSpec {
+            name: "substation".into(),
+            footprint: (2, 2),
+            wire_reach: 18.,
+            supply_radius: 9.,
+        });
+        let mut bp = Blueprint::new("power", None, vec![]);
+        bp.entities
+            .push(BlueprintEntity::new(1, "assembling-machine-3", 1.5, 1.5));
+        power(&mut bp, &options, &[(1, 3, 3)]).unwrap();
+        assert_eq!(bp.entities.len(), 2);
+        let p = bp.entities[1].position;
+        assert!(p.x == 1. || p.x == 2.);
+        assert!(p.y == -1. || p.y == 4.);
+        let report = verify_blueprint(&bp, &options);
+        assert!(report.tile_collisions.is_empty() && report.unpowered_entities.is_empty());
+    }
+
+    #[test]
+    fn disconnected_loads_are_bridged_inside_the_existing_envelope() {
+        let options = LayoutOptions {
+            pole_supply_radius: 1,
+            pole_wire_reach: 5.,
+            ..LayoutOptions::default()
+        };
+        let ends = [(0, 0, 1, 1), (25, 0, 1, 1)];
+        let grid = cover((0, 0, 26, 1), &ends, &ends, 3, &options).unwrap();
+        assert_eq!(grid.poles.len(), 6);
+        assert_eq!(grid.wires.len(), 5);
+        assert!(
+            grid.poles
+                .iter()
+                .all(|&(_, x, y)| (1..25).contains(&x) && y == 0)
+        );
+    }
+
+    #[test]
+    fn short_wire_poles_need_one_relay_per_wide_gap() {
+        let options = LayoutOptions {
+            pole_supply_radius: 1,
+            pole_wire_reach: 4.,
+            ..LayoutOptions::default()
+        };
+        let loads = [(0, 0, 1, 1), (7, 0, 1, 1), (14, 0, 1, 1)];
+        let grid = cover((0, 0, 15, 1), &loads, &loads, 4, &options).unwrap();
+        assert_eq!(grid.poles.len(), 5);
+        assert_eq!(grid.wires.len(), 4);
+    }
+
+    #[test]
+    fn touching_supply_square_does_not_power_and_failed_search_is_atomic() {
+        let options = LayoutOptions {
+            pole_supply_radius: 0,
+            ..LayoutOptions::default()
+        };
+        let mut bp = Blueprint::new("touching", None, vec![]);
+        bp.entities
+            .push(BlueprintEntity::new(8, "assembling-machine-3", 1.5, 1.5));
+        let saved = bp.clone();
+        assert!(power(&mut bp, &options, &[(8, 3, 3)]).is_err());
+        assert_eq!(bp, saved);
+    }
+}

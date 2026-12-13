@@ -502,6 +502,9 @@ export type BlueprintEffectiveOptions_Serialize = {
 export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
 
 export type BlueprintExportResult_Deserialize = {
+	dense: boolean,
+	/**  Occupied tiles of installed production machines, excluding logistics. */
+	machine_area: number,
 	balanced_bands: boolean,
 	production_lines: BlueprintProductionLine_Deserialize[],
 	additional_machines: number,
@@ -528,6 +531,9 @@ export type BlueprintExportResult_Deserialize = {
 };
 
 export type BlueprintExportResult_Serialize = {
+	dense: boolean,
+	/**  Occupied tiles of installed production machines, excluding logistics. */
+	machine_area: number,
 	balanced_bands: boolean,
 	production_lines: BlueprintProductionLine_Serialize[],
 	additional_machines: number,

@@ -15,7 +15,7 @@
   const lines = $derived(result.production_lines);
   const active = $derived(lines[selected]);
   const divided = $derived(lines.length > 1);
-  const title = $derived(divided ? "分区接驳图" : "总线接驳图");
+  const title = $derived(result.dense ? "紧排接驳图" : divided ? "分区接驳图" : "总线接驳图");
   let highlighted = $state(-1);
 
   function selectLine(index: number) {

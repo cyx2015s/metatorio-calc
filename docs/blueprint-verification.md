@@ -14,6 +14,11 @@ $root = Join-Path $PWD ('target\blueprints-' + (Get-Date -Format yyyyMMdd-HHmmss
 # 不启动游戏，先检查求解、生成和静态校验
 & $verify --skip-factorio --out-dir "$root\static"
 
+# 同一组纯固体工厂，分别强制总线和无总线紧排。后者不允许回退。
+$cases = @('--filter', 'dense_,s01_red_science_folded,s15_,s17_', '--diagnose', '--map-gen-seed', '137')
+& $verify @cases --bus-only --out-dir "$root\bus"
+& $verify @cases --dense-only --out-dir "$root\dense" --compare "$root\bus\suite_report.json"
+
 # 同一地图种子和观测时间，比较默认布局与允许聚类的布局
 $run = @('--diagnose', '--map-gen-seed', '137', '--sustain-ticks', '136800')
 & $verify @run --out-dir "$root\default"

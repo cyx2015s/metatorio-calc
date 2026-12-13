@@ -640,7 +640,7 @@ fn compaction_shrinks_two_branch_bus_and_rejects_transport_mutations() {
         ..Default::default()
     };
     let opt = LayoutOptions::default();
-    let output = crate::build_factory_blueprint(
+    let output = crate::build_bus_blueprint(
         &factory,
         &status,
         &store,

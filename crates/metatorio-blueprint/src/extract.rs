@@ -15,8 +15,8 @@ pub(crate) use height::{can_change_columns, height_candidate};
 mod recycling;
 pub use recycling::RecoveryInput;
 pub(crate) mod renewal;
-mod targets;
-mod temperatures;
+pub(crate) mod targets;
+pub(crate) mod temperatures;
 
 use std::collections::{BTreeMap, BTreeSet};
 

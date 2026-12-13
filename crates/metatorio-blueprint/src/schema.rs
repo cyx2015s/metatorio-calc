@@ -159,6 +159,31 @@ pub struct BlueprintEntity {
     pub control_behavior: Option<serde_json::Value>,
 }
 
+impl BlueprintEntity {
+    pub(crate) fn new(entity_number: u32, name: &str, x: f64, y: f64) -> Self {
+        Self {
+            entity_number,
+            name: name.to_owned(),
+            position: Position { x, y },
+            direction: None,
+            mirror: None,
+            quality: None,
+            recipe: None,
+            recipe_quality: None,
+            io_type: None,
+            input_priority: None,
+            output_priority: None,
+            filter: None,
+            use_filters: None,
+            override_stack_size: None,
+            filters: Vec::new(),
+            items: Vec::new(),
+            infinity_settings: None,
+            control_behavior: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InsertPlan {
     pub id: ItemAndQualityId,

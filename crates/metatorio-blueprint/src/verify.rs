@@ -390,6 +390,11 @@ pub(crate) fn verify_layout(
         let valid = match (p_ent, d_ent) {
             (Some(p), Some(d)) => {
                 (is_belt_like(p) && is_endpoint(d)) || (is_endpoint(p) && is_belt_like(d))
+                    // A direct handoff joins distinct machines. The plan-aware
+                    // check also verifies recipe compatibility and flow.
+                    || (generated.is_none_or(|(_, layout)| layout.dense)
+                        && is_machine(p) && is_machine(d)
+                        && tile_map.get(&pickup) != tile_map.get(&drop))
             }
             _ => false,
         };

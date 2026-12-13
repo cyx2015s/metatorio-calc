@@ -3513,6 +3513,9 @@ pub struct BlueprintEffectiveOptions {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintExportResult {
+    pub dense: bool,
+    /// Occupied tiles of installed production machines, excluding logistics.
+    pub machine_area: usize,
     pub balanced_bands: bool,
     pub production_lines: Vec<BlueprintProductionLine>,
     pub additional_machines: usize,
@@ -3798,7 +3801,7 @@ pub async fn get_blueprint_logistics_catalog(
     .map_err(|e| format!("读取蓝图物流目录线程异常: {e}"))?
 }
 
-/// 为指定普通工厂生成 Factorio 2.1 主总线蓝图字符串与结构化报告。
+/// 为指定普通工厂生成 Factorio 2.1 蓝图字符串与结构化报告。
 pub async fn generate_factory_blueprint(
     host: &Arc<dyn Host>,
     project: ProjectId,
@@ -4049,7 +4052,9 @@ pub async fn generate_factory_blueprint(
             ));
         }
         if generated.plan.bus_opt.lines.is_empty() && generated.layout_report.additional_machines > 0 {
-            let purpose = if generated.plan.cold_start_loops.is_empty() {
+            let purpose = if generated.layout_report.dense {
+                "为满足紧排布局的分行供料与出货需求"
+            } else if generated.plan.cold_start_loops.is_empty() {
                 "为分开供应共用的中间品"
             } else {
                 "为给易腐物品的循环生产留出余量"
@@ -4168,6 +4173,11 @@ pub async fn generate_factory_blueprint(
         };
 
         Ok(BlueprintExportResult {
+            dense: layout.dense,
+            machine_area: generated.plan.branches.iter().map(|branch| {
+                let (w, h) = branch.footprint;
+                branch.machine_count * w as usize * h as usize
+            }).sum(),
             balanced_bands: generated.balanced_bands,
             production_lines,
             additional_machines: generated.layout_report.additional_machines,

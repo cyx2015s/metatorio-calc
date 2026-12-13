@@ -18,7 +18,7 @@ use crate::extract::{BranchSpec, BusPlan};
 use crate::fluid_ports::{FluidPortDef, FluidPortRegistry, external_pipe_tile, external_pipe_tile_mirrored};
 use crate::schema::{
     Blueprint, BlueprintEntity, Direction, INVENTORY_ASSEMBLING_MACHINE_MODULES,
-    INVENTORY_BEACON_MODULES, INVENTORY_FURNACE_MODULES, Icon, ItemFilter, Position, SignalId,
+    INVENTORY_BEACON_MODULES, INVENTORY_FURNACE_MODULES, Icon, ItemFilter, SignalId,
     WIRE_CONNECTOR_POLE_COPPER, build_module_insert_plans,
 };
 
@@ -271,6 +271,9 @@ impl Default for LayoutOptions {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LayoutReport {
+    /// Horizontal production rows with local belts and direct transfers.
+    #[serde(default)]
+    pub dense: bool,
     /// Clean bounds in the order of BusOptimizationReport.lines. Empty
     /// for single-bus layouts. Does not include inter-line power bridges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -672,29 +675,10 @@ impl GridBuilder {
                 self.occupied.insert((tx + dx, ty + dy), id);
             }
         }
-        let mut entity = BlueprintEntity {
-            entity_number: id,
-            name: name.to_string(),
-            position: Position {
-                x: tx as f64 + w as f64 / 2.0,
-                y: ty as f64 + h as f64 / 2.0,
-            },
-            direction: direction.map(Direction::as_u8),
-            mirror: None,
-            quality: None,
-            recipe: None,
-            recipe_quality: None,
-            io_type: None,
-            input_priority: None,
-            output_priority: None,
-            filter: None,
-            use_filters: None,
-            override_stack_size: None,
-            filters: Vec::new(),
-            items: Vec::new(),
-            infinity_settings: None,
-            control_behavior: None,
-        };
+        let mut entity = BlueprintEntity::new(
+            id, name, tx as f64 + w as f64 / 2.0, ty as f64 + h as f64 / 2.0,
+        );
+        entity.direction = direction.map(Direction::as_u8);
         configure(&mut entity);
         self.entities.push(entity);
         Ok(id)
@@ -849,7 +833,7 @@ fn last_transfer(
     })
 }
 
-fn target_icons(plan: &BusPlan) -> Vec<Icon> {
+pub(crate) fn target_icons(plan: &BusPlan) -> Vec<Icon> {
     plan.target_outputs
         .iter()
         .take(4)
@@ -2996,6 +2980,7 @@ fn layout_with_channels(
     blueprint.wires = wires;
 
     let report = LayoutReport {
+        dense: false,
         line_bounds:Vec::new(), additional_machines:0,
         label,
         total_entities,

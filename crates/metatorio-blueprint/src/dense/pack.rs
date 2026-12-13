@@ -1,0 +1,651 @@
+//! Stack production rows. A boundary is solved jointly for its two neighbours:
+//! either may use both short and long arms, including on a common belt.
+//! Nothing is reserved for poles or for a hypothetical main bus.
+use super::demand::{Demand, Node};
+use crate::{FluidPortRegistry, LayoutOptions, schema::Direction};
+
+const EPS: f64 = 1e-8;
+
+#[derive(Clone, Copy)]
+pub(super) struct Port<'a> {
+    pub item: &'a str,
+    pub rate: f64,
+    pub output: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Row<'a> {
+    pub node: &'a Node,
+    pub share: f64,
+    pub x: Vec<i32>,
+    pub y: i32,
+}
+
+pub(super) struct Arm<'a> {
+    pub name: &'a str,
+    pub hand_limit: Option<u32>,
+    pub pickup: Direction,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Default)]
+pub(super) struct Design<'a> {
+    pub rows: Vec<Row<'a>>,
+    pub belts: Vec<(Port<'a>, i32)>,
+    pub arms: Vec<Arm<'a>>,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub(super) struct Parts<'a> {
+    pub options: &'a LayoutOptions,
+    pub ports: &'a FluidPortRegistry,
+    pub speed: f64,
+}
+
+impl<'a> Parts<'a> {
+    fn hands(&self, reach: i32, unload: bool, rate: f64) -> Option<(&'a str, i32)> {
+        let o = self.options;
+        let name = if reach == 2 {
+            &o.long_inserter_name
+        } else if unload {
+            o.output_inserter_name.as_ref().unwrap_or(&o.inserter_name)
+        } else {
+            &o.inserter_name
+        };
+        if self.ports.inserter_reach(name) != Some(reach)
+            || (unload && self.ports.arm_stack_limit(name) < o.belt_stack_size)
+        {
+            return None;
+        }
+        let cap = self.ports.arm_rate(name, o.tech_bonuses);
+        (cap > 0.).then(|| (name.as_str(), ((rate - EPS) / cap).ceil().max(1.) as i32))
+    }
+}
+
+struct Face<'a> {
+    row: Row<'a>,
+    ports: Vec<Port<'a>>,
+}
+
+struct Seam<'a> {
+    belts: Vec<Port<'a>>,
+    arms: Vec<Arm<'a>>,
+    height: i32,
+}
+
+// A hand one tile outside the machine can pick up either from the first
+// belt or across it. A long hand must then reach inside the machine.
+fn load<'a>(
+    face: &Face<'a>,
+    above: bool,
+    order: bool,
+    parts: &Parts<'a>,
+    offset: i32,
+    y: i32,
+    hands: &mut Vec<Arm<'a>>,
+) -> Option<()> {
+    let (w, h) = face.row.node.footprint;
+    let mut used = 0;
+    for i in 0..face.ports.len() {
+        let port = face.ports[if order { face.ports.len() - 1 - i } else { i }];
+        let reach = i as i32 + 1;
+        if reach > h {
+            return None;
+        }
+        let rate = port.rate / face.row.x.len() as f64;
+        let (name, n) = parts.hands(reach, port.output, rate)?;
+        // A stack inserter waits for a full hand. On slow outputs unload
+        // one belt stack at a time if that still meets the arm budget.
+        let stack = parts.options.belt_stack_size;
+        let hand_limit = (port.output
+            && stack > 1
+            && parts
+                .ports
+                .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(stack))
+                * f64::from(n)
+                + EPS
+                >= rate)
+            .then_some(stack);
+        if n > w - used {
+            return None;
+        }
+        let pickup = if above == port.output {
+            Direction::North
+        } else {
+            Direction::South
+        };
+        for &x in &face.row.x {
+            for k in used..used + n {
+                hands.push(Arm {
+                    name,
+                    hand_limit,
+                    pickup,
+                    x: x + (k + offset) % w,
+                    y,
+                });
+            }
+        }
+        used += n;
+    }
+    Some(())
+}
+
+fn seam<'a>(
+    above: Option<&Face<'a>>,
+    below: Option<&Face<'a>>,
+    parts: &Parts<'a>,
+    offset: i32,
+) -> Option<Seam<'a>> {
+    let a = above.map_or(&[][..], |f| f.ports.as_slice());
+    let b = below.map_or(&[][..], |f| f.ports.as_slice());
+    let mut best: Option<Seam> = None;
+    for rev_a in [false, true].into_iter().take(a.len().max(1)) {
+        for rev_b in [false, true].into_iter().take(b.len().max(1)) {
+            for shared in (0..=a.len().min(b.len())).rev() {
+                let mut belts = a.to_vec();
+                if rev_a {
+                    belts.reverse();
+                }
+                let mut other = b.to_vec();
+                if !rev_b {
+                    other.reverse();
+                }
+                let start = a.len() - shared;
+                if (0..shared).any(|i| {
+                    let (p, q) = (belts[start + i], other[i]);
+                    p.item != q.item || p.output != q.output || p.rate + q.rate > parts.speed + EPS
+                }) {
+                    continue;
+                }
+                for i in 0..shared {
+                    belts[start + i].rate += other[i].rate;
+                }
+                belts.extend_from_slice(&other[shared..]);
+                let height =
+                    belts.len() as i32 + i32::from(!a.is_empty()) + i32::from(!b.is_empty());
+                let mut arms = vec![];
+                if let Some(face) = above
+                    && load(face, true, rev_a, parts, offset, 0, &mut arms).is_none()
+                {
+                    continue;
+                }
+                if let Some(face) = below
+                    && load(face, false, rev_b, parts, offset, height - 1, &mut arms).is_none()
+                {
+                    continue;
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|s| (height, arms.len()) < (s.height, s.arms.len()))
+                {
+                    best = Some(Seam {
+                        belts,
+                        arms,
+                        height,
+                    });
+                }
+                break;
+            }
+        }
+    }
+    best
+}
+
+impl<'a> Design<'a> {
+    fn join(
+        &mut self,
+        a: Option<&Face<'a>>,
+        b: Option<&Face<'a>>,
+        parts: &Parts<'a>,
+        offset: i32,
+    ) -> Option<()> {
+        let s = seam(a, b, parts, offset)?;
+        let first = self.height + i32::from(a.is_some_and(|f| !f.ports.is_empty()));
+        self.belts.extend(
+            s.belts
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| (p, first + i as i32)),
+        );
+        for mut hand in s.arms {
+            hand.y += self.height;
+            self.arms.push(hand);
+        }
+        self.height += s.height;
+        Some(())
+    }
+}
+
+// The monotone assignment intersects cumulative production and consumption
+// intervals. A 3:2 ratio needs four transfers, not six all-to-all links.
+// Record how many physical arm sites each pair needs *before* placement.
+fn contacts(rows: &[Row<'_>], parts: &Parts<'_>) -> Option<Vec<(usize, usize, usize, i32)>> {
+    let mut edges = vec![];
+    for (stage, pair) in rows.windows(2).enumerate() {
+        let (from, to) = (&pair[0], &pair[1]);
+        let (m, n) = (from.x.len(), to.x.len());
+        let rate = from.node.outputs[0].1 * from.share;
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            let end = ((i + 1) * n).min((j + 1) * m);
+            let units = end - (i * n).max(j * m);
+            let (_, count) = parts.hands(1, false, rate * units as f64 / (m * n) as f64)?;
+            edges.push((stage, i, j, count));
+            if end == (i + 1) * n {
+                i += 1
+            }
+            if end == (j + 1) * m {
+                j += 1
+            }
+        }
+    }
+    Some(edges)
+}
+
+struct Chain<'a> {
+    nodes: &'a [Node],
+    first: Vec<Port<'a>>,
+    last: Vec<Port<'a>>,
+}
+
+fn chains<'a>(d: &'a Demand, nodes: &'a [Node]) -> Vec<Chain<'a>> {
+    let head = &nodes[0];
+    let tail = nodes.last().unwrap();
+    if !d.outputs.iter().any(|(item, _)| *item == tail.outputs[0].0) {
+        return vec![];
+    }
+    let mut first = vec![];
+    let mut last = vec![];
+    for (i, node) in nodes.iter().enumerate() {
+        let mut linked = i == 0;
+        for (item, rate) in &node.inputs {
+            if i > 0 && nodes[i - 1].outputs[0].0 == *item {
+                if (nodes[i - 1].outputs[0].1 - rate).abs() > EPS * rate {
+                    return vec![];
+                }
+                linked = true;
+                continue;
+            }
+            if !d.inputs.iter().any(|(k, _)| k == item) {
+                return vec![];
+            }
+            let port = Port {
+                item,
+                rate: *rate,
+                output: false,
+            };
+            if i == 0 {
+                first.push(port)
+            } else if i + 1 == nodes.len() {
+                last.push(port)
+            } else {
+                return vec![];
+            }
+        }
+        if !linked {
+            return vec![];
+        }
+    }
+    last.push(Port {
+        item: &tail.outputs[0].0,
+        rate: tail.outputs[0].1,
+        output: true,
+    });
+    if nodes.len() > 1 {
+        return if first.len() <= 2 && last.len() <= 2 {
+            vec![Chain { nodes, first, last }]
+        } else {
+            vec![]
+        };
+    }
+    // On a single stage any terminal can move to the opposite side.
+    // Fix the output on the last face to remove reflection symmetry.
+    if head.inputs.len() > 3 {
+        return vec![];
+    }
+    let mut result = vec![];
+    for bits in 0..1usize << first.len() {
+        let (a, mut b): (Vec<_>, Vec<_>) = first
+            .iter()
+            .copied()
+            .enumerate()
+            .partition(|(i, _)| bits & (1 << i) != 0);
+        if a.len() > 2 || b.len() > 1 {
+            continue;
+        }
+        b.push((0, last[0]));
+        result.push(Chain {
+            nodes,
+            first: a.into_iter().map(|(_, p)| p).collect(),
+            last: b.into_iter().map(|(_, p)| p).collect(),
+        });
+    }
+    result
+}
+
+#[derive(Clone, Copy)]
+struct Pattern {
+    copies: usize,
+    flip_first: bool,
+    alternate: bool,
+    offset: i32,
+}
+
+fn append<'a>(
+    design: &mut Design<'a>,
+    mut prev: Option<Face<'a>>,
+    chain: &Chain<'a>,
+    parts: &Parts<'a>,
+    pattern: Pattern,
+) -> Option<Face<'a>> {
+    let Pattern {
+        copies,
+        flip_first,
+        alternate,
+        offset,
+    } = pattern;
+    let total = chain.nodes.iter().map(|n| n.machine_count).max()?;
+    for k in 0..copies {
+        let reverse = flip_first ^ (alternate && k % 2 == 1);
+        let size = total / copies + usize::from(k < total % copies);
+        let share = size as f64 / total as f64;
+        let mut rows = vec![];
+        for node in chain.nodes {
+            let count = ((node.exact_machines * share - 1e-9).ceil() as usize).max(1);
+
+            rows.push(Row {
+                node,
+                share,
+                x: vec![0; count],
+                y: 0,
+            });
+        }
+        let edges = contacts(&rows, parts)?;
+        let span = super::contact::place(&mut rows, &edges)?;
+        design.width = design.width.max(span);
+        if offset == 2 {
+            // Right-align the same feasible contact pattern. Mirroring the
+            // whole stage preserves all pair overlaps and opens other pole sites.
+            for row in &mut rows {
+                for x in &mut row.x {
+                    *x = span - row.node.footprint.0 - *x;
+                }
+            }
+        }
+        let face = |row: Row<'a>, ports: &[Port<'a>]| Face {
+            row,
+            ports: ports
+                .iter()
+                .map(|p| Port {
+                    rate: p.rate * share,
+                    ..*p
+                })
+                .collect(),
+        };
+        let mut first = face(rows[0].clone(), &chain.first);
+        let mut last = face(rows.last()?.clone(), &chain.last);
+        if reverse {
+            std::mem::swap(&mut first, &mut last);
+        }
+        design.join(prev.as_ref(), Some(&first), parts, offset)?;
+        for j in 0..rows.len() {
+            let i = if reverse { rows.len() - 1 - j } else { j };
+            let row = &mut rows[i];
+            if j > 0 {
+                design.height += 1
+            }
+            row.y = design.height;
+            design.height += row.node.footprint.1;
+        }
+        for (stage, i, j, count) in edges {
+            let (a, b) = (&rows[stage], &rows[stage + 1]);
+            let left = a.x[i].max(b.x[j]);
+            let right = (a.x[i] + a.node.footprint.0).min(b.x[j] + b.node.footprint.0);
+            for k in 0..count {
+                design.arms.push(Arm {
+                    name: &parts.options.inserter_name,
+                    hand_limit: None,
+                    x: left + (k + offset) % (right - left),
+                    y: a.y.max(b.y) - 1,
+                    pickup: if reverse {
+                        Direction::South
+                    } else {
+                        Direction::North
+                    },
+                });
+            }
+        }
+        if offset == 2 {
+            for row in &mut rows {
+                row.x.reverse();
+            }
+        }
+        design.rows.extend(rows);
+        prev = Some(last);
+    }
+
+    prev
+}
+
+impl Chain<'_> {
+    fn minimum_copies(&self, parts: &Parts<'_>) -> Option<usize> {
+        let count = self.nodes.iter().map(|n| n.machine_count).max()?;
+        // A face with a single output can touch one side. The seam
+        // combines opposite faces, with independent capacities per side.
+        let load = self
+            .first
+            .iter()
+            .chain(&self.last)
+            .map(|p| p.rate * if p.output { 2. } else { 1. } / parts.speed)
+            .fold(0., f64::max);
+        let width = ((count as f64 / load + 1e-9).floor() as usize).min(count);
+        (width > 0).then(|| count.div_ceil(width))
+    }
+}
+
+fn arrange<'a>(chain: &Chain<'a>, parts: &Parts<'a>, pattern: Pattern) -> Option<Design<'a>> {
+    let mut design = Design::default();
+    let last = append(&mut design, None, chain, parts, pattern)?;
+    design.join(Some(&last), None, parts, pattern.offset)?;
+    Some(design)
+}
+
+// Independent products may share an input and a power grid. At each trial
+// width choose the shortest stack of rows. The only state that influences
+// the next join is the last face, so keep one best prefix per final face.
+// Rerender the winning sequence to place arms at different spare sites.
+fn independent<'a>(
+    d: &'a Demand,
+    parts: &Parts<'a>,
+    two_faces: bool,
+    visit: &mut impl FnMut(Design<'a>),
+) {
+    if d.nodes.iter().any(|n| {
+        n.inputs
+            .iter()
+            .any(|(key, _)| d.nodes.iter().any(|p| p.outputs[0].0 == *key))
+    }) {
+        return;
+    }
+    let groups: Vec<_> = d
+        .nodes
+        .iter()
+        .map(|n| {
+            let mut choices = chains(d, std::slice::from_ref(n));
+            if two_faces {
+                choices.retain(|c| !c.first.is_empty());
+            }
+            choices
+        })
+        .collect();
+    if groups.iter().any(Vec::is_empty) {
+        return;
+    }
+    let mut widths = std::collections::BTreeSet::new();
+    for group in &groups {
+        let n = &group[0].nodes[0];
+        let Some(min) = group[0].minimum_copies(parts) else {
+            return;
+        };
+        for rows in min..=n.machine_count.min(min + 8) {
+            widths.insert(n.machine_count.div_ceil(rows) * n.footprint.0 as usize);
+        }
+    }
+    struct Prefix<'a> {
+        score: (i32, usize),
+        last: Option<Face<'a>>,
+        path: Vec<(usize, Pattern)>,
+    }
+    for width in widths {
+        let mut states = vec![Prefix {
+            score: (0, 0),
+            last: None,
+            path: vec![],
+        }];
+        for group in &groups {
+            let n = &group[0].nodes[0];
+            let limit = width / n.footprint.0 as usize;
+            if limit == 0 {
+                states.clear();
+                break;
+            }
+            let copies = n
+                .machine_count
+                .div_ceil(limit)
+                .max(group[0].minimum_copies(parts).unwrap());
+            let mut next = vec![];
+            for (i, c) in group.iter().enumerate() {
+                for flip_first in [false, true] {
+                    let pattern = Pattern {
+                        copies,
+                        flip_first,
+                        alternate: true,
+                        offset: 0,
+                    };
+                    let mut block = Design::default();
+                    let Some(last) = append(&mut block, None, c, parts, pattern) else {
+                        continue;
+                    };
+                    let ports = if flip_first { &c.last } else { &c.first };
+                    let row = block.rows[0].clone();
+                    let first = Face {
+                        ports: ports
+                            .iter()
+                            .map(|p| Port {
+                                rate: p.rate * row.share,
+                                ..*p
+                            })
+                            .collect(),
+                        row,
+                    };
+                    let Some(initial) = seam(None, Some(&first), parts, 0) else {
+                        continue;
+                    };
+                    let best = states
+                        .iter()
+                        .filter_map(|state| {
+                            let s = seam(state.last.as_ref(), Some(&first), parts, 0)?;
+                            Some((
+                                (
+                                    state.score.0 + block.height - initial.height + s.height,
+                                    state.score.1 + block.arms.len() - initial.arms.len()
+                                        + s.arms.len(),
+                                ),
+                                &state.path,
+                            ))
+                        })
+                        .min_by_key(|(score, _)| *score);
+                    if let Some((score, path)) = best {
+                        let mut path = path.clone();
+                        path.push((i, pattern));
+                        next.push(Prefix {
+                            score,
+                            last: Some(last),
+                            path,
+                        });
+                    }
+                }
+            }
+            states = next;
+            if states.is_empty() {
+                break;
+            }
+        }
+        let best = states
+            .iter()
+            .filter_map(|state| {
+                let end = seam(state.last.as_ref(), None, parts, 0)?;
+                Some((
+                    (state.score.0 + end.height, state.score.1 + end.arms.len()),
+                    &state.path,
+                ))
+            })
+            .min_by_key(|(score, _)| *score);
+        if let Some((_, path)) = best {
+            for offset in 0..3 {
+                let mut design = Design::default();
+                let last =
+                    path.iter()
+                        .zip(&groups)
+                        .try_fold(None, |prev, (&(index, pattern), group)| {
+                            append(
+                                &mut design,
+                                prev,
+                                &group[index],
+                                parts,
+                                Pattern { offset, ..pattern },
+                            )
+                            .map(Some)
+                        });
+                if let Some(Some(face)) = last
+                    && design.join(Some(&face), None, parts, offset).is_some()
+                {
+                    visit(design);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut(Design<'a>)) {
+    if d.outputs.len() > 1 {
+        independent(d, parts, false, &mut visit);
+        // A fully occupied arm face can leave no site for a pole. Also
+        // solve with loading and unloading distributed across both faces.
+        independent(d, parts, true, &mut visit);
+        return;
+    }
+    for chain in chains(d, &d.nodes) {
+        let total = d.nodes.iter().map(|n| n.machine_count).max().unwrap();
+        let Some(min) = chain.minimum_copies(parts) else {
+            continue;
+        };
+        // Include exact factors outside the local neighbourhood: a large
+        // replication may need many more rows to avoid rounding every stage.
+        for copies in (min..=total)
+            .filter(|&k| k <= min + 12 || d.nodes.iter().all(|n| n.machine_count.is_multiple_of(k)))
+        {
+            for (flip_first, alternate) in [(false, true), (true, true), (false, false)] {
+                if copies == 1 && (flip_first || !alternate) {
+                    continue;
+                }
+                for offset in 0..3 {
+                    if let Some(design) = arrange(
+                        &chain,
+                        parts,
+                        Pattern {
+                            copies,
+                            flip_first,
+                            alternate,
+                            offset,
+                        },
+                    ) {
+                        visit(design);
+                    }
+                }
+            }
+        }
+    }
+}

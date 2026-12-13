@@ -1,4 +1,4 @@
-//! Factorio 2.1 Main Bus blueprint generator for `metatorio-calc`.
+//! Factorio 2.1 compact assembly and main bus synthesis.
 
 pub mod belt_lanes;
 mod belt_routing;
@@ -6,6 +6,7 @@ pub mod bus_fabric;
 pub mod bus_opt;
 pub mod catalog;
 pub mod compact;
+pub mod dense;
 pub mod extract;
 pub mod floorplan;
 pub mod fluid_ports;
@@ -57,6 +58,10 @@ pub struct GeneratedBlueprint {
 }
 
 impl LayoutReport {
+    fn compact_score(&self) -> (i64, usize, usize, usize) {
+        (self.area(), self.total_machines, self.total_entities, self.total_poles)
+    }
+
     fn has_fewer_risks_or_saves_area(&self, previous: &Self) -> bool {
         let rank = |r: &Self| (r.unmetered_inputs.len(), r.unsorted_exports.len(), r.area());
         rank(self) < rank(previous)
@@ -162,6 +167,29 @@ impl std::fmt::Display for BlueprintPipelineError {
 impl std::error::Error for BlueprintPipelineError {}
 
 pub fn build_factory_blueprint(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    game: &GameState,
+    options: &LayoutOptions,
+) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
+    let compact = dense::build(factory, status, store, fluid_ports, game, options);
+    let bus = build_bus_blueprint(factory, status, store, fluid_ports, game, options);
+    let Ok(candidate) = compact else { return bus };
+    if bus.as_ref().is_ok_and(|bp| {
+        bp.verification.passed
+            && bp.layout_report.compact_score() < candidate.layout_report.compact_score()
+    }) {
+        bus
+    } else {
+        Ok(candidate)
+    }
+}
+
+/// Original bus engine, including partitioning. Keep it independently
+/// callable for topology-specific regression tests and area comparisons.
+pub fn build_bus_blueprint(
     factory: &FactoryDocument,
     status: &SolveStatus,
     store: &PrototypeStore,

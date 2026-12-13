@@ -491,6 +491,24 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         c.machine_prefs_override = Some(vec![]);
         s.push(c);
     }
+    for (slug, target, rate, inputs, tier) in [
+        ("d01_dense_gears", "iron-gear-wheel", 25., vec!["iron-plate"], BeltTier::Blue),
+        ("d02_dense_cable", "copper-cable", 30., vec!["copper-plate"], BeltTier::Blue),
+        ("d03_dense_circuits", "electronic-circuit", 5., vec!["copper-plate", "iron-plate"], BeltTier::Red),
+        ("d04_dense_science", "automation-science-pack", 2.5, vec!["iron-gear-wheel", "copper-plate"], BeltTier::Red),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(target, rate)];
+        c.external_items = inputs;
+        c.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+        c.belt_tier = tier;
+        s.push(c);
+    }
+    let mut pair = ScenarioConfig::default_nauvis("d05_dense_shared", "Gears and sticks");
+    pair.targets = vec![("iron-gear-wheel", 5.), ("iron-stick", 10.)];
+    pair.external_items = vec!["iron-plate"];
+    pair.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+    s.push(pair);
     s
 }
 
@@ -656,6 +674,12 @@ struct ScenarioMetrics {
     cold_start_loops: usize,
     #[serde(default)]
     balanced_bands: bool,
+    #[serde(default)]
+    dense: bool,
+    #[serde(default)]
+    input_ports: usize,
+    #[serde(default)]
+    output_ports: usize,
     #[serde(default)]
     band_pressure: metatorio_blueprint::BandPressure,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1109,6 +1133,10 @@ struct SuiteOptions {
     cluster_layout: bool,
     #[serde(default)]
     single_bus: bool,
+    #[serde(default)]
+    dense_only: bool,
+    #[serde(default)]
+    bus_only: bool,
     #[serde(default)]
     free_output: bool,
     #[serde(default)]
@@ -1919,7 +1947,15 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
         let mut layout_comparison = None;
-        let build_res = if cluster_layout {
+        let build_res = if suite_options.dense_only {
+            metatorio_blueprint::dense::build(
+                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
+            )
+        } else if suite_options.bus_only {
+            metatorio_blueprint::build_bus_blueprint(
+                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
+            ).map_err(|e| e.to_string())
+        } else if cluster_layout {
             build_clustered_factory_blueprint(
                 factory, &solve_res.status, &store, &fluid_ports, &game, &options,
             ).map(|(blueprint, comparison)| {
@@ -1929,11 +1965,11 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     comparison.baseline_pipe_extent, comparison.candidate_pipe_extent,
                     comparison.decision);
                 blueprint
-            })
+            }).map_err(|e| e.to_string())
         } else {
             build_factory_blueprint(
                 factory, &solve_res.status, &store, &fluid_ports, &game, &options,
-            )
+            ).map_err(|e| e.to_string())
         };
         let build_time_ms = t0.elapsed().as_millis();
 
@@ -1945,6 +1981,14 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 let clean_w = bb.2 - bb.0 + 1;
                 let clean_h = bb.3 - bb.1 + 1;
                 let clean_area = i64::from(clean_w) * i64::from(clean_h);
+                let (mut input_ports, mut output_ports) = (0, 0);
+                for index in 0..generated.plan.bus_opt.lines.len().max(1) {
+                    if let Some(ports) = generated.layout_report.production_ports(&generated.plan, index) {
+                        for p in ports {
+                            if p.output { output_ports += 1 } else { input_ports += 1 }
+                        }
+                    }
+                }
                 let clean_entities = generated.blueprint.entities.len();
                 let clean_poles=generated.layout_report.total_poles;
                 let clean_wires=generated.blueprint.wires.len();
@@ -2094,6 +2138,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     skipped_cold_start,
                     cold_start_loops: cold_loops,
                     balanced_bands: generated.balanced_bands,
+                    dense: generated.layout_report.dense,
+                    input_ports,
+                    output_ports,
                     band_pressure: metatorio_blueprint::band_pressure(&generated.plan),
                     recovery_inputs:generated.plan.recovery_inputs(&fluid_ports),
                     layout_hash: Some(layout_hash(&generated.blueprint_string)),

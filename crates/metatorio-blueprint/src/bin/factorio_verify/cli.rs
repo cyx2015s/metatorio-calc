@@ -6,6 +6,8 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
   [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
   [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
+  [--bus-only] Run the original bus synthesis, including partitioning.
+  [--dense-only] Require compact assembly synthesis without fallback to the bus.
 By default, hold production until both sides of every external input belt are
 blocked for 120 consecutive ticks. Fail after 10800 ticks (32400 with
 --high-throughput). The warmup starts
@@ -45,6 +47,8 @@ impl Default for SuiteOptions {
             skip_cold_start: false,
             cluster_layout: false,
             single_bus: false,
+            dense_only: false,
+            bus_only: false,
             free_output: false,
             high_throughput: false,
             rate_scale: unit_scale(),
@@ -95,12 +99,20 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--skip-factorio" => options.skip_factorio = true,
             "--cluster-layout" => options.cluster_layout = true,
             "--single-bus" => options.single_bus = true,
+            "--bus-only" => options.bus_only = true,
+            "--dense-only" => options.dense_only = true,
             "--free-output" => options.free_output = true,
             "--high-throughput" => options.high_throughput = true,
             "--diagnose" => options.diagnose = true,
             "--trace-inserters" => options.trace_inserters = true,
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if options.bus_only && (options.dense_only || options.cluster_layout) {
+        return Err("--bus-only conflicts with --dense-only and --cluster-layout".into());
+    }
+    if options.dense_only && (options.single_bus || options.cluster_layout) {
+        return Err("--dense-only conflicts with --single-bus and --cluster-layout".into());
     }
     if let Some(timeout) = prefill {
         options.prefill_timeout_ticks = timeout;
@@ -181,6 +193,10 @@ mod tests {
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
+            "--dense-only --bus-only",
+            "--single-bus --dense-only",
+            "--cluster-layout --dense-only",
+            "--cluster-layout --bus-only",
             "--compare",
             "--out-dir --filter s01",
             "--window-ticks -1",

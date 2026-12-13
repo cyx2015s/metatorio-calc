@@ -445,13 +445,13 @@
       class="modal bp-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="Factorio 2.1 主总线蓝图"
+      aria-label="Factorio 2.1 工厂蓝图"
     >
       <header class="modal-head">
         <div class="modal-heading">
           <span class="eyebrow">BLUEPRINT EXPORT · FACTORIO 2.1</span>
           <div class="bp-title-row">
-            <strong>{result?.label || factoryName || "主总线蓝图"}</strong>
+            <strong>{result?.label || factoryName || "工厂蓝图"}</strong>
             {#if result}
               <span
                 class="chip"
@@ -498,10 +498,16 @@
               >
                 <span class="bp-strategy-top">
                   <span class="bp-radio-dot" aria-hidden="true"></span>
-                  <strong>自适应主总线</strong>
+                  <strong>自适应布局</strong>
                   <span class="bp-strategy-tag">默认</span>
                 </span>
-                <span class="bp-strategy-desc">根据物流量调整分支顺序和并行带分配，再比较排布与折叠方案。</span>
+                <span class="bp-strategy-desc">
+                  {#if singleBus || keepBusStraight}
+                    已限定单条总线，跳过紧排和分区方案。
+                  {:else}
+                    比较分区和总线方案。支持的固体产线还会尝试无总线紧排，优先减少占地。
+                  {/if}
+                </span>
               </button>
               <button
                 type="button"
@@ -606,7 +612,7 @@
             </label>
             <label
               class="check"
-              title="关闭按目标分区，所有原料从同一条总线接入。仍可自动折返。"
+              title="跳过无总线紧排和按目标分区，所有原料从同一条总线接入。仍可自动折返。"
             >
               <input
                 type="checkbox"
@@ -745,7 +751,7 @@
           <div class="err-box" role="alert">{genError}</div>
         {:else if generating && !result}
           <div class="bp-loading-card">
-            <span>正在生成主总线蓝图并执行 2D 段内布线与静态校验…</span>
+            <span>正在生成工厂蓝图，检查布局、供电和物流连接…</span>
           </div>
         {:else if result}
           {#if isDirty}
@@ -900,11 +906,19 @@
               </span>
             </div>
             <div class="bp-metric">
-              <span class="eyebrow">总线轨道</span>
-              <strong class="mono">{result.bus_item_rows + result.bus_fluid_rows} 道</strong>
-              <span class="bp-metric-sub">
-                {result.bus_item_rows} 物品道 · {result.bus_fluid_rows} 流体道
-              </span>
+              {#if result.dense}
+                <span class="eyebrow">生产机器占地率</span>
+                <strong class="mono">{(100 * result.machine_area / result.bounding_box.area).toFixed(1)}%</strong>
+                <span class="bp-metric-sub" title="蓝图总面积包含已添加的端口标注和沙盒设施">
+                  机器 {result.machine_area.toLocaleString("zh-CN")} 格² · 按整张蓝图计算
+                </span>
+              {:else}
+                <span class="eyebrow">总线轨道</span>
+                <strong class="mono">{result.bus_item_rows + result.bus_fluid_rows} 道</strong>
+                <span class="bp-metric-sub">
+                  {result.bus_item_rows} 物品道 · {result.bus_fluid_rows} 流体道
+                </span>
+              {/if}
             </div>
             <div class="bp-metric">
               <span class="eyebrow">电网与管网</span>
@@ -921,7 +935,7 @@
           <div class="bp-effective-strip">
             <span class="eyebrow">实际生效</span>
             <span class="bp-effective-tag">
-              {result.production_lines.length > 1 ? "分区供料" : result.layout_comparison?.used_candidate ? "聚类优化布局" : result.balanced_bands ? "并行带均衡" : "自适应主总线"}
+              {result.dense ? "无总线紧排" : result.production_lines.length > 1 ? "分区供料" : result.layout_comparison?.used_candidate ? "聚类优化布局" : result.balanced_bands ? "并行带均衡" : "主总线"}
             </span>
             <span class="bp-sep">·</span>
             <span class="bp-effective-item">
@@ -948,9 +962,13 @@
             </span>
             <span class="bp-sep">·</span>
             <span class="mono muted">
-              单束≤{result.effective_options.max_bundle_lanes}道 · 双排≥{result.effective_options.double_row_threshold}机
-              {#if result.effective_options.pace_recovery}
-                · 成品出口已定速
+              {#if result.dense}
+                左侧供料 · 右侧出货
+              {:else}
+                单束≤{result.effective_options.max_bundle_lanes}道 · 双排≥{result.effective_options.double_row_threshold}机
+                {#if result.effective_options.pace_recovery}
+                  · 成品出口已定速
+                {/if}
               {/if}
             </span>
           </div>
@@ -1188,7 +1206,7 @@
           {#if result && result.compaction}
             基线 {result.compaction.baseline_bounds.width}×{result.compaction.baseline_bounds.height} → 终版 {result.bounding_box.width}×{result.bounding_box.height}
           {:else}
-            Factorio 2.1 主总线布局引擎
+            Factorio 2.1 工厂蓝图
           {/if}
         </span>
         <div class="bp-foot-actions">

@@ -419,6 +419,8 @@ struct ItemTerminals {
 mod arms;
 mod fluids;
 mod machines;
+#[path = "dense/verify.rs"]
+mod dense;
 
 pub use arms::ArmRateGap;
 
@@ -617,6 +619,11 @@ fn item_errors(
     }
 
     let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec);
+    if layout.dense {
+        errors.extend(dense::audit(
+            bp, plan, layout, options, ports, machines, &belt_tiles, &lanes,
+        ));
+    }
     for &id in &layout.circulating_inputs {
         if !lanes.returns_to_both_lanes(id) {
             errors.push(format!("易腐原料回流带未闭合或换道 (#{id})"));
