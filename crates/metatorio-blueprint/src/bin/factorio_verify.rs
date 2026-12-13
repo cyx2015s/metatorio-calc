@@ -657,6 +657,74 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
             .map(|recipe| (recipe, ASSEMBLER)).collect();
         s.push(c);
     }
+
+    // Repetition benchmarks. One plain assembler makes 1/8 processor/s,
+    // consuming 2.5 green circuits/s. Include both exact and overfull belts.
+    for (slug, machines, tier) in [
+        ("r01_repeat_processor_13", 13, BeltTier::Red),   // 32.5 > 30
+        ("r02_repeat_processor_14", 14, BeltTier::Blue),
+        ("r03_repeat_processor_16", 16, BeltTier::Blue),
+        ("r04_repeat_processor_18", 18, BeltTier::Blue),  // 45
+        ("r05_repeat_processor_24", 24, BeltTier::Turbo), // 60
+        ("r06_repeat_processor_32", 32, BeltTier::Blue),  // 80
+        ("r07_repeat_processor_48", 48, BeltTier::Turbo), // 120
+        ("r08_repeat_processor_64", 64, BeltTier::Turbo), // 160
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![("processing-unit", f64::from(machines) / 8.)];
+        c.external_items = vec!["electronic-circuit", "advanced-circuit"];
+        c.external_fluids = vec![acid];
+        c.fixed_recipes = vec![("processing-unit", ASSEMBLER)];
+        c.belt_tier = tier;
+        s.push(c);
+    }
+
+    // Red belts: below, above and exactly at one output belt. The battery
+    // case instead stresses a prime number of slow, three-ingredient cells.
+    for (slug, machine, product, rate, items, fluids) in [
+        ("r09_repeat_sulfur_13", CHEMICAL, "sulfur", 26., vec![], vec![water, gas]),
+        ("r10_repeat_plastic_16", CHEMICAL, "plastic-bar", 32., vec!["coal"], vec![gas]),
+        ("r11_repeat_battery_17", CHEMICAL, "battery", 4.25,
+            vec!["iron-plate", "copper-plate"], vec![acid]),
+        ("r12_repeat_concrete_24", ASSEMBLER, "concrete", 30.,
+            vec!["stone-brick", "iron-ore"], vec![water]),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(product, rate)];
+        c.external_items = items;
+        c.external_fluids = fluids;
+        c.fixed_recipes = vec![(product, machine)];
+        c.belt_tier = BeltTier::Red;
+        s.push(c);
+    }
+
+    // Compare supplying pipes and building them locally, then repeat the
+    // 4:3 concrete and 3:2 wire chains. The last chain has fractional rows.
+    for (slug, product, rate, upstream, items, fluids, tier) in [
+        ("r13_repeat_engine_chain", "electric-engine-unit", 2.5,
+            vec!["iron-gear-wheel", "engine-unit"],
+            vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"], vec![oil], BeltTier::Red),
+        ("r14_repeat_engine_tree", "electric-engine-unit", 2.5,
+            vec!["iron-gear-wheel", "pipe", "engine-unit"],
+            vec!["iron-plate", "steel-plate", "electronic-circuit"], vec![oil], BeltTier::Red),
+        ("r15_repeat_refined_28", "refined-concrete", 10., vec!["concrete"],
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water], BeltTier::Red),
+        ("r16_repeat_refined_49", "refined-concrete", 17.5, vec!["concrete"],
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water], BeltTier::Red),
+        ("r17_repeat_green_30", "electronic-circuit", 30., vec!["copper-cable"],
+            vec!["copper-plate", "iron-plate"], vec![], BeltTier::Blue),
+        ("r18_repeat_green_fractional", "electronic-circuit", 16.25, vec!["copper-cable"],
+            vec!["copper-plate", "iron-plate"], vec![], BeltTier::Red),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(product, rate)];
+        c.external_items = items;
+        c.external_fluids = fluids;
+        c.fixed_recipes = upstream.into_iter().chain([product])
+            .map(|recipe| (recipe, ASSEMBLER)).collect();
+        c.belt_tier = tier;
+        s.push(c);
+    }
     s
 }
 
