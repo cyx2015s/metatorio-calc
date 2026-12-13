@@ -509,6 +509,58 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
     pair.external_items = vec!["iron-plate"];
     pair.machine_prefs_override = Some(vec!["assembling-machine-3"]);
     s.push(pair);
+
+    // Match S15's LP and equipment. At each whole output belt the 3:2
+    // cable/circuit chain needs another 1.5 yellow belts of copper plates.
+    for (slug, rate) in [
+        ("d06_dense_circuits_yellow_15", 15.),
+        ("d07_dense_circuits_yellow_30", 30.),
+        ("d08_dense_circuits_yellow_45", 45.),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![("electronic-circuit", rate)];
+        c.external_items = vec!["iron-plate", "copper-plate"];
+        c.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+        c.belt_tier = BeltTier::Yellow;
+        s.push(c);
+    }
+
+    // One iron feed, dissimilar row lengths. Reverse the dominant product,
+    // then add a long smelting row (10 furnaces and two single assemblers).
+    for (slug, gears, sticks, tier) in [
+        ("d09_dense_wide_gears", 20., 5., BeltTier::Blue),
+        ("d10_dense_wide_sticks", 2.5, 40., BeltTier::Red),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![("iron-gear-wheel", gears), ("iron-stick", sticks)];
+        c.external_items = vec!["iron-plate"];
+        c.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+        c.belt_tier = tier;
+        s.push(c);
+    }
+    let mut steel = ScenarioConfig::default_nauvis("d11_dense_shared_steel", "Gears, sticks and steel");
+    steel.targets = vec![("iron-gear-wheel", 2.5), ("iron-stick", 5.), ("steel-plate", 1.25)];
+    steel.external_items = vec!["iron-plate"];
+    steel.machine_prefs_override = Some(vec!["assembling-machine-3", "electric-furnace"]);
+    steel.belt_tier = BeltTier::Yellow;
+    s.push(steel);
+
+    // Three independent feeds, 1:1 and 1:10 direct transfers, and the same
+    // one-ingredient recipe at a half yellow belt and a full turbo belt.
+    for (slug, target, rate, inputs, tier) in [
+        ("d12_dense_inserters", "inserter", 10., vec!["iron-plate", "iron-gear-wheel", "electronic-circuit"], BeltTier::Yellow),
+        ("d13_dense_belts", "transport-belt", 20., vec!["iron-plate"], BeltTier::Red),
+        ("d14_dense_science_gears", "automation-science-pack", 2.5, vec!["iron-plate", "copper-plate"], BeltTier::Yellow),
+        ("d15_dense_cable_half_yellow", "copper-cable", 7.5, vec!["copper-plate"], BeltTier::Yellow),
+        ("d16_dense_cable_full_turbo", "copper-cable", 60., vec!["copper-plate"], BeltTier::Turbo),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(target, rate)];
+        c.external_items = inputs;
+        c.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+        c.belt_tier = tier;
+        s.push(c);
+    }
     s
 }
 
