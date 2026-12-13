@@ -1,7 +1,7 @@
 //! Smooth random recovery yields or protect a competing consumer by
-//! putting a short queue on the actual export belt.
+//! putting a short queue on an export belt or a dedicated recovery feed.
 //! A pair of arithmetic combinators forms a bounded counter. The modulo
-//! output drives the final belt and feeds back to the increment input.
+//! output drives one belt and feeds back to the increment input.
 //! Each step takes two ticks. No item is created, sampled or discarded here.
 use super::{
     Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, GridBuilder, LayoutOptions,
@@ -33,9 +33,9 @@ fn schedule(rate: f64, lane: f64) -> Option<(u32, u32)> {
     if !rate.is_finite() || !lane.is_finite() || rate <= 0. || rate > lane * 0.5 {
         return None;
     }
-    for open in 1..=16 {
+    for open in 1..=24 {
         let period = (f64::from(open) * lane / rate).round();
-        if period > 1800. {
+        if period > 2400. {
             break;
         }
         if (rate * period - f64::from(open) * lane).abs() <= 1e-8 {
@@ -83,15 +83,19 @@ impl PacedOutput {
         let lane = crate::belt_lanes::lane_capacity(
             belt.items_per_sec / options.belt_stack_size.max(1) as f64,
         );
+        let export = layout.bus_item_lanes.iter().any(|t| {
+            t.item == self.item
+                && !t.is_overflow
+                && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
+                && gate_tile(t, plan) == tile(gate)
+        });
         if gate.name != belt.belt_name
             || gate.control_behavior.as_ref() != Some(&self.condition())
             || schedule(self.rate_per_sec, lane) != Some((self.open_ticks, self.cycle_ticks))
-            || !layout.bus_item_lanes.iter().any(|t| {
-                t.item == self.item
-                    && !t.is_overflow
-                    && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
-                    && gate_tile(t, plan) == tile(gate)
-            })
+            || !(export
+                || recovery_tap(bp, layout, plan, options, &self.item).is_some_and(|tap| {
+                    tap.gate == Some(tile(gate)) && (tap.rate - self.rate_per_sec).abs() < 1e-7
+                }))
         {
             return false;
         }
@@ -255,6 +259,137 @@ fn gate_tile(lane: &super::BusLaneSummary, plan: &BusPlan) -> (i32, i32) {
     }
 }
 
+pub(crate) struct RecoveryTap {
+    pub splitter: usize,
+    pub gate: Option<(i32, i32)>,
+    pub rate: f64,
+}
+
+/// Only a single sorted direct-drop source supplies a known unstacked lane.
+/// Match the last eastbound tap of the requested product to its sole consumer.
+/// Never time the mixed chute itself or a relief outlet.
+pub(crate) fn recovery_tap(
+    bp: &Blueprint,
+    layout: &LayoutReport,
+    plan: &BusPlan,
+    options: &LayoutOptions,
+    item: &str,
+) -> Option<RecoveryTap> {
+    if !layout.dense
+        || !plan
+            .target_outputs
+            .iter()
+            .any(|(k, r)| k == item && *r > 1e-7)
+    {
+        return None;
+    }
+    let mut consumers = plan
+        .branches
+        .iter()
+        .filter(|b| b.item_inputs.iter().any(|p| p.0 == item));
+    let consumer = consumers.next()?;
+    let [(_, rate)] = consumer.item_inputs.as_slice() else {
+        return None;
+    };
+    let mut sources = plan
+        .branches
+        .iter()
+        .filter(|b| b.item_outputs.iter().any(|p| p.0 == item));
+    let source = sources.next()?;
+    if !consumer.is_direct_drop
+        || consumers.next().is_some()
+        || !source.is_direct_drop
+        || source.item_outputs.len() < 2
+        || sources.next().is_some()
+        || plan.external_items.iter().any(|p| p.0 == item)
+    {
+        return None;
+    }
+    let row = layout.branch_layouts.get(consumer.index)?;
+    let lane = layout
+        .bus_item_lanes
+        .iter()
+        .find(|l| l.item == item && !l.is_overflow)?;
+    let belt = options.effective_belt_spec();
+    let splitter = bp.entities.iter().position(|e| {
+        let (x, y) = tile(e);
+        e.name == belt.splitter_name
+            && e.direction == Some(Direction::East.as_u8())
+            && e.filter.is_none()
+            && e.output_priority.as_deref() == Some("right")
+            && y == lane.y + 1
+            && (2..=3).contains(&(row.x_start - x - 1))
+    })?;
+    let x = tile(&bp.entities[splitter]).0 + 1;
+    // Timing a corner depends on which side of the belt carries the item.
+    // Use a straight tile before the first pickup instead.
+    let gate = (x, lane.y + 2);
+    let straight = gate.1 < row.machine_rows?.0
+        && (1..=2).all(|dy| {
+            bp.entities.iter().any(|e| {
+                e.name == belt.belt_name
+                    && tile(e) == (x, lane.y + dy)
+                    && e.direction == Some(Direction::South.as_u8())
+            })
+        });
+    Some(RecoveryTap {
+        splitter,
+        gate: straight.then_some(gate),
+        rate: *rate,
+    })
+}
+
+// A balanced splitter starves the heavier of two competing consumers
+// until the lighter one's output backs up. Limit the lighter export to
+// its contract. Neither consumer may be a source for the other.
+fn competing_cells(plan: &BusPlan) -> Option<&(String, f64)> {
+    let mut choices = Vec::new();
+    for t in &plan.target_outputs {
+        let mut makers = plan
+            .branches
+            .iter()
+            .filter(|b| b.item_outputs.iter().any(|p| p.0 == t.0));
+        let b = makers.next()?;
+        if b.is_direct_drop
+            || b.item_outputs.len() != 1
+            || makers.next().is_some()
+            || b.exact_machines + 1e-7 >= b.machine_count as f64
+            || plan
+                .branches
+                .iter()
+                .any(|n| n.item_inputs.iter().any(|p| p.0 == t.0))
+        {
+            continue;
+        }
+        for (k, r) in &b.item_inputs {
+            if plan.external_items.iter().any(|p| p.0 == *k) {
+                continue;
+            }
+            let mut others = plan
+                .branches
+                .iter()
+                .filter(|n| n.index != b.index && n.item_inputs.iter().any(|p| p.0 == *k));
+            let Some(other) = others.next() else { continue };
+            if others.next().is_some()
+                || !other
+                    .item_outputs
+                    .iter()
+                    .any(|p| plan.target_outputs.iter().any(|t| t.0 == p.0))
+            {
+                continue;
+            }
+            let rival = other.item_inputs.iter().find(|p| p.0 == *k)?.1;
+            if rival > *r + 1e-7 && *r > 0. {
+                choices.push((rival / r, t))
+            }
+        }
+    }
+    choices
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|p| p.1)
+}
+
 /// A rounded-up machine at the first tap can exhaust a shared intermediate
 /// before the second export sees any of it. Trace the two products backwards
 /// to their first common inputs. Pace only if the same export has the first
@@ -362,6 +497,7 @@ pub(crate) fn attach(
         {
             target
         }
+        _ if layout.dense => competing_cells(plan)?,
         [_, _] => competing_export(plan)?,
         _ => return None,
     };
@@ -371,19 +507,9 @@ pub(crate) fn attach(
             .chain(&b.item_outputs)
             .any(|(k, _)| ports.spoil_ticks(k).is_some())
             || b.item_inputs.iter().any(|(k, _)| k == key)
-    }) || options.pole_size() != (1, 1)
-        || layout.paced_output.is_some()
-    {
+    }) {
         return None;
     }
-    let belt = options.effective_belt_spec();
-    let lane_rate = crate::belt_lanes::lane_capacity(
-        belt.items_per_sec / options.belt_stack_size.max(1) as f64,
-    );
-    if (ports.clock_lane_rates.get(&belt.belt_name)? - lane_rate).abs() > 1e-7 {
-        return None;
-    }
-    let (open_ticks, cycle_ticks) = schedule(*rate, lane_rate)?;
     let mut makers = plan
         .branches
         .iter()
@@ -410,6 +536,46 @@ pub(crate) fn attach(
     // before backpressure reaches the producer. Recovery instead needs
     // that buffer to absorb random variation.
     let point = gate_tile(lane, plan);
+    install(bp, layout, ports, options, key, *rate, point)?;
+    bp.description.get_or_insert_default().push_str(&format!(
+        "\n{} output paced at {}/s. Keep both arithmetic combinators powered.",
+        key, rate
+    ));
+    Some(())
+}
+
+pub(crate) fn timing(
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    rate: f64,
+) -> Option<(u32, u32)> {
+    if !options.pace_recovery || options.pole_size() != (1, 1) {
+        return None;
+    }
+    let belt = options.effective_belt_spec();
+    let lane_rate = crate::belt_lanes::lane_capacity(
+        belt.items_per_sec / options.belt_stack_size.max(1) as f64,
+    );
+    if (ports.clock_lane_rates.get(&belt.belt_name)? - lane_rate).abs() > 1e-7 {
+        return None;
+    }
+    schedule(rate, lane_rate)
+}
+
+pub(crate) fn install(
+    bp: &mut Blueprint,
+    layout: &mut LayoutReport,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    key: &str,
+    rate: f64,
+    point: (i32, i32),
+) -> Option<()> {
+    if layout.paced_output.is_some() {
+        return None;
+    }
+    let belt = options.effective_belt_spec();
+    let (open_ticks, cycle_ticks) = timing(ports, options, rate)?;
     let i = bp.entities.iter().position(|e| {
         e.name == belt.belt_name && tile(e) == point && e.control_behavior.is_none()
     })?;
@@ -438,8 +604,8 @@ pub(crate) fn attach(
         })
         .ok()?;
     let pacing = PacedOutput {
-        item: key.clone(),
-        rate_per_sec: *rate,
+        item: key.to_owned(),
+        rate_per_sec: rate,
         gate,
         increment,
         remainder,
@@ -459,10 +625,6 @@ pub(crate) fn attach(
     bp.entities[i].control_behavior = Some(pacing.condition());
     bp.entities.extend(patch.entities);
     bp.wires.extend(pacing.wires());
-    bp.description.get_or_insert_default().push_str(&format!(
-        "\n{} output paced at {}/s. Keep both arithmetic combinators powered.",
-        key, rate
-    ));
     layout.paced_output = Some(pacing);
     layout.total_wires = bp.wires.len();
     layout.total_entities = bp.entities.len();
@@ -480,6 +642,7 @@ mod tests {
         assert_eq!(schedule(0.75, 22.5), Some((2, 60)));
         assert_eq!(schedule(0.9, 30.), Some((6, 200)));
         assert_eq!(schedule(1., 7.5), Some((4, 30)));
+        assert_eq!(schedule(0.19, 22.5), Some((38, 4500)));
         for f in [0., f64::NAN, -0.1, 0.001, 2.333_456, 29.] {
             assert_eq!(schedule(f, 30.), None);
         }

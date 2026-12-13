@@ -1390,15 +1390,50 @@ fn all_fluid_inputs_skip_the_belt_hold() {
 #[test]
 fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_fluids() {
     for (prefix, feeds, limit) in [
-        ("s06_", 2, 13_623),
-        ("s06b_", 1, 13_794),
-        ("s21_", 3, 20_826),
+        ("s06_", 2, 10_640),
+        ("s06b_", 1, 10_260),
+        ("s21_", 3, 16_692),
     ] {
         let bp = generate_case(prefix);
         let report = &bp.layout_report;
         let (l, t, r, b) = report.bounding_box;
         assert!(
             report.dense && (r - l + 1) * (b - t + 1) < limit,
+            "{prefix}"
+        );
+        // Secondary recyclers occupy different heights in the same columns.
+        // The second pair is flush, while the first also leaves room for a
+        // non-recycling process below it. Allow horizontal offsets.
+        let row = |recipe: &str| {
+            report
+                .branch_layouts
+                .iter()
+                .find(|b| b.recipe == recipe)
+                .unwrap()
+        };
+        for (upper, lower) in [
+            ("iron-gear-wheel-recycling", "processing-unit-recycling"),
+            ("processing-unit-recycling", "holmium-plate"),
+            (
+                "low-density-structure-recycling",
+                "advanced-circuit-recycling",
+            ),
+        ] {
+            let (a, b) = (row(upper), row(lower));
+            assert!(
+                a.x_start <= b.x_end
+                    && b.x_start <= a.x_end
+                    && a.machine_rows.unwrap().1 < b.machine_rows.unwrap().0,
+                "{prefix} expected {upper} above {lower}"
+            );
+        }
+        assert_eq!(
+            row("low-density-structure-recycling")
+                .machine_rows
+                .unwrap()
+                .1
+                + 1,
+            row("advanced-circuit-recycling").machine_rows.unwrap().0,
             "{prefix}"
         );
         let ports = report.production_ports(&bp.plan, 0).unwrap();
@@ -1443,13 +1478,119 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
         assert!(bp.plan.bus_opt.segment_flows.is_empty());
         assert!(report.unmetered_inputs.is_empty());
         for item in ["holmium-plate", "superconductor", "supercapacitor"] {
-            let meter = report.metered_inputs.iter().find(|m| m.item == item).unwrap();
-            let entity = |id| bp.blueprint.entities.iter().find(|e| e.entity_number == id).unwrap();
+            let meter = report
+                .metered_inputs
+                .iter()
+                .find(|m| m.item == item)
+                .unwrap();
+            let entity = |id| {
+                bp.blueprint
+                    .entities
+                    .iter()
+                    .find(|e| e.entity_number == id)
+                    .unwrap()
+            };
             let arm = entity(meter.gate);
             let reader = entity(meter.readers[0]);
             let reach = if item == "holmium-plate" { 1. } else { 2. };
             assert_eq!(reader.position.x - arm.position.x, reach, "{prefix} {item}");
             assert_eq!(reader.position.y, arm.position.y);
+        }
+    }
+}
+
+#[test]
+fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, ports) = data();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/blueprint-vanilla-cluster-matrix.json");
+    let spec = matrix::Matrix::load(&path).unwrap();
+    let cases = spec.auto_plan.as_ref().unwrap().scenarios(store).unwrap();
+    let options = spec
+        .logistics(&LogisticsCatalog::from_store(store, ports, None))
+        .unwrap();
+    for (slug, item, rate, period) in [
+        ("vk26_water", "offshore-pump", 0.1, 450),
+        ("vk30_recycle", "low-density-structure", 0.03, 1500),
+    ] {
+        let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
+        let mut rt = Runtime::from_document(build_doc(cfg));
+        rt.install_context("demo".into(), store.clone());
+        let solve = solve_case(&mut rt, cfg).unwrap();
+        let project = &rt.state.document.projects[0];
+        let game = metatorio_runtime::solve::make_game_state(store, project);
+        let bp = metatorio_blueprint::dense::build(
+            &project.factories[0],
+            &solve.status,
+            store,
+            ports,
+            &game,
+            &options,
+        )
+        .unwrap();
+        let report = &bp.layout_report;
+        assert!(report.dense && bp.verification.passed, "{slug}");
+        let clock = report.paced_output.as_ref().unwrap();
+        assert_eq!(clock.item, item);
+        assert!((clock.rate_per_sec - rate).abs() < 1e-8);
+        assert_eq!((clock.open_ticks, clock.cycle_ticks), (2, period));
+        let verify = |test: &metatorio_blueprint::Blueprint| {
+            metatorio_blueprint::verify_generated(test, &options, &bp.plan, report, store, ports)
+        };
+        let original = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
+        assert!(verify(&original).passed);
+        let mut broken = original.clone();
+        broken
+            .wires
+            .retain(|w| w[0] != clock.gate && w[2] != clock.gate);
+        assert!(!verify(&broken).invalid_wires.is_empty(), "{slug}");
+
+        let lane = report
+            .bus_item_lanes
+            .iter()
+            .find(|l| l.item == item && !l.is_overflow)
+            .unwrap();
+        let gate = original
+            .entities
+            .iter()
+            .find(|e| e.entity_number == clock.gate)
+            .unwrap();
+        let tile = (
+            gate.position.x.floor() as i32,
+            gate.position.y.floor() as i32,
+        );
+        if slug == "vk26_water" {
+            // Both products need pipe. Pace the lighter consumer at its outlet.
+            assert_eq!(tile, lane.path[0]);
+            assert!((clock.rate_per_sec - lane.rate_per_sec).abs() < 1e-8);
+        } else {
+            // The target itself is also an ingredient. Keep the export open
+            // and pace only the internal share after the sorting splitter.
+            assert!((lane.rate_per_sec - 0.06).abs() < 1e-8);
+            assert_eq!(gate.direction, Some(Direction::South.as_u8()));
+            assert_eq!(tile.1, lane.y + 2);
+            let outlet = original
+                .entities
+                .iter()
+                .find(|e| {
+                    (e.position.x.floor() as i32, e.position.y.floor() as i32) == lane.path[0]
+                })
+                .unwrap();
+            assert!(outlet.control_behavior.is_none());
+            let mut reversed = original.clone();
+            let tap = reversed
+                .entities
+                .iter_mut()
+                .find(|e| {
+                    e.name == options.effective_belt_spec().splitter_name
+                        && e.position.x == gate.position.x - 1.
+                        && e.position.y == f64::from(lane.y + 1)
+                })
+                .unwrap();
+            assert_eq!(tap.output_priority.as_deref(), Some("right"));
+            tap.output_priority = Some("left".into());
+            assert!(!verify(&reversed).invalid_wires.is_empty());
         }
     }
 }

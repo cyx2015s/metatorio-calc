@@ -16,9 +16,13 @@ use crate::{
 use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cluster;
+mod share;
+
 type Result<T> = std::result::Result<T, String>;
 const EPS: f64 = 1e-7;
 
+#[derive(Clone)]
 struct Edge {
     y: i32,
     from: Option<i32>,
@@ -26,9 +30,10 @@ struct Edge {
     exports: Option<f64>,
     taps: usize,
     feeds: usize,
+    interleaved: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Links {
     edges: BTreeMap<(String, usize), Edge>,
     bottom: i32,
@@ -52,12 +57,16 @@ impl Links {
                 exports: None,
                 taps: 0,
                 feeds: 0,
+                interleaved: false,
             }
         });
     }
 }
 
 struct Block {
+    // One geometric envelope can carry two independent recipes on
+    // different rows, sharing only their mixed output chute.
+    rows: Vec<BranchSpec>,
     branch: BranchSpec,
     inlet: usize,
     furnace: bool,
@@ -209,13 +218,14 @@ fn split(plan: &BusPlan, parts: &Parts<'_>, store: &PrototypeStore) -> Result<(V
         for i in 0..n {
             let inlet = i * lanes / n;
             for (k, _) in &row.item_inputs {
-                links
+                let edge = links
                     .edges
                     .get_mut(&(k.clone(), inlet))
-                    .ok_or_else(|| format!("缺少 {k} 的第 {} 路供料", inlet + 1))?
-                    .taps += 1;
+                    .ok_or_else(|| format!("缺少 {k} 的第 {} 路供料", inlet + 1))?;
+                edge.taps += 1;
             }
             blocks.push(Block {
+                rows: vec![],
                 branch: row.clone(),
                 furnace,
                 inlet,
@@ -314,6 +324,12 @@ fn take(
     key: &str,
 ) -> Result<()> {
     let from = edge.from.ok_or_else(|| format!("未找到 {key} 的供料端"))?;
+    if !g.belt_tile_is_free(x, end + 1) || from > x {
+        return Err(format!("没有 {key} 的带尾间隙"));
+    }
+    if edge.interleaved {
+        g.reserve_unused_outlet(x, end + 1);
+    }
     edge.taps -= 1;
     let y = edge.y;
     if edge.taps == 0 && edge.exports.is_none() {
@@ -464,6 +480,9 @@ impl Face<'_> {
             }
         }
         for (i, &(key, rate, out)) in self.legs.iter().enumerate().rev() {
+            if b.is_direct_drop && !b.item_inputs.iter().any(|(k, _)| k == key) {
+                continue;
+            }
             let reach = if i == 0 { 1 } else { 2 };
             let dist = if i == 2 { 2 } else { 1 };
             let load = rate / b.machine_count as f64;
@@ -599,6 +618,7 @@ fn place(
     };
     for j in 0..b.machine_count as i32 {
         let y = top + j * pitch;
+        let b = block.rows.get(j as usize).unwrap_or(b);
         let id = a
             .grid
             .place_rect(&b.machine, x, y, w, h, Some(dir), |e| {
@@ -661,22 +681,34 @@ fn place(
             }
         }
     }
-    let mut branch = b.clone();
-    branch.index = a.plan.branches.len();
-    a.plan.branches.push(branch);
-    a.report.branch_layouts.push(BranchLayoutSummary {
-        recipe: b.recipe.clone(),
-        machine: b.machine.clone(),
-        machine_count: b.machine_count,
-        exact_machines: b.exact_machines,
-        beacon_count: 0,
-        x_start: x,
-        x_end: x + w - 1,
-        rotated: false,
-        machine_rows: Some((top, bottom)),
-        is_double_row: false,
-        used_free_routing: false,
-    });
+    let rows = if block.rows.is_empty() {
+        std::slice::from_ref(b)
+    } else {
+        block.rows.as_slice()
+    };
+    for (i, b) in rows.iter().enumerate() {
+        let mut branch = b.clone();
+        branch.index = a.plan.branches.len();
+        a.plan.branches.push(branch);
+        a.report.branch_layouts.push(BranchLayoutSummary {
+            recipe: b.recipe.clone(),
+            machine: b.machine.clone(),
+            machine_count: b.machine_count,
+            exact_machines: b.exact_machines,
+            beacon_count: 0,
+            x_start: x,
+            x_end: x + w - 1,
+            rotated: false,
+            machine_rows: Some(if rows.len() == 1 {
+                (top, bottom)
+            } else {
+                let y = top + i as i32 * pitch;
+                (y, y + h - 1)
+            }),
+            is_double_row: false,
+            used_free_routing: false,
+        });
+    }
     Ok((end, bottom))
 }
 
@@ -687,11 +719,20 @@ fn layout(
     pad: i32,
     minimum: usize,
     compact: bool,
+    strategy: Option<cluster::Strategy>,
 ) -> Result<Candidate> {
     let (blocks, mut links) = split(base, parts, store)?;
     if blocks.len() > 64 || links.edges.len() > 128 {
         return Err("超过拼接搜索预算".into());
     }
+    let blocks = if let Some(style) = strategy {
+        for e in links.edges.values_mut() {
+            e.interleaved = true;
+        }
+        cluster::group(blocks, &links, parts, style)?
+    } else {
+        blocks
+    };
     if compact {
         // Only adjacent ports of a common cell need a spare row.
         // Interleave unrelated links in the holes between sorting stages.
@@ -779,18 +820,22 @@ fn layout(
     if top > 128 {
         return Err("超过拼接搜索预算".into());
     }
-    for block in &blocks {
-        let (end, bottom) = place(&mut a, &mut links, &cell, block, x, top, compact && !wet)
-            .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
-        x = end
-            + if block.branch.fluid_inputs.is_empty() && block.branch.fluid_outputs.is_empty() {
-                pad.min(1)
-            } else if block.branch.fluid_outputs.is_empty() {
-                (pad / 2).max(1)
-            } else {
-                pad
-            };
-        height = height.max(bottom + 1);
+    if let Some(style) = strategy {
+        (x, height) = cluster::pack(&mut a, &mut links, &cell, &blocks, x, top, pad, style)?;
+    } else {
+        for block in &blocks {
+            let (end, bottom) = place(&mut a, &mut links, &cell, block, x, top, compact && !wet)
+                .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
+            x = end
+                + if block.branch.fluid_inputs.is_empty() && block.branch.fluid_outputs.is_empty() {
+                    pad.min(1)
+                } else if block.branch.fluid_outputs.is_empty() {
+                    (pad / 2).max(1)
+                } else {
+                    pad
+                };
+            height = height.max(bottom + 1);
+        }
     }
     let width = x.max(3);
     height += if wet { 3 } else { 0 };
@@ -827,10 +872,12 @@ fn layout(
         .branches
         .iter()
         .any(|b| b.is_direct_drop && b.item_outputs.len() > 1);
-    if recovery {
+    if recovery || strategy.is_some() {
         use crate::layout::freshness::{MeteredFeed, shared_input_buffer};
         for (b, row) in a.plan.branches.iter().zip(&a.report.branch_layouts) {
-            let Some((item, limit)) = shared_input_buffer(&a.plan, b) else {
+            let Some((item, limit)) =
+                shared_input_buffer(&a.plan, b).or_else(|| share::shared_buffer(&a.plan, b))
+            else {
                 continue;
             };
             let Some((first, last)) = row.machine_rows else {
@@ -860,7 +907,7 @@ fn layout(
         }
     }
     let mut c = a.complete(minimum, parts.options, width, height)?;
-    if recovery {
+    if !c.layout.metered_inputs.is_empty() {
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
             &mut c.layout,
@@ -869,6 +916,7 @@ fn layout(
             parts.options,
         );
     }
+    share::protect(&mut c, parts)?;
     crate::layout::pace::attach(
         &mut c.blueprint,
         &mut c.layout,
@@ -962,9 +1010,20 @@ pub(super) fn search(
         return consider(Err("超过机器组搜索预算".into()));
     }
     let minimum = data.raw.iter().map(|b| b.machine_count).sum();
+    if cluster::eligible(&data.plan) {
+        let wet = data
+            .plan
+            .branches
+            .iter()
+            .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
+        for (style, pad) in cluster::strategies(wet) {
+            let r = layout(&data.plan, store, parts, pad, minimum, true, Some(style));
+            consider(r);
+        }
+    }
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
-            let r = layout(&data.plan, store, parts, pad, minimum, compact);
+            let r = layout(&data.plan, store, parts, pad, minimum, compact, None);
             let old = bound.get();
             let skip = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
             consider(r);

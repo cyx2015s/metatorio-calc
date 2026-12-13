@@ -567,6 +567,8 @@ impl std::fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
+pub(crate) struct PlacementMark(u32, HashSet<(i32, i32)>);
+
 pub(crate) struct GridBuilder {
     next_id: u32,
     pub(crate) entities: Vec<BlueprintEntity>,
@@ -593,6 +595,20 @@ impl GridBuilder {
             poles: Vec::new(),
             pole_size:None,
         }
+    }
+
+    // The cluster search appends machines, belts and reservations before
+    // any poles are placed. Keep the ids of all previous entities stable.
+    pub(crate) fn placement_mark(&self) -> PlacementMark {
+        debug_assert!(self.poles.is_empty());
+        PlacementMark(self.next_id, self.unused_outlets.clone())
+    }
+
+    pub(crate) fn undo_placement(&mut self, mark: PlacementMark) {
+        self.occupied.retain(|_, id| *id < mark.0);
+        self.next_id = mark.0;
+        self.entities.truncate(mark.0 as usize - 1);
+        self.unused_outlets = mark.1;
     }
 
     pub(crate) fn reserve_unused_outlet(&mut self, x: i32, y: i32) {
