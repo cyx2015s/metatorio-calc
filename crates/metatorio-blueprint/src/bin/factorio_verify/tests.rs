@@ -41,7 +41,7 @@ fn generate_with(
     );
     let mut rt = Runtime::from_document(build_doc(&cfg));
     rt.install_context("demo".into(), store.clone());
-    let solve = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+    let solve = solve_case(&mut rt, &cfg).unwrap();
     let project = &rt.state.document.projects[0];
     let factory = &project.factories[0];
     let mut game = metatorio_runtime::solve::make_game_state(store, project);
@@ -66,6 +66,22 @@ fn generate_with(
         );
     }
     out
+}
+
+#[test]
+fn faces_red_pair_makes_cable_instead_of_recycling_green_circuits() {
+    let bp = generate_case("f15_");
+    let mut recipes: Vec<_> = bp.plan.branches.iter().map(|b| {
+        assert_eq!(b.machine, "assembling-machine-3");
+        b.recipe.as_str()
+    }).collect();
+    recipes.sort_unstable();
+    assert_eq!(recipes, ["advanced-circuit", "copper-cable"]);
+    // 0.2 circuits/s need 0.8 wire/s made from 0.4 copper plates/s.
+    for key in ["copper-plate", "electronic-circuit", "plastic-bar"] {
+        let (_, rate) = bp.plan.external_items.iter().find(|(k, _)| k == key).unwrap();
+        assert!((*rate - 0.4).abs() < 1e-8, "{key}: {rate}");
+    }
 }
 
 #[test]

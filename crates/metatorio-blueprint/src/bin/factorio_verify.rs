@@ -26,13 +26,13 @@ use metatorio_blueprint::{
     sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
-use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
+use metatorio_core::{DualVar, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
-    FactorySettings, FlowTarget, PlanningPreferences, ProjectDocument, ProjectSettings,
+    FactorySettings, FlowTarget, MechanicEntry, PlanningPreferences, ProjectDocument, ProjectSettings,
 };
-use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
+use metatorio_runtime::id::{ExternalInputId, FactoryId, MechanicId, ProjectId, TargetId};
 use metatorio_runtime::solve::Runtime;
 use metatorio_solver::LpSolver;
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ struct ScenarioConfig {
     modules: Vec<&'static str>,
     beacons: Vec<AutoBeaconPlan>,
     machine_prefs_override: Option<Vec<&'static str>>,
+    /// Exact (recipe, machine) columns for isolated layout experiments.
+    fixed_recipes: Vec<(&'static str, &'static str)>,
     belt_tier: BeltTier,
     stack_size: u32,
     keep_bus_straight: bool,
@@ -73,6 +75,7 @@ impl ScenarioConfig {
             modules: Vec::new(),
             beacons: Vec::new(),
             machine_prefs_override: None,
+            fixed_recipes: Vec::new(),
             belt_tier: BeltTier::Red,
             stack_size: 1,
             keep_bus_straight: false,
@@ -575,6 +578,64 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         c.belt_tier = BeltTier::Red;
         s.push(c);
     }
+
+    // Compact machine faces. Plain assemblers and chemical plants keep the
+    // number of machines predictable with neither beacons nor modules.
+    const ASSEMBLER: &str = "assembling-machine-3";
+    const CHEMICAL: &str = "chemical-plant";
+    let acid = ("sulfuric-acid", [25, 25]);
+    let oil = ("lubricant", [25, 25]);
+    let gas = ("petroleum-gas", [25, 25]);
+    let water = ("water", [15, 15]);
+    for (slug, machine, product, rate, intermediate, items, fluids) in [
+        ("f01_faces_processor_one", ASSEMBLER, "processing-unit", 0.125, None,
+            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
+        ("f02_faces_processor_two", ASSEMBLER, "processing-unit", 0.25, None,
+            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
+        ("f03_faces_processor_six", ASSEMBLER, "processing-unit", 0.75, None,
+            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
+        ("f04_faces_electric_engines", ASSEMBLER, "electric-engine-unit", 0.375, None,
+            vec!["engine-unit", "electronic-circuit"], vec![oil]),
+        ("f05_faces_battery_one", CHEMICAL, "battery", 0.25, None,
+            vec!["iron-plate", "copper-plate"], vec![acid]),
+        ("f06_faces_battery_four", CHEMICAL, "battery", 1., None,
+            vec!["iron-plate", "copper-plate"], vec![acid]),
+        ("f07_faces_sulfur_two", CHEMICAL, "sulfur", 4., None, vec![], vec![water, gas]),
+        ("f08_faces_sulfur_five", CHEMICAL, "sulfur", 10., None, vec![], vec![water, gas]),
+        ("f09_faces_plastic_three", CHEMICAL, "plastic-bar", 6., None, vec!["coal"], vec![gas]),
+        ("f10_faces_concrete", ASSEMBLER, "concrete", 5., None,
+            vec!["stone-brick", "iron-ore"], vec![water]),
+        ("f11_faces_refined", ASSEMBLER, "refined-concrete", 2.5, None,
+            vec!["concrete", "iron-stick", "steel-plate"], vec![water]),
+        // Two stages, with water on both stages or lubricant on just the last.
+        ("f12_faces_concrete_chain", ASSEMBLER, "refined-concrete", 1.25, Some("concrete"),
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water]),
+        ("f13_faces_engine_chain", ASSEMBLER, "electric-engine-unit", 0.25, Some("engine-unit"),
+            vec!["steel-plate", "iron-gear-wheel", "pipe", "electronic-circuit"], vec![oil]),
+        // Small direct-transfer controls and a shared circuit feed.
+        ("f14_faces_green_pair", ASSEMBLER, "electronic-circuit", 1.25, Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"], vec![]),
+        ("f15_faces_red_pair", ASSEMBLER, "advanced-circuit", 0.2, Some("copper-cable"),
+            vec!["electronic-circuit", "plastic-bar", "copper-plate"], vec![]),
+        ("f16_faces_processor_chain", ASSEMBLER, "processing-unit", 0.25, Some("advanced-circuit"),
+            vec!["electronic-circuit", "plastic-bar", "copper-cable"], vec![acid]),
+        ("f17_faces_green_three_to_two", ASSEMBLER, "electronic-circuit", 5., Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"], vec![]),
+        ("f18_faces_green_five_to_three", ASSEMBLER, "electronic-circuit", 7.5, Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"], vec![]),
+        ("f19_faces_inserter_pair", ASSEMBLER, "inserter", 2.5, Some("iron-gear-wheel"),
+            vec!["iron-plate", "electronic-circuit"], vec![]),
+        ("f20_faces_engine_single", ASSEMBLER, "engine-unit", 0.125, None,
+            vec!["steel-plate", "iron-gear-wheel", "pipe"], vec![]),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(product, rate)];
+        c.external_items = items;
+        c.external_fluids = fluids;
+        c.fixed_recipes = intermediate.into_iter().chain([product])
+            .map(|recipe| (recipe, machine)).collect();
+        s.push(c);
+    }
     s
 }
 
@@ -613,6 +674,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 
     let settings = ProjectSettings {
         all_accessible: true,
+        ignore_productivity: !cfg.fixed_recipes.is_empty(),
         quality_limit: Some(cfg.equipment_quality.to_string()),
         major_quality: cfg.equipment_quality.to_string(),
         solver: LpSolver::Highs,
@@ -707,7 +769,17 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         targets,
         target_expressions: Vec::new(),
         external_inputs,
-        mechanics: Vec::new(),
+        mechanics: cfg.fixed_recipes.iter().enumerate().map(|(i, &(recipe, machine))| {
+            MechanicEntry {
+                id: MechanicId(i as u64 + 1),
+                enabled: true,
+                mechanic: Mechanic::Recipe(RecipeMechanic {
+                    recipe: IdWithQuality::new(recipe, "normal"),
+                    machine: IdWithQuality::new(machine, cfg.equipment_quality),
+                    ..Default::default()
+                }),
+            }
+        }).collect(),
     };
 
     AppDocument {
@@ -721,6 +793,19 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
             universes: Vec::new(),
         }],
         ..AppDocument::default()
+    }
+}
+
+fn solve_case(
+    rt: &mut Runtime,
+    cfg: &ScenarioConfig,
+) -> Result<metatorio_runtime::solve::SolveResult, metatorio_runtime::RuntimeError> {
+    // Preferences do not restrict candidate recipes. For example, recycling
+    // a supplied green circuit could otherwise replace local wire production.
+    if cfg.fixed_recipes.is_empty() {
+        rt.auto_plan(ProjectId(1), FactoryId(2))
+    } else {
+        rt.solve_factory(ProjectId(1), FactoryId(2))
     }
 }
 
@@ -1992,10 +2077,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         let doc = build_doc(cfg);
         let mut rt = Runtime::from_document(doc);
         rt.install_context("demo".to_string(), store.clone());
-        let solve_res=match rt.auto_plan(ProjectId(1),FactoryId(2)){
+        let solve_res=match solve_case(&mut rt, cfg){
             Ok(result)=>result,
             Err(e)=>{
-                metrics.push(ScenarioMetrics::failed(cfg,0,format!("auto_plan failed: {e:?}")));
+                metrics.push(ScenarioMetrics::failed(cfg,0,format!("solve failed: {e:?}")));
                 continue;
             }
         };
