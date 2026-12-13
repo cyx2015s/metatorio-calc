@@ -110,6 +110,7 @@ pub struct FluidPortRegistry {
     pub(crate) pipe_sensor: Option<(f64, f64)>,
     recycler_drop_offset: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
+    item_stacks: HashMap<String, u32>,
     spoil_ticks: HashMap<String, u64>,
     spoil_results: HashMap<String, String>,
     cleanup_chest: bool,
@@ -258,12 +259,23 @@ impl FluidPortRegistry {
             }
         }
 
-        // Parse item `spoil_ticks` (for Gleba spoilage transit minimization!).
+        // A held stack is limited by the item prototype as well as inserter
+        // research. Include item subtypes, e.g. tools and equipment.
+        let mut item_stacks = HashMap::new();
         let mut spoil_ticks = HashMap::new();
         let mut spoil_results = HashMap::new();
-        for cat in ["item", "tool", "capsule", "ammo"] {
-            if let Some(table) = dump.get(cat).and_then(|v| v.as_object()) {
+        for &(cat, components) in metatorio_data::COMPONENT_LIST {
+            if !components.contains(&"ItemComponent") {
+                continue;
+            }
+            if let Some(table) = dump.get(cat).and_then(serde_json::Value::as_object) {
                 for (iname, iproto) in table {
+                    if let Some(size) = iproto["stack_size"].as_u64()
+                        && let Ok(size) = u32::try_from(size)
+                        && size > 0
+                    {
+                        item_stacks.insert(iname.clone(), size);
+                    }
                     if let Some(ticks) = iproto.get("spoil_ticks").and_then(|v| v.as_u64())
                         && ticks > 0
                     {
@@ -455,6 +467,7 @@ impl FluidPortRegistry {
             ports,
             port_boxes,
             recipe_stats,
+            item_stacks,
             spoil_ticks,
             spoil_results,
             cleanup_chest: dump.pointer("/container/steel-chest").is_some(),
@@ -532,6 +545,15 @@ impl FluidPortRegistry {
             return Some((preferred, reach));
         }
         (2..=width).find_map(|n| self.arm(n, preferred).map(|name| (name, n)))
+    }
+
+    pub(crate) fn hand_limit_for_item(&self, item: &str, requested: Option<u32>) -> Option<u32> {
+        let name = item.split_once('@').map_or(item, |(name, _)| name);
+        let requested = requested.filter(|&n| n > 0);
+        match self.item_stacks.get(name) {
+            Some(&size) => Some(requested.unwrap_or(size).min(size)),
+            None => requested,
+        }
     }
 
     pub(crate) fn arm_rate(&self, name: &str, tech: crate::TechBonuses) -> f64 {

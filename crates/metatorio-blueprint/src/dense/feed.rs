@@ -283,7 +283,7 @@ impl<'a> Strip<'a> {
 
 impl<'a> Batch<'a> {
     fn new(node: &'a Node, parts: &Parts<'a>, depth: i32) -> Option<Self> {
-        let [(_, rate)] = node.inputs.as_slice() else {
+        let [(item, rate)] = node.inputs.as_slice() else {
             return None;
         };
         if !node.fluid_inputs.is_empty()
@@ -294,8 +294,8 @@ impl<'a> Batch<'a> {
         }
         let n = node.machine_count as f64;
         let per_machine = node.outputs[0].1 / n;
-        let pickup = parts.hands(1, false, rate / n)?;
-        let drop = parts.hands(1, true, per_machine)?;
+        let pickup = parts.hands(1, false, item, rate / n)?;
+        let drop = parts.hands(1, true, &node.outputs[0].0, per_machine)?;
         if pickup.1 > depth || drop.1 > depth {
             return None;
         }

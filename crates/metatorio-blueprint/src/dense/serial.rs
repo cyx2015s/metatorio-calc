@@ -50,7 +50,7 @@ fn draw<'a>(
                     return None;
                 }
                 let load = rate / node.machine_count as f64;
-                let (name, n) = parts.hands(reach, output, load)?;
+                let (name, n) = parts.hands(reach, output, item, load)?;
                 if n > w - used[side] {
                     return None;
                 }

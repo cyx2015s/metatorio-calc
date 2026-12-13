@@ -165,7 +165,7 @@ fn dependencies(demand: &Demand, parts: &Parts<'_>) -> Option<Vec<Transfer>> {
                         return None;
                     }
                     for (i, j, count) in
-                        pack::allocation(a.machine_count, b.machine_count, *rate, parts)?
+                        pack::allocation(component, a.machine_count, b.machine_count, *rate, parts)?
                     {
                         edges.push(Transfer {
                             from: offset + i,
@@ -191,7 +191,8 @@ fn transfers<'a>(
     if edges.is_empty() {
         return Some(vec![]);
     }
-    let name = parts.hands(1, false, 0.)?.0;
+    // allocation() already checked reach and capacity for this hand.
+    let name = parts.options.inserter_name.as_str();
     let mut groups = vec![];
     for &Transfer {
         from: i,
@@ -248,6 +249,7 @@ struct Tap<'a> {
 
 fn taps<'a>(
     m: Machine<'a>,
+    item: &str,
     rate: f64,
     output: bool,
     parts: &Parts<'a>,
@@ -255,7 +257,7 @@ fn taps<'a>(
 ) -> Vec<Tap<'a>> {
     let mut taps = vec![];
     for reach in 1..=2 {
-        let Some((name, count)) = parts.hands(reach, output, rate) else {
+        let Some((name, count)) = parts.hands(reach, output, item, rate) else {
             continue;
         };
         let limit = parts.hand_limit(name, output, count, rate);
@@ -300,7 +302,11 @@ fn rails<'a>(
 ) -> Vec<Link<'a>> {
     if let [m] = machines
         && t.output
-        && t.rate > parts.speed / 2. + crate::boundary::EPS
+        // Even below half-belt speed, a small inventory stack can
+        // require more unloading arms than will fit on one face.
+        && (t.rate > parts.speed / 2. + crate::boundary::EPS
+            || parts.hands(1, true, t.item, t.rate)
+                .is_some_and(|(_, n)| n > m.node.footprint.1))
     {
         return opposed_drops(t, *m, parts, base);
     }
@@ -315,6 +321,7 @@ fn rails<'a>(
         if let Some((_, r)) = ports.iter().find(|(k, _)| k == t.item) {
             sets.push(taps(
                 m,
+                t.item,
                 if machines.len() == 1 {
                     t.rate
                 } else {
@@ -577,7 +584,7 @@ fn opposed_drops<'a>(
     base: Bounds,
 ) -> Vec<Link<'a>> {
     let rate = t.rate / 2.;
-    let Some((name, count)) = parts.hands(1, true, rate) else {
+    let Some((name, count)) = parts.hands(1, true, t.item, rate) else {
         return vec![];
     };
     let limit = parts.hand_limit(name, true, count, rate);
@@ -1168,6 +1175,45 @@ mod tests {
     }
 
     #[test]
+    fn small_item_stack_can_exhaust_arm_sites_before_lane_capacity() {
+        let mut options = crate::LayoutOptions::default();
+        options.tech_bonuses.inserter_stack_size_bonus = 2;
+        options.belt_tier = crate::BeltTier::Blue;
+        let (store, ports) = &*DATA;
+        let (factory, solve) = scenario("assembling-machine-3", &[("copper-cable", 1.)]);
+        let mut d =
+            super::super::demand::extract(&factory, &solve, store, ports, &Default::default())
+                .unwrap();
+        let parts = Parts {
+            options: &options,
+            ports,
+            speed: 45.,
+        };
+        d.nodes[0].footprint = (9, 9);
+        d.nodes[0].outputs = vec![("light-armor".into(), 20.)];
+        let m = Machine {
+            node: &d.nodes[0],
+            at: (0, 0),
+        };
+        let base = Bounds {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        };
+        let t = Terminal {
+            item: "light-armor",
+            rate: 20.,
+            output: true,
+            y: 0,
+        };
+        let links = rails(t, &[m], &parts, base);
+        assert!(links.iter().any(|link| link.arms.len() == 10
+            && link.arms.iter().any(|a| a.pickup == South)
+            && link.arms.iter().any(|a| a.pickup == North)));
+    }
+
+    #[test]
     fn many_ingredients_share_the_perimeter_with_power() {
         let mut options = crate::LayoutOptions::default();
         options.tech_bonuses.inserter_stack_size_bonus = 2;
@@ -1207,7 +1253,12 @@ mod tests {
         };
         for side in SIDES {
             for output in [false, true] {
-                let choices = taps(a, 1., output, &parts, &[a]);
+                let item = if output {
+                    &a.node.outputs[0].0
+                } else {
+                    &a.node.inputs[0].0
+                };
+                let choices = taps(a, item, 1., output, &parts, &[a]);
                 let arm = choices
                     .iter()
                     .find(|t| t.tile == step((5, 5), side, 3))

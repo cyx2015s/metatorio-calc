@@ -69,7 +69,13 @@ impl<'a> Parts<'a> {
             .then_some(stack)
     }
 
-    pub(super) fn hands(&self, reach: i32, unload: bool, rate: f64) -> Option<(&'a str, i32)> {
+    pub(super) fn hands(
+        &self,
+        reach: i32,
+        unload: bool,
+        item: &str,
+        rate: f64,
+    ) -> Option<(&'a str, i32)> {
         let o = self.options;
         let name = if reach == 2 {
             &o.long_inserter_name
@@ -83,7 +89,8 @@ impl<'a> Parts<'a> {
         {
             return None;
         }
-        let cap = self.ports.arm_rate(name, o.tech_bonuses);
+        let limit = self.ports.hand_limit_for_item(item, None);
+        let cap = self.ports.arm_rate_with_limit(name, o.tech_bonuses, limit);
         (cap > 0.).then(|| (name.as_str(), ((rate - EPS) / cap).ceil().max(1.) as i32))
     }
 }
@@ -121,7 +128,7 @@ fn load<'a>(
             return None;
         }
         let rate = port.rate / face.row.x.len() as f64;
-        let (name, n) = parts.hands(reach, port.output, rate)?;
+        let (name, n) = parts.hands(reach, port.output, port.item, rate)?;
         let hand_limit = parts.hand_limit(name, port.output, n, rate);
         if n > w - used {
             return None;
@@ -280,6 +287,7 @@ impl<'a> Design<'a> {
 // intervals. A 3:2 ratio needs four transfers, not six all-to-all links.
 // Record how many physical arm sites each pair needs *before* placement.
 pub(super) fn allocation(
+    item: &str,
     m: usize,
     n: usize,
     rate: f64,
@@ -290,7 +298,7 @@ pub(super) fn allocation(
     while i < m && j < n {
         let end = ((i + 1) * n).min((j + 1) * m);
         let units = end - (i * n).max(j * m);
-        let (_, count) = parts.hands(1, false, rate * units as f64 / (m * n) as f64)?;
+        let (_, count) = parts.hands(1, false, item, rate * units as f64 / (m * n) as f64)?;
         edges.push((i, j, count));
         if end == (i + 1) * n {
             i += 1
@@ -307,7 +315,13 @@ fn contacts(rows: &[Row<'_>], parts: &Parts<'_>) -> Option<Vec<(usize, usize, us
     for (stage, pair) in rows.windows(2).enumerate() {
         let (from, to) = (&pair[0], &pair[1]);
         let rate = from.node.outputs[0].1 * from.share;
-        for (i, j, count) in allocation(from.x.len(), to.x.len(), rate, parts)? {
+        for (i, j, count) in allocation(
+            &from.node.outputs[0].0,
+            from.x.len(),
+            to.x.len(),
+            rate,
+            parts,
+        )? {
             edges.push((stage, i, j, count));
         }
     }
@@ -741,5 +755,34 @@ pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dense::demand::tests::DATA;
+
+    #[test]
+    fn one_item_per_stack_needs_more_arms_even_with_capacity_research() {
+        let mut options = LayoutOptions::default();
+        options.tech_bonuses.inserter_stack_size_bonus = 2;
+        let parts = Parts {
+            options: &options,
+            ports: &DATA.1,
+            speed: 45.,
+        };
+        let arms = |item| parts.hands(1, false, item, 5.).unwrap().1;
+        assert_eq!(arms("iron-plate"), 1);
+        assert!(arms("light-armor@rare") >= 2);
+        assert_eq!(
+            parts.ports.hand_limit_for_item("light-armor", Some(12)),
+            Some(1)
+        );
+        assert_eq!(
+            parts.ports.hand_limit_for_item("iron-plate", Some(2)),
+            Some(2)
+        );
+        assert!(allocation("light-armor", 1, 1, 5., &parts).unwrap()[0].2 >= 2);
     }
 }

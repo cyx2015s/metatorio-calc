@@ -24,7 +24,7 @@ impl Stage<'_> {
         parts: &Parts<'_>,
         belt: i32,
         unload: bool,
-        rate: f64,
+        material: &Material,
         used: &mut i32,
     ) -> Option<(i32, i32)> {
         let (w, h) = self.node.footprint;
@@ -34,8 +34,8 @@ impl Stage<'_> {
         if reach > h || !(1..=2).contains(&reach) {
             return None;
         }
-        let rate = rate / self.node.machine_count as f64;
-        let (name, count) = parts.hands(reach, unload, rate)?;
+        let rate = material.1 / self.node.machine_count as f64;
+        let (name, count) = parts.hands(reach, unload, &material.0, rate)?;
         if count > w - *used {
             return None;
         }
@@ -79,7 +79,7 @@ impl Bridge<'_> {
         // passes under the direct arm. A long arm can span three free rows,
         // picking from the last producer tile and dropping on the first sink.
         if u.node.inputs.len() == 3 {
-            let (hand, count) = parts.hands(2, false, rate)?;
+            let (hand, count) = parts.hands(2, false, &u.node.outputs[0].0, rate)?;
             if count > self.width {
                 return None;
             }
@@ -93,8 +93,8 @@ impl Bridge<'_> {
 
         let mut inner = 0;
         let mut drops = 0;
-        let (first, _) = u.arms(a, parts, y, true, rate, &mut drops)?;
-        let (_, last) = l.arms(a, parts, y, false, rate, &mut inner)?;
+        let (first, _) = u.arms(a, parts, y, true, &u.node.outputs[0], &mut drops)?;
+        let (_, last) = l.arms(a, parts, y, false, &u.node.outputs[0], &mut inner)?;
         // A second arm can depend on a later producer even when the
         // rightmost pickup can reach every source. Require enough complete
         // source shares upstream of the first pickup at each machine.
@@ -149,7 +149,7 @@ impl Bridge<'_> {
         let mut inner = self.transfer(&mut a, parts, middle)?;
 
         let mut external = |stage: &Stage<'_>, item: &Material, y, output, used: &mut i32| {
-            let (first, last) = stage.arms(&mut a, parts, y, output, item.1, used)?;
+            let (first, last) = stage.arms(&mut a, parts, y, output, item, used)?;
             let span = if output { first..width } else { 0..last + 1 };
             for x in span {
                 a.grid.place_belt_spec(&spec, x, y, East).ok()?;

@@ -164,7 +164,7 @@ pub(super) fn audit(
                 let stack = ports.arm_delivery_stack(
                     &arm.name,
                     options.tech_bonuses,
-                    arm.override_stack_size,
+                    ports.hand_limit_for_item(item, arm.override_stack_size),
                 );
                 if stack < options.belt_stack_size {
                     return Err(format!(
@@ -187,7 +187,7 @@ pub(super) fn audit(
                         ports.arm_rate_with_limit(
                             &e.name,
                             options.tech_bonuses,
-                            e.override_stack_size,
+                            ports.hand_limit_for_item(item, e.override_stack_size),
                         ),
                         false,
                     )
