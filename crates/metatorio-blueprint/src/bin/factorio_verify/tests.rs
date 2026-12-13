@@ -614,7 +614,7 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
     assert_eq!((budget.input_ports, budget.output_ports), (2, 2));
     assert_eq!(r.total_machines, 230);
     let (x0, y0, x1, y1) = r.bounding_box;
-    assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= 4510);
+    assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= 4400);
     let ports = r.production_ports(&bp.plan, 0).unwrap();
     for port in ports {
         assert_eq!(port.x, if port.output { x1 } else { x0 });
@@ -626,11 +626,11 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
     }
     // Leave the declared ports and production rows intact. The verifier
     // must still detect a cut to either side of the production rectangle.
-    let start = r.branch_layouts.iter().map(|b| b.x_start).min().unwrap();
+    let middle = f64::from(x0 + x1 + 1) / 2.;
     for inlet in [true, false] {
         let mut broken = bp.blueprint.clone();
         let i = broken.entities.iter().position(|e|
-            e.name == spec.splitter_name && (e.position.x < start as f64) == inlet
+            e.name == spec.splitter_name && (e.position.x < middle) == inlet
         ).unwrap();
         broken.entities.remove(i);
         let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
@@ -671,6 +671,102 @@ fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
     broken.entities.retain(|e| e.entity_number != arms[0]);
     let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
     assert!(!v.passed && v.item_transport_errors.iter().any(|e| e.contains("dense:")));
+}
+
+#[test]
+fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("s15_", 1., |o| options = o.clone());
+    let r = &bp.layout_report;
+    let (x, y, right, bottom) = r.bounding_box;
+    assert!(r.dense && (right - x + 1) * (bottom - y + 1) <= 900);
+    let cables: Vec<_> = r.branch_layouts.iter().filter(|b| b.recipe == "copper-cable").collect();
+    assert!(cables.iter().any(|b| b.x_start != cables[0].x_start));
+    let spec = options.effective_belt_spec();
+    // The two mouths of a vertical tunnel bracket an occupied machine span.
+    let mouths: Vec<_> = bp.blueprint.entities.iter().filter(|e| e.name == spec.underground_name)
+        .map(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32)).collect();
+    assert!(cables.iter().any(|b| {
+        let (top, bottom) = b.machine_rows.unwrap();
+        (b.x_start..=b.x_end).any(|x|
+            mouths.contains(&(x, top - 1)) && mouths.contains(&(x, bottom + 1)))
+    }));
+    assert_eq!(bp.blueprint_string, generate_case("s15_").blueprint_string);
+}
+
+#[test]
+fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_tracks() {
+    let (store, meta) = data();
+    for (slug, machines, ports, max_area) in [
+        ("d14_", 11, 3, 264), ("d17_", 4, 3, 108),
+        ("d18_", 3, 2, 72), ("d19_", 4, 4, 108),
+    ] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        let r = &bp.layout_report;
+        let (x, y, right, bottom) = r.bounding_box;
+        assert!(r.dense && (right - x + 1) * (bottom - y + 1) <= max_area, "{slug}");
+        assert_eq!(r.total_machines, machines, "{slug}");
+        let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+        assert!(budget.is_minimal() && budget.actual_belts == ports, "{slug} {budget:?}");
+        assert!(!budget.items.iter().any(|b| b.item == "iron-gear-wheel"));
+        for pair in r.branch_layouts.windows(2) {
+            assert_eq!(pair[0].machine_rows, pair[1].machine_rows);
+            assert_eq!(pair[0].x_end + 1, pair[1].x_start);
+        }
+        if slug == "d14_" {
+            let lanes = r.production_ports(&bp.plan, 0).unwrap();
+            assert!(lanes.iter().any(|p| p.output && lanes.iter().any(|q| !q.output && p.y == q.y)));
+            let mut broken = bp.blueprint.clone();
+            let belt = options.effective_belt_spec().belt_name;
+            // Cut only the local gear belt, leaving every external tile intact.
+            let local_y = broken.entities.iter().filter(|e| e.name == belt)
+                .map(|e| e.position.y.floor() as i32)
+                .find(|&v| !lanes.iter().any(|p| p.y == v)).unwrap();
+            let before = broken.entities.len();
+            broken.entities.retain(|e| e.name != belt || e.position.y.floor() as i32 != local_y);
+            assert!(broken.entities.len() < before);
+            assert!(!metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta).passed);
+        }
+    }
+}
+
+#[test]
+fn dense_rounded_furnaces_do_not_take_the_last_assembler_share() {
+    let bp = generate_case("d11_");
+    let r = &bp.layout_report;
+    let rows = &r.branch_layouts;
+    assert!(r.dense && rows.len() == 3);
+    let furnace = rows.iter().find(|b| b.recipe == "steel-plate").unwrap();
+    assert!(furnace.exact_machines < furnace.machine_count as f64);
+    for b in rows.iter().filter(|b| b.recipe != "steel-plate") {
+        assert_eq!(b.machine_rows, furnace.machine_rows);
+        assert!(b.x_end < furnace.x_start);
+    }
+}
+
+#[test]
+fn dense_full_side_uses_a_spare_drop_site_at_the_end_of_the_row() {
+    use metatorio_blueprint::schema::Direction;
+    let bp = generate_case("d16_");
+    let r = &bp.layout_report;
+    let (left, top, right, bottom) = r.bounding_box;
+    assert!(r.dense && (right - left + 1) * (bottom - top + 1) <= 198);
+    let mut drops = 0;
+    let output = r.production_ports(&bp.plan, 0).unwrap().into_iter().find(|p| p.output).unwrap();
+    assert!((output.rate - 60.).abs() < 1e-8);
+    for e in &bp.blueprint.entities {
+        if e.name.ends_with("inserter") && e.position.x >= (right - 2) as f64 {
+            let dy = if e.name == "long-handed-inserter" { 2 } else { 1 };
+            let y = e.position.y.floor() as i32;
+            if e.direction == Some(Direction::North.as_u8()) && y + dy == output.y
+                || e.direction == Some(Direction::South.as_u8()) && y - dy == output.y
+            {
+                drops += 1;
+            }
+        }
+    }
+    assert!(drops >= 4);
 }
 
 #[test]

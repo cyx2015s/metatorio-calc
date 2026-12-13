@@ -3,9 +3,11 @@
 mod bins;
 mod contact;
 mod demand;
+mod inset;
 mod manifold;
 mod pack;
 mod power;
+mod serial;
 
 use crate::{
     Blueprint, BusPlan, BusTrack, FluidPortRegistry, GeneratedBlueprint, LayoutOptions,
@@ -39,23 +41,16 @@ fn quality(value: &str) -> Option<String> {
 fn emit(
     name: &str,
     demand: &Demand,
-    design: Design<'_>,
+    design: &Design<'_>,
     options: &LayoutOptions,
-    max_area: i64,
-) -> Result<Option<Candidate>, String> {
+    inputs: &manifold::Side<'_>,
+    outputs: &manifold::Side<'_>,
+    fit: inset::Fit,
+) -> Result<Candidate, String> {
     let spec = options.effective_belt_spec();
-    let side =
-        |output| manifold::Side::plan(&design.belts, spec.items_per_sec, output, design.width);
-    let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-        return Ok(None);
-    };
     let left = inputs.width;
-    let right = left + design.width;
-    let width = right + outputs.width;
-    if i64::from(width) * i64::from(design.height) > max_area {
-        return Ok(None);
-    }
-
+    let width = fit.width;
+    let right = width - outputs.width;
     let mut plan = BusPlan {
         name: name.to_owned(),
         branches: vec![],
@@ -80,7 +75,7 @@ fn emit(
     };
     let mut grid = GridBuilder::new();
     let mut machines = Vec::new();
-    for row in design.rows {
+    for (row, dx) in design.rows.iter().zip(fit.rows) {
         let n = row.node;
         let (w, h) = n.footprint;
         let inventory = if n.is_furnace {
@@ -91,7 +86,7 @@ fn emit(
         let modules = build_module_insert_plans(&n.machine_modules, inventory);
         for &x in &row.x {
             let id = grid
-                .place_rect(&n.machine, left + x, row.y, w, h, None, |e| {
+                .place_rect(&n.machine, dx + x, row.y, w, h, None, |e| {
                     e.quality = quality(&n.machine_quality);
                     e.recipe = Some(n.recipe.clone());
                     e.recipe_quality = quality(&n.recipe_quality);
@@ -112,8 +107,8 @@ fn emit(
             machine_count: b.machine_count,
             exact_machines: b.exact_machines,
             beacon_count: 0,
-            x_start: left + row.x[0],
-            x_end: left + row.x.last().unwrap() + w - 1,
+            x_start: dx + row.x[0],
+            x_end: dx + row.x.last().unwrap() + w - 1,
             rotated: false,
             machine_rows: Some((row.y, row.y + h - 1)),
             is_double_row: false,
@@ -121,10 +116,10 @@ fn emit(
         });
         plan.branches.push(b);
     }
-    for hand in design.arms {
+    for (hand, dx) in design.arms.iter().zip(fit.arms) {
         grid.place_rect(
             hand.name,
-            left + hand.x,
+            dx + hand.x,
             hand.y,
             1,
             1,
@@ -135,22 +130,24 @@ fn emit(
         )
         .map_err(|e| e.to_string())?;
     }
-    for (p, y) in design.belts {
-        let run = if p.output {
-            left + p.tip..right
-        } else {
-            left..left + p.tip + 1
-        };
+    for (&(p, y), tip) in design.belts.iter().zip(fit.tips) {
+        let run = if p.output { tip..right } else { left..tip + 1 };
         for x in run {
             grid.place_belt_spec(&spec, x, y, Direction::East)
                 .map_err(|e| e.to_string())?;
         }
     }
+    for &(first, last, y) in &design.internal {
+        for x in first..=last {
+            grid.place_belt_spec(&spec, x, y, Direction::East)
+                .map_err(|e| e.to_string())?;
+        }
+    }
     inputs
-        .place(&mut grid, &spec, left)
+        .route(&mut grid, &spec, left, &fit.tunnels)
         .map_err(|e| e.to_string())?;
     outputs
-        .place(&mut grid, &spec, right)
+        .route(&mut grid, &spec, right, &fit.tunnels)
         .map_err(|e| e.to_string())?;
     for (i, (p, y)) in inputs.terminals().chain(outputs.terminals()).enumerate() {
         let direction = Direction::East.as_u8();
@@ -206,11 +203,11 @@ fn emit(
         bottom = bottom.max(y + ph - 1);
     }
     report.bounding_box = (0, top, width - 1, bottom);
-    Ok(Some(Candidate {
+    Ok(Candidate {
         blueprint,
         plan,
         layout: report,
-    }))
+    })
 }
 
 /// Request only the compact kernel, with no implicit bus fallback. This is
@@ -254,35 +251,61 @@ pub fn build(
         include_port_labels: false,
         ..options.clone()
     };
+    let spec = clean.effective_belt_spec();
     pack::search(&demand, &parts, |shape| {
-        let limit = best.as_ref().map_or(200_000, |(b, _)| b.layout.area());
-        if i64::from(shape.width) * i64::from(shape.height) > limit {
-            return;
-        }
-        let c = match emit(&factory.name, &demand, shape, &clean, limit) {
-            Ok(Some(c)) => c,
-            Ok(None) => return,
-            Err(e) => {
-                reason = e;
-                return;
-            }
+        let area = |width| i64::from(width) * i64::from(shape.height);
+        let limit = |best: &Option<(Candidate, crate::VerificationReport)>| {
+            best.as_ref()
+                .map_or(200_000, |(b, _)| b.layout.area().min(200_000))
         };
-        if best
-            .as_ref()
-            .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
-        {
+        if area(shape.width) > limit(&best) {
             return;
         }
-        if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
-            reason = "进出带未满足最少接口要求".into();
+        let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+        let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+            return;
+        };
+        if area(inputs.width + outputs.width) > limit(&best) {
             return;
         }
-        let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
-        if !v.passed {
-            reason = format!("紧凑布局未通过校验 {v:?}");
-            return;
+        let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+        let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+        for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+            if area(fit.width) > limit(&best) {
+                continue;
+            }
+            let c = match emit(
+                &factory.name,
+                &demand,
+                &shape,
+                &clean,
+                &inputs,
+                &outputs,
+                fit,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    reason = e;
+                    continue;
+                }
+            };
+            if best
+                .as_ref()
+                .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
+            {
+                continue;
+            }
+            if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
+                reason = "进出带未满足最少接口要求".into();
+                continue;
+            }
+            let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
+            if !v.passed {
+                reason = format!("紧凑布局未通过校验 {v:?}");
+                continue;
+            }
+            best = Some((c, v));
         }
-        best = Some((c, v));
     });
     let (
         Candidate {
@@ -356,7 +379,19 @@ mod tests {
         pack::search(&demand, &parts, |design| {
             if design.rows.len() == 1 && !found {
                 assert_eq!(design.width, 30);
-                let Ok(Some(c)) = emit("flush", &demand, design, &options, 240) else {
+                let side = |output| {
+                    manifold::Side::plan(&design.belts, parts.speed, output, design.width).unwrap()
+                };
+                let fit = inset::Fit::separate(&design, 0, 0);
+                let Ok(c) = emit(
+                    "flush",
+                    &demand,
+                    &design,
+                    &options,
+                    &side(false),
+                    &side(true),
+                    fit,
+                ) else {
                     return;
                 };
                 if c.layout.bounding_box == (0, 0, 29, 7) {

@@ -561,6 +561,20 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         c.belt_tier = tier;
         s.push(c);
     }
+    // Local intermediates. These exercise an ingredient at several stages,
+    // a three-stage chain, and one gear source shared by two final products.
+    for (slug, targets, inputs) in [
+        ("d17_dense_inserter_gears", vec![("inserter", 5.)], vec!["iron-plate", "electronic-circuit"]),
+        ("d18_dense_undergrounds", vec![("underground-belt", 2.)], vec!["iron-plate"]),
+        ("d19_dense_logistics", vec![("inserter", 2.5), ("transport-belt", 5.)], vec!["iron-plate", "electronic-circuit"]),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = targets;
+        c.external_items = inputs;
+        c.machine_prefs_override = Some(vec!["assembling-machine-3"]);
+        c.belt_tier = BeltTier::Red;
+        s.push(c);
+    }
     s
 }
 

@@ -26,6 +26,9 @@ pub(super) struct Row<'a> {
 }
 
 pub(super) struct Arm<'a> {
+    // A direct transfer has no belt. Other arms follow their production
+    // row when a neighbouring row sharing the belt moves horizontally.
+    pub tap: Option<usize>,
     pub name: &'a str,
     pub hand_limit: Option<u32>,
     pub pickup: Direction,
@@ -36,7 +39,9 @@ pub(super) struct Arm<'a> {
 #[derive(Default)]
 pub(super) struct Design<'a> {
     pub rows: Vec<Row<'a>>,
+    pub blocks: Vec<std::ops::Range<usize>>,
     pub belts: Vec<(Port<'a>, i32)>,
+    pub internal: Vec<(i32, i32, i32)>,
     pub arms: Vec<Arm<'a>>,
     pub width: i32,
     pub height: i32,
@@ -49,7 +54,22 @@ pub(super) struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
-    fn hands(&self, reach: i32, unload: bool, rate: f64) -> Option<(&'a str, i32)> {
+    pub(super) fn hand_limit(&self, name: &str, output: bool, n: i32, rate: f64) -> Option<u32> {
+        // A stack inserter waits for a full hand. On slow outputs unload
+        // one belt stack at a time if that still meets the arm budget.
+        let stack = self.options.belt_stack_size;
+        (output
+            && stack > 1
+            && self
+                .ports
+                .arm_rate_with_limit(name, self.options.tech_bonuses, Some(stack))
+                * f64::from(n)
+                + EPS
+                >= rate)
+            .then_some(stack)
+    }
+
+    pub(super) fn hands(&self, reach: i32, unload: bool, rate: f64) -> Option<(&'a str, i32)> {
         let o = self.options;
         let name = if reach == 2 {
             &o.long_inserter_name
@@ -93,6 +113,7 @@ fn load<'a>(
 ) -> Option<()> {
     let (w, h) = face.row.node.footprint;
     let mut used = 0;
+    let mut saturated = None;
     for i in 0..face.ports.len() {
         let port = face.ports[if order { face.ports.len() - 1 - i } else { i }];
         let reach = i as i32 + 1;
@@ -101,18 +122,7 @@ fn load<'a>(
         }
         let rate = port.rate / face.row.x.len() as f64;
         let (name, n) = parts.hands(reach, port.output, rate)?;
-        // A stack inserter waits for a full hand. On slow outputs unload
-        // one belt stack at a time if that still meets the arm budget.
-        let stack = parts.options.belt_stack_size;
-        let hand_limit = (port.output
-            && stack > 1
-            && parts
-                .ports
-                .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(stack))
-                * f64::from(n)
-                + EPS
-                >= rate)
-            .then_some(stack);
+        let hand_limit = parts.hand_limit(name, port.output, n, rate);
         if n > w - used {
             return None;
         }
@@ -123,6 +133,9 @@ fn load<'a>(
         };
         let j = if above { i } else { belts.len() - 1 - i };
         let tap = &mut belts[j];
+        if port.output && port.rate * 2. + EPS >= parts.speed {
+            saturated = Some((name, hand_limit, pickup, j));
+        }
         for &x in &face.row.x {
             for k in used..used + n {
                 let x = x + (k + offset) % w;
@@ -132,6 +145,7 @@ fn load<'a>(
                     tap.tip.max(x)
                 };
                 hands.push(Arm {
+                    tap: Some(j),
                     name,
                     hand_limit,
                     pickup,
@@ -141,6 +155,22 @@ fn load<'a>(
             }
         }
         used += n;
+    }
+    // At a saturated belt side, the last machine must fill the gaps
+    // between upstream batches. Use a spare drop site if one exists.
+    if used < w
+        && let Some((name, hand_limit, pickup, j)) = saturated
+    {
+        let x = *face.row.x.iter().max()? + (used + offset) % w;
+        belts[j].tip = belts[j].tip.min(x);
+        hands.push(Arm {
+            tap: Some(j),
+            name,
+            hand_limit,
+            pickup,
+            x,
+            y,
+        });
     }
     Some(())
 }
@@ -229,6 +259,7 @@ impl<'a> Design<'a> {
     ) -> Option<()> {
         let s = seam(a, b, parts, offset)?;
         let first = self.height + i32::from(a.is_some_and(|f| !f.ports.is_empty()));
+        let start = self.belts.len();
         self.belts.extend(
             s.belts
                 .into_iter()
@@ -236,6 +267,7 @@ impl<'a> Design<'a> {
                 .map(|(i, p)| (p, first + i as i32)),
         );
         for mut hand in s.arms {
+            hand.tap = hand.tap.map(|i| start + i);
             hand.y += self.height;
             self.arms.push(hand);
         }
@@ -450,6 +482,7 @@ fn append<'a>(
             let right = (a.x[i] + a.node.footprint.0).min(b.x[j] + b.node.footprint.0);
             for k in 0..count {
                 design.arms.push(Arm {
+                    tap: None,
                     name: &parts.options.inserter_name,
                     hand_limit: None,
                     x: left + (k + offset) % (right - left),
@@ -467,6 +500,9 @@ fn append<'a>(
                 row.x.reverse();
             }
         }
+        design
+            .blocks
+            .push(design.rows.len()..design.rows.len() + rows.len());
         design.rows.extend(rows);
         prev = Some(last);
     }
@@ -655,6 +691,7 @@ fn independent<'a>(
 }
 
 pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut(Design<'a>)) {
+    super::serial::search(d, parts, &mut visit);
     if d.outputs.len() > 1 {
         independent(d, parts, false, &mut visit);
         // A fully occupied arm face can leave no site for a pole. Also

@@ -120,9 +120,10 @@ impl<'a> Side<'a> {
             // Two columns for the spine, one underground mouth on either side.
             group.column = 4 * slot as i32;
         }
-        // An isolated spine can tunnel vertically below a through belt.
-        // This removes the horizontal tunnel mouths on both margins.
-        if ends.len() == 1 {
+        // Tunnel longitudinally under transverse links. This lets
+        // adjacent input spines sit two tiles apart. Opposite-facing
+        // collectors need clearance at unused splitter outlets.
+        if ends.len() == 1 || (!output && !ends.is_empty()) {
             let mut width = 0;
             let mut compact = true;
             for g in groups.iter_mut().filter(|g| g.rows.len() > 1) {
@@ -131,7 +132,8 @@ impl<'a> Side<'a> {
                         && g.rows.binary_search(&y).is_err()
                 };
                 let top = g.first();
-                let turned = g.paired.is_none()
+                let turned = ends.len() == 1
+                    && g.paired.is_none()
                     && top >= 2
                     && !belts
                         .iter()
@@ -141,20 +143,29 @@ impl<'a> Side<'a> {
                     .filter(|(p, y)| g.spans(*y) && blocked(p, *y))
                     .map(|(_, y)| *y)
                     .collect();
-                if !crossings.is_empty()
-                    && (g.rows.len() != 2
-                        || crossings[0] < top + 3
-                        || *crossings.last()? > g.last() - 2
-                        || crossings.windows(2).any(|w| w[1] - w[0] < 3))
+                if crossings.windows(2).any(|w| w[1] - w[0] < 3)
+                    || crossings.iter().any(|&y| {
+                        let i = g.rows.partition_point(|&v| v < y);
+                        let start = if i == 1 {
+                            top + if turned { 1 } else { 2 }
+                        } else {
+                            g.rows[i - 1] + if g.paired.is_some() { 3 } else { 1 }
+                        };
+                        let end = g.rows[i] - i32::from(i + 1 < g.rows.len() || g.paired.is_some());
+                        y - 1 < start || y + 1 >= end
+                    })
                 {
                     compact = false;
                     break;
                 }
                 g.turned = turned;
                 g.crossings = crossings;
-                width = width.max(if turned { 2 } else { 3 });
+                width = width.max(g.column / 2 + if turned { 2 } else { 3 });
             }
             if compact {
+                for g in &mut groups {
+                    g.column /= 2;
+                }
                 return Some(Self {
                     groups,
                     width,
@@ -209,13 +220,34 @@ impl<'a> Side<'a> {
         spec: &BeltSpec,
         edge: i32,
     ) -> Result<(), LayoutError> {
+        self.route(grid, spec, edge, &Default::default())
+    }
+
+    pub fn route(
+        &self,
+        grid: &mut GridBuilder,
+        spec: &BeltSpec,
+        edge: i32,
+        tunnels: &super::inset::Tunnels,
+    ) -> Result<(), LayoutError> {
         let x = |u: i32| if self.output { edge + u } else { edge - 1 - u };
         let vertical = if self.output { North } else { South };
-        let belt =
-            |grid: &mut GridBuilder, u, y, dir: Direction| grid.place_belt_spec(spec, x(u), y, dir);
+        let belt = |grid: &mut GridBuilder, u, y, dir: Direction| {
+            let x = x(u);
+            match tunnels.get(&(x, y)) {
+                Some(Some(io)) => grid.place_underground_spec(spec, x, y, dir, io).map(|_| ()),
+                Some(None) => Ok(()),
+                None => grid.place_belt_spec(spec, x, y, dir).map(|_| ()),
+            }
+        };
         let run = |grid: &mut GridBuilder, y, mut u, stop| -> Result<(), LayoutError> {
             while u < stop {
-                if u + 4 <= stop && self.groups.iter().any(|g| g.column == u + 1 && g.spans(y)) {
+                if u + 4 <= stop
+                    && self
+                        .groups
+                        .iter()
+                        .any(|g| g.column == u + 1 && g.crossings.is_empty() && g.spans(y))
+                {
                     let (entry, exit) = if self.output { (u, u + 3) } else { (u + 3, u) };
                     grid.place_underground_spec(spec, x(entry), y, East, "input")?;
                     grid.place_underground_spec(spec, x(exit), y, East, "output")?;
@@ -237,6 +269,25 @@ impl<'a> Side<'a> {
             for &y in &g.rows {
                 run(grid, y, 0, c)?;
             }
+            let segment =
+                |grid: &mut GridBuilder, u, mut start, end, dir| -> Result<(), LayoutError> {
+                    for &y in &g.crossings {
+                        if y < start || y >= end {
+                            continue;
+                        }
+                        for row in start..y - 1 {
+                            belt(grid, u, row, dir)?;
+                        }
+                        let dy = if dir == North { -1 } else { 1 };
+                        grid.place_underground_spec(spec, x(u), y - dy, dir, "input")?;
+                        grid.place_underground_spec(spec, x(u), y + dy, dir, "output")?;
+                        start = y + 2;
+                    }
+                    for row in start..end {
+                        belt(grid, u, row, dir)?;
+                    }
+                    Ok(())
+                };
             // When a first tap consumes more than half of the inlet,
             // a fair split would leave it short until a whole trunk backs up.
             let priority = |e: &mut crate::schema::BlueprintEntity| {
@@ -296,12 +347,14 @@ impl<'a> Side<'a> {
                 grid.place_rect(&spec.splitter_name, x(c), mid, 1, 2, Some(East), |_| {})?;
                 belt(grid, c, end, East)?;
                 belt(grid, c, end - 1, if self.output { East } else { North })?;
-                for row in y0 + 2..mid - 1 {
-                    belt(grid, c, row, vertical)?;
-                }
-                for row in mid + 3..end - 1 {
-                    belt(grid, c, row, if self.output { South } else { North })?;
-                }
+                segment(grid, c, y0 + 2, mid - 1, vertical)?;
+                segment(
+                    grid,
+                    c,
+                    mid + 3,
+                    end - 1,
+                    if self.output { South } else { North },
+                )?;
                 for (y, dy, toward) in [(mid, -1, North), (mid + 1, 1, South)] {
                     let away = if dy < 0 { South } else { North };
                     belt(
@@ -321,9 +374,7 @@ impl<'a> Side<'a> {
                 continue;
             }
             for &y in &g.rows[1..g.rows.len() - 1] {
-                for row in start..y - 1 {
-                    belt(grid, trunk, row, vertical)?;
-                }
+                segment(grid, trunk, start, y - 1, vertical)?;
                 grid.place_rect(
                     &spec.splitter_name,
                     x(c).min(x(c + 1)),
@@ -338,18 +389,7 @@ impl<'a> Side<'a> {
                 belt(grid, trunk, y, vertical)?;
                 start = y + 1;
             }
-            for &y in &g.crossings {
-                for row in start..y - 1 {
-                    belt(grid, trunk, row, vertical)?;
-                }
-                let dy = if self.output { -1 } else { 1 };
-                grid.place_underground_spec(spec, x(trunk), y - dy, vertical, "input")?;
-                grid.place_underground_spec(spec, x(trunk), y + dy, vertical, "output")?;
-                start = y + 2;
-            }
-            for row in start..g.last() {
-                belt(grid, trunk, row, vertical)?;
-            }
+            segment(grid, trunk, start, g.last(), vertical)?;
             belt(
                 grid,
                 trunk,
@@ -401,7 +441,7 @@ mod tests {
                     .iter()
                     .filter(|e| e.name == spec.underground_name)
                     .count(),
-                2
+                if output { 2 } else { 4 }
             );
             assert!(
                 grid.entities
