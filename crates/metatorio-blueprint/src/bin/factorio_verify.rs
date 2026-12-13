@@ -680,6 +680,8 @@ struct ScenarioMetrics {
     input_ports: usize,
     #[serde(default)]
     output_ports: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port_budget: Option<metatorio_blueprint::boundary::Budget>,
     #[serde(default)]
     band_pressure: metatorio_blueprint::BandPressure,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1981,14 +1983,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 let clean_w = bb.2 - bb.0 + 1;
                 let clean_h = bb.3 - bb.1 + 1;
                 let clean_area = i64::from(clean_w) * i64::from(clean_h);
-                let (mut input_ports, mut output_ports) = (0, 0);
-                for index in 0..generated.plan.bus_opt.lines.len().max(1) {
-                    if let Some(ports) = generated.layout_report.production_ports(&generated.plan, index) {
-                        for p in ports {
-                            if p.output { output_ports += 1 } else { input_ports += 1 }
-                        }
-                    }
-                }
+                let port_budget = metatorio_blueprint::boundary::measure(
+                    &generated.plan, &generated.layout_report, &options,
+                );
                 let clean_entities = generated.blueprint.entities.len();
                 let clean_poles=generated.layout_report.total_poles;
                 let clean_wires=generated.blueprint.wires.len();
@@ -2016,7 +2013,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
 
                 let skipped_cold_start = skip_cold_start && cold_loops > 0;
                 println!(
-                    "  [{}] {:38} | {:3}x{:<3} ({:6}) | {:5}ms | free {}/{} | static={}{}",
+                    "  [{}] {:38} | {:3}x{:<3} ({:6}) | {:5}ms | free {}/{} | belts {}/{} min (+{}){} | static={}{}",
                     if skipped_cold_start { "SKIP-CS" } else if generated.verification.passed { "GEN OK " } else { "GEN ERR" },
                     cfg.slug,
                     clean_w,
@@ -2025,6 +2022,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     build_time_ms,
                     branches_free_routed,
                     branches_total,
+                    port_budget.actual_belts,
+                    port_budget.minimum_belts,
+                    port_budget.extra_belts,
+                    if port_budget.complete { "" } else { " incomplete" },
                     generated.verification.passed,
                     if skipped_cold_start {
                         format!(" (cold_start_loops={cold_loops})")
@@ -2139,8 +2140,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     cold_start_loops: cold_loops,
                     balanced_bands: generated.balanced_bands,
                     dense: generated.layout_report.dense,
-                    input_ports,
-                    output_ports,
+                    input_ports: port_budget.input_ports,
+                    output_ports: port_budget.output_ports,
+                    port_budget: Some(port_budget),
                     band_pressure: metatorio_blueprint::band_pressure(&generated.plan),
                     recovery_inputs:generated.plan.recovery_inputs(&fluid_ports),
                     layout_hash: Some(layout_hash(&generated.blueprint_string)),

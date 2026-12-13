@@ -1,20 +1,49 @@
-//! Capacity audit of the emitted, straight-belt dense rows. The common
-//! verifier checks physical paths. Reachability alone can count one
-//! handoff towards several simultaneous transfers or overload one belt side.
+//! Reconstruct capacity from the actual machine contacts and directed
+//! belt lanes. No assumptions about the number of rows served by a port.
 use super::machines::Machines;
 use super::transport_lanes::{Lanes, Point};
 use super::{
     Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, LayoutOptions, Tile,
 };
 use crate::LayoutReport;
-use crate::belt_lanes::{BeltSide, lane_capacity};
-use std::collections::HashMap;
+use crate::belt_lanes::lane_capacity;
+use std::collections::{HashMap, VecDeque};
 
 const EPS: f64 = 1e-8;
 
-/// Each machine output, input and physical port has a prescribed flow.
-/// Items have disjoint networks: each producer and each belt carries one
-/// item; every arm therefore has exactly one capacity edge.
+/// A lane of a splitter can distribute material to either output, but
+/// never to the opposite side. Bound both input and both output halves
+/// independently. Ordinary entities have just one, always-shared channel.
+#[derive(Clone, Copy)]
+struct Channel {
+    input: [usize; 2],
+    output: [usize; 2],
+}
+
+impl Channel {
+    fn new<'a>(flow: &mut Flow<'a>, item: &'a str, capacity: f64, split: bool) -> Self {
+        let head = flow.node(0., item);
+        let tail = flow.node(0., item);
+        if !split {
+            flow.link(head, tail, capacity);
+            return Self {
+                input: [head; 2],
+                output: [tail; 2],
+            };
+        }
+        let input = [head, flow.node(0., item)];
+        let output = [tail, flow.node(0., item)];
+        let middle = flow.node(0., item);
+        for vertex in input {
+            flow.link(vertex, middle, capacity);
+        }
+        for vertex in output {
+            flow.link(middle, vertex, capacity);
+        }
+        Self { input, output }
+    }
+}
+
 pub(super) fn audit(
     bp: &Blueprint,
     plan: &BusPlan,
@@ -24,124 +53,160 @@ pub(super) fn audit(
     machines: &Machines<'_>,
     tiles: &HashMap<Tile, &BlueprintEntity>,
     lanes: &Lanes,
-) -> Vec<String> {
+    by_id: &HashMap<u32, &BlueprintEntity>,
+) -> Result<(), String> {
     let spec = options.effective_belt_spec();
+    let cap = lane_capacity(spec.items_per_sec);
     let mut flow = Flow::default();
-    let mut supply = HashMap::new();
     let mut demand = HashMap::new();
+    let mut exits = HashMap::new();
+    let mut channels = HashMap::new();
+    let mut queue = VecDeque::new();
     for e in &bp.entities {
         let id = e.entity_number;
         let Some(b) = machines.get(&id) else { continue };
         let [(item, output)] = b.item_outputs.as_slice() else {
-            return vec![format!("dense: expected a single product at #{}", id)];
+            return Err(format!("dense: expected a single product at #{id}"));
         };
         if b.machine_count == 0 {
-            return vec![format!("dense: zero machine count at #{id}")];
+            return Err(format!("dense: zero machine count at #{id}"));
         }
         let count = b.machine_count as f64;
-        let node = flow.node(output / count, item);
-        supply.insert(id, (item.as_str(), node));
+        let supply = flow.node(output / count, item);
+        queue.push_back((Point(id, None), [supply; 2]));
         for (item, input) in &b.item_inputs {
-            demand.insert(
-                (Point(id, None), item.as_str()),
-                flow.node(-input / count, item),
-            );
+            demand.insert((id, item.as_str()), flow.node(-input / count, item));
         }
     }
 
-    // A straight input can use its full belt. Each output arm can only
-    // reach its far side, determined by the actual inserter orientation.
+    // Start AT each production inlet; stop AT each outlet. Sandbox loaders
+    // and stacked feeder banks have their own checks beyond these boundaries.
     for (lane, terminal) in layout
         .bus_item_lanes
         .iter()
         .zip(layout.terminals(plan).items)
     {
         let item = lane.item.as_str();
-        let inlet = terminal.input.map(|rate| flow.node(rate, item));
-        let outlet = terminal.output.map(|rate| {
-            let exit = flow.node(-rate, item);
-            BeltSide::BOTH.map(|side| {
-                let node = flow.node(0., item);
-                flow.link(node, exit, lane_capacity(spec.items_per_sec));
-                (side, node)
-            })
-        });
-        if terminal.input.is_some_and(|r| r > spec.items_per_sec + EPS) {
-            return vec![format!(
-                "dense: {item} input exceeds belt capacity at y={}",
-                lane.y
-            )];
+        let (inlet, rate, tile) = match (terminal.input, terminal.output) {
+            (Some(r), None) => (true, r, lane.path.first()),
+            (None, Some(r)) => (false, r, lane.path.last()),
+            _ => {
+                return Err(format!(
+                    "dense: ambiguous or unused {item} terminal #{}",
+                    lane.lane_index
+                ));
+            }
+        };
+        let Some(belt) = tile.and_then(|p| tiles.get(p)) else {
+            return Err(format!("dense: missing {item} belt at {tile:?}"));
+        };
+        let id = belt.entity_number;
+        if belt.name != spec.belt_name || super::dir(belt) != Direction::East {
+            return Err(format!("dense: unexpected {item} terminal belt #{id}"));
         }
-        for x in lane.x_start..=lane.x_end {
-            let Some(belt) = tiles.get(&(x, lane.y)) else {
-                return vec![format!("dense: missing {item} belt at ({x},{})", lane.y)];
-            };
-            if belt.name != spec.belt_name || super::dir(belt) != Direction::East {
-                return vec![format!("dense: unexpected {item} belt at ({x},{})", lane.y)];
-            }
-            if let Some(node) = inlet {
-                supply.insert(belt.entity_number, (item, node));
-            }
-            if let Some(sides) = outlet {
-                for (side, node) in sides {
-                    demand.insert((Point(belt.entity_number, Some(side)), item), node);
+        if rate > spec.items_per_sec + EPS {
+            let role = if inlet { "input" } else { "output" };
+            return Err(format!(
+                "dense: {item} {role} exceeds belt capacity at #{id}"
+            ));
+        }
+        if inlet {
+            let source = flow.node(rate, item);
+            for point in lanes.points(id) {
+                let ch = Channel::new(&mut flow, item, cap, false);
+                flow.link(source, ch.input[0], cap);
+                if channels.insert(point, ch).is_some() {
+                    return Err(format!("dense: duplicate {item} input #{id}"));
                 }
+                queue.push_back((point, ch.output));
             }
+        } else if exits.insert(id, flow.node(-rate, item)).is_some() {
+            return Err(format!("dense: duplicate {item} exit #{id}"));
         }
     }
 
-    for arm in &bp.entities {
-        if ports.inserter_reach(&arm.name).is_none() {
+    // Each reachable point contributes one capacity bottleneck regardless
+    // of how many paths reach it. Keep both pickup sides on a single hand.
+    while let Some((point, outputs)) = queue.pop_front() {
+        let item = flow.item[outputs[0]];
+        if let Some(&sink) = exits.get(&point.0) {
+            if flow.item[sink] != item {
+                return Err(format!(
+                    "dense: {item} reached {} exit #{}",
+                    flow.item[sink], point.0
+                ));
+            }
+            flow.link(outputs[0], sink, cap);
             continue;
         }
-        let hand = Point(arm.entity_number, None);
-        // Both sides of a pickup refer to the same supply. Use one edge
-        // per arm even when the topology graph exposes both belt sides.
-        let Some(&(from, _)) = lanes.incoming.get(&hand).and_then(|v| v.first()) else {
-            continue;
-        };
-        let Some(&(to, _)) = lanes.outgoing.get(&hand).and_then(|v| v.first()) else {
-            continue;
-        };
-        if !machines.contains_key(&from.0) && !machines.contains_key(&to.0) {
-            continue; // sandbox feeder
+        for &(to, (from_port, to_port)) in lanes.outgoing.get(&point).into_iter().flatten() {
+            if !super::allows_item(item, from_port, to_port, by_id) {
+                continue;
+            }
+            let source = outputs[usize::from(from_port.1 & 1)];
+            if machines.contains_key(&to.0) {
+                let Some(&sink) = demand.get(&(to.0, item)) else {
+                    return Err(format!("dense: unexpected {item} at machine #{}", to.0));
+                };
+                flow.link(source, sink, f64::INFINITY);
+                continue;
+            }
+            let e = by_id[&to.0];
+            if to.1.is_some()
+                && point.1.is_none()
+                && ports.arm_stack_limit(&by_id[&point.0].name) < options.belt_stack_size
+            {
+                return Err(format!(
+                    "dense: output arm #{} cannot stack {} high",
+                    point.0, options.belt_stack_size
+                ));
+            }
+            let channel = if let Some(existing) = channels.get(&to) {
+                if flow.item[existing.input[0]] != item {
+                    return Err(format!(
+                        "dense: {item} and {} share entity #{}",
+                        flow.item[existing.input[0]], to.0
+                    ));
+                }
+                *existing
+            } else {
+                let (limit, split) = if to.1.is_none() {
+                    (
+                        ports.arm_rate_with_limit(
+                            &e.name,
+                            options.tech_bonuses,
+                            e.override_stack_size,
+                        ),
+                        false,
+                    )
+                } else if e.name == spec.belt_name
+                    || e.name == spec.underground_name
+                    || e.name == spec.splitter_name
+                {
+                    (cap, e.name == spec.splitter_name)
+                } else {
+                    return Err(format!("dense: unexpected belt {} #{}", e.name, to.0));
+                };
+                let ch = Channel::new(&mut flow, item, limit, split);
+                channels.insert(to, ch);
+                queue.push_back((to, ch.output));
+                ch
+            };
+            // Port ids use the low bit for the emitting splitter half and
+            // bit 2 for the receiving half (including inserter contacts).
+            flow.link(
+                source,
+                channel.input[usize::from((to_port.1 >> 2) & 1)],
+                f64::INFINITY,
+            );
         }
-        let Some(&(item, source)) = supply.get(&from.0) else {
-            return vec![format!(
-                "dense: unregistered pickup at arm #{}",
-                arm.entity_number
-            )];
-        };
-        let Some(&target) = demand.get(&(to, item)) else {
-            return vec![format!(
-                "dense: unexpected {item} at arm #{}",
-                arm.entity_number
-            )];
-        };
-        if to.1.is_some() && ports.arm_stack_limit(&arm.name) < options.belt_stack_size {
-            return vec![format!(
-                "dense: output arm #{} cannot stack {} high",
-                arm.entity_number, options.belt_stack_size
-            )];
-        }
-        if arm.use_filters == Some(true)
-            && !arm
-                .filters
-                .iter()
-                .any(|f| super::item_matches(item, &f.name, f.quality.as_deref()))
-        {
-            continue;
-        }
-        let rate =
-            ports.arm_rate_with_limit(&arm.name, options.tech_bonuses, arm.override_stack_size);
-        flow.link(source, target, rate);
     }
-    match flow.deficit() {
-        None => vec![],
-        Some((item, amount)) => vec![format!(
+    if let Some((item, amount)) = flow.deficit() {
+        return Err(format!(
             "dense: {item} has {amount:.6}/s unmatched between machines, inserters and belt sides"
-        )],
+        ));
     }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -229,14 +294,37 @@ mod tests {
     use super::*;
     use crate::layout::{BranchLayoutSummary, BusLaneSummary, GridBuilder};
 
-    #[test]
-    fn reachability_alone_does_not_prove_a_single_sided_output_fits() {
-        let plan = crate::tests::many_plan(1, 1);
+    struct Fixture {
+        plan: BusPlan,
+        layout: LayoutReport,
+        bp: Blueprint,
+        top: u32,
+        bottom: u32,
+        tunnel: u32,
+    }
+
+    impl Fixture {
+        fn check(&self, speed: f64) -> Vec<String> {
+            let mut opt = LayoutOptions::default();
+            let mut spec = opt.effective_belt_spec();
+            spec.items_per_sec = speed;
+            opt.belt_spec = Some(spec);
+            super::super::verify_item_transport(
+                &self.bp,
+                &self.plan,
+                &self.layout,
+                &Default::default(),
+                &opt,
+            )
+        }
+    }
+
+    fn fixture(count: usize) -> Fixture {
+        let plan = crate::tests::many_plan(1, count);
         let branch = &plan.branches[0];
-        let mut options = LayoutOptions::default();
-        let mut spec = options.effective_belt_spec();
-        spec.items_per_sec = 1.5;
-        options.belt_spec = Some(spec.clone());
+        let options = LayoutOptions::default();
+        let spec = options.effective_belt_spec();
+        let end = (count as i32 - 1) * 3;
         let mut layout = LayoutReport {
             dense: true,
             ..Default::default()
@@ -244,22 +332,56 @@ mod tests {
         layout.branch_layouts.push(BranchLayoutSummary {
             recipe: branch.recipe.clone(),
             machine: branch.machine.clone(),
-            machine_count: 1,
-            exact_machines: 1.,
+            machine_count: count,
+            exact_machines: count as f64,
             beacon_count: 0,
             x_start: 0,
-            x_end: 2,
+            x_end: end + 2,
             machine_rows: Some((2, 4)),
             is_double_row: false,
             used_free_routing: false,
             rotated: false,
         });
         let mut grid = GridBuilder::new();
-        grid.place_rect(&branch.machine, 0, 2, 3, 3, None, |e| {
-            e.recipe = Some(branch.recipe.clone())
-        })
-        .unwrap();
-        for (item, y) in [("in-00", 0), ("out", 6)] {
+        let east = Direction::East;
+        for x in (0..=end).step_by(3) {
+            grid.place_rect(&branch.machine, x, 2, 3, 3, None, |e| {
+                e.recipe = Some(branch.recipe.clone())
+            })
+            .unwrap();
+            for y in [1, 5] {
+                grid.place_rect(
+                    &options.inserter_name,
+                    x,
+                    y,
+                    1,
+                    1,
+                    Some(Direction::North),
+                    |_| {},
+                )
+                .unwrap();
+            }
+        }
+        for x in 0..=end {
+            for y in [0, 6] {
+                grid.place_belt_spec(&spec, x, y, east).unwrap();
+            }
+        }
+        // Neither splitting, recombining, nor passing through the tunnel
+        // can transfer the machine's output to the other belt side.
+        grid.place_horiz_splitter_spec(&spec, end + 1, 6, east, None, None)
+            .unwrap();
+        let top = grid.place_belt_spec(&spec, end + 2, 6, east).unwrap();
+        let bottom = grid.place_belt_spec(&spec, end + 2, 7, east).unwrap();
+        grid.place_horiz_splitter_spec(&spec, end + 3, 6, east, None, None)
+            .unwrap();
+        grid.place_underground_spec(&spec, end + 4, 6, east, "input")
+            .unwrap();
+        let tunnel = grid
+            .place_underground_spec(&spec, end + 6, 6, east, "output")
+            .unwrap();
+        grid.place_belt_spec(&spec, end + 7, 6, east).unwrap();
+        for (item, x, y) in [("in-00", 0, 0), ("out", end + 7, 6)] {
             let i = plan
                 .bus_opt
                 .item_tracks
@@ -267,49 +389,58 @@ mod tests {
                 .position(|t| t.resource == item)
                 .unwrap();
             let track = &plan.bus_opt.item_tracks[i];
-            grid.place_belt_spec(&spec, 0, y, Direction::East).unwrap();
             layout.bus_item_lanes.push(BusLaneSummary {
                 item: item.into(),
                 lane_index: i,
-                path: vec![(0, y)],
+                path: vec![(x, y)],
                 physical_row: i,
                 belt_checkpoints: vec![],
                 direction: Direction::East.as_u8(),
                 y,
-                x_start: 0,
-                x_end: 0,
+                x_start: x,
+                x_end: x,
                 rate_per_sec: track.rate_per_sec,
                 is_overflow: false,
             });
-            grid.place_rect(
-                &options.inserter_name,
-                0,
-                if y == 0 { 1 } else { 5 },
-                1,
-                1,
-                Some(Direction::North),
-                |_| {},
-            )
-            .unwrap();
         }
         let mut bp = Blueprint::new("test", None, vec![]);
         bp.entities = grid.entities;
-        let check = |options: &LayoutOptions| {
-            super::super::verify_item_transport(&bp, &plan, &layout, &Default::default(), options)
-        };
-        let errors = check(&options);
+        Fixture {
+            plan,
+            layout,
+            bp,
+            top,
+            bottom,
+            tunnel,
+        }
+    }
+
+    #[test]
+    fn split_merge_and_tunnel_preserve_the_single_unloading_side() {
+        let mut f = fixture(1);
+        let errors = f.check(1.5);
         assert!(
             errors.iter().any(|e| e.contains("out has 0.250000")),
             "{errors:?}"
         );
-        options.belt_spec.as_mut().unwrap().items_per_sec = 2.;
-        assert_eq!(check(&options), Vec::<String>::new());
-        options.belt_spec.as_mut().unwrap().items_per_sec = 0.08;
+        assert_eq!(f.check(2.), Vec::<String>::new());
         assert!(
-            check(&options)
+            f.check(0.08)
                 .iter()
                 .any(|e| e.contains("input exceeds belt capacity"))
         );
+        f.bp.entities.retain(|e| e.entity_number != f.top);
+        assert_eq!(f.check(2.), Vec::<String>::new());
+        f.bp.entities.retain(|e| e.entity_number != f.bottom);
+        assert!(f.check(2.).iter().any(|e| e.contains("out has 1.000000")));
+    }
+
+    #[test]
+    fn long_row_capacity_is_cut_by_a_missing_tunnel_exit() {
+        let mut f = fixture(230);
+        assert_eq!(f.check(2.), Vec::<String>::new());
+        f.bp.entities.retain(|e| e.entity_number != f.tunnel);
+        assert!(f.check(2.).iter().any(|e| e.contains("out has")));
     }
 
     #[test]

@@ -192,11 +192,21 @@ pub(super) fn power(
     let sizes: HashMap<_, _> = machines.iter().map(|&(id, w, h)| (id, (w, h))).collect();
     let mut obstacles = Vec::with_capacity(bp.entities.len());
     let mut loads = Vec::new();
+    let splitter = options.effective_belt_spec().splitter_name;
     let mut first = 1;
     for e in &bp.entities {
         first = first.max(e.entity_number + 1);
         let size = sizes.get(&e.entity_number);
-        let rect = top_left(e, size.copied().unwrap_or((1, 1)));
+        let shape = if e.name == splitter {
+            if e.direction == Some(crate::schema::Direction::East.as_u8()) {
+                (1, 2)
+            } else {
+                (2, 1)
+            }
+        } else {
+            size.copied().unwrap_or((1, 1))
+        };
+        let rect = top_left(e, shape);
         obstacles.push(rect);
         if size.is_some()
             || e.name == options.inserter_name

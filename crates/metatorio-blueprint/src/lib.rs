@@ -1,6 +1,7 @@
 //! Factorio 2.1 compact assembly and main bus synthesis.
 
 pub mod belt_lanes;
+pub mod boundary;
 mod belt_routing;
 pub mod bus_fabric;
 pub mod bus_opt;
@@ -122,6 +123,13 @@ pub fn build_clustered_factory_blueprint(
         let mut bp = finish_blueprint(plan, store, fluid_ports, options, RoutingOrder::Compact)
             .map_err(|_| LayoutDecision::BuildFailed)?;
         layout::power::optimize(&mut bp, store, fluid_ports, options);
+        if let Ok(base) = &baseline
+            && base.verification.passed
+            && boundary::measure(&base.plan, &base.layout_report, options).is_minimal()
+            && !boundary::measure(&bp.plan, &bp.layout_report, options).is_minimal()
+        {
+            return Err(LayoutDecision::NoAlternative);
+        }
         Ok(bp)
     })();
     let comparison = ClusteredLayoutComparison::evaluate(
@@ -180,6 +188,7 @@ pub fn build_factory_blueprint(
     if bus.as_ref().is_ok_and(|bp| {
         bp.verification.passed
             && bp.layout_report.compact_score() < candidate.layout_report.compact_score()
+            && boundary::measure(&bp.plan, &bp.layout_report, options).is_minimal()
     }) {
         bus
     } else {

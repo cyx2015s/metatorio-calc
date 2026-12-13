@@ -505,7 +505,7 @@
                   {#if singleBus || keepBusStraight}
                     已限定单条总线，跳过紧排和分区方案。
                   {:else}
-                    比较分区和总线方案。支持的固体产线还会尝试无总线紧排，优先减少占地。
+                    比较分区和总线方案。支持的固体产线还会尝试无总线紧排，按最少进出带数优化占地。
                   {/if}
                 </span>
               </button>
@@ -963,7 +963,7 @@
             <span class="bp-sep">·</span>
             <span class="mono muted">
               {#if result.dense}
-                左侧供料 · 右侧出货
+                左侧供料 · 右侧出货 · 分流和汇流已计入占地
               {:else}
                 单束≤{result.effective_options.max_bundle_lanes}道 · 双排≥{result.effective_options.double_row_threshold}机
                 {#if result.effective_options.pace_recovery}

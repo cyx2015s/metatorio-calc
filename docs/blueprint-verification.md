@@ -33,6 +33,7 @@ $run = @('--diagnose', '--map-gen-seed', '137', '--sustain-ticks', '136800')
 - 不加 `--filter` 运行全套。加 `--filter s06b_,s12_,s20_` 会按场景 ID 子串取并集，逗号两边不要加空格。未匹配的片段、没有活动场景、生成失败、静态校验失败、必测结果缺失或实测失败均返回非零。脚本可在每次调用后检查 `$LASTEXITCODE`。
 - `--cluster-layout` 增加候选。是否采用看 `layout_comparison`。`--single-bus` 关闭按目标分区，保留可折返的总线。界面选项见[蓝图导出](blueprint-options-backlog.md)。
 
+- 控制台的 `belts` 给出实际带数、理论下限和额外带数。报告里 `port_budget.items` 按物品、品质和进出方向列出需求、接驳量、最少带数和实际带数。应同时检查 `complete` 为真且 `extra_belts` 为零。流体和零流量泄压口只计入物理端口总数。详见[紧排实测](dense-blueprints.md)。
 - `--free-output` 关闭随机回收产线的成品定速。需要查看不受定速电路限制的余量时，用相同场景、种子、需求和输入条件另跑一组。定速电路在正式蓝图内，启用状态和周期见 `*.layout.json` 的 `paced_output`。报告按实际送达数量判定。
 
 ## 六色各 14,400 瓶/分的压力测试

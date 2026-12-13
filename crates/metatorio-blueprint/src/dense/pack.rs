@@ -11,6 +11,10 @@ pub(super) struct Port<'a> {
     pub item: &'a str,
     pub rate: f64,
     pub output: bool,
+    // Output rate deposited by the row above this belt.
+    pub upper: f64,
+    // Farthest pickup from the inlet or farthest drop from the outlet.
+    pub tip: i32,
 }
 
 #[derive(Clone)]
@@ -85,6 +89,7 @@ fn load<'a>(
     offset: i32,
     y: i32,
     hands: &mut Vec<Arm<'a>>,
+    belts: &mut [Port<'a>],
 ) -> Option<()> {
     let (w, h) = face.row.node.footprint;
     let mut used = 0;
@@ -116,13 +121,21 @@ fn load<'a>(
         } else {
             Direction::South
         };
+        let j = if above { i } else { belts.len() - 1 - i };
+        let tap = &mut belts[j];
         for &x in &face.row.x {
             for k in used..used + n {
+                let x = x + (k + offset) % w;
+                tap.tip = if tap.output {
+                    tap.tip.min(x)
+                } else {
+                    tap.tip.max(x)
+                };
                 hands.push(Arm {
                     name,
                     hand_limit,
                     pickup,
-                    x: x + (k + offset) % w,
+                    x,
                     y,
                 });
             }
@@ -145,6 +158,9 @@ fn seam<'a>(
         for rev_b in [false, true].into_iter().take(b.len().max(1)) {
             for shared in (0..=a.len().min(b.len())).rev() {
                 let mut belts = a.to_vec();
+                for port in &mut belts {
+                    port.upper = port.rate;
+                }
                 if rev_a {
                     belts.reverse();
                 }
@@ -167,12 +183,22 @@ fn seam<'a>(
                     belts.len() as i32 + i32::from(!a.is_empty()) + i32::from(!b.is_empty());
                 let mut arms = vec![];
                 if let Some(face) = above
-                    && load(face, true, rev_a, parts, offset, 0, &mut arms).is_none()
+                    && load(face, true, rev_a, parts, offset, 0, &mut arms, &mut belts).is_none()
                 {
                     continue;
                 }
                 if let Some(face) = below
-                    && load(face, false, rev_b, parts, offset, height - 1, &mut arms).is_none()
+                    && load(
+                        face,
+                        false,
+                        rev_b,
+                        parts,
+                        offset,
+                        height - 1,
+                        &mut arms,
+                        &mut belts,
+                    )
+                    .is_none()
                 {
                     continue;
                 }
@@ -245,6 +271,7 @@ fn contacts(rows: &[Row<'_>], parts: &Parts<'_>) -> Option<Vec<(usize, usize, us
 }
 
 struct Chain<'a> {
+    units: usize,
     nodes: &'a [Node],
     first: Vec<Port<'a>>,
     last: Vec<Port<'a>>,
@@ -275,6 +302,8 @@ fn chains<'a>(d: &'a Demand, nodes: &'a [Node]) -> Vec<Chain<'a>> {
                 item,
                 rate: *rate,
                 output: false,
+                tip: 0,
+                upper: 0.,
             };
             if i == 0 {
                 first.push(port)
@@ -292,10 +321,25 @@ fn chains<'a>(d: &'a Demand, nodes: &'a [Node]) -> Vec<Chain<'a>> {
         item: &tail.outputs[0].0,
         rate: tail.outputs[0].1,
         output: true,
+        tip: i32::MAX,
+        upper: 0.,
     });
     if nodes.len() > 1 {
         return if first.len() <= 2 && last.len() <= 2 {
-            vec![Chain { nodes, first, last }]
+            // Try each distinct stage as the unit of replication. The
+            // resulting rounding changes which row ends fit on one belt.
+            nodes
+                .iter()
+                .map(|n| n.machine_count)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|units| Chain {
+                    units,
+                    nodes,
+                    first: first.clone(),
+                    last: last.clone(),
+                })
+                .collect()
         } else {
             vec![]
         };
@@ -317,6 +361,7 @@ fn chains<'a>(d: &'a Demand, nodes: &'a [Node]) -> Vec<Chain<'a>> {
         }
         b.push((0, last[0]));
         result.push(Chain {
+            units: head.machine_count,
             nodes,
             first: a.into_iter().map(|(_, p)| p).collect(),
             last: b.into_iter().map(|(_, p)| p).collect(),
@@ -346,7 +391,7 @@ fn append<'a>(
         alternate,
         offset,
     } = pattern;
-    let total = chain.nodes.iter().map(|n| n.machine_count).max()?;
+    let total = chain.units;
     for k in 0..copies {
         let reverse = flip_first ^ (alternate && k % 2 == 1);
         let size = total / copies + usize::from(k < total % copies);
@@ -431,7 +476,7 @@ fn append<'a>(
 
 impl Chain<'_> {
     fn minimum_copies(&self, parts: &Parts<'_>) -> Option<usize> {
-        let count = self.nodes.iter().map(|n| n.machine_count).max()?;
+        let count = self.units;
         // A face with a single output can touch one side. The seam
         // combines opposite faces, with independent capacities per side.
         let load = self
@@ -618,7 +663,7 @@ pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut
         return;
     }
     for chain in chains(d, &d.nodes) {
-        let total = d.nodes.iter().map(|n| n.machine_count).max().unwrap();
+        let total = chain.units;
         let Some(min) = chain.minimum_copies(parts) else {
             continue;
         };

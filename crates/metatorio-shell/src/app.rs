@@ -3986,6 +3986,22 @@ pub async fn generate_factory_blueprint(
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
+        if !generated.layout_report.dense {
+            let budget = metatorio_blueprint::boundary::measure(
+                &generated.plan, &generated.layout_report, &options,
+            );
+            if !budget.complete {
+                warnings.push(
+                    "部分物品的接口可能缺失或运力不足。请在「接驳端口」核对各条带的供料和出货能力。".into(),
+                );
+            }
+            if budget.extra_belts > 0 {
+                warnings.push(format!(
+                    "按物品、品质和进出方向分别计算，部分物料比理论下限多用 {} 个传送带接口。请按「接驳端口」逐条接入。",
+                    budget.extra_belts
+                ));
+            }
+        }
         let controls = |arms: bool| {
             generated.layout_report.metered_inputs.iter()
                 .filter(|m| m.output_arm.is_some() == arms)

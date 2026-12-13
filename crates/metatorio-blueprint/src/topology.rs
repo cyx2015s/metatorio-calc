@@ -407,6 +407,30 @@ fn item_matches(item: &str, name: &str, quality: Option<&str>) -> bool {
     item_name == name && item_quality == quality.unwrap_or("normal")
 }
 
+fn allows_item(
+    item: &str, from: Port, to: Port, by_id: &HashMap<u32, &BlueprintEntity>,
+) -> bool {
+    let emitter = by_id[&from.0];
+    if from.1 < 2
+        && let Some(filter) = &emitter.filter
+        && let Some(priority) = emitter.output_priority.as_deref()
+        && matches!(priority, "left" | "right")
+    {
+        let filtered_side = u16::from(priority == "right");
+        if (from.1 == filtered_side)
+            != item_matches(item, &filter.name, filter.quality.as_deref())
+        {
+            return false;
+        }
+    }
+    let receiver = by_id[&to.0];
+    receiver.use_filters != Some(true)
+        || receiver
+            .filters
+            .iter()
+            .any(|filter| item_matches(item, &filter.name, filter.quality.as_deref()))
+}
+
 #[derive(Default)]
 struct ItemTerminals {
     assigned_lanes: Vec<transport_lanes::Point>,
@@ -619,10 +643,12 @@ fn item_errors(
     }
 
     let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec);
-    if layout.dense {
-        errors.extend(dense::audit(
-            bp, plan, layout, options, ports, machines, &belt_tiles, &lanes,
-        ));
+    if layout.dense
+        && let Err(error) = dense::audit(
+            bp, plan, layout, options, ports, machines, &belt_tiles, &lanes, &by_id,
+        )
+    {
+        errors.push(error);
     }
     for &id in &layout.circulating_inputs {
         if !lanes.returns_to_both_lanes(id) {
@@ -630,27 +656,7 @@ fn item_errors(
         }
     }
     for (item, terminals) in items {
-        let allows = |from: Port, to: Port| {
-            let emitter = by_id[&from.0];
-            if from.1 < 2
-                && let Some(filter) = &emitter.filter
-                && let Some(priority) = emitter.output_priority.as_deref()
-                && matches!(priority, "left" | "right")
-            {
-                let filtered_side = u16::from(priority == "right");
-                if (from.1 == filtered_side)
-                    != item_matches(item, &filter.name, filter.quality.as_deref())
-                {
-                    return false;
-                }
-            }
-            let receiver = by_id[&to.0];
-            receiver.use_filters != Some(true)
-                || receiver
-                    .filters
-                    .iter()
-                    .any(|filter| item_matches(item, &filter.name, filter.quality.as_deref()))
-        };
+        let allows = |from, to| allows_item(item, from, to, &by_id);
         let mut delivered = HashSet::new();
         let mut forward = HashSet::new();
         let mut entered_wrong_bus = HashSet::new();

@@ -1,7 +1,9 @@
 //! Compact assembly synthesis. The search works on production rates and
 //! physical contacts. Only the export adapter knows about legacy bus reports.
+mod bins;
 mod contact;
 mod demand;
+mod manifold;
 mod pack;
 mod power;
 
@@ -39,7 +41,21 @@ fn emit(
     demand: &Demand,
     design: Design<'_>,
     options: &LayoutOptions,
-) -> Result<Candidate, String> {
+    max_area: i64,
+) -> Result<Option<Candidate>, String> {
+    let spec = options.effective_belt_spec();
+    let side =
+        |output| manifold::Side::plan(&design.belts, spec.items_per_sec, output, design.width);
+    let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+        return Ok(None);
+    };
+    let left = inputs.width;
+    let right = left + design.width;
+    let width = right + outputs.width;
+    if i64::from(width) * i64::from(design.height) > max_area {
+        return Ok(None);
+    }
+
     let mut plan = BusPlan {
         name: name.to_owned(),
         branches: vec![],
@@ -75,7 +91,7 @@ fn emit(
         let modules = build_module_insert_plans(&n.machine_modules, inventory);
         for &x in &row.x {
             let id = grid
-                .place_rect(&n.machine, x, row.y, w, h, None, |e| {
+                .place_rect(&n.machine, left + x, row.y, w, h, None, |e| {
                     e.quality = quality(&n.machine_quality);
                     e.recipe = Some(n.recipe.clone());
                     e.recipe_quality = quality(&n.recipe_quality);
@@ -96,8 +112,8 @@ fn emit(
             machine_count: b.machine_count,
             exact_machines: b.exact_machines,
             beacon_count: 0,
-            x_start: row.x[0],
-            x_end: row.x.last().unwrap() + w - 1,
+            x_start: left + row.x[0],
+            x_end: left + row.x.last().unwrap() + w - 1,
             rotated: false,
             machine_rows: Some((row.y, row.y + h - 1)),
             is_double_row: false,
@@ -106,20 +122,41 @@ fn emit(
         plan.branches.push(b);
     }
     for hand in design.arms {
-        grid.place_rect(hand.name, hand.x, hand.y, 1, 1, Some(hand.pickup), |e| {
-            e.override_stack_size = hand.hand_limit;
-        })
+        grid.place_rect(
+            hand.name,
+            left + hand.x,
+            hand.y,
+            1,
+            1,
+            Some(hand.pickup),
+            |e| {
+                e.override_stack_size = hand.hand_limit;
+            },
+        )
         .map_err(|e| e.to_string())?;
     }
-    let spec = options.effective_belt_spec();
-    for (i, (p, y)) in design.belts.into_iter().enumerate() {
-        let direction = Direction::East.as_u8();
-        let mut path = Vec::new();
-        for x in 0..design.width {
+    for (p, y) in design.belts {
+        let run = if p.output {
+            left + p.tip..right
+        } else {
+            left..left + p.tip + 1
+        };
+        for x in run {
             grid.place_belt_spec(&spec, x, y, Direction::East)
                 .map_err(|e| e.to_string())?;
-            path.push((x, y));
         }
+    }
+    inputs
+        .place(&mut grid, &spec, left)
+        .map_err(|e| e.to_string())?;
+    outputs
+        .place(&mut grid, &spec, right)
+        .map_err(|e| e.to_string())?;
+    for (i, (p, y)) in inputs.terminals().chain(outputs.terminals()).enumerate() {
+        let direction = Direction::East.as_u8();
+        // This is a physical connector, not a path through a branched network.
+        let x = if p.output { width - 1 } else { 0 };
+        let path = vec![(x, y)];
         plan.bus_items.push((p.item.to_owned(), p.rate));
         let end = plan.branches.len();
         plan.bus_opt.item_tracks.push(BusTrack {
@@ -141,8 +178,8 @@ fn emit(
             belt_checkpoints: vec![],
             direction,
             y,
-            x_start: 0,
-            x_end: design.width - 1,
+            x_start: x,
+            x_end: x,
             rate_per_sec: p.rate,
             is_overflow: false,
         });
@@ -168,12 +205,12 @@ fn emit(
         top = top.min(y);
         bottom = bottom.max(y + ph - 1);
     }
-    report.bounding_box = (0, top, design.width - 1, bottom);
-    Ok(Candidate {
+    report.bounding_box = (0, top, width - 1, bottom);
+    Ok(Some(Candidate {
         blueprint,
         plan,
         layout: report,
-    })
+    }))
 }
 
 /// Request only the compact kernel, with no implicit bus fallback. This is
@@ -218,12 +255,13 @@ pub fn build(
         ..options.clone()
     };
     pack::search(&demand, &parts, |shape| {
-        let area = i64::from(shape.width) * i64::from(shape.height);
-        if area > 200_000 || best.as_ref().is_some_and(|(b, _)| area > b.layout.area()) {
+        let limit = best.as_ref().map_or(200_000, |(b, _)| b.layout.area());
+        if i64::from(shape.width) * i64::from(shape.height) > limit {
             return;
         }
-        let c = match emit(&factory.name, &demand, shape, &clean) {
-            Ok(c) => c,
+        let c = match emit(&factory.name, &demand, shape, &clean, limit) {
+            Ok(Some(c)) => c,
+            Ok(None) => return,
             Err(e) => {
                 reason = e;
                 return;
@@ -233,6 +271,10 @@ pub fn build(
             .as_ref()
             .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
         {
+            return;
+        }
+        if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
+            reason = "进出带未满足最少接口要求".into();
             return;
         }
         let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
@@ -314,7 +356,7 @@ mod tests {
         pack::search(&demand, &parts, |design| {
             if design.rows.len() == 1 && !found {
                 assert_eq!(design.width, 30);
-                let Ok(c) = emit("flush", &demand, design, &options) else {
+                let Ok(Some(c)) = emit("flush", &demand, design, &options, 240) else {
                     return;
                 };
                 if c.layout.bounding_box == (0, 0, 29, 7) {

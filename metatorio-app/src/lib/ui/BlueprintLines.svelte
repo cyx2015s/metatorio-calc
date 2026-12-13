@@ -42,6 +42,12 @@
 <div class="lines">
   <div class="map-wrap">
     <strong>{title}</strong>
+    {#if result.dense}
+      <span class="muted">
+        {active.connections.filter((p) => !p.output).length} 入 · {active.connections.filter((p) => p.output).length} 出
+        · 已达到当前带速和堆叠层数下的最少带数
+      </span>
+    {/if}
     <div
       class="map"
       role="group"

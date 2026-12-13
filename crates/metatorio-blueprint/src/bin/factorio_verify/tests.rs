@@ -601,6 +601,44 @@ fn dense_export_uses_both_sides_and_powers_flush_rows() {
 }
 
 #[test]
+fn dense_stacked_factory_contains_all_distribution_and_collection() {
+    let (store, meta) = data();
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("s17_", 1., |o| options = o.clone());
+    let r = &bp.layout_report;
+    let spec = options.effective_belt_spec();
+    assert!(r.dense);
+    assert_eq!(spec.items_per_sec, 240.);
+    let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+    assert!(budget.is_minimal(), "{budget:?}");
+    assert_eq!((budget.input_ports, budget.output_ports), (2, 2));
+    assert_eq!(r.total_machines, 230);
+    let (x0, y0, x1, y1) = r.bounding_box;
+    assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= 4510);
+    let ports = r.production_ports(&bp.plan, 0).unwrap();
+    for port in ports {
+        assert_eq!(port.x, if port.output { x1 } else { x0 });
+        assert!(port.rate > 0. && port.rate <= spec.items_per_sec);
+    }
+    for e in &bp.blueprint.entities {
+        assert!(e.position.x >= x0 as f64 && e.position.x < (x1+1) as f64);
+        assert!(e.position.y >= y0 as f64 && e.position.y < (y1+1) as f64);
+    }
+    // Leave the declared ports and production rows intact. The verifier
+    // must still detect a cut to either side of the production rectangle.
+    let start = r.branch_layouts.iter().map(|b| b.x_start).min().unwrap();
+    for inlet in [true, false] {
+        let mut broken = bp.blueprint.clone();
+        let i = broken.entities.iter().position(|e|
+            e.name == spec.splitter_name && (e.position.x < start as f64) == inlet
+        ).unwrap();
+        broken.entities.remove(i);
+        let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
+        assert!(!v.passed && !v.item_transport_errors.is_empty());
+    }
+}
+
+#[test]
 fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
     let (store, meta) = data();
     let mut options = LayoutOptions::default();
@@ -611,6 +649,9 @@ fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
     let r = &bp.layout_report;
     assert!(r.dense);
     assert_eq!(r.total_machines, 35);
+    let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+    assert!(budget.is_minimal(), "{budget:?}");
+    assert_eq!((budget.input_ports, budget.output_ports), (7, 3));
     assert!(!r.bus_item_lanes.iter().any(|l| l.item == "copper-cable"));
     let connections = r.production_ports(&bp.plan, 0).unwrap();
     assert_eq!(connections.len(), bp.blueprint.entities.iter()
