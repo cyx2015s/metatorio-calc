@@ -61,10 +61,25 @@ pub struct BeltFamily {
     pub belt_name: String,
     pub underground_name: String,
     pub splitter_name: String,
-    /// Unstacked 2-lane belt throughput in items/sec (`proto.speed * 480.0`).
+    /// Unstacked 2-lane throughput of the complete family, in items/sec.
     pub base_items_per_sec: f64,
+    /// Surface belt alone, before limiting by the chosen underground and splitter.
+    pub transport_items_per_sec: f64,
     /// Maximum empty tile gap between underground input and output (`max_distance - 1`).
     pub max_underground_gap: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct UndergroundSpec {
+    pub name: String,
+    pub base_items_per_sec: f64,
+    pub max_underground_gap: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitterSpec {
+    pub name: String,
+    pub base_items_per_sec: f64,
 }
 
 impl BeltFamily {
@@ -163,6 +178,8 @@ pub struct LogisticsCatalog {
     pub tech_bonuses: TechBonuses,
     /// Accessible belt triples sorted from fastest to slowest.
     pub belts: Vec<BeltFamily>,
+    pub undergrounds: Vec<UndergroundSpec>,
+    pub splitters: Vec<SplitterSpec>,
     pub pipes: PipeFamily,
     /// Accessible electric poles sorted by `(1x1 first, supply_radius desc, wire_reach desc)`.
     pub poles: Vec<PoleSpec>,
@@ -194,7 +211,7 @@ impl LogisticsCatalog {
             }
         };
 
-        let belts = resolve_belt_families(store, &is_avail);
+        let (belts, undergrounds, splitters) = resolve_belt_families(store, &is_avail);
         let pipes = resolve_pipe_family(store, ports, &is_avail);
         let poles = resolve_poles(store, &is_avail);
         let inserters = resolve_inserters(store, tech_bonuses, &is_avail);
@@ -203,6 +220,8 @@ impl LogisticsCatalog {
         Self {
             tech_bonuses,
             belts,
+            undergrounds,
+            splitters,
             pipes,
             poles,
             inserters,
@@ -218,6 +237,49 @@ impl LogisticsCatalog {
     /// Find a belt family by its transport-belt prototype name.
     pub fn belt_by_name(&self, name: &str) -> Option<&BeltFamily> {
         self.belts.iter().find(|b| b.belt_name == name)
+    }
+
+    /// Resolve independent overrides against this factory's unlocked parts.
+    /// Apply before overriding the recommended bundle width. Failed lookups
+    /// leave the old configuration intact.
+    pub fn apply_belt_parts(
+        &self,
+        options: &mut crate::LayoutOptions,
+        underground_name: Option<&str>,
+        splitter_name: Option<&str>,
+    ) -> Result<(), String> {
+        let mut spec = options.effective_belt_spec();
+        let family = self.belt_by_name(&spec.belt_name).ok_or_else(|| {
+            format!(
+                "传送带「{}」不可用或缺少已解锁的地下带和分流器",
+                spec.belt_name
+            )
+        })?;
+        let underground_name = underground_name.unwrap_or(&family.underground_name);
+        let splitter_name = splitter_name.unwrap_or(&family.splitter_name);
+        let underground = self
+            .undergrounds
+            .iter()
+            .find(|p| p.name == underground_name)
+            .ok_or_else(|| format!("地下带「{underground_name}」当前未解锁或不存在"))?;
+        let splitter = self
+            .splitters
+            .iter()
+            .find(|p| p.name == splitter_name)
+            .ok_or_else(|| format!("分流器「{splitter_name}」当前未解锁或不存在"))?;
+        spec.underground_name.clone_from(&underground.name);
+        spec.splitter_name.clone_from(&splitter.name);
+        spec.items_per_sec = family
+            .transport_items_per_sec
+            .min(underground.base_items_per_sec)
+            .min(splitter.base_items_per_sec)
+            * f64::from(options.belt_stack_size.max(1));
+        spec.max_underground_gap = underground.max_underground_gap;
+        spec.max_bundle_lanes = self
+            .pole_by_name(&options.pole_name)
+            .map(|p| p.max_bundle_lanes(spec.max_underground_gap));
+        options.belt_spec = Some(spec);
+        Ok(())
     }
 
     /// Maximum belt stack size physically achievable with unlocked inserters & tech bonuses.
@@ -433,66 +495,99 @@ fn placeable_entities(store: &PrototypeStore, access: Option<&Accessibility>) ->
 fn resolve_belt_families(
     store: &PrototypeStore,
     is_avail: &impl Fn(&str) -> bool,
-) -> Vec<BeltFamily> {
-    let mut ugs: Vec<(String, f64, i32)> = Vec::new();
-    let mut splitters: Vec<(String, f64, Option<String>)> = Vec::new();
-
+) -> (Vec<BeltFamily>, Vec<UndergroundSpec>, Vec<SplitterSpec>) {
+    let mut undergrounds = Vec::new();
+    let mut splitters = Vec::new();
+    let mut belts = Vec::new();
     for rec in store.group(PrototypeGroup::Entity) {
-        if !is_avail(&rec.name) {
+        let Some(tbc) = rec.component::<TransportBeltConnectableComponent>() else {
+            continue;
+        };
+        let speed = tbc.speed * 480.;
+        if !speed.is_finite() || speed <= 0. || !is_avail(&rec.name) {
             continue;
         }
-        if let Some(ug) = rec.component::<UndergroundBeltComponent>()
-            && let Some(tbc) = rec.component::<TransportBeltConnectableComponent>()
-        {
-            let gap = (i32::from(ug.max_distance) - 1).max(2);
-            ugs.push((rec.name.clone(), tbc.speed, gap));
-        }
-        if let Some(sp) = rec.component::<SplitterComponent>()
-            && let Some(tbc) = rec.component::<TransportBeltConnectableComponent>()
-        {
-            splitters.push((rec.name.clone(), tbc.speed, sp.related_transport_belt.clone()));
+        if let Some(ug) = rec.component::<UndergroundBeltComponent>() {
+            if ug.max_distance > 0 {
+                undergrounds.push(UndergroundSpec {
+                    name: rec.name.clone(),
+                    base_items_per_sec: speed,
+                    max_underground_gap: i32::from(ug.max_distance) - 1,
+                });
+            }
+        } else if rec.component::<SplitterComponent>().is_some() {
+            splitters.push(SplitterSpec {
+                name: rec.name.clone(),
+                base_items_per_sec: speed,
+            });
+        } else if let Some(belt) = rec.component::<TransportBeltComponent>() {
+            belts.push((rec, belt, speed));
         }
     }
 
+    // Sorting also makes ties deterministic when multiple mods copy a prototype.
+    undergrounds.sort_by(|a, b| {
+        b.base_items_per_sec
+            .total_cmp(&a.base_items_per_sec)
+            .then_with(|| b.max_underground_gap.cmp(&a.max_underground_gap))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    splitters.sort_by(|a, b| {
+        b.base_items_per_sec
+            .total_cmp(&a.base_items_per_sec)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     let mut families = Vec::new();
-    for rec in store.group(PrototypeGroup::Entity) {
-        if !is_avail(&rec.name) {
-            continue;
-        }
-        let (Some(tb), Some(tbc)) = (
-            rec.component::<TransportBeltComponent>(),
-            rec.component::<TransportBeltConnectableComponent>(),
-        ) else {
+    for (rec, belt, speed) in belts {
+        let surface = rec.component_required::<EntityComponent>();
+        // A cloned splitter may still point to its source belt. In particular
+        // SE's space and ground belts have the same speed, but use different
+        // replacement groups and collision layers. Names break remaining ties
+        // between variants with the same group, e.g. different paint colours.
+        let rank = |name: &str, rate: f64| {
+            let part = store.entity(name).unwrap();
+            let entity = part.component_required::<EntityComponent>();
+            let group = !surface.fast_replaceable_group.is_empty()
+                && surface.fast_replaceable_group == entity.fast_replaceable_group;
+            let layers = surface
+                .collision_mask
+                .as_ref()
+                .zip(entity.collision_mask.as_ref())
+                .is_some_and(|(a, b)| a.layers.keys().eq(b.layers.keys()));
+            let link = belt.related_underground_belt.as_deref() == Some(name)
+                || part
+                    .component::<SplitterComponent>()
+                    .and_then(|p| p.related_transport_belt.as_deref())
+                    == Some(&rec.name);
+            let variant = rec.name.replacen(&rec.type_, &part.type_, 1) == name;
+            // Nonnegative finite f64 bit patterns preserve numerical order.
+            (
+                (speed - rate).abs().to_bits(),
+                !group,
+                !layers,
+                !link,
+                !variant,
+            )
+        };
+        let Some(ug) = undergrounds
+            .iter()
+            .min_by_key(|p| rank(&p.name, p.base_items_per_sec))
+        else {
             continue;
         };
-        if tbc.speed <= 0.0 {
-            continue;
-        }
-        let ug = tb
-            .related_underground_belt
-            .as_deref()
-            .and_then(|ug_name| ugs.iter().find(|(n, _, _)| n == ug_name))
-            .or_else(|| {
-                ugs.iter()
-                    .min_by(|a, b| (a.1 - tbc.speed).abs().total_cmp(&(b.1 - tbc.speed).abs()))
-            });
-        let sp = splitters
+        let Some(sp) = splitters
             .iter()
-            .find(|(_, _, rel)| rel.as_deref() == Some(rec.name.as_str()))
-            .or_else(|| {
-                splitters
-                    .iter()
-                    .min_by(|a, b| (a.1 - tbc.speed).abs().total_cmp(&(b.1 - tbc.speed).abs()))
-            });
-        let (Some((ug_name, _, gap)), Some((sp_name, _, _))) = (ug, sp) else {
+            .min_by_key(|p| rank(&p.name, p.base_items_per_sec))
+        else {
             continue;
         };
         families.push(BeltFamily {
             belt_name: rec.name.clone(),
-            underground_name: ug_name.clone(),
-            splitter_name: sp_name.clone(),
-            base_items_per_sec: tbc.speed * 480.0,
-            max_underground_gap: *gap,
+            underground_name: ug.name.clone(),
+            splitter_name: sp.name.clone(),
+            base_items_per_sec: speed.min(ug.base_items_per_sec).min(sp.base_items_per_sec),
+            transport_items_per_sec: speed,
+            max_underground_gap: ug.max_underground_gap,
         });
     }
     families.sort_by(|a, b| {
@@ -501,7 +596,7 @@ fn resolve_belt_families(
             .then_with(|| b.max_underground_gap.cmp(&a.max_underground_gap))
             .then_with(|| a.belt_name.cmp(&b.belt_name))
     });
-    families
+    (families, undergrounds, splitters)
 }
 
 fn resolve_pipe_family(
@@ -672,4 +767,116 @@ fn resolve_buffer_container(store: &PrototypeStore, is_avail: &impl Fn(&str) -> 
         }
     }
     best.map(|(n, _)| n).unwrap_or_else(|| "steel-chest".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metatorio_core::accessibility::{AccessibilityOptions, compute_accessibility};
+    use serde_json::json;
+
+    fn store() -> PrototypeStore {
+        // A space splitter copied from the ground tier still references the
+        // ground belt. Neither the link alone nor speed can tell them apart.
+        let mut dump = json!({
+            "transport-belt": {
+                "express-transport-belt": {"speed": 0.09375, "fast_replaceable_group": "ground"},
+                "space-transport-belt": {"speed": 0.09375, "fast_replaceable_group": "space"}
+            },
+            "underground-belt": {
+                "express-underground-belt": {"speed": 0.09375, "fast_replaceable_group": "ground", "max_distance": 9},
+                "space-underground-belt": {"speed": 0.09375, "fast_replaceable_group": "space", "max_distance": 6},
+                "short": {"speed": 0.0625, "max_distance": 4}
+            },
+            "splitter": {
+                "express-splitter": {"speed": 0.09375, "fast_replaceable_group": "ground", "related_transport_belt": "express-transport-belt"},
+                "space-splitter": {"speed": 0.09375, "fast_replaceable_group": "space", "related_transport_belt": "express-transport-belt"},
+                "slow": {"speed": 0.03125}
+            }
+        });
+        for kind in ["transport-belt", "underground-belt", "splitter"] {
+            for name in dump[kind]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                dump["item"][&name] = json!({"place_result": name, "stack_size": 50});
+            }
+        }
+        PrototypeStore::load(&dump).unwrap()
+    }
+
+    #[test]
+    fn equal_speeds_and_a_stale_prototype_link_do_not_mix_families() {
+        let c = LogisticsCatalog::from_store(&store(), &Default::default(), None);
+        for prefix in ["express", "space"] {
+            let family = c.belt_by_name(&format!("{prefix}-transport-belt")).unwrap();
+            assert_eq!(family.splitter_name, format!("{prefix}-splitter"));
+            assert_eq!(
+                family.underground_name,
+                format!("{prefix}-underground-belt")
+            );
+            assert_eq!(family.base_items_per_sec, 45.);
+        }
+    }
+
+    #[test]
+    fn independent_overrides_update_speed_span_and_bundle_width() {
+        let mut c = LogisticsCatalog::from_store(&store(), &Default::default(), None);
+        c.poles.push(PoleSpec::default());
+        let (mut o, _) =
+            crate::LayoutOptions::from_catalog(&c, Some("space-transport-belt"), 1, None);
+        o.belt_stack_size = 2;
+        c.apply_belt_parts(&mut o, Some("short"), None).unwrap();
+        let spec = o.effective_belt_spec();
+        assert_eq!(spec.splitter_name, "space-splitter");
+        assert_eq!(spec.max_underground_span(), 4);
+        assert_eq!(spec.max_bundle_lanes, Some(3));
+        assert_eq!(spec.items_per_sec, 60.);
+
+        c.apply_belt_parts(&mut o, None, Some("slow")).unwrap();
+        let spec = o.effective_belt_spec();
+        assert_eq!(spec.underground_name, "space-underground-belt");
+        assert_eq!(spec.max_underground_span(), 6);
+        assert_eq!(spec.max_bundle_lanes, Some(5));
+        assert_eq!(spec.items_per_sec, 30.);
+        c.apply_belt_parts(&mut o, None, None).unwrap();
+        assert_eq!(o.effective_belt_spec().items_per_sec, 90.);
+    }
+
+    #[test]
+    fn locked_placing_items_and_locked_entities_are_not_overrides() {
+        let store = store();
+        let mut rules = AccessibilityOptions::default();
+        for item in store.group(PrototypeGroup::Item) {
+            rules
+                .forced_accessible
+                .insert(Accessible::Item(item.name.clone()));
+            rules
+                .forced_accessible
+                .insert(Accessible::Entity(item.name.clone()));
+        }
+        rules
+            .forced_inaccessible
+            .insert(Accessible::Item("short".into()));
+        rules
+            .forced_inaccessible
+            .insert(Accessible::Entity("slow".into()));
+        let access = compute_accessibility(&store, &rules);
+        let c = LogisticsCatalog::from_store(&store, &Default::default(), Some(&access));
+        assert_eq!((c.undergrounds.len(), c.splitters.len()), (2, 2));
+        let (mut o, _) =
+            crate::LayoutOptions::from_catalog(&c, Some("space-transport-belt"), 1, None);
+        assert!(c.apply_belt_parts(&mut o, Some("short"), None).is_err());
+        assert!(
+            c.apply_belt_parts(&mut o, Some("express-underground-belt"), Some("slow"))
+                .is_err()
+        );
+        assert_eq!(
+            o.effective_belt_spec().underground_name,
+            "space-underground-belt"
+        );
+    }
 }

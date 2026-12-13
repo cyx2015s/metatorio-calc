@@ -465,6 +465,8 @@ export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | Bl
 
 export type BlueprintEffectiveOptions_Deserialize = {
 	belt_name: string,
+	underground_name: string,
+	splitter_name: string,
 	belt_items_per_sec: number | null,
 	stack_size: number,
 	pole_name: string,
@@ -483,6 +485,8 @@ export type BlueprintEffectiveOptions_Deserialize = {
 
 export type BlueprintEffectiveOptions_Serialize = {
 	belt_name: string,
+	underground_name: string,
+	splitter_name: string,
 	belt_items_per_sec: number | null,
 	stack_size: number,
 	pole_name: string,
@@ -564,6 +568,8 @@ export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | Blue
 export type BlueprintGenerateOptions_Deserialize = {
 	cluster_layout?: boolean | null,
 	belt_name?: string | null,
+	underground_name?: string | null,
+	splitter_name?: string | null,
 	stack_size?: number | null,
 	pole_name?: string | null,
 	inserter_name?: string | null,
@@ -582,6 +588,8 @@ export type BlueprintGenerateOptions_Deserialize = {
 export type BlueprintGenerateOptions_Serialize = {
 	cluster_layout: boolean | null,
 	belt_name: string | null,
+	underground_name: string | null,
+	splitter_name: string | null,
 	stack_size: number | null,
 	pole_name: string | null,
 	inserter_name: string | null,
@@ -640,6 +648,8 @@ export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | Bl
 
 export type BlueprintLogisticsCatalog_Deserialize = {
 	belts: BlueprintBeltOption[],
+	undergrounds: BlueprintUndergroundOption[],
+	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
@@ -655,6 +665,8 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 
 export type BlueprintLogisticsCatalog_Serialize = {
 	belts: BlueprintBeltOption[],
+	undergrounds: BlueprintUndergroundOption[],
+	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
@@ -739,6 +751,17 @@ export type BlueprintResourceRef_Serialize = {
 	kind: string,
 	name: string,
 	quality: string | null,
+};
+
+export type BlueprintSplitterOption = {
+	name: string,
+	base_items_per_sec: number | null,
+};
+
+export type BlueprintUndergroundOption = {
+	name: string,
+	base_items_per_sec: number | null,
+	max_underground_gap: number,
 };
 
 export type BlueprintVerificationDetail = BlueprintVerificationDetail_Serialize | BlueprintVerificationDetail_Deserialize;

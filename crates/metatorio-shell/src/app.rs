@@ -3299,6 +3299,21 @@ pub struct BlueprintBeltOption {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+pub struct BlueprintUndergroundOption {
+    pub name: String,
+    pub base_items_per_sec: f64,
+    pub max_underground_gap: i32,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintSplitterOption {
+    pub name: String,
+    pub base_items_per_sec: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct BlueprintPoleOption {
     pub name: String,
     pub footprint_w: i32,
@@ -3323,6 +3338,8 @@ pub struct BlueprintInserterOption {
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintLogisticsCatalog {
     pub belts: Vec<BlueprintBeltOption>,
+    pub undergrounds: Vec<BlueprintUndergroundOption>,
+    pub splitters: Vec<BlueprintSplitterOption>,
     pub poles: Vec<BlueprintPoleOption>,
     pub inserters: Vec<BlueprintInserterOption>,
     pub max_achievable_belt_stack_size: u32,
@@ -3341,6 +3358,8 @@ pub struct BlueprintLogisticsCatalog {
 pub struct BlueprintGenerateOptions {
     pub cluster_layout: Option<bool>,
     pub belt_name: Option<String>,
+    pub underground_name: Option<String>,
+    pub splitter_name: Option<String>,
     pub stack_size: Option<u32>,
     pub pole_name: Option<String>,
     pub inserter_name: Option<String>,
@@ -3494,6 +3513,8 @@ pub struct BlueprintVerificationDetail {
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintEffectiveOptions {
     pub belt_name: String,
+    pub underground_name: String,
+    pub splitter_name: String,
     pub belt_items_per_sec: f64,
     pub stack_size: u32,
     pub pole_name: String,
@@ -3758,8 +3779,25 @@ pub async fn get_blueprint_logistics_catalog(
                     belt_name: b.belt_name.clone(),
                     underground_name: b.underground_name.clone(),
                     splitter_name: b.splitter_name.clone(),
-                    base_items_per_sec: b.base_items_per_sec,
+                    base_items_per_sec: b.transport_items_per_sec,
                     max_underground_gap: b.max_underground_gap,
+                })
+                .collect(),
+            undergrounds: catalog
+                .undergrounds
+                .iter()
+                .map(|p| BlueprintUndergroundOption {
+                    name: p.name.clone(),
+                    base_items_per_sec: p.base_items_per_sec,
+                    max_underground_gap: p.max_underground_gap,
+                })
+                .collect(),
+            splitters: catalog
+                .splitters
+                .iter()
+                .map(|p| BlueprintSplitterOption {
+                    name: p.name.clone(),
+                    base_items_per_sec: p.base_items_per_sec,
                 })
                 .collect(),
             poles: catalog
@@ -3840,6 +3878,11 @@ pub async fn generate_factory_blueprint(
             requested_stack,
             pole_proto_name,
         );
+        catalog.apply_belt_parts(
+            &mut options,
+            opts.underground_name.as_deref().filter(|s| !s.is_empty() && *s != "auto"),
+            opts.splitter_name.as_deref().filter(|s| !s.is_empty() && *s != "auto"),
+        )?;
 
         if let Some(req_belt) = belt_proto_name
             && catalog.belt_by_name(req_belt).is_none()
@@ -4173,6 +4216,8 @@ pub async fn generate_factory_blueprint(
         let effective_spec = options.effective_belt_spec();
         let effective_options = BlueprintEffectiveOptions {
             belt_name: effective_spec.belt_name.clone(),
+            underground_name: effective_spec.underground_name.clone(),
+            splitter_name: effective_spec.splitter_name.clone(),
             belt_items_per_sec: effective_spec.items_per_sec,
             stack_size: options.belt_stack_size,
             pole_name: options.pole_name.clone(),

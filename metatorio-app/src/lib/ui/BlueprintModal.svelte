@@ -51,6 +51,8 @@
 
   // 可配置选项（与 BlueprintGenerateOptions 对应）
   let beltName = $state<string>("auto");
+  let undergroundName = $state("auto");
+  let splitterName = $state("auto");
   let stackSize = $state<number>(1);
   let poleName = $state<string>("auto");
   let inserterName = $state<string>("auto");
@@ -80,6 +82,8 @@
     return JSON.stringify({
       clusterLayout,
       beltName,
+      undergroundName,
+      splitterName,
       stackSize,
       poleName,
       inserterName,
@@ -116,6 +120,13 @@
     );
   });
 
+  const selectedUnderground = $derived(catalog?.undergrounds.find(
+    (p) => p.name === (undergroundName === "auto" ? selectedBeltOption?.underground_name : undergroundName),
+  ));
+  const selectedSplitter = $derived(catalog?.splitters.find(
+    (p) => p.name === (splitterName === "auto" ? selectedBeltOption?.splitter_name : splitterName),
+  ));
+
   const selectedPoleOption = $derived.by(() => {
     const cat = catalog;
     if (!cat || cat.poles.length === 0) return null;
@@ -129,7 +140,7 @@
     if (!selectedBeltOption || !selectedPoleOption) {
       return catalog?.default_max_bundle_lanes ?? 6;
     }
-    const gap = Math.max(2, selectedBeltOption.max_underground_gap);
+    const gap = Math.max(2, selectedUnderground?.max_underground_gap ?? selectedBeltOption.max_underground_gap);
     const wireCap = Math.max(2, selectedPoleOption.wire_bundle_cap);
     return Math.min(gap, wireCap);
   });
@@ -139,7 +150,11 @@
     const armLimit = outputInserterName === "none" ? 1
       : (catalog?.inserters.find((i) => i.name === outputInserterName && i.reach === 1)?.max_belt_stack_size ?? maxStackLimit);
     const effStack = Math.min(Math.max(1, Math.round(stackSize || 1)), maxStackLimit, armLimit);
-    return selectedBeltOption.base_items_per_sec * effStack;
+    return Math.min(
+      selectedBeltOption.base_items_per_sec,
+      selectedUnderground?.base_items_per_sec ?? Infinity,
+      selectedSplitter?.base_items_per_sec ?? Infinity,
+    ) * effStack;
   });
 
   const reach1Inserters = $derived(
@@ -151,6 +166,8 @@
 
   const advancedCustomizedCount = $derived.by(() => {
     let count = 0;
+    if (undergroundName !== "auto") count += 1;
+    if (splitterName !== "auto") count += 1;
     if (inserterName !== "auto") count += 1;
     if (longInserterName !== "auto") count += 1;
     if (outputInserterName !== "auto") count += 1;
@@ -162,6 +179,12 @@
   function sanitizeOptionsWithCatalog(cat: BlueprintLogisticsCatalog) {
     if (beltName !== "auto" && !cat.belts.some((b) => b.belt_name === beltName)) {
       beltName = "auto";
+    }
+    if (undergroundName !== "auto" && !cat.undergrounds.some((p) => p.name === undergroundName)) {
+      undergroundName = "auto";
+    }
+    if (splitterName !== "auto" && !cat.splitters.some((p) => p.name === splitterName)) {
+      splitterName = "auto";
     }
     if (poleName !== "auto" && !cat.poles.some((p) => p.name === poleName)) {
       poleName = "auto";
@@ -204,6 +227,8 @@
     return {
       cluster_layout: clusterLayout,
       belt_name: beltName === "auto" ? null : beltName,
+      underground_name: undergroundName === "auto" ? null : undergroundName,
+      splitter_name: splitterName === "auto" ? null : splitterName,
       stack_size: cleanStack,
       pole_name: poleName === "auto" ? null : poleName,
       inserter_name: inserterName === "auto" ? null : inserterName,
@@ -220,6 +245,8 @@
   }
 
   function resetAdvancedOptions() {
+    undergroundName = "auto";
+    splitterName = "auto";
     inserterName = "auto";
     longInserterName = "auto";
     outputInserterName = "auto";
@@ -535,7 +562,7 @@
 
           <div class="bp-config-grid">
             <div class="field">
-              <label for="bp-belt">传送带系列</label>
+              <label for="bp-belt">传送带</label>
               <div class="bp-select-wrap">
                 {#if selectedBeltOption}
                   <Icon type="item" name={selectedBeltOption.belt_name} size={20} />
@@ -546,7 +573,7 @@
                   </option>
                   {#each catalog?.belts ?? [] as belt (belt.belt_name)}
                     <option value={belt.belt_name}>
-                      {runtime.localizedName("item", belt.belt_name)} · {compactNumber(belt.base_items_per_sec)}/s · 跨度 {belt.max_underground_gap + 1}
+                      {runtime.localizedName("item", belt.belt_name)} · {compactNumber(belt.base_items_per_sec)}/s
                     </option>
                   {/each}
                 </select>
@@ -571,7 +598,7 @@
                   disabled={catalogLoading}
                 />
                 {#if effectivePreviewBeltRate !== null}
-                  <span class="bp-rate-hint mono" title="当前传送带 × 堆叠层数的单带等效运力">
+                  <span class="bp-rate-hint mono" title="按传送带、地下带和分流器中最低的带速乘以实际堆叠层数">
                     = {compactNumber(effectivePreviewBeltRate)}/s
                   </span>
                 {/if}
@@ -661,6 +688,39 @@
 
             {#if advancedOpen}
               <div class="bp-advanced-rows">
+                <div class="bp-advanced-pair">
+                  <div class="field">
+                    <label for="bp-underground">
+                      地下传送带
+                      {#if selectedUnderground}
+                        <span class="bp-label-meta">跨度 {selectedUnderground.max_underground_gap + 1} 格</span>
+                      {/if}
+                    </label>
+                    <select id="bp-underground" bind:value={undergroundName} disabled={catalogLoading}>
+                      <option value="auto">
+                        自动（{selectedBeltOption ? runtime.localizedName("entity", selectedBeltOption.underground_name) : "随传送带匹配"}）
+                      </option>
+                      {#each catalog?.undergrounds ?? [] as part (part.name)}
+                        <option value={part.name}>
+                          {runtime.localizedName("entity", part.name)} · {compactNumber(part.base_items_per_sec)}/s · 跨度 {part.max_underground_gap + 1} 格
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="bp-splitter">分流器</label>
+                    <select id="bp-splitter" bind:value={splitterName} disabled={catalogLoading}>
+                      <option value="auto">
+                        自动（{selectedBeltOption ? runtime.localizedName("entity", selectedBeltOption.splitter_name) : "随传送带匹配"}）
+                      </option>
+                      {#each catalog?.splitters ?? [] as part (part.name)}
+                        <option value={part.name}>
+                          {runtime.localizedName("entity", part.name)} · {compactNumber(part.base_items_per_sec)}/s
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+                </div>
                 <div class="bp-advanced-grid">
                   <div class="field">
                     <label for="bp-ins-short">基础短臂（1 格）</label>
@@ -708,7 +768,7 @@
                   </div>
                 </div>
 
-                <div class="bp-advanced-numeric">
+                <div class="bp-advanced-pair">
                   <div class="field">
                     <label
                       for="bp-double-row"
@@ -945,6 +1005,13 @@
                 ({compactNumber(result.effective_options.belt_items_per_sec)}/s · {result.effective_options.stack_size}层)
               </span>
             </span>
+            {#each [result.effective_options.underground_name, result.effective_options.splitter_name] as part}
+              <span class="bp-sep">·</span>
+              <span class="bp-effective-item">
+                <Icon type="entity" name={part} size={15} />
+                <span>{runtime.localizedName("entity", part)}</span>
+              </span>
+            {/each}
             <span class="bp-sep">·</span>
             <span class="bp-effective-item">
               <Icon type="entity" name={result.effective_options.pole_name} size={15} />
@@ -1568,7 +1635,7 @@
     gap: 8px 10px;
   }
 
-  .bp-advanced-numeric {
+  .bp-advanced-pair {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px 10px;
@@ -1576,7 +1643,7 @@
 
   @media (max-width: 680px) {
     .bp-advanced-grid,
-    .bp-advanced-numeric {
+    .bp-advanced-pair {
       grid-template-columns: 1fr;
     }
   }
