@@ -7,7 +7,7 @@ use metatorio_runtime::solve::MechanicSolution;
 
 use super::ExtractError;
 
-pub(super) struct ActiveRow<'a> {
+pub(crate) struct ActiveRow<'a> {
     pub sol: &'a MechanicSolution,
     pub mechanic: &'a Mechanic,
     pub flows: Vec<Flow>,

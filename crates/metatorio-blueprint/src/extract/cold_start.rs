@@ -13,7 +13,7 @@ use super::{BranchSpec, ColdStartLoop, ColdStartSeed};
 /// not a claim of minimality for an arbitrary modded or very long bus.
 const IGNITION_SECONDS: f64 = 40.0;
 
-pub(super) fn plan_seeds(
+pub(crate) fn plan_seeds(
     component: &mut ColdStartLoop,
     branches: &[BranchSpec],
     store: &PrototypeStore,

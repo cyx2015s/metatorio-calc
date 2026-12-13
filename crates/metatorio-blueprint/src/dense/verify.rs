@@ -63,6 +63,17 @@ pub(super) fn audit(
             options.tech_bonuses.max_belt_stack_size()
         ));
     }
+    crate::dense::feedback::verify(bp, plan, options, ports, tiles)?;
+    // A direct drop never stacks. Only the sorted products may share
+    // a lane, never a raw material with one of those products.
+    let chute_items: std::collections::HashSet<_> = plan
+        .branches
+        .iter()
+        .filter(|b| b.is_direct_drop)
+        .flat_map(|b| b.item_outputs.iter().map(|(item, _)| item.as_str()))
+        .collect();
+    let shared = chute_items.len() > 1;
+    let chute_cap = lane_capacity(spec.items_per_sec / f64::from(options.belt_stack_size.max(1)));
     let cap = lane_capacity(spec.items_per_sec);
     let mut flow = Flow::default();
     let mut demand = HashMap::new();
@@ -72,15 +83,17 @@ pub(super) fn audit(
     for e in &bp.entities {
         let id = e.entity_number;
         let Some(b) = machines.get(&id) else { continue };
-        let [(item, output)] = b.item_outputs.as_slice() else {
-            return Err(format!("dense: expected a single product at #{id}"));
+        if b.item_outputs.is_empty() {
+            return Err(format!("dense: missing products at #{id}"));
         };
         if b.machine_count == 0 {
             return Err(format!("dense: zero machine count at #{id}"));
         }
         let count = b.machine_count as f64;
-        let supply = flow.node(output / count, item);
-        queue.push_back((Point(id, None), [supply; 2]));
+        for (item, output) in &b.item_outputs {
+            let supply = flow.node(output / count, item);
+            queue.push_back((Point(id, None), [supply; 2]));
+        }
         for (item, input) in &b.item_inputs {
             demand.insert((id, item.as_str()), flow.node(-input / count, item));
         }
@@ -122,7 +135,7 @@ pub(super) fn audit(
             for point in lanes.points(id) {
                 let ch = Channel::new(&mut flow, item, cap, false);
                 flow.link(source, ch.input[0], cap);
-                if channels.insert(point, ch).is_some() {
+                if channels.insert((point, ""), ch).is_some() {
                     return Err(format!("dense: duplicate {item} input #{id}"));
                 }
                 queue.push_back((point, ch.output));
@@ -159,7 +172,11 @@ pub(super) fn audit(
                 continue;
             }
             let e = by_id[&to.0];
-            if to.1.is_some() && point.1.is_none() && options.belt_stack_size > 1 {
+            if to.1.is_some()
+                && point.1.is_none()
+                && options.belt_stack_size > 1
+                && !machines.get(&point.0).is_some_and(|b| b.is_direct_drop)
+            {
                 let arm = by_id[&point.0];
                 let stack = ports.arm_delivery_stack(
                     &arm.name,
@@ -173,7 +190,18 @@ pub(super) fn audit(
                     ));
                 }
             }
-            let channel = if let Some(existing) = channels.get(&to) {
+            // A sorting line legitimately carries several products up to
+            // the first matching filter. Route each material independently
+            // and account for their combined load on every physical lane.
+            let key = (
+                to,
+                if shared && to.1.is_some() && chute_items.contains(item) {
+                    item
+                } else {
+                    ""
+                },
+            );
+            let channel = if let Some(existing) = channels.get(&key) {
                 if flow.item[existing.input[0]] != item {
                     return Err(format!(
                         "dense: {item} and {} share entity #{}",
@@ -195,12 +223,19 @@ pub(super) fn audit(
                     || e.name == spec.underground_name
                     || e.name == spec.splitter_name
                 {
-                    (cap, e.name == spec.splitter_name)
+                    (
+                        if chute_items.contains(item) {
+                            chute_cap
+                        } else {
+                            cap
+                        },
+                        e.name == spec.splitter_name,
+                    )
                 } else {
                     return Err(format!("dense: unexpected belt {} #{}", e.name, to.0));
                 };
                 let ch = Channel::new(&mut flow, item, limit, split);
-                channels.insert(to, ch);
+                channels.insert(key, ch);
                 queue.push_back((to, ch.output));
                 ch
             };
@@ -217,6 +252,29 @@ pub(super) fn audit(
         return Err(format!(
             "dense: {item} has {amount:.6}/s unmatched between machines, inserters and belt sides"
         ));
+    }
+    if shared {
+        let mut loads = HashMap::new();
+        for ((point, item), ch) in channels {
+            if item.is_empty() || point.1.is_none() {
+                continue;
+            }
+            for (role, halves) in [ch.input, ch.output].into_iter().enumerate() {
+                for (half, node) in halves.into_iter().enumerate() {
+                    if half == 1 && node == halves[0] {
+                        continue;
+                    }
+                    let load = loads.entry((point, role, half)).or_insert(0.);
+                    *load += flow.received(node);
+                    if *load > chute_cap + EPS {
+                        return Err(format!(
+                            "dense: mixed belt #{} carries {load:.4}/s on a {chute_cap:.4}/s lane",
+                            point.0
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -245,10 +303,19 @@ impl<'a> Flow<'a> {
         self.arcs.push((source, 0.));
     }
 
+    /// Reverse residuals are the net flow on the corresponding incoming arcs.
+    fn received(&self, node: usize) -> f64 {
+        self.adjacent[node]
+            .iter()
+            .filter(|&&arc| arc % 2 == 1)
+            .map(|&arc| self.arcs[arc].1)
+            .sum()
+    }
+
     /// Augment from each surplus node to any unsatisfied demand. Reverse
     /// arcs can reroute previous assignments when a later machine has no
     /// other reachable consumer. Use iterative walks even for long rows.
-    fn deficit(mut self) -> Option<(&'a str, f64)> {
+    fn deficit(&mut self) -> Option<(&'a str, f64)> {
         let mut parent = vec![usize::MAX; self.balance.len()];
         let mut queue = Vec::new();
         for start in 0..self.balance.len() {

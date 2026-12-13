@@ -65,6 +65,8 @@ pub(crate) struct CraftingEntity {
     pub size: Option<(i32, i32)>,
     pub electric: Option<bool>,
     pub wire_reach: Option<f64>,
+    /// Offset from the machine centre in the prototype's north orientation.
+    result_offset: Option<(f64, f64)>,
 }
 
 impl CraftingEntity {
@@ -83,6 +85,7 @@ impl CraftingEntity {
                 .as_str()
                 .map(|kind| kind == "electric"),
             wire_reach: wire_reach(proto),
+            result_offset: crate::catalog::parse_vec2(&proto["vector_to_place_result"]),
         }
     }
 }
@@ -108,7 +111,6 @@ pub struct FluidPortRegistry {
     pump_capacity: Option<f64>,
     /// Usable circuit range and fluid volume of an ordinary pipe.
     pub(crate) pipe_sensor: Option<(f64, f64)>,
-    recycler_drop_offset: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
     item_stacks: HashMap<String, u32>,
     spoil_ticks: HashMap<String, u64>,
@@ -460,9 +462,6 @@ impl FluidPortRegistry {
                 .flatten()
                 .find_map(|p| p["max_underground_distance"].as_u64())
                 .and_then(|n| i32::try_from(n).ok()),
-            recycler_drop_offset: dump
-                .pointer("/furnace/recycler/vector_to_place_result")
-                .and_then(|v| Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))),
             crafting,
             ports,
             port_boxes,
@@ -617,8 +616,16 @@ impl FluidPortRegistry {
         self.underground_pipe_span
     }
 
-    pub(crate) fn recycler_drop_offset(&self) -> (f64, f64) {
-        self.recycler_drop_offset.unwrap_or((-0.35, -2.3))
+    /// Rotate before rounding. The fractional bias selects the receiving
+    /// tile on even-sized machines, including those at negative coordinates.
+    pub(crate) fn direct_drop_tile(
+        &self,
+        machine: &str,
+        (x, y): (f64, f64),
+        direction: Direction,
+    ) -> Option<(i32, i32)> {
+        let (dx, dy) = rotate_offset(self.crafting.get(machine)?.result_offset?, direction);
+        Some(((x + dx).floor() as i32, (y + dy).floor() as i32))
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {
@@ -822,6 +829,27 @@ pub fn external_pipe_tile_mirrored(
     let tx = (wx - 0.5).round() as i32;
     let ty = (wy - 0.5).round() as i32;
     ((tx, ty), out_dir)
+}
+
+#[test]
+fn direct_drop_uses_each_prototypes_vector_before_rounding() {
+    use Direction::*;
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "furnace": {
+            "sifter": {"vector_to_place_result": [0.3, -2.1]},
+            "recycler": {}
+        },
+        "assembling-machine": {
+            "separator": {"vector_to_place_result": {"x": -0.3, "y": -3.2}}
+        }
+    }));
+    let tile = |name, dir| ports.direct_drop_tile(name, (-1., -2.), dir);
+    assert_eq!(tile("sifter", North), Some((-1, -5)));
+    assert_eq!(tile("sifter", East), Some((1, -2)));
+    assert_eq!(tile("sifter", South), Some((-2, 0)));
+    assert_eq!(tile("sifter", West), Some((-4, -3)));
+    assert_eq!(tile("separator", East), Some((2, -3)));
+    assert_eq!(tile("recycler", East), None);
 }
 
 #[cfg(test)]

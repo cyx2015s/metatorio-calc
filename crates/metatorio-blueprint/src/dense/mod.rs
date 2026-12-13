@@ -9,12 +9,14 @@ mod contact;
 mod demand;
 mod faces;
 mod feed;
+pub(crate) mod feedback;
 mod inset;
 mod manifold;
 mod pack;
 mod pipes;
 mod placements;
 mod power;
+mod recovery;
 mod repeat;
 mod serial;
 
@@ -63,8 +65,19 @@ impl Assembly {
             fluid_temperatures: demand.temperatures.clone(),
             external_items: demand.inputs.clone(),
             external_fluids: demand.fluids.clone(),
-            target_outputs: demand.outputs.clone(),
-            overflow_items: vec![],
+            target_outputs: demand
+                .outputs
+                .iter()
+                .filter_map(|(item, amount)| {
+                    let excess = demand
+                        .surplus
+                        .iter()
+                        .find(|(k, _)| k == item)
+                        .map_or(0., |p| p.1);
+                    (amount > &excess).then(|| (item.clone(), amount - excess))
+                })
+                .collect(),
+            overflow_items: demand.surplus.clone(),
             overflow_fluids: vec![],
             terrain_demand_items: vec![],
             terrain_demand_fluids: vec![],
@@ -129,8 +142,10 @@ impl Assembly {
                 .place_rect(&n.machine, dx + x, y, w, h, direction, |e| {
                     e.mirror = mirror.then_some(true);
                     e.quality = quality(&n.machine_quality);
-                    e.recipe = Some(n.recipe.clone());
-                    e.recipe_quality = quality(&n.recipe_quality);
+                    if !n.is_direct_drop {
+                        e.recipe = Some(n.recipe.clone());
+                        e.recipe_quality = quality(&n.recipe_quality);
+                    }
                     e.items = modules.clone();
                 })
                 .map_err(|e| e.to_string())?;
@@ -346,8 +361,11 @@ pub fn build(
     let spec = clean.effective_belt_spec();
 
     let bound = std::cell::Cell::new(MAX_AREA);
+    let feedback = demand.nodes.iter().any(demand::Node::has_return);
+    let direct = demand.nodes.iter().any(|n| n.is_direct_drop);
+    let multi = demand.nodes.iter().any(|n| n.outputs.len() > 1);
     let mut consider = |result: Result<Candidate, String>| {
-        let c = match result {
+        let mut c = match result {
             Ok(c) => c,
             Err(e) => {
                 reason = e;
@@ -364,6 +382,21 @@ pub fn build(
             reason = "进出带未满足最少接口要求".into();
             return;
         }
+        if feedback {
+            let plan = &mut c.plan;
+            plan.cold_start_loops = crate::extract::detect_cold_start_loops(
+                &plan.branches,
+                &plan.external_items.iter().cloned().collect(),
+                &plan.external_fluids.iter().cloned().collect(),
+            );
+            for component in &mut plan.cold_start_loops {
+                crate::extract::cold_start::plan_seeds(component, &plan.branches, store);
+                if component.seeds.is_empty() {
+                    reason = "回供环缺少可行启动物料".into();
+                    return;
+                }
+            }
+        }
         let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
         if !v.passed {
             reason = format!("紧凑布局未通过校验 {v:?}");
@@ -373,40 +406,51 @@ pub fn build(
         bound.set(c.layout.area());
         best = Some((c, v));
     };
-    if demand.fluids.is_empty() {
-        pack::search(&demand, &parts, |shape| {
-            let area = |width| i64::from(width) * i64::from(shape.height);
-            if area(shape.width) > bound.get() {
-                return;
-            }
-            let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
-            let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-                return;
-            };
-            if area(inputs.width + outputs.width) > bound.get() {
-                return;
-            }
-            let compact = inset::compact(&shape, &inputs, &outputs, &spec);
-            let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
-            for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
-                if area(fit.width) > bound.get() {
-                    continue;
+    if direct {
+        consider(recovery::build(&factory.name, &demand, &parts));
+    } else if feedback {
+        consider(feedback::build(&factory.name, &demand, &parts));
+    } else if multi {
+        if demand.nodes.len() != 1 {
+            return Err("多产物配方的跨工序接驳尚未支持".into());
+        }
+        faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
+    } else {
+        if demand.fluids.is_empty() {
+            pack::search(&demand, &parts, |shape| {
+                let area = |width| i64::from(width) * i64::from(shape.height);
+                if area(shape.width) > bound.get() {
+                    return;
                 }
+                let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+                let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+                    return;
+                };
+                if area(inputs.width + outputs.width) > bound.get() {
+                    return;
+                }
+                let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+                let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+                for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+                    if area(fit.width) > bound.get() {
+                        continue;
+                    }
 
-                consider(emit(
-                    &factory.name,
-                    &demand,
-                    &shape,
-                    &clean,
-                    &inputs,
-                    &outputs,
-                    fit,
-                ));
-            }
-        });
+                    consider(emit(
+                        &factory.name,
+                        &demand,
+                        &shape,
+                        &clean,
+                        &inputs,
+                        &outputs,
+                        fit,
+                    ));
+                }
+            });
+        }
+        faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
+        repeat::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
     }
-    faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
-    repeat::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
     let (
         Candidate {
             mut blueprint,
@@ -453,6 +497,7 @@ mod tests {
         ];
         let outputs = vec![("automation-science-pack".into(), 2.5)];
         let demand = Demand {
+            surplus: vec![],
             fluids: vec![],
             temperatures: Default::default(),
             nodes: vec![demand::Node {
@@ -461,6 +506,8 @@ mod tests {
                 machine: "assembling-machine-3".into(),
                 machine_quality: "normal".into(),
                 is_furnace: false,
+                is_direct_drop: false,
+                catalyst_items: vec![],
                 footprint: (3, 3),
                 exact_machines: 10.,
                 machine_count: 10,

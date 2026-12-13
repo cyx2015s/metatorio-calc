@@ -379,6 +379,7 @@ mod tests {
 
     fn demand(counts: &[usize]) -> Demand {
         Demand {
+            surplus: vec![],
             nodes: counts
                 .iter()
                 .map(|&count| Node {
@@ -391,6 +392,8 @@ mod tests {
                     machine_quality: String::new(),
                     machine_modules: vec![],
                     is_furnace: false,
+                    is_direct_drop: false,
+                    catalyst_items: vec![],
                     fluid_inputs: vec![],
                     inputs: vec![],
                     outputs: vec![],

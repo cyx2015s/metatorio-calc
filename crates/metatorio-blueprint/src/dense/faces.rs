@@ -634,7 +634,11 @@ fn opposed_drops<'a>(
     // faces each get a rail. The columns meet outside the machine.
     // With two output belts, use the same two faces for a second T
     // surrounding the east-facing one. Pass under its central outlet.
-    let dual = m.node.outputs[0].1 > parts.speed + crate::boundary::EPS;
+    let dual = m
+        .node
+        .outputs
+        .iter()
+        .any(|(item, rate)| item == t.item && *rate > parts.speed + crate::boundary::EPS);
     let crossing =
         dual && h >= 5 && parts.options.effective_belt_spec().max_underground_span() >= 2;
     if count <= w && (h < 2 * count + 1 || crossing) {
@@ -769,7 +773,13 @@ impl<'a> Scene<'a> {
             if let Some(t) = link.terminal {
                 a.terminal(t.item, t.rate, t.output, width, t.y - b.top);
             }
+            let filtered = link
+                .terminal
+                .filter(|t| t.output && self.demand.outputs.len() > 1);
             for arm in &link.arms {
+                if filtered.is_some() && !self.parts.ports.can_filter(arm.name) {
+                    return None;
+                }
                 a.grid
                     .place_rect(
                         arm.name,
@@ -778,7 +788,18 @@ impl<'a> Scene<'a> {
                         1,
                         1,
                         Some(arm.pickup),
-                        |e| e.override_stack_size = arm.limit,
+                        |e| {
+                            e.override_stack_size = arm.limit;
+                            if let Some(t) = filtered {
+                                let item = crate::layout::parse_item_signal(t.item);
+                                e.use_filters = Some(true);
+                                e.filters = vec![crate::schema::ItemFilter {
+                                    index: 1,
+                                    name: item.name,
+                                    quality: item.quality,
+                                }];
+                            }
+                        },
                     )
                     .ok()?;
             }
@@ -971,7 +992,8 @@ pub(super) fn search(
             .nodes
             .iter()
             .any(|n| n.footprint.0 != n.footprint.1 || (count > 1 && n.footprint.0 > 9))
-        || demand.outputs.len() != 1
+        || demand.outputs.is_empty()
+        || demand.outputs.len() > 16
         || demand.fluids.len() > 2
         || count > 1
             && demand
@@ -981,10 +1003,13 @@ pub(super) fn search(
     {
         return;
     }
-    let (product, rate) = &demand.outputs[0];
-    let outlets = crate::boundary::minimum(*rate, parts.speed);
-    if outlets != 1 && !(count == 1 && outlets == 2) {
-        return;
+    let mut outputs = vec![];
+    for (product, rate) in &demand.outputs {
+        let outlets = crate::boundary::minimum(*rate, parts.speed);
+        if outlets != 1 && !(count == 1 && outlets == 2) {
+            return;
+        }
+        outputs.extend(std::iter::repeat_n((product.as_str(), rate / outlets as f64, true), outlets));
     }
     // A single physical machine can have several independent pickups
     // for a high-rate ingredient. Allocate exactly the boundary minimum,
@@ -1051,9 +1076,10 @@ pub(super) fn search(
             let Some(mut groups) = transfers(&machines, &edges, parts, base) else {
                 continue;
             };
-            for (item, rate, output) in
-                std::iter::repeat_n((product.as_str(), rate / outlets as f64, true), outlets)
-                    .chain(inputs.iter().map(|&(item, rate)| (item, rate, false)))
+            for (item, rate, output) in outputs
+                .iter()
+                .copied()
+                .chain(inputs.iter().map(|&(item, rate)| (item, rate, false)))
             {
                 groups.push(rails(
                     Terminal {

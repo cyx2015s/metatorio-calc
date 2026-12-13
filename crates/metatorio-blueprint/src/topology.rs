@@ -1,5 +1,5 @@
 //! Physical transport graph equivalence across a layout rewrite.
-use crate::fluid_ports::{external_pipe_tile_mirrored, rotate_offset};
+use crate::fluid_ports::external_pipe_tile_mirrored;
 use crate::schema::{BlueprintEntity, Direction};
 use crate::{Blueprint, BusPlan, FluidPortRegistry, LayoutOptions};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -335,18 +335,14 @@ fn network(
                     }
                 }
             }
-        } else if e.name == "recycler" {
-            let (dx, dy) = rotate_offset(ports.recycler_drop_offset(), d);
-            let tile = (
-                (e.position.x + dx).floor() as i32,
-                (e.position.y + dy).floor() as i32,
+        } else if let Some(tile) = ports.direct_drop_tile(&e.name, (e.position.x, e.position.y), d)
+            && let Some(t) = tiles.get(&tile)
+            && belt(t, &spec)
+        {
+            belts.link(
+                Port(id, RECYCLER_CHUTE),
+                Port(t.entity_number, RECYCLER_CHUTE + 4 * split_half(t, tile) + relative(d, dir(t))),
             );
-            if let Some(t) = tiles.get(&tile) {
-                belts.link(
-                    Port(id, RECYCLER_CHUTE),
-                    Port(t.entity_number, RECYCLER_CHUTE + relative(d, dir(t))),
-                );
-            }
         }
         if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
             if e.name == "pipe" {

@@ -1,4 +1,5 @@
-//! Smooth random recovery yields with a short queue on the actual export belt.
+//! Smooth random recovery yields or protect a competing consumer by
+//! putting a short queue on the actual export belt.
 //! A pair of arithmetic combinators forms a bounded counter. The modulo
 //! output drives the final belt and feeds back to the increment input.
 //! Each step takes two ticks. No item is created, sampled or discarded here.
@@ -70,6 +71,7 @@ impl PacedOutput {
         &self,
         bp: &Blueprint,
         indices: &HashMap<u32, usize>,
+        plan: &BusPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {
@@ -88,7 +90,7 @@ impl PacedOutput {
                 t.item == self.item
                     && !t.is_overflow
                     && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
-                    && t.path.last().copied().unwrap_or((t.x_end, t.y)) == tile(gate)
+                    && gate_tile(t, plan) == tile(gate)
             })
         {
             return false;
@@ -245,6 +247,95 @@ fn find_slot(
     None
 }
 
+fn gate_tile(lane: &super::BusLaneSummary, plan: &BusPlan) -> (i32, i32) {
+    if plan.target_outputs.len() == 2 {
+        lane.path.first().copied().unwrap_or((lane.x_start, lane.y))
+    } else {
+        lane.path.last().copied().unwrap_or((lane.x_end, lane.y))
+    }
+}
+
+/// A rounded-up machine at the first tap can exhaust a shared intermediate
+/// before the second export sees any of it. Trace the two products backwards
+/// to their first common inputs. Pace only if the same export has the first
+/// tap at every such fork. Independent products need no clock.
+fn competing_export(plan: &BusPlan) -> Option<&(String, f64)> {
+    let [a, b] = plan.target_outputs.as_slice() else {
+        return None;
+    };
+    if plan
+        .branches
+        .iter()
+        .any(|b| b.item_outputs.len() != 1 || b.is_direct_drop)
+    {
+        return None;
+    }
+    let mut producers = HashMap::<&str, Vec<_>>::new();
+    for branch in &plan.branches {
+        producers
+            .entry(&branch.item_outputs[0].0)
+            .or_default()
+            .push(branch);
+    }
+    let mut owners = HashMap::<&str, u8>::new();
+    for (target, bit) in [(a, 1), (b, 2)] {
+        let mut todo = vec![target.0.as_str()];
+        while let Some(item) = todo.pop() {
+            let Some(rows) = producers.get(item) else {
+                continue;
+            };
+            let mask = owners.entry(item).or_default();
+            if *mask & bit != 0 {
+                continue;
+            }
+            *mask |= bit;
+            for row in rows {
+                todo.extend(row.item_inputs.iter().map(|p| p.0.as_str()));
+            }
+        }
+    }
+    let mut taps = HashMap::new();
+    for branch in &plan.branches {
+        let Some(&side @ (1 | 2)) = owners.get(branch.item_outputs[0].0.as_str()) else {
+            continue;
+        };
+        for (item, _) in &branch.item_inputs {
+            if owners.get(item.as_str()) == Some(&3) {
+                let first = taps.entry(item.as_str()).or_insert([usize::MAX; 2]);
+                let index = &mut first[usize::from(side - 1)];
+                *index = (*index).min(branch.index);
+            }
+        }
+    }
+    // Only an eastbound bus visits its taps in branch order.
+    let mut east = HashMap::new();
+    for track in &plan.bus_opt.item_tracks {
+        *east.entry(track.resource.as_str()).or_insert(true) &=
+            track.direction == Direction::East.as_u8();
+    }
+    let mut winner = None;
+    for (item, first) in taps {
+        if first.contains(&usize::MAX) {
+            continue;
+        }
+        if east.get(item) != Some(&true) {
+            return None;
+        }
+        let side = first[0] < first[1];
+        if winner
+            .replace(side)
+            .is_some_and(|previous| previous != side)
+        {
+            return None;
+        }
+    }
+    let target = if winner? { a } else { b };
+    let [row] = producers.get(target.0.as_str())?.as_slice() else {
+        return None;
+    };
+    (row.machine_count as f64 > row.exact_machines + 1e-7).then_some(target)
+}
+
 // Only a terminal, single-sided, unstacked output can be timed from
 // its lane speed. Do not throttle mixed belts, direct drops, feedback,
 // fresh products or independent outputs with different contracts.
@@ -255,27 +346,32 @@ pub(super) fn attach(
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Option<()> {
-    let [(key, rate)] = plan.target_outputs.as_slice() else {
+    if !options.pace_recovery || !plan.cold_start_loops.is_empty() || !plan.bus_opt.lines.is_empty()
+    {
         return None;
+    }
+    let (key, rate) = match plan.target_outputs.as_slice() {
+        [target]
+            if plan.branches.iter().any(|b| {
+                b.is_direct_drop
+                    && b.item_outputs.len() > 1
+                    && ports
+                        .recipe_output_stats(&b.recipe)
+                        .is_some_and(|s| s.var_per_craft > 1e-9)
+            }) =>
+        {
+            target
+        }
+        [_, _] => competing_export(plan)?,
+        _ => return None,
     };
-    if !options.pace_recovery
-        || !plan.cold_start_loops.is_empty()
-        || !plan.bus_opt.lines.is_empty()
-        || !plan.branches.iter().any(|b| {
-            b.is_direct_drop
-                && b.item_outputs.len() > 1
-                && ports
-                    .recipe_output_stats(&b.recipe)
-                    .is_some_and(|s| s.var_per_craft > 1e-9)
-        })
-        || plan.branches.iter().any(|b| {
-            b.item_inputs
-                .iter()
-                .chain(&b.item_outputs)
-                .any(|(k, _)| ports.spoil_ticks(k).is_some())
-                || b.item_inputs.iter().any(|(k, _)| k == key)
-        })
-        || options.pole_size() != (1, 1)
+    if plan.branches.iter().any(|b| {
+        b.item_inputs
+            .iter()
+            .chain(&b.item_outputs)
+            .any(|(k, _)| ports.spoil_ticks(k).is_some())
+            || b.item_inputs.iter().any(|(k, _)| k == key)
+    }) || options.pole_size() != (1, 1)
         || layout.paced_output.is_some()
     {
         return None;
@@ -310,7 +406,10 @@ pub(super) fn attach(
     if lanes.next().is_some() || lane.is_overflow || (lane.rate_per_sec - rate).abs() > 1e-7 {
         return None;
     }
-    let point = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
+    // At a competing export, avoid filling the entire outgoing track
+    // before backpressure reaches the producer. Recovery instead needs
+    // that buffer to absorb random variation.
+    let point = gate_tile(lane, plan);
     let i = bp.entities.iter().position(|e| {
         e.name == belt.belt_name && tile(e) == point && e.control_behavior.is_none()
     })?;

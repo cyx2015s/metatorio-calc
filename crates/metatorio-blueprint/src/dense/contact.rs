@@ -97,6 +97,8 @@ mod tests {
             machine: String::new(),
             machine_quality: String::new(),
             is_furnace: false,
+            is_direct_drop: false,
+            catalyst_items: vec![],
             footprint: (width, 3),
             exact_machines: 1.,
             machine_count: 1,

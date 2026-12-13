@@ -108,7 +108,7 @@ pub struct LayoutOptions {
     /// bus requests always retain a single bus, even if this is false.
     #[serde(default)]
     pub single_bus: bool,
-    /// Pace a compatible single-sided export when recovery feeds it with random yields.
+    /// Pace a compatible export for random recovery or competing consumers.
     #[serde(default = "default_pacing")]
     pub pace_recovery: bool,
     /// Place `constant-combinator` signal labels beside external inputs & target/overflow outputs.
@@ -789,7 +789,7 @@ pub(crate) fn pole_footprint(name: &str) -> (i32, i32) {
 }
 
 
-fn parse_item_signal(item_key: &str) -> SignalId {
+pub(crate) fn parse_item_signal(item_key: &str) -> SignalId {
     let mut parts = item_key.splitn(2, '@');
     let name = parts.next().unwrap_or(item_key).to_string();
     let quality = parts.next().map(str::to_string);

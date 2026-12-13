@@ -6,8 +6,8 @@
 pub(crate) mod balance;
 pub(crate) use balance::upstream_candidate;
 pub use balance::{BandPressure, band_pressure};
-mod cold_start;
-mod fuel;
+pub(crate) mod cold_start;
+pub(crate) mod fuel;
 pub(crate) mod grouping;
 mod height;
 pub(crate) mod lines;
@@ -499,61 +499,7 @@ pub(crate) fn extract_with_branch_ranks(
 
     if !belt_speed.is_finite() || belt_speed <= 0.0 { return Err(ExtractError::InvalidBeltSpeed); }
     let ctx = Context::new(store, game);
-    let entry_by_id: BTreeMap<_, _> = factory
-        .mechanics
-        .iter()
-        .map(|entry| (entry.id, &entry.mechanic))
-        .collect();
-
-    // Expand only solved, active rows once. The solver's fuel conversion columns
-    // are virtual, so restore the actual solid inputs and spent items here.
-    let mut active = Vec::new();
-    for sol in mechanics {
-        if sol.is_virtual || sol.amount.abs() <= 1e-9 {
-            continue;
-        }
-        if !sol.amount.is_finite() || sol.amount < 0.0 {
-            return Err(ExtractError::Mechanic(format!(
-                "invalid machine quantity for {:?}",
-                sol.mechanic
-            )));
-        }
-        let &mechanic = entry_by_id.get(&sol.mechanic).ok_or_else(|| {
-            ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
-        })?;
-        let flows = match mechanic {
-            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, &ctx)
-                .map(|(inputs, products)| vec![inputs, products])
-                .ok_or_else(|| {
-                    ExtractError::Mechanic(format!(
-                        "cannot expand recipe {} on {}",
-                        rm.recipe.id, rm.machine.id
-                    ))
-                })?,
-            _ => metatorio_core::expand::expand([((), mechanic)], &ctx)
-                .variables
-                .into_iter()
-                .map(|v| v.flow)
-                .collect(),
-        };
-        if flows.is_empty()
-            || flows
-                .iter()
-                .flat_map(|flow| flow.values())
-                .any(|r| !r.is_finite())
-        {
-            return Err(ExtractError::Mechanic(format!(
-                "invalid expansion for {:?}",
-                sol.mechanic
-            )));
-        }
-        active.push(fuel::ActiveRow {
-            sol,
-            mechanic,
-            flows,
-        });
-    }
-    fuel::assign(&mut active)?;
+    let active = physical_rows(factory, mechanics, &ctx)?;
 
     let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
@@ -1188,4 +1134,71 @@ pub fn detect_cold_start_loops(
     }
     loops.sort_by(|a, b| a.suggested_seed.cmp(&b.suggested_seed));
     loops
+}
+
+/// Reconstruct gross recipe ports and allocate actual item fuel before
+/// choosing an engine. Net LP flows alone erase catalyst circulation.
+pub(crate) fn physical_rows<'a>(
+    factory: &'a FactoryDocument,
+    mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
+    ctx: &Context<'_>,
+) -> Result<Vec<fuel::ActiveRow<'a>>, ExtractError> {
+    let entry_by_id: BTreeMap<_, _> = factory
+        .mechanics
+        .iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| (entry.id, &entry.mechanic))
+        .collect();
+
+    // Expand only solved, active rows once. The solver's fuel conversion columns
+    // are virtual, so restore the actual solid inputs and spent items here.
+    let mut active = Vec::new();
+    for sol in mechanics {
+        if sol.is_virtual || sol.amount.abs() <= 1e-9 {
+            continue;
+        }
+        if !sol.amount.is_finite() || sol.amount < 0.0 {
+            return Err(ExtractError::Mechanic(format!(
+                "invalid machine quantity for {:?}",
+                sol.mechanic
+            )));
+        }
+        let &mechanic = entry_by_id.get(&sol.mechanic).ok_or_else(|| {
+            ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
+        })?;
+        let flows = match mechanic {
+            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, ctx)
+                .map(|(inputs, products)| vec![inputs, products])
+                .ok_or_else(|| {
+                    ExtractError::Mechanic(format!(
+                        "cannot expand recipe {} on {}",
+                        rm.recipe.id, rm.machine.id
+                    ))
+                })?,
+            _ => metatorio_core::expand::expand([((), mechanic)], ctx)
+                .variables
+                .into_iter()
+                .map(|v| v.flow)
+                .collect(),
+        };
+        if flows.is_empty()
+            || flows
+                .iter()
+                .flat_map(|flow| flow.values())
+                .any(|r| !r.is_finite())
+        {
+            return Err(ExtractError::Mechanic(format!(
+                "invalid expansion for {:?}",
+                sol.mechanic
+            )));
+        }
+        active.push(fuel::ActiveRow {
+            sol,
+            mechanic,
+            flows,
+        });
+    }
+    fuel::assign(&mut active)?;
+
+    Ok(active)
 }
