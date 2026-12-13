@@ -1,5 +1,5 @@
-//! Compare footprints and rates on the intersection of several machines'
-//! recipe sets. Keep the denominator independent of synthesis success.
+//! Compare either fixed machine variants or auto-planned demands.
+//! Keep the denominator independent of synthesis success.
 use super::{LayoutOptions, LogisticsCatalog, PrototypeStore, ScenarioConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +19,10 @@ pub(super) struct Provenance {
 pub(super) struct Matrix {
     #[serde(default)]
     recipe_prefix: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variants: Vec<Variant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_plan: Option<super::autoplanning::Suite>,
     #[serde(default)]
     pub enable_recipes: bool,
     pub platform_tile: Option<String>,
@@ -89,7 +92,7 @@ impl Case {
     }
 }
 
-fn valid_slug(s: &str) -> bool {
+pub(super) fn valid_slug(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
@@ -98,6 +101,13 @@ fn valid_slug(s: &str) -> bool {
 impl Matrix {
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let spec: Self = serde_json::from_value(super::environment::read_json(path)?)?;
+        if let Some(plan) = &spec.auto_plan {
+            if !spec.variants.is_empty() || !spec.recipe_prefix.is_empty() {
+                return Err("auto_plan cannot be combined with variants or recipe_prefix".into());
+            }
+            plan.validate()?;
+            return Ok(spec);
+        }
         let mut ids = BTreeSet::new();
         if spec.variants.is_empty()
             || spec.variants.iter().any(|v| {
@@ -141,12 +151,25 @@ impl Matrix {
         Ok(options)
     }
 
-    pub fn cases(&self, dump: &Value, store: &PrototypeStore) -> Result<Vec<Case>, String> {
+    pub fn scenarios<'a>(
+        &'a self,
+        dump: &Value,
+        store: &PrototypeStore,
+        fixed: &'a mut Vec<Case>,
+    ) -> Result<Vec<ScenarioConfig<'a>>, String> {
         if let Some(tile) = &self.platform_tile
             && dump["tile"][tile].is_null()
         {
             return Err(format!("unknown platform tile: {tile}"));
         }
+        if let Some(plan) = &self.auto_plan {
+            return plan.scenarios(store);
+        }
+        *fixed = self.cases(dump, store)?;
+        Ok(fixed.iter().map(Case::config).collect())
+    }
+
+    fn cases(&self, dump: &Value, store: &PrototypeStore) -> Result<Vec<Case>, String> {
         let mut machines = Vec::new();
         for v in &self.variants {
             let machine = &dump["assembling-machine"][&v.machine];

@@ -47,6 +47,8 @@ struct ScenarioConfig<'a> {
     external_items: Vec<&'a str>,
     external_fluids: Vec<(&'a str, [i32; 2])>,
     external_entities: Vec<&'a str>,
+    /// A demand matrix starts from free electricity, heat and declared imports.
+    free_imports: bool,
     electricity_penalty: f64,
     equipment_quality: &'a str,
     modules: Vec<&'a str>,
@@ -58,6 +60,7 @@ struct ScenarioConfig<'a> {
     stack_size: u32,
     keep_bus_straight: bool,
     pole_override: Option<&'a str>,
+    fuel: Option<&'a str>,
     probe: Option<&'a matrix::Case>,
 }
 
@@ -71,6 +74,7 @@ impl<'a> ScenarioConfig<'a> {
             external_items: Vec::new(),
             external_fluids: Vec::new(),
             external_entities: Vec::new(),
+            free_imports: false,
             electricity_penalty: 0.,
             equipment_quality: "normal",
             modules: Vec::new(),
@@ -81,6 +85,7 @@ impl<'a> ScenarioConfig<'a> {
             stack_size: 1,
             keep_bus_straight: false,
             pole_override: None,
+            fuel: None,
             probe: None,
         }
     }
@@ -816,6 +821,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 
     let mut external_inputs = Vec::new();
     let mut ext_id = 1u64;
+    let import_penalty = if cfg.free_imports { 0. } else { 1. };
     external_inputs.push(ExternalInput {
         id: ExternalInputId(ext_id),
         flow: DualVar::Electricity,
@@ -823,11 +829,19 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     });
     ext_id += 1;
 
+    if cfg.free_imports {
+        external_inputs.push(ExternalInput {
+            id: ExternalInputId(ext_id),
+            flow: DualVar::Heat,
+            penalty: 0.,
+        });
+        ext_id += 1;
+    }
     for item in &cfg.external_items {
         external_inputs.push(ExternalInput {
             id: ExternalInputId(ext_id),
             flow: DualVar::Item(IdWithQuality::new(*item, "normal")),
-            penalty: 1.0,
+            penalty: import_penalty,
         });
         ext_id += 1;
     }
@@ -835,7 +849,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         external_inputs.push(ExternalInput {
             id: ExternalInputId(ext_id),
             flow: DualVar::Entity(IdWithQuality::new(*ent, "normal")),
-            penalty: 1.0,
+            penalty: import_penalty,
         });
         ext_id += 1;
     }
@@ -846,12 +860,12 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
                 name: (*fluid).to_string(),
                 temperature: *temp,
             },
-            penalty: 1.0,
+            penalty: import_penalty,
         });
         ext_id += 1;
     }
 
-    let factory = FactoryDocument {
+    let mut factory = FactoryDocument {
         id: factory_id,
         name: cfg.name.to_string(),
         settings: FactorySettings {
@@ -877,6 +891,15 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         }).collect(),
     };
 
+    if let Some(fuel) = cfg.fuel {
+        factory.mechanics.push(MechanicEntry {
+            id: MechanicId(factory.mechanics.len() as u64 + 1),
+            enabled: true,
+            mechanic: Mechanic::ItemFuel(metatorio_core::mechanic::ItemFuelMechanic {
+                item: IdWithQuality::new(fuel, "normal"),
+            }),
+        });
+    }
     AppDocument {
         projects: vec![ProjectDocument {
             id: project_id,
@@ -916,6 +939,8 @@ struct ScenarioMetrics {
     slug: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     topology: Option<matrix::Topology>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_plan: Option<autoplanning::Report>,
     name: String,
     planet: String,
     skipped_cold_start: bool,
@@ -1397,6 +1422,8 @@ struct SuiteOptions {
     free_output: bool,
     #[serde(default)]
     high_throughput: bool,
+    #[serde(default)]
+    recovery: bool,
     #[serde(default = "unit_scale")]
     rate_scale: f64,
     #[serde(default)]
@@ -1566,7 +1593,10 @@ fn write_factorio_mod(
     std::fs::create_dir_all(&pkg_dir)?;
 
     let path = mod_dir.join("mod-list.json");
-    let mut list = if matrix.is_some() {
+    // A matrix can also run in the isolated default game. Only a snapshot
+    // copied from --mod-directory already contains a mod list.
+    let modded = matrix.is_some() && path.is_file();
+    let mut list = if modded {
         environment::read_json(&path)?
     } else {
         serde_json::json!({"mods": [
@@ -1580,7 +1610,7 @@ fn write_factorio_mod(
     list["mods"].as_array_mut().ok_or("invalid mod list")?
         .push(serde_json::json!({"name": "metatorio-verify", "enabled": true}));
     std::fs::write(path, serde_json::to_vec_pretty(&list)?)?;
-    let dependencies = if matrix.is_some() {
+    let dependencies = if modded {
         vec!["base"]
     } else {
         vec!["base", "space-age", "quality", "recycler"]
@@ -1602,7 +1632,7 @@ fn write_factorio_mod(
     let mut data_lua = String::new();
     data_lua.push_str("return {\n");
     if let Some(matrix) = matrix {
-        data_lua.push_str("  modded = true,\n");
+        data_lua.push_str(&format!("  modded = {modded},\n"));
         data_lua.push_str(&format!("  enable_recipes = {},\n", matrix.enable_recipes));
         if let Some(tile) = &matrix.platform_tile {
             data_lua.push_str(&format!("  platform_tile = {tile:?},\n"));
@@ -2063,6 +2093,8 @@ mod cli;
 mod environment;
 #[path = "factorio_verify/matrix.rs"]
 mod matrix;
+#[path = "factorio_verify/autoplanning.rs"]
+mod autoplanning;
 #[path = "factorio_verify/comparison.rs"]
 mod comparison;
 #[path = "factorio_verify/intermediates.rs"]
@@ -2071,6 +2103,8 @@ mod intermediates;
 mod prefill;
 #[path = "factorio_verify/throughput.rs"]
 mod throughput;
+#[path = "factorio_verify/recovery.rs"]
+mod recovery;
 
 impl ScenarioMetrics {
     fn failed(cfg: &ScenarioConfig, duration: u128, reason: String) -> Self {
@@ -2159,16 +2193,17 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     let fluid_ports = FluidPortRegistry::from_raw_dump(&dump);
     let catalog = LogisticsCatalog::from_store(&store, &fluid_ports, None);
 
-    let cases;
+    let mut fixed_cases = Vec::new();
     let overrides;
     let suite = if let Some(m) = &matrix {
         overrides = Some(m.spec.logistics(&catalog)?);
-        cases = m.spec.cases(&dump, &store)?;
-        cases.iter().map(matrix::Case::config).collect()
+        m.spec.scenarios(&dump, &store, &mut fixed_cases)?
     } else {
         overrides = None;
         if suite_options.high_throughput {
             throughput::scenarios()
+        } else if suite_options.recovery {
+            recovery::scenarios()
         } else {
             build_scenarios()
         }
@@ -2254,8 +2289,13 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         };
         let build_time_ms = t0.elapsed().as_millis();
 
+        // Preserve what the planner chose even if synthesis failed.
+        let auto_plan = cfg.free_imports.then(|| autoplanning::Report::new(cfg, factory, &solve_res));
         match build_res {
-            Err(e)=>metrics.push(ScenarioMetrics::failed(cfg,build_time_ms,e.to_string())),
+            Err(e) => metrics.push(ScenarioMetrics {
+                auto_plan,
+                ..ScenarioMetrics::failed(cfg, build_time_ms, e.to_string())
+            }),
             Ok(mut generated) => {
                 let cold_loops = generated.plan.cold_start_loops.len();
                 let bb = generated.layout_report.bounding_box;
@@ -2329,7 +2369,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             errors.push(format!("{}: no automatic startup for {:?}", cfg.slug, component.recipes));
                         }
                         for seed in &component.seeds {
-                            if cfg.targets.iter().any(|&(name, _)| seed.item == name) {
+                            if cfg.targets.iter().any(|&(name, _)| seed.item == name)
+                                && !recovery::internal_seed(seed, &generated.plan) {
                                 errors.push(format!("{}: refusing to seed a measured product {}", cfg.slug, seed.item));
                                 continue;
                             }
@@ -2415,6 +2456,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 metrics.push(ScenarioMetrics {
                     slug: cfg.slug.to_string(),
                     topology: None,
+                    auto_plan,
                     name: cfg.name.to_string(),
                     planet: cfg.planet.to_string(),
                     skipped_cold_start,

@@ -35,6 +35,7 @@ fn generate_with(
         build_scenarios()
             .into_iter()
             .chain(throughput::scenarios())
+            .chain(recovery::scenarios())
             .find(|s| s.slug.starts_with(prefix))
             .unwrap(),
         scale,
@@ -66,6 +67,36 @@ fn generate_with(
         );
     }
     out
+}
+
+#[test]
+fn only_real_catalyst_inputs_can_seed_a_measured_product() {
+    let mut bp = generate_case("x08_");
+    assert!(bp.layout_report.dense);
+    let mut seed = bp.plan.cold_start_loops[0].seeds[0].clone();
+    assert_eq!((seed.machines, seed.per_machine), (4, 1));
+    assert!(recovery::internal_seed(&seed, &bp.plan));
+    seed.fuel = true;
+    assert!(!recovery::internal_seed(&seed, &bp.plan));
+    seed.fuel = false;
+    bp.plan.external_items.push((seed.item.clone(), 1.));
+    assert!(!recovery::internal_seed(&seed, &bp.plan));
+}
+
+#[test]
+fn scrap_needs_a_physical_route_for_every_byproduct() {
+    let mut bp = generate_case("x02_");
+    assert!(bp.layout_report.dense);
+    assert_eq!(bp.plan.overflow_items.len(), 11);
+    let (store, ports) = data();
+    let spec = recovery::scenarios().into_iter().find(|c| c.slug.starts_with("x02_")).unwrap();
+    let options = layout_options(&spec, &LogisticsCatalog::from_store(store, ports, None));
+    let splitter = bp.blueprint.entities.iter_mut().find(|e| e.filter.is_some()).unwrap();
+    splitter.filter = None;
+    let check = metatorio_blueprint::verify_generated(
+        &bp.blueprint, &options, &bp.plan, &bp.layout_report, store, ports,
+    );
+    assert!(!check.passed);
 }
 
 #[test]

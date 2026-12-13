@@ -6,10 +6,13 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
   [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
   [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
-  [--matrix FILE (--mod-directory DIR | --dump FILE --skip-factorio)]
-    Compare machines on common deterministic item recipes. Copy enabled mods
-    and settings to a fresh environment, export prototypes and run the game,
-    or replay an exported dump offline. See docs/blueprint-verification.md.
+  [--matrix FILE [--mod-directory DIR | --dump FILE --skip-factorio]]
+    Compare machines on shared recipes or auto-plan the listed demands.
+    Defaults to bundled prototypes and an isolated vanilla + Space Age game.
+    Use --skip-factorio for offline checks, optionally with a custom --dump.
+    Use --mod-directory to copy enabled mods and settings, export prototypes
+    and run the modded game. See docs/blueprint-verification.md.
+  [--recovery] Isolated recycling, coproduct and feedback experiments.
   [--bus-only] Run the original bus synthesis, including partitioning.
   [--dense-only] Require compact assembly synthesis without fallback to the bus.
 By default, hold production until both sides of every external input belt are
@@ -22,7 +25,7 @@ Rate scaling changes every requested rate before planning and measuring.
 --high-throughput selects the optional H01-H06 individual sciences and H07
 combined factory (240/s each, legendary equipment and stacked turbo belts).
 Use --filter h07_ for the combined factory alone. Prefix a token with = for an exact ID.
---free-output disables the optional pacing circuit on random recovery lines.
+--free-output disables pacing for random recovery and competing exports.
 Defaults: 64800 warmup, two 7200-tick windows, 95% per target and window.
 The optional sustained gate checks the mean of the entire extra interval.
 Item feedback loops get their declared startup stock exactly once, before warmup.";
@@ -58,6 +61,7 @@ impl Default for SuiteOptions {
             bus_only: false,
             free_output: false,
             high_throughput: false,
+            recovery: false,
             rate_scale: unit_scale(),
             input_scale: None,
         }
@@ -122,17 +126,23 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--bus-only" => options.bus_only = true,
             "--dense-only" => options.dense_only = true,
             "--free-output" => options.free_output = true,
+            "--recovery" => options.recovery = true,
             "--high-throughput" => options.high_throughput = true,
             "--diagnose" => options.diagnose = true,
             "--trace-inserters" => options.trace_inserters = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    if options.recovery && (options.high_throughput || cmd.matrix.is_some()) {
+        return Err("--recovery conflicts with --matrix or --high-throughput".into());
+    }
     if cmd.matrix.is_some() {
-        if options.high_throughput || cmd.dump.is_some() == cmd.mod_directory.is_some() {
-            return Err("--matrix requires exactly one of --mod-directory or --dump and conflicts with --high-throughput".into());
+        if options.high_throughput || (cmd.dump.is_some() && cmd.mod_directory.is_some()) {
+            return Err("--matrix conflicts with --high-throughput. Choose at most one of --dump or --mod-directory".into());
         }
-        if options.skip_factorio != cmd.dump.is_some() {
+        if (cmd.dump.is_some() && !options.skip_factorio)
+            || (cmd.mod_directory.is_some() && options.skip_factorio)
+        {
             return Err("use --dump with --skip-factorio for offline replay, --mod-directory for live verification".into());
         }
     } else if cmd.mod_directory.is_some() || cmd.dump.is_some() {
@@ -180,7 +190,9 @@ pub(super) fn baseline(
     let report: SuiteReport = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|e| format!("invalid comparison report {}: {e}", path.display()))?;
     let old = report.options.as_ref();
-    if old.is_some_and(|o| o.high_throughput) != options.high_throughput {
+    if old.is_some_and(|o| o.high_throughput) != options.high_throughput
+        || old.is_some_and(|o| o.recovery) != options.recovery
+    {
         return Err("cannot compare different scenario suites".into());
     }
     if old.and_then(|o| o.input_scale) != options.input_scale {
@@ -231,12 +243,14 @@ mod tests {
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
-            "--matrix cases.json",
+            "--matrix",
             "--mod-directory mods",
             "--matrix m --dump d",
             "--matrix m --mod-directory mods --skip-factorio",
             "--matrix m --mod-directory mods --dump d",
             "--matrix m --high-throughput --dump d --skip-factorio",
+            "--recovery --high-throughput",
+            "--recovery --matrix m",
             "--dense-only --bus-only",
             "--single-bus --dense-only",
             "--cluster-layout --dense-only",
@@ -256,6 +270,18 @@ mod tests {
             assert!(cli(s).is_err(), "{s}");
         }
         assert!(cli("--help").unwrap().is_none());
+    }
+
+    #[test]
+    fn matrices_can_use_bundled_prototypes_or_an_explicit_environment() {
+        for args in [
+            "--matrix cases.json",
+            "--matrix cases.json --skip-factorio",
+            "--matrix cases.json --dump prototypes.json --skip-factorio",
+            "--matrix cases.json --mod-directory mods",
+        ] {
+            assert!(cli(args).unwrap().is_some(), "{args}");
+        }
     }
 
     #[test]

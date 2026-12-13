@@ -1,0 +1,24 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "se-core-fragment-iron-ore", "se-core-fragment-copper-ore", "se-core-fragment-coal",
+      "se-core-fragment-se-beryllium-ore", "se-core-fragment-se-vitamelange",
+      "se-holmium-ore", "se-cryonite"
+    ],
+    "machine_preferences": ["se-pulveriser"],
+    "demands": [
+      { "id": "cr01_iron", "targets": { "iron-ore": 1.52, "se-core-fragment-omni": 0.16 } },
+      { "id": "cr02_copper", "targets": { "copper-ore": 1.28, "se-core-fragment-omni": 0.16 } },
+      { "id": "cr03_coal", "targets": { "coal": 1.28, "se-core-fragment-omni": 0.16 } },
+      { "id": "cr04_beryllium", "targets": { "se-beryllium-ore": 1 } },
+      { "id": "cr05_vitamelange", "targets": { "se-vitamelange": 1 } },
+      { "id": "cr06_holmium", "targets": { "se-holmium-ore-crushed": 1.5 } },
+      { "id": "cr07_cryonite", "targets": { "se-cryonite-powder": 3 } }
+    ]
+  }
+}

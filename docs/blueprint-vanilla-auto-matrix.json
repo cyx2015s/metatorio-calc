@@ -1,0 +1,29 @@
+{
+  "belt": "transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": ["iron-plate", "copper-plate", "steel-plate", "stone", "stone-brick", "wood", "coal"],
+    "free_fluids": { "water": [15, 15], "petroleum-gas": [25, 25] },
+    "machine_preferences": ["assembling-machine-2", "chemical-plant", "electric-furnace"],
+    "demands": [
+      { "id": "ap01_gears", "targets": { "iron-gear-wheel": 3 } },
+      { "id": "ap02_circuits", "targets": { "electronic-circuit": 2 } },
+      { "id": "ap03_belts", "targets": { "transport-belt": 2 } },
+      { "id": "ap04_undergrounds", "targets": { "underground-belt": 1 } },
+      { "id": "ap05_splitters", "targets": { "splitter": 0.5 } },
+      { "id": "ap06_inserters", "targets": { "inserter": 1 } },
+      { "id": "ap07_pipe", "targets": { "pipe-to-ground": 1 } },
+      { "id": "ap08_engines", "targets": { "engine-unit": 0.5 } },
+      { "id": "ap09_power", "targets": { "steam-engine": 0.25 } },
+      { "id": "ap10_drills", "targets": { "electric-mining-drill": 0.25 } },
+      { "id": "ap11_assemblers", "targets": { "assembling-machine-1": 0.25 } },
+      { "id": "ap12_red", "targets": { "automation-science-pack": 1 } },
+      { "id": "ap13_green", "targets": { "logistic-science-pack": 0.5 } },
+      { "id": "ap14_science", "targets": { "automation-science-pack": 0.5, "logistic-science-pack": 0.5 } },
+      { "id": "ap15_outpost", "targets": { "radar": 0.25, "small-electric-pole": 0.5 } },
+      { "id": "ap16_plastic", "targets": { "plastic-bar": 2 } },
+      { "id": "ap17_sulfur", "targets": { "sulfur": 2 } }
+    ]
+  }
+}

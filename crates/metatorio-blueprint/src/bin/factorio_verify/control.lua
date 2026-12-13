@@ -92,7 +92,7 @@ end
 
 -- Finite stock, inserted only during construction. Nothing added in on_tick
 -- can supply a bootstrap input or be credited to a measured product.
-local function seed_machines(surf, case, reasons)
+local function seed_machines(surf, case, reasons, bootstrap)
   local reports = {}
   if not case.seeds or #case.seeds == 0 then return reports end
   local machines = surf.find_entities_filtered{type="assembling-machine"}
@@ -111,6 +111,11 @@ local function seed_machines(surf, case, reasons)
           table.insert(reasons, "incomplete initial stock of " .. seed.item .. " for " .. seed.recipe)
         end
         inserted = inserted + added
+        for _, target in ipairs(case.targets) do
+          if seed.name == target.name and seed.quality == target.quality then
+            bootstrap[#bootstrap+1] = {machine=e, before=e.products_finished}
+          end
+        end
       end
     end
     if count ~= seed.machines then
@@ -277,7 +282,8 @@ local function start_factory(run, case)
   run.feeders = hook_sources(surf, case, run.dx, run.dy, run.failure_reasons)
   -- Put the declared stock into the loop once, just before the first
   -- production tick. Do not age the seed during the construction wait.
-  run.seeds = seed_machines(surf, case, run.failure_reasons)
+  run.bootstrap = {}
+  run.seeds = seed_machines(surf, case, run.failure_reasons, run.bootstrap)
 end
 
 local function init_all()
@@ -1002,6 +1008,13 @@ local function measure(run, elapsed)
   if elapsed < w1_start then
     if elapsed % 30 == 0 then drain_and_record(run, nil) end
   elseif elapsed == w1_start then
+    -- The measured product may itself be the catalyst. Its one input
+    -- batch must have been consumed before resetting the drain counters.
+    for _, seed in ipairs(run.bootstrap) do
+      if not seed.machine.valid or seed.machine.products_finished <= seed.before then
+        table.insert(run.failure_reasons, "starter batch still unconsumed after warmup")
+      end
+    end
     drain_and_record(run, nil)
     run.w0_crafted = snapshot_crafted(run)
   elseif elapsed <= w1_end then
