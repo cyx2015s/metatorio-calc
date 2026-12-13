@@ -1,0 +1,32 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": ["scrap", "iron-plate", "copper-plate", "wood"],
+    "free_fluids": { "water": [15, 15] },
+    "machine_preferences": ["recycler", "assembling-machine-2", "chemical-plant", "electric-furnace", "electromagnetic-plant"],
+    "demands": [
+      { "id": "vc01_belts", "targets": { "transport-belt": 1, "battery": 0.36 } },
+      { "id": "vc02_red", "targets": { "automation-science-pack": 0.14, "battery": 0.36 } },
+      { "id": "vc03_bricks", "targets": { "stone-brick": 0.12, "battery": 0.36 } },
+      { "id": "vc04_storage", "targets": { "accumulator": 0.07 } },
+      { "id": "vc05_power", "targets": { "small-electric-pole": 0.18, "battery": 0.36 } },
+      { "id": "vc06_wall", "targets": { "stone-wall": 0.05, "battery": 0.56 } },
+      { "id": "vc07_circuits", "targets": { "electronic-circuit": 0.25, "battery": 0.36 } },
+      { "id": "vc08_inserters", "targets": { "inserter": 0.25, "battery": 0.36 } },
+      { "id": "vc09_repair", "targets": { "repair-pack": 0.15, "battery": 0.36 } },
+      { "id": "vc10_rail", "targets": { "rail": 0.33, "battery": 0.36 } },
+      { "id": "vc11_engines", "targets": { "engine-unit": 0.07, "battery": 0.36 } },
+      { "id": "vc12_module", "targets": { "speed-module": 0.04, "battery": 0.36 } },
+      { "id": "vc13_dual", "targets": { "transport-belt": 1, "automation-science-pack": 0.14, "battery": 0.36 } },
+      { "id": "vc14_drill", "targets": { "electric-mining-drill": 0.08, "battery": 0.36 } },
+      { "id": "vc15_mixed", "targets": { "transport-belt": 0.5, "accumulator": 0.07 } },
+      { "id": "vc16_pipe", "targets": { "pipe": 1 } },
+      { "id": "vc17_water", "targets": { "offshore-pump": 0.2 } },
+      { "id": "vc18_lights", "targets": { "small-lamp": 0.25 } }
+    ]
+  }
+}

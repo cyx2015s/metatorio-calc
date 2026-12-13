@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蓝图实测对比 · Metatorio</title>
+<style>
+:root { --ink:#122936; --muted:#526976; --line:#dce4e6; --teal:#007565; --bus:#995e19; --fail:#aa3f31; --paper:#f1f5f6 }
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); background:var(--paper); font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+main { width:min(1520px,97%); margin:0 auto; padding:22px 8px 48px }
+header,.row,nav,.tools,.legend,.summary,.badges { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+header,.row { justify-content:space-between }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:25px; letter-spacing:.04em }
+h2 { font-size:19px; overflow-wrap:anywhere }
+h3 { font-size:17px }
+a { color:var(--teal) }
+.small,small { color:var(--muted); font-size:13px }
+button,input { color:inherit; background:white; border:1px solid #c6d2d6; border-radius:7px; padding:6px 11px; font:inherit }
+button { cursor:pointer; font-weight:600 }
+button:hover,button[aria-pressed="true"],button:focus-visible { background:#e2f3f0; border-color:var(--teal); color:var(--teal) }
+button:disabled { opacity:.45; cursor:auto }
+#zin,#zout { width:34px; padding:6px 0 }
+label { cursor:pointer }
+input[type=checkbox] { vertical-align:-2px; accent-color:var(--teal) }
+nav { margin:18px 0 12px; gap:7px }
+nav button[aria-pressed="true"] { color:white; background:var(--ink); border-color:var(--ink) }
+nav button span { margin-left:12px; opacity:.75; font-weight:400 }
+.summary { display:grid; grid-template-columns:1fr 1fr 1fr 1.3fr; gap:1px; background:var(--line); border:1px solid var(--line); border-radius:11px; overflow:hidden; margin:14px 0 5px }
+.summary div { background:white; padding:10px 18px; display:flex; flex-wrap:wrap; gap:4px 10px; align-items:baseline; height:100% }
+.summary b { font-size:21px }
+.good { color:var(--teal) }
+.worse { color:var(--fail) }
+.bus { color:var(--bus) }
+#conditions { margin:8px 0 19px }
+.tools { gap:6px }
+.badges { gap:14px }
+.badge { border-radius:6px; background:#e0f2eb; color:#006552; padding:3px 8px; font-weight:600; font-size:13px }
+.badge.worse { color:var(--fail); background:#fce7e2 }
+.badge.neutral { background:#e1e9ed; color:var(--muted) }
+.legend { margin:11px 0 7px; font-size:12px; gap:8px 16px }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; border:1px solid #18283526 }
+.legend .small { margin-left:auto; font-size:12px }
+.plots { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch }
+.card { min-width:0; border:1px solid var(--line); background:white; border-radius:11px; overflow:hidden }
+.card .row { padding:10px 15px }
+.card .copy { font-size:12px; padding:3px 8px }
+.card textarea { width:100%; height:5em; resize:vertical; word-break:break-all; border:1px solid #c6d2d6 }
+.card .row div { display:flex; align-items:center; gap:11px }
+.area { font-size:19px; font-weight:650 }
+.canvas { background-color:#0f202c; height:clamp(240px,33vh,460px); color:#a0baca; display:grid; place-items:center; overflow:hidden }
+.canvas svg { width:100%; height:100%; cursor:grab; touch-action:none; user-select:none }
+.canvas svg:active { cursor:grabbing }
+.canvas svg:focus-visible { outline:2px solid #50dbc0; outline-offset:-2px }
+.stats { padding:9px 14px; display:flex; justify-content:space-between; gap:4px 12px; flex-wrap:wrap; font-size:13px }
+.stats span { color:var(--muted) }
+.stats b { margin-left:5px; color:var(--ink); font-size:15px }
+.error { color:var(--fail); overflow-wrap:anywhere; padding:8px 14px; background:#fff4eb; font-size:13px }
+table { width:100%; text-align:right; border-collapse:collapse; white-space:nowrap }
+th,td { padding:8px 14px }
+th { color:var(--muted); font-weight:500; background:#f8fafb; font-size:13px }
+th:first-child,td:first-child { text-align:left }
+tbody tr { border-top:1px solid var(--line) }
+.scroll { margin-top:10px; overflow:auto }
+#index { margin:24px 0 10px }
+#cases { max-height:52vh }
+#cases thead { position:sticky; top:0 }
+#cases tbody tr { cursor:pointer }
+#cases tr.active,#cases tbody tr:hover { background:#e3f3ef }
+#cases td button { color:inherit; padding:0; border:none; background:transparent }
+#cases td button:hover { text-decoration:underline }
+#cases em { display:inline-block; width:88px; height:6px; border-radius:6px; background:#e1e9ed; overflow:hidden; text-align:left; vertical-align:middle }
+#cases em i { display:block; height:100%; background:var(--teal) }
+#cases .worse em i { background:var(--fail) }
+#cases .rate { display:inline-block; width:74px }
+details { padding-top:14px }
+summary { cursor:pointer; font-weight:600 }
+details p { margin:7px 0 }
+code { font-size:12px }
+@media (max-width:840px) {
+  .summary { grid-template-columns:1fr 1fr }
+  .plots { grid-template-columns:1fr }
+  main { width:100%; padding:14px 10px }
+  .legend .small { margin-left:0 }
+  .summary div { padding:7px 10px }
+  .summary b { font-size:17px }
+  .canvas { height:244px }
+  th,td { padding:7px }
+  .stats { padding:8px }
+  #cases em { display:none }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>总线与紧排 · 蓝图对比</h1>
+  <div class="small" id="scope"></div>
+</header>
+<nav id="groups" aria-label="对比组"></nav>
+<div id="summary" class="summary"></div>
+<p id="conditions" class="small"></p>
+<section id="detail" aria-label="单个场景">
+  <div class="row">
+    <div class="badges"><h2 id="title"></h2><span id="delta"></span></div>
+    <div class="tools">
+      <label><input id="lock" type="checkbox" checked>同一比例</label>
+      <button id="zout" aria-label="缩小两张图">−</button>
+      <button id="zin" aria-label="放大两张图">＋</button>
+      <button id="fit">复位</button>
+      <button id="prev" aria-label="上一个场景">←</button>
+      <span id="current"></span>
+      <button id="next" aria-label="下一个场景">→</button>
+      <a href="#index">全部场景 ↓</a>
+    </div>
+  </div>
+  <div class="legend" id="legend"></div>
+  <div class="plots"><article class="card" id="bus"></article><article class="card" id="dense"></article></div>
+  <div class="card scroll" id="rates"></div>
+  <details id="materials" class="small">
+    <summary>查看原料净消耗、进出带与副产物收货</summary>
+    <p id="usage_note">按两轮的实际净消耗量折算每秒用量。满带供料时，超额产出和副产物外排可能使原料消耗超过计划。</p>
+    <div id="usage" class="card scroll"></div>
+    <p>带数仅统计有计划流量的物品带，按实际 / 最少列出。物理接口含流体和泄压口。实收为同名、同品质全部出口每轮的总件数，混料为记录到的错料件数。</p>
+    <div id="items" class="card scroll"></div>
+  </details>
+</section>
+<div class="row" id="index">
+  <h2>组内场景</h2>
+  <div class="tools">
+    <label><input id="onlyFail" type="checkbox">只看未通过</label>
+    <input type="search" id="search" placeholder="场景名或目标物品" aria-label="搜索场景">
+  </div>
+</div>
+<div class="card scroll" id="cases"></div>
+<details class="small">
+  <summary>统计口径与当前蓝图哈希</summary>
+  <p>每组的两次运行使用相同场景顺序、测试参数和原型矩阵。通过率分母包括生成失败、校验未通过和缺少实收记录的场景。仅双方都通过的场景参与面积汇总，按各自的总格数计算相对变化，单个大工厂对结果影响更大。</p>
+  <p>实收来自对应物品的收货箱，单位为件/秒。静态组只核对生成与静态校验。实体数包含机器、物流和供电设备。带数按实际物品带 / 理论最少物品带列示，流体接口另计。占地率按生产机器格数除以蓝图面积。</p>
+  <p>图按生产蓝图坐标绘制。箭头表示带的行进方向或机械臂的放料方向，不显示地下跨距或电线。点选场景可切换，鼠标悬停查看实体名称。双击图面可复位。</p>
+  <code id="hashes"></code>
+</details>
+</main>
+<script type="application/json" id="data">__SUITES__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const suites = JSON.parse($("data").textContent);
+const esc = text => String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const fmt = n => n.toLocaleString("zh-CN", {maximumSignificantDigits:5});
+const pct = n => (100*n).toFixed(1)+"%";
+const signed = ratio => ratio > 0 ? "+"+pct(ratio) : pct(ratio);
+const ok = x => !x.reason.length;
+const both = row => ok(row.bus) && ok(row.dense);
+const diff = row => row.dense.plot.area / row.bus.plot.area - 1;
+const colors = {machine:"#54cdbb", belt:"#849bb0", tunnel:"#c1d3e2", split:"#ffbd61", arm:"#fa846f",
+  fluid:"#5caeff", pole:"#d9e879", logic:"#c5a2ff", other:"#e2e6ef"};
+const labels = {machine:"生产机器", belt:"传送带", tunnel:"地下带", split:"分流器", arm:"机械臂", fluid:"流体",
+  pole:"电力", logic:"电路 / 信标"};
+$("legend").innerHTML = Object.keys(labels).map(k => `<span><i style="background:${colors[k]}"></i>${labels[k]}</span>`).join("")
+  + '<span class="small">拖动平移 · 聚焦后滚轮缩放 · 悬停查看设备</span>';
+let group, index;
+const live = () => !group.options.skip_factorio;
+const total = suites.reduce((n,g) => n+g.rows.length,0);
+$("scope").textContent = `METATORIO   /   ${suites.length} 组   ·   ${total} 个工况   ·   不允许内核回退`;
+function choose(i) {
+  group = suites[i];
+  $("groups").innerHTML = suites.map((g,k) => `<button data-i="${k}" aria-pressed="${i===k}">${esc(g.name)}<span>${g.rows.length}</span></button>`).join("");
+  const rows = group.rows, n = rows.length, m = rows.filter(both);
+  const area = key => m.reduce((sum,r) => sum+r[key].plot.area,0);
+  let change = m.length ? area("dense")/area("bus")-1 : null;
+  const stat = (label, value, color="") => `<div><small>${label}</small><b class="${color}">${value}</b></div>`;
+  const count = key => rows.filter(row => ok(row[key])).length+" / "+n;
+  const mode = live() ? "实测" : "静态";
+  $("summary").innerHTML = stat("总线"+mode+"通过",count("bus"),"bus") + stat("紧排"+mode+"通过",count("dense"),"good")
+    + stat("双方通过",m.length+" / "+n)
+    + stat("共同通过的总面积变化", change===null?"—":signed(change),change>0?"worse":"good");
+  const o=group.options;
+  const time=t => fmt(t/3600)+" 分钟";
+  let settings = live() ? `地图种子 ${o.map_gen_seed} · 预填上限 ${time(o.prefill_timeout_ticks)} · 预热 ${time(o.warmup_ticks)} · 2 × ${time(o.window_ticks)} · 每轮门槛 ${pct(o.min_ratio)}`
+    + (o.sustain_ticks ? " · 持续测量 "+time(o.sustain_ticks) : "") : "仅静态校验";
+  if (o.rate_scale!==1) settings += " · 需求倍率 "+fmt(o.rate_scale);
+  if (live()) settings += o.input_scale!=null ? " · 限供倍率 "+fmt(o.input_scale) : " · 满带供料";
+  if (o.free_output) settings += " · 关闭定速";
+  if (m.length) settings += "　｜　共同通过的占地　"+area("bus").toLocaleString()+" → "+area("dense").toLocaleString()+" 格";
+  $("conditions").textContent = settings;
+  $("search").value = "";
+  $("onlyFail").checked = false;
+  $("cases").scrollTop = 0;
+  show(0);
+}
+function symbol([kind,label,w,h,d]) {
+  const box = (gap,r,color) => `<rect x="${-w/2+gap}" y="${-h/2+gap}" width="${w-2*gap}" height="${h-2*gap}" rx="${r}" fill="${color}"/>`;
+  const arrow='<path d="M-.23 .14 0 -.14 .23 .14" fill="none" stroke="#122735" stroke-width=".13"/>';
+  let shape=box(.045,.1,colors[kind]);
+  if(kind==="belt") shape = box(.015,0,colors.belt)+arrow;
+  if(kind==="tunnel") shape += arrow+'<path d="M-.4 .36H.4 M-.4 -.36H.4" stroke="#344a5d" stroke-width=".15"/>';
+  if(kind==="split") shape += '<path d="M-.48 .29V-.3 M.48 .29V-.3 M-.48 .26 .48 -.22 M.48 .26 -.48 -.22" stroke="#573b12" stroke-width=".1"/>';
+  if(kind==="arm") shape += '<path d="M0 -.34V.13 M-.22 -.12 0 -.34 .22 -.12" stroke="#512527" stroke-width=".13" fill="none"/><circle cy=".18" r=".17" fill="#512527"/>';
+  if(kind==="fluid") shape += '<circle r=".27" fill="#205b89"/>';
+  if(kind==="pole") shape += '<path d="M-.31 0H.31 M0 -.31V.31" stroke="#414d21" stroke-width=".15"/>';
+  if(kind==="machine") shape = box(.045,.2,colors.machine)+box(.18,.12,"#257a75")
+    +`<circle r="${Math.min(w,h)*.23}" stroke="#87e3cd" stroke-width=".115" fill="none"/><circle r=".18" fill="#87e3cd"/>`;
+  return `<g transform="rotate(${d*22.5})">${shape}</g>`;
+}
+function diagram(key,p) {
+  let defs="",body="";
+  p.marks.forEach((glyph,i) => {
+    const id=key+"_"+i, points=glyph[5];
+    defs+=`<g id="${id}">${symbol(glyph)}</g>`;
+    body+=`<g><title>${esc(glyph[1])}</title>`;
+    for(let j=0;j<points.length;j+=2) body+=`<use href="#${id}" x="${points[j]/2}" y="${points[j+1]/2}"/>`;
+    body+="</g>";
+  });
+  return `<svg tabindex="0" aria-label="生产布局 ${p.w} 乘 ${p.h} 格" viewBox="0 0 ${p.w} ${p.h}" preserveAspectRatio="xMidYMid meet">
+    <defs>${defs}<pattern id="grid${key}" width="1" height="1" patternUnits="userSpaceOnUse">
+    <rect width="1" height="1" fill="#1a3242"/><path d="M1 0H0V1" fill="none" stroke="#2e4a5c" stroke-width=".04"/></pattern></defs>
+    <rect width="${p.w}" height="${p.h}" fill="url(#grid${key})" stroke="#7a98a8" stroke-width="1" vector-effect="non-scaling-stroke"/>${body}</svg>`;
+}
+// A common viewBox keeps one game tile exactly the same size in both panels.
+const cameras = new Map();
+function zoom(factor,svg,at){
+  for(const [plot,update] of cameras){
+    if(!svg || $("lock").checked || svg===plot)update(factor,svg===plot?at:undefined);
+  }
+}
+function camera(svg,p,w,h) {
+  let level=1, x=p.w/2, y=p.h/2, drag=null;
+  const apply=() => {
+    const a=w/level,b=h/level;
+    x=Math.max(0,Math.min(p.w,x));
+    y=Math.max(0,Math.min(p.h,y));
+    svg.setAttribute("viewBox",[x-a/2,y-b/2,a,b].join(" "));
+  };
+  const reset=()=>{level=1;x=p.w/2;y=p.h/2;apply()};
+  const point=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  cameras.set(svg,(factor,at={x,y})=>{
+    const before=level;
+    level=Math.max(1,Math.min(80,level*factor));
+    x=at.x+(x-at.x)*before/level;
+    y=at.y+(y-at.y)*before/level;
+    if(level===1) reset(); else apply();
+  });
+  svg.onpointerdown=e=>{
+    svg.focus({preventScroll:true});
+    svg.setPointerCapture(e.pointerId);
+    drag=point(e);
+  };
+  svg.onpointermove=e=>{
+    if(!drag)return;
+    const at=point(e);
+    x+=drag.x-at.x;
+    y+=drag.y-at.y;
+    apply();
+  };
+  svg.onlostpointercapture=()=>{drag=null};
+  svg.ondblclick=()=>zoom(0,svg);
+  svg.onwheel=e=>{
+    if(document.activeElement!==svg)return;
+    e.preventDefault();
+    zoom(Math.exp(-e.deltaY*.002),svg,point(e));
+  };
+  svg.onkeydown=e=>{
+    if(e.key==="+"||e.key==="=")zoom(1.35,svg);
+    if(e.key==="-")zoom(.75,svg);
+    if(e.key==="0")zoom(0,svg);
+  };
+  apply();
+}
+function badge(status,kind="") {
+  return `<span class="badge ${kind}">${status}</span>`;
+}
+function mark(r) {
+  return ok(r)?badge(live()?"实测通过":"静态通过"):badge(r.plot?"未通过":"无布局","worse");
+}
+function panel(key,r) {
+  const p=r.plot;
+  const stat=(name,value)=>`<span>${name}<b>${value}</b></span>`;
+  $(key).innerHTML=`<div class="row"><div><h3 class="${key==="bus"?"bus":"good"}">${key==="bus"?"总线":"紧排"}</h3>${mark(r)}${p?'<button class="copy" title="复制不含沙盒的正式蓝图">复制蓝图</button>':""}</div>
+    ${p?`<div><small>${p.w} × ${p.h}</small><span class="area">${p.area.toLocaleString()} 格</span></div>`:""}</div>
+    <div class="canvas">${p?diagram(key,p):"本次运行未生成可展示的蓝图"}</div>
+    ${p?'<div class="stats">'+stat("计划带",p.belts.join(" / "))+stat("接口",p.ports.join(" 入 ")+" 出")+stat("机器",p.machines)+stat("机器占地率",pct(p.occupied/p.area))+stat("实体",p.entities)+stat("电杆",p.poles)+'</div>':""}
+    ${r.reason.length?'<div class="error">'+r.reason.map(esc).join("<br>")+'</div>':""}`;
+  if(!p)return;
+  const copy=$(key).querySelector(".copy");
+  copy.onclick=async()=>{
+    try {
+      await navigator.clipboard.writeText(p.code);
+      copy.textContent="已复制";
+      setTimeout(()=>{copy.textContent="复制蓝图"},1800);
+    } catch {
+      // Local file policies may disable clipboard access.
+      if(!copy.isConnected)return;
+      const box=$(key).querySelector("textarea") || document.createElement("textarea");
+      box.readOnly=true;
+      box.value=p.code;
+      box.setAttribute("aria-label","正式蓝图字符串");
+      $(key).append(box);
+      box.select();
+      copy.textContent="请手动复制";
+    }
+  };
+}
+function resetViews(){
+  cameras.clear();
+  const row=group.rows[index];
+  const plots=[row.bus.plot,row.dense.plot].filter(Boolean);
+  for(const key of ["bus","dense"]){
+    const p=row[key].plot;
+    if(!p)continue;
+    const scale=$("lock").checked?plots:[p];
+    const w=Math.max(...scale.map(d=>d.w)), h=Math.max(...scale.map(d=>d.h));
+    camera($(key).querySelector("svg"),p,w*1.09,h*1.09);
+  }
+}
+function table(head, rows){
+  return '<table><thead><tr>'+head.map(s=>"<th>"+s+"</th>").join("")+'</tr></thead><tbody>'+rows.join("")+"</tbody></table>";
+}
+function rates(row) {
+  const columns=["目标物料","需求 / 秒"];
+  if(live()) columns.push('<span class="bus">总线 ①</span>','<span class="bus">总线 ②</span>','<span class="good">紧排 ①</span>','<span class="good">紧排 ②</span>');
+  const entries=Object.entries(row.targets);
+  $("rates").hidden=!entries.length;
+  $("rates").innerHTML=table(columns,entries.map(([key,value])=>{
+    const cells=r=>{
+      const samples=r.measured[key] || [null,null];
+      return samples.map(n=>n==null?"<td>—</td>":`<td class="${n<value*group.options.min_ratio-1e-9?"worse":""}">${fmt(n)}</td>`).join("");
+    };
+    return `<tr><td>${esc(key)}</td><td>${fmt(value)}</td>${live()?cells(row.bus)+cells(row.dense):""}</tr>`;
+  }));
+}
+function materials(row){
+  const keys=[...new Set([...Object.keys(row.bus.items),...Object.keys(row.dense.items)])].sort();
+  const resources=[...new Set([...Object.keys(row.bus.inputs),...Object.keys(row.dense.inputs)])].sort();
+  $("materials").hidden=!keys.length&&!resources.length;
+  $("usage_note").hidden=$("usage").hidden=!resources.length;
+  const usage=["输入物料",'<span class="bus">总线计划 / 秒</span>',"净耗 ①","净耗 ②",'<span class="good">紧排计划 / 秒</span>',"净耗 ①","净耗 ②"];
+  $("usage").innerHTML=table(usage,resources.map(key=>{
+    const cells=r=>(r.inputs[key]||[null,null,null]).map(v=>`<td>${v==null?"—":fmt(v)}</td>`).join("");
+    return `<tr><td>${esc(key)}</td>${cells(row.bus)}${cells(row.dense)}</tr>`;
+  }));
+  const head=["方向与物品"];
+  for (const [name,color] of [["总线","bus"],["紧排","good"]]){
+    head.push(`<span class="${color}">${name} 计划 / 秒</span>`,"带数");
+    if(live())head.push("实收 ①","实收 ②","混料");
+  }
+  $("items").innerHTML=table(head,keys.map(key=>{
+    const cells=r=>{
+      const [rate,n,min,w1,w2,wrong]=r.items[key] || [];
+      const count=n!=null?n+" / "+min:rate===null?"泄压":"—";
+      return `<td>${rate!=null?fmt(rate):"—"}</td><td>${count}</td>`
+        +(live()?`<td>${w1??"—"}</td><td>${w2??"—"}</td><td class="${wrong?"worse":""}">${wrong??"—"}</td>`:"");
+    };
+    return `<tr><td>${key[0]} · ${esc(key.slice(1))}</td>${cells(row.bus)}${cells(row.dense)}</tr>`;
+  }));
+}
+function show(i) {
+  const n=group.rows.length;
+  index=(i+n)%n;
+  const row=group.rows[index];
+  $("title").textContent=row.slug;
+  $("current").textContent=`${index+1} / ${n}`;
+  $("prev").disabled=$("next").disabled=n<2;
+  if(both(row)){
+    const d=diff(row);
+    $("delta").innerHTML=badge(d===0?"占地相同":(d>0?"紧排多占 ":"紧排节省 ")+pct(Math.abs(d)),d>0?"worse":"");
+  }else $("delta").innerHTML=badge("未计入面积汇总","neutral");
+  panel("bus",row.bus);
+  panel("dense",row.dense);
+  $("hashes").textContent=`总线 ${row.bus.plot?.hash || "—"}　紧排 ${row.dense.plot?.hash || "—"}`;
+  rates(row);
+  materials(row);
+  resetViews();
+  listing();
+}
+function listing(){
+  const term=$("search").value.trim().toLowerCase();
+  const rows=[];
+  group.rows.forEach((r,j)=>{
+    if($("onlyFail").checked && both(r))return;
+    if(![r.slug,...Object.keys(r.targets)].join(" ").toLowerCase().includes(term))return;
+    const result=s=>`<td>${mark(s)}</td><td>${s.plot?.area.toLocaleString()||"—"}</td><td>${s.plot?.belts[0]??"—"}</td>`;
+    let change="<td>—</td>";
+    if(both(r)){
+      const d=diff(r);
+      change=`<td class="${d>0?"worse":"good"}"><em><i style="width:${pct(Math.min(1,Math.abs(d)))}"></i></em><span class="rate">${signed(d)}</span></td>`;
+    }
+    rows.push(`<tr data-i="${j}" class="${index===j?"active":""}"><td><button>${esc(r.slug)}</button></td>${result(r.bus)}${result(r.dense)}${change}</tr>`);
+  });
+  $("cases").innerHTML=table(["点击查看蓝图","总线","面积","物品带","紧排","面积","物品带","紧排面积变化"],
+    rows.length?rows:['<tr><td colspan="8">没有匹配场景</td></tr>']);
+}
+$("groups").onclick=e=>{const b=e.target.closest("button");if(b)choose(+b.dataset.i)};
+$("prev").onclick=()=>show(index-1);
+$("next").onclick=()=>show(index+1);
+$("fit").onclick=$("lock").onchange=resetViews;
+$("zin").onclick=()=>zoom(1.5);
+$("zout").onclick=()=>zoom(1/1.5);
+$("search").oninput=$("onlyFail").onchange=listing;
+$("cases").onclick=e=>{
+  const row=e.target.closest("tr[data-i]");
+  if(row){show(+row.dataset.i);$("detail").scrollIntoView({block:"start"})}
+};
+choose(0);
+</script>
+</body>
+</html>

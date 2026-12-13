@@ -55,7 +55,61 @@ $mods = 'D:\异星工厂\Factorio_2.1\mods'
 - [SE 粉碎机需求](blueprint-se-recovery-matrix.json) 覆盖 7×7 粉碎机的两到三种产出。前三组同时要求矿物和通用地核碎片，避免规划器只选采矿。其余组检查随机副产物能否独立排出。测试地格仅供实机验证物流。
 - 两个成品共享自产中间品时，东向总线靠前的分支可能因机器数向上取整而持续抢料。两条链路的共享分流点都指向同一优先分支、该成品可用单侧带精确定速且有安装空间时，在成品带起点用电路控制通过量。该电路包含在正式蓝图中。可用 `--free-output` 关闭后复测。
 
-### Factorio 2.1.25 实测记录
+### 双内核逐场对比
+
+[原版跨工序需求](blueprint-vanilla-chain-matrix.json) 增加 18 组自动规划，免费原料包括废料、铁板、铜板、木材和水。部分早期成品附带电池需求，以使废料分类与下游合成同时出现。末三组是普通工厂对照。[SE 跨工序需求](blueprint-se-chain-matrix.json) 增加 14 组，覆盖地核碎片粉碎、冶炼、石材、线材和多链并行。两组都使用测试地格，规划器决定实际配方和用量。
+
+沿用上文的 `$verify`、`$root` 和 `$mods`。对同一场景分别强制两个内核，保留所有结果，包括未通过的场景。限供组额外指定预填时间上限，避免同时改变启动条件。
+
+```powershell
+$duration = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000', '--map-gen-seed', '42')
+$scrap = @('--filter', 's06_fulgora_em_science_folded,s06b_fulgora_stacked4_folded,s21_fulgora_em_science_2ps')
+foreach ($engine in 'bus', 'dense') {
+    $mode = "--$engine-only"
+    & $verify @duration $mode @scrap --out-dir "$root/scrap-$engine"
+    & $verify @duration $mode --matrix docs/blueprint-vanilla-chain-matrix.json --out-dir "$root/vanilla-$engine"
+    & $verify @duration $mode --matrix docs/blueprint-se-chain-matrix.json --mod-directory $mods --out-dir "$root/se-$engine"
+    & $verify @duration $mode --recovery --out-dir "$root/recovery-$engine"
+    & $verify @duration $mode @scrap --input-scale 1 --prefill-timeout-ticks 10800 --out-dir "$root/limited-$engine"
+    & $verify $mode --diagnose --warmup-ticks 64800 --window-ticks 36000 --filter s21_fulgora_em_science_2ps `
+        --input-scale 1 --prefill-timeout-ticks 10800 --map-gen-seed 137 --out-dir "$root/seed137-$engine"
+}
+python -X utf8 scripts/compare_blueprints.py -o "$root/compare.html" `
+    --pair '废料整厂' "$root/scrap-bus" "$root/scrap-dense" `
+    --pair '原版自动规划' "$root/vanilla-bus" "$root/vanilla-dense" `
+    --pair 'SE 自动规划' "$root/se-bus" "$root/se-dense" `
+    --pair '回收与自循环' "$root/recovery-bus" "$root/recovery-dense" `
+    --pair '废料整厂 · 限供' "$root/limited-bus" "$root/limited-dense" `
+    --pair 'S21 · 限供 · 种子 137' "$root/seed137-bus" "$root/seed137-dense"
+```
+
+[对比脚本](../scripts/compare_blueprints.py) 只依赖 Python 标准库。它检查场景顺序、需求、矩阵、测量参数和正式蓝图哈希，用 `*.clean.bp.txt`、`*.plan.json`、`*.layout.json` 与 `suite_report.json` 生成独立 HTML。可以同尺度缩放、复制正式蓝图、查看设备名称、展开输入净消耗和各出口实收。面积用正式蓝图包围盒，包含分类、分流、汇流、供电、控制和厂内管道，排除沙盒。图形按设备类型示意。
+
+Factorio 2.1.25，SE 0.7.64 推荐包，种子 42。预填最多 3 分钟，启动后预热 18 分钟，两轮各 10 分钟。每轮每种目标实收至少达到计划的 95%。下表用满带供料，只有双方都通过的工厂计入面积。
+
+| 组别 | 总线通过 | 紧排通过 | 总线面积 | 紧排面积 | 紧排节省 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 废料整厂 | 3/3 | 3/3 | 48,243 | 37,592 | 22.1% |
+| 原版自动规划 | 18/18 | 18/18 | 15,789 | 14,189 | 10.1% |
+| SE 自动规划 | 14/14 | 14/14 | 7,034 | 2,038 | 71.0% |
+| 回收与自循环 | 9/11 | 11/11 | 2,689 | 564 | 79.0% |
+| 合计 | 44/46 | 46/46 | 73,755 | 54,383 | 26.3% |
+
+总线 X08 两轮五足虫卵实收为 0.667、0.727 枚/秒，目标为 0.8。X10 观察到卵孵化。两者仍保留在报告中。双方通过的 44 组中有 40 组紧排更小，VC09、VC10、VC11、VC18 更大，VC18 小灯从 333 格增至 434 格。样本偏向多产物和回收链，结果不能外推到全部工厂。
+
+下表只统计有计划流量的物品带。三座整厂都另接一条重油管和四个零流量泄压口。限供复测使用与满带组相同哈希的蓝图，按求解量供给，保留启动前缓存。实收单位为电磁科技包/秒。
+
+| 场景 | 总线 → 紧排尺寸 | 机器数 | 带数 | 目标 | 总线限供两轮 | 紧排限供两轮 |
+| --- | --- | --- | --- | ---: | --- | --- |
+| S06 | 239×57 → 190×56 | 68 → 69 | 15 → 14 | 1 | 0.973 / 0.998 | 0.995 / 1.075 |
+| S06b 四层堆叠 | 242×57 → 190×54 | 68 → 69 | 13 → 13 | 1 | 1.000 / 1.000 | 1.007 / 0.992 |
+| S21 | 267×78 → 214×78 | 126 → 124 | 18 → 15 | 2 | 1.932 / 2.000 | 1.938 / 2.002 |
+
+满带时 S06 每秒实际净耗废料为总线 97.5、紧排 100，均高于计划的 84.62。限供复测两套内核三组全部通过。
+
+另用种子 137 单独测试 S21 限供。在增加中间品库存控制前，紧排首轮只有 1.723 包/秒，钬板的累计生产量减消费量从 313 增加到 630。对钬板、超导体和超级电容的出料臂加入库存控制后，首轮该差值从 549 变为 537。紧排实收 1.907、1.943 包/秒，总线两轮均为 2.000 包/秒。紧排首轮只比 95% 门槛多收了 4 包。两个种子的结果不能保证长期满产。
+
+### 跨工序拼接前的 Factorio 2.1.25 实测记录
 
 同一场景按最后一次实测的布局哈希计一次。以下结果使用地图种子 42，按每个目标、每个窗口至少达到 95% 判定。SE 使用 0.7.64 推荐包。表中的紧排数不包括总线回退。
 

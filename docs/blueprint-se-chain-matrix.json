@@ -1,0 +1,39 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "se-core-fragment-iron-ore",
+      "se-core-fragment-copper-ore",
+      "se-core-fragment-stone",
+      "se-core-fragment-se-vitamelange",
+      "se-core-fragment-se-holmium-ore",
+      "se-core-fragment-se-cryonite",
+      "se-core-fragment-coal",
+      "sand",
+      "glass",
+      "wood"
+    ],
+    "free_fluids": { "water": [15, 15] },
+    "machine_preferences": ["se-pulveriser", "assembling-machine-2", "chemical-plant", "electric-furnace"],
+    "demands": [
+      { "id": "sc01_holmium", "targets": { "se-holmium-ore-crushed": 0.5 } },
+      { "id": "sc02_vitamelange", "targets": { "se-vitamelange-nugget": 1.5 } },
+      { "id": "sc03_cryonite", "targets": { "se-cryonite-powder": 1 } },
+      { "id": "sc04_copper", "targets": { "copper-plate": 0.4, "se-core-fragment-omni": 0.05 } },
+      { "id": "sc05_iron", "targets": { "iron-plate": 0.95, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc06_gears", "targets": { "iron-gear-wheel": 0.475, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc07_bricks", "targets": { "stone-brick": 0.4, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc08_tablets", "targets": { "stone-tablet": 1.6, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc09_cable", "targets": { "copper-cable": 0.8, "se-core-fragment-omni": 0.05 } },
+      { "id": "sc10_pipe", "targets": { "pipe": 0.95, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc11_bloom", "targets": { "se-vitamelange-bloom": 0.5 } },
+      { "id": "sc12_mix", "targets": { "se-holmium-ore-crushed": 0.5, "se-cryonite-powder": 1 } },
+      { "id": "sc13_sticks", "targets": { "iron-stick": 1.9, "se-core-fragment-omni": 0.1 } },
+      { "id": "sc14_smelting", "targets": { "iron-plate": 0.95, "copper-plate": 0.4, "se-core-fragment-omni": 0.15 } }
+    ]
+  }
+}
