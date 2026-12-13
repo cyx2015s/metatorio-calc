@@ -56,6 +56,13 @@ pub(super) fn audit(
     by_id: &HashMap<u32, &BlueprintEntity>,
 ) -> Result<(), String> {
     let spec = options.effective_belt_spec();
+    if options.belt_stack_size > options.tech_bonuses.max_belt_stack_size() {
+        return Err(format!(
+            "dense: belt stack {} exceeds researched maximum {}",
+            options.belt_stack_size,
+            options.tech_bonuses.max_belt_stack_size()
+        ));
+    }
     let cap = lane_capacity(spec.items_per_sec);
     let mut flow = Flow::default();
     let mut demand = HashMap::new();
@@ -152,14 +159,19 @@ pub(super) fn audit(
                 continue;
             }
             let e = by_id[&to.0];
-            if to.1.is_some()
-                && point.1.is_none()
-                && ports.arm_stack_limit(&by_id[&point.0].name) < options.belt_stack_size
-            {
-                return Err(format!(
-                    "dense: output arm #{} cannot stack {} high",
-                    point.0, options.belt_stack_size
-                ));
+            if to.1.is_some() && point.1.is_none() && options.belt_stack_size > 1 {
+                let arm = by_id[&point.0];
+                let stack = ports.arm_delivery_stack(
+                    &arm.name,
+                    options.tech_bonuses,
+                    arm.override_stack_size,
+                );
+                if stack < options.belt_stack_size {
+                    return Err(format!(
+                        "dense: output arm #{} delivers at most {stack} per stack, expected {}",
+                        point.0, options.belt_stack_size
+                    ));
+                }
             }
             let channel = if let Some(existing) = channels.get(&to) {
                 if flow.item[existing.input[0]] != item {

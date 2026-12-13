@@ -50,6 +50,13 @@ struct InserterSpec {
     filters: usize,
 }
 
+impl InserterSpec {
+    fn hand(&self, tech: crate::TechBonuses, limit: Option<u32>) -> u32 {
+        let capacity = tech.hand(self.bonus, self.bulk, self.use_tech);
+        limit.filter(|&n| n > 0).map_or(capacity, |n| capacity.min(n))
+    }
+}
+
 /// For imports there is no BusPlan or typed PrototypeStore. Keep the
 /// crafting-machine facts required to check pickup tiles and power even
 /// for machines without fluid boxes and machines with mod-defined names.
@@ -538,13 +545,26 @@ impl FluidPortRegistry {
         limit: Option<u32>,
     ) -> f64 {
         let spec = self.inserters.as_ref().and_then(|c| c.get(name));
-        let hand = spec.map_or(1, |s| tech.hand(s.bonus, s.bulk, s.use_tech));
-        let hand = hand.min(limit.filter(|n| *n > 0).unwrap_or(hand));
         crate::catalog::arm_throughput(
             spec.map_or(0.02, |s| s.rotation),
             spec.map_or(0.05, |s| s.extension),
-            hand,
+            spec.map_or(1, |s| s.hand(tech, limit)),
         )
+    }
+
+    /// A belt stack cannot be taller than one actual delivery.
+    pub(crate) fn arm_delivery_stack(
+        &self,
+        name: &str,
+        tech: crate::TechBonuses,
+        limit: Option<u32>,
+    ) -> u32 {
+        self.inserters
+            .as_ref()
+            .and_then(|c| c.get(name))
+            .filter(|s| s.reach == 1)
+            .map_or(1, |s| s.max_stack.min(s.hand(tech, limit)))
+            .min(tech.max_belt_stack_size())
     }
 
     pub(crate) fn arm_stack_limit(&self, name: &str) -> u32 {

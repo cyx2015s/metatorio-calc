@@ -602,18 +602,21 @@ local function trace_inserters(run, baseline, second)
     for i, ent in ipairs(run.monitored) do
       if ent.valid then by_unit[ent.unit_number] = run.diagnostics[i] end
     end
+    local function register(machine, role)
+      local d = machine and by_unit[machine.unit_number]
+      if not d then return nil end
+      d.arm_flow = d.arm_flow or {inputs=0,outputs=0,in_w1={},in_w2={},out_w1={},out_w2={}}
+      d.arm_flow[role] = d.arm_flow[role] + 1
+      return d.arm_flow
+    end
     run.arms = {}
     for _, arm in pairs(game.surfaces[run.surface_name].find_entities_filtered{type="inserter"}) do
-      local target, source = arm.drop_target, arm.pickup_target
-      local incoming = target and by_unit[target.unit_number]
-      local outgoing = source and by_unit[source.unit_number]
-      local d = incoming or outgoing
-      if d then
-        d.arm_flow = d.arm_flow or {inputs=0,outputs=0,in_w1={},in_w2={},out_w1={},out_w2={}}
-        local flow = d.arm_flow
-        if incoming then flow.inputs = flow.inputs + 1
-        else flow.outputs = flow.outputs + 1 end
-        table.insert(run.arms,{entity=arm, incoming=incoming ~= nil, flow=flow, count=0})
+      -- A single hand can leave one machine and feed another. Its pickup
+      -- and drop may occur in different measurement windows.
+      local incoming = register(arm.drop_target, "inputs")
+      local outgoing = register(arm.pickup_target, "outputs")
+      if incoming or outgoing then
+        table.insert(run.arms,{entity=arm, incoming=incoming, outgoing=outgoing, count=0})
       end
     end
     if #run.arms == 0 then table.insert(run.failure_reasons,"no machine inserters to trace") end
@@ -625,15 +628,13 @@ local function trace_inserters(run, baseline, second)
       local key = n > 0 and (held.name .. "@" .. held.quality.name) or nil
       if not baseline then
         local before = key == link.key and math.min(n,link.count) or 0
-        local quantity = link.incoming and (link.count - before) or (n - before)
-        if quantity > 0 then
-          local bucket, item
-          if link.incoming then
-            bucket, item = second and link.flow.in_w2 or link.flow.in_w1, link.key
-          else
-            bucket, item = second and link.flow.out_w2 or link.flow.out_w1, key
-          end
-          bucket[item] = (bucket[item] or 0) + quantity
+        if link.incoming and link.count > before then
+          local bucket = second and link.incoming.in_w2 or link.incoming.in_w1
+          bucket[link.key] = (bucket[link.key] or 0) + (link.count - before)
+        end
+        if link.outgoing and n > before then
+          local bucket = second and link.outgoing.out_w2 or link.outgoing.out_w1
+          bucket[key] = (bucket[key] or 0) + (n - before)
         end
       end
       link.count, link.key = n, key

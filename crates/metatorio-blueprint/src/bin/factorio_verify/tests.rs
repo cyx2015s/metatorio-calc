@@ -2182,3 +2182,82 @@ fn stacked_factory_verifies_the_real_feeders_on_each_panel() {
     );
     assert!(report.passed, "{report:?}");
 }
+
+#[test]
+fn dense_stack_height_accounts_for_hand_override_and_research() {
+    // Even one item per swing is fast enough for a slow science machine.
+    // Its output still cannot supply a four-high belt stack in one swing.
+    let mut options = LayoutOptions::default();
+    let mut bp = generate_configured("d04_", 1., |o| {
+        o.belt_stack_size = 4;
+        o.output_inserter_name = Some("stack-inserter".into());
+        o.belt_spec = Some(BeltSpec::from_tier(o.belt_tier).with_stack_size(4));
+        options = o.clone();
+    });
+    assert!(bp.layout_report.dense);
+    let (store, ports) = data();
+    let verify = |blueprint: &metatorio_blueprint::Blueprint, options: &LayoutOptions| {
+        metatorio_blueprint::verify_generated(
+            blueprint, options, &bp.plan, &bp.layout_report, store, ports,
+        )
+    };
+    let mut unresearched = options.clone();
+    unresearched.tech_bonuses.belt_stack_size_bonus = 0;
+    let result = verify(&bp.blueprint, &unresearched);
+    assert!(
+        !result.passed && result.item_transport_errors.iter()
+            .any(|e| e.contains("exceeds researched maximum")),
+        "{result:?}"
+    );
+
+    let arm = bp.blueprint.entities.iter_mut()
+        .find(|e| e.name == "stack-inserter")
+        .unwrap();
+    arm.override_stack_size = Some(1);
+    let result = verify(&bp.blueprint, &options);
+    assert!(result.arm_rate_gaps.is_empty());
+    assert!(
+        !result.passed && result.item_transport_errors.iter()
+            .any(|e| e.contains("at most 1 per stack")),
+        "{result:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a standalone Lua interpreter on PATH"]
+fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Exercise the actual game script with just the LuaEntity properties
+    // it observes. Keep Factorio and its global event hooks out of the test.
+    let script = include_str!("control.lua");
+    let start = script.find("local function trace_inserters(").unwrap();
+    let end = script.find("local function finalize_run(").unwrap();
+    let fixture = r#"
+        local a, b = {valid=true, unit_number=1}, {valid=true, unit_number=2}
+        local hand = {valid_for_read=false, name="wire", quality={name="epic"}}
+        local arm = {pickup_target=a, drop_target=b, held_stack=hand}
+        game = {surfaces={lab={find_entities_filtered=function() return {arm} end}}}
+        local run = {surface_name="lab", monitored={a,b}, diagnostics={{},{}}}
+        trace_inserters(run, true, false)
+        local src, dst = run.diagnostics[1].arm_flow, run.diagnostics[2].arm_flow
+        assert(#run.arms==1 and src.inputs==0 and src.outputs==1)
+        assert(dst.inputs==1 and dst.outputs==0)
+        hand.valid_for_read, hand.count = true, 4
+        trace_inserters(run, false, false)
+        trace_inserters(run, false, false)
+        hand.count = 2
+        trace_inserters(run, false, true)
+        hand.valid_for_read = false
+        trace_inserters(run, false, true)
+        assert(src.out_w1["wire@epic"]==4 and next(src.out_w2)==nil)
+        assert(dst.in_w2["wire@epic"]==4 and next(dst.in_w1)==nil)
+    "#;
+    let mut lua = Command::new("lua").arg("-").stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = lua.stdin.take().unwrap();
+    input.write_all(script[start..end].as_bytes()).unwrap();
+    input.write_all(fixture.as_bytes()).unwrap();
+    drop(input);
+    assert!(lua.wait().unwrap().success());
+}
