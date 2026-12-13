@@ -9,6 +9,7 @@ use crate::{LayoutOptions, verify::top_left};
 type Rect = (i32, i32, i32, i32);
 type Point = (u32, i32, i32);
 
+#[derive(Clone)]
 struct Sites {
     left: i32,
     top: i32,
@@ -132,28 +133,54 @@ fn cover(
         choices.push((i, ids));
     }
 
-    // Give the least flexible consumers first choice. Prefer sites that
-    // power many still-unserved entities. The final tie-break is geometric.
-    choices.sort_unstable_by_key(|(i, ids)| (ids.len(), loads[*i]));
-    let mut powered = vec![false; loads.len()];
-    let mut poles = Vec::new();
-    for (i, ids) in choices {
-        if powered[i] {
-            continue;
+    let select = |sites: &mut Sites, order: &[(usize, Vec<usize>)]| {
+        let mut powered = vec![false; loads.len()];
+        let mut poles = Vec::new();
+        for (i, ids) in order {
+            if powered[*i] {
+                continue;
+            }
+            let id = ids
+                .iter()
+                .copied()
+                .filter(|&s| sites.free[s])
+                .max_by_key(|&s| serves[s].iter().filter(|&&j| !powered[j]).count())?;
+            for &j in &serves[id] {
+                powered[j] = true;
+            }
+            let (x, y) = sites.xy(id);
+            sites.block((x, y, pw, ph));
+            poles.push((first + poles.len() as u32, x, y));
         }
-        let id = ids
-            .into_iter()
-            .filter(|&s| sites.free[s])
-            .max_by_key(|&s| serves[s].iter().filter(|&&j| !powered[j]).count())?;
-        for &j in &serves[id] {
-            powered[j] = true;
-        }
-        let (x, y) = sites.xy(id);
-        sites.block((x, y, pw, ph));
-        poles.push((first + poles.len() as u32, x, y));
-    }
+        Some(poles)
+    };
 
+    // Cover the least flexible loads first. A second sweep follows the
+    // arm columns from the left so that a hole beside the end machine
+    // can cover its neighbour too. Only accept a strict improvement that
+    // needs no relays, keeping the original grid intact as a fallback.
     let reach = options.pole_wire_reach;
+    choices.sort_unstable_by_key(|(i, ids)| (ids.len(), loads[*i]));
+    let mut primary = sites.clone();
+    let mut poles = select(&mut primary, &choices)?;
+    if poles.len() > 1 {
+        choices.sort_unstable_by_key(|(i, _)| {
+            let (x, y, w, h) = loads[*i];
+            (w, h, x, y)
+        });
+        if let Some(trial) = select(&mut sites, &choices)
+            && trial.len() < poles.len()
+        {
+            let wires = extend(&trial, 0, reach, WIRE_CONNECTOR_POLE_COPPER);
+            if wires.len() + 1 == trial.len() {
+                return Some(Network {
+                    poles: trial,
+                    wires,
+                });
+            }
+        }
+    }
+    let mut sites = primary;
     loop {
         let wires = extend(&poles, 0, reach, WIRE_CONNECTOR_POLE_COPPER);
         if wires.len() + 1 == poles.len() {
@@ -359,6 +386,36 @@ mod tests {
         let grid = cover((0, 0, 15, 1), &loads, &loads, 4, &options).unwrap();
         assert_eq!(grid.poles.len(), 5);
         assert_eq!(grid.wires.len(), 4);
+    }
+
+    #[test]
+    fn facing_rows_share_power_without_spare_poles_at_the_ends() {
+        // Two rows of four 3x3 machines sharing a central belt. At each
+        // end of the strip there is a free column. Prioritizing the arms
+        // with the fewest options alone puts seven poles in this strip.
+        let mut loads = Vec::new();
+        for y in [2, 8] {
+            for x in [1, 4, 7, 10] {
+                loads.extend([(x, y, 3, 3), (x + 1, y - 1, 1, 1), (x + 1, y + 3, 1, 1)]);
+            }
+        }
+        let mut obstacles = loads.clone();
+        obstacles.extend([0, 6, 12].map(|y| (0, y, 14, 1)));
+        let grid = cover(
+            (0, 0, 14, 13),
+            &obstacles,
+            &loads,
+            1,
+            &LayoutOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(grid.poles.len(), 6);
+        assert_eq!(grid.wires.len(), 5);
+        for (x, y, w, h) in loads {
+            assert!(grid.poles.iter().any(|&(_, px, py)| {
+                px + 3 >= x && px - 3 < x + w && py + 3 >= y && py - 3 < y + h
+            }));
+        }
     }
 
     #[test]
