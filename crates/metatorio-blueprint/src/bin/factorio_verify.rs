@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Instant;
 
 use metatorio_blueprint::{
@@ -39,29 +39,30 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_FACTORIO_EXE: &str = r"D:\异星工厂\Factorio_2.1\bin\x64\factorio.exe";
 
-struct ScenarioConfig {
-    slug: &'static str,
-    name: &'static str,
-    planet: &'static str,
-    targets: Vec<(&'static str, f64)>,
-    external_items: Vec<&'static str>,
-    external_fluids: Vec<(&'static str, [i32; 2])>,
-    external_entities: Vec<&'static str>,
+struct ScenarioConfig<'a> {
+    slug: &'a str,
+    name: &'a str,
+    planet: &'a str,
+    targets: Vec<(&'a str, f64)>,
+    external_items: Vec<&'a str>,
+    external_fluids: Vec<(&'a str, [i32; 2])>,
+    external_entities: Vec<&'a str>,
     electricity_penalty: f64,
-    equipment_quality: &'static str,
-    modules: Vec<&'static str>,
+    equipment_quality: &'a str,
+    modules: Vec<&'a str>,
     beacons: Vec<AutoBeaconPlan>,
-    machine_prefs_override: Option<Vec<&'static str>>,
+    machine_prefs_override: Option<Vec<&'a str>>,
     /// Exact (recipe, machine) columns for isolated layout experiments.
-    fixed_recipes: Vec<(&'static str, &'static str)>,
+    fixed_recipes: Vec<(&'a str, &'a str)>,
     belt_tier: BeltTier,
     stack_size: u32,
     keep_bus_straight: bool,
-    pole_override: Option<&'static str>,
+    pole_override: Option<&'a str>,
+    probe: Option<&'a matrix::Case>,
 }
 
-impl ScenarioConfig {
-    fn default_nauvis(slug: &'static str, name: &'static str) -> Self {
+impl<'a> ScenarioConfig<'a> {
+    fn default_nauvis(slug: &'a str, name: &'a str) -> Self {
         Self {
             slug,
             name,
@@ -80,6 +81,7 @@ impl ScenarioConfig {
             stack_size: 1,
             keep_bus_straight: false,
             pole_override: None,
+            probe: None,
         }
     }
 }
@@ -99,7 +101,7 @@ fn two_speed3_beacons() -> Vec<AutoBeaconPlan> {
     }]
 }
 
-fn build_scenarios() -> Vec<ScenarioConfig> {
+fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     let mut s = Vec::new();
 
     // 1-2: Red science (Yellow, folded + straight)
@@ -730,9 +732,11 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
     s
 }
 
+const DEFAULT_DUMP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
+
+#[cfg(test)]
 fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
-    let dump_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
-    let raw = std::fs::read(dump_path).expect("failed to read assets/data-raw-dump.json");
+    let raw = std::fs::read(DEFAULT_DUMP).expect("failed to read assets/data-raw-dump.json");
     let dump: serde_json::Value = serde_json::from_slice(&raw).expect("failed to parse dump JSON");
     let ports = FluidPortRegistry::from_raw_dump(&dump);
     let store = PrototypeStore::load(&dump).expect("failed to load PrototypeStore");
@@ -910,6 +914,8 @@ struct TargetExpectation {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ScenarioMetrics {
     slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topology: Option<matrix::Topology>,
     name: String,
     planet: String,
     skipped_cold_start: bool,
@@ -1020,6 +1026,8 @@ struct PerishableSample {
 struct FactorioCaseResult {
     slug: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled_recipe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     prefill: Option<prefill::Report>,
     import_code: i32,
     expected_entities: usize,
@@ -1115,6 +1123,8 @@ struct ArmFlow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MachineSample {
     machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blueprint_machine: Option<String>,
     recipe: String,
     x: f64,
     y: f64,
@@ -1356,6 +1366,8 @@ fn sustained_windows(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SuiteReport {
+    #[serde(default,skip_serializing_if = "Option::is_none")]
+    matrix: Option<matrix::Provenance>,
     scenarios: Vec<ScenarioMetrics>,
     #[serde(default)]
     errors: Vec<String>,
@@ -1548,23 +1560,31 @@ fn write_factorio_mod(
     mod_dir: &Path,
     cases: &[PreparedCase],
     options: &SuiteOptions,
-) -> std::io::Result<()> {
+    matrix: Option<&matrix::Matrix>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let pkg_dir = mod_dir.join("metatorio-verify_0.1.0");
     std::fs::create_dir_all(&pkg_dir)?;
 
-    std::fs::write(
-        mod_dir.join("mod-list.json"),
-        serde_json::to_string_pretty(&serde_json::json!({
-            "mods": [
-                {"name": "base", "enabled": true},
-                {"name": "elevated-rails", "enabled": true},
-                {"name": "quality", "enabled": true},
-                {"name": "recycler", "enabled": true},
-                {"name": "space-age", "enabled": true},
-                {"name": "metatorio-verify", "enabled": true}
-            ]
-        }))?,
-    )?;
+    let path = mod_dir.join("mod-list.json");
+    let mut list = if matrix.is_some() {
+        environment::read_json(&path)?
+    } else {
+        serde_json::json!({"mods": [
+            {"name": "base", "enabled": true},
+            {"name": "elevated-rails", "enabled": true},
+            {"name": "quality", "enabled": true},
+            {"name": "recycler", "enabled": true},
+            {"name": "space-age", "enabled": true}
+        ]})
+    };
+    list["mods"].as_array_mut().ok_or("invalid mod list")?
+        .push(serde_json::json!({"name": "metatorio-verify", "enabled": true}));
+    std::fs::write(path, serde_json::to_vec_pretty(&list)?)?;
+    let dependencies = if matrix.is_some() {
+        vec!["base"]
+    } else {
+        vec!["base", "space-age", "quality", "recycler"]
+    };
 
     std::fs::write(
         pkg_dir.join("info.json"),
@@ -1574,13 +1594,20 @@ fn write_factorio_mod(
             "title": "Metatorio Blueprint Verifier",
             "author": "metatorio",
             "factorio_version": "2.1",
-            "dependencies": ["base", "space-age", "quality", "recycler"]
+            "dependencies": dependencies
         }))?,
     )?;
 
     // Generate blueprints_data.lua
     let mut data_lua = String::new();
     data_lua.push_str("return {\n");
+    if let Some(matrix) = matrix {
+        data_lua.push_str("  modded = true,\n");
+        data_lua.push_str(&format!("  enable_recipes = {},\n", matrix.enable_recipes));
+        if let Some(tile) = &matrix.platform_tile {
+            data_lua.push_str(&format!("  platform_tile = {tile:?},\n"));
+        }
+    }
     data_lua.push_str(&format!(
         "  prefill_timeout_ticks = {},\n  prefill_stable_ticks = {},\n",
         options.prefill_timeout_ticks,
@@ -1703,7 +1730,8 @@ fn write_factorio_mod(
     )?;
     let control_lua = include_str!("factorio_verify/control.lua");
 
-    std::fs::write(pkg_dir.join("control.lua"), control_lua)
+    std::fs::write(pkg_dir.join("control.lua"), control_lua)?;
+    Ok(())
 }
 
 // Never delete an existing mod directory and never reuse a prior
@@ -1726,55 +1754,29 @@ fn fresh_environment(out_dir: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn run_factorio_batch(
-    factorio_exe: &Path,
-    out_dir: &Path,
+    env: &environment::Environment,
+    matrix: Option<&matrix::Matrix>,
     cases: &[PreparedCase],
     options: &SuiteOptions,
 ) -> Result<Vec<FactorioCaseResult>, Box<dyn std::error::Error>> {
     if cases.is_empty() {
         return Ok(Vec::new());
     }
-    let factorio_exe = std::path::absolute(factorio_exe)?;
-    let work_dir = fresh_environment(out_dir)?;
-    println!("[Factorio] Working directory: {}", work_dir.display());
-    let write_data = work_dir.join("write-data");
-    let mods_dir = work_dir.join("mods");
-    std::fs::create_dir_all(&write_data)?;
-    write_factorio_mod(&mods_dir, cases, options)?;
-
-    let factorio_root = factorio_exe
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or("could not resolve the game data directory relative to --factorio-exe")?;
-    let read_data = factorio_root.join("data");
-    let config_path = work_dir.join("config.ini");
-    std::fs::write(
-        &config_path,
-        format!(
-            "[path]\nread-data={}\nwrite-data={}\n",
-            read_data.display(),
-            write_data.display()
-        ),
-    )?;
-
-    let save_path = work_dir.join("verify_blank.zip");
+    let write_data = env.dir.join("write-data");
+    write_factorio_mod(&env.dir.join("mods"), cases, options, matrix)?;
+    let save_path = env.dir.join("verify_blank.zip");
     println!(
         "\n[Factorio] Creating blank map ({} scenarios queued)...",
         cases.len()
     );
     let t0 = Instant::now();
-    let create_out = Command::new(&factorio_exe)
-        .arg("--config")
-        .arg(&config_path)
-        .arg("--mod-directory")
-        .arg(&mods_dir)
+    let create_out = env.command()
         .arg("--create")
         .arg(&save_path)
         .arg("--map-gen-seed")
         .arg(options.map_gen_seed.to_string())
         .output()
-        .map_err(|e|format!("could not start {} --create: {e}",factorio_exe.display()))?;
+        .map_err(|e|format!("could not start factorio --create: {e}"))?;
     if !create_out.status.success() {
         eprintln!(
             "factorio --create failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
@@ -1795,11 +1797,7 @@ fn run_factorio_batch(
     println!(
         "[Factorio] Running --benchmark ({total_ticks} ticks: prefill limit={prefill_timeout_ticks}, warmup={warmup_ticks}, 2x window={window_ticks}, sustain={sustain_ticks})..."
     );
-    let bench_out = Command::new(&factorio_exe)
-        .arg("--config")
-        .arg(&config_path)
-        .arg("--mod-directory")
-        .arg(&mods_dir)
+    let bench_out = env.command()
         .arg("--benchmark")
         .arg(&save_path)
         .arg("--benchmark-ticks")
@@ -1807,7 +1805,7 @@ fn run_factorio_batch(
         .arg("--benchmark-runs")
         .arg("1")
         .output()
-        .map_err(|e|format!("could not start {} --benchmark: {e}",factorio_exe.display()))?;
+        .map_err(|e|format!("could not start factorio --benchmark: {e}"))?;
     println!(
         "[Factorio] Finished in {:.2}s (exit={})",
         t0.elapsed().as_secs_f64(),
@@ -1975,7 +1973,8 @@ fn check_measurements(
         }
         for d in &mut result.diagnostics {
             d.branch_index = case.branches.iter().position(|b| {
-                b.machine == d.machine && b.contains_machine(d.blueprint_x, d.blueprint_y)
+                b.machine == d.blueprint_machine.as_ref().unwrap_or(&d.machine).as_str()
+                    && b.contains_machine(d.blueprint_x, d.blueprint_y)
             });
             if d.branch_index.is_none()
                 || !d.valid_statuses(options)
@@ -2060,6 +2059,10 @@ fn layout_hash(blueprint: &str) -> String {
 
 #[path = "factorio_verify/cli.rs"]
 mod cli;
+#[path = "factorio_verify/environment.rs"]
+mod environment;
+#[path = "factorio_verify/matrix.rs"]
+mod matrix;
 #[path = "factorio_verify/comparison.rs"]
 mod comparison;
 #[path = "factorio_verify/intermediates.rs"]
@@ -2112,6 +2115,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         out_dir,
         filter,
         compare,
+        matrix,
+        mod_directory,
+        dump,
         options: suite_options,
     } = cmd;
     let SuiteOptions {
@@ -2129,20 +2135,49 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         .as_deref()
         .map(|p| cli::baseline(p, &report_path, &suite_options))
         .transpose()?;
+    let spec = matrix.as_deref().map(matrix::Matrix::load).transpose()?;
+    if let Some(source) = &mod_directory {
+        environment::check_output(source, &out_dir)?;
+    }
     std::fs::create_dir_all(&out_dir)?;
+    let env = mod_directory.as_ref().map(|mods| {
+        environment::Environment::new(&factorio_exe, &out_dir, Some(mods))
+    }).transpose()?;
+    let path = match &env {
+        Some(env) => env.dump()?,
+        None => dump.unwrap_or_else(|| DEFAULT_DUMP.into()),
+    };
     println!("Loading Factorio 2.1 PrototypeStore + FluidPortRegistry...");
-    let (store, fluid_ports) = load_store_and_ports();
+    let raw = std::fs::read_to_string(path)?;
+    let matrix = spec.map(|spec| matrix::Provenance { spec, dump_hash: layout_hash(&raw) });
+    if baseline.as_ref().is_some_and(|b| b.matrix != matrix) {
+        return Err("cannot compare different matrices or prototype dumps".into());
+    }
+    let dump = serde_json::from_str(&raw)?;
+    drop(raw);
+    let store = PrototypeStore::load(&dump)?;
+    let fluid_ports = FluidPortRegistry::from_raw_dump(&dump);
     let catalog = LogisticsCatalog::from_store(&store, &fluid_ports, None);
 
-    let suite = if suite_options.high_throughput {
-        throughput::scenarios()
+    let cases;
+    let overrides;
+    let suite = if let Some(m) = &matrix {
+        overrides = Some(m.spec.logistics(&catalog)?);
+        cases = m.spec.cases(&dump, &store)?;
+        cases.iter().map(matrix::Case::config).collect()
     } else {
-        build_scenarios()
+        overrides = None;
+        if suite_options.high_throughput {
+            throughput::scenarios()
+        } else {
+            build_scenarios()
+        }
     };
+    drop(dump);
     let scenarios: Vec<ScenarioConfig> = suite.into_iter()
         .filter(|s| {
             filter.as_deref().is_none_or(|f| {
-                f.split(',').any(|tok| !tok.is_empty() && s.slug.contains(tok))
+                f.split(',').any(|tok| cli::matches_filter(s.slug, tok))
             })
         })
         .map(|cfg| scale_scenario(cfg, rate_scale))
@@ -2151,7 +2186,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     let mut errors = Vec::new();
     if let Some(filter) = &filter {
         for token in filter.split(',') {
-            if token.is_empty() || !scenarios.iter().any(|cfg| cfg.slug.contains(token)) {
+            if !scenarios.iter().any(|cfg| cli::matches_filter(cfg.slug, token)) {
                 errors.push(format!("unmatched scenario filter: {token:?}"));
             }
         }
@@ -2188,7 +2223,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             factory.settings.surface.as_deref(),
         );
 
-        let mut options = layout_options(cfg, &catalog);
+        let mut options = overrides.clone().unwrap_or_else(|| layout_options(cfg, &catalog));
         options.single_bus = single_bus || options.keep_bus_straight;
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
@@ -2379,6 +2414,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
 
                 metrics.push(ScenarioMetrics {
                     slug: cfg.slug.to_string(),
+                    topology: None,
                     name: cfg.name.to_string(),
                     planet: cfg.planet.to_string(),
                     skipped_cold_start,
@@ -2418,10 +2454,22 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         }
     }
 
+    if let Some(options) = &overrides {
+        let speed = options.effective_belt_spec().items_per_sec;
+        for (cfg, m) in scenarios.iter().zip(&mut metrics) {
+            debug_assert_eq!(cfg.slug, m.slug);
+            m.topology = cfg.probe.map(|case| case.topology(&store, rate_scale, speed));
+        }
+    }
+
     if !skip_factorio && !prepared.is_empty() {
+        let env = match env {
+            Some(env) => env,
+            None => environment::Environment::new(&factorio_exe, &out_dir, None)?,
+        };
         let factorio_results = run_factorio_batch(
-            &factorio_exe,
-            &out_dir,
+            &env,
+            matrix.as_ref().map(|m| &m.spec),
             &prepared,
             &suite_options,
         ).unwrap_or_else(|e| {
@@ -2573,6 +2621,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         eprintln!("  [FAIL] {error}");
     }
     let report = SuiteReport {
+        matrix,
         scenarios: metrics,
         errors,
         options: Some(suite_options),

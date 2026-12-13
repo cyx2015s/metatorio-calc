@@ -28,13 +28,35 @@ $run = @('--diagnose', '--map-gen-seed', '137', '--sustain-ticks', '136800')
 & $verify @run --prefill-timeout-ticks 0 --out-dir "$root\empty"
 ```
 
-- 游戏测试使用本仓库的原型数据和 Factorio 2.1 的太空时代内容。把路径换成本机程序，可用 `--factorio-exe PATH` 覆盖环境变量。验证器会在输出目录下创建隔离环境，生成测试模组、空白地图和基准存档。无需打开玩家存档。
+- 默认游戏测试使用本仓库的原型数据和 Factorio 2.1 的太空时代内容。把路径换成本机程序，可用 `--factorio-exe PATH` 覆盖环境变量。验证器会在输出目录下创建隔离环境，生成测试模组、空白地图和基准存档。无需打开玩家存档。
 - 每个待测版本使用单独的目录。复用目录会覆盖同名报告和蓝图。实机环境按 `factorio-env`、`factorio-env-1` 等另建。`--compare` 拒绝覆盖传入的基准报告，也拒绝需求倍率或限供条件不同的报告。总面积只比较两边都有有效尺寸的同名场景。记录游戏版本、原型数据、筛选范围和报告中的 `options`。
 - 不加 `--filter` 运行全套。加 `--filter s06b_,s12_,s20_` 会按场景 ID 子串取并集，逗号两边不要加空格。未匹配的片段、没有活动场景、生成失败、静态校验失败、必测结果缺失或实测失败均返回非零。脚本可在每次调用后检查 `$LASTEXITCODE`。
 - `--cluster-layout` 增加候选。是否采用看 `layout_comparison`。`--single-bus` 关闭按目标分区，保留可折返的总线。界面选项见[蓝图导出](blueprint-options-backlog.md)。
 
 - 控制台的 `belts` 给出实际带数、理论下限和额外带数。报告里 `port_budget.items` 按物品、品质和进出方向列出需求、接驳量、最少带数和实际带数。应同时检查 `complete` 为真且 `extra_belts` 为零。流体和零流量泄压口只计入物理端口总数。详见[紧排实测](dense-blueprints.md)。
 - `--free-output` 关闭随机回收产线的成品定速。需要查看不受定速电路限制的余量时，用相同场景、种子、需求和输入条件另跑一组。定速电路在正式蓝图内，启用状态和周期见 `*.layout.json` 的 `paced_output`。报告按实际送达数量判定。
+
+## 在模组包上比较机器与负载
+
+[SE 示例矩阵](blueprint-se-matrix.json)从原型中筛选名称以 `se-` 开头、所有候选机器都有对应制作类别的可见配方。当前范围限定为非空纯物品输入、固定数量的单一物品产出，排除自循环和概率产物。每个配方固定一种生产机器，以无插件时每台的产出乘以 `load` 作为 LP 目标。求解、紧排、接驳、独立校验和实收沿用普通场景的流程。
+
+以下命令沿用上面的 PowerShell 变量。先做小批实机测试，再用同一份导出数据离线跑完整矩阵。每个实机样例会创建一个独立表面，完整矩阵建议先静态筛选。给筛选词加 `=` 可匹配完整 ID，避免同时选中带后缀的其他配方。
+
+```powershell
+$mods = 'D:\异星工厂\Factorio_2.1\mods'
+$matrix = @('--matrix', 'docs/blueprint-se-matrix.json', '--dense-only')
+$ids = '=small_se-big-turbine,=equal_se-thruster-suit-4,=full_se-iron-ingot-to-plate,=full_se-copper-ingot-to-plate'
+& $verify @matrix --mod-directory $mods --filter $ids --diagnose --warmup-ticks 7200 --window-ticks 14400 --out-dir "$root\se"
+$dump = "$root\se\factorio-env\write-data\script-output\data-raw-dump.json"
+& $verify @matrix --dump $dump --skip-factorio --out-dir "$root\se-all"
+```
+
+- `--mod-directory` 读取源目录的 `mod-list.json`，复制启用的模组包、展开目录和 `mod-settings.dat`。只向独立环境写入测试模组和存档。游戏在副本里选择版本，先运行 `--dump-data`，再用相同配置建图和跑基准。复用输出目录时以控制台打印的最新导出路径为准。独立环境保留供排查，大型包每次运行都需要额外磁盘空间。
+- `--dump` 只供 `--skip-factorio` 离线重放。报告的 `matrix` 保存矩阵配置和导出文件指纹。比较报告时要求两者一致。即使布局失败，`scenarios[].topology` 也给出机器尺寸、各物品需求、产出速率和最少带数。失败样例保留在分母，整批命令返回非零。
+- 矩阵的 `belt`、`pole` 需要填写原型名。`underground`、`splitter` 和 `inserter` 可选，未填写时按原型目录匹配。示例用普通品质、单层太空带和快速机械臂，比较 3×3 满载、9×9 八分之一负载和 9×9 满载。SE 0.7.64 下前两组理论产出相同。实际供料不限流时，低负载样例可以超额完成目标。
+- `platform_tile` 默认使用测试地格 `lab-dark-1`。SE 脚手架会拒绝沙盒装卸机。测试面用于量吞吐，不能据此判断真实轨道区域是否允许施工。开启 `enable_recipes` 时，仅在测试存档中启用完成全部研究后仍锁定的受测配方，记录在 `factorio.enabled_recipe`。默认关闭。
+- 模组预填先建物流和供料设施，堵带稳定后才复活生产机器和生产臂，触发模组的复活事件。验证器保留模组对机器的脚本禁用状态。若模组当场替换机器，须核对类型、位置、阵营、品质、放置物品和配方。使用 `--diagnose` 时，`machine` 为实机原型，存在替换时 `blueprint_machine` 保留原名。
+- 低速或成批出货的样例宜让观测窗覆盖整数个生产周期。每窗独立检查实收量，两个窗口不互相补偿。
 
 ## 六色各 14,400 瓶/分的压力测试
 

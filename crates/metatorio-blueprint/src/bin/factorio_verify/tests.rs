@@ -2555,7 +2555,7 @@ fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
         assert(src.out_w1["wire@epic"]==4 and next(src.out_w2)==nil)
         assert(dst.in_w2["wire@epic"]==4 and next(dst.in_w1)==nil)
     "#;
-    let mut lua = Command::new("lua").arg("-").stdin(Stdio::piped()).spawn().unwrap();
+    let mut lua = std::process::Command::new("lua").arg("-").stdin(Stdio::piped()).spawn().unwrap();
     let mut input = lua.stdin.take().unwrap();
     input.write_all(script[start..end].as_bytes()).unwrap();
     input.write_all(fixture.as_bytes()).unwrap();

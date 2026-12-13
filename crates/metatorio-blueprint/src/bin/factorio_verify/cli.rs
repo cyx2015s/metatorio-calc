@@ -6,6 +6,10 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
   [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
   [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
+  [--matrix FILE (--mod-directory DIR | --dump FILE --skip-factorio)]
+    Compare machines on common deterministic item recipes. Copy enabled mods
+    and settings to a fresh environment, export prototypes and run the game,
+    or replay an exported dump offline. See docs/blueprint-verification.md.
   [--bus-only] Run the original bus synthesis, including partitioning.
   [--dense-only] Require compact assembly synthesis without fallback to the bus.
 By default, hold production until both sides of every external input belt are
@@ -17,7 +21,7 @@ It defaults to empty belts unless a prefill timeout was explicitly requested.
 Rate scaling changes every requested rate before planning and measuring.
 --high-throughput selects the optional H01-H06 individual sciences and H07
 combined factory (240/s each, legendary equipment and stacked turbo belts).
-Use --filter h07_ for the combined factory alone.
+Use --filter h07_ for the combined factory alone. Prefix a token with = for an exact ID.
 --free-output disables the optional pacing circuit on random recovery lines.
 Defaults: 64800 warmup, two 7200-tick windows, 95% per target and window.
 The optional sustained gate checks the mean of the entire extra interval.
@@ -29,6 +33,9 @@ pub(super) struct Args {
     pub out_dir: PathBuf,
     pub filter: Option<String>,
     pub compare: Option<PathBuf>,
+    pub matrix: Option<PathBuf>,
+    pub mod_directory: Option<PathBuf>,
+    pub dump: Option<PathBuf>,
     pub options: SuiteOptions,
 }
 
@@ -57,6 +64,13 @@ impl Default for SuiteOptions {
     }
 }
 
+pub(super) fn matches_filter(slug: &str, token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .strip_prefix('=')
+            .map_or_else(|| slug.contains(token), |id| id == slug)
+}
+
 fn value<T: std::str::FromStr>(
     args: &mut impl Iterator<Item = String>,
     name: &str,
@@ -76,6 +90,9 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
         out_dir: PathBuf::from("target/factorio-verify-run"),
         filter: None,
         compare: None,
+        matrix: None,
+        mod_directory: None,
+        dump: None,
         options: SuiteOptions::default(),
     };
     let options = &mut cmd.options;
@@ -85,6 +102,9 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "-h" | "--help" => return Ok(None),
             "--factorio-exe" => cmd.factorio_exe = value(&mut args, &arg)?,
             "--out-dir" => cmd.out_dir = value(&mut args, &arg)?,
+            "--matrix" => cmd.matrix = Some(value(&mut args, &arg)?),
+            "--mod-directory" => cmd.mod_directory = Some(value(&mut args, &arg)?),
+            "--dump" => cmd.dump = Some(value(&mut args, &arg)?),
             "--filter" => cmd.filter = Some(value(&mut args, &arg)?),
             "--compare" => cmd.compare = Some(value(&mut args, &arg)?),
             "--prefill-timeout-ticks" => prefill = Some(value(&mut args, &arg)?),
@@ -107,6 +127,16 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--trace-inserters" => options.trace_inserters = true,
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if cmd.matrix.is_some() {
+        if options.high_throughput || cmd.dump.is_some() == cmd.mod_directory.is_some() {
+            return Err("--matrix requires exactly one of --mod-directory or --dump and conflicts with --high-throughput".into());
+        }
+        if options.skip_factorio != cmd.dump.is_some() {
+            return Err("use --dump with --skip-factorio for offline replay, --mod-directory for live verification".into());
+        }
+    } else if cmd.mod_directory.is_some() || cmd.dump.is_some() {
+        return Err("--mod-directory and --dump require --matrix".into());
     }
     if options.bus_only && (options.dense_only || options.cluster_layout) {
         return Err("--bus-only conflicts with --dense-only and --cluster-layout".into());
@@ -190,9 +220,23 @@ mod tests {
         parse(s.split_whitespace().map(str::to_owned))
     }
     #[test]
+    fn exact_ids_do_not_select_other_recipes_with_the_same_prefix() {
+        assert!(matches_filter("v_craft-refurbish", "v_craft"));
+        assert!(!matches_filter("v_craft-refurbish", "=v_craft"));
+        assert!(matches_filter("v_craft", "=v_craft"));
+        assert!(!matches_filter("v_craft", ""));
+    }
+
+    #[test]
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
+            "--matrix cases.json",
+            "--mod-directory mods",
+            "--matrix m --dump d",
+            "--matrix m --mod-directory mods --skip-factorio",
+            "--matrix m --mod-directory mods --dump d",
+            "--matrix m --high-throughput --dump d --skip-factorio",
             "--dense-only --bus-only",
             "--single-bus --dense-only",
             "--cluster-layout --dense-only",

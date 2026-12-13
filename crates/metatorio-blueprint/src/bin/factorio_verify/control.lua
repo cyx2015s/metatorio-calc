@@ -101,7 +101,7 @@ local function seed_machines(surf, case, reasons)
     for _, e in pairs(machines) do
       local recipe, quality = e.get_recipe()
       if recipe and recipe.name == seed.recipe and (quality and quality.name or "normal") == seed.recipe_quality
-          and e.name == seed.machine and e.quality.name == seed.machine_quality then
+          and e.name == seed.machine and (e.quality and e.quality.name or "normal") == seed.machine_quality then
         count = count + 1
         local inv
         if seed.fuel then inv = e.get_fuel_inventory()
@@ -191,8 +191,88 @@ local function refill(run, elapsed)
   end
 end
 
+-- In a modded game, script_raised_revive can apply placement restrictions
+-- and beacon overload immediately. Never silently revive with events off.
+local function crafter(g)
+  return g.ghost_type == "assembling-machine" or g.ghost_type == "furnace"
+end
+
+-- Some mods replace a machine synchronously in script_raised_revive.
+-- Accept only the corresponding placed variant, never a deleted ghost
+-- or a neighbouring machine. Keep both prototype names in diagnostics.
+local function replacement(surf, run, original, pos, recipe, quality)
+  local found = surf.find_entities_filtered{position=pos, type=original.type, force=run.force}
+  if #found ~= 1 then return nil end
+  local e = found[1]
+  if e.position.x ~= pos.x or e.position.y ~= pos.y or e.quality ~= quality
+     or e.get_recipe() ~= recipe then return nil end
+  for _, item in pairs(original.items_to_place_this or {}) do
+    for _, placed in pairs(e.prototype.items_to_place_this or {}) do
+      if item.name == placed.name and item.count == placed.count then
+        run.replaced[e.unit_number] = original.name
+        return e
+      end
+    end
+  end
+end
+
+local function revive_ghosts(surf, run, include)
+  for pass = 1, 2 do
+    local pending = surf.find_entities_filtered{type = "entity-ghost"}
+    if #pending == 0 then break end
+    for _, g in pairs(pending) do
+      if g.valid and (not include or include(g)) then
+        -- A mod may invalidate both handles inside the revive event.
+        local name, pos = g.ghost_name, g.position
+        local original, recipe, quality
+        if cfg.modded and crafter(g) then
+          original, recipe, quality = g.ghost_prototype, g.get_recipe(), g.quality
+        end
+        local _, ent = g.revive{raise_revive = cfg.modded == true}
+        if original and recipe and not g.valid and not (ent and ent.valid) then
+          ent = replacement(surf, run, original, pos, recipe, quality)
+        end
+        if ent and ent.valid then
+          run.revived_entities = run.revived_entities + 1
+        elseif pass == 2 or not g.valid then
+          run.revive_failed = run.revive_failed + 1
+          if #run.failure_reasons < 8 then
+            table.insert(run.failure_reasons, "revive failed: " .. name .. " at (" .. pos.x .. "," .. pos.y .. ")")
+          end
+        end
+      end
+    end
+  end
+end
+
+local function prepare_logistics(surf, run, case)
+  -- A production arm with a ghost for a target can drop ingredients
+  -- on the ground. Keep those arms as ghosts too. The stacked sandbox
+  -- feeders, in contrast, need their own arms during prefill.
+  revive_ghosts(surf, run, function(g) return not crafter(g) and g.ghost_type ~= "inserter" end)
+  run.drain_chests, run.dx, run.dy = hook_drains(surf, case, run.failure_reasons)
+  revive_ghosts(surf, run, function(g)
+    if g.ghost_type ~= "inserter" then return false end
+    local x, y = math.floor(g.position.x) - run.dx, math.floor(g.position.y) - run.dy
+    return case.sandbox_tiles[x .. "," .. y]
+  end)
+  local count = 0
+  for _, g in pairs(surf.find_entities_filtered{type="entity-ghost"}) do
+    if crafter(g) then count = count + 1 end
+  end
+  return count
+end
+
 local function start_factory(run, case)
   local surf = game.surfaces[run.surface_name]
+  if cfg.modded then
+    for _, e in pairs(surf.find_entities_filtered{type={"assembling-machine","furnace"}}) do
+      if e.disabled_by_script and #run.failure_reasons < 8 then
+        table.insert(run.failure_reasons, string.format("%s disabled by script at startup (%g,%g)",
+          e.name, e.position.x - run.dx, e.position.y - run.dy))
+      end
+    end
+  end
   run.start_tick = game.tick
   run.feeders = hook_sources(surf, case, run.dx, run.dy, run.failure_reasons)
   -- Put the declared stock into the loop once, just before the first
@@ -206,12 +286,18 @@ local function init_all()
   -- ordinary scenarios, even when both run on the same map.
   local ordinary = game.forces.player
   ordinary.research_all_technologies()
+  -- Some mods attach their initial state to the player force. Keep it
+  -- for a fixed-only mod suite as well, unless two research sets coexist.
+  local use_player = cfg.modded
+  for _, case in ipairs(cfg.cases) do
+    if not case.ignore_productivity then use_player = false end
+  end
   local fixed
   local function case_force(case)
     if not case.ignore_productivity then return ordinary end
     if not fixed then
-      fixed = game.create_force("metatorio-fixed")
-      fixed.research_all_technologies()
+      fixed = use_player and ordinary or game.create_force("metatorio-fixed")
+      if not use_player then fixed.research_all_technologies() end
       for _, tech in pairs(fixed.technologies) do
         for _, effect in pairs(tech.prototype.effects or {}) do
           if effect.type == "change-recipe-productivity" then
@@ -224,6 +310,7 @@ local function init_all()
     return fixed
   end
   storage.runs = {}
+  storage.enabled_recipes = {}
   storage.initialized = true
   storage.placed_tick = game.tick
   storage.results = {}
@@ -244,7 +331,7 @@ local function init_all()
     local surf = game.create_surface(sname, mgs)
     surf.always_day = true
 
-    local planet = game.planets[case.planet]
+    local planet = game.planets and game.planets[case.planet]
     if planet and planet.prototype and planet.prototype.surface_properties then
       for prop, val in pairs(planet.prototype.surface_properties) do
         pcall(function() surf.set_property(prop, val) end)
@@ -260,17 +347,15 @@ local function init_all()
     for y = -half_h, half_h do
       for x = -half_w, half_w do
         n = n + 1
-        tiles[n] = { name = "lab-dark-1", position = {x, y} }
+        tiles[n] = { name = cfg.platform_tile or "lab-dark-1", position = {x, y} }
       end
     end
-    surf.set_tiles(tiles, true, false, false, false)
+    surf.set_tiles(tiles, true, cfg.modded == true, cfg.modded == true, false)
 
     local inv = game.create_inventory(1)
     local stack = inv[1]
     local import_code = stack.import_stack(case.blueprint_string)
     local ghosts_created = 0
-    local revived_entities = 0
-    local revive_failed = 0
     local failure_reasons = {}
 
     if (import_code == 0 or import_code == 1) and stack.valid_for_read and stack.is_blueprint then
@@ -283,47 +368,23 @@ local function init_all()
         skip_fog_of_war = false,
       }
       ghosts_created = #ghosts
-      -- Revive non-pole/non-proxy first, then two passes to handle any order dependencies
-      for pass = 1, 2 do
-        local pending = surf.find_entities_filtered{type = "entity-ghost"}
-        if #pending == 0 then break end
-        for _, g in pairs(pending) do
-          if g.valid then
-            local _, ent = g.revive{raise_revive = false}
-            if ent and ent.valid then
-              revived_entities = revived_entities + 1
-            elseif pass == 2 then
-              revive_failed = revive_failed + 1
-              if #failure_reasons < 8 then
-                table.insert(failure_reasons, "revive failed: " .. g.ghost_name .. " at (" .. g.position.x .. "," .. g.position.y .. ")")
-              end
-            end
-          end
-        end
-      end
     else
       table.insert(failure_reasons, "import_stack failed with code " .. tostring(import_code))
     end
     inv.destroy()
 
-    local proxies_fulfilled, proxies_remaining = fulfill_proxies(surf)
-
-    local drain_chests, dx, dy = hook_drains(surf, case, failure_reasons)
-
     storage.runs[idx] = {
       force = force,
       slug = case.slug,
       surface_name = sname,
-      dx = dx, dy = dy,
       import_code = import_code,
       expected_entities = case.expected_entities,
       ghosts_created = ghosts_created,
-      revived_entities = revived_entities,
-      revive_failed = revive_failed,
-      proxies_fulfilled = proxies_fulfilled,
+      revived_entities = 0,
+      revive_failed = 0,
+      proxies_fulfilled = 0,
       requested_modules = case.requested_modules,
-      proxies_remaining = proxies_remaining,
-      drain_chests = drain_chests,
+      proxies_remaining = 0,
       sources = case.sources or {},
       seeds = {},
       targets = case.targets,
@@ -334,6 +395,7 @@ local function init_all()
       samples = {},
       intermediates = case.intermediates, intermediate_counts = {},
       diagnostics = {},
+      replaced = {},
       inputs = case.inputs or {},
       watch_items = case.watch_items, perishables = {},
       w0_crafted = {},
@@ -341,8 +403,31 @@ local function init_all()
       w2_crafted = {},
     }
     local run = storage.runs[idx]
-    if cfg.prefill_timeout_ticks > 0 and #case.inlets > 0 then
-      prefill.begin(run, surf, case.inlets)
+    if cfg.enable_recipes then
+      -- A mod can unlock a recipe by script only, even after researching
+      -- all technologies. The single-recipe matrix measures transport.
+      for _, ghost in pairs(surf.find_entities_filtered{type="entity-ghost"}) do
+        if crafter(ghost) then
+          local recipe = ghost.get_recipe()
+          if recipe and not force.recipes[recipe.name].enabled then
+            force.recipes[recipe.name].enabled = true
+            storage.enabled_recipes[recipe.name] = true
+          end
+          if recipe and storage.enabled_recipes[recipe.name] then run.enabled_recipe = recipe.name end
+        end
+      end
+    end
+    local wait = cfg.prefill_timeout_ticks > 0 and #case.inlets > 0
+    local deferred
+    if wait and cfg.modded then
+      deferred = prepare_logistics(surf, run, case)
+    else
+      revive_ghosts(surf, run)
+      run.proxies_fulfilled, run.proxies_remaining = fulfill_proxies(surf)
+      run.drain_chests, run.dx, run.dy = hook_drains(surf, case, failure_reasons)
+    end
+    if wait then
+      prefill.begin(run, surf, case.inlets, deferred)
     else
       start_factory(run, case)
     end
@@ -357,7 +442,7 @@ local function observe_perishables(run, elapsed, records)
   local totals = {}
   local function sample(ent, stack)
     if not (stack and stack.valid_for_read and run.watch_items[stack.name]) then return end
-    local key = stack.name .. "@" .. stack.quality.name
+    local key = stack.name .. "@" .. (stack.quality and stack.quality.name or "normal")
     totals[key] = (totals[key] or 0) + stack.count
     local fraction = stack.spoil_percent
     local record = records[key]
@@ -524,6 +609,7 @@ local function observe_startup(run, elapsed)
     for i, ent in ipairs(run.monitored) do
       run.diagnostics[i] = {
         x=ent.position.x, y=ent.position.y, machine=ent.name, recipe=ent.name,
+        blueprint_machine=run.replaced[ent.unit_number],
         blueprint_x=ent.position.x - run.dx, blueprint_y=ent.position.y - run.dy,
         crafted=0, observed=0, statuses={}, status_ticks={}, shortages={}, input_inventory={},
       }
@@ -648,7 +734,7 @@ local function trace_inserters(run, baseline, second)
     local held = link.entity.held_stack
     local n = held.valid_for_read and held.count or 0
     if n ~= link.count then
-      local key = n > 0 and (held.name .. "@" .. held.quality.name) or nil
+      local key = n > 0 and (held.name .. "@" .. (held.quality and held.quality.name or "normal")) or nil
       if not baseline then
         local before = key == link.key and math.min(n,link.count) or 0
         if link.incoming and link.count > before then
@@ -717,6 +803,10 @@ local function finalize_run(run)
       end
       if ent.type == "assembling-machine" or ent.type == "furnace" then
         local sn = status_name(st)
+        if cfg.modded and ent.disabled_by_script and #reasons < 8 then
+          table.insert(reasons, string.format("%s disabled by script at finish (%g,%g)",
+            ent.name, ent.position.x - run.dx, ent.position.y - run.dy))
+        end
         machine_statuses[sn] = (machine_statuses[sn] or 0) + 1
         local r = ent.get_recipe()
         if r and ent.fluids_count > 0 then
@@ -830,6 +920,7 @@ local function finalize_run(run)
   return {
     slug = run.slug,
     import_code = run.import_code,
+    enabled_recipe = run.enabled_recipe,
     expected_entities = run.expected_entities,
     ghosts_created = run.ghosts_created,
     revived_entities = run.revived_entities,
@@ -956,8 +1047,16 @@ script.on_event(defines.events.on_tick, function(event)
           observe_perishables(run, waiting, run.prefill.perishables)
         end
         if ready then
-          if not run.prefill.timed_out then prefill.stock(run, cfg.cases[i].sandbox_tiles) end
-          prefill.release(run)
+          local surf = game.surfaces[run.surface_name]
+          if not run.prefill.timed_out then
+            prefill.stock(run, cfg.cases[i].sandbox_tiles)
+            if run.pending.deferred then
+              revive_ghosts(surf, run, crafter)
+              revive_ghosts(surf, run, function(g) return g.ghost_type == "inserter" end)
+              run.proxies_fulfilled, run.proxies_remaining = fulfill_proxies(surf)
+            end
+          end
+          prefill.release(run, surf)
           if run.prefill.timed_out then
             storage.results[i] = finalize_run(run)
           else

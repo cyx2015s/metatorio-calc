@@ -12,7 +12,7 @@ pub(super) const SCIENCES: [(&str, &str); 6] = [
     ("h06_utility", "utility-science-pack"),
 ];
 
-pub(super) fn scenarios() -> Vec<ScenarioConfig> {
+pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
     let base = |slug, name| {
         let mut c = ScenarioConfig::default_nauvis(slug, name);
         c.external_entities = vec!["iron-ore", "copper-ore", "coal", "crude-oil", "stone"];

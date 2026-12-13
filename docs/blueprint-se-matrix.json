@@ -1,0 +1,15 @@
+{
+  "recipe_prefix": "se-",
+  "platform_tile": "lab-dark-1",
+  "belt": "se-space-transport-belt",
+  "underground": "se-space-underground-belt",
+  "splitter": "se-space-splitter",
+  "inserter": "fast-inserter",
+  "enable_recipes": true,
+  "pole": "medium-electric-pole",
+  "variants": [
+    { "id": "small", "machine": "se-space-assembling-machine", "load": 1 },
+    { "id": "equal", "machine": "se-space-manufactory", "load": 0.125 },
+    { "id": "full", "machine": "se-space-manufactory", "load": 1 }
+  ]
+}

@@ -2,14 +2,24 @@
 -- and circuit conditions stay in control of how much will actually fit.
 local prefill = {}
 
-function prefill.begin(run, surf, inlets)
+function prefill.begin(run, surf, inlets, deferred)
   local stopped, probes = {}, {}
-  for _,e in pairs(surf.find_entities_filtered{type={"assembling-machine","furnace"}}) do
-    e.disabled_by_script = true
-    if e.disabled_by_script then
-      stopped[#stopped+1] = e
-    else
-      table.insert(run.failure_reasons, "could not pause " .. e.name)
+  local machines = deferred or 0
+  -- Modded factories keep the crafters as ghosts until release. A single
+  -- script flag cannot represent two independent reasons to stop a machine.
+  if not deferred then
+    for _,e in pairs(surf.find_entities_filtered{type={"assembling-machine","furnace"}}) do
+      machines = machines + 1
+      if e.disabled_by_script then
+        table.insert(run.failure_reasons, "already disabled by script before prefill: " .. e.name)
+      else
+        e.disabled_by_script = true
+        if e.disabled_by_script then
+          stopped[#stopped+1] = e
+        else
+          table.insert(run.failure_reasons, "could not pause " .. e.name)
+        end
+      end
     end
   end
   for _,p in ipairs(inlets) do
@@ -22,9 +32,9 @@ function prefill.begin(run, surf, inlets)
       table.insert(run.failure_reasons, "missing input belt " .. p.name .. " at " .. p.x .. "," .. p.y)
     end
   end
-  run.pending = {stopped=stopped, probes=probes}
+  run.pending = {stopped=stopped, probes=probes, deferred=deferred}
   run.prefill = {
-    ticks=0, machines=#stopped, resumed=0, completed=0, stable_ticks=0,
+    ticks=0, machines=machines, resumed=0, completed=0, stable_ticks=0,
     inlets=#inlets, blocked=0, entry_items=0, timed_out=false,
     peak_unexpected_units=0, perishables={},
   }
@@ -42,7 +52,7 @@ local function backed_up(probe)
     local n = #line
     local tail = n > 0 and line.get_item_position(n) or -1
     local first = n > 0 and line[1]
-    if not first or first.name ~= probe.spec.name or first.quality.name ~= probe.spec.quality
+    if not first or first.name ~= probe.spec.name or (first.quality and first.quality.name or "normal") ~= probe.spec.quality
         or line.can_insert_at_back() or tail ~= probe[i] then
       still = false
     end
@@ -95,13 +105,17 @@ end
 
 -- Clear only our script flag. A machine can still be disabled by its
 -- circuit. Never start a timed-out case or count work before release.
-function prefill.release(run)
+function prefill.release(run, surf)
   local f = run.prefill
-  for _,e in ipairs(run.pending.stopped) do
+  local deferred = run.pending.deferred
+  local machines = deferred and surf.find_entities_filtered{type={"assembling-machine","furnace"}}
+    or run.pending.stopped
+  for _,e in ipairs(machines) do
     if e.valid then
       f.completed = f.completed + e.products_finished
       if not f.timed_out then
-        e.disabled_by_script = false
+        -- On a deferred build the mod's revive handler owns this flag.
+        if not deferred then e.disabled_by_script = false end
         if not e.disabled_by_script then f.resumed = f.resumed + 1 end
       end
     end
