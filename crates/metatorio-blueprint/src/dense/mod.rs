@@ -5,6 +5,7 @@ const MAX_AREA: i64 = 200_000;
 
 mod bins;
 mod bridge;
+mod chain;
 mod contact;
 mod demand;
 mod faces;
@@ -221,6 +222,21 @@ impl Assembly {
         width: i32,
         height: i32,
     ) -> Result<Candidate, String> {
+        self.complete(
+            demand.nodes.iter().map(|n| n.machine_count).sum(),
+            options,
+            width,
+            height,
+        )
+    }
+
+    fn complete(
+        self,
+        baseline: usize,
+        options: &LayoutOptions,
+        width: i32,
+        height: i32,
+    ) -> Result<Candidate, String> {
         let Self {
             grid,
             mut report,
@@ -237,9 +253,7 @@ impl Assembly {
         report.total_wires = blueprint.wires.len();
         report.total_machines = machines.len();
         report.total_entities = blueprint.entities.len();
-        report.additional_machines = machines
-            .len()
-            .saturating_sub(demand.nodes.iter().map(|n| n.machine_count).sum());
+        report.additional_machines = machines.len().saturating_sub(baseline);
         let mut top = 0;
         let mut bottom = height - 1;
         let ph = options.pole_size().1;
@@ -330,20 +344,27 @@ pub fn build(
     if options.single_bus || options.keep_bus_straight {
         return Err("已指定总线布局".into());
     }
-    let demand = demand::extract(factory, status, store, ports, game)?;
+    let assembly = demand::extract(factory, status, store, ports, game);
+    let cross = chain::accepts(factory, status, store);
+    let demand = match &assembly {
+        Ok(d) => Some(d),
+        Err(e) if !cross => return Err(e.clone()),
+        _ => None,
+    };
     let speed = options.effective_belt_spec().items_per_sec;
     if !speed.is_finite() || speed <= 0. {
         return Err("无效的传送带速度".into());
     }
     // Bound search work on modded factories. Reaching a search limit is
     // never evidence that the original production problem is infeasible.
-    if demand.nodes.len() > 32
-        || demand.nodes.iter().any(|n| {
-            n.machine_count > 1024
-                || !(1..=64).contains(&n.footprint.0)
-                || !(1..=64).contains(&n.footprint.1)
-        })
-    {
+    if demand.is_some_and(|demand| {
+        demand.nodes.len() > 32
+            || demand.nodes.iter().any(|n| {
+                n.machine_count > 1024
+                    || !(1..=64).contains(&n.footprint.0)
+                    || !(1..=64).contains(&n.footprint.1)
+            })
+    }) {
         return Err("超出紧凑布局搜索预算".into());
     }
     let clean = LayoutOptions {
@@ -361,9 +382,8 @@ pub fn build(
     let spec = clean.effective_belt_spec();
 
     let bound = std::cell::Cell::new(MAX_AREA);
-    let feedback = demand.nodes.iter().any(demand::Node::has_return);
-    let direct = demand.nodes.iter().any(|n| n.is_direct_drop);
-    let multi = demand.nodes.iter().any(|n| n.outputs.len() > 1);
+    let feedback = demand.is_some_and(|d| d.nodes.iter().any(demand::Node::has_return));
+
     let mut consider = |result: Result<Candidate, String>| {
         let mut c = match result {
             Ok(c) => c,
@@ -406,59 +426,76 @@ pub fn build(
         bound.set(c.layout.area());
         best = Some((c, v));
     };
-    if direct {
-        consider(recovery::build(&factory.name, &demand, &parts));
-    } else if feedback {
-        consider(feedback::build(&factory.name, &demand, &parts));
-    } else if multi {
-        if demand.nodes.len() != 1 {
-            return Err("多产物配方的跨工序接驳尚未支持".into());
-        }
-        faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
-    } else {
-        if demand.fluids.is_empty() {
-            pack::search(&demand, &parts, |shape| {
-                let area = |width| i64::from(width) * i64::from(shape.height);
-                if area(shape.width) > bound.get() {
-                    return;
-                }
-                let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
-                let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-                    return;
-                };
-                if area(inputs.width + outputs.width) > bound.get() {
-                    return;
-                }
-                let compact = inset::compact(&shape, &inputs, &outputs, &spec);
-                let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
-                for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
-                    if area(fit.width) > bound.get() {
-                        continue;
+    if let Some(demand) = demand {
+        if demand.nodes.iter().any(|n| n.is_direct_drop) {
+            if !cross {
+                consider(recovery::build(&factory.name, demand, &parts));
+            }
+        } else if feedback {
+            consider(feedback::build(&factory.name, demand, &parts));
+        } else if demand.nodes.iter().any(|n| n.outputs.len() > 1) {
+            faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+        } else {
+            if demand.fluids.is_empty() {
+                pack::search(demand, &parts, |shape| {
+                    let area = |width| i64::from(width) * i64::from(shape.height);
+                    if area(shape.width) > bound.get() {
+                        return;
                     }
+                    let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+                    let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+                        return;
+                    };
+                    if area(inputs.width + outputs.width) > bound.get() {
+                        return;
+                    }
+                    let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+                    let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+                    for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+                        if area(fit.width) > bound.get() {
+                            continue;
+                        }
 
-                    consider(emit(
-                        &factory.name,
-                        &demand,
-                        &shape,
-                        &clean,
-                        &inputs,
-                        &outputs,
-                        fit,
-                    ));
-                }
-            });
+                        consider(emit(
+                            &factory.name,
+                            demand,
+                            &shape,
+                            &clean,
+                            &inputs,
+                            &outputs,
+                            fit,
+                        ));
+                    }
+                });
+            }
+            faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+            repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
         }
-        faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
-        repeat::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
     }
-    let (
-        Candidate {
-            mut blueprint,
-            plan,
-            mut layout,
-        },
-        mut verification,
-    ) = best.ok_or(reason)?;
+    if cross
+        || (bound.get() == MAX_AREA
+            && demand.is_some_and(|d| {
+                d.nodes.len() >= 2 && !feedback && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
+            }))
+    {
+        chain::search(factory, status, store, &parts, game, &bound, &mut consider);
+    }
+    let (c, v) = best.ok_or(reason)?;
+    export(c, v, store, ports, options)
+}
+
+fn export(
+    c: Candidate,
+    mut verification: crate::VerificationReport,
+    store: &PrototypeStore,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> Result<GeneratedBlueprint, String> {
+    let Candidate {
+        mut blueprint,
+        plan,
+        mut layout,
+    } = c;
     if options.include_port_labels || options.include_sandbox_io {
         let catalog = LogisticsCatalog::from_store(store, ports, None);
         sandbox_io::attach_port_helpers(

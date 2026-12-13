@@ -69,6 +69,9 @@ struct Terminal<'a> {
 
 struct Link<'a> {
     terminal: Option<Terminal<'a>>,
+    // A direct transfer has no terminal. A multi-product source still
+    // needs a filter so that a different result never enters the hand.
+    direct_filter: Option<&'a str>,
     arms: Vec<Arm<'a>>,
     // Extend rays beyond the machines while testing conflicts. They will
     // be cut back to the exact boundary after all routes have been picked.
@@ -148,6 +151,7 @@ impl Link<'_> {
 // intermediates. Only fully internal products can use direct transfers.
 struct Transfer {
     from: usize,
+    output: usize,
     to: usize,
     count: i32,
 }
@@ -156,26 +160,48 @@ fn dependencies(demand: &Demand, parts: &Parts<'_>) -> Option<Vec<Transfer>> {
     let mut edges = vec![];
     let mut offset = 0;
     for a in &demand.nodes {
-        let (component, rate) = &a.outputs[0];
-        let mut target = 0;
-        for b in &demand.nodes {
-            for (item, used) in &b.inputs {
-                if item == component {
-                    if (used - rate).abs() > rate * 1e-8 {
+        for (output, (component, rate)) in a.outputs.iter().enumerate() {
+            let mut target = 0;
+            let mut assigned = false;
+            for b in &demand.nodes {
+                for (item, used) in &b.inputs {
+                    if item != component {
+                        continue;
+                    }
+                    // Shared byproducts may leave on one common rail. A
+                    // handoff instead pairs one complete recipe output
+                    // with a single consuming recipe. Partial handoffs
+                    // require a priority split and a physical overflow.
+                    if assigned
+                        || (used - rate).abs() > rate * 1e-8
+                        || demand
+                            .inputs
+                            .iter()
+                            .chain(&demand.outputs)
+                            .any(|(k, _)| k == item)
+                        || demand
+                            .nodes
+                            .iter()
+                            .filter(|n| n.outputs.iter().any(|(k, _)| k == item))
+                            .count()
+                            != 1
+                    {
                         return None;
                     }
+                    assigned = true;
                     for (i, j, count) in
                         pack::allocation(component, a.machine_count, b.machine_count, *rate, parts)?
                     {
                         edges.push(Transfer {
                             from: offset + i,
+                            output,
                             to: target + j,
                             count,
                         });
                     }
                 }
+                target += b.machine_count;
             }
-            target += b.machine_count;
         }
         offset += a.machine_count;
     }
@@ -196,11 +222,17 @@ fn transfers<'a>(
     let mut groups = vec![];
     for &Transfer {
         from: i,
+        output,
         to: j,
         count,
     } in edges
     {
         let (from, to) = (machines[i], machines[j]);
+        let direct_filter =
+            (from.node.outputs.len() > 1).then(|| from.node.outputs[output].0.as_str());
+        if direct_filter.is_some() && !parts.ports.can_filter(name) {
+            return None;
+        }
         let mut choices = vec![];
         for side in SIDES {
             let sites: Vec<_> = from
@@ -223,6 +255,7 @@ fn transfers<'a>(
                     arms,
                     bounds,
                     terminal: None,
+                    direct_filter,
                     belts: vec![],
                     tunnel: None,
                     spill: None,
@@ -492,6 +525,7 @@ fn rails<'a>(
                             choices.push(Link {
                                 arms: arms.clone(),
                                 terminal: Some(Terminal { y, ..t }),
+                                direct_filter: None,
                                 belts: run,
                                 bounds,
                                 tunnel,
@@ -604,6 +638,7 @@ fn opposed_drops<'a>(
             }
             choices.push(Link {
                 terminal: Some(Terminal { y, ..t }),
+                direct_filter: None,
                 arms,
                 belts,
                 tunnel,
@@ -773,9 +808,12 @@ impl<'a> Scene<'a> {
             if let Some(t) = link.terminal {
                 a.terminal(t.item, t.rate, t.output, width, t.y - b.top);
             }
-            let filtered = link
-                .terminal
-                .filter(|t| t.output && self.demand.outputs.len() > 1);
+            let filtered = link.direct_filter.or_else(|| {
+                let t = link.terminal?;
+                let mixed = self.demand.outputs.len() > 1
+                    || self.demand.nodes.iter().any(|n| n.outputs.len() > 1);
+                (t.output && mixed).then_some(t.item)
+            });
             for arm in &link.arms {
                 if filtered.is_some() && !self.parts.ports.can_filter(arm.name) {
                     return None;
@@ -790,8 +828,8 @@ impl<'a> Scene<'a> {
                         Some(arm.pickup),
                         |e| {
                             e.override_stack_size = arm.limit;
-                            if let Some(t) = filtered {
-                                let item = crate::layout::parse_item_signal(t.item);
+                            if let Some(key) = filtered {
+                                let item = crate::layout::parse_item_signal(key);
                                 e.use_filters = Some(true);
                                 e.filters = vec![crate::schema::ItemFilter {
                                     index: 1,
@@ -1009,7 +1047,10 @@ pub(super) fn search(
         if outlets != 1 && !(count == 1 && outlets == 2) {
             return;
         }
-        outputs.extend(std::iter::repeat_n((product.as_str(), rate / outlets as f64, true), outlets));
+        outputs.extend(std::iter::repeat_n(
+            (product.as_str(), rate / outlets as f64, true),
+            outlets,
+        ));
     }
     // A single physical machine can have several independent pickups
     // for a high-rate ingredient. Allocate exactly the boundary minimum,
@@ -1036,8 +1077,18 @@ pub(super) fn search(
         placements::patterns(demand)
     } else {
         let sizes: Vec<_> = nodes.iter().map(|n| n.footprint.0).collect();
-        let pairs: Vec<_> = edges.iter().map(|t| (t.from, t.to)).collect();
-        placements::tree_patterns(&sizes, &pairs)
+        let mut pairs: Vec<_> = edges.iter().map(|t| (t.from, t.to)).collect();
+        if demand.nodes.iter().any(|node| node.outputs.len() > 1) {
+            // The same two machines can exchange several materials.
+            // They need distinct hands but only one geometric contact.
+            pairs.sort_unstable();
+            pairs.dedup();
+            let mut patterns = placements::tree_patterns(&sizes, &pairs);
+            patterns.extend(placements::bank_patterns(&sizes, &pairs));
+            patterns
+        } else {
+            placements::tree_patterns(&sizes, &pairs)
+        }
     };
     // A shared transverse channel plus outer rails can carry five or
     // more items when neither stage has enough room on one face.
@@ -1253,6 +1304,76 @@ mod tests {
     }
 
     #[test]
+    fn secondary_product_goes_direct_while_both_machines_export_stone() {
+        let (store, ports) = &*DATA;
+        let options = crate::LayoutOptions::default();
+        let parts = Parts {
+            options: &options,
+            ports,
+            speed: options.effective_belt_spec().items_per_sec,
+        };
+        let (factory, solve) = scenario(
+            "assembling-machine-3",
+            &[("copper-cable", 1.), ("electronic-circuit", 1.)],
+        );
+        let mut d =
+            super::super::demand::extract(&factory, &solve, store, ports, &Default::default())
+                .unwrap();
+        // Synthetic co-products, with the internal transfer deliberately
+        // in output slot two and a shared non-target export.
+        d.inputs = vec![("copper-plate".into(), 1.)];
+        d.nodes[0].inputs.clone_from(&d.inputs);
+        d.nodes[0].outputs = vec![("stone".into(), 0.5), ("copper-cable".into(), 1.)];
+        d.nodes[1].inputs = vec![("copper-cable".into(), 1.)];
+        d.nodes[1].outputs = vec![("stone".into(), 0.25), ("electronic-circuit".into(), 1.)];
+        d.surplus = vec![("stone".into(), 0.75)];
+        d.outputs = vec![("stone".into(), 0.75), ("electronic-circuit".into(), 1.)];
+        let bound = Cell::new(super::super::MAX_AREA);
+        let mut best = None;
+        search("coproduct", &d, &parts, store, &bound, |result| {
+            let c = result.unwrap();
+            if c.layout.area() < bound.get()
+                && crate::verify_generated(&c.blueprint, &options, &c.plan, &c.layout, store, ports)
+                    .passed
+            {
+                bound.set(c.layout.area());
+                best = Some(c);
+            }
+        });
+        let mut c = best.expect("verified transfer with one shared byproduct rail");
+        assert_eq!(c.plan.overflow_items, d.surplus);
+        let budget = crate::boundary::measure(&c.plan, &c.layout, &options);
+        assert_eq!((budget.input_ports, budget.output_ports), (1, 2));
+        let filtered = |name: &str| {
+            c.blueprint
+                .entities
+                .iter()
+                .filter(|e| e.use_filters == Some(true) && e.filters[0].name == name)
+                .count()
+        };
+        assert_eq!(filtered("stone"), 2);
+        assert_eq!(filtered("electronic-circuit"), 1);
+        assert_eq!(filtered("copper-cable"), 1);
+        let direct = c
+            .blueprint
+            .entities
+            .iter_mut()
+            .find(|e| e.filters.first().is_some_and(|f| f.name == "copper-cable"))
+            .unwrap();
+        direct.filters[0].quality = Some("rare".into());
+        assert!(
+            !crate::verify_generated(&c.blueprint, &options, &c.plan, &c.layout, store, ports,)
+                .passed
+        );
+
+        // Taking a portion without a priority split cannot safely supply
+        // this consumer; defer it to the explicit routing search.
+        d.nodes[1].inputs[0].1 = 0.5;
+        d.outputs.push(("copper-cable".into(), 0.5));
+        assert!(dependencies(&d, &parts).is_none());
+    }
+
+    #[test]
     fn contacts_use_each_cardinal_face_for_load_unload_and_handoff() {
         let (store, meta) = &*DATA;
         let (factory, solve) = scenario(
@@ -1298,6 +1419,7 @@ mod tests {
             };
             let edge = Transfer {
                 from: 0,
+                output: 0,
                 to: 1,
                 count: 1,
             };

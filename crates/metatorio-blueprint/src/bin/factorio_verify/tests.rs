@@ -589,7 +589,7 @@ fn rare_parts_do_not_have_to_fill_a_chain_of_priority_splitters() {
 #[test]
 fn port_labels_and_map_use_boundary_flow_even_after_folding() {
     for (prefix, key, expected) in [("s19_", "battery", 2.), ("s21_", "holmium-ore", 0.)] {
-        let bp = generate_configured(prefix, 1., |o| o.include_port_labels = true);
+        let bp = generate_with(prefix, 1., |o| o.include_port_labels = true, true);
         let layout = &bp.layout_report;
         assert!(bp.plan.bus_opt.lines.is_empty());
         assert!(layout.production_ports(&bp.plan, 1).is_none());
@@ -1309,11 +1309,16 @@ fn sandbox_loaders_and_filters_are_part_of_the_verified_path() {
 fn stacked_inlet_clears_the_fold_and_is_verified_after_attachment() {
     let (store, ports) = data();
     let mut options = LayoutOptions::default();
-    let mut bp = generate_configured("s06b_", 2., |o| {
-        o.include_sandbox_io = true;
-        o.include_port_labels = true;
-        options = o.clone();
-    });
+    let mut bp = generate_with(
+        "s06b_",
+        2.,
+        |o| {
+            o.include_sandbox_io = true;
+            o.include_port_labels = true;
+            options = o.clone();
+        },
+        true,
+    );
     let start = bp
         .layout_report
         .bus_item_lanes
@@ -1380,9 +1385,102 @@ fn all_fluid_inputs_skip_the_belt_hold() {
     assert!(prefill::inlets(&bp).unwrap().is_empty());
 }
 
+// The legacy fold, buffer and pacing assertions exercise bus-specific
+// internals. Check the adaptive selection and the physical boundary here.
+#[test]
+fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_fluids() {
+    for (prefix, feeds, limit) in [
+        ("s06_", 2, 13_623),
+        ("s06b_", 1, 13_794),
+        ("s21_", 3, 20_826),
+    ] {
+        let bp = generate_case(prefix);
+        let report = &bp.layout_report;
+        let (l, t, r, b) = report.bounding_box;
+        assert!(
+            report.dense && (r - l + 1) * (b - t + 1) < limit,
+            "{prefix}"
+        );
+        let ports = report.production_ports(&bp.plan, 0).unwrap();
+        assert_eq!(
+            ports
+                .iter()
+                .filter(|p| !p.output && p.resource == "scrap")
+                .count(),
+            feeds
+        );
+        assert_eq!(
+            ports
+                .iter()
+                .filter(|p| p.fluid)
+                .map(|p| p.resource)
+                .collect::<Vec<_>>(),
+            ["heavy-oil"]
+        );
+        for key in [
+            "copper-plate",
+            "electronic-circuit",
+            "plastic-bar",
+            "holmium-ore",
+        ] {
+            assert!(
+                ports
+                    .iter()
+                    .any(|p| p.resource == key && p.output && p.rate == 0.),
+                "{prefix} {key}"
+            );
+        }
+        for key in ["iron-plate", "supercapacitor", "accumulator"] {
+            assert!(!ports.iter().any(|p| p.resource == key), "{prefix} {key}");
+        }
+        assert_eq!(
+            ports
+                .iter()
+                .filter(|p| p.output && p.resource == "iron-gear-wheel")
+                .count(),
+            1
+        );
+        assert!(bp.plan.bus_opt.segment_flows.is_empty());
+    }
+}
+
+#[test]
+fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
+    let (store, ports) = data();
+    let mut options = LayoutOptions::default();
+    let mut bp = generate_configured("s06_", 1., |o| options = o.clone());
+    assert!(bp.layout_report.dense);
+    let lane = bp
+        .layout_report
+        .bus_item_lanes
+        .iter()
+        .find(|lane| lane.item == "copper-plate" && lane.is_overflow)
+        .unwrap();
+    let tap = bp
+        .blueprint
+        .entities
+        .iter_mut()
+        .find(|e| {
+            e.filter.is_none()
+                && e.output_priority.as_deref() == Some("right")
+                && e.position.y == f64::from(lane.y + 1)
+        })
+        .unwrap();
+    tap.output_priority = Some("left".into());
+    let check = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
+    );
+    assert!(!check.passed);
+}
+
 #[test]
 fn recovery_does_not_prime_a_factory_length_light_oil_pipe() {
-    let bp = generate_case("s06_");
+    let bp = generate_with("s06_", 1., |_| {}, true);
     let pos = |name: &str| {
         bp.plan
             .branches
@@ -1459,7 +1557,7 @@ fn terminal_clock_uses_the_actual_lane_and_requires_both_feedback_wires() {
         .find(|s| s.slug.starts_with("s06b_"))
         .unwrap();
     let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
-    let bp = generate_case("s06b_");
+    let bp = generate_with("s06b_", 1., |_| {}, true);
     let clock = bp.layout_report.paced_output.as_ref().unwrap();
     let recovery = bp.plan.recovery_inputs(ports);
     assert_eq!(recovery.len(), 1);
@@ -1525,7 +1623,7 @@ fn terminal_clock_uses_the_actual_lane_and_requires_both_feedback_wires() {
     let mut crossed = bp.blueprint.clone();
     crossed.wires.push([limit.gate, 1, clock.increment, 1]);
     assert!(!verify(&crossed).invalid_wires.is_empty());
-    let unrestricted = generate_configured("s06b_", 1., |o| o.pace_recovery = false);
+    let unrestricted = generate_with("s06b_", 1., |o| o.pace_recovery = false, true);
     assert!(unrestricted.layout_report.paced_output.is_none());
     assert_eq!(unrestricted.plan.recovery_inputs(ports), recovery);
     assert_eq!(bp.plan.target_outputs, unrestricted.plan.target_outputs);
@@ -1549,7 +1647,7 @@ fn terminal_clock_uses_the_actual_lane_and_requires_both_feedback_wires() {
 
 #[test]
 fn intermediate_buffer_controls_the_hand_so_the_belt_can_empty() {
-    let bp = generate_scaled("s06_", 0.5);
+    let bp = generate_with("s06_", 0.5, |_| {}, true);
     let layout = &bp.layout_report;
     assert!(layout.unmetered_inputs.is_empty());
     for item in ["holmium-plate", "superconductor", "supercapacitor"] {

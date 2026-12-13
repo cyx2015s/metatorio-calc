@@ -339,7 +339,7 @@ fn competing_export(plan: &BusPlan) -> Option<&(String, f64)> {
 // Only a terminal, single-sided, unstacked output can be timed from
 // its lane speed. Do not throttle mixed belts, direct drops, feedback,
 // fresh products or independent outputs with different contracts.
-pub(super) fn attach(
+pub(crate) fn attach(
     bp: &mut Blueprint,
     layout: &mut LayoutReport,
     plan: &BusPlan,

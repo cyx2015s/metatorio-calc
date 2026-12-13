@@ -328,6 +328,86 @@ pub(super) fn tree_patterns(sizes: &[i32], edges: &[(usize, usize)]) -> Vec<Vec<
         .collect()
 }
 
+/// For a split followed by a merge the machine contact graph contains a
+/// cycle, even though recipes are topologically ordered. Pack each depth
+/// into a parallel bank and align their faces. Disconnected chains can
+/// share export rails in a three- or four-tile gap between components.
+pub(super) fn bank_patterns(sizes: &[i32], edges: &[Edge]) -> Vec<Vec<Point>> {
+    let n = sizes.len();
+    let mut adjacent = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        if a >= b || b >= n {
+            return vec![];
+        }
+        adjacent[a].push(b);
+        adjacent[b].push(a);
+    }
+    let mut depth = vec![0; n];
+    for (i, neighbours) in adjacent.iter().enumerate() {
+        for &j in neighbours.iter().filter(|&&j| j > i) {
+            depth[j] = depth[j].max(depth[i] + 1);
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut components = vec![];
+    for start in 0..n {
+        if seen[start] {
+            continue;
+        }
+        let mut banks: Vec<Vec<usize>> = vec![];
+        let mut todo = vec![start];
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            if banks.len() <= depth[i] {
+                banks.resize_with(depth[i] + 1, Vec::new);
+            }
+            banks[depth[i]].push(i);
+            todo.extend(adjacent[i].iter().copied());
+        }
+        for bank in &mut banks {
+            bank.sort_unstable();
+        }
+        components.push(banks);
+    }
+    let mut patterns = BTreeSet::new();
+    for inner in [0, 1, 3, 4] {
+        for gap in [3, 4]
+            .into_iter()
+            .take(if components.len() > 1 { 2 } else { 1 })
+        {
+            for align in 0..=2 {
+                let mut points = vec![(0, 0); n];
+                let mut top = 0;
+                for banks in &components {
+                    let height =
+                        |row: &[usize]| row.iter().map(|&i| sizes[i] + inner).sum::<i32>() - inner;
+                    let h = banks.iter().map(|b| height(b)).max().unwrap();
+                    let mut x = 0;
+                    for bank in banks {
+                        let mut y = top + (h - height(bank)) * align / 2;
+                        for &i in bank {
+                            points[i] = (x, y);
+                            y += sizes[i] + inner;
+                        }
+                        x += bank.iter().map(|&i| sizes[i]).max().unwrap() + 1;
+                    }
+                    top += h + gap;
+                }
+                if edges.iter().all(|&(a, b)| {
+                    let (x, y) = points[a];
+                    let (u, v) = points[b];
+                    u == x + sizes[a] + 1 && y < v + sizes[b] && v < y + sizes[a]
+                }) {
+                    patterns.extend(rotations(points, sizes));
+                }
+            }
+        }
+    }
+    patterns.into_iter().map(|(_, _, p)| p).collect()
+}
+
 pub(super) fn patterns(demand: &Demand) -> Vec<Vec<Point>> {
     let nodes = &demand.nodes;
     if !(1..=2).contains(&nodes.len())
@@ -418,6 +498,14 @@ mod tests {
         for gap in [0, 1, 3, 4] {
             assert!(p.contains(&vec![(0, 0), (3 + gap, 0), (0, 4), (3 + gap, 4)]));
         }
+    }
+
+    #[test]
+    fn parallel_banks_support_diamonds_and_independent_chains() {
+        let diamond = bank_patterns(&[7, 3, 3, 3], &[(0, 1), (0, 2), (1, 3), (2, 3)]);
+        assert!(diamond.contains(&vec![(0, 0), (8, 0), (8, 3), (12, 2)]));
+        let chains = bank_patterns(&[7, 7, 7, 7], &[(0, 3), (1, 2)]);
+        assert!(chains.contains(&vec![(0, 0), (0, 11), (8, 11), (8, 0)]));
     }
 
     #[test]

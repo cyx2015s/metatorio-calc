@@ -44,6 +44,35 @@ impl Channel {
     }
 }
 
+// A max flow may send nothing to a relief outlet even when the real
+// splitter would send it everything. Follow both lanes back to the tap
+// and require the other output to have priority.
+fn check_relief(
+    exit: u32,
+    lanes: &Lanes,
+    by_id: &HashMap<u32, &BlueprintEntity>,
+    splitter: &str,
+) -> bool {
+    lanes.points(exit).all(|mut cursor| {
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(cursor) {
+            let Some([(prev, (from, _))]) = lanes.incoming.get(&cursor).map(Vec::as_slice) else {
+                return false;
+            };
+            let e = by_id[&prev.0];
+            if e.name == splitter {
+                return e.filter.is_none()
+                    && matches!(
+                        (from.1, e.output_priority.as_deref()),
+                        (0, Some("right")) | (1, Some("left"))
+                    );
+            }
+            cursor = *prev;
+        }
+        false
+    })
+}
+
 pub(super) fn audit(
     bp: &Blueprint,
     plan: &BusPlan,
@@ -73,6 +102,7 @@ pub(super) fn audit(
         .flat_map(|b| b.item_outputs.iter().map(|(item, _)| item.as_str()))
         .collect();
     let shared = chute_items.len() > 1;
+    let unstacked = shared && plan.branches.iter().any(|b| !b.is_direct_drop);
     let chute_cap = lane_capacity(spec.items_per_sec / f64::from(options.belt_stack_size.max(1)));
     let cap = lane_capacity(spec.items_per_sec);
     let mut flow = Flow::default();
@@ -83,7 +113,7 @@ pub(super) fn audit(
     for e in &bp.entities {
         let id = e.entity_number;
         let Some(b) = machines.get(&id) else { continue };
-        if b.item_outputs.is_empty() {
+        if b.item_outputs.is_empty() && b.fluid_outputs.is_empty() {
             return Err(format!("dense: missing products at #{id}"));
         };
         if b.machine_count == 0 {
@@ -130,6 +160,15 @@ pub(super) fn audit(
                 "dense: {item} {role} exceeds belt capacity at #{id}"
             ));
         }
+        if !inlet
+            && rate == 0.
+            && lane.is_overflow
+            && !check_relief(id, lanes, by_id, &spec.splitter_name)
+        {
+            return Err(format!(
+                "dense: {item} relief outlet #{id} lacks internal priority"
+            ));
+        }
         if inlet {
             let source = flow.node(rate, item);
             for point in lanes.points(id) {
@@ -174,6 +213,7 @@ pub(super) fn audit(
             let e = by_id[&to.0];
             if to.1.is_some()
                 && point.1.is_none()
+                && !unstacked
                 && options.belt_stack_size > 1
                 && !machines.get(&point.0).is_some_and(|b| b.is_direct_drop)
             {
@@ -224,7 +264,9 @@ pub(super) fn audit(
                     || e.name == spec.splitter_name
                 {
                     (
-                        if chute_items.contains(item) {
+                        if chute_items.contains(item)
+                            || unstacked && !plan.external_items.iter().any(|p| p.0 == item)
+                        {
                             chute_cap
                         } else {
                             cap
@@ -255,9 +297,15 @@ pub(super) fn audit(
     }
     if shared {
         let mut loads = HashMap::new();
-        for ((point, item), ch) in channels {
+        for (&(point, item), ch) in &channels {
             if item.is_empty() || point.1.is_none() {
                 continue;
+            }
+            if channels.contains_key(&(point, "")) {
+                return Err(format!(
+                    "dense: {item} shares sorting lane #{} with an unrelated item",
+                    point.0
+                ));
             }
             for (role, halves) in [ch.input, ch.output].into_iter().enumerate() {
                 for (half, node) in halves.into_iter().enumerate() {

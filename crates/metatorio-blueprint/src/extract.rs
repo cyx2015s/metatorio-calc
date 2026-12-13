@@ -488,6 +488,44 @@ pub(crate) fn extract_with_branch_ranks(
     options: &crate::LayoutOptions,
     ranks: Option<&std::collections::HashMap<metatorio_runtime::id::MechanicId, usize>>,
 ) -> Result<Extracted, ExtractError> {
+    project(factory, status, store, proto_meta, game, belt_speed, options, Projection::Bus(ranks))
+}
+
+/// Keep terrain conversion, fuel, byproduct relief and the solved boundary
+/// common to both engines. Cell synthesis chooses its own grouping, order
+/// and physical port allocation, without planning any bus tracks.
+pub(crate) fn unsplit_plan(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    proto_meta: &FluidPortRegistry,
+    game: &GameState,
+    options: &crate::LayoutOptions,
+) -> Result<Extracted, ExtractError> {
+    project(factory, status, store, proto_meta, game, options.effective_belt_spec().items_per_sec,
+        options, Projection::Cells)
+}
+
+enum Projection<'a> {
+    Cells,
+    Bus(Option<&'a std::collections::HashMap<metatorio_runtime::id::MechanicId, usize>>),
+}
+
+fn project(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    proto_meta: &FluidPortRegistry,
+    game: &GameState,
+    belt_speed: f64,
+    options: &crate::LayoutOptions,
+    projection: Projection<'_>,
+) -> Result<Extracted, ExtractError> {
+    let cells = matches!(projection, Projection::Cells);
+    let ranks = match projection {
+        Projection::Cells => None,
+        Projection::Bus(ranks) => ranks,
+    };
     let SolveStatus::Solved {
         mechanics,
         flows: balances,
@@ -704,13 +742,17 @@ pub(crate) fn extract_with_branch_ranks(
         .filter(|(k, d)| **d > raw_sup.get(*k).copied().unwrap_or(0.0) + 1e-6)
         .map(|(k, _)| k.clone())
         .collect();
-    let mut split_branches = split_high_throughput_branches(
-        raw_branches.clone(),
-        &ext_names,
-        proto_meta,
-        belt_speed,
-        options,
-    );
+    let mut split_branches = if cells {
+        raw_branches.clone()
+    } else {
+        split_high_throughput_branches(
+            raw_branches.clone(),
+            &ext_names,
+            proto_meta,
+            belt_speed,
+            options,
+        )
+    };
     renewal::reserve(&mut split_branches, &raw_dem, proto_meta);
     let variable = recycling::variable_products(&split_branches, proto_meta);
     if !factory.strict_sink {
@@ -851,7 +893,9 @@ pub(crate) fn extract_with_branch_ranks(
         *east_exit_items.entry(k.clone()).or_insert(0.0) += *v;
     }
 
-    let (best_order, initial_cost, optimized_cost) = if ranks.is_some() {
+    let (best_order, initial_cost, optimized_cost) = if cells {
+        ((0..split_branches.len()).collect(), 0., 0.)
+    } else if ranks.is_some() {
         let mut order: Vec<_> = (0..split_branches.len()).collect();
         order.sort_by_key(|&i| split_branches[i].index);
         crate::bus_opt::improve_branch_order(
@@ -863,7 +907,9 @@ pub(crate) fn extract_with_branch_ranks(
         )
     };
 
-    let (best_order, optimized_cost) = if variable.is_empty() {
+    let (best_order, optimized_cost) = if cells {
+        (recycling::upstream_first(&split_branches, best_order), optimized_cost)
+    } else if variable.is_empty() {
         (best_order, optimized_cost)
     } else {
         let mut order = recycling::upstream_first(&split_branches, best_order);
@@ -897,18 +943,22 @@ pub(crate) fn extract_with_branch_ranks(
             &mut overflow_items_map,
         );
     }
-    let bus_opt = build_optimized_bus_tracks(
-        &branches,
-        &external_items_map,
-        &target_items_map,
-        &overflow_items_map,
-        &external_fluids_map,
-        &target_fluids_map,
-        &overflow_fluids_map,
-        belt_speed,
-        initial_cost,
-        optimized_cost,
-    );
+    let bus_opt = if cells {
+        BusOptimizationReport::default()
+    } else {
+        build_optimized_bus_tracks(
+            &branches,
+            &external_items_map,
+            &target_items_map,
+            &overflow_items_map,
+            &external_fluids_map,
+            &target_fluids_map,
+            &overflow_fluids_map,
+            belt_speed,
+            initial_cost,
+            optimized_cost,
+        )
+    };
 
     let mut cold_start_loops =
         detect_cold_start_loops(&branches, &external_items_map, &external_fluids_map);
@@ -933,7 +983,9 @@ pub(crate) fn extract_with_branch_ranks(
         bus_opt,
         cold_start_loops,
     };
-    balance::reserve_tight(&mut plan, proto_meta, belt_speed);
+    if !cells {
+        balance::reserve_tight(&mut plan, proto_meta, belt_speed);
+    }
     Ok(Extracted {
         plan,
         raw: raw_branches,

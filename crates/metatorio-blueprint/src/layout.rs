@@ -437,7 +437,7 @@ use item_routing::{FluidPin, ItemPort, ItemRouter, LaneSharePort};
 pub(crate) mod freshness;
 #[path = "many_inputs.rs"]
 pub(crate) mod many_inputs;
-mod pace;
+pub(crate) mod pace;
 #[path = "perishables.rs"]
 mod perishables;
 mod recirculation;
@@ -595,7 +595,6 @@ impl GridBuilder {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn reserve_unused_outlet(&mut self, x: i32, y: i32) {
         self.unused_outlets.insert((x, y));
     }
