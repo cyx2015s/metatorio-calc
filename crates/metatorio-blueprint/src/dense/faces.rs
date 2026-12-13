@@ -792,7 +792,7 @@ pub(super) fn search(
     bound: &Cell<i64>,
     mut consider: impl FnMut(Result<Candidate, String>),
 ) {
-    if demand.nodes.iter().map(|n| n.machine_count).sum::<usize>() > 12
+    if demand.nodes.iter().map(|n| n.machine_count).sum::<usize>() > super::MAX_CELL
         || demand
             .nodes
             .iter()

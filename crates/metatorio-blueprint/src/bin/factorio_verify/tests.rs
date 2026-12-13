@@ -69,6 +69,51 @@ fn generate_with(
 }
 
 #[test]
+fn repeated_groups_have_one_global_boundary_and_preserve_installed_counts() {
+    for (slug, machines, belts, fluid_count, max_area) in [
+        ("r01_", 13, 4, 1, 550),
+        ("r08_", 64, 5, 1, 2200),
+        ("r09_", 13, 1, 2, 500),
+        ("r10_", 16, 3, 1, 525),
+        ("r12_", 24, 3, 1, 925),
+        ("r14_", 43, 4, 1, 1250),
+        ("r16_", 49, 5, 1, 2500),
+        ("r20_", 128, 8, 1, 4800),
+    ] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        let r = &bp.layout_report;
+        assert!(r.dense, "{slug}");
+        let (x, y, right, bottom) = r.bounding_box;
+        assert!((right - x + 1) * (bottom - y + 1) <= max_area, "{slug}");
+        assert_eq!((r.total_machines, r.additional_machines), (machines, 0), "{slug}");
+        assert_eq!(r.bus_fluid_lanes.len(), fluid_count, "{slug}");
+        let ports = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+        assert!(ports.is_minimal(), "{slug}: {ports:?}");
+        assert_eq!(ports.actual_belts, belts, "{slug}");
+        for (fluid, total) in &bp.plan.external_fluids {
+            let sum: f64 = bp.plan.branches.iter().flat_map(|b| &b.fluid_inputs)
+                .filter(|(k, _)| k == fluid).map(|(_, r)| *r).sum();
+            assert!((sum - total).abs() < 1e-8, "{slug} {fluid}");
+        }
+        if slug == "r14_" {
+            for (recipe, count) in [
+                ("iron-gear-wheel", 1),
+                ("pipe", 2),
+                ("engine-unit", 20),
+                ("electric-engine-unit", 20),
+            ] {
+                let installed: usize = bp.plan.branches.iter().filter(|b| b.recipe == recipe)
+                    .map(|b| b.machine_count).sum();
+                assert_eq!(installed, count, "{recipe}");
+            }
+            assert!(bp.plan.external_items.iter().all(|(k, _)|
+                matches!(k.as_str(), "iron-plate" | "steel-plate" | "electronic-circuit")));
+        }
+    }
+}
+
+#[test]
 fn faces_red_pair_makes_cable_instead_of_recycling_green_circuits() {
     let bp = generate_case("f15_");
     let mut recipes: Vec<_> = bp

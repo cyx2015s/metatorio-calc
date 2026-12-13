@@ -1,15 +1,21 @@
 //! Compact assembly synthesis. The search works on production rates and
 //! physical contacts. Only the export adapter knows about legacy bus reports.
+const MAX_CELL: usize = 12;
+const MAX_AREA: i64 = 200_000;
+
 mod bins;
+mod bridge;
 mod contact;
 mod demand;
 mod faces;
+mod feed;
 mod inset;
 mod manifold;
 mod pack;
 mod pipes;
 mod placements;
 mod power;
+mod repeat;
 mod serial;
 
 use crate::{
@@ -325,21 +331,21 @@ pub fn build(
     {
         return Err("超出紧凑布局搜索预算".into());
     }
-    let parts = Parts {
-        options,
-        ports,
-        speed,
-    };
-    let mut best: Option<(Candidate, crate::VerificationReport)> = None;
-    let mut reason = String::from("未找到可行的紧凑布局");
     let clean = LayoutOptions {
         include_sandbox_io: false,
         include_port_labels: false,
         ..options.clone()
     };
+    let parts = Parts {
+        options: &clean,
+        ports,
+        speed,
+    };
+    let mut best: Option<(Candidate, crate::VerificationReport)> = None;
+    let mut reason = String::from("未找到可行的紧凑布局");
     let spec = clean.effective_belt_spec();
 
-    let bound = std::cell::Cell::new(200_000i64);
+    let bound = std::cell::Cell::new(MAX_AREA);
     let mut consider = |result: Result<Candidate, String>| {
         let c = match result {
             Ok(c) => c,
@@ -400,6 +406,7 @@ pub fn build(
         });
     }
     faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
+    repeat::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
     let (
         Candidate {
             mut blueprint,
