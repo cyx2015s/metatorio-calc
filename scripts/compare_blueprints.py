@@ -3,14 +3,15 @@
 
 python scripts/compare_blueprints.py -o target/comparison.html \
     --pair "废料回收" target/scrap-bus target/scrap-dense \
-    --pair "SE" target/se-bus target/se-dense
+    --triple "SE" target/se-bus target/se-dense-before target/se-dense-after
 
-Use --diagnose on both runs. Apart from --bus-only vs --dense-only, keep
-the CLI options, prototype dump, matrix and selection identical within a pair.
+Use --diagnose on all runs. Apart from --bus-only vs --dense-only, keep
+the CLI options, prototype dump, matrix and selection identical within a group.
 """
 
 import argparse
 import base64
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -41,6 +42,8 @@ def suite(path, mode):
     for row in rows:
         name = row["slug"]
         check(name and Path(name).name == name, f"{path} 的场景名无效")
+        if row.get("factorio"):
+            check(row["factorio"]["slug"] == name, f"{path} 测量场景不符 · {name}")
         if row.get("layout_hash"):
             check(row["dense"] == (mode == "dense"), f"{path} 内核与报告选项不一致 · {name}")
     by_id = {row["slug"]: row for row in rows}
@@ -102,7 +105,7 @@ def symbol(entity, machines):
 def geometry(directory, row):
     stem = row["slug"]
     encoded = (directory / (stem + ".clean.bp.txt")).read_bytes().strip()
-    check(layout_hash(encoded) == row["layout_hash"], f"{stem} 蓝图与报告哈希不符")
+    check(layout_hash(encoded) == row["layout_hash"], f"{directory} · {stem} 蓝图与报告哈希不符")
     bp = json.loads(zlib.decompress(base64.b64decode(encoded[1:], validate=True)))["blueprint"]
     check(len(bp["entities"]) == row["clean_entities"], f"{stem} 蓝图实体数不符")
     layout = read(directory / (stem + ".layout.json"))
@@ -119,18 +122,40 @@ def geometry(directory, row):
 
     # Emit each SVG glyph only once per diagram. Half-tile coordinates keep
     # splitters and even-sized buildings aligned on the same grid as belts.
+    # Furnaces infer a recipe from the input. Resolve it only where a
+    # unique planned branch actually contains the physical machine.
+    produced = {key for b in plan["branches"] for key, _ in b["item_outputs"]}
+    secondary = {(b["machine"], b["recipe"]) for b in plan["branches"]
+                 if b["is_direct_drop"] and any(k in produced for k, _ in b["item_inputs"])}
+    focus = []
     marks = {}
+    counts = Counter()
     occupied = 0
     for entity in bp["entities"]:
+        pos = entity["position"]
+        name = entity["name"]
+        if name in machines and machines[name][1] and not entity.get("recipe"):
+            recipes = {b["recipe"] for b in layout["branch_layouts"]
+                       if b["machine"] == name and b.get("machine_rows")
+                       and b["x_start"] <= pos["x"] < b["x_end"] + 1
+                       and b["machine_rows"][0] <= pos["y"] < b["machine_rows"][1] + 1}
+            if len(recipes) == 1:
+                entity = {**entity, "recipe": recipes.pop()}
         glyph = symbol(entity, machines)
+        if (name, entity.get("recipe")) in secondary:
+            w, h = glyph[2:4]
+            if glyph[4] in (4, 12):
+                w, h = h, w
+            focus.append([pos["x"]-x0, pos["y"]-y0, w, h, entity["recipe"]])
+        counts[glyph[0]] += 1
         if glyph[0] == "machine":
             occupied += glyph[2] * glyph[3]
-        pos = entity["position"]
         marks.setdefault(glyph, []).extend((
             round(2 * (pos["x"] - x0)), round(2 * (pos["y"] - y0))
         ))
     return {
         "w": width, "h": height, "area": row["clean_area"], "occupied": occupied,
+        "counts": counts, "secondary": focus,
         "marks": [[*glyph, points] for glyph, points in marks.items()],
         "machines": row["total_machines"], "entities": row["clean_entities"],
         "poles": row["clean_poles"], "hash": row["layout_hash"], "code": encoded.decode("ascii"),
@@ -199,36 +224,48 @@ def same_rates(a, b):
     return a.keys() == b.keys() and all(math.isclose(a[k], b[k], abs_tol=1e-9) for k in a)
 
 
-def pair(name, bus, dense):
-    a_dir, opts, a = suite(bus, "bus")
-    b_dir, other, b = suite(dense, "dense")
-    mismatches = sorted(k for k in opts.keys() | other.keys() if opts.get(k) != other.get(k))
-    check(opts == other, f"{name} 测量设置不同 · {', '.join(mismatches)}")
-    check(a.get("matrix") == b.get("matrix"), f"{name} 测试矩阵或原型数据不同")
-    check([x["slug"] for x in a["scenarios"]] == [x["slug"] for x in b["scenarios"]],
-          f"{name} 场景集合或顺序不同，请使用同一 --filter")
+def comparison(name, bus, *dense):
+    keys = ["bus", "previous", "dense"] if len(dense) == 2 else ["bus", "dense"]
+    directory, opts, base = suite(bus, "bus")
+    runs = [(directory, base)]
+    ids = [r["slug"] for r in base["scenarios"]]
+    for path in dense:
+        directory, other, data = suite(path, "dense")
+        mismatches = sorted(k for k in opts.keys() | other.keys() if opts.get(k) != other.get(k))
+        check(opts == other, f"{name} · {path} 测量设置不同 · {', '.join(mismatches)}")
+        check(base.get("matrix") == data.get("matrix"), f"{name} · {path} 测试矩阵或原型数据不同")
+        check(ids == [r["slug"] for r in data["scenarios"]],
+              f"{name} · {path} 场景集合或顺序不同，请使用同一 --filter")
+        runs.append((directory, data))
+
     rows = []
-    live = not opts["skip_factorio"]
-    for left, right in zip(a["scenarios"], b["scenarios"]):
-        slug = left["slug"]
-        check(left["planet"] == right["planet"], f"{slug} 生产地点不同")
-        before, u = result(a_dir, left, live)
-        after, v = result(b_dir, right, live)
-        if u and v:
-            check(same_rates(u, v), f"{slug} 目标物料或速率不同")
-        rows.append({
-            "slug": slug, "targets": u or v, "bus": before, "dense": after,
-        })
-    return {"name": name, "options": opts, "rows": rows}
+    for i, slug in enumerate(ids):
+        row = {"slug": slug, "targets": {}}
+        for key, (directory, data) in zip(keys, runs):
+            case = data["scenarios"][i]
+            check(case["planet"] == base["scenarios"][i]["planet"], f"{slug} 生产地点不同")
+            row[key], rates = result(directory, case, not opts["skip_factorio"])
+            # A failed build may have no targets. Compare any remaining
+            # successful runs with each other, even when the bus failed.
+            if rates:
+                check(not row["targets"] or same_rates(row["targets"], rates),
+                      f"{directory} · {slug} 目标物料或速率不同")
+                row["targets"] = rates
+        rows.append(row)
+    return {"name": name, "options": opts, "keys": keys, "rows": rows}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-o", "--output", type=Path, required=True)
-    parser.add_argument("--pair", nargs=3, action="append", metavar=("GROUP", "BUS", "DENSE"), required=True)
+    parser.add_argument("--pair", nargs=3, action="append", dest="groups",
+                        metavar=("GROUP", "BUS", "DENSE"))
+    parser.add_argument("--triple", nargs=4, action="append", dest="groups",
+                        metavar=("GROUP", "BUS", "OLD_DENSE", "NEW_DENSE"))
     args = parser.parse_args()
     try:
-        groups = [pair(*p) for p in args.pair]
+        check(args.groups, "至少提供一组 --pair 或 --triple")
+        groups = [comparison(*p) for p in args.groups]
         check(len({g["name"] for g in groups}) == len(groups), "组名重复")
         payload = json.dumps(groups, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")

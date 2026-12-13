@@ -33,6 +33,11 @@ nav button span { margin-left:12px; opacity:.75; font-weight:400 }
 .good { color:var(--teal) }
 .worse { color:var(--fail) }
 .bus { color:var(--bus) }
+.previous { color:#67549f }
+.summary.triple { grid-template-columns:repeat(4,1fr) 1.2fr }
+#views:empty {display:none}
+#views button { font-size:13px; padding:5px 10px }
+#views button[aria-pressed="true"] { border-color:var(--teal); background:var(--teal); color:white }
 #conditions { margin:8px 0 19px }
 .tools { gap:6px }
 .badges { gap:14px }
@@ -56,6 +61,8 @@ nav button span { margin-left:12px; opacity:.75; font-weight:400 }
 .stats { padding:9px 14px; display:flex; justify-content:space-between; gap:4px 12px; flex-wrap:wrap; font-size:13px }
 .stats span { color:var(--muted) }
 .stats b { margin-left:5px; color:var(--ink); font-size:15px }
+#equipment th,#equipment td { padding:7px 10px }
+#equipment tr.selected { background:#f1faf8 }
 .error { color:var(--fail); overflow-wrap:anywhere; padding:8px 14px; background:#fff4eb; font-size:13px }
 table { width:100%; text-align:right; border-collapse:collapse; white-space:nowrap }
 th,td { padding:8px 14px }
@@ -79,7 +86,8 @@ summary { cursor:pointer; font-weight:600 }
 details p { margin:7px 0 }
 code { font-size:12px }
 @media (max-width:840px) {
-  .summary { grid-template-columns:1fr 1fr }
+  .summary,.summary.triple { grid-template-columns:1fr 1fr }
+  .summary.triple div:last-child { grid-column:1/-1 }
   .plots { grid-template-columns:1fr }
   main { width:100%; padding:14px 10px }
   .legend .small { margin-left:0 }
@@ -99,12 +107,14 @@ code { font-size:12px }
   <div class="small" id="scope"></div>
 </header>
 <nav id="groups" aria-label="对比组"></nav>
+<div id="views" class="tools" role="group" aria-label="选择图中对照内核"></div>
 <div id="summary" class="summary"></div>
 <p id="conditions" class="small"></p>
 <section id="detail" aria-label="单个场景">
   <div class="row">
     <div class="badges"><h2 id="title"></h2><span id="delta"></span></div>
     <div class="tools">
+      <button id="focus" hidden>放大二次回收</button>
       <label><input id="lock" type="checkbox" checked>同一比例</label>
       <button id="zout" aria-label="缩小两张图">−</button>
       <button id="zin" aria-label="放大两张图">＋</button>
@@ -116,7 +126,9 @@ code { font-size:12px }
     </div>
   </div>
   <div class="legend" id="legend"></div>
-  <div class="plots"><article class="card" id="bus"></article><article class="card" id="dense"></article></div>
+  <div id="recovery"></div>
+  <div class="plots"><article class="card" id="left"></article><article class="card" id="right"></article></div>
+  <div class="card scroll" id="equipment"></div>
   <div class="card scroll" id="rates"></div>
   <details id="materials" class="small">
     <summary>查看原料净消耗、进出带与副产物收货</summary>
@@ -136,8 +148,8 @@ code { font-size:12px }
 <div class="card scroll" id="cases"></div>
 <details class="small">
   <summary>统计口径与当前蓝图哈希</summary>
-  <p>每组的两次运行使用相同场景顺序、测试参数和原型矩阵。通过率分母包括生成失败、校验未通过和缺少实收记录的场景。仅双方都通过的场景参与面积汇总，按各自的总格数计算相对变化，单个大工厂对结果影响更大。</p>
-  <p>实收来自对应物品的收货箱，单位为件/秒。静态组只核对生成与静态校验。实体数包含机器、物流和供电设备。带数按实际物品带 / 理论最少物品带列示，流体接口另计。占地率按生产机器格数除以蓝图面积。</p>
+  <p>组内运行使用相同场景顺序、测试参数和原型矩阵。通过率分母包括生成失败、校验未通过和缺少实收记录的场景。切换对照会更新双图、原料消耗和场景列表。汇总只统计当前两套内核都通过的场景，按总格数变化计算，单个大工厂对结果影响更大。</p>
+  <p>实收来自对应物品的收货箱，单位为件/秒。静态组只核对生成与静态校验。占地率是生产机器格数占整张蓝图的比例。每百格实体数包含机器、物流和供电设备。带类合计按实体统计，地下带两端各算一个实体，每台分流器算一个。计划带按实际边界带数 / 理论最少带数列示，流体接口另计。</p>
   <p>图按生产蓝图坐标绘制。箭头表示带的行进方向或机械臂的放料方向，不显示地下跨距或电线。点选场景可切换，鼠标悬停查看实体名称。双击图面可复位。</p>
   <code id="hashes"></code>
 </details>
@@ -152,30 +164,49 @@ const fmt = n => n.toLocaleString("zh-CN", {maximumSignificantDigits:5});
 const pct = n => (100*n).toFixed(1)+"%";
 const signed = ratio => ratio > 0 ? "+"+pct(ratio) : pct(ratio);
 const ok = x => !x.reason.length;
-const both = row => ok(row.bus) && ok(row.dense);
-const diff = row => row.dense.plot.area / row.bus.plot.area - 1;
+let group, index, left, right;
+const both = row => ok(row[left]) && ok(row[right]);
+const diff = row => row[right].plot.area / row[left].plot.area - 1;
+const engines = {bus:"总线", previous:"上版紧排", dense:"新版紧排"};
+const nameOf = key => group.keys.length===2 && key==="dense" ? "紧排" : engines[key];
+const colorOf = key => key==="dense" ? "good" : key;
+const caption = (key,suffix="") => `<span class="${colorOf(key)}">${nameOf(key)}${suffix}</span>`;
 const colors = {machine:"#54cdbb", belt:"#849bb0", tunnel:"#c1d3e2", split:"#ffbd61", arm:"#fa846f",
   fluid:"#5caeff", pole:"#d9e879", logic:"#c5a2ff", other:"#e2e6ef"};
 const labels = {machine:"生产机器", belt:"传送带", tunnel:"地下带", split:"分流器", arm:"机械臂", fluid:"流体",
   pole:"电力", logic:"电路 / 信标"};
 $("legend").innerHTML = Object.keys(labels).map(k => `<span><i style="background:${colors[k]}"></i>${labels[k]}</span>`).join("")
   + '<span class="small">拖动平移 · 聚焦后滚轮缩放 · 悬停查看设备</span>';
-let group, index;
 const live = () => !group.options.skip_factorio;
 const total = suites.reduce((n,g) => n+g.rows.length,0);
 $("scope").textContent = `METATORIO   /   ${suites.length} 组   ·   ${total} 个工况   ·   不允许内核回退`;
 function choose(i) {
   group = suites[i];
   $("groups").innerHTML = suites.map((g,k) => `<button data-i="${k}" aria-pressed="${i===k}">${esc(g.name)}<span>${g.rows.length}</span></button>`).join("");
+  $("search").value = "";
+  $("onlyFail").checked = false;
+  $("cases").scrollTop = 0;
+  index=0;
+  compare(group.keys.length===3 ? "previous" : "bus","dense");
+}
+function compare(a,b) {
+  left=a;
+  right=b;
+  const triple=group.keys.length===3;
+  const views=[["bus","dense"],["previous","dense"],["bus","previous"]];
+  $("views").innerHTML=triple?"图中对照　"+views.map(([x,y])=>
+    `<button data-a="${x}" data-b="${y}" aria-pressed="${left===x&&right===y}">${nameOf(x)} → ${nameOf(y)}</button>`
+  ).join(""):"";
+  $("summary").classList.toggle("triple",triple);
   const rows = group.rows, n = rows.length, m = rows.filter(both);
   const area = key => m.reduce((sum,r) => sum+r[key].plot.area,0);
-  let change = m.length ? area("dense")/area("bus")-1 : null;
+  const change = m.length ? area(right)/area(left)-1 : null;
   const stat = (label, value, color="") => `<div><small>${label}</small><b class="${color}">${value}</b></div>`;
   const count = key => rows.filter(row => ok(row[key])).length+" / "+n;
   const mode = live() ? "实测" : "静态";
-  $("summary").innerHTML = stat("总线"+mode+"通过",count("bus"),"bus") + stat("紧排"+mode+"通过",count("dense"),"good")
-    + stat("双方通过",m.length+" / "+n)
-    + stat("共同通过的总面积变化", change===null?"—":signed(change),change>0?"worse":"good");
+  $("summary").innerHTML = group.keys.map(key=>stat(nameOf(key)+mode+"通过",count(key),colorOf(key))).join("")
+    + stat("对照双方通过",m.length+" / "+n)
+    + stat("对照总面积变化", change===null?"—":signed(change),change>0?"worse":"good");
   const o=group.options;
   const time=t => fmt(t/3600)+" 分钟";
   let settings = live() ? `地图种子 ${o.map_gen_seed} · 预填上限 ${time(o.prefill_timeout_ticks)} · 预热 ${time(o.warmup_ticks)} · 2 × ${time(o.window_ticks)} · 每轮门槛 ${pct(o.min_ratio)}`
@@ -183,12 +214,9 @@ function choose(i) {
   if (o.rate_scale!==1) settings += " · 需求倍率 "+fmt(o.rate_scale);
   if (live()) settings += o.input_scale!=null ? " · 限供倍率 "+fmt(o.input_scale) : " · 满带供料";
   if (o.free_output) settings += " · 关闭定速";
-  if (m.length) settings += "　｜　共同通过的占地　"+area("bus").toLocaleString()+" → "+area("dense").toLocaleString()+" 格";
+  if (m.length) settings += `　｜　共同通过的占地　${nameOf(left)} ${area(left).toLocaleString()} → ${nameOf(right)} ${area(right).toLocaleString()} 格`;
   $("conditions").textContent = settings;
-  $("search").value = "";
-  $("onlyFail").checked = false;
-  $("cases").scrollTop = 0;
-  show(0);
+  show(index);
 }
 function symbol([kind,label,w,h,d]) {
   const box = (gap,r,color) => `<rect x="${-w/2+gap}" y="${-h/2+gap}" width="${w-2*gap}" height="${h-2*gap}" rx="${r}" fill="${color}"/>`;
@@ -225,8 +253,8 @@ function zoom(factor,svg,at){
     if(!svg || $("lock").checked || svg===plot)update(factor,svg===plot?at:undefined);
   }
 }
-function camera(svg,p,w,h) {
-  let level=1, x=p.w/2, y=p.h/2, drag=null;
+function camera(svg,p,w,h,center={x:p.w/2,y:p.h/2},level=1) {
+  let x=center.x, y=center.y, drag=null;
   const apply=() => {
     const a=w/level,b=h/level;
     x=Math.max(0,Math.min(p.w,x));
@@ -274,16 +302,16 @@ function badge(status,kind="") {
 function mark(r) {
   return ok(r)?badge(live()?"实测通过":"静态通过"):badge(r.plot?"未通过":"无布局","worse");
 }
-function panel(key,r) {
+function panel(slot,key,r) {
   const p=r.plot;
   const stat=(name,value)=>`<span>${name}<b>${value}</b></span>`;
-  $(key).innerHTML=`<div class="row"><div><h3 class="${key==="bus"?"bus":"good"}">${key==="bus"?"总线":"紧排"}</h3>${mark(r)}${p?'<button class="copy" title="复制不含沙盒的正式蓝图">复制蓝图</button>':""}</div>
+  $(slot).innerHTML=`<div class="row"><div><h3>${caption(key)}</h3>${mark(r)}${p?'<button class="copy" title="复制不含沙盒的正式蓝图">复制蓝图</button>':""}</div>
     ${p?`<div><small>${p.w} × ${p.h}</small><span class="area">${p.area.toLocaleString()} 格</span></div>`:""}</div>
     <div class="canvas">${p?diagram(key,p):"本次运行未生成可展示的蓝图"}</div>
     ${p?'<div class="stats">'+stat("计划带",p.belts.join(" / "))+stat("接口",p.ports.join(" 入 ")+" 出")+stat("机器",p.machines)+stat("机器占地率",pct(p.occupied/p.area))+stat("实体",p.entities)+stat("电杆",p.poles)+'</div>':""}
     ${r.reason.length?'<div class="error">'+r.reason.map(esc).join("<br>")+'</div>':""}`;
   if(!p)return;
-  const copy=$(key).querySelector(".copy");
+  const copy=$(slot).querySelector(".copy");
   copy.onclick=async()=>{
     try {
       await navigator.clipboard.writeText(p.code);
@@ -292,34 +320,86 @@ function panel(key,r) {
     } catch {
       // Local file policies may disable clipboard access.
       if(!copy.isConnected)return;
-      const box=$(key).querySelector("textarea") || document.createElement("textarea");
+      const box=$(slot).querySelector("textarea") || document.createElement("textarea");
       box.readOnly=true;
       box.value=p.code;
       box.setAttribute("aria-label","正式蓝图字符串");
-      $(key).append(box);
+      $(slot).append(box);
       box.select();
       copy.textContent="请手动复制";
     }
   };
 }
+function focusRecovery(){
+  const slots=["left","right"], row=group.rows[index];
+  const panels=[row[left].plot,row[right].plot];
+  const names=[...new Set(panels.flatMap(p=>p.secondary.map(e=>e[4])))].sort();
+  const color=name=>["#ffb152","#91e585","#a997ff","#ff769d","#4fd8f7"][names.indexOf(name)%5];
+  $("recovery").innerHTML='<div class="legend">'+names.map(n=>
+    `<span><i style="background:${color(n)}"></i>${esc(n)}</span>`).join("")+"</div>";
+  const boxes=panels.map(p=>{
+    const xs=p.secondary.flatMap(([x,,w])=>[x-w/2,x+w/2]);
+    const ys=p.secondary.flatMap(([,y,,h])=>[y-h/2,y+h/2]);
+    return {x:(Math.min(...xs)+Math.max(...xs))/2,y:(Math.min(...ys)+Math.max(...ys))/2,
+      w:Math.max(...xs)-Math.min(...xs)+12,h:Math.max(...ys)-Math.min(...ys)+10};
+  });
+  cameras.clear();
+  slots.forEach((slot,i)=>{
+    const svg=$(slot).querySelector("svg"), p=panels[i];
+    svg.querySelector(".highlight")?.remove();
+    const rects=p.secondary.map(([x,y,w,h,n])=>
+      `<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx=".2" stroke="${color(n)}" stroke-width=".24" fill="${color(n)}" fill-opacity=".48"/>`);
+    svg.insertAdjacentHTML("beforeend",`<g class="highlight" pointer-events="none">${rects.join("")}</g>`);
+    const scale=$("lock").checked?boxes:[boxes[i]];
+    const w=Math.max(...scale.map(b=>b.w)), h=Math.max(...scale.map(b=>b.h));
+    const full=$("lock").checked?panels:[p];
+    const fw=Math.max(...full.map(b=>b.w))*1.09, fh=Math.max(...full.map(b=>b.h))*1.09;
+    const fit=(a,b)=>Math.max(a/svg.clientWidth,b/svg.clientHeight);
+    camera(svg,p,fw,fh,boxes[i],Math.max(1,fit(fw,fh)/fit(w,h)));
+  });
+}
 function resetViews(){
+  $("recovery").textContent="";
+  document.querySelectorAll(".highlight").forEach(n=>n.remove());
   cameras.clear();
   const row=group.rows[index];
-  const plots=[row.bus.plot,row.dense.plot].filter(Boolean);
-  for(const key of ["bus","dense"]){
+  const plots=[row[left].plot,row[right].plot].filter(Boolean);
+  $("focus").hidden=plots.length!==2||plots.some(p=>!p.secondary.length);
+  for(const [slot,key] of [["left",left],["right",right]]){
     const p=row[key].plot;
     if(!p)continue;
     const scale=$("lock").checked?plots:[p];
     const w=Math.max(...scale.map(d=>d.w)), h=Math.max(...scale.map(d=>d.h));
-    camera($(key).querySelector("svg"),p,w*1.09,h*1.09);
+    camera($(slot).querySelector("svg"),p,w*1.09,h*1.09);
   }
 }
 function table(head, rows){
   return '<table><thead><tr>'+head.map(s=>"<th>"+s+"</th>").join("")+'</tr></thead><tbody>'+rows.join("")+"</tbody></table>";
 }
+function equipment(row) {
+  const columns=["内核","校验","面积","相对总线"];
+  if(row.previous)columns.push("相对上版");
+  columns.push("机器占地率","实体 / 百格","实体总数","带类合计","传送带","地下带","分流器","机械臂","电杆");
+  $("equipment").innerHTML=table(columns,group.keys.map(key=>{
+    const r=row[key],p=r.plot;
+    const start=`<tr class="${key===left||key===right?"selected":""}"><td>${caption(key)}</td><td>${mark(r)}</td>`;
+    if(!p)return start+`<td colspan="${columns.length-2}">—</td></tr>`;
+    const delta=base=>{
+      if(!ok(r)||!ok(row[base])||base===key)return "<td>—</td>";
+      const d=p.area/row[base].plot.area-1;
+      return `<td class="${d>0?"worse":"good"}">${signed(d)}</td>`;
+    };
+    const c=p.counts;
+    const totals=[pct(p.occupied/p.area),(p.entities*100/p.area).toFixed(1),p.entities,
+      (c.belt||0)+(c.tunnel||0)+(c.split||0),c.belt||0,c.tunnel||0,c.split||0,c.arm||0,p.poles];
+    return start+`<td>${p.area.toLocaleString()}</td>`+delta("bus")
+      +(row.previous?(key==="dense"?delta("previous"):"<td>—</td>"):"")
+      +totals.map(n=>`<td>${n.toLocaleString()}</td>`).join("")+"</tr>";
+  }));
+}
 function rates(row) {
   const columns=["目标物料","需求 / 秒"];
-  if(live()) columns.push('<span class="bus">总线 ①</span>','<span class="bus">总线 ②</span>','<span class="good">紧排 ①</span>','<span class="good">紧排 ②</span>');
+  if(live()) for(const k of group.keys) columns.push(caption(k," ①"),caption(k," ②"));
   const entries=Object.entries(row.targets);
   $("rates").hidden=!entries.length;
   $("rates").innerHTML=table(columns,entries.map(([key,value])=>{
@@ -327,22 +407,22 @@ function rates(row) {
       const samples=r.measured[key] || [null,null];
       return samples.map(n=>n==null?"<td>—</td>":`<td class="${n<value*group.options.min_ratio-1e-9?"worse":""}">${fmt(n)}</td>`).join("");
     };
-    return `<tr><td>${esc(key)}</td><td>${fmt(value)}</td>${live()?cells(row.bus)+cells(row.dense):""}</tr>`;
+    return `<tr><td>${esc(key)}</td><td>${fmt(value)}</td>${live()?group.keys.map(k=>cells(row[k])).join(""):""}</tr>`;
   }));
 }
 function materials(row){
-  const keys=[...new Set([...Object.keys(row.bus.items),...Object.keys(row.dense.items)])].sort();
-  const resources=[...new Set([...Object.keys(row.bus.inputs),...Object.keys(row.dense.inputs)])].sort();
+  const keys=[...new Set([...Object.keys(row[left].items),...Object.keys(row[right].items)])].sort();
+  const resources=[...new Set([...Object.keys(row[left].inputs),...Object.keys(row[right].inputs)])].sort();
   $("materials").hidden=!keys.length&&!resources.length;
   $("usage_note").hidden=$("usage").hidden=!resources.length;
-  const usage=["输入物料",'<span class="bus">总线计划 / 秒</span>',"净耗 ①","净耗 ②",'<span class="good">紧排计划 / 秒</span>',"净耗 ①","净耗 ②"];
+  const usage=["输入物料",caption(left,"计划 / 秒"),"净耗 ①","净耗 ②",caption(right,"计划 / 秒"),"净耗 ①","净耗 ②"];
   $("usage").innerHTML=table(usage,resources.map(key=>{
     const cells=r=>(r.inputs[key]||[null,null,null]).map(v=>`<td>${v==null?"—":fmt(v)}</td>`).join("");
-    return `<tr><td>${esc(key)}</td>${cells(row.bus)}${cells(row.dense)}</tr>`;
+    return `<tr><td>${esc(key)}</td>${cells(row[left])}${cells(row[right])}</tr>`;
   }));
   const head=["方向与物品"];
-  for (const [name,color] of [["总线","bus"],["紧排","good"]]){
-    head.push(`<span class="${color}">${name} 计划 / 秒</span>`,"带数");
+  for (const k of [left,right]){
+    head.push(caption(k," 计划 / 秒"),"带数");
     if(live())head.push("实收 ①","实收 ②","混料");
   }
   $("items").innerHTML=table(head,keys.map(key=>{
@@ -352,7 +432,7 @@ function materials(row){
       return `<td>${rate!=null?fmt(rate):"—"}</td><td>${count}</td>`
         +(live()?`<td>${w1??"—"}</td><td>${w2??"—"}</td><td class="${wrong?"worse":""}">${wrong??"—"}</td>`:"");
     };
-    return `<tr><td>${key[0]} · ${esc(key.slice(1))}</td>${cells(row.bus)}${cells(row.dense)}</tr>`;
+    return `<tr><td>${key[0]} · ${esc(key.slice(1))}</td>${cells(row[left])}${cells(row[right])}</tr>`;
   }));
 }
 function show(i) {
@@ -364,11 +444,14 @@ function show(i) {
   $("prev").disabled=$("next").disabled=n<2;
   if(both(row)){
     const d=diff(row);
-    $("delta").innerHTML=badge(d===0?"占地相同":(d>0?"紧排多占 ":"紧排节省 ")+pct(Math.abs(d)),d>0?"worse":"");
+    $("delta").innerHTML=badge(d===0?"占地相同":nameOf(right)+(d>0?"多占 ":"节省 ")+pct(Math.abs(d)),d>0?"worse":"");
   }else $("delta").innerHTML=badge("未计入面积汇总","neutral");
-  panel("bus",row.bus);
-  panel("dense",row.dense);
-  $("hashes").textContent=`总线 ${row.bus.plot?.hash || "—"}　紧排 ${row.dense.plot?.hash || "—"}`;
+  if(row.previous?.plot && row.previous.plot.hash===row.dense.plot?.hash)
+    $("delta").innerHTML+=" "+badge("新旧紧排蓝图相同","neutral");
+  panel("left",left,row[left]);
+  panel("right",right,row[right]);
+  $("hashes").textContent=group.keys.map(k=>nameOf(k)+" "+(row[k].plot?.hash||"—")).join("　");
+  equipment(row);
   rates(row);
   materials(row);
   resetViews();
@@ -386,14 +469,16 @@ function listing(){
       const d=diff(r);
       change=`<td class="${d>0?"worse":"good"}"><em><i style="width:${pct(Math.min(1,Math.abs(d)))}"></i></em><span class="rate">${signed(d)}</span></td>`;
     }
-    rows.push(`<tr data-i="${j}" class="${index===j?"active":""}"><td><button>${esc(r.slug)}</button></td>${result(r.bus)}${result(r.dense)}${change}</tr>`);
+    rows.push(`<tr data-i="${j}" class="${index===j?"active":""}"><td><button>${esc(r.slug)}</button></td>${result(r[left])}${result(r[right])}${change}</tr>`);
   });
-  $("cases").innerHTML=table(["点击查看蓝图","总线","面积","物品带","紧排","面积","物品带","紧排面积变化"],
+  $("cases").innerHTML=table(["点击查看蓝图",caption(left),"面积","计划带",caption(right),"面积","计划带",nameOf(right)+"面积变化"],
     rows.length?rows:['<tr><td colspan="8">没有匹配场景</td></tr>']);
 }
 $("groups").onclick=e=>{const b=e.target.closest("button");if(b)choose(+b.dataset.i)};
+$("views").onclick=e=>{const b=e.target.closest("button");if(b)compare(b.dataset.a,b.dataset.b)};
 $("prev").onclick=()=>show(index-1);
 $("next").onclick=()=>show(index+1);
+$("focus").onclick=focusRecovery;
 $("fit").onclick=$("lock").onchange=resetViews;
 $("zin").onclick=()=>zoom(1.5);
 $("zout").onclick=()=>zoom(1/1.5);
