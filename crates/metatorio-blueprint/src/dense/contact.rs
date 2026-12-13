@@ -101,6 +101,7 @@ mod tests {
             exact_machines: 1.,
             machine_count: 1,
             machine_modules: vec![],
+            fluid_inputs: vec![],
             inputs: vec![],
             outputs: vec![],
         }

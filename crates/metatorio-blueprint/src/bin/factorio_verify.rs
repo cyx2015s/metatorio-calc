@@ -636,6 +636,27 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
             .map(|recipe| (recipe, machine)).collect();
         s.push(c);
     }
+
+    // A chain and two converging dependency trees. The fourth stage in
+    // f22 consumes the output of a machine already served on two faces.
+    for (slug, product, rate, upstream, items, fluid) in [
+        ("f21_faces_geared_engine", "electric-engine-unit", 0.125,
+            vec!["iron-gear-wheel", "engine-unit"], vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"], oil),
+        ("f22_faces_engine_tree", "electric-engine-unit", 0.125,
+            vec!["iron-gear-wheel", "pipe", "engine-unit"], vec!["iron-plate", "steel-plate", "electronic-circuit"], oil),
+        // Six 10-item batches per default 120 s window. Scale by 1.25
+        // with 240 s windows to exercise a fully loaded concrete plant.
+        ("f23_faces_refined_tree", "refined-concrete", 0.5,
+            vec!["iron-stick", "concrete"], vec!["iron-plate", "steel-plate", "stone-brick", "iron-ore"], water),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, slug);
+        c.targets = vec![(product, rate)];
+        c.external_items = items;
+        c.external_fluids = vec![fluid];
+        c.fixed_recipes = upstream.into_iter().chain([product])
+            .map(|recipe| (recipe, ASSEMBLER)).collect();
+        s.push(c);
+    }
     s
 }
 

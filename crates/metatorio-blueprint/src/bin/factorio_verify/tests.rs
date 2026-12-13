@@ -71,17 +71,160 @@ fn generate_with(
 #[test]
 fn faces_red_pair_makes_cable_instead_of_recycling_green_circuits() {
     let bp = generate_case("f15_");
-    let mut recipes: Vec<_> = bp.plan.branches.iter().map(|b| {
-        assert_eq!(b.machine, "assembling-machine-3");
-        b.recipe.as_str()
-    }).collect();
+    let mut recipes: Vec<_> = bp
+        .plan
+        .branches
+        .iter()
+        .map(|b| {
+            assert_eq!(b.machine, "assembling-machine-3");
+            b.recipe.as_str()
+        })
+        .collect();
     recipes.sort_unstable();
     assert_eq!(recipes, ["advanced-circuit", "copper-cable"]);
     // 0.2 circuits/s need 0.8 wire/s made from 0.4 copper plates/s.
     for key in ["copper-plate", "electronic-circuit", "plastic-bar"] {
-        let (_, rate) = bp.plan.external_items.iter().find(|(k, _)| k == key).unwrap();
+        let (_, rate) = bp
+            .plan
+            .external_items
+            .iter()
+            .find(|(k, _)| k == key)
+            .unwrap();
         assert!((*rate - 0.4).abs() < 1e-8, "{key}: {rate}");
     }
+}
+
+#[test]
+fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
+    for (slug, machines, fluid_count, upper_bound) in [
+        ("f03_", 6, 1, 180),
+        ("f07_", 2, 2, 48),
+        ("f08_", 5, 2, 120),
+        ("f12_", 4, 1, 128),
+        ("f13_", 4, 1, 120),
+        ("f16_", 5, 1, 175),
+        ("f21_", 3, 1, 70),
+        ("f22_", 4, 1, 90),
+        ("f23_", 3, 1, 75),
+        ("d17_", 4, 0, 75),
+        ("d18_", 3, 0, 65),
+        ("s14_", 1, 1, 80),
+    ] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        let r = &bp.layout_report;
+        assert!(r.dense, "{slug}");
+        let (x, y, right, bottom) = r.bounding_box;
+        assert!(
+            (right - x + 1) * (bottom - y + 1) <= upper_bound,
+            "{slug}: {:?}",
+            r.bounding_box
+        );
+        assert_eq!(
+            (r.total_machines, r.additional_machines),
+            (machines, 0),
+            "{slug}"
+        );
+        let ports = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+        assert!(ports.is_minimal(), "{slug}: {ports:?}");
+        // None of the intermediates in these cases needs a boundary belt.
+        assert_eq!(
+            ports.actual_belts,
+            bp.plan.external_items.len() + 1,
+            "{slug}"
+        );
+        if slug.starts_with('d') {
+            assert!(!ports.items.iter().any(|b| b.item == "iron-gear-wheel"));
+            assert_eq!(ports.actual_belts, if slug == "d17_" { 3 } else { 2 });
+        }
+        assert_eq!(r.bus_fluid_lanes.len(), fluid_count, "{slug}");
+        for (fluid, rate) in &bp.plan.external_fluids {
+            let sum: f64 = bp
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.fluid_inputs)
+                .filter(|(name, _)| name == fluid)
+                .map(|(_, r)| r)
+                .sum();
+            assert!((rate - sum).abs() < 1e-8, "{slug} {fluid}");
+            let lane = r
+                .bus_fluid_lanes
+                .iter()
+                .find(|l| &l.fluid == fluid)
+                .unwrap();
+            assert!((lane.rate_per_sec - rate).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn orthogonal_engine_transfers_are_physical_and_individually_necessary() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, meta) = data();
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("f22_", 1., |o| options = o.clone());
+    let entities = &bp.blueprint.entities;
+    let center = &entities
+        .iter()
+        .find(|e| e.recipe.as_deref() == Some("engine-unit"))
+        .unwrap()
+        .position;
+    let mut transfers = std::collections::BTreeSet::new();
+    let mut directions = std::collections::BTreeSet::new();
+    // Every direct hand has two 3x3 machine endpoints, including the
+    // engine assembler. None can be bypassed by any of the external belts.
+    for arm in entities.iter().filter(|e| e.name == options.inserter_name) {
+        let side = Direction::from_u8(arm.direction.unwrap_or_default()).unwrap();
+        let (dx, dy) = side.delta();
+        let machine = |sign: f64| {
+            entities.iter().find(|e| {
+                e.recipe.is_some()
+                    && (e.position.x - arm.position.x - sign * f64::from(dx)).abs() <= 1.
+                    && (e.position.y - arm.position.y - sign * f64::from(dy)).abs() <= 1.
+            })
+        };
+        let (Some(from), Some(to)) = (machine(1.), machine(-1.)) else {
+            continue;
+        };
+        transfers.insert((from.recipe.as_deref().unwrap(), to.recipe.as_deref().unwrap()));
+        let dx = (arm.position.x - center.x) as i32;
+        let dy = (arm.position.y - center.y) as i32;
+        directions.insert(if dx.abs() == 2 { (dx, 0) } else { (0, dy) });
+        let mut cut = bp.blueprint.clone();
+        cut.entities
+            .retain(|e| e.entity_number != arm.entity_number);
+        let v = metatorio_blueprint::verify_generated(
+            &cut,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            meta,
+        );
+        assert!(!v.passed && !v.item_transport_errors.is_empty());
+    }
+    assert_eq!(transfers, std::collections::BTreeSet::from([
+        ("pipe", "engine-unit"),
+        ("iron-gear-wheel", "engine-unit"),
+        ("engine-unit", "electric-engine-unit"),
+    ]));
+    assert!(directions.iter().any(|p| p.0 != 0) && directions.iter().any(|p| p.1 != 0));
+    assert_eq!(bp.blueprint_string, generate_case("f22_").blueprint_string);
+}
+
+#[test]
+fn dual_fluid_labels_and_sandbox_keep_the_same_machine_ports() {
+    let clean = generate_case("f07_");
+    let bp = generate_configured("f07_", 1., |o| {
+        o.include_sandbox_io = true;
+        o.include_port_labels = true;
+    });
+    assert!(bp.layout_report.dense && bp.verification.passed);
+    assert_eq!(clean.plan.external_fluids, bp.plan.external_fluids);
+    assert_eq!(bp.layout_report.bus_fluid_lanes.len(), 2);
+    assert_eq!(clean.plan.fluid_temperatures, bp.plan.fluid_temperatures);
+    assert!(bp.blueprint.entities.len() > clean.blueprint.entities.len());
 }
 
 #[test]
@@ -479,7 +622,8 @@ fn heavily_loaded_fluid_machines_have_enough_independent_pickups() {
     // long arms occupied the other edge positions. It capped output
     // at 0.9/s even though two foundries can produce 1.2/s.
     for (scale, machines) in [(1., 1), (2., 2), (3., 3)] {
-        let bp = generate_scaled("s14_", scale);
+        // Preserve the shared-column regression on the bus backend.
+        let bp = generate_with("s14_", scale, |_| {}, true);
         assert_eq!(bp.layout_report.total_machines, machines);
         assert_eq!(bp.plan.branches.len(), machines);
         assert!(bp.layout_report.mixed_belt_inputs.is_empty());
@@ -714,8 +858,8 @@ fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
 fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_tracks() {
     let (store, meta) = data();
     for (slug, machines, ports, max_area) in [
-        ("d14_", 11, 3, 264), ("d17_", 4, 3, 108),
-        ("d18_", 3, 2, 72), ("d19_", 4, 4, 108),
+        ("d14_", 11, 3, 264),
+        ("d19_", 4, 4, 108),
     ] {
         let mut options = LayoutOptions::default();
         let bp = generate_configured(slug, 1., |o| options = o.clone());

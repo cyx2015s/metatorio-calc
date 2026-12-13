@@ -279,24 +279,36 @@ impl<'a> Design<'a> {
 // The monotone assignment intersects cumulative production and consumption
 // intervals. A 3:2 ratio needs four transfers, not six all-to-all links.
 // Record how many physical arm sites each pair needs *before* placement.
+pub(super) fn allocation(
+    m: usize,
+    n: usize,
+    rate: f64,
+    parts: &Parts<'_>,
+) -> Option<Vec<(usize, usize, i32)>> {
+    let mut edges = vec![];
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        let end = ((i + 1) * n).min((j + 1) * m);
+        let units = end - (i * n).max(j * m);
+        let (_, count) = parts.hands(1, false, rate * units as f64 / (m * n) as f64)?;
+        edges.push((i, j, count));
+        if end == (i + 1) * n {
+            i += 1
+        }
+        if end == (j + 1) * m {
+            j += 1
+        }
+    }
+    Some(edges)
+}
+
 fn contacts(rows: &[Row<'_>], parts: &Parts<'_>) -> Option<Vec<(usize, usize, usize, i32)>> {
     let mut edges = vec![];
     for (stage, pair) in rows.windows(2).enumerate() {
         let (from, to) = (&pair[0], &pair[1]);
-        let (m, n) = (from.x.len(), to.x.len());
         let rate = from.node.outputs[0].1 * from.share;
-        let (mut i, mut j) = (0, 0);
-        while i < m && j < n {
-            let end = ((i + 1) * n).min((j + 1) * m);
-            let units = end - (i * n).max(j * m);
-            let (_, count) = parts.hands(1, false, rate * units as f64 / (m * n) as f64)?;
+        for (i, j, count) in allocation(from.x.len(), to.x.len(), rate, parts)? {
             edges.push((stage, i, j, count));
-            if end == (i + 1) * n {
-                i += 1
-            }
-            if end == (j + 1) * m {
-                j += 1
-            }
         }
     }
     Some(edges)

@@ -3,9 +3,12 @@
 mod bins;
 mod contact;
 mod demand;
+mod faces;
 mod inset;
 mod manifold;
 mod pack;
+mod pipes;
+mod placements;
 mod power;
 mod serial;
 
@@ -36,6 +39,202 @@ fn quality(value: &str) -> Option<String> {
     (!matches!(value, "normal" | "")).then(|| value.to_owned())
 }
 
+/// Shared materialization and export for both the row and free-face searches.
+struct Assembly {
+    grid: GridBuilder,
+    report: LayoutReport,
+    plan: BusPlan,
+    machines: Vec<(u32, i32, i32)>,
+}
+
+impl Assembly {
+    fn new(name: &str, demand: &Demand) -> Self {
+        let mut plan = BusPlan {
+            name: name.to_owned(),
+            branches: vec![],
+            bus_items: vec![],
+            bus_fluids: demand.fluids.clone(),
+            fluid_temperatures: demand.temperatures.clone(),
+            external_items: demand.inputs.clone(),
+            external_fluids: demand.fluids.clone(),
+            target_outputs: demand.outputs.clone(),
+            overflow_items: vec![],
+            overflow_fluids: vec![],
+            terrain_demand_items: vec![],
+            terrain_demand_fluids: vec![],
+            converted_terrain_mechanics: vec![],
+            bus_opt: Default::default(),
+            cold_start_loops: vec![],
+        };
+        let report = LayoutReport {
+            label: name.to_owned(),
+            dense: true,
+            ..Default::default()
+        };
+
+        for (i, (fluid, rate)) in demand.fluids.iter().enumerate() {
+            plan.bus_opt.fluid_tracks.push(BusTrack {
+                track_id: i,
+                resource: fluid.clone(),
+                is_fluid: true,
+                direction: Direction::East.as_u8(),
+                rate_per_sec: *rate,
+                physical_row: i,
+                start_cut: 0,
+                end_cut: 0,
+                is_overflow: false,
+            });
+        }
+        plan.bus_opt.total_fluid_tracks = demand.fluids.len();
+        plan.bus_opt.packed_fluid_rows = demand.fluids.len();
+        Self {
+            grid: GridBuilder::new(),
+            report,
+            plan,
+            machines: vec![],
+        }
+    }
+    fn group(
+        &mut self,
+        row: &pack::Row<'_>,
+        dx: i32,
+        direction: Option<Direction>,
+        mirror: bool,
+    ) -> Result<(), String> {
+        let Self {
+            grid,
+            report,
+            plan,
+            machines,
+        } = self;
+        let n = row.node;
+        let xs = &row.x;
+        let y = row.y;
+        let share = row.share;
+        let (w, h) = n.footprint;
+        let inventory = if n.is_furnace {
+            INVENTORY_FURNACE_MODULES
+        } else {
+            INVENTORY_ASSEMBLING_MACHINE_MODULES
+        };
+        let modules = build_module_insert_plans(&n.machine_modules, inventory);
+        for &x in xs {
+            let id = grid
+                .place_rect(&n.machine, dx + x, y, w, h, direction, |e| {
+                    e.mirror = mirror.then_some(true);
+                    e.quality = quality(&n.machine_quality);
+                    e.recipe = Some(n.recipe.clone());
+                    e.recipe_quality = quality(&n.recipe_quality);
+                    e.items = modules.clone();
+                })
+                .map_err(|e| e.to_string())?;
+            machines.push((id, w, h));
+        }
+        let mut b = n.branch(plan.branches.len());
+        b.exact_machines *= share;
+        b.machine_count = xs.len();
+        for (_, rate) in b
+            .item_inputs
+            .iter_mut()
+            .chain(&mut b.item_outputs)
+            .chain(&mut b.fluid_inputs)
+        {
+            *rate *= share;
+        }
+        report.branch_layouts.push(BranchLayoutSummary {
+            recipe: b.recipe.clone(),
+            machine: b.machine.clone(),
+            machine_count: b.machine_count,
+            exact_machines: b.exact_machines,
+            beacon_count: 0,
+            x_start: dx + xs[0],
+            x_end: dx + xs.last().unwrap() + w - 1,
+            rotated: false,
+            machine_rows: Some((y, y + h - 1)),
+            is_double_row: false,
+            used_free_routing: false,
+        });
+        plan.branches.push(b);
+
+        Ok(())
+    }
+    fn terminal(&mut self, item: &str, rate: f64, output: bool, width: i32, y: i32) {
+        let Self { report, plan, .. } = self;
+        let i = plan.bus_items.len();
+        let direction = Direction::East.as_u8();
+        // This is a physical connector, not a path through a branched network.
+        let x = if output { width - 1 } else { 0 };
+        let path = vec![(x, y)];
+        plan.bus_items.push((item.to_owned(), rate));
+        let end = plan.branches.len();
+        plan.bus_opt.item_tracks.push(BusTrack {
+            track_id: i,
+            resource: item.to_owned(),
+            is_fluid: false,
+            direction,
+            rate_per_sec: rate,
+            physical_row: i,
+            start_cut: if output { end - 1 } else { 0 },
+            end_cut: if output { end } else { 0 },
+            is_overflow: false,
+        });
+        report.bus_item_lanes.push(BusLaneSummary {
+            item: item.to_owned(),
+            lane_index: i,
+            path,
+            physical_row: i,
+            belt_checkpoints: vec![],
+            direction,
+            y,
+            x_start: x,
+            x_end: x,
+            rate_per_sec: rate,
+            is_overflow: false,
+        });
+    }
+
+    fn finish(
+        self,
+        demand: &Demand,
+        options: &LayoutOptions,
+        width: i32,
+        height: i32,
+    ) -> Result<Candidate, String> {
+        let Self {
+            grid,
+            mut report,
+            mut plan,
+            machines,
+        } = self;
+        plan.bus_opt.total_item_tracks = plan.bus_opt.item_tracks.len();
+        plan.bus_opt.packed_item_rows = plan.bus_opt.total_item_tracks;
+        let mut blueprint = Blueprint::new(&report.label, None, target_icons(&plan));
+        blueprint.entities = grid.entities;
+        let count = blueprint.entities.len();
+        power::power(&mut blueprint, options, &machines)?;
+        report.total_poles = blueprint.entities.len() - count;
+        report.total_wires = blueprint.wires.len();
+        report.total_machines = machines.len();
+        report.total_entities = blueprint.entities.len();
+        report.additional_machines = machines
+            .len()
+            .saturating_sub(demand.nodes.iter().map(|n| n.machine_count).sum());
+        let mut top = 0;
+        let mut bottom = height - 1;
+        let ph = options.pole_size().1;
+        for pole in &blueprint.entities[count..] {
+            let y = (pole.position.y - f64::from(ph) / 2.).round() as i32;
+            top = top.min(y);
+            bottom = bottom.max(y + ph - 1);
+        }
+        report.bounding_box = (0, top, width - 1, bottom);
+        Ok(Candidate {
+            blueprint,
+            plan,
+            layout: report,
+        })
+    }
+}
 /// Materialize the solved geometry and provide the existing export, diagnostics
 /// and test fixture consumers with the physical row and terminal identities.
 fn emit(
@@ -51,71 +250,12 @@ fn emit(
     let left = inputs.width;
     let width = fit.width;
     let right = width - outputs.width;
-    let mut plan = BusPlan {
-        name: name.to_owned(),
-        branches: vec![],
-        bus_items: vec![],
-        bus_fluids: vec![],
-        fluid_temperatures: Default::default(),
-        external_items: demand.inputs.clone(),
-        external_fluids: vec![],
-        target_outputs: demand.outputs.clone(),
-        overflow_items: vec![],
-        overflow_fluids: vec![],
-        terrain_demand_items: vec![],
-        terrain_demand_fluids: vec![],
-        converted_terrain_mechanics: vec![],
-        bus_opt: Default::default(),
-        cold_start_loops: vec![],
-    };
-    let mut report = LayoutReport {
-        label: name.to_owned(),
-        dense: true,
-        ..Default::default()
-    };
-    let mut grid = GridBuilder::new();
-    let mut machines = Vec::new();
+
+    let mut assembly = Assembly::new(name, demand);
     for (row, dx) in design.rows.iter().zip(fit.rows) {
-        let n = row.node;
-        let (w, h) = n.footprint;
-        let inventory = if n.is_furnace {
-            INVENTORY_FURNACE_MODULES
-        } else {
-            INVENTORY_ASSEMBLING_MACHINE_MODULES
-        };
-        let modules = build_module_insert_plans(&n.machine_modules, inventory);
-        for &x in &row.x {
-            let id = grid
-                .place_rect(&n.machine, dx + x, row.y, w, h, None, |e| {
-                    e.quality = quality(&n.machine_quality);
-                    e.recipe = Some(n.recipe.clone());
-                    e.recipe_quality = quality(&n.recipe_quality);
-                    e.items = modules.clone();
-                })
-                .map_err(|e| e.to_string())?;
-            machines.push((id, w, h));
-        }
-        let mut b = n.branch(plan.branches.len());
-        b.exact_machines *= row.share;
-        b.machine_count = row.x.len();
-        for (_, rate) in b.item_inputs.iter_mut().chain(&mut b.item_outputs) {
-            *rate *= row.share;
-        }
-        report.branch_layouts.push(BranchLayoutSummary {
-            recipe: b.recipe.clone(),
-            machine: b.machine.clone(),
-            machine_count: b.machine_count,
-            exact_machines: b.exact_machines,
-            beacon_count: 0,
-            x_start: dx + row.x[0],
-            x_end: dx + row.x.last().unwrap() + w - 1,
-            rotated: false,
-            machine_rows: Some((row.y, row.y + h - 1)),
-            is_double_row: false,
-            used_free_routing: false,
-        });
-        plan.branches.push(b);
+        assembly.group(row, dx, None, false)?;
     }
+    let grid = &mut assembly.grid;
     for (hand, dx) in design.arms.iter().zip(fit.arms) {
         grid.place_rect(
             hand.name,
@@ -144,70 +284,16 @@ fn emit(
         }
     }
     inputs
-        .route(&mut grid, &spec, left, &fit.tunnels)
+        .route(grid, &spec, left, &fit.tunnels)
         .map_err(|e| e.to_string())?;
     outputs
-        .route(&mut grid, &spec, right, &fit.tunnels)
+        .route(grid, &spec, right, &fit.tunnels)
         .map_err(|e| e.to_string())?;
-    for (i, (p, y)) in inputs.terminals().chain(outputs.terminals()).enumerate() {
-        let direction = Direction::East.as_u8();
-        // This is a physical connector, not a path through a branched network.
-        let x = if p.output { width - 1 } else { 0 };
-        let path = vec![(x, y)];
-        plan.bus_items.push((p.item.to_owned(), p.rate));
-        let end = plan.branches.len();
-        plan.bus_opt.item_tracks.push(BusTrack {
-            track_id: i,
-            resource: p.item.to_owned(),
-            is_fluid: false,
-            direction,
-            rate_per_sec: p.rate,
-            physical_row: i,
-            start_cut: if p.output { end - 1 } else { 0 },
-            end_cut: if p.output { end } else { 0 },
-            is_overflow: false,
-        });
-        report.bus_item_lanes.push(BusLaneSummary {
-            item: p.item.to_owned(),
-            lane_index: i,
-            path,
-            physical_row: i,
-            belt_checkpoints: vec![],
-            direction,
-            y,
-            x_start: x,
-            x_end: x,
-            rate_per_sec: p.rate,
-            is_overflow: false,
-        });
+
+    for (p, y) in inputs.terminals().chain(outputs.terminals()) {
+        assembly.terminal(p.item, p.rate, p.output, width, y);
     }
-    plan.bus_opt.total_item_tracks = plan.bus_opt.item_tracks.len();
-    plan.bus_opt.packed_item_rows = plan.bus_opt.total_item_tracks;
-    let mut blueprint = Blueprint::new(name, None, target_icons(&plan));
-    blueprint.entities = grid.entities;
-    let count = blueprint.entities.len();
-    power::power(&mut blueprint, options, &machines)?;
-    report.total_poles = blueprint.entities.len() - count;
-    report.total_wires = blueprint.wires.len();
-    report.total_machines = machines.len();
-    report.total_entities = blueprint.entities.len();
-    report.additional_machines = machines
-        .len()
-        .saturating_sub(demand.nodes.iter().map(|n| n.machine_count).sum());
-    let mut top = 0;
-    let mut bottom = design.height - 1;
-    let ph = options.pole_size().1;
-    for pole in &blueprint.entities[count..] {
-        let y = (pole.position.y - f64::from(ph) / 2.).round() as i32;
-        top = top.min(y);
-        bottom = bottom.max(y + ph - 1);
-    }
-    report.bounding_box = (0, top, width - 1, bottom);
-    Ok(Candidate {
-        blueprint,
-        plan,
-        layout: report,
-    })
+    assembly.finish(demand, options, width, design.height)
 }
 
 /// Request only the compact kernel, with no implicit bus fallback. This is
@@ -252,61 +338,68 @@ pub fn build(
         ..options.clone()
     };
     let spec = clean.effective_belt_spec();
-    pack::search(&demand, &parts, |shape| {
-        let area = |width| i64::from(width) * i64::from(shape.height);
-        let limit = |best: &Option<(Candidate, crate::VerificationReport)>| {
-            best.as_ref()
-                .map_or(200_000, |(b, _)| b.layout.area().min(200_000))
-        };
-        if area(shape.width) > limit(&best) {
-            return;
-        }
-        let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
-        let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-            return;
-        };
-        if area(inputs.width + outputs.width) > limit(&best) {
-            return;
-        }
-        let compact = inset::compact(&shape, &inputs, &outputs, &spec);
-        let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
-        for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
-            if area(fit.width) > limit(&best) {
-                continue;
+
+    let bound = std::cell::Cell::new(200_000i64);
+    let mut consider = |result: Result<Candidate, String>| {
+        let c = match result {
+            Ok(c) => c,
+            Err(e) => {
+                reason = e;
+                return;
             }
-            let c = match emit(
-                &factory.name,
-                &demand,
-                &shape,
-                &clean,
-                &inputs,
-                &outputs,
-                fit,
-            ) {
-                Ok(c) => c,
-                Err(e) => {
-                    reason = e;
+        };
+        if best
+            .as_ref()
+            .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
+        {
+            return;
+        }
+        if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
+            reason = "进出带未满足最少接口要求".into();
+            return;
+        }
+        let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
+        if !v.passed {
+            reason = format!("紧凑布局未通过校验 {v:?}");
+            return;
+        }
+
+        bound.set(c.layout.area());
+        best = Some((c, v));
+    };
+    if demand.fluids.is_empty() {
+        pack::search(&demand, &parts, |shape| {
+            let area = |width| i64::from(width) * i64::from(shape.height);
+            if area(shape.width) > bound.get() {
+                return;
+            }
+            let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+            let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+                return;
+            };
+            if area(inputs.width + outputs.width) > bound.get() {
+                return;
+            }
+            let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+            let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+            for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+                if area(fit.width) > bound.get() {
                     continue;
                 }
-            };
-            if best
-                .as_ref()
-                .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
-            {
-                continue;
+
+                consider(emit(
+                    &factory.name,
+                    &demand,
+                    &shape,
+                    &clean,
+                    &inputs,
+                    &outputs,
+                    fit,
+                ));
             }
-            if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
-                reason = "进出带未满足最少接口要求".into();
-                continue;
-            }
-            let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
-            if !v.passed {
-                reason = format!("紧凑布局未通过校验 {v:?}");
-                continue;
-            }
-            best = Some((c, v));
-        }
-    });
+        });
+    }
+    faces::search(&factory.name, &demand, &parts, store, &bound, &mut consider);
     let (
         Candidate {
             mut blueprint,
@@ -353,6 +446,8 @@ mod tests {
         ];
         let outputs = vec![("automation-science-pack".into(), 2.5)];
         let demand = Demand {
+            fluids: vec![],
+            temperatures: Default::default(),
             nodes: vec![demand::Node {
                 recipe: "automation-science-pack".into(),
                 recipe_quality: "normal".into(),
@@ -363,6 +458,7 @@ mod tests {
                 exact_machines: 10.,
                 machine_count: 10,
                 machine_modules: Vec::new(),
+                fluid_inputs: vec![],
                 inputs: inputs.clone(),
                 outputs: outputs.clone(),
             }],

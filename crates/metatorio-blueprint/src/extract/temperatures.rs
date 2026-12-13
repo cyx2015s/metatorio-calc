@@ -16,7 +16,7 @@ fn intersection([a, b]: [i32; 2], [c, d]: [i32; 2]) -> Option<[i32; 2]> {
 }
 
 impl Temperatures {
-    pub(super) fn require(&mut self, name: &str, range: [i32; 2]) -> Result<(), ExtractError> {
+    pub(crate) fn require(&mut self, name: &str, range: [i32; 2]) -> Result<(), ExtractError> {
         let current = self.0.entry(name.to_owned()).or_insert(range);
         *current = intersection(*current, range).ok_or_else(|| {
             ExtractError::Temperature(format!(
@@ -26,7 +26,7 @@ impl Temperatures {
         Ok(())
     }
 
-    pub(super) fn finish(
+    pub(crate) fn finish(
         mut self,
         factory: &FactoryDocument,
         balances: &[FlowBalance],

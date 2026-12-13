@@ -21,6 +21,8 @@ pub(super) struct Demand {
     /// Producers precede consumers. No assumption about physical adjacency.
     pub nodes: Vec<Node>,
     pub inputs: Ports,
+    pub fluids: Ports,
+    pub temperatures: BTreeMap<String, [i32; 2]>,
     pub outputs: Ports,
 }
 
@@ -36,6 +38,8 @@ pub(super) struct Node {
     pub machine_count: usize,
     pub machine_modules: Vec<(String, String)>,
     pub inputs: Ports,
+    /// In recipe order, for fluidbox fallback when there is no explicit index.
+    pub fluid_inputs: Ports,
     pub outputs: Ports,
 }
 
@@ -59,14 +63,20 @@ impl Node {
             is_spoil_buffer: false,
             beacon: None,
             catalyst_items: vec![],
-            fluid_inputs: vec![],
+            fluid_inputs: self.fluid_inputs.clone(),
             fluid_outputs: vec![],
         }
     }
 }
 
-fn items(flow: Flow, factor: f64, meta: &FluidPortRegistry) -> Result<Ports, String> {
-    let mut ports = Vec::new();
+fn ports(
+    flow: Flow,
+    factor: f64,
+    meta: &FluidPortRegistry,
+    temperatures: &mut Temperatures,
+) -> Result<(Ports, Ports), String> {
+    let mut items = Vec::new();
+    let mut fluids = Vec::new();
     for (var, rate) in flow {
         if rate == 0.0 {
             continue;
@@ -78,13 +88,23 @@ fn items(flow: Flow, factor: f64, meta: &FluidPortRegistry) -> Result<Ports, Str
                 if !amount.is_finite() || amount <= 0.0 || meta.spoil_ticks(&id.id).is_some() {
                     return Err(format!("物料 {} 易腐或速率无效", id.id));
                 }
-                ports.push((item_bus_key(&id), amount));
+                items.push((item_bus_key(&id), amount));
+            }
+            DualVar::Fluid { name, temperature } if factor < 0. => {
+                let amount = rate * factor;
+                if !amount.is_finite() || amount <= 0. {
+                    return Err(format!("流体 {name} 的输入速率无效"));
+                }
+                temperatures
+                    .require(&name, temperature)
+                    .map_err(|e| e.to_string())?;
+                fluids.push((name, amount));
             }
             _ => return Err(format!("暂不支持非物品接口 {var:?}")),
         }
     }
-    ports.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(ports)
+    items.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok((items, fluids))
 }
 
 #[derive(Default)]
@@ -170,6 +190,8 @@ pub(super) fn extract(
     let ctx = Context::new(store, game);
     let by_id: BTreeMap<_, _> = factory.mechanics.iter().map(|m| (m.id, m)).collect();
     let mut nodes = Vec::new();
+    let mut fluids = BTreeMap::<String, f64>::new();
+    let mut temperatures = Temperatures::default();
     for sol in mechanics {
         if sol.is_virtual || sol.amount == 0.0 {
             continue;
@@ -210,10 +232,25 @@ pub(super) fn extract(
         }
         let (ingredients, products) =
             recipe_port_flows(rm, &ctx).ok_or_else(|| format!("无法展开配方 {recipe}"))?;
-        let inputs = items(ingredients, -sol.amount, meta)?;
-        let outputs = items(products, sol.amount, meta)?;
-        if inputs.is_empty() || outputs.len() != 1 {
+        let (inputs, fluid_inputs) = ports(ingredients, -sol.amount, meta, &mut temperatures)?;
+        let (outputs, _) = ports(products, sol.amount, meta, &mut temperatures)?;
+        if (inputs.is_empty() && fluid_inputs.is_empty()) || outputs.len() != 1 {
             return Err(format!("配方 {recipe} 缺少输入或有多种产物品质"));
+        }
+        for (index, (name, rate)) in fluid_inputs.iter().enumerate() {
+            if meta
+                .input_port_for_recipe(machine, recipe, name, index)
+                .is_none()
+            {
+                return Err(format!(
+                    "设备 {machine} 找不到配方 {recipe} 的 {name} 输入口"
+                ));
+            }
+            let total = fluids.entry(name.clone()).or_default();
+            *total += rate;
+            if !total.is_finite() {
+                return Err(format!("流体 {name} 的汇总速率无效"));
+            }
         }
         nodes.push(Node {
             recipe: recipe.clone(),
@@ -232,6 +269,7 @@ pub(super) fn extract(
                 .map(|m| (m.id.clone(), m.quality.clone()))
                 .collect(),
             inputs,
+            fluid_inputs,
             outputs,
         });
     }
@@ -256,12 +294,10 @@ pub(super) fn extract(
     // Keep the same boundary semantics for explicit and expression targets.
     // A surplus or re-export needs its own physical routing strategy.
     if !factory.targets.is_empty() || !factory.target_expressions.is_empty() {
-        let expected = targets::exports(factory, flows, &mut Temperatures::default(), |var| {
-            if let DualVar::Item(id) = var {
-                balances.get(&item_bus_key(id)).map(Balance::net)
-            } else {
-                None
-            }
+        let expected = targets::exports(factory, flows, &mut temperatures, |var| match var {
+            DualVar::Item(id) => balances.get(&item_bus_key(id)).map(Balance::net),
+            DualVar::Fluid { name, .. } => fluids.get(name).map(|rate| -rate),
+            _ => None,
         })
         .map_err(|e| e.to_string())?;
         if expected.len() != outputs.len()
@@ -275,38 +311,48 @@ pub(super) fn extract(
         }
         outputs = expected;
     }
+    let temperatures = temperatures
+        .finish(factory, flows, &fluids)
+        .map_err(|e| e.to_string())?;
     Ok(Demand {
         nodes,
         inputs,
+        fluids: fluids.into_iter().collect(),
+        temperatures,
         outputs,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::dense) mod tests {
     use super::*;
     use metatorio_core::{IdWithQuality, RecipeMechanic};
     use metatorio_runtime::{
-        document::{FlowTarget, MechanicEntry},
+        document::{ExternalInput, FlowTarget, MechanicEntry},
         solve::MechanicSolution,
     };
 
-    #[test]
-    fn unsplit_chain_preserves_gross_flows_and_checks_target_balance() {
-        let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/data-raw-dump.json");
-        let raw = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
-        let store = PrototypeStore::load(&raw).unwrap();
-        let meta = FluidPortRegistry::from_raw_dump(&raw);
+    pub(in crate::dense) static DATA: std::sync::LazyLock<(PrototypeStore, FluidPortRegistry)> =
+        std::sync::LazyLock::new(|| {
+            let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/data-raw-dump.json");
+            let raw = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
+            let store = PrototypeStore::load(&raw).unwrap();
+            let meta = FluidPortRegistry::from_raw_dump(&raw);
+            (store, meta)
+        });
+
+    pub(in crate::dense) fn scenario(
+        machine: &str,
+        recipes: &[(&str, f64)],
+    ) -> (FactoryDocument, SolveStatus) {
         let mut factory = FactoryDocument::default();
         let mut mechanics = vec![];
-        // Deliberately solve out of order. 90 cables/s should not be split by
-        // any assumptions about belt tiers or which face of a belt is used.
-        for (recipe, count) in [("electronic-circuit", 12.), ("copper-cable", 18.)] {
+        for &(recipe, count) in recipes {
             let mut entry = MechanicEntry::default();
             entry.id.0 = mechanics.len() as u64 + 1;
             entry.mechanic = Mechanic::Recipe(RecipeMechanic {
-                machine: IdWithQuality::new("assembling-machine-3", "normal"),
+                machine: IdWithQuality::new(machine, "normal"),
                 recipe: IdWithQuality::new(recipe, "normal"),
                 ..Default::default()
             });
@@ -320,18 +366,71 @@ mod tests {
             });
             factory.mechanics.push(entry);
         }
+        (
+            factory,
+            SolveStatus::Solved {
+                mechanics,
+                cost: 0.,
+                flows: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn fluid_inputs_preserve_port_order_and_merge_at_the_factory_boundary() {
+        let (store, meta) = &*DATA;
+        let (mut factory, status) =
+            scenario("chemical-plant", &[("sulfur", 2.), ("plastic-bar", 1.5)]);
+        let water = |temperature| DualVar::Fluid {
+            name: "water".into(),
+            temperature,
+        };
+        factory.external_inputs.push(ExternalInput {
+            flow: water([20, 25]),
+            ..Default::default()
+        });
+        let solve = |f: &FactoryDocument| extract(f, &status, store, meta, &GameState::default());
+        let demand = solve(&factory).unwrap();
+        let sulfur = &demand.nodes[0];
+        assert!(sulfur.inputs.is_empty());
+        assert_eq!(
+            sulfur.fluid_inputs,
+            [("water".into(), 60.), ("petroleum-gas".into(), 60.)]
+        );
+        assert_eq!(sulfur.branch(0).fluid_inputs, sulfur.fluid_inputs);
+        assert_eq!(
+            demand.fluids,
+            [("petroleum-gas".into(), 90.), ("water".into(), 60.)]
+        );
+        assert_eq!(demand.inputs, [("coal".into(), 1.5)]);
+        assert_eq!(demand.temperatures["water"], [20, 25]);
+        factory.external_inputs[0].flow = water([150, 160]);
+        assert!(solve(&factory).is_err());
+    }
+
+    #[test]
+    fn fluid_products_still_need_another_layout_strategy() {
+        let (store, meta) = &*DATA;
+        let (factory, status) = scenario("chemical-plant", &[("sulfuric-acid", 1.)]);
+        assert!(extract(&factory, &status, store, meta, &GameState::default()).is_err());
+    }
+
+    #[test]
+    fn unsplit_chain_preserves_gross_flows_and_checks_target_balance() {
+        let (store, meta) = &*DATA;
+        // Deliberately solve out of order. 90 cables/s should not be split by
+        // any assumptions about belt tiers or which face of a belt is used.
+        let (mut factory, status) = scenario(
+            "assembling-machine-3",
+            &[("electronic-circuit", 12.), ("copper-cable", 18.)],
+        );
         factory.targets.push(FlowTarget {
             flow: DualVar::Item(IdWithQuality::new("electronic-circuit", "normal")),
             amount: 30.,
             ..Default::default()
         });
-        let status = SolveStatus::Solved {
-            mechanics,
-            cost: 0.,
-            flows: vec![],
-        };
         let extract_doc =
-            |f: &FactoryDocument| extract(f, &status, &store, &meta, &GameState::default());
+            |f: &FactoryDocument| extract(f, &status, store, meta, &GameState::default());
         let demand = extract_doc(&factory).unwrap();
         assert_eq!(demand.nodes.len(), 2);
         assert_eq!(demand.nodes[0].outputs, [("copper-cable".into(), 90.)]);
