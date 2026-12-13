@@ -2723,6 +2723,7 @@ dependencies = [
  "metatorio-data",
  "metatorio-runtime",
  "metatorio-solver",
+ "rayon",
  "serde",
  "serde_json",
 ]

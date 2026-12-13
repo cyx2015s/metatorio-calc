@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::Direction;
 
+mod assignment;
+use assignment::RecipeFluid;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FluidPortKind {
     Input,
@@ -40,38 +43,152 @@ struct InserterSpec {
     reach: i32,
     rotation: f64,
     extension: f64,
+    bulk: bool,
+    use_tech: bool,
+    bonus: u32,
+    max_stack: u32,
+    filters: usize,
+}
+
+/// For imports there is no BusPlan or typed PrototypeStore. Keep the
+/// crafting-machine facts required to check pickup tiles and power even
+/// for machines without fluid boxes and machines with mod-defined names.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CraftingEntity {
+    pub size: Option<(i32, i32)>,
+    pub electric: Option<bool>,
+    pub wire_reach: Option<f64>,
+}
+
+impl CraftingEntity {
+    fn from_raw(proto: &serde_json::Value) -> Self {
+        let bounds = &proto["collision_box"];
+        let size = (|| {
+            let lo = crate::catalog::parse_vec2(bounds.get(0).or_else(|| bounds.get("left_top"))?)?;
+            let hi =
+                crate::catalog::parse_vec2(bounds.get(1).or_else(|| bounds.get("right_bottom"))?)?;
+            let (w, h) = ((hi.0 - lo.0).ceil(), (hi.1 - lo.1).ceil());
+            (w > 0. && h > 0. && w <= 256. && h <= 256.).then_some((w as i32, h as i32))
+        })();
+        Self {
+            size,
+            electric: proto["energy_source"]["type"]
+                .as_str()
+                .map(|kind| kind == "electric"),
+            wire_reach: wire_reach(proto),
+        }
+    }
+}
+
+fn wire_reach(proto: &serde_json::Value) -> Option<f64> {
+    proto.get("circuit_connector").filter(|c| !c.is_null())?;
+    proto
+        .get("circuit_wire_max_distance")?
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.)
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
+    crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
+    // A modded fluid box may have more than one physical connection. Recipe
+    // indices count boxes (per direction), not those individual connections.
+    port_boxes: HashMap<String, Vec<usize>>,
     inserters: Option<std::collections::BTreeMap<String, InserterSpec>>,
     underground_pipe_span: Option<i32>,
     pipeline_extent: Option<i32>,
+    pump_capacity: Option<f64>,
+    /// Usable circuit range and fluid volume of an ordinary pipe.
+    pub(crate) pipe_sensor: Option<(f64, f64)>,
     recycler_drop_offset: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
     spoil_ticks: HashMap<String, u64>,
+    spoil_results: HashMap<String, String>,
+    cleanup_chest: bool,
+    /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
+    pub(crate) clock_lane_rates: HashMap<String, f64>,
     recipe_catalysts: HashMap<String, Vec<String>>,
     recipe_fluid_catalysts: HashMap<String, Vec<String>>,
-    recipe_fluid_in_indices: HashMap<String, HashMap<String, usize>>,
-    recipe_fluid_out_indices: HashMap<String, HashMap<String, usize>>,
+    recipe_fluid_in_indices: HashMap<String, Vec<RecipeFluid>>,
+    recipe_fluid_out_indices: HashMap<String, Vec<RecipeFluid>>,
+}
+
+// Each shared interval tests the same uniform random draw. Intersecting
+// intervals can covary. The extra item is a separate Bernoulli trial even
+// when the main roll fails, as in ItemProduct::normalized_output.
+fn output_distribution(results: &[serde_json::Value]) -> RecipeOutputStats {
+    let mut mean = 0.0;
+    let mut variance = 0.0;
+    let mut shared: Vec<(f64, f64, f64)> = Vec::new();
+    for result in results {
+        if result["type"].as_str().is_some_and(|kind| kind != "item") {
+            continue;
+        }
+        let (amount, spread) = if let Some(n) = result["amount"].as_f64() {
+            (n, 0.0)
+        } else {
+            let low = result["amount_min"].as_f64().unwrap_or(0.0).floor();
+            let high = result["amount_max"]
+                .as_f64()
+                .unwrap_or(low)
+                .floor()
+                .max(low);
+            let width = (high - low + 1.0).max(1.0);
+            ((low + high) * 0.5, (width * width - 1.0) / 12.0)
+        };
+        let extra = result["extra_count_fraction"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let p = result["probability"]
+            .as_f64()
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        let interval = &result["shared_probability"];
+        let lo = interval["min"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+        let hi = interval["max"].as_f64().unwrap_or(1.0).clamp(lo, 1.0);
+        let q = hi - lo;
+        let weight = p * amount;
+        let expected = q * weight;
+        mean += expected + extra;
+        variance +=
+            q * p * (spread + amount * amount) - expected * expected + extra * (1.0 - extra);
+        if q < 1.0 {
+            for &(a, b, w) in &shared {
+                let overlap = (hi.min(b) - lo.max(a)).max(0.0);
+                variance += 2.0 * weight * w * (overlap - q * (b - a));
+            }
+            shared.push((lo, hi, weight));
+        }
+    }
+    RecipeOutputStats {
+        mean_per_craft: mean,
+        var_per_craft: variance.max(0.0),
+    }
 }
 
 impl FluidPortRegistry {
     /// Parse all `fluid_boxes` definitions directly from raw Factorio `data-raw-dump.json`.
     pub fn from_raw_dump(dump: &serde_json::Value) -> Self {
+        let mut crafting = HashMap::new();
         let mut ports = HashMap::new();
+        let mut port_boxes = HashMap::new();
         let categories = ["assembling-machine", "furnace", "boiler", "generator"];
         for cat in categories {
             let Some(table) = dump.get(cat).and_then(|v| v.as_object()) else {
                 continue;
             };
             for (name, proto) in table {
+                if matches!(cat, "assembling-machine" | "furnace") {
+                    crafting.insert(name.clone(), CraftingEntity::from_raw(proto));
+                }
                 let Some(fbs) = proto.get("fluid_boxes").and_then(|v| v.as_array()) else {
                     continue;
                 };
                 let mut list = Vec::new();
-                for fb in fbs {
+                let mut boxes = Vec::new();
+                for (box_idx, fb) in fbs.iter().enumerate() {
                     let prod_type = fb
                         .get("production_type")
                         .and_then(|v| v.as_str())
@@ -107,6 +224,7 @@ impl FluidPortRegistry {
                             None
                         };
                         if let Some(position) = pos {
+                            boxes.push(box_idx);
                             list.push(FluidPortDef {
                                 kind,
                                 position,
@@ -116,6 +234,7 @@ impl FluidPortRegistry {
                     }
                 }
                 if !list.is_empty() {
+                    port_boxes.insert(name.clone(), boxes);
                     ports.insert(name.clone(), list);
                 }
             }
@@ -128,51 +247,13 @@ impl FluidPortRegistry {
                 let Some(results) = rproto.get("results").and_then(|v| v.as_array()) else {
                     continue;
                 };
-                let mut indep_mean = 0.0f64;
-                let mut indep_var = 0.0f64;
-                let mut shared_mean = 0.0f64;
-                let mut shared_second_moment = 0.0f64;
-
-                for res in results {
-                    let rtype = res.get("type").and_then(|v| v.as_str()).unwrap_or("item");
-                    if rtype != "item" {
-                        continue;
-                    }
-                    let (ea, var_a) = if let Some(amt) = res.get("amount").and_then(|v| v.as_f64()) {
-                        (amt, 0.0)
-                    } else {
-                        let lo = res.get("amount_min").and_then(|v| v.as_f64()).unwrap_or(1.0);
-                        let hi = res.get("amount_max").and_then(|v| v.as_f64()).unwrap_or(lo);
-                        let m = 0.5 * (lo + hi);
-                        let n = (hi - lo + 1.0).max(1.0);
-                        let v = (n * n - 1.0) / 12.0;
-                        (m, v)
-                    };
-                    if let Some(sp) = res.get("shared_probability").and_then(|v| v.as_object()) {
-                        let lo = sp.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let hi = sp.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let p = (hi - lo).clamp(0.0, 1.0);
-                        shared_mean += p * ea;
-                        shared_second_moment += p * (var_a + ea * ea);
-                    } else {
-                        let p = res.get("probability").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0);
-                        indep_mean += p * ea;
-                        indep_var += p * var_a + p * (1.0 - p) * ea * ea;
-                    }
-                }
-                let shared_var = (shared_second_moment - shared_mean * shared_mean).max(0.0);
-                recipe_stats.insert(
-                    rname.clone(),
-                    RecipeOutputStats {
-                        mean_per_craft: indep_mean + shared_mean,
-                        var_per_craft: indep_var + shared_var,
-                    },
-                );
+                recipe_stats.insert(rname.clone(), output_distribution(results));
             }
         }
 
         // Parse item `spoil_ticks` (for Gleba spoilage transit minimization!).
         let mut spoil_ticks = HashMap::new();
+        let mut spoil_results = HashMap::new();
         for cat in ["item", "tool", "capsule", "ammo"] {
             if let Some(table) = dump.get(cat).and_then(|v| v.as_object()) {
                 for (iname, iproto) in table {
@@ -180,6 +261,9 @@ impl FluidPortRegistry {
                         && ticks > 0
                     {
                         spoil_ticks.insert(iname.clone(), ticks);
+                        if let Some(result) = iproto["spoil_result"].as_str().filter(|s| !s.is_empty()) {
+                            spoil_results.insert(iname.clone(), result.to_owned());
+                        }
                     }
                 }
             }
@@ -194,8 +278,7 @@ impl FluidPortRegistry {
             for (rname, rproto) in recipes {
                 let mut ing_items = std::collections::HashSet::new();
                 let mut ing_fluids = std::collections::HashSet::new();
-                let mut f_in_map = HashMap::new();
-                let mut f_in_seq = 0usize;
+                let mut f_in_map = Vec::new();
                 if let Some(ings) = rproto.get("ingredients").and_then(|v| v.as_array()) {
                     for ing in ings {
                         let ty = ing.get("type").and_then(|v| v.as_str()).unwrap_or("item");
@@ -204,21 +287,14 @@ impl FluidPortRegistry {
                                 ing_items.insert(n.to_string());
                             } else if ty == "fluid" {
                                 ing_fluids.insert(n.to_string());
-                                let fb_idx = ing
-                                    .get("fluidbox_index")
-                                    .and_then(|v| v.as_u64())
-                                    .map(|v| (v as usize).saturating_sub(1))
-                                    .unwrap_or(f_in_seq);
-                                f_in_map.insert(n.to_string(), fb_idx);
-                                f_in_seq += 1;
+                                f_in_map.push(RecipeFluid::parse(n, ing));
                             }
                         }
                     }
                 }
                 let mut cats = Vec::new();
                 let mut f_cats = Vec::new();
-                let mut f_out_map = HashMap::new();
-                let mut f_out_seq = 0usize;
+                let mut f_out_map = Vec::new();
                 if let Some(results) = rproto.get("results").and_then(|v| v.as_array()) {
                     for res in results {
                         let ty = res.get("type").and_then(|v| v.as_str()).unwrap_or("item");
@@ -231,13 +307,7 @@ impl FluidPortRegistry {
                                 if ing_fluids.contains(n) && !f_cats.iter().any(|x| x == n) {
                                     f_cats.push(n.to_string());
                                 }
-                                let fb_idx = res
-                                    .get("fluidbox_index")
-                                    .and_then(|v| v.as_u64())
-                                    .map(|v| (v as usize).saturating_sub(1))
-                                    .unwrap_or(f_out_seq);
-                                f_out_map.insert(n.to_string(), fb_idx);
-                                f_out_seq += 1;
+                                f_out_map.push(RecipeFluid::parse(n, res));
                             }
                         }
                     }
@@ -317,17 +387,53 @@ impl FluidPortRegistry {
                                 reach,
                                 rotation: speed,
                                 extension: p["extension_speed"].as_f64().unwrap_or(0.035),
+                                bulk: p["bulk"].as_bool().unwrap_or(false),
+                                use_tech: p["uses_inserter_stack_size_bonus"].as_bool().unwrap_or(true),
+                                bonus: p["stack_size_bonus"].as_u64().unwrap_or(0) as u32,
+                                filters: p["filter_count"].as_u64().unwrap_or(0) as usize,
+                                max_stack: p["max_belt_stack_size"].as_u64().unwrap_or(1) as u32,
                             },
                         ))
                     })
                     .collect()
             });
+        let mut clock_lane_rates = HashMap::new();
+        if let Some(c) = dump.pointer("/arithmetic-combinator/arithmetic-combinator")
+            && CraftingEntity::from_raw(c).size == Some((1, 2))
+            && c["energy_source"]["type"] == "electric"
+            && c["circuit_wire_max_distance"]
+                .as_f64()
+                .is_some_and(|n| n >= 9.)
+            && dump.pointer("/virtual-signal/signal-T").is_some()
+            && let Some(belts) = dump.get("transport-belt").and_then(|d| d.as_object())
+        {
+            for (key, b) in belts {
+                if b["circuit_wire_max_distance"]
+                    .as_f64()
+                    .is_some_and(|n| n >= 9.)
+                    && let Some(speed) = b["speed"].as_f64().filter(|s| *s > 0.)
+                {
+                    clock_lane_rates.insert(key.clone(), speed * 60. * 4.);
+                }
+            }
+        }
         Self {
+            clock_lane_rates,
             inserters: Some(inserters.unwrap_or_default()),
+            pipe_sensor:dump.pointer("/pipe/pipe").and_then(|pipe|{
+                let volume=pipe["fluid_box"]["volume"].as_f64().filter(|v| v.is_finite() && *v>1.)?;
+                Some((wire_reach(pipe)?,volume))
+            }),
+            pump_capacity: dump
+                .pointer("/pump/pump/pumping_speed")
+                .and_then(|v| v.as_f64())
+                .map(|per_tick| per_tick * 60.0)
+                .filter(|c| c.is_finite() && *c > 0.),
             pipeline_extent: dump
                 .pointer("/utility-constants/default/default_pipeline_extent")
                 .and_then(|v| v.as_i64())
-                .and_then(|n| i32::try_from(n).ok()),
+                .and_then(|n| i32::try_from(n).ok())
+                .filter(|&n| n > 0),
             underground_pipe_span: dump
                 .pointer("/pipe-to-ground/pipe-to-ground/fluid_box/pipe_connections")
                 .and_then(|v| v.as_array())
@@ -338,14 +444,22 @@ impl FluidPortRegistry {
             recycler_drop_offset: dump
                 .pointer("/furnace/recycler/vector_to_place_result")
                 .and_then(|v| Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))),
+            crafting,
             ports,
+            port_boxes,
             recipe_stats,
             spoil_ticks,
+            spoil_results,
+            cleanup_chest: dump.pointer("/container/steel-chest").is_some(),
             recipe_catalysts,
             recipe_fluid_catalysts,
             recipe_fluid_in_indices,
             recipe_fluid_out_indices,
         }
+    }
+
+    pub(crate) fn crafting_entity(&self, name: &str) -> Option<CraftingEntity> {
+        self.crafting.get(name).copied()
     }
 
     pub(crate) fn inserter_reach(&self, name: &str) -> Option<i32> {
@@ -389,6 +503,11 @@ impl FluidPortRegistry {
                 .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
                 .map(|item| item.place_result.as_str())
                 .collect();
+            let clock="arithmetic-combinator";
+            if !placeable.contains(clock) || (store.entity(clock).is_some() && !access.is_accessible(
+                &metatorio_core::accessibility::Accessible::Entity(clock.to_owned()))) {
+                self.clock_lane_rates.clear();
+            }
             catalog.retain(|name, _| {
                 placeable.contains(name.as_str())
                     && (store.entity(name).is_none()
@@ -408,13 +527,40 @@ impl FluidPortRegistry {
         (2..=width).find_map(|n| self.arm(n, preferred).map(|name| (name, n)))
     }
 
-    // Base hand size of one. Budget two half-turns, a tile of extension travel
-    // and time to acquire an item on a moving belt; no capacity research assumed.
-    pub(crate) fn arm_rate(&self, name: &str) -> f64 {
+    pub(crate) fn arm_rate(&self, name: &str, tech: crate::TechBonuses) -> f64 {
+        self.arm_rate_with_limit(name, tech, None)
+    }
+
+    pub(crate) fn arm_rate_with_limit(
+        &self,
+        name: &str,
+        tech: crate::TechBonuses,
+        limit: Option<u32>,
+    ) -> f64 {
         let spec = self.inserters.as_ref().and_then(|c| c.get(name));
-        let rotation = spec.map_or(0.02, |s| s.rotation);
-        let extension = spec.map_or(0.05, |s| s.extension).max(1e-6);
-        60.0 / (2.0 * (0.5 / rotation).ceil() + (1.0 / extension).ceil() + 8.0)
+        let hand = spec.map_or(1, |s| tech.hand(s.bonus, s.bulk, s.use_tech));
+        let hand = hand.min(limit.filter(|n| *n > 0).unwrap_or(hand));
+        crate::catalog::arm_throughput(
+            spec.map_or(0.02, |s| s.rotation),
+            spec.map_or(0.05, |s| s.extension),
+            hand,
+        )
+    }
+
+    pub(crate) fn arm_stack_limit(&self, name: &str) -> u32 {
+        self.inserters
+            .as_ref()
+            .and_then(|c| c.get(name))
+            .filter(|s| s.reach == 1)
+            .map_or(1, |s| s.max_stack)
+    }
+
+    pub(crate) fn available_pump_capacity(&self) -> Option<f64> {
+        self.pump_capacity
+    }
+
+    pub(crate) fn pump_capacity(&self) -> f64 {
+        self.pump_capacity.unwrap_or(1200.)
     }
 
     pub fn pipeline_extent(&self) -> i32 {
@@ -437,6 +583,14 @@ impl FluidPortRegistry {
         self.ports.get(entity_name).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    pub(crate) fn box_for_port(&self, entity: &str, index: usize) -> usize {
+        self.port_boxes
+            .get(entity)
+            .and_then(|v| v.get(index))
+            .copied()
+            .unwrap_or(index)
+    }
+
     pub fn input_ports(&self, entity_name: &str) -> Vec<&FluidPortDef> {
         self.ports_for(entity_name)
             .iter()
@@ -449,8 +603,55 @@ impl FluidPortRegistry {
         self.recipe_stats.get(recipe).copied()
     }
 
+    pub(crate) fn can_filter(&self, name: &str) -> bool {
+        self.inserters
+            .as_ref()
+            .and_then(|arms| arms.get(name))
+            .is_some_and(|a| a.filters > 0)
+    }
+
+    pub(crate) fn cleanup_arm(&self, filters: usize) -> Option<&str> {
+        if !self.cleanup_chest || filters == 0 {
+            return None;
+        }
+        self.inserters
+            .as_ref()?
+            .iter()
+            .filter(|(_, arm)| arm.reach == 1 && arm.filters >= filters && arm.max_stack == 1)
+            .max_by_key(|(name, arm)| (arm.bulk, (arm.rotation * 1e6) as u64, *name))
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// For a small discretionary draw, choose the slowest single-item arm
+    /// able to cycle at the requested rate. Avoids filling a side process
+    /// at the expense of a biological loop sharing its input.
+    pub(crate) fn metering_arm(&self, rate: f64) -> Option<&str> {
+        self.inserters
+            .as_ref()?
+            .iter()
+            .filter(|(_, a)| a.reach == 1 && !a.bulk && a.max_stack == 1)
+            .filter_map(|(name, a)| {
+                let turns = 2.0 * (0.5 / a.rotation).ceil();
+                let cycle = turns.max((1.0 / a.extension).ceil());
+                let per_sec = 60.0 / cycle;
+                (per_sec + 1e-9 >= rate).then_some((name, per_sec))
+            })
+            .min_by(|(n, a), (m, b)| a.total_cmp(b).then(n.cmp(m)))
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn spoil_result(&self, item: &str) -> Option<&str> {
+        self.spoil_results
+            .get(item.split('@').next()?)
+            .map(String::as_str)
+    }
+
+    pub(crate) fn spoils_without_item(&self, item: &str) -> bool {
+        self.spoil_ticks(item).is_some() && self.spoil_result(item).is_none()
+    }
+
     pub fn spoil_ticks(&self, item: &str) -> Option<u64> {
-        self.spoil_ticks.get(item).copied()
+        self.spoil_ticks.get(item.split('@').next()?).copied()
     }
 
     pub fn recipe_catalysts(&self, recipe: &str) -> &[String] {
@@ -470,13 +671,11 @@ impl FluidPortRegistry {
         fluid: &str,
         fallback_idx: usize,
     ) -> Option<&FluidPortDef> {
-        let ports = self.input_ports(entity);
-        let idx = self
-            .recipe_fluid_in_indices
-            .get(recipe)
-            .and_then(|m| m.get(fluid).copied())
-            .unwrap_or(fallback_idx);
-        ports.get(idx).copied().or_else(|| ports.get(fallback_idx).copied())
+        let index = self
+            .recipe_ports(entity, recipe, fluid, FluidPortKind::Input, fallback_idx)
+            .into_iter()
+            .next()?;
+        self.ports_for(entity).get(index)
     }
 
     /// Resolve exact output `FluidPortDef` honoring Factorio 2.0/2.1 `fluidbox_index`
@@ -488,13 +687,11 @@ impl FluidPortRegistry {
         fluid: &str,
         fallback_idx: usize,
     ) -> Option<&FluidPortDef> {
-        let ports = self.output_ports(entity);
-        let idx = self
-            .recipe_fluid_out_indices
-            .get(recipe)
-            .and_then(|m| m.get(fluid).copied())
-            .unwrap_or(fallback_idx);
-        ports.get(idx).copied().or_else(|| ports.get(fallback_idx).copied())
+        let index = self
+            .recipe_ports(entity, recipe, fluid, FluidPortKind::Output, fallback_idx)
+            .into_iter()
+            .next()?;
+        self.ports_for(entity).get(index)
     }
 
     pub fn output_ports(&self, entity_name: &str) -> Vec<&FluidPortDef> {
@@ -583,4 +780,28 @@ pub fn external_pipe_tile_mirrored(
     let tx = (wx - 0.5).round() as i32;
     let ty = (wy - 0.5).round() as i32;
     ((tx, ty), out_dir)
+}
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::output_distribution;
+    use serde_json::json;
+
+    #[test]
+    fn fractional_products_and_shared_intervals_contribute_to_belt_load() {
+        let coin = json!({"amount":0,"extra_count_fraction":0.5});
+        let stats = output_distribution(&[coin.clone(), coin, json!({"amount":1})]);
+        assert_eq!((stats.mean_per_craft, stats.var_per_craft), (2.0, 0.5));
+        let extra = json!({"amount":2,"probability":0.5,"extra_count_fraction":0.5});
+        let stats = output_distribution(&[extra]);
+        assert_eq!((stats.mean_per_craft, stats.var_per_craft), (1.5, 1.25));
+        let a = json!({"amount":1,"shared_probability":{"min":0.0,"max":0.5}});
+        let b = json!({"amount":1,"shared_probability":{"min":0.5,"max":1.0}});
+        let exclusive = output_distribution(&[a.clone(), b]);
+        assert_eq!(
+            (exclusive.mean_per_craft, exclusive.var_per_craft),
+            (1.0, 0.0)
+        );
+        assert_eq!(output_distribution(&[a.clone(), a]).var_per_craft, 1.0);
+    }
 }

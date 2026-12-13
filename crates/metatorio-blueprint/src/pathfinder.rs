@@ -13,8 +13,10 @@
 use std::cmp::Ordering;
 #[cfg(test)]
 use std::collections::{BinaryHeap, HashSet};
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 use crate::belt_routing::BeltPort;
 pub(crate) use crate::belt_routing::{RouteStep, RoutedNet};
 use crate::bus_fabric::BeltSpec;
@@ -48,16 +50,8 @@ fn axis_of(d: Direction) -> usize {
     }
 }
 
-pub(crate) fn crossing_contacts_pub(
-    routes: &[Option<RoutedNet>],
-    nets: &[ChannelNet],
-    grid: &GridBuilder,
-    spec: &BeltSpec,
-) -> Vec<(usize, Option<usize>, (i32, i32))> {
-    crossing_contacts(routes, nets, grid, spec)
-}
-
-fn crossing_contacts(
+#[cfg(test)]
+pub(crate) fn crossing_contacts(
     routes: &[Option<RoutedNet>],
     nets: &[ChannelNet],
     grid: &GridBuilder,

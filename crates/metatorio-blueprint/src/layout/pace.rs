@@ -1,0 +1,388 @@
+//! Smooth random recovery yields with a short queue on the actual export belt.
+//! A pair of arithmetic combinators forms a bounded counter. The modulo
+//! output drives the final belt and feeds back to the increment input.
+//! Each step takes two ticks. No item is created, sampled or discarded here.
+use super::{
+    Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, GridBuilder, LayoutOptions,
+    LayoutReport,
+};
+use crate::schema::{WIRE_CONNECTOR_CIRCUIT_RED as INPUT, WIRE_CONNECTOR_POLE_COPPER};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+
+const OUTPUT: u32 = 3;
+const CLOCK: &str = "arithmetic-combinator";
+const WIRE_REACH: f64 = 9.;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PacedOutput {
+    pub item: String,
+    pub rate_per_sec: f64,
+    pub gate: u32,
+    pub increment: u32,
+    pub remainder: u32,
+    pub open_ticks: u32,
+    pub cycle_ticks: u32,
+}
+
+// Only use a duty cycle that represents the requested rate exactly.
+// The belt itself is the buffer. It moves a whole number of ticks per
+// cycle, so prefer the shortest period and small release batches.
+fn schedule(rate: f64, lane: f64) -> Option<(u32, u32)> {
+    if !rate.is_finite() || !lane.is_finite() || rate <= 0. || rate > lane * 0.5 {
+        return None;
+    }
+    for open in 1..=16 {
+        let period = (f64::from(open) * lane / rate).round();
+        if period > 1800. {
+            break;
+        }
+        if (rate * period - f64::from(open) * lane).abs() <= 1e-8 {
+            return Some((2 * open, 2 * period as u32));
+        }
+    }
+    None
+}
+
+fn clock(op: &str, operand: u32) -> Value {
+    let signal = json!({"type":"virtual","name":"signal-T"});
+    json!({"arithmetic_conditions":{
+        "first_signal":signal,"operation":op,"second_constant":operand,"output_signal":signal
+    }})
+}
+
+impl PacedOutput {
+    fn condition(&self) -> Value {
+        json!({"circuit_enabled":true,"circuit_condition":{
+            "first_signal":{"type":"virtual","name":"signal-T"},
+            "comparator":"<","constant":self.open_ticks/2
+        }})
+    }
+    fn wires(&self) -> [[u32; 4]; 3] {
+        [
+            [self.increment, OUTPUT, self.remainder, INPUT],
+            [self.remainder, OUTPUT, self.increment, INPUT],
+            [self.remainder, OUTPUT, self.gate, INPUT],
+        ]
+    }
+
+    pub(crate) fn verify(
+        &self,
+        bp: &Blueprint,
+        indices: &HashMap<u32, usize>,
+        layout: &LayoutReport,
+        options: &LayoutOptions,
+    ) -> bool {
+        let connected = |id| [self.gate, self.increment, self.remainder].contains(&id);
+        let Some(gate) = indices.get(&self.gate).map(|&i| &bp.entities[i]) else {
+            return false;
+        };
+        let belt = options.effective_belt_spec();
+        let lane = crate::belt_lanes::lane_capacity(
+            belt.items_per_sec / options.belt_stack_size.max(1) as f64,
+        );
+        if gate.name != belt.belt_name
+            || gate.control_behavior.as_ref() != Some(&self.condition())
+            || schedule(self.rate_per_sec, lane) != Some((self.open_ticks, self.cycle_ticks))
+            || !layout.bus_item_lanes.iter().any(|t| {
+                t.item == self.item
+                    && !t.is_overflow
+                    && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
+                    && t.path.last().copied().unwrap_or((t.x_end, t.y)) == tile(gate)
+            })
+        {
+            return false;
+        }
+        let valid = |id, op: &str, n| {
+            indices.get(&id).is_some_and(|&i| {
+                let e = &bp.entities[i];
+                e.name == CLOCK
+                    && e.direction == Some(Direction::East.as_u8())
+                    && e.control_behavior.as_ref() == Some(&clock(op, n))
+            })
+        };
+        if !valid(self.increment, "+", 1) || !valid(self.remainder, "%", self.cycle_ticks / 2) {
+            return false;
+        }
+        let canonical = |[a, p, b, q]: [u32; 4]| {
+            if (a, p) < (b, q) {
+                [a, p, b, q]
+            } else {
+                [b, q, a, p]
+            }
+        };
+        let mut wanted: BTreeSet<_> = self.wires().into_iter().map(canonical).collect();
+        for &w in &bp.wires {
+            if !connected(w[0]) && !connected(w[2]) {
+                continue;
+            }
+            if !wanted.remove(&canonical(w)) {
+                return false;
+            }
+            let a = &bp.entities[indices[&w[0]]].position;
+            let b = &bp.entities[indices[&w[2]]].position;
+            if (a.x - b.x).hypot(a.y - b.y) > WIRE_REACH {
+                return false;
+            }
+        }
+        wanted.is_empty()
+    }
+}
+
+fn tile(e: &BlueprintEntity) -> (i32, i32) {
+    (e.position.x.floor() as i32, e.position.y.floor() as i32)
+}
+
+struct Slot {
+    x: i32,
+    y: i32,
+    // If the existing supply area falls short, add one leaf to the
+    // copper tree. No extra backbone and no change in bounding box.
+    post: Option<(i32, i32, u32)>,
+}
+
+fn find_slot(
+    bp: &Blueprint,
+    layout: &LayoutReport,
+    gate: (i32, i32),
+    options: &LayoutOptions,
+    ports: &FluidPortRegistry,
+) -> Option<Slot> {
+    let (x0, y0, x1, y1) = layout.bounding_box;
+    let (gx, gy) = gate;
+    let mut used = std::collections::HashSet::new();
+    let mut poles = Vec::new();
+    let mut degrees = HashMap::<u32, usize>::new();
+    for &[a, p, b, q] in &bp.wires {
+        if p == WIRE_CONNECTOR_POLE_COPPER && q == p {
+            *degrees.entry(a).or_default() += 1;
+            *degrees.entry(b).or_default() += 1;
+        }
+    }
+    for e in &bp.entities {
+        let (ex, ey) = tile(e);
+        if e.name == options.pole_name {
+            poles.push((e.entity_number, ex, ey));
+        }
+        let size = ports
+            .crafting_entity(&e.name)
+            .and_then(|p| p.size)
+            .map(|(w, h)| {
+                if matches!(
+                    e.direction.and_then(Direction::from_u8),
+                    Some(Direction::East | Direction::West)
+                ) {
+                    (h, w)
+                } else {
+                    (w, h)
+                }
+            })
+            .unwrap_or_else(|| crate::verify::entity_size(e));
+        let (x, y, w, h) = crate::verify::top_left(e, size);
+        for tx in x..x + w {
+            for ty in y..y + h {
+                used.insert((tx, ty));
+            }
+        }
+    }
+    let free = |x: i32, y: i32| {
+        (x0..=x1).contains(&x) && (y0..=y1).contains(&y) && !used.contains(&(x, y))
+    };
+    let mut places = Vec::new();
+    for x in gx - 9..=gx + 8 {
+        for y in gy - 10..=gy + 8 {
+            let d2 = (2 * (x - gx) + 1).pow(2) + (2 * (y + 1 - gy)).pow(2);
+            if f64::from(d2) <= 4. * WIRE_REACH.powi(2)
+                && free(x, y)
+                && free(x + 1, y)
+                && free(x, y + 1)
+                && free(x + 1, y + 1)
+            {
+                places.push((d2, x, y));
+            }
+        }
+    }
+    places.sort_unstable();
+    let radius = options.pole_supply_radius;
+    if radius < 1 {
+        return None;
+    }
+    for &(_, x, y) in &places {
+        if poles.iter().any(|&(_, px, py)| {
+            px >= x - radius && px <= x + 1 + radius && py >= y + 1 - radius && py <= y + radius
+        }) {
+            return Some(Slot { x, y, post: None });
+        }
+    }
+    for (_, x, y) in places {
+        for (px, py) in [
+            (x - 1, y),
+            (x + 2, y),
+            (x - 1, y + 1),
+            (x + 2, y + 1),
+            (x, y - 1),
+            (x, y + 2),
+        ] {
+            if !free(px, py) || (radius < 2 && (py < y || py > y + 1)) {
+                continue;
+            }
+            let prior = poles
+                .iter()
+                .filter(|&&(id, _, _)| degrees.get(&id).copied().unwrap_or(0) < 5)
+                .map(|&(id, tx, ty)| ((px - tx).pow(2) + (py - ty).pow(2), id))
+                .min();
+            if let Some((d2, id)) = prior
+                && f64::from(d2) <= options.pole_wire_reach.powi(2)
+            {
+                return Some(Slot {
+                    x,
+                    y,
+                    post: Some((px, py, id)),
+                });
+            }
+        }
+    }
+    None
+}
+
+// Only a terminal, single-sided, unstacked output can be timed from
+// its lane speed. Do not throttle mixed belts, direct drops, feedback,
+// fresh products or independent outputs with different contracts.
+pub(super) fn attach(
+    bp: &mut Blueprint,
+    layout: &mut LayoutReport,
+    plan: &BusPlan,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> Option<()> {
+    let [(key, rate)] = plan.target_outputs.as_slice() else {
+        return None;
+    };
+    if !options.pace_recovery
+        || !plan.cold_start_loops.is_empty()
+        || !plan.bus_opt.lines.is_empty()
+        || !plan.branches.iter().any(|b| {
+            b.is_direct_drop
+                && b.item_outputs.len() > 1
+                && ports
+                    .recipe_output_stats(&b.recipe)
+                    .is_some_and(|s| s.var_per_craft > 1e-9)
+        })
+        || plan.branches.iter().any(|b| {
+            b.item_inputs
+                .iter()
+                .chain(&b.item_outputs)
+                .any(|(k, _)| ports.spoil_ticks(k).is_some())
+                || b.item_inputs.iter().any(|(k, _)| k == key)
+        })
+        || options.pole_size() != (1, 1)
+        || layout.paced_output.is_some()
+    {
+        return None;
+    }
+    let belt = options.effective_belt_spec();
+    let lane_rate = crate::belt_lanes::lane_capacity(
+        belt.items_per_sec / options.belt_stack_size.max(1) as f64,
+    );
+    if (ports.clock_lane_rates.get(&belt.belt_name)? - lane_rate).abs() > 1e-7 {
+        return None;
+    }
+    let (open_ticks, cycle_ticks) = schedule(*rate, lane_rate)?;
+    let mut makers = plan
+        .branches
+        .iter()
+        .filter(|b| b.item_outputs.iter().any(|(k, _)| k == key));
+    let maker = makers.next()?;
+    let row = layout.branch_layouts.get(maker.index)?;
+    if makers.next().is_some()
+        || maker.is_direct_drop
+        || row.is_double_row
+        || maker.item_outputs.len() != 1
+        || (maker.item_outputs[0].1 - rate).abs() > 1e-7
+        || bp.entities.iter().any(|e| {
+            row.contains_machine(e.position.x, e.position.y) && ports.arm_stack_limit(&e.name) > 1
+        })
+    {
+        return None;
+    }
+    let mut lanes = layout.bus_item_lanes.iter().filter(|l| l.item == *key);
+    let lane = lanes.next()?;
+    if lanes.next().is_some() || lane.is_overflow || (lane.rate_per_sec - rate).abs() > 1e-7 {
+        return None;
+    }
+    let point = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
+    let i = bp.entities.iter().position(|e| {
+        e.name == belt.belt_name && tile(e) == point && e.control_behavior.is_none()
+    })?;
+    let gate = bp.entities[i].entity_number;
+    if bp.wires.iter().any(|w| w[0] == gate || w[2] == gate) {
+        return None;
+    }
+    let Slot { x, y, post } = find_slot(bp, layout, point, options, ports)?;
+    // Stage the additions off the production grid. A layout without
+    // room or a suitable electrical connection keeps its free output.
+    let mut patch = GridBuilder::new();
+    patch.next_id = bp
+        .entities
+        .iter()
+        .map(|e| e.entity_number)
+        .max()?
+        .checked_add(1)?;
+    let increment = patch
+        .place_rect(CLOCK, x, y, 2, 1, Some(Direction::East), |e| {
+            e.control_behavior = Some(clock("+", 1))
+        })
+        .ok()?;
+    let remainder = patch
+        .place_rect(CLOCK, x, y + 1, 2, 1, Some(Direction::East), |e| {
+            e.control_behavior = Some(clock("%", cycle_ticks / 2))
+        })
+        .ok()?;
+    let pacing = PacedOutput {
+        item: key.clone(),
+        rate_per_sec: *rate,
+        gate,
+        increment,
+        remainder,
+        open_ticks,
+        cycle_ticks,
+    };
+    if let Some((px, py, neighbor)) = post {
+        let pole = patch.place_pole(&options.pole_name, px, py).ok()?;
+        bp.wires.push([
+            pole,
+            WIRE_CONNECTOR_POLE_COPPER,
+            neighbor,
+            WIRE_CONNECTOR_POLE_COPPER,
+        ]);
+        layout.total_poles += 1;
+    }
+    bp.entities[i].control_behavior = Some(pacing.condition());
+    bp.entities.extend(patch.entities);
+    bp.wires.extend(pacing.wires());
+    bp.description.get_or_insert_default().push_str(&format!(
+        "\n{} output paced at {}/s. Keep both arithmetic combinators powered.",
+        key, rate
+    ));
+    layout.paced_output = Some(pacing);
+    layout.total_wires = bp.wires.len();
+    layout.total_entities = bp.entities.len();
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::schedule;
+
+    #[test]
+    fn short_exact_periods_only() {
+        assert_eq!(schedule(1., 30.), Some((2, 60)));
+        assert_eq!(schedule(2., 30.), Some((2, 30)));
+        assert_eq!(schedule(0.75, 22.5), Some((2, 60)));
+        assert_eq!(schedule(0.9, 30.), Some((6, 200)));
+        assert_eq!(schedule(1., 7.5), Some((4, 30)));
+        for f in [0., f64::NAN, -0.1, 0.001, 2.333_456, 29.] {
+            assert_eq!(schedule(f, 30.), None);
+        }
+    }
+}

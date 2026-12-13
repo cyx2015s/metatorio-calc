@@ -58,7 +58,21 @@ impl<'a> Sheet<'a> {
                 }
             }
         }
+        // Sensors in the middle of a straight return must remain in
+        // the drawing even if the adjacent plain belts can contract.
+        let metered: std::collections::BTreeSet<u32> = r
+            .metered_inputs
+            .iter()
+            .flat_map(|m| {
+                std::iter::once(m.gate)
+                    .chain(m.readers.iter().copied())
+                    .chain(m.outlet.iter().flat_map(|o| o.ids()))
+            })
+            .collect();
         for (&(x, y), &e) in &tiles {
+            if metered.contains(&e.entity_number) {
+                keep[x as usize] = true;
+            }
             let d = dir(e);
             let same = |q: Tile| {
                 tiles
@@ -215,7 +229,7 @@ impl<'a> Sheet<'a> {
 
 // Original bus lanes start at y=0, with their copper backbone at -1. A half
 // turn maps tile y to FOLD_Y-y, leaving separate backbones within wire reach.
-const FOLD_Y: i32 = -4;
+pub(crate) const FOLD_Y: i32 = -4;
 
 struct Placement<'a> {
     // prefix[x] is the column occupied by original tile x, or the next column if removed.
@@ -322,6 +336,7 @@ fn place(
     sheet: &Sheet,
     p: &Placement,
     opt: &LayoutOptions,
+    ports: &FluidPortRegistry,
     mut next_id: u32,
 ) -> (Blueprint, LayoutReport) {
     let mut bp = Blueprint {
@@ -417,7 +432,7 @@ fn place(
     }
     let mut placed = Vec::new();
     let mut pole_positions = HashSet::new();
-    let (pw, ph) = crate::layout::pole_footprint(&opt.pole_name);
+    let (pw, ph) = opt.pole_size();
     let rect_free = |occ: &HashSet<(i32, i32)>, px: i32, py: i32| {
         (0..pw).all(|dx| (0..ph).all(|dy| !occ.contains(&(px + dx, py + dy))))
     };
@@ -462,153 +477,43 @@ fn place(
             bp.entities.push(t);
         }
     }
-    // Ensure every electric consumer remains covered after fold pole nudging (critical for 2x2 substations!).
-    {
-        let r = if pw == 1 {
-            opt.pole_supply_radius as f64 + 0.5
-        } else {
-            opt.pole_supply_radius as f64
-        };
-        let is_electric = |name: &str| {
-            name.starts_with("assembling-machine")
-                || name == "electric-furnace"
-                || name == "chemical-plant"
-                || name == "oil-refinery"
-                || name == "foundry"
-                || name == "electromagnetic-plant"
-                || name == "cryogenic-plant"
-                || name == "centrifuge"
-                || name == "recycler"
-                || name == "beacon"
-                || name == "pump"
-                || name.ends_with("inserter")
-        };
-        let consumers: Vec<(i32, i32, i32, i32)> = bp
+    // The folded rows can leave gaps even when all poles fit. Fill
+    // these first so their poles can also serve as wire relays.
+    if let Some(template) = before.entities.iter().find(|e| e.name == opt.pole_name) {
+        let mut extra =
+            crate::layout::power::missing(&bp.entities, &placed, &sheet.geom, ports, opt, |q| {
+                !occ.contains(&q)
+            });
+        let mut next_id = bp
             .entities
             .iter()
-            .filter(|e| is_electric(&e.name))
-            .map(|e| {
-                let sz = crate::verify::entity_size(e);
-                crate::verify::top_left(e, sz)
-            })
-            .collect();
-        let mut next_cov_id = bp.entities.iter().map(|e| e.entity_number).max().unwrap_or(0) + 1;
-        for (tx, ty, w, h) in consumers {
-            let (ex0, ey0, ex1, ey1) = (tx as f64, ty as f64, (tx + w) as f64, (ty + h) as f64);
-            let covered = placed.iter().any(|&(_, px, py)| {
-                let pcx = px as f64 + pw as f64 / 2.0;
-                let pcy = py as f64 + ph as f64 / 2.0;
-                (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
-            });
-            if covered {
-                continue;
-            }
-            let cx = tx + w / 2;
-            let cy = ty + h / 2;
-            let max_rad = opt.pole_supply_radius + w.max(h) + 2;
-            'find_cov: for rad in 1..=max_rad {
-                for dy in -rad..=rad {
-                    for dx in -rad..=rad {
-                        if dx.abs().max(dy.abs()) != rad {
-                            continue;
-                        }
-                        let px = cx + dx;
-                        let py = cy + dy;
-                        let pcx = px as f64 + pw as f64 / 2.0;
-                        let pcy = py as f64 + ph as f64 / 2.0;
-                        if (pcx - r) < ex1
-                            && (pcx + r) > ex0
-                            && (pcy - r) < ey1
-                            && (pcy + r) > ey0
-                            && rect_free(&occ, px, py)
-                        {
-                            mark_rect(&mut occ, px, py);
-                            pole_positions.insert((px, py));
-                            if let Some(mut pole_ent) = bp.entities.iter().find(|e| e.name == opt.pole_name).cloned() {
-                                let id = next_cov_id;
-                                next_cov_id += 1;
-                                pole_ent.entity_number = id;
-                                pole_ent.position = Position { x: pcx, y: pcy };
-                                placed.push((id, px, py));
-                                bp.entities.push(pole_ent);
-                            }
-                            break 'find_cov;
-                        }
-                    }
+            .map(|e| e.entity_number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        'join: loop {
+            for (px, py) in extra {
+                if !rect_free(&occ, px, py) {
+                    break 'join;
                 }
+                mark_rect(&mut occ, px, py);
+                placed.push((next_id, px, py));
+                let mut pole_ent = template.clone();
+                pole_ent.entity_number = next_id;
+                pole_ent.position = Position {
+                    x: px as f64 + pw as f64 / 2.0,
+                    y: py as f64 + ph as f64 / 2.0,
+                };
+                bp.entities.push(pole_ent);
+                next_id += 1;
             }
-        }
-    }
-    {
-        let reach = opt.pole_wire_reach;
-        let reach_sq = reach * reach + 1e-6;
-        let mut next_id = bp.entities.iter().map(|e| e.entity_number).max().unwrap_or(0) + 1;
-        for _ in 0..64 {
-            let n = placed.len();
-            if n <= 1 { break; }
-            let mut parent: Vec<usize> = (0..n).collect();
-            let find = |p: &mut [usize], mut x: usize| {
-                while p[x] != x { p[x] = p[p[x]]; x = p[x]; }
-                x
-            };
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let dx = (placed[i].1 - placed[j].1) as f64;
-                    let dy = (placed[i].2 - placed[j].2) as f64;
-                    if dx * dx + dy * dy <= reach_sq {
-                        let ri = find(&mut parent, i);
-                        let rj = find(&mut parent, j);
-                        if ri != rj { parent[ri] = rj; }
-                    }
-                }
+            extra =
+                crate::layout::power::bridge(&placed, opt.pole_wire_reach, (pw, ph), |(x, y)| {
+                    rect_free(&occ, x, y)
+                });
+            if extra.is_empty() {
+                break;
             }
-            let mut best: Option<(f64, (i32, i32), (i32, i32))> = None;
-            for i in 0..n {
-                let ri = find(&mut parent, i);
-                for j in (i + 1)..n {
-                    if ri != find(&mut parent, j) {
-                        let dx = (placed[i].1 - placed[j].1) as f64;
-                        let dy = (placed[i].2 - placed[j].2) as f64;
-                        let d2 = dx * dx + dy * dy;
-                        if best.is_none_or(|(bd, _, _)| d2 < bd) {
-                            best = Some((d2, (placed[i].1, placed[i].2), (placed[j].1, placed[j].2)));
-                        }
-                    }
-                }
-            }
-            let Some((d2, a, b)) = best else { break; };
-            let dist = d2.sqrt();
-            let step = (reach - 1.0).max(2.0).min(dist * 0.5);
-            let tx = a.0 + (((b.0 - a.0) as f64) * (step / dist)).round() as i32;
-            let ty = a.1 + (((b.1 - a.1) as f64) * (step / dist)).round() as i32;
-            let mut did = false;
-            's: for rad in 0..=4i32 {
-                for dy in -rad..=rad {
-                    for dx in -rad..=rad {
-                        if dx.abs().max(dy.abs()) != rad { continue; }
-                        let px = tx + dx;
-                        let py = ty + dy;
-                        let da2 = ((px - a.0) as f64).powi(2) + ((py - a.1) as f64).powi(2);
-                        let db2 = ((px - b.0) as f64).powi(2) + ((py - b.1) as f64).powi(2);
-                        if da2 <= reach_sq && db2 < d2 - 1.0 && rect_free(&occ, px, py) {
-                            mark_rect(&mut occ, px, py);
-                            placed.push((next_id, px, py));
-                            if let Some(mut pole_ent) = bp.entities.iter().find(|e| e.name == opt.pole_name).cloned() {
-                                pole_ent.entity_number = next_id;
-                                pole_ent.position = Position {
-                                    x: px as f64 + pw as f64 / 2.0,
-                                    y: py as f64 + ph as f64 / 2.0,
-                                };
-                                bp.entities.push(pole_ent);
-                            }
-                            next_id += 1;
-                            did = true;
-                            break 's;
-                        }
-                    }
-                }
-            }
-            if !did { break; }
         }
     }
     bp.wires = crate::layout::build_pole_mst_wires(&placed, opt.pole_wire_reach);
@@ -622,6 +527,11 @@ fn place(
     );
     for b in &mut report.branch_layouts {
         b.rotated = p.folded && b.x_start >= p.cut;
+        b.machine_rows = b.machine_rows.map(|(lo, hi)| {
+            let a = p.tile((b.x_start, lo)).1;
+            let b = p.tile((b.x_start, hi)).1;
+            (a.min(b), a.max(b))
+        });
         let a = p.tile((b.x_start, 0)).0;
         let z = p.tile((b.x_end, 0)).0;
         b.x_start = a.min(z);
@@ -664,7 +574,7 @@ pub(crate) fn optimize(
     let packing = Packing::new(&sheet, &r, opt, ports);
     let mut bend = candidate(&sheet, &r, opt, None).unwrap();
     bend.packing = Some(&packing);
-    let (local, local_report) = place(&bp, &r, &sheet, &bend, opt, next_id);
+    let (local, local_report) = place(&bp, &r, &sheet, &bend, opt, ports, next_id);
     let valid = compare_topology(&bp, &local, plan, ports, opt).is_ok();
     let mut sources = vec![(&bp, &r, sheet)];
     if valid {
@@ -701,7 +611,7 @@ pub(crate) fn optimize(
             break;
         }
         let (input, source, sheet) = &sources[index];
-        let (compact, mut report) = place(input, source, sheet, &p, opt, next_id);
+        let (compact, mut report) = place(input, source, sheet, &p, opt, ports, next_id);
         let b = report.bounding_box;
         let new_width = b.2 - b.0 + 1;
         let area = i64::from(new_width) * i64::from(b.3 - b.1 + 1);
@@ -717,6 +627,13 @@ pub(crate) fn optimize(
         let Ok(topology) = compare_topology(&bp, &compact, plan, ports, opt) else {
             continue;
         };
+        // A 180-degree fold can put connected machines on opposite
+        // edges of the factory. Connectivity can still be identical
+        // while the merged pipeline is too long to function. Keep
+        // searching, including alternative bends and the straight bus.
+        if topology.max_pipe_extent > ports.pipeline_extent() {
+            continue;
+        }
         let straight_x = |x: i32| sheet.prefix[x.clamp(0, sheet.prefix.len() as i32 - 1) as usize];
         report.compaction = Some(CompactionReport {
             baseline_bounds: old,

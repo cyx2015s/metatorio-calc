@@ -180,6 +180,7 @@ fn main() {
 
     println!("Loading Factorio 2.1 PrototypeStore + exact fluid_boxes registry...");
     let (store, fluid_ports) = load_store_and_ports();
+    let catalog = metatorio_blueprint::LogisticsCatalog::from_store(&store, &fluid_ports, None);
     // Per-stage GameState is built via `metatorio_runtime::solve::make_game_state`
     // so blueprint extraction uses the exact same technologies & productivity bonuses as the solver.
 
@@ -340,6 +341,7 @@ fn main() {
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),
             belt_stack_size: stage.stack_size,
+            tech_bonuses: catalog.tech_bonuses,
             output_inserter_name: (stage.stack_size > 1).then(|| "stack-inserter".to_string()),
             include_port_labels: sandbox_io,
             include_sandbox_io: sandbox_io,

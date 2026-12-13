@@ -3,6 +3,21 @@
 //! external bus inputs, splitting high-throughput branches across multiple belts,
 //! and optimizing arbitrary branch ordering via per-segment cut-width minimization.
 
+pub(crate) mod balance;
+pub(crate) use balance::upstream_candidate;
+pub use balance::{BandPressure, band_pressure};
+mod cold_start;
+mod fuel;
+pub(crate) mod grouping;
+mod height;
+pub(crate) mod lines;
+pub(crate) use height::{can_change_columns, height_candidate};
+mod recycling;
+pub use recycling::RecoveryInput;
+pub(crate) mod renewal;
+mod targets;
+mod temperatures;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY};
@@ -17,7 +32,7 @@ use crate::bus_opt::{BusOptimizationReport, build_optimized_bus_tracks, optimize
 use crate::fluid_ports::FluidPortRegistry;
 
 /// A single crafting branch to be placed on one side of the Main Bus.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchSpec {
     pub index: usize,
     pub recipe: String,
@@ -56,7 +71,7 @@ pub struct BranchSpec {
     pub fluid_outputs: Vec<(String, f64)>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchBeaconSpec {
     pub beacon: String,
     pub quality: String,
@@ -83,15 +98,29 @@ pub struct ConvertedTerrainMechanic {
     pub converted_inputs: Vec<(String, f64)>,
 }
 
-/// A strongly-connected production, catalyst, or fuel feedback loop detected via Tarjan SCC.
-/// Because LP solves steady-state flow balance without an initial startup timeline, the player
-/// must seed one of the loop resources (suggested in `suggested_seed`) to ignite self-sustaining operation.
+/// A one-time starting quantity for each machine running a particular recipe.
+/// The steady-state LP and the ordinary bus inputs never include this stock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColdStartSeed {
+    pub recipe: String,
+    pub recipe_quality: String,
+    pub machine: String,
+    pub machine_quality: String,
+    pub item: String,
+    pub fuel: bool,
+    pub per_machine: u32,
+    pub machines: usize,
+}
+
+/// A feedback component lacking a startup path from the available imports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColdStartLoop {
     pub recipes: Vec<String>,
     pub loop_items: Vec<String>,
     pub loop_fluids: Vec<String>,
     pub suggested_seed: String,
+    #[serde(default)]
+    pub seeds: Vec<ColdStartSeed>,
 }
 
 /// Complete extracted Main Bus plan ready for physical layout.
@@ -104,13 +133,17 @@ pub struct BusPlan {
     pub bus_items: Vec<(String, f64)>,
     /// All fluids on the Fluid Bus with peak throughput (fluid/s).
     pub bus_fluids: Vec<(String, f64)>,
+    /// Feasible Celsius interval for each shared pipeline.
+    #[serde(default)]
+    pub fluid_temperatures: BTreeMap<String, [i32; 2]>,
     /// External item inputs fed into the West end of the Main Bus.
     pub external_items: Vec<(String, f64)>,
     /// External fluid inputs fed into the West end of the Fluid Bus.
     pub external_fluids: Vec<(String, f64)>,
     /// Target final outputs exported at the East end of the Main Bus.
     pub target_outputs: Vec<(String, f64)>,
-    /// Non-strict-sink overflow solid items exported at the East end of the Main Bus.
+    /// Non-strict-sink overflow solids. A zero nominal rate identifies a
+    /// low-priority exit for stochastic co-products with no planned waste.
     pub overflow_items: Vec<(String, f64)>,
     /// Non-strict-sink overflow fluids exported at the East end of the Fluid Bus.
     pub overflow_fluids: Vec<(String, f64)>,
@@ -130,6 +163,10 @@ pub struct BusPlan {
 #[derive(Debug)]
 pub enum ExtractError {
     NotSolved(String),
+    TargetBalance(String),
+    Mechanic(String),
+    Fuel(String),
+    Temperature(String),
     InvalidBeltSpeed,
     NoPlaceableBranches,
     UnsupportedBeacon(String),
@@ -140,6 +177,7 @@ impl std::fmt::Display for ExtractError {
         match self {
             Self::UnsupportedBeacon(recipe) => write!(f, "cannot realize the solved beacon count, sharing or module loadout for recipe `{recipe}`"),
             Self::InvalidBeltSpeed => write!(f, "belt throughput must be finite and positive"),
+            Self::TargetBalance(msg) | Self::Temperature(msg) | Self::Mechanic(msg) | Self::Fuel(msg) => f.write_str(msg),
             Self::NotSolved(msg) => write!(f, "factory is not solved: {msg}"),
             Self::NoPlaceableBranches => {
                 write!(f, "solved factory contains no placeable recipe branches")
@@ -182,6 +220,70 @@ fn mechanic_kind_label(m: &Mechanic) -> &'static str {
     }
 }
 
+// Keep the LP and every port on the same scale. For a non-divisible
+// machine count use integer-sized groups where the largest still fits
+// its belts. Equal fractional cuts can otherwise round up every column.
+fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) -> BranchSpec {
+    let mut part = b.clone();
+    part.machine_count = machine_count;
+    part.exact_machines *= share;
+    for (_, rate) in part
+        .item_inputs
+        .iter_mut()
+        .chain(&mut part.item_outputs)
+        .chain(&mut part.fluid_inputs)
+        .chain(&mut part.fluid_outputs)
+    {
+        *rate *= share;
+    }
+    part
+}
+
+/// Split into whole columns when the fullest one fits both its input
+/// and its output. On a long chain of taps, repeatedly rounding up a
+/// fractional column can use all available supply before the last tap
+/// even starts. Permit one more column if at least half the original
+/// columns would otherwise each pay for an extra machine. Keep the
+/// existing number of taps for fractional or padded loads. Their spare
+/// throughput supports bursty refills, and spreading a partial machine
+/// over an additional tap can change every upstream split.
+fn whole_columns(machines: usize, exact: f64, minimum: usize, load: f64) -> Option<usize> {
+    if machines < minimum || minimum == 0 {
+        return None;
+    }
+    let fits = |n| machines.div_ceil(n) as f64 / machines as f64 * load <= 1. + 1e-9;
+    if fits(minimum) {
+        return Some(minimum);
+    }
+    let leftover = machines % minimum;
+    if (machines as f64 - exact).abs() <= 1e-9
+        && minimum >= 4
+        && machines > minimum
+        && leftover > 0
+        && leftover <= minimum / 2
+        && fits(minimum + 1)
+    {
+        Some(minimum + 1)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn extra_column_can_avoid_cumulative_rounding() {
+    // A row can serve 7.5 machines. A nominal 7 x 7.143 layout
+    // rounds to 56; two sevens and six sixes use exactly 50.
+    assert_eq!(whole_columns(50, 50., 7, 200. / 30.), Some(8));
+    assert_eq!(whole_columns(25, 25., 4, 100. / 30.), Some(4));
+    assert_eq!(whole_columns(16, 16., 7, 6.4), Some(8));
+    assert_eq!(whole_columns(16, 15.3, 7, 6.4), None);
+    assert_eq!(whole_columns(11, 10.2, 5, 4.08), None);
+    assert_eq!(whole_columns(11, 10.2, 5, 3.5), Some(5));
+    assert_eq!(whole_columns(6, 6., 7, 6.4), None);
+    assert_eq!(whole_columns(6, 6., 4, 4.), None);
+    assert_eq!(whole_columns(39, 39., 5, 5.), None);
+}
+
 /// Split any branch whose single-belt item input or total item output exceeds `belt_speed`
 /// into `k` parallel sub-branches so every sub-branch fits within 1 belt of throughput.
 pub(crate) fn split_high_throughput_branches(
@@ -203,7 +305,17 @@ pub(crate) fn split_high_throughput_branches(
         let use_paired_feeds = b.item_inputs.len() > 4 || (b.item_inputs.len() >= 3 && lacks_long);
         let extended = crate::layout::many_inputs::woven_arm(&b, proto_meta, options);
         let singleton = use_paired_feeds && extended.is_none();
+        let parallel_short = use_paired_feeds && !singleton
+            && crate::layout::many_inputs::parallel_short(&b);
         if use_paired_feeds {
+            // Inputs arrive in descending order. The first two share
+            // the high-capacity short pickup. Give the slowest of the
+            // three remaining items to the busier long arm. Do this
+            // before rating the arms and keep this order for routing.
+            if parallel_short && b.item_inputs.len()==5 &&
+                b.item_inputs[3].1>b.item_inputs[4].1 {
+                b.item_inputs.swap(3,4);
+            }
             let short = proto_meta
                 .arm(1, "bulk-inserter")
                 .or_else(|| proto_meta.arm(1, &options.inserter_name));
@@ -215,21 +327,21 @@ pub(crate) fn split_high_throughput_branches(
                 };
                 if let Some(arm) = arm {
                     let rate: f64 = pair.iter().map(|(_, rate)| rate).sum();
-                    b.machine_count = b
-                        .machine_count
-                        .max((rate / proto_meta.arm_rate(arm)).ceil() as usize);
+                    let pickups = if i == 0 && parallel_short { 2.0 } else { 1.0 };
+                    let capacity = pickups * proto_meta.arm_rate(arm, options.tech_bonuses);
+                    b.machine_count = b.machine_count.max((rate / capacity).ceil() as usize);
                 }
             }
             if let Some(name) = short {
                 let rate: f64 = b.item_outputs.iter().map(|(_, rate)| rate).sum();
                 b.machine_count = b
                     .machine_count
-                    .max((rate / proto_meta.arm_rate(name)).ceil() as usize);
+                    .max((rate / proto_meta.arm_rate(name, options.tech_bonuses)).ceil() as usize);
             }
         }
         let lane_share_west = (b.beacon.is_some() || lacks_long) && b.item_inputs.len() >= 2;
         let lane_share_east = b.item_inputs.len() >= 4;
-        let in_splits = b
+        let input_load = b
             .item_inputs
             .iter()
             .enumerate()
@@ -244,10 +356,15 @@ pub(crate) fn split_high_throughput_branches(
                 } else {
                     belt_speed
                 };
-                (*r / eff_cap).ceil() as usize
+                // On a shared feed the two lanes cannot compensate for each
+                // other. Reserve space for pickup gaps and batch refills.
+                let fill = if parallel_short && idx < 2 { 0.85 } else { 1.0 };
+                *r / (fill * eff_cap)
             })
-            .max()
-            .unwrap_or(1);
+            .fold(0.0, f64::max);
+        let single = crate::layout::many_inputs::needs_own_column(&b, proto_meta, options);
+        let in_splits = (input_load.ceil() as usize)
+            .max(if single { b.machine_count } else { 1 });
         let sum_out: f64 = b.item_outputs.iter().map(|(_, r)| *r).sum();
 
         // Exact mu + z * sigma <= belt_speed check using prototype per-craft variance!
@@ -260,7 +377,13 @@ pub(crate) fn split_high_throughput_branches(
         } else {
             crate::belt_lanes::lane_capacity(belt_speed)
         };
-        let mut out_splits = (sum_out / output_capacity).ceil().max(1.0) as usize;
+        // A perishable self-feeding stream competes with its own return
+        // branch during cold start. Leave half of the output lane for it.
+        let perishable_loop = b.item_outputs.iter().any(|(k,_)| {
+            proto_meta.spoil_result(k).is_some() && b.item_inputs.iter().any(|(input,_)|input == k)
+        });
+        let output_capacity = if perishable_loop { output_capacity * 0.5 } else { output_capacity };
+        let mut out_splits = (sum_out / output_capacity - 1e-9).ceil().max(1.0) as usize;
         if let Some(stats) = proto_meta.recipe_output_stats(&b.recipe)
             && stats.mean_per_craft > 1e-9
             && stats.var_per_craft > 1e-9
@@ -286,38 +409,32 @@ pub(crate) fn split_high_throughput_branches(
             out.push(b);
             continue;
         }
-        let frac = 1.0 / splits as f64;
-        for _ in 0..splits {
-            let mut sub = b.clone();
-            sub.exact_machines *= frac;
-            sub.machine_count =
-                ((sub.exact_machines - 1e-9).ceil().max(1.0) as usize).max(if use_paired_feeds {
-                    b.machine_count.div_ceil(splits)
-                } else {
-                    1
-                });
-            sub.item_inputs = b
-                .item_inputs
-                .iter()
-                .map(|(k, r)| (k.clone(), r * frac))
-                .collect();
-            sub.item_outputs = b
-                .item_outputs
-                .iter()
-                .map(|(k, r)| (k.clone(), r * frac))
-                .collect();
-            sub.fluid_inputs = b
-                .fluid_inputs
-                .iter()
-                .map(|(k, r)| (k.clone(), r * frac))
-                .collect();
-            sub.fluid_outputs = b
-                .fluid_outputs
-                .iter()
-                .map(|(k, r)| (k.clone(), r * frac))
-                .collect();
-            out.push(sub);
+        let deterministic=!use_paired_feeds && !b.is_direct_drop && b.catalyst_items.is_empty()
+            && proto_meta.recipe_output_stats(&b.recipe).is_none_or(|s| s.var_per_craft <= 1e-9)
+            && !b.item_inputs.iter().chain(&b.item_outputs)
+                .any(|(key, _)| proto_meta.spoil_ticks(key).is_some());
+        let whole=if deterministic{
+            whole_columns(b.machine_count,b.exact_machines,splits,input_load.max(sum_out/output_capacity))
+        }else{None};
+        let splits=whole.unwrap_or(splits);
+        let proportional=whole.is_some() && !b.machine_count.is_multiple_of(splits);
+        for index in 0..splits {
+            let (share, count) = if proportional {
+                let n = b.machine_count / splits + usize::from(index < b.machine_count % splits);
+                (n as f64 / b.machine_count as f64, n)
+            } else {
+                let share = 1. / splits as f64;
+                let mut count = (b.exact_machines * share - 1e-9).ceil().max(1.) as usize;
+                if use_paired_feeds {
+                    count = count.max(b.machine_count.div_ceil(splits));
+                }
+                (share, count)
+            };
+            out.push(scaled_branch(&b, share, count));
         }
+    }
+    for b in &mut out {
+        crate::layout::transfer::size_row(b, proto_meta, options);
     }
     out
 }
@@ -339,7 +456,14 @@ pub fn extract_bus_plan(
         game,
         belt_speed,
         &crate::LayoutOptions::default(),
-    )
+    ).map(|extracted|extracted.plan)
+}
+
+/// Retain the unsplit production columns for product attribution. Two
+/// parallel rows of the same recipe would otherwise be indistinguishable.
+pub(crate) struct Extracted {
+    pub plan: BusPlan,
+    pub raw: Vec<BranchSpec>,
 }
 
 pub(crate) fn extract_with_options(
@@ -350,7 +474,7 @@ pub(crate) fn extract_with_options(
     game: &GameState,
     belt_speed: f64,
     options: &crate::LayoutOptions,
-) -> Result<BusPlan, ExtractError> {
+) -> Result<Extracted, ExtractError> {
     extract_with_branch_ranks(factory, status, store, proto_meta, game, belt_speed, options, None)
 }
 
@@ -363,8 +487,13 @@ pub(crate) fn extract_with_branch_ranks(
     belt_speed: f64,
     options: &crate::LayoutOptions,
     ranks: Option<&std::collections::HashMap<metatorio_runtime::id::MechanicId, usize>>,
-) -> Result<BusPlan, ExtractError> {
-    let SolveStatus::Solved { mechanics, .. } = status else {
+) -> Result<Extracted, ExtractError> {
+    let SolveStatus::Solved {
+        mechanics,
+        flows: balances,
+        ..
+    } = status
+    else {
         return Err(ExtractError::NotSolved(format!("{status:?}")));
     };
 
@@ -376,32 +505,57 @@ pub(crate) fn extract_with_branch_ranks(
         .map(|entry| (entry.id, &entry.mechanic))
         .collect();
 
-    // Pre-scan ItemFuel mechanics so burner/biochamber recipes get their real fuel item input belt!
-    let mut fuel_by_category: BTreeMap<Vec<String>, (String, f64)> = BTreeMap::new();
+    // Expand only solved, active rows once. The solver's fuel conversion columns
+    // are virtual, so restore the actual solid inputs and spent items here.
+    let mut active = Vec::new();
     for sol in mechanics {
-        if sol.is_virtual || sol.amount <= 1e-9 { continue; }
-        let Some(&Mechanic::ItemFuel(fm)) = entry_by_id.get(&sol.mechanic) else { continue; };
-        let exp = metatorio_core::expand::expand([(0usize, &Mechanic::ItemFuel(fm.clone()))], &ctx);
-        let mut item_rate = 0.0f64;
-        let mut supply_watts = 0.0f64;
-        let mut cat_key: Option<Vec<String>> = None;
-        for v in &exp.variables {
-            for (d, &r) in &v.flow {
-                match d {
-                    DualVar::Item(_) if r < 0.0 => item_rate += -r,
-                    DualVar::ItemFuelSupply { category, .. } if r > 0.0 => {
-                        supply_watts += r;
-                        cat_key = Some(category.clone());
-                    }
-                    _ => {}
-                }
-            }
+        if sol.is_virtual || sol.amount.abs() <= 1e-9 {
+            continue;
         }
-        if let Some(cat) = cat_key && item_rate > 1e-9 && supply_watts > 1e-9 {
-            fuel_by_category.insert(cat, (item_bus_key(&fm.item), supply_watts / item_rate));
+        if !sol.amount.is_finite() || sol.amount < 0.0 {
+            return Err(ExtractError::Mechanic(format!(
+                "invalid machine quantity for {:?}",
+                sol.mechanic
+            )));
         }
+        let &mechanic = entry_by_id.get(&sol.mechanic).ok_or_else(|| {
+            ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
+        })?;
+        let flows = match mechanic {
+            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, &ctx)
+                .map(|(inputs, products)| vec![inputs, products])
+                .ok_or_else(|| {
+                    ExtractError::Mechanic(format!(
+                        "cannot expand recipe {} on {}",
+                        rm.recipe.id, rm.machine.id
+                    ))
+                })?,
+            _ => metatorio_core::expand::expand([((), mechanic)], &ctx)
+                .variables
+                .into_iter()
+                .map(|v| v.flow)
+                .collect(),
+        };
+        if flows.is_empty()
+            || flows
+                .iter()
+                .flat_map(|flow| flow.values())
+                .any(|r| !r.is_finite())
+        {
+            return Err(ExtractError::Mechanic(format!(
+                "invalid expansion for {:?}",
+                sol.mechanic
+            )));
+        }
+        active.push(fuel::ActiveRow {
+            sol,
+            mechanic,
+            flows,
+        });
     }
+    fuel::assign(&mut active)?;
 
+    let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
     let mut converted_terrain: Vec<ConvertedTerrainMechanic> = Vec::new();
     let mut implicit_external_items: BTreeMap<String, f64> = BTreeMap::new();
@@ -409,21 +563,13 @@ pub(crate) fn extract_with_branch_ranks(
     let mut terrain_demand_items_map: BTreeMap<String, f64> = BTreeMap::new();
     let mut terrain_demand_fluids_map: BTreeMap<String, f64> = BTreeMap::new();
 
-    for sol in mechanics {
-        if sol.is_virtual || sol.amount <= 1e-9 {
-            continue;
-        }
-        let Some(&mechanic) = entry_by_id.get(&sol.mechanic) else {
-            continue;
-        };
+    for fuel::ActiveRow {
+        sol,
+        mechanic,
+        flows,
+    } in active
+    {
         let branch_rank = ranks.and_then(|ranks| ranks.get(&sol.mechanic)).copied();
-
-        let flows: Vec<_> = match mechanic {
-            Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, &ctx)
-                .map(|(inputs, products)| vec![inputs, products]).unwrap_or_default(),
-            _ => metatorio_core::expand::expand([((), mechanic)], &ctx)
-                .variables.into_iter().map(|v| v.flow).collect(),
-        };
         let mut item_inputs = Vec::new();
         let mut item_outputs = Vec::new();
         let mut fluid_inputs = Vec::new();
@@ -437,7 +583,7 @@ pub(crate) fn extract_with_branch_ranks(
                 }
                 match dual {
                     DualVar::Item(id) => {
-                        let key = item_bus_key(&id);
+                        let key = item_bus_key(id);
                         if total_rate < 0.0 {
                             if let Some((_, ex)) = item_inputs.iter_mut().find(|(k, _)| k == &key) {
                                 *ex += -total_rate;
@@ -450,21 +596,12 @@ pub(crate) fn extract_with_branch_ranks(
                             item_outputs.push((key, total_rate));
                         }
                     }
-                    DualVar::Fluid { name, .. } => {
+                    DualVar::Fluid { name, temperature } => {
+                        temperatures.require(name, *temperature)?;
                         if total_rate < 0.0 {
                             fluid_inputs.push((name.clone(), -total_rate));
                         } else {
                             fluid_outputs.push((name.clone(), total_rate));
-                        }
-                    }
-                    DualVar::ItemFuel { category, .. } if total_rate < 0.0 => {
-                        if let Some((fuel_item, joules_per_item)) = fuel_by_category.get(category) {
-                            let fuel_rate = (-total_rate) / joules_per_item;
-                            if let Some((_, existing)) = item_inputs.iter_mut().find(|(k, _)| k == fuel_item) {
-                                *existing += fuel_rate;
-                            } else {
-                                item_inputs.push((fuel_item.clone(), fuel_rate));
-                            }
                         }
                     }
                     _ => {}
@@ -621,8 +758,24 @@ pub(crate) fn extract_with_branch_ranks(
         .filter(|(k, d)| **d > raw_sup.get(*k).copied().unwrap_or(0.0) + 1e-6)
         .map(|(k, _)| k.clone())
         .collect();
-    let split_branches =
-        split_high_throughput_branches(raw_branches, &ext_names, proto_meta, belt_speed, options);
+    let mut split_branches = split_high_throughput_branches(
+        raw_branches.clone(),
+        &ext_names,
+        proto_meta,
+        belt_speed,
+        options,
+    );
+    renewal::reserve(&mut split_branches, &raw_dem, proto_meta);
+    let variable = recycling::variable_products(&split_branches, proto_meta);
+    if !factory.strict_sink {
+        recycling::reserve(
+            &mut split_branches,
+            &variable,
+            &ext_names,
+            belt_speed,
+            options,
+        );
+    }
 
     // Aggregate external inputs and final target outputs before optimizing branch order.
     let mut item_supply: BTreeMap<String, f64> = BTreeMap::new();
@@ -653,21 +806,38 @@ pub(crate) fn extract_with_branch_ranks(
     for (k, r) in &terrain_demand_fluids_map {
         *fluid_demand.entry(k.clone()).or_insert(0.0) += *r;
     }
-    let mut target_outputs: Vec<(String, f64)> = Vec::new();
-    for t in &factory.targets {
-        match &t.flow {
-            DualVar::Item(id) => {
-                let k = item_bus_key(id);
-                *item_demand.entry(k.clone()).or_insert(0.0) += t.amount;
-                *target_items_map.entry(k.clone()).or_insert(0.0) += t.amount;
-                target_outputs.push((k, t.amount));
-            }
-            DualVar::Fluid { name, .. } => {
-                *fluid_demand.entry(name.clone()).or_insert(0.0) += t.amount;
-                *target_fluids_map.entry(name.clone()).or_insert(0.0) += t.amount;
-                target_outputs.push((format!("fluid:{name}"), t.amount));
-            }
-            _ => {}
+    let target_outputs = targets::exports(factory, balances, &mut temperatures, |flow| {
+        let net = |k: &str,
+                   supply: &BTreeMap<String, f64>,
+                   implicit: &BTreeMap<String, f64>,
+                   demand: &BTreeMap<String, f64>| {
+            supply.get(k).copied().unwrap_or_default()
+                + implicit.get(k).copied().unwrap_or_default()
+                - demand.get(k).copied().unwrap_or_default()
+        };
+        match flow {
+            DualVar::Item(id) => Some(net(
+                &item_bus_key(id),
+                &item_supply,
+                &implicit_external_items,
+                &item_demand,
+            )),
+            DualVar::Fluid { name, .. } => Some(net(
+                name,
+                &fluid_supply,
+                &implicit_external_fluids,
+                &fluid_demand,
+            )),
+            _ => None,
+        }
+    })?;
+    for (key, amount) in &target_outputs {
+        if let Some(name) = key.strip_prefix("fluid:") {
+            *fluid_demand.entry(name.to_owned()).or_default() += amount;
+            *target_fluids_map.entry(name.to_owned()).or_default() += amount;
+        } else {
+            *item_demand.entry(key.clone()).or_default() += amount;
+            *target_items_map.entry(key.clone()).or_default() += amount;
         }
     }
 
@@ -727,6 +897,8 @@ pub(crate) fn extract_with_branch_ranks(
         }
     }
 
+    let fluid_temperatures = temperatures.finish(factory, balances, &external_fluids_map)?;
+
     // Include overflow exits in East-end demand for cut-width optimization!
     let mut east_exit_items = target_items_map.clone();
     for (k, v) in &overflow_items_map {
@@ -745,6 +917,21 @@ pub(crate) fn extract_with_branch_ranks(
         )
     };
 
+    let (best_order, optimized_cost) = if variable.is_empty() {
+        (best_order, optimized_cost)
+    } else {
+        let mut order = recycling::upstream_first(&split_branches, best_order);
+        recycling::shorten_buffers(&split_branches, &mut order);
+        let cost = crate::bus_opt::evaluate_order_cost(
+            &split_branches,
+            &order,
+            &external_items_map,
+            &east_exit_items,
+            proto_meta,
+            belt_speed,
+        );
+        (order, cost)
+    };
     let branches: Vec<BranchSpec> = best_order
         .into_iter()
         .enumerate()
@@ -755,6 +942,15 @@ pub(crate) fn extract_with_branch_ranks(
         })
         .collect();
 
+    if !factory.strict_sink {
+        recycling::add_relief(
+            &branches,
+            variable,
+            &external_items_map,
+            &target_items_map,
+            &mut overflow_items_map,
+        );
+    }
     let bus_opt = build_optimized_bus_tracks(
         &branches,
         &external_items_map,
@@ -768,13 +964,18 @@ pub(crate) fn extract_with_branch_ranks(
         optimized_cost,
     );
 
-    let cold_start_loops = detect_cold_start_loops(&branches, &external_items_map, &external_fluids_map);
+    let mut cold_start_loops =
+        detect_cold_start_loops(&branches, &external_items_map, &external_fluids_map);
+    for component in &mut cold_start_loops {
+        cold_start::plan_seeds(component, &branches, store);
+    }
 
-    Ok(BusPlan {
+    let mut plan=BusPlan {
         name: factory.name.clone(),
         branches,
         bus_items,
         bus_fluids,
+        fluid_temperatures,
         external_items: external_items_map.into_iter().collect(),
         external_fluids: external_fluids_map.into_iter().collect(),
         target_outputs,
@@ -785,6 +986,11 @@ pub(crate) fn extract_with_branch_ranks(
         converted_terrain_mechanics: converted_terrain,
         bus_opt,
         cold_start_loops,
+    };
+    balance::reserve_tight(&mut plan, proto_meta, belt_speed);
+    Ok(Extracted {
+        plan,
+        raw: raw_branches,
     })
 }
 
@@ -796,9 +1002,10 @@ pub fn detect_cold_start_loops(
     external_items: &BTreeMap<String, f64>,
     external_fluids: &BTreeMap<String, f64>,
 ) -> Vec<ColdStartLoop> {
-    // Group branches by unique recipe name so split sub-branches of the same recipe don't form trivial SCCs.
+    // Merge split rows, keeping distinct quality chains and machine fuels
+    // independent. Otherwise a free starter in one can hide a second loop.
     let mut recipe_list: Vec<String> = Vec::new();
-    let mut recipe_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut recipe_idx = BTreeMap::new();
     let mut rec_in_items: Vec<BTreeSet<String>> = Vec::new();
     let mut rec_out_items: Vec<BTreeSet<String>> = Vec::new();
     let mut rec_in_fluids: Vec<BTreeSet<String>> = Vec::new();
@@ -808,7 +1015,8 @@ pub fn detect_cold_start_loops(
         if b.is_spoil_buffer {
             continue;
         }
-        let idx = *recipe_idx.entry(b.recipe.clone()).or_insert_with(|| {
+        let idx = *recipe_idx.entry((&b.recipe, &b.recipe_quality, &b.machine, &b.machine_quality))
+            .or_insert_with(|| {
             let i = recipe_list.len();
             recipe_list.push(b.recipe.clone());
             rec_in_items.push(BTreeSet::new());
@@ -839,7 +1047,35 @@ pub fn detect_cold_start_loops(
         }
     }
 
+    // Cycles supplied by an independent producer can bootstrap themselves.
+    // Compute reachability using AND across all inputs, OR across producers.
+    let mut available_items = BTreeSet::new();
+    let mut available_fluids = BTreeSet::new();
     let n = recipe_list.len();
+    let mut can_start = vec![false; n];
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if !can_start[i]
+                && rec_in_items[i].is_subset(&available_items)
+                && rec_in_fluids[i].is_subset(&available_fluids)
+            {
+                can_start[i] = true;
+                available_items.extend(rec_out_items[i].iter().cloned());
+                available_fluids.extend(rec_out_fluids[i].iter().cloned());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for inputs in &mut rec_in_items {
+        inputs.retain(|k| !available_items.contains(k));
+    }
+    for inputs in &mut rec_in_fluids {
+        inputs.retain(|k| !available_fluids.contains(k));
+    }
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut self_loop = vec![false; n];
     for u in 0..n {
@@ -941,11 +1177,13 @@ pub fn detect_cold_start_loops(
             .unwrap_or_default();
         let mut recipes: Vec<String> = comp.iter().map(|&i| recipe_list[i].clone()).collect();
         recipes.sort();
+        recipes.dedup();
         loops.push(ColdStartLoop {
             recipes,
             loop_items,
             loop_fluids,
             suggested_seed,
+            seeds: Vec::new(),
         });
     }
     loops.sort_by(|a, b| a.suggested_seed.cmp(&b.suggested_seed));

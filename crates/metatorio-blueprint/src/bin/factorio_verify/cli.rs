@@ -1,0 +1,256 @@
+//! Parse and validate before loading game data or writing a report.
+use super::{DEFAULT_FACTORIO_EXE, SuiteOptions, SuiteReport, default_seed, unit_scale};
+use std::path::{Path, PathBuf};
+
+pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir DIR] [--filter SUBSTR,...]
+  [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
+  [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
+  [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
+By default, hold production until both sides of every external input belt are
+blocked for 120 consecutive ticks. Fail after 10800 ticks (32400 with
+--high-throughput). The warmup starts
+at machine release. Pass --prefill-timeout-ticks 0 to start with empty belts.
+Input scaling meters each raw supply from machine release and implies --diagnose.
+It defaults to empty belts unless a prefill timeout was explicitly requested.
+Rate scaling changes every requested rate before planning and measuring.
+--high-throughput selects the optional H01-H06 individual sciences and H07
+combined factory (240/s each, legendary equipment and stacked turbo belts).
+Use --filter h07_ for the combined factory alone.
+--free-output disables the optional pacing circuit on random recovery lines.
+Defaults: 64800 warmup, two 7200-tick windows, 95% per target and window.
+The optional sustained gate checks the mean of the entire extra interval.
+Item feedback loops get their declared startup stock exactly once, before warmup.";
+
+#[derive(Debug)]
+pub(super) struct Args {
+    pub factorio_exe: PathBuf,
+    pub out_dir: PathBuf,
+    pub filter: Option<String>,
+    pub compare: Option<PathBuf>,
+    pub options: SuiteOptions,
+}
+
+impl Default for SuiteOptions {
+    fn default() -> Self {
+        Self {
+            prefill_timeout_ticks: super::prefill::DEFAULT_TIMEOUT,
+            warmup_ticks: 64800,
+            window_ticks: 7200,
+            min_ratio: 0.95,
+            sustain_ticks: 0,
+            diagnose: false,
+            trace_inserters: false,
+            map_gen_seed: default_seed(),
+            skip_factorio: false,
+            skip_cold_start: false,
+            cluster_layout: false,
+            single_bus: false,
+            free_output: false,
+            high_throughput: false,
+            rate_scale: unit_scale(),
+            input_scale: None,
+        }
+    }
+}
+
+fn value<T: std::str::FromStr>(
+    args: &mut impl Iterator<Item = String>,
+    name: &str,
+) -> Result<T, String> {
+    let arg = args
+        .next()
+        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+        .ok_or_else(|| format!("missing value for {name}"))?;
+    arg.parse()
+        .map_err(|_| format!("invalid value for {name}: {arg:?}"))
+}
+
+pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
+    let mut cmd = Args {
+        factorio_exe: std::env::var_os("FACTORIO_EXE")
+            .map_or_else(|| PathBuf::from(DEFAULT_FACTORIO_EXE), PathBuf::from),
+        out_dir: PathBuf::from("target/factorio-verify-run"),
+        filter: None,
+        compare: None,
+        options: SuiteOptions::default(),
+    };
+    let options = &mut cmd.options;
+    let mut prefill = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--factorio-exe" => cmd.factorio_exe = value(&mut args, &arg)?,
+            "--out-dir" => cmd.out_dir = value(&mut args, &arg)?,
+            "--filter" => cmd.filter = Some(value(&mut args, &arg)?),
+            "--compare" => cmd.compare = Some(value(&mut args, &arg)?),
+            "--prefill-timeout-ticks" => prefill = Some(value(&mut args, &arg)?),
+            "--warmup-ticks" => options.warmup_ticks = value(&mut args, &arg)?,
+            "--window-ticks" => options.window_ticks = value(&mut args, &arg)?,
+            "--sustain-ticks" => options.sustain_ticks = value(&mut args, &arg)?,
+            "--min-ratio" => options.min_ratio = value(&mut args, &arg)?,
+            "--map-gen-seed" => options.map_gen_seed = value(&mut args, &arg)?,
+            "--rate-scale" => options.rate_scale = value(&mut args, &arg)?,
+            "--input-scale" => options.input_scale = Some(value(&mut args, &arg)?),
+            "--skip-cold-start" => options.skip_cold_start = true,
+            "--skip-factorio" => options.skip_factorio = true,
+            "--cluster-layout" => options.cluster_layout = true,
+            "--single-bus" => options.single_bus = true,
+            "--free-output" => options.free_output = true,
+            "--high-throughput" => options.high_throughput = true,
+            "--diagnose" => options.diagnose = true,
+            "--trace-inserters" => options.trace_inserters = true,
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    if let Some(timeout) = prefill {
+        options.prefill_timeout_ticks = timeout;
+    } else if options.input_scale.is_some() {
+        // Preserve the original from-zero supply budget for existing callers.
+        options.prefill_timeout_ticks = 0;
+    } else if options.high_throughput {
+        // Stacked input buses with many consumers can store more than
+        // three minutes of supply while all assemblers are disabled.
+        options.prefill_timeout_ticks = 3 * super::prefill::DEFAULT_TIMEOUT;
+    }
+    options.diagnose |= options.trace_inserters || options.input_scale.is_some();
+    options.validate()?;
+    Ok(Some(cmd))
+}
+
+/// Read before running the game. Only compare reports that used the
+/// same solved demand and supply limits. Older reports lacked options.
+pub(super) fn baseline(
+    path: &Path,
+    output: &Path,
+    options: &SuiteOptions,
+) -> Result<SuiteReport, String> {
+    let input = path
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if output.canonicalize().is_ok_and(|out| out == input) {
+        return Err(
+            "the output report would overwrite the comparison baseline. Use a different --out-dir"
+                .into(),
+        );
+    }
+    let file =
+        std::fs::File::open(&input).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let report: SuiteReport = serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("invalid comparison report {}: {e}", path.display()))?;
+    let old = report.options.as_ref();
+    if old.is_some_and(|o| o.high_throughput) != options.high_throughput {
+        return Err("cannot compare different scenario suites".into());
+    }
+    if old.and_then(|o| o.input_scale) != options.input_scale {
+        return Err("cannot compare unequal input supply limits".into());
+    }
+    if old.map_or(1., |o| o.rate_scale) != options.rate_scale {
+        return Err("cannot compare unequal demand scales".into());
+    }
+    if !options.skip_factorio
+        && old.is_none_or(|o| !o.skip_factorio)
+        && (old.map_or(0, |o| o.prefill_timeout_ticks) > 0) != (options.prefill_timeout_ticks > 0)
+    {
+        eprintln!(
+            "Warning: different belt startup modes. Compare startup effects separately from layout changes."
+        );
+    }
+    if let Some(o) = old
+        && !o.skip_factorio
+        && !options.skip_factorio
+        && (o.warmup_ticks != options.warmup_ticks
+            || o.window_ticks != options.window_ticks
+            || o.sustain_ticks != options.sustain_ticks
+            || o.min_ratio != options.min_ratio
+            || o.map_gen_seed != options.map_gen_seed)
+    {
+        eprintln!(
+            "Warning: baseline timing, thresholds or seed differ. Compare the geometry separately from the game measurements."
+        );
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cli(s: &str) -> Result<Option<Args>, String> {
+        parse(s.split_whitespace().map(str::to_owned))
+    }
+    #[test]
+    fn malformed_options_return_usage_errors_without_running_a_suite() {
+        for s in [
+            "--unknown",
+            "--compare",
+            "--out-dir --filter s01",
+            "--window-ticks -1",
+            "--map-gen-seed 3.1",
+            "--warmup-ticks 0",
+            "--prefill-timeout-ticks -1",
+            "--prefill-timeout-ticks 4294967295",
+            "--min-ratio NaN",
+            "--input-scale 1 --skip-factorio",
+            "--rate-scale 0",
+            "--sustain-ticks inf",
+        ] {
+            assert!(cli(s).is_err(), "{s}");
+        }
+        assert!(cli("--help").unwrap().is_none());
+    }
+
+    #[test]
+    fn belt_prefill_and_empty_start_have_distinct_budgets() {
+        let opts = |s| cli(s).unwrap().unwrap().options;
+        let cold = opts("--prefill-timeout-ticks 0");
+        assert_eq!(cold.prefill_timeout_ticks, 0);
+        assert_eq!(
+            opts("").prefill_timeout_ticks,
+            super::super::prefill::DEFAULT_TIMEOUT
+        );
+        assert_eq!(opts("--input-scale 1").prefill_timeout_ticks, 0);
+        assert_eq!(opts("--high-throughput").prefill_timeout_ticks, 32_400);
+        assert_eq!(
+            opts("--high-throughput --input-scale 1").prefill_timeout_ticks,
+            0
+        );
+        assert_eq!(
+            opts("--prefill-timeout-ticks 0 --high-throughput").prefill_timeout_ticks,
+            0
+        );
+        for s in [
+            "--input-scale 1 --prefill-timeout-ticks 4500",
+            "--prefill-timeout-ticks 4500 --input-scale 1",
+        ] {
+            assert_eq!(opts(s).prefill_timeout_ticks, 4500);
+        }
+        // Do not retroactively attach a prefill to archived measurements.
+        let mut old = serde_json::to_value(cold).unwrap();
+        old.as_object_mut().unwrap().remove("prefill_timeout_ticks");
+        assert_eq!(
+            serde_json::from_value::<SuiteOptions>(old)
+                .unwrap()
+                .prefill_timeout_ticks,
+            0
+        );
+    }
+
+    #[test]
+    fn scaling_and_tracing_are_independent_of_argument_order() {
+        let opt = cli("--input-scale 1 --rate-scale 1.5 --single-bus")
+            .unwrap()
+            .unwrap()
+            .options;
+        assert_eq!(opt.input_scale, Some(1.));
+        assert_eq!(opt.rate_scale, 1.5);
+        assert!(opt.single_bus && opt.diagnose && !opt.trace_inserters);
+        let opt = cli("--trace-inserters --map-gen-seed 13")
+            .unwrap()
+            .unwrap()
+            .options;
+        assert!(opt.trace_inserters && opt.diagnose);
+        assert_eq!(opt.map_gen_seed, 13);
+        assert_eq!(opt.min_ratio, 0.95);
+        assert!(!opt.free_output);
+        assert!(cli("--free-output").unwrap().unwrap().options.free_output);
+    }
+}

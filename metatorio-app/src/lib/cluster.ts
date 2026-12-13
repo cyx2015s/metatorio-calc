@@ -234,15 +234,32 @@ export function describeLayoutComparison(
       ? candidatePipeExtent - baselinePipeExtent
       : null;
 
+  const decision = comparison.decision;
+  const reasons: Record<string, string> = {
+    SamePlan: "两种策略生成了相同的布局。",
+    NoAlternative: "当前分区没有提供新的分支顺序。",
+    BuildFailed: "聚类方案未能完成布局或布线。",
+    UnmeteredInputs: "聚类方案有更多易腐物品入口无法自动限流。",
+    UnsortedExports: "聚类方案有更多易腐物品出口缺少分流器。",
+    MoreReverseTracks: "聚类后，并行输送中间品的反向带从 " +
+      comparison.baseline_reverse_tracks + " 条增加到 " + comparison.candidate_reverse_tracks + " 条。",
+    MoreSplitTransfers: "聚类后，跨带取料或卸料的次数从 " +
+      comparison.baseline_split_transfers + " 次增加到 " + comparison.candidate_split_transfers + " 次。",
+    NoAreaSaving: "聚类方案没有减少占地。",
+    PipePenalty: "聚类方案占地较小，但面积与最大管网跨度的乘积没有降低。",
+  };
+
   if (comparison.used_candidate) {
     return {
       tone: "ok",
       headline: "已采用聚类布局",
       badge: "更优采用",
       reason:
-        areaDeltaPct != null && areaDeltaPct < 0
-          ? `相较旧版主总线节省 ${Math.abs(areaDeltaPct).toFixed(1)}% 占地且通过物理校核。`
-          : "聚类候选通过物理校核并优于旧版主总线。",
+        decision === "OnlyValid"
+          ? "聚类方案是本次唯一通过静态校验的布局。"
+          : areaDeltaPct != null && areaDeltaPct < 0
+          ? `相较自适应主总线节省 ${Math.abs(areaDeltaPct).toFixed(1)}% 占地且通过静态校验。`
+          : "聚类候选通过静态校验并优于自适应主总线。",
       baselineArea,
       candidateArea,
       areaDeltaPct,
@@ -256,9 +273,9 @@ export function describeLayoutComparison(
   if (candidateArea != null && !comparison.candidate_verified) {
     return {
       tone: "warn",
-      headline: "已保留旧版布局",
+      headline: "已保留自适应布局",
       badge: "候选未通过校核",
-      reason: "聚类候选未能通过物理校核，已自动回退至旧版主总线。",
+      reason: "聚类候选未能通过静态校验，已自动回退至自适应主总线。",
       baselineArea,
       candidateArea,
       areaDeltaPct,
@@ -271,12 +288,12 @@ export function describeLayoutComparison(
 
   return {
     tone: "muted",
-    headline: "已保留旧版布局",
-    badge: "旧版更优",
+    headline: "已保留自适应布局",
+    badge: decision === "SamePlan" ? "布局相同" : "保留原方案",
     reason:
-      candidateArea == null
-        ? "当前工厂未能构建有效的聚类候选，已沿用旧版主总线。"
-        : "聚类候选未能同时降低占地与管网跨度，已自动保留旧版主总线。",
+      reasons[decision] ?? (candidateArea == null
+        ? "未生成有效的聚类方案。"
+        : "聚类方案未同时改善占地与管网综合指标。"),
     baselineArea,
     candidateArea,
     areaDeltaPct,

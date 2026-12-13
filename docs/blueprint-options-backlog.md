@@ -1,118 +1,65 @@
-# 蓝图后端已支持但前端尚未开放的选项与信息
+# 蓝图导出选项与后续工作
 
-本文记录 `metatorio-blueprint` 后端已经实现并验证、但目前尚未通过 `metatorio-shell` / Tauri IPC 暴露给前端 UI（`metatorio-app/src/lib/ui/SolvePanel.svelte`）的可调选项与诊断信息，便于后续分批补齐。
+在工厂求解完成后打开「蓝图导出」。先看目标产物、外部供料和地形需求，再决定是否要把所有产物接到同一条总线上。生成后，页面会列出实际选用的设备、占地、接口和静态校验明细。要验证游戏里的出货速度，请按[实机验证说明](blueprint-verification.md)操作。
 
-## 聚类分析与可选布局
+## 选择供料方式
 
-普通工厂求解后，可在生产网络中打开「聚类分析」。分区从显式物料目标向上游归因，报告功能区成员、共享与边界机制、跨区运输当量、生产循环和建议拆分的产能份额。分析按物品品质区分物品，流体按名称汇总。
+| 我希望怎样接线 | 选项 | 生成结果 |
+| --- | --- | --- |
+| 接受多个原料入口，尽量减少支线互相抢料 | 使用默认的「自适应主总线」 | 在可以独立核算产量时，比较分区和单总线方案。同一分区内仍可折返 |
+| 所有配方接到一条总线上 | 勾选「仅用单条总线」 | 可以折返，可以为同一物品设置多条带 |
+| 保持一条直总线，留出向外延伸的空间 | 勾选「保持主总线笔直」 | 同时开启单总线。分支内部仍可转弯、跨线和使用地下带 |
+| 比较按功能区排序的方案 | 选择「聚类优化主总线」 | 额外评估一个候选，界面说明是否采用以及原因 |
 
-蓝图面板默认使用「旧版主总线」。选择「聚类优化主总线」后，生成器以功能区间的物流量为权重做二维块级摆位，用摆位结果初始化总线分支顺序，再通过现有布线器铺设同一工厂。两种布局均通过校核时，仅在候选的占地和「占地 × 最大管网跨度」均下降时采用候选。无管网时跨度按 1 格计。选择旧版并重新生成可恢复原有蓝图生成流程。
+按产物分区和聚类排序是两个独立步骤。分区会改变入口的数量和位置。聚类分析用物料关系给分支排序，候选仍需经过实际布线和静态校验。两个方案均通过时，候选不能增加未经限流的输入、未分拣的出口、反向并行带或跨带传输次数。面积和面积乘以最大管网跨度都要下降。没有管网时，跨度按 1 格计。
 
-用同一台 Factorio 比较两种布局的建造和实测产量。
+**接驳端口**　单总线和多区蓝图都可以在「接驳端口」页查看每个接口的坐标和速率。蓝图左上角为原点，包含标注和沙盒设备占用的空间。点击坐标或用键盘聚焦坐标即可定位总线上的接驳格。折返后出口可能在左边。
 
-```sh
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --out-dir target/factorio-verify-legacy
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --cluster-layout --out-dir target/factorio-verify-clustered --compare target/factorio-verify-legacy/suite_report.json
-```
+每个入口显示分给它的计划流量。多条带或多个生产区需要分别接入，按资源合计才是全厂需求。独立分区增加的机器数相对于单总线方案计算，实际建造以总数为准。同一种目标也可能拆成多个独立生产区。每个区都要接通输入和输出，不能把全厂流量接到其中一个入口。
 
----
+**入口余量**　计划流量是稳态平均值。施工时可先暂停生产设备，让入口传送带积压、管网进液，开机前再投入循环所需的启动物料。易腐物料仍会在等待时变质。实机测试也采用[等待入口堵带后开机](blueprint-verification.md#从摆放到开机)的流程。废料回收的产物具有随机性，缺料时额外安装的回收机也会启动。警告中分别列出求解用量和已安装回收机满载时的理论用量。后者方便核对上游运力，实际吞吐还受分流、装卸和副产物出口限制。
 
-## 1. 当前前端已开放的选项（基线）
+出口按扣除沿途用量后的净流量标注。例如电池带每秒运 4 个，组装机取走 2 个，出口只标每秒 2 个。常量组合器使用每分钟流量，四舍五入，非零流量最少标 1。零表示只在有余料时出货，仍需接通。界面的显示单位可以切换。
 
-目前 `SolvePanel.svelte` 蓝图弹窗仅通过 `generate_factory_blueprint` 暴露了 5 个参数：
+**多原料供料**　当整条产线只做同一种成品、五六种固体都由外部输入时，生成器会尝试每台机器一列，用短臂从独立料带取货。大宗原料可用两只短臂并行。这样往往能少造机器，但有时需要更多接口或更宽的总线。若布线或校验失败，仍会尝试合带。需要流体的配方还要给管口留位置，原料较多且同侧机械臂放不下时，会分列供料。
 
-| 前端控件 | IPC 参数 | 说明 |
-|---|---|---|
-| 传送带等级（写死 5 项） | `belt_tier` | `auto` / `yellow` / `red` / `blue` / `turbo` |
-| 堆叠层数（写死 1..=4） | `stack_size` | 目标传送带堆叠层数 |
-| 端口常量组合器标注 | `include_port_labels` | 在外部输入、目标与溢流口旁放置常量组合器标注 |
-| 保持主总线笔直 | `keep_bus_straight` | 关闭 180° 折返折叠，仍保留段内自由布线 |
-| 附带沙盒测试接口 | `include_sandbox_io` | 生成电力接口、永续箱+装卸机/堆叠臂与销毁口 |
+**机列高度**　生成器会比较拆列前后的实际占地。若成品依赖每台机器每十秒才用一个或更少的自产中间品，会限制这道工序为节省高度而增加的分流次数。原料运力要求的列数仍然保留。长管道超限时可以用原来的尺寸尝试拆短，修改过的布局要重新通过校验。
 
----
+**循环和易腐品**　有冷启动提示时，按配方、机器数和每台投料量一次性装入启动物料，燃料与原料分开放。只给出建议种子的循环还需要自行确认投料量。保留生成的红线、读数带和限流机械臂。按照警告清空收集腐烂物的钢箱、处理混有腐烂物的出口，并给随机副产物预留去处。不要把两个生产区的限流信号直接接在一起。
 
-## 2. 后端已完整支持、仅需接通 IPC 与前端 UI 的可调选项
+部分四原料机列会把含有易孵化物品的混合带从末端绕回起点，两侧物品各自回到原来的带侧。改图时保留回路、侧装位置和地下带方向。限流和回流只能减少排队时间。工厂断电、成品堵塞或运入已经接近变质的虫卵仍然可能孵化。停产前先切断虫卵输入，保持供电和出货，检查皮带、机械臂和机器内是否还有存货。
 
-下列选项均已存在于 `LayoutOptions`（`crates/metatorio-blueprint/src/layout.rs`）、`BeltSpec`（`bus_fabric.rs`）与 `LogisticsCatalog`（`catalog.rs`）中，且已有单元测试或 Factorio 2.1 实机验证覆盖。
+**流体分配**　部分共用流体的配方通过红线读取相邻管道的存量。以重油为例，裂解设备会在存量较低时暂停，给生产润滑油的设备留出原料。移动泵、重新分隔管网或拆除读数管可能改变控制效果。
 
-### 2.1 电线杆类型选择（优先级：高）
+**回收定速**　默认勾选「回收产线按目标定速」。有随机多产物回收供料时，生成器会尝试在成品出口安装两个算术运算器，用红线定时放行。短时余量留在带上，供回收产量偏低时使用。如果希望尽快送出所有成品，可关闭此项。定速无法弥补长期缺料。
 
-- **后端字段 / 入口**：`LayoutOptions::{pole_name, pole_wire_reach, pole_supply_radius}`；`LayoutOptions::from_catalog(&catalog, belt_name, stack_size, pole_name)` 第 4 个参数。
-- **后端能力**：
-  - `LogisticsCatalog::from_store` 会结合当前工程的 `PrototypeStore` 与科技 `Accessibility`，自动列出全部已解锁的电线杆（`small-electric-pole`、`medium-electric-pole`、`big-electric-pole`、`substation` 以及模组电线杆）及其 `footprint`、`wire_reach`、`supply_radius`。
-  - `layout.rs`、`compact.rs`、`verify.rs` 已完整支持 `1×1` 电线杆与 `2×2` 变电站（`substation`）的网格排布、折叠后供电补盲与连线校核（已通过 `test_substation_2x2_layout_and_verify` 与 `s23_substation_blue_science` 实机验证）。
-- **当前缺失**：`crates/metatorio-shell/src/app.rs` 在调用 `LayoutOptions::from_catalog` 时将 `pole_name` 写死为 `None`，IPC 和前端未提供电线杆下拉选择。
+只在单一目标、单排单侧出货、成品不堆叠、出口速率能用整刻精确表示且有空间和供电等条件满足时安装。包含冷启动循环、易腐品或独立分区的方案保持自由出货。生成后看「成品出口已定速」和警告中的放行周期。保留对应的传送带、红线和运算器供电。
 
-### 2.2 模组 / 全部已解锁传送带系列动态选择（优先级：高）
+## 选项和实际生效值
 
-- **后端字段 / 入口**：`LogisticsCatalog.belts: Vec<BeltFamily>`、`LayoutOptions.belt_spec: Option<BeltSpec>`。
-- **后端能力**：
-  - `LogisticsCatalog` 自动从原型库识别所有已解锁的 `(transport-belt, underground-belt, splitter)` 三元组（含 Py / K2 / SE 等模组传送带及其真实速率与地下带跨度）。
-  - `app.rs` 的 `belt_proto_name` 映射实际已兼容传入自定义原型名（`Some(custom) => Some(custom)`）。
-- **当前缺失**：前端 `<select>` 写死为原版 4 级 + `auto`，没有从后端拉取已解锁的 `belts` 列表，模组传送带在 UI 中无法选择。
+桌面端通过 `get_blueprint_logistics_catalog` 读取工程的原型和科技可用性，用 `BlueprintGenerateOptions` 调用 `generate_factory_blueprint`。输入的设备不可用时，查看 `warnings` 和 `effective_options` 确认实际采用的设置。
 
-### 2.3 动态堆叠层数上限（优先级：高）
+| 界面 | 请求字段 | 作用 |
+| --- | --- | --- |
+| 布局与供料 | `cluster_layout`、`single_bus`、`keep_bus_straight` | 控制候选、分区与折返 |
+| 回收产线按目标定速 | `pace_recovery` | 请求值控制是否尝试，生效值表示成品出口是否实际安装定速电路 |
+| 传送带系列 | `belt_name` | 选取一组可用的带、地下带与分流器 |
+| 堆叠层数 | `stack_size` | 受科技、可用设备和所选输出臂共同限制。关闭堆叠输出时按一层重新计算运力 |
+| 电线杆 | `pole_name` | 决定占位、供电范围和铜线跨度 |
+| 基础短臂、长臂和堆叠输出臂 | `inserter_name`、`long_inserter_name`、`output_inserter_name` | 前两项分别要求 1 格和 2 格直臂。输出臂可自动选择、指定或关闭 |
+| 双排阈值 | `double_row_threshold` | 达到阈值才允许尝试双排。空间、供料风险和压缩效果仍会影响选择 |
+| 单束最大车道数 | `max_bundle_lanes` | 影响跨束布线与电线杆桥接。超过推荐值时检查供电与地下带 |
+| 端口标注 | `include_port_labels` | 在接口附近放置常量组合器。接驳图始终可用 |
+| 沙盒测试接口 | `include_sandbox_io` | 增加测试电源、供料和销毁设施。在实际存档施工前关闭 |
 
-- **后端字段 / 入口**：`LogisticsCatalog::max_achievable_belt_stack_size()`、`TechBonuses::max_belt_stack_size()`、`LayoutOptions.belt_stack_size`。
-- **后端能力**：依据项目当前科技与已解锁机械臂的 `max_belt_stack_size` 自动推导真实可达上限（不限于原版 4 层，可适配模组）并在超出时生成降级提示。
-- **当前缺失**：`app.rs` 写死了 `.clamp(1, 4)`，前端 `<input type="number">` 也写死了 `min="1" max="4"`，且未提示当前项目科技实际解锁的最大堆叠层数。
+## 维护入口
 
-### 2.4 机械臂类型覆盖（优先级：中）
+- [蓝图弹窗](../metatorio-app/src/lib/ui/BlueprintModal.svelte)管理目录、请求和校验信息。[分区图](../metatorio-app/src/lib/ui/BlueprintLines.svelte)展示生产区边界与接口。
+- [外壳层](../crates/metatorio-shell/src/app.rs)把项目快照和请求转换为生成参数。修改接口后执行 `pnpm --dir metatorio-app bindings` 重新生成绑定，再执行 `pnpm --dir metatorio-app bindings:check`。
+- [生成流程](../crates/metatorio-blueprint/src/lib.rs)负责比较布局。[分区计算](../crates/metatorio-blueprint/src/extract/lines.rs)核对各配方和流量。[拼装](../crates/metatorio-blueprint/src/layout/production.rs)重编号实体和线路、检查各区端口。[聚类选择](../crates/metatorio-blueprint/src/selection.rs)记录候选取舍。
 
-- **后端字段 / 入口**：
-  - `LayoutOptions.inserter_name: String`（常规短臂，默认 `fast-inserter`）
-  - `LayoutOptions.long_inserter_name: String`（长臂，默认 `long-handed-inserter`，支持模组 `reach = 2` 长臂）
-  - `LayoutOptions.output_inserter_name: Option<String>`（堆叠输出专用臂，如 `stack-inserter` 或模组可堆叠臂）
-  - `LogisticsCatalog.inserters: Vec<InserterSpec>`（含 `reach`、`bulk`、`max_belt_stack_size`、`hand_capacity`、`estimated_items_per_sec`）
-- **后端能力**：支持按需指定基础短臂、长臂与堆叠输出臂，并按原型速度与手容量自动计算并行臂数量；高/低速分支会自动权衡是否启用堆叠臂以避免低速配方满手等待卡顿。
-- **当前缺失**：目前完全由 `from_catalog` 自动选取，前端未提供“高级物流覆盖”折迭区让用户手动指定机械臂。
+## 后续工作
 
-### 2.5 双排布局切换阈值（优先级：低）
-
-- **后端字段 / 入口**：`LayoutOptions.double_row_threshold: usize`（默认 `2`）。
-- **后端能力**：当单个配方分支的机器数 `>= double_row_threshold` 时启用对称双排布局（机器夹中间共享带/管），否则采用单排布局。调大可得到更窄的纵向单排，调小可更早双排压缩总长度。
-- **当前缺失**：未暴露到 IPC 或前端。
-
-### 2.6 总线单束最大并排车道数（优先级：低）
-
-- **后端字段 / 入口**：`BeltSpec.max_bundle_lanes: Option<i32>`（`bus_fabric.rs`，当前由 `PoleSpec::max_bundle_lanes` 结合 `BusFabric` 上限 `<= 6` 自动决定）。
-- **后端能力**：控制主总线每束紧密并排的传送带数量（束间留 1 格通道用于地下带跨跃与纵向电线杆桥接）。对于长距电线杆（如变电站或模组高配杆）或特定跨度地下带，该参数可调节总线高度与布线裕度的权衡。
-- **当前缺失**：未暴露到 IPC 或前端。
-
----
-
-## 3. 后端已产出、但前端尚未展示的报告与诊断信息
-
-目前 `BlueprintExportResult`（`crates/metatorio-shell/src/app.rs`）只向前端传回了实体/机器/插件塔/电线杆数量、总线行列数、一段汇总字符串 `verification_summary` 与少量字符串 `warnings`。以下后端已经精确计算出的结构化信息尚未展示给用户：
-
-| 后端数据来源 | 内容 | 前端展示价值 |
-|---|---|---|
-| `plan.cold_start_loops: Vec<ColdStartLoop>` | Tarjan SCC 检测出的自循环配方、循环物品/流体以及 `suggested_seed`（建议初始投料物） | **高**：导出 Gleba 农业、Kovarex 铀浓缩等需冷启动的蓝图时，直接提醒玩家“需要在指定入口手动投放初始种子/原料启动”，避免误以为蓝图故障 |
-| `layout_report.bounding_box` 与 `layout_report.compaction` | 精确边界 `(min_x, min_y, max_x, max_y)`（宽×高、占地 tiles²）、`total_wires`、`folded: bool`（是否实际启用了 180° 折叠）及压缩前基准尺寸 | **高**：直观展示最终蓝图尺寸（如 `133×24`）和折叠收益，帮助玩家决定是否勾选“保持主总线笔直” |
-| `plan.converted_terrain_mechanics` | 被自动转为总线接口的采矿/种植/抽水等机制列表（名称、数量、转出/转入速率） | **中**：目前只显示一条总数警告，展开明细可让玩家清楚哪些外部供给/回流接口需要自行接矿区或农田 |
-| `plan.{external_items, external_fluids, target_outputs, overflow_items, overflow_fluids, terrain_demand_items, terrain_demand_fluids}` | 西侧输入、东侧目标/溢流/地形需求出口的逐项名称与每秒速率 | **中**：可在蓝图弹窗内附带一份简明 I/O 端口表，方便游戏中接驳 |
-| `verification.{max_pipe_extent, pipeline_extent_exceeded, tile_collisions, unpowered_entities, invalid_inserters, unpaired_undergrounds, uncovered_beacons, beacon_count_mismatches}` | 结构化物理与拓扑校核明细（含 Factorio 2.1 管网 320 格上限统计） | **中**：目前仅在失败时输出前 8 条 `item_transport_errors`，其余异常仅有计数没有明细，补充展开列表便于定位 |
-
----
-
-## 4. 建议的后续接入架构
-
-1. **新增目录查询 IPC**：在 `metatorio-shell` / `src-tauri` 增加轻量只读命令（如 `get_blueprint_logistics_catalog(project, factory)`），返回当前工程/科技下可用的 `belts`、`poles`、`inserters`、`max_achievable_belt_stack_size`，前端弹窗打开时拉取一次即可动态渲染所有下拉框，彻底移除前端硬编码选项。
-2. **结构化请求 DTO**：将 `generate_factory_blueprint` 不断增长的位置参数收敛为单一 `BlueprintGenerateOptions`（派生 `specta::Type`），与 `BlueprintExportResult` 一起通过 `pnpm bindings` 自动同步到 `bindings.ts`。
-3. **补齐 MCP 工具入口**：`metatorio-shell/src/mcp.rs` 目前尚未暴露蓝图生成 tool，后续可直接复用 `metatorio_shell::app::generate_factory_blueprint`，让无头模式（`metatorio-headless`）与 AI Agent 共享同一套选项与输出。
-4. **未来可提升为选项的内部策略参数（当前未放入 `LayoutOptions`）**：
-   - `segment_router.rs` 中的“求解速度 vs 面积压缩”档位（如并行策略数、宽度二分收缩步数 / LNS 迭代预算）；若未来有超大型模组工厂生成耗时诉求，可抽象为 `fast / balanced / compact` 预设写入 `LayoutOptions`。
-
----
-
-## 5. 相关代码入口
-
-- `crates/metatorio-blueprint/src/layout.rs`：`LayoutOptions`、`LayoutOptions::from_catalog`、`LayoutReport`
-- `crates/metatorio-blueprint/src/catalog.rs`：`LogisticsCatalog`、`BeltFamily`、`PoleSpec`、`InserterSpec`、`TechBonuses`
-- `crates/metatorio-blueprint/src/bus_fabric.rs`：`BeltSpec`、`BusFabric`
-- `crates/metatorio-blueprint/src/extract.rs`：`BusPlan`、`ColdStartLoop`、`ConvertedTerrainMechanic`
-- `crates/metatorio-blueprint/src/compact.rs`：`CompactionReport`
-- `crates/metatorio-blueprint/src/verify.rs`：`VerificationReport`
-- `crates/metatorio-shell/src/app.rs`：`BlueprintExportResult`、`generate_factory_blueprint`
-- `metatorio-app/src-tauri/src/lib.rs`、`metatorio-app/src-tauri/src/bindings.rs`：Tauri IPC 转发与导出
-- `metatorio-app/src/lib/ui/SolvePanel.svelte`：前端蓝图生成弹窗 UI
+- 为超大模组工程评估可配置的搜索预算。比较同一求解结果的耗时、占地、机器数和实际出货，保留确定性回退路径。
+- 如需从无头宿主或 MCP 导出蓝图，复用外壳层的目录、请求和校验结果，避免维护另一套设备选择逻辑。
+- 将实机长测结果与蓝图哈希关联，在界面上单独显示测试条件、观察时长和未达标的目标，避免将静态校验误读为持续产能证明。

@@ -87,9 +87,10 @@ pub struct BusFabric {
     packed_fluid_rows: usize,
     item_row_y: Vec<i32>,
     fluid_row_y: Vec<i32>,
-    /// True if this physical fluid row carries a high-rate fluid (>1100/s) that reserves
-    /// `y + 1` as a second parallel booster-pump lane (2x1200 = 2400/s).
-    high_rate_fluid_rows: Vec<bool>,
+    /// Reserve manifold space by peak flow. Taps change the actual number of
+    /// active pumps required at each booster station along a shared row.
+    booster_heights: Vec<i32>,
+    pump_capacity: f64,
     /// Inter-bundle gap pairs `(gap_top_y, gap_bot_y)` below each item bundle.
     item_bundle_gaps: Vec<(i32, i32)>,
     y_bus_end: i32,
@@ -116,6 +117,17 @@ enum BlockKind {
     ForeignObstacle,
 }
 
+// Meet the signed flow through a cut. A bank of pumps shares manifolds
+// on both sides. Leave a gap for power after every six pump rows, with
+// medium poles above and below the bank covering the other three tiles.
+fn pump_count(net: f64, capacity: f64) -> i32 {
+    ((net.abs() - 1e-6) / capacity).ceil().max(1.) as i32
+}
+
+fn bank_height(n: i32) -> i32 {
+    n.saturating_add((n - 1) / 6)
+}
+
 impl BusFabric {
     pub fn new(
         spec: BeltSpec,
@@ -124,20 +136,29 @@ impl BusFabric {
         packed_item_rows: usize,
         packed_fluid_rows: usize,
     ) -> Self {
-        Self::with_separated_rows(spec, item_tracks, fluid_tracks, packed_item_rows, packed_fluid_rows, false)
+        Self::with_fluid_prototypes(
+            spec,
+            item_tracks,
+            fluid_tracks,
+            packed_item_rows,
+            packed_fluid_rows,
+            &crate::FluidPortRegistry::default(),
+        )
     }
 
-    pub(crate) fn with_separated_rows(
+    pub(crate) fn with_fluid_prototypes(
         spec: BeltSpec,
         item_tracks: &[BusTrack],
         fluid_tracks: &[BusTrack],
         packed_item_rows: usize,
         packed_fluid_rows: usize,
-        separate_rows: bool,
+        ports: &crate::FluidPortRegistry,
     ) -> Self {
+        let pump_capacity = ports.pump_capacity();
+        let pipeline_extent = ports.pipeline_extent();
         // Cap bundle size at 6 so the 1-tile inter-bundle gap pitch is <= 7 tiles,
         // guaranteeing medium-electric-pole (9.0 wire reach) vertical bridges always connect!
-        let bundle_size = if separate_rows { 1 } else { spec.max_underground_gap.clamp(2, 6) };
+        let bundle_size = spec.max_underground_gap.clamp(2, 6);
         let mut item_row_y = Vec::with_capacity(packed_item_rows);
         let mut item_bundle_gaps = Vec::new();
 
@@ -146,33 +167,28 @@ impl BusFabric {
             item_row_y.push(cur_y);
             cur_y += 1;
             let is_last = r + 1 == packed_item_rows;
-            if separate_rows {
-                if !is_last || packed_fluid_rows > 0 {
-                    item_bundle_gaps.push((cur_y, cur_y + 1));
-                    cur_y += 2;
-                }
-            } else if !is_last && ((r as i32 + 1) % bundle_size == 0) {
+            if !is_last && ((r as i32 + 1) % bundle_size == 0) {
                 // Only insert a 1-tile landing row between full-span bundles; 0 wasted trailing rows!
                 item_bundle_gaps.push((cur_y, cur_y));
                 cur_y += 1;
             }
         }
 
-        let mut high_rate_fluid_rows = vec![false; packed_fluid_rows];
+        let mut booster_heights = vec![1; packed_fluid_rows];
         for ft in fluid_tracks {
-            if ft.rate_per_sec > 1100.0 && ft.physical_row < packed_fluid_rows {
-                high_rate_fluid_rows[ft.physical_row] = true;
+            let height = &mut booster_heights[ft.physical_row];
+            // The manifold itself must fit a single pipe segment. A short
+            // pipe may carry an arbitrary flow without any pumps. Report
+            // the actual required bank size only when a station is needed.
+            let required = bank_height(pump_count(ft.rate_per_sec, pump_capacity));
+            if required <= pipeline_extent {
+                *height = (*height).max(required);
             }
         }
         let mut fluid_row_y = Vec::with_capacity(packed_fluid_rows);
-        for f in 0..packed_fluid_rows {
+        for (f, &height) in booster_heights.iter().enumerate() {
             fluid_row_y.push(cur_y);
-            let extra = if high_rate_fluid_rows[f] { 1 } else { 0 };
-            cur_y += if f + 1 == packed_fluid_rows {
-                1 + extra
-            } else {
-                2 + extra
-            };
+            cur_y += height + i32::from(f + 1 < packed_fluid_rows);
         }
 
         let y_bus_end = cur_y;
@@ -195,7 +211,8 @@ impl BusFabric {
             packed_fluid_rows,
             item_row_y,
             fluid_row_y,
-            high_rate_fluid_rows,
+            booster_heights,
+            pump_capacity,
             item_bundle_gaps,
             y_bus_end,
             row_blocked_x: vec![BTreeMap::new(); packed_item_rows],
@@ -205,7 +222,7 @@ impl BusFabric {
             item_track_x_bounds,
             fluid_track_x_bounds,
             fluid_transfers,
-            pipeline_extent: 320,
+            pipeline_extent,
         }
     }
 
@@ -233,12 +250,11 @@ impl BusFabric {
 
     pub fn is_bus_belt_or_pipe_row(&self, y: i32) -> bool {
         self.item_row_y.contains(&y)
-            || self.fluid_row_y.contains(&y)
             || self
                 .fluid_row_y
                 .iter()
-                .zip(&self.high_rate_fluid_rows)
-                .any(|(&fy, &hi)| hi && y == fy + 1)
+                .zip(&self.booster_heights)
+                .any(|(&fy, &height)| (fy..fy + height).contains(&y))
     }
 
     pub(crate) fn item_row_y(&self, row: usize) -> i32 {
@@ -616,6 +632,7 @@ impl BusFabric {
         }
 
         let mut bus_fluid_lanes = Vec::new();
+        let mut stations = Vec::new();
         for f_track in fluid_tracks {
             let f_tid = f_track.track_id;
             let f_row = f_track.physical_row;
@@ -638,6 +655,10 @@ impl BusFabric {
             // Crossing a tap changes the signed transfer through the next pipe segment.
             let mut net = external_fluids.iter().find(|(name, _)| name == &f_track.resource)
                 .map_or(0.0, |(_, rate)| *rate);
+            // An internal track begins at the east boundary of its first
+            // routed partition. Its taps are already west of x0, including
+            // any consumers pulling fluid backwards across this segment.
+            net += self.fluid_transfers[f_tid].range(..x0).map(|(_, v)| *v).sum::<f64>();
             let mut last_pump_x = x0;
             let mut x = x0;
             while x <= x1 {
@@ -650,70 +671,48 @@ impl BusFabric {
                 let pump_interval = (self.pipeline_extent - 140).clamp(120, 220);
                 // Only insert booster pumps when the fluid pipeline span approaches Factorio's pipeline extent!
                 let needs_booster = (x1 - x0) >= (self.pipeline_extent - 50).max(240);
-                let high_rate = self.high_rate_fluid_rows.get(f_row).copied().unwrap_or(false);
                 if needs_booster
                     && (x - last_pump_x) >= pump_interval
                     && x + 2 <= x1
                     && !self.fluid_row_junctions[f_row].contains_key(&(x + 1))
                     && grid.is_free(x + 1, y)
                 {
-                    let can_parallel = high_rate
-                        && x > x0
-                        && x + 3 <= x1
-                        && !self.fluid_row_junctions[f_row].contains_key(&(x + 2))
-                        && grid.is_free(x - 1, y + 1)
-                        && grid.is_free(x, y + 1)
-                        && grid.is_free(x + 1, y + 1)
-                        && grid.is_free(x + 2, y)
-                        && grid.is_free(x + 2, y + 1);
-                    // On high-rate fluid lines (>1100/s, e.g. Lava), wait for a clear 4-tile stretch
-                    // so we place a 2-wide parallel pump pair (2400/s) instead of a 1200/s bottleneck!
-                    if high_rate && !can_parallel && (x - last_pump_x) < pump_interval + 80 {
+                    let count = pump_count(net, self.pump_capacity);
+                    let height = bank_height(count);
+                    if height > self.pipeline_extent {
+                        return Err(LayoutError::PumpBankTooTall {
+                            fluid: f_track.resource.clone(), required: height, limit: self.pipeline_extent,
+                        });
+                    }
+                    // The ends of a routed partition often already contain ordinary
+                    // pipes. They can serve as the first manifold tiles. An exposed
+                    // underground endpoint cannot be tapped on its side.
+                    if height > self.booster_heights[f_row]
+                        || (count > 1 && (
+                            !grid.entity_at(x - 1, y).is_some_and(|e| e.name == "pipe")
+                            || !(grid.is_free(x + 2, y)
+                                || grid.entity_at(x + 2, y).is_some_and(|e| e.name == "pipe"))
+                            || !(1..height).all(|dy| (x - 1..=x + 2).all(|tx| grid.is_free(tx, y + dy)))
+                        ))
+                    {
+                        // Wait for a clear slot. A single pump would silently cap
+                        // the entire pipeline. The independent extent check rejects
+                        // a pipeline if no suitable station can be placed in time.
                         grid.place_pipe(x, y)?;
                         x += 1;
                         continue;
                     }
                     grid.place_pump(x, y, pump_dir)?;
-                    if can_parallel {
-                        // 2-wide parallel booster pumps (2 x 1200 = 2400/s) for high-rate fluids (e.g. Lava)!
-                        grid.place_pipe(x - 1, y + 1)?;
-                        grid.place_pump(x, y + 1, pump_dir)?;
-                        grid.place_pipe(x + 2, y)?;
-                        grid.place_pipe(x + 2, y + 1)?;
-                    }
-                    let pole_y_below = if can_parallel { y + 2 } else { y + 1 };
-                    let _ = grid.place_pole_if_free(pole_name, x, pole_y_below)
-                        .or_else(|| grid.place_pole_if_free(pole_name, x, y - 1))
-                        .or_else(|| grid.place_pole_if_free(pole_name, x + 1, pole_y_below));
-                    // Bridge pump pole vertically through EVERY bundle gap & fluid gap up to `y = -1`
-                    // so every hop is <= 8 tiles (within medium-electric-pole 9-tile wire reach)!
-                    for &(gy, _) in &self.item_bundle_gaps {
-                        if !self.is_bus_belt_or_pipe_row(gy) {
-                            for &dx in &[0, 1, -1, 2, -2] {
-                                if grid.place_pole_if_free(pole_name, x + dx, gy).is_some() {
-                                    break;
-                                }
-                            }
+                    for dy in 1..height {
+                        grid.place_pipe(x - 1, y + dy)?;
+                        grid.place_pipe(x + 2, y + dy)?;
+                        if dy % 7 != 6 {
+                            grid.place_pump(x, y + dy, pump_dir)?;
                         }
                     }
-                    for (fi, &fy) in self.fluid_row_y.iter().enumerate() {
-                        let gap_y = if self.high_rate_fluid_rows.get(fi).copied().unwrap_or(false) {
-                            fy + 2
-                        } else {
-                            fy + 1
-                        };
-                        if fy < y && !self.is_bus_belt_or_pipe_row(gap_y) {
-                            let _ = grid
-                                .place_pole_if_free(pole_name, x, gap_y)
-                                .or_else(|| grid.place_pole_if_free(pole_name, x + 1, gap_y));
-                        }
-                    }
-                    let _ = grid
-                        .place_pole_if_free(pole_name, x, -2)
-                        .or_else(|| grid.place_pole_if_free(pole_name, x, -1))
-                        .or_else(|| grid.place_pole_if_free(pole_name, x + 1, -1));
+                    stations.push((x, y, height));
                     last_pump_x = x;
-                    x += if can_parallel { 3 } else { 2 };
+                    x += 2;
                     continue;
                 }
                 grid.place_pipe(x, y)?;
@@ -731,7 +730,49 @@ impl BusFabric {
             });
         }
 
+        // A two-tile substation in a one-tile gap can occupy the next
+        // pipe row or the next pump in a bank. Finish *all* fluid paths
+        // before testing the full footprints of the optional poles.
+        for (x, y, height) in stations {
+            self.power_station(grid, pole_name, x, y, height);
+        }
         Ok((bus_item_lanes, bus_fluid_lanes))
+    }
+
+    fn power_station(&self, grid: &mut GridBuilder, pole_name: &str, x: i32, y: i32, height: i32) {
+        for dy in (6..height).step_by(7) {
+            let _ = grid.place_pole_if_free(pole_name, x, y + dy);
+        }
+        let _ = grid
+            .place_pole_if_free(pole_name, x, y + height)
+            .or_else(|| grid.place_pole_if_free(pole_name, x, y - 1))
+            .or_else(|| grid.place_pole_if_free(pole_name, x + 1, y + height));
+        if height > 3 {
+            let _ = grid.place_pole_if_free(pole_name, x, y - 1);
+        }
+        // Bridge pump pole vertically through EVERY bundle gap & fluid gap up to `y = -1`
+        // so every hop is <= 8 tiles (within medium-electric-pole 9-tile wire reach)!
+        for &(gy, _) in &self.item_bundle_gaps {
+            if !self.is_bus_belt_or_pipe_row(gy) {
+                for &dx in &[0, 1, -1, 2, -2] {
+                    if grid.place_pole_if_free(pole_name, x + dx, gy).is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        for (fi, &fy) in self.fluid_row_y.iter().enumerate() {
+            let gap_y = fy + self.booster_heights[fi];
+            if fy < y && !self.is_bus_belt_or_pipe_row(gap_y) {
+                let _ = grid
+                    .place_pole_if_free(pole_name, x, gap_y)
+                    .or_else(|| grid.place_pole_if_free(pole_name, x + 1, gap_y));
+            }
+        }
+        let _ = grid
+            .place_pole_if_free(pole_name, x, -2)
+            .or_else(|| grid.place_pole_if_free(pole_name, x, -1))
+            .or_else(|| grid.place_pole_if_free(pole_name, x + 1, -1));
     }
 
     pub fn bundle_size(&self) -> i32 {

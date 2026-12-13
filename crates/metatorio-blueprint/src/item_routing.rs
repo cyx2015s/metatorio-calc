@@ -18,6 +18,33 @@ use crate::segment_router::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+// The cuts are stored in increasing x order even when the belt travels
+// west. A right-to-left consumer sees the RIGHT cut as its incoming flow.
+fn band_flows(dir: Direction, left: f64, right: f64, low: f64, capacity: f64) -> (f64, f64) {
+    let band = |net: f64| (net - low).clamp(0., capacity);
+    match dir {
+        Direction::East => (band(left), band(right)),
+        Direction::West => (band(-right), band(-left)),
+        _ => unreachable!("bus tracks are horizontal before folding"),
+    }
+}
+
+fn prioritize_tap(dir: Direction, (incoming, outgoing): (f64, f64), single_track: bool) -> bool {
+    if outgoing <= 1e-6 {
+        return true;
+    }
+    // A priority splitter is all-or-nothing until the branch backs up.
+    // Reverse feeds often send a slow intermediate past a large local
+    // buffer to an upstream producer. Starving it can stall both recipes.
+    if dir == Direction::West {
+        return false;
+    }
+    // Empirical warm-up bias for a single forward feed. On parallel
+    // belts keep an even split unless the tap needs more than half.
+    let threshold = if single_track { 0.38 } else { 0.5001 };
+    incoming > 1e-6 && incoming - outgoing > threshold * incoming
+}
+
 pub(super) struct ItemPort<'a> {
     pub item: &'a str,
     pub rate: f64,
@@ -53,7 +80,7 @@ impl<'a> LaneSharePort<'a> {
         grid: &GridBuilder,
         belt_rate: f64,
         inputs: &mut BTreeMap<u32, BeltLanes<String>>,
-    ) -> Result<(), LayoutError> {
+    ) -> Result<u32, LayoutError> {
         if !self.lanes.fits(belt_rate) {
             return Err(LayoutError::ItemTrackCapacity(format!(
                 "{} / {} at ({}, {y})",
@@ -73,7 +100,7 @@ impl<'a> LaneSharePort<'a> {
                 right: self.lanes.right.item.to_owned(),
             },
         );
-        Ok(())
+        Ok(belt.entity_number)
     }
 }
 
@@ -84,23 +111,40 @@ pub(super) struct FluidPin {
 }
 
 pub(super) struct UnifiedBranchResult {
+    pub feedback: Vec<(String, Option<super::freshness::ReturnBelt>)>,
     pub x_left: i32,
     pub x_right: i32,
     pub y_bot: i32,
 }
 
+/// Only one build owns this cache. Key by the actual box dimensions,
+/// not its estimated area: changing the machine pitch changes that
+/// estimate, but leaves most routing problems identical.
+#[derive(Default)]
+pub(crate) struct RouteCache {
+    shapes: HashMap<UnifiedCacheKey, HashMap<(i32, i32, bool), Option<UnifiedSegmentSolution>>>,
+    pub(crate) solved: usize,
+    pub(crate) reused: usize,
+}
+
+/// Interval of the signed cut flow assigned to one physical track.
+/// A partial band may occur anywhere, not just at the end of the bus.
+struct Band<'a> {
+    track: &'a BusTrack,
+    low: f64,
+}
+
 pub(super) struct ItemRouter<'a> {
+    pub(super) intakes: super::intakes::Intakes,
+    pub(super) feeds: super::freshness::FeedPolicy<'a>,
     all_tracks: &'a [BusTrack],
-    tracks: BTreeMap<&'a str, Vec<&'a BusTrack>>,
+    tracks: BTreeMap<&'a str, Vec<Band<'a>>>,
     flow: BTreeMap<String, f64>,
-    external_items: BTreeSet<String>,
     east_export_items: BTreeSet<String>,
     track_has_flow: BTreeMap<usize, bool>,
     num_branches: usize,
     prev_part_right: i32,
-    capacity: f64,
-    /// Relative-geometry template cache for repeated identical branch segments.
-    cache: HashMap<UnifiedCacheKey, (i32, UnifiedSegmentSolution)>,
+    cache: &'a mut RouteCache,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -117,64 +161,62 @@ struct UnifiedCacheKey {
         Vec<(i32, u8, bool, bool, bool)>,
         Vec<(i32, u8, bool, bool, bool)>,
     )>,
-    rel_catalysts: Vec<(Vec<i32>, i32, (i32, u8, bool, bool, bool), bool)>,
-    rel_filters: Vec<(String, Vec<(i32, u8, bool, bool, bool)>, Vec<i32>, bool)>,
+    rel_catalysts: Vec<(Vec<i32>, i32, Vec<(i32, u8, bool, bool, bool)>, bool, bool)>,
+    rel_filters: Vec<(String, Vec<(i32, u8, bool, bool, bool)>, Vec<i32>, bool, bool)>,
     pass_belts: Vec<(i32, u8)>,
-    rel_fluids: Vec<(usize, i32, bool, bool, Vec<i32>)>,
+    rel_fluids: Vec<(usize, usize, i32, bool, bool, Vec<i32>)>,
 }
 
 impl<'a> ItemRouter<'a> {
     pub(super) fn new(
+        cache: &'a mut RouteCache,
         tracks: &'a [BusTrack],
         external: &[(String, f64)],
         east_export: &BTreeSet<String>,
         num_branches: usize,
-        capacity: f64,
     ) -> Self {
         let mut by_item = BTreeMap::<_, Vec<_>>::new();
+        let mut track_has_flow = BTreeMap::new();
+        let mut offsets = BTreeMap::new();
+        let flow: BTreeMap<_, _> = external.iter().cloned().collect();
         for track in tracks {
+            let key = track.resource.as_str();
+            let low = offsets.entry((key, track.direction)).or_insert(0.);
             by_item
-                .entry(track.resource.as_str())
+                .entry(key)
                 .or_default()
-                .push(track);
+                .push(Band { track, low: *low });
+            let supplied =
+                track.dir() == Direction::East && flow.get(key).is_some_and(|r| *r > *low + 1e-6);
+            track_has_flow.insert(track.track_id, supplied);
+            *low += track.rate_per_sec;
+        }
+        // A repeated run can use the full lane again after its last
+        // pickup. These intervals are in chronological order and touch
+        // only at cuts. Simultaneous bands, in contrast, overlap.
+        for bands in by_item.values_mut() {
+            if bands.len() > 1
+                && bands.iter().all(|b| b.track.dir() == Direction::East)
+                && bands
+                    .windows(2)
+                    .all(|w| w[0].track.end_cut <= w[1].track.start_cut)
+            {
+                for band in bands {
+                    band.low = 0.;
+                }
+            }
         }
         Self {
+            intakes: Default::default(),
+            feeds: Default::default(),
             all_tracks: tracks,
             tracks: by_item,
-            external_items: external
-                .iter()
-                .filter(|(_, r)| *r > 1e-6)
-                .map(|(k, _)| k.clone())
-                .collect(),
             east_export_items: east_export.clone(),
-            track_has_flow: {
-                let mut ext_rem: BTreeMap<&str, f64> = external
-                    .iter()
-                    .filter(|(_, r)| *r > 1e-6)
-                    .map(|(k, r)| (k.as_str(), *r))
-                    .collect();
-                let mut m = BTreeMap::new();
-                for t in tracks {
-                    let has_ext = if t.dir() == Direction::East {
-                        let rem = ext_rem.entry(t.resource.as_str()).or_insert(0.0);
-                        if *rem > 1e-6 {
-                            *rem = (*rem - capacity).max(0.0);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    m.insert(t.track_id, has_ext);
-                }
-                m
-            },
+            track_has_flow,
             num_branches,
             prev_part_right: 0,
-            flow: external.iter().cloned().collect(),
-            capacity,
-            cache: HashMap::new(),
+            flow,
+            cache,
         }
     }
 
@@ -182,9 +224,13 @@ impl<'a> ItemRouter<'a> {
         self.prev_part_right
     }
 
-    // Each lane carries one belt-width band of the signed cut flow. A single
-    // terminal fits on a belt, so its change can intersect at most two bands.
-    fn transfer(&mut self, port: &ItemPort) -> Result<Vec<&'a BusTrack>, LayoutError> {
+    // Transfer and splitter priority must use exactly the same interval.
+    // The segment router accepts at most two tracks at a terminal.
+    fn transfer(
+        &mut self,
+        branch: usize,
+        port: &ItemPort,
+    ) -> Result<Vec<&'a BusTrack>, LayoutError> {
         let missing = || LayoutError::ItemTrackCapacity(port.item.to_owned());
         let tracks = self.tracks.get(port.item).ok_or_else(missing)?;
         let net = self.flow.entry(port.item.to_owned()).or_default();
@@ -193,14 +239,10 @@ impl<'a> ItemRouter<'a> {
         let (lo, hi) = (before.min(*net), before.max(*net));
         let mut chosen = Vec::new();
         let mut covered = 0.0;
-        let cap = crate::belt_lanes::bus_band_capacity(
-            self.capacity,
-            self.external_items.contains(port.item),
-        );
         for (dir, start, end) in [(Direction::West, -hi, -lo), (Direction::East, lo, hi)] {
-            for (i, &track) in tracks.iter().filter(|t| t.dir() == dir).enumerate() {
-                let low = i as f64 * cap;
-                let overlap = end.min(low + cap) - start.max(low);
+            for &Band { track, low } in tracks.iter().filter(|b| b.track.dir()==dir){
+                if !(track.start_cut..track.end_cut).contains(&branch){continue;}
+                let overlap = end.min(low + track.rate_per_sec) - start.max(low);
                 if overlap > 1e-9 {
                     chosen.push(track);
                     covered += overlap;
@@ -211,7 +253,7 @@ impl<'a> ItemRouter<'a> {
             chosen.reverse();
         }
         if chosen.is_empty() && port.rate.abs() < 1e-6 {
-            return Ok(vec![tracks[0]]);
+            return Ok(vec![tracks[0].track]);
         }
         if chosen.is_empty() || chosen.len() > 2 || (covered - port.rate.abs()).abs() > 1e-6 {
             return Err(missing());
@@ -260,7 +302,7 @@ impl<'a> ItemRouter<'a> {
 
         let mut catalyst_in_mixed: BTreeSet<&str> = BTreeSet::new();
         let mut catalyst_in_ports: BTreeSet<&str> = BTreeSet::new();
-        for (&item, _) in &input_by_item {
+        for &item in input_by_item.keys() {
             if mixed_items.contains_key(item) {
                 catalyst_in_mixed.insert(item);
             } else if output_by_item.contains_key(item) {
@@ -271,7 +313,7 @@ impl<'a> ItemRouter<'a> {
         // 2. Resolve bus tracks for all item terminals.
         let mut resolved_singles: Vec<(&ItemPort, Vec<&BusTrack>)> = Vec::new();
         let mut resolved_duals: Vec<(i32, i32, Vec<&BusTrack>)> = Vec::new();
-        let mut resolved_catalysts: Vec<(Vec<i32>, i32, &BusTrack, bool)> = Vec::new();
+        let mut resolved_catalysts: Vec<(Vec<i32>, i32, Vec<&BusTrack>, bool, bool)> = Vec::new();
 
         // 2a. Non-mixed catalyst self-loops (net flow transfer on bus!).
         for &item in &catalyst_in_ports {
@@ -285,12 +327,12 @@ impl<'a> ItemRouter<'a> {
                 rate: net_rate,
                 x: outs[0].x,
             };
-            let ts = self.transfer(&net_port).inspect_err(|_| {
+            let ts = self.transfer(branch_idx,&net_port).inspect_err(|_| {
                 self.flow = saved_flow.clone();
             })?;
             let mut in_xs: Vec<i32> = ins.iter().map(|p| p.x).collect();
             in_xs.sort_unstable();
-            resolved_catalysts.push((in_xs, outs[0].x, ts[0], net_rate >= -1e-6));
+            resolved_catalysts.push((in_xs, outs[0].x, ts, net_rate >= -1e-6, out_rate >= -2.0 * in_rate));
         }
 
         // 2b. Regular inputs (grouping double-row paired same-item inputs into 1-to-2 / 2-to-2 balancer).
@@ -304,7 +346,7 @@ impl<'a> ItemRouter<'a> {
                     rate: ps[0].rate + ps[1].rate,
                     x: ps[0].x,
                 };
-                match self.transfer(&comb) {
+                match self.transfer(branch_idx,&comb) {
                     Ok(ts) if !ts.is_empty() && ts.len() <= 2 => {
                         let (wx, ex) = if ps[0].x <= ps[1].x {
                             (ps[0].x, ps[1].x)
@@ -321,7 +363,7 @@ impl<'a> ItemRouter<'a> {
                 }
             }
             for &p in ps {
-                let ts = self.transfer(p).inspect_err(|_| {
+                let ts = self.transfer(branch_idx,p).inspect_err(|_| {
                     self.flow = saved_flow.clone();
                 })?;
                 resolved_singles.push((p, ts));
@@ -334,7 +376,7 @@ impl<'a> ItemRouter<'a> {
                 continue;
             }
             for &p in ps {
-                let ts = self.transfer(p).inspect_err(|_| {
+                let ts = self.transfer(branch_idx,p).inspect_err(|_| {
                     self.flow = saved_flow.clone();
                 })?;
                 resolved_singles.push((p, ts));
@@ -354,17 +396,17 @@ impl<'a> ItemRouter<'a> {
                 rate: -ls.lanes.left.rate,
                 x: ls.shared_x + 1,
             };
-            let tw = self.transfer(&pw).inspect_err(|_| {
+            let tw = self.transfer(branch_idx,&pw).inspect_err(|_| {
                 self.flow = saved_flow.clone();
             })?;
-            let te = self.transfer(&pe).inspect_err(|_| {
+            let te = self.transfer(branch_idx,&pe).inspect_err(|_| {
                 self.flow = saved_flow.clone();
             })?;
             resolved_shares.push((ls.shared_x, tw, te));
         }
 
         // 2e. Mixed outputs (including Kovarex-style mixed catalyst self-loops!).
-        let mut resolved_mixed: Vec<(String, Vec<&BusTrack>, Vec<i32>, bool)> = Vec::new();
+        let mut resolved_mixed: Vec<(String, Vec<&BusTrack>, Vec<i32>, bool, bool)> = Vec::new();
         let mixed_src_x = mixed.map(|(x, _)| x);
         if let Some((src_x, outputs)) = mixed {
             for (name, out_rate) in outputs {
@@ -377,22 +419,22 @@ impl<'a> ItemRouter<'a> {
                         rate: net_rate,
                         x: src_x,
                     };
-                    let ts = self.transfer(&p).inspect_err(|_| {
+                    let ts = self.transfer(branch_idx,&p).inspect_err(|_| {
                         self.flow = saved_flow.clone();
                     })?;
                     let mut in_xs: Vec<i32> = ins.iter().map(|p| p.x).collect();
                     in_xs.sort_unstable();
-                    resolved_mixed.push((name.clone(), ts, in_xs, net_rate >= -1e-6));
+                    resolved_mixed.push((name.clone(), ts, in_xs, net_rate >= -1e-6, *out_rate >= -2.0 * in_rate));
                 } else {
                     let p = ItemPort {
                         item: name.as_str(),
                         rate: *out_rate,
                         x: src_x,
                     };
-                    let ts = self.transfer(&p).inspect_err(|_| {
+                    let ts = self.transfer(branch_idx,&p).inspect_err(|_| {
                         self.flow = saved_flow.clone();
                     })?;
-                    resolved_mixed.push((name.clone(), ts, Vec::new(), true));
+                    resolved_mixed.push((name.clone(), ts, Vec::new(), true, false));
                 }
             }
         }
@@ -433,42 +475,37 @@ impl<'a> ItemRouter<'a> {
             (w, e)
         };
 
-        // Exact splitter priority theorem:
-        // Prioritize the branch tap when (a) track carries overflow to a void sink, (b) this branch
-        // depletes 100% of the track's remaining band flow, or (c) this branch consumes > 50% of
-        // the track's incoming band flow (which a 50/50 splitter cannot satisfy without backpressure).
-        // Otherwise keep 50/50 so parallel consumers warm up simultaneously without serial hoarding!
-        let track_depletes = |track: &BusTrack| -> bool {
+        let tap_priority = |track: &BusTrack| -> bool {
             if track.is_overflow {
                 return true;
             }
-            let cap = crate::belt_lanes::bus_band_capacity(
-                self.capacity,
-                self.external_items.contains(&track.resource),
-            );
-            let lane_idx = self
-                .tracks
-                .get(track.resource.as_str())
-                .and_then(|v| {
-                    v.iter()
-                        .filter(|x| x.dir() == track.dir())
-                        .position(|x| x.track_id == track.track_id)
-                })
-                .unwrap_or(0);
-            let low = lane_idx as f64 * cap;
-            let before_net = saved_flow.get(&track.resource).copied().unwrap_or(0.0);
-            let after_net = self.flow.get(&track.resource).copied().unwrap_or(0.0);
-            let (b_dir, a_dir) = if track.dir() == Direction::East {
-                (before_net, after_net)
-            } else {
-                (-before_net, -after_net)
-            };
-            let before_band = (b_dir - low).clamp(0.0, cap);
-            let after_band = (a_dir - low).clamp(0.0, cap);
-            let taken = (before_band - after_band).max(0.0);
-            let single_track = self.tracks.get(track.resource.as_str()).is_some_and(|v| v.len() == 1);
-            let thresh = if single_track { 0.38 } else { 0.5001 };
-            after_band <= 1e-6 || (before_band > 1e-6 && taken > thresh * before_band)
+            let bands = &self.tracks[track.resource.as_str()];
+            let low = bands
+                .iter()
+                .find(|b| b.track.track_id == track.track_id)
+                .expect("tap belongs to a registered band")
+                .low;
+            let left = saved_flow.get(&track.resource).copied().unwrap_or(0.);
+            let right = self.flow.get(&track.resource).copied().unwrap_or(0.);
+            // A batch may occupy several stacks. On a pair of equal
+            // taps priority would fill the entire first column before
+            // the other sees its first ingredient.
+            let single = input_by_item.len() <= 4
+                && (bands.len() == 1
+                    || bands
+                        .iter()
+                        .all(|b| b.track.dir() == Direction::East && b.low == 0.));
+            let flow = band_flows(track.dir(), left, right, low, track.rate_per_sec);
+            if flow.1 > 1e-6
+                && self
+                    .feeds
+                    .share
+                    .get(&branch_idx)
+                    .is_some_and(|inputs| inputs.contains(track.resource.as_str()))
+            {
+                return false;
+            }
+            prioritize_tap(track.dir(), flow, single)
         };
 
         let mut single_specs = Vec::new();
@@ -489,7 +526,7 @@ impl<'a> ItemRouter<'a> {
                     has_east_anchor: e,
                     branch_x: *wx,
                     is_branch_input: true,
-                    is_overflow: track_depletes(t),
+                    is_overflow: tap_priority(t),
                 });
             }
             dual_specs.push(FreeDualInputSpec {
@@ -510,7 +547,7 @@ impl<'a> ItemRouter<'a> {
                     has_east_anchor: e,
                     branch_x: port.x,
                     is_branch_input: port.rate < 0.0,
-                    is_overflow: port.rate < 0.0 && track_depletes(t),
+                    is_overflow: port.rate < 0.0 && tap_priority(t),
                 });
             } else if tracks.len() == 2 {
                 let (t0, t1) = (tracks[0], tracks[1]);
@@ -527,7 +564,7 @@ impl<'a> ItemRouter<'a> {
                             has_east_anchor: e0,
                             branch_x: port.x,
                             is_branch_input: port.rate < 0.0,
-                            is_overflow: if port.rate < 0.0 { track_depletes(t0) } else { t0.is_overflow },
+                            is_overflow: if port.rate < 0.0 { tap_priority(t0) } else { t0.is_overflow },
                         },
                         PartitionBusTrackSpec {
                             y_row: bus.item_row_y(t1.physical_row),
@@ -536,7 +573,7 @@ impl<'a> ItemRouter<'a> {
                             has_east_anchor: e1,
                             branch_x: port.x,
                             is_branch_input: port.rate < 0.0,
-                            is_overflow: if port.rate < 0.0 { track_depletes(t1) } else { t1.is_overflow },
+                            is_overflow: if port.rate < 0.0 { tap_priority(t1) } else { t1.is_overflow },
                         },
                     ],
                 });
@@ -554,7 +591,7 @@ impl<'a> ItemRouter<'a> {
                     has_east_anchor: we,
                     branch_x: *shared_x - 1,
                     is_branch_input: true,
-                    is_overflow: track_depletes(tw),
+                    is_overflow: tap_priority(tw),
                 });
             }
             let mut east_tracks = Vec::with_capacity(tes.len());
@@ -567,7 +604,7 @@ impl<'a> ItemRouter<'a> {
                     has_east_anchor: ee,
                     branch_x: *shared_x + 1,
                     is_branch_input: true,
-                    is_overflow: track_depletes(te),
+                    is_overflow: tap_priority(te),
                 });
             }
             share_specs.push(FreeLaneShareSpec {
@@ -577,25 +614,32 @@ impl<'a> ItemRouter<'a> {
             });
         }
 
-        for (in_xs, out_x, t, net_prod) in &resolved_catalysts {
-            let (w, e) = register_track(t, *net_prod);
-            catalyst_specs.push(FreeCatalystLoopSpec {
-                in_xs: in_xs.clone(),
-                out_x: *out_x,
-                track: PartitionBusTrackSpec {
+        for (in_xs, out_x, tracks, net_prod, share) in &resolved_catalysts {
+            let tracks = tracks
+                .iter()
+                .map(|&t| {
+                    let (w, e) = register_track(t, *net_prod);
+                    PartitionBusTrackSpec {
                     y_row: bus.item_row_y(t.physical_row),
                     dir: t.dir(),
                     has_west_anchor: w,
                     has_east_anchor: e,
                     branch_x: *out_x,
                     is_branch_input: !*net_prod,
-                    is_overflow: t.is_overflow,
-                },
+                    is_overflow: if *net_prod { t.is_overflow } else { tap_priority(t) },
+                }
+                })
+                .collect();
+            catalyst_specs.push(FreeCatalystLoopSpec {
+                in_xs: in_xs.clone(),
+                out_x: *out_x,
+                tracks,
                 net_producer: *net_prod,
+                share_feedback: *share,
             });
         }
 
-        for (name, ts, cat_in_xs, net_prod) in &resolved_mixed {
+        for (name, ts, cat_in_xs, net_prod, share) in &resolved_mixed {
             let mut t_specs = Vec::with_capacity(ts.len());
             for &t in ts {
                 let (w, e) = register_track(t, *net_prod);
@@ -606,7 +650,7 @@ impl<'a> ItemRouter<'a> {
                     has_east_anchor: e,
                     branch_x: mixed_src_x.expect("mixed output has a source"),
                     is_branch_input: !*net_prod,
-                    is_overflow: t.is_overflow,
+                    is_overflow: if *net_prod { t.is_overflow } else { tap_priority(t) },
                 });
             }
             filter_specs.push(SegmentFilterItemSpec {
@@ -614,6 +658,7 @@ impl<'a> ItemRouter<'a> {
                 tracks: t_specs,
                 catalyst_in_xs: cat_in_xs.clone(),
                 net_producer: *net_prod,
+                share_feedback: *share,
             });
         }
 
@@ -689,9 +734,10 @@ impl<'a> ItemRouter<'a> {
         let base_right = min_right_end.max(max_px + 2).max(x_left + 4);
 
         // 7. Check relative-geometry cache (only when no pre-existing static obstacles overlap interior).
-        let interior_clean = (0..=y_bot_max)
-            .all(|y| (x_left..=base_right + 16).all(|x| grid.belt_tile_is_free(x, y)));
-        let cache_key = interior_clean.then(|| UnifiedCacheKey {
+        let clear_end = (x_left..=base_right + 56)
+            .find(|&x| (0..=y_bot_max).any(|y| !grid.belt_tile_is_free(x, y)))
+            .map_or(base_right + 56, |x| x - 1);
+        let cache_key = (clear_end >= base_right).then(|| UnifiedCacheKey {
             y_bot_min,
             y_bot_max,
             min_span_w: base_right - x_left,
@@ -728,8 +774,8 @@ impl<'a> ItemRouter<'a> {
                 .map(|c| (
                     c.in_xs.iter().map(|&x| x - x_left).collect(),
                     c.out_x - x_left,
-                    (c.track.y_row, c.track.dir.as_u8(), c.track.has_west_anchor, c.track.has_east_anchor, c.track.is_overflow),
-                    c.net_producer,
+                    c.tracks.iter().map(|t| (t.y_row, t.dir.as_u8(), t.has_west_anchor, t.has_east_anchor, t.is_overflow)).collect(),
+                    c.net_producer, c.share_feedback,
                 ))
                 .collect(),
             rel_filters: filter_specs
@@ -738,14 +784,14 @@ impl<'a> ItemRouter<'a> {
                     f.item_name.clone(),
                     f.tracks.iter().map(|t| (t.y_row, t.dir.as_u8(), t.has_west_anchor, t.has_east_anchor, t.is_overflow)).collect(),
                     f.catalyst_in_xs.iter().map(|&x| x - x_left).collect(),
-                    f.net_producer,
+                    f.net_producer, f.share_feedback,
                 ))
                 .collect(),
             pass_belts: pass_through_belts.iter().map(|p| (p.y_row, p.dir.as_u8())).collect(),
             rel_fluids: fluid_entries
                 .iter()
                 .map(|(ft, w, e, pins)| (
-                    ft.physical_row,
+                    ft.track_id, ft.physical_row,
                     bus.fluid_row_y(ft.physical_row),
                     *w,
                     *e,
@@ -754,38 +800,10 @@ impl<'a> ItemRouter<'a> {
                 .collect(),
         });
 
-        let cached_sol = cache_key
-            .as_ref()
-            .and_then(|k| self.cache.get(k))
-            .and_then(|(span_w, rel_sol)| {
-                let shifted = rel_sol.shifted_x(x_left);
-                let sp_ok = shifted.splitters.iter().all(|sp| {
-                    sp.occupied_tiles()
-                        .iter()
-                        .all(|&(tx, ty)| grid.belt_tile_is_free(tx, ty))
-                });
-                let nets_ok = sp_ok
-                    && shifted.belt_nets.iter().all(|n| {
-                        n.steps
-                            .iter()
-                            .flat_map(|s| s.placed_tiles())
-                            .all(|(tx, ty)| grid.belt_tile_is_free(tx, ty))
-                            && n.clears_existing_tunnels(grid, spec)
-                    })
-                    && shifted.pipe_nets.iter().all(|p| {
-                        p.steps
-                            .iter()
-                            .flat_map(|s| s.placed_tiles())
-                            .all(|(tx, ty)| grid.belt_tile_is_free(tx, ty))
-                    });
-                nets_ok.then_some((x_left + *span_w, shifted))
-            });
-
-        // 8. Joint `(y_bot, x_right)` compression search with binary width shrinking!
-        let solved = if let Some(hit) = cached_sol {
-            Some(hit)
-        } else {
-            let try_box = |y_bot: i32, x_right: i32, fast_probe: bool| -> Option<UnifiedSegmentSolution> {
+        let memo = cache_key.map(|k| self.cache.shapes.entry(k).or_default());
+        let solved = {
+            let solve_box =
+                |y_bot: i32, x_right: i32, fast_probe: bool| -> Option<UnifiedSegmentSolution> {
                 // Verify all boundary anchors are free in `grid`.
                 for &(t, w, e, _) in &all_active_tracks {
                     let yr = bus.item_row_y(t.physical_row);
@@ -837,6 +855,40 @@ impl<'a> ItemRouter<'a> {
                 solve_unified_segment(grid, spec, &req, fast_probe, &super::parse_item_signal)
             };
 
+            let mut memo = memo;
+            let mut try_box = |yb: i32, xr: i32, fast: bool| {
+                if xr <= clear_end
+                    && let Some(table) = memo.as_deref_mut()
+                {
+                    let key = (yb, xr - x_left, fast);
+                    if let Some(hit) = table.get(&key) {
+                        // Only reuse successes when the placement does not
+                        // accidentally pair with a neighbouring tunnel.
+                        let shifted = hit.as_ref().map(|s| s.shifted_x(x_left));
+                        if shifted.as_ref().is_none_or(|s| {
+                            s.belt_nets
+                                .iter()
+                                .all(|n| n.clears_existing_tunnels(grid, spec))
+                                && s.pipe_nets
+                                    .iter()
+                                    .flat_map(|n| &n.steps)
+                                    .flat_map(|t| t.placed_tiles())
+                                    .all(|(x, y)| grid.is_free(x, y))
+                        }) {
+                            self.cache.reused += 1;
+                            return shifted;
+                        }
+                    }
+                    self.cache.solved += 1;
+                    let result = solve_box(yb, xr, fast);
+                    table.insert(key, result.as_ref().map(|s| s.shifted_x(-x_left)));
+                    result
+                } else {
+                    self.cache.solved += 1;
+                    solve_box(yb, xr, fast)
+                }
+            };
+
             // Build candidate heights from `y_bot_min..=y_bot_max` (starting as tight as possible!).
             let mut y_candidates: Vec<i32> = Vec::new();
             for step in [0, 1, 2, 4, 7, 11, 16, 22] {
@@ -856,90 +908,21 @@ impl<'a> ItemRouter<'a> {
                 &[0, 2, 6, 12, 22]
             };
 
-            let mut best: Option<(i64, i32, UnifiedSegmentSolution)> = None;
-            let mut non_improving_y = 0usize;
-            for &yb in &y_candidates {
-                if let Some((best_area, _, _)) = &best {
-                    let min_possible = i64::from(base_right - x_left + 1)
-                        * i64::from(yb + 1 + branch_body_height);
-                    if min_possible >= *best_area {
-                        break;
-                    }
-                }
-                let mut prev_fail_w = -1i32;
-                let mut found_at_y: Option<(i32, UnifiedSegmentSolution)> = None;
-                for &ew in width_steps {
-                    let xr = base_right + ew;
-                    if let Some((best_area, _, _)) = &best {
-                        let cand_area = i64::from(xr - x_left + 1)
-                            * i64::from(yb + 1 + branch_body_height);
-                        if cand_area >= *best_area {
-                            break;
-                        }
-                    }
-                    if let Some(sol) = try_box(yb, xr, true) {
-                        found_at_y = Some((ew, sol));
-                        break;
-                    }
-                    prev_fail_w = ew;
-                }
-                if let Some((mut hi_w, mut best_sol_y)) = found_at_y {
-                    // Binary-search shrink width between `prev_fail_w + 1` and `hi_w - 1` (up to 4 probes)!
-                    if hi_w > prev_fail_w + 1 {
-                        let mut lo_w = (prev_fail_w + 1).max(0);
-                        let mut hi = hi_w - 1;
-                        let mut probes = 0usize;
-                        while lo_w <= hi && probes < 4 {
-                            probes += 1;
-                            let mid = lo_w + (hi - lo_w) / 2;
-                            if let Some(sol) = try_box(yb, base_right + mid, true) {
-                                hi_w = mid;
-                                best_sol_y = sol;
-                                hi = mid - 1;
-                            } else {
-                                lo_w = mid + 1;
-                            }
-                        }
-                    }
-                    let xr = base_right + hi_w;
-                    let area = i64::from(xr - x_left + 1)
-                        * i64::from(yb + 1 + branch_body_height);
-                    if best.as_ref().is_none_or(|(ba, _, _)| area < *ba) {
-                        best = Some((area, xr, best_sol_y));
-                        non_improving_y = 0;
-                    } else {
-                        non_improving_y += 1;
-                    }
-                    if hi_w == 0 || non_improving_y >= 2 {
-                        break;
-                    }
-                } else if best.is_some() {
-                    non_improving_y += 1;
-                    if non_improving_y >= 2 {
-                        break;
-                    }
-                }
-            }
-            // If fast-probe grid couldn't find any solution on an extreme branch, run one deep solve!
-            if best.is_none() {
-                let yb = y_bot_max;
-                for &ew in &[16, 32, 56] {
-                    let xr = base_right + ew;
-                    if let Some(sol) = try_box(yb, xr, false) {
-                        let area = i64::from(xr - x_left + 1)
-                            * i64::from(yb + 1 + branch_body_height);
-                        best = Some((area, xr, sol));
-                        break;
-                    }
-                }
-            }
-
-            best.map(|(_, xr, sol)| {
-                if let Some(k) = cache_key {
-                    let rel = sol.shifted_x(-x_left);
-                    self.cache.insert(k, (xr - x_left, rel));
-                }
-                (xr, sol)
+            let width = base_right - x_left + 1;
+            super::boxes::search(
+                width,
+                branch_body_height,
+                &y_candidates,
+                width_steps,
+                |y, w| try_box(y, x_left + w - 1, true),
+            )
+            .map(|(w, route)| (x_left + w - 1, route))
+            .or_else(|| {
+                // A hard segment can still use the extended solver.
+                [16, 32, 56].into_iter().find_map(|extra| {
+                    let xr = base_right + extra;
+                    try_box(y_bot_max, xr, false).map(|route| (xr, route))
+                })
             })
         };
 
@@ -952,6 +935,7 @@ impl<'a> ItemRouter<'a> {
         };
 
         // 9. Commit splitters, belts, and pipes atomically into `grid` and register with `bus`!
+        self.intakes.place(grid, branch_idx, fluid_pins, &sol)?;
         emit_unified_solution(grid, spec, &sol)?;
 
         for &(t, w, e, is_out) in &all_active_tracks {
@@ -968,7 +952,21 @@ impl<'a> ItemRouter<'a> {
         }
 
         self.prev_part_right = x_right;
+        let feedback = sol
+            .feedback_pairs
+            .iter()
+            .filter_map(|&(index, first, fork)| {
+                let item = &resolved_catalysts[index].2.first()?.resource;
+                let stem = sol.splitters[first].output_pins()[0];
+                let legs = fork.map(|i| sol.splitters[i].output_pins());
+                let (_, _, _, producing, share) = &resolved_catalysts[index];
+                let outlet = (*producing && *share).then(|| sol.splitters[first].output_pins()[1]);
+                let belt = super::freshness::return_belt(grid, spec, &sol, stem, legs, outlet);
+                Some((item.to_owned(), belt))
+            })
+            .collect();
         Ok(UnifiedBranchResult {
+            feedback,
             x_left,
             x_right: min_right_end.max(x_right + 1),
             y_bot: sol.best_y_bot,
@@ -979,6 +977,22 @@ impl<'a> ItemRouter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_sign_and_band_index_do_not_depend_on_tap_priority() {
+        use Direction::{East, West};
+        let east = band_flows(East, 25., 18., 15., 15.);
+        let west = band_flows(West, -18., -25., 15., 15.);
+        assert_eq!(east, (10., 3.));
+        assert_eq!(west, east);
+        assert_eq!(band_flows(West, -12., -25., 0., 15.), (15., 12.));
+        assert_eq!(band_flows(West, 5., -3., 0., 15.), (3., 0.));
+        assert!(prioritize_tap(East, east, false));
+        assert!(!prioritize_tap(West, west, false));
+        assert!(prioritize_tap(West, (3., 0.), false));
+        assert!(!prioritize_tap(East, (10., 5.), false));
+        assert!(prioritize_tap(East, (10., 6.), true));
+    }
 
     #[test]
     fn a_transfer_uses_each_parallel_or_opposing_track_it_crosses() {
@@ -997,11 +1011,17 @@ mod tests {
                 is_overflow: false,
             })
             .collect::<Vec<_>>();
-        let mut router =
-            ItemRouter::new(&tracks, &[("ore".into(), 45.0)], &BTreeSet::new(), 4, 30.0);
+        let mut cache = RouteCache::default();
+        let mut router = ItemRouter::new(
+            &mut cache,
+            &tracks,
+            &[("ore".into(), 45.0)],
+            &BTreeSet::new(),
+            4,
+        );
         let mut transfer = |rate| {
             router
-                .transfer(&ItemPort {
+                .transfer(0,&ItemPort {
                     item: "ore",
                     x: 0,
                     rate,
@@ -1018,5 +1038,57 @@ mod tests {
         // 15 -> -5 consumes eastbound supply and westbound feedback.
         assert_eq!(transfer(-20.0), [2, 0]);
         assert_eq!(transfer(20.0), [2, 0]);
+
+        let mut uneven = tracks.clone();
+        uneven[0].rate_per_sec = 10.;
+        uneven[1].rate_per_sec = 25.;
+        let mut router = ItemRouter::new(
+            &mut cache,
+            &uneven,
+            &[("ore".into(), 18.)],
+            &BTreeSet::new(),
+            4,
+        );
+        assert!(router.track_has_flow[&1]);
+        let mut take = |rate| {
+            router
+                .transfer(
+                    0,
+                    &ItemPort {
+                        item: "ore",
+                        x: 0,
+                        rate,
+                    },
+                )
+                .unwrap()
+                .iter()
+                .map(|t| t.track_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(take(-8.), [1]);
+        assert_eq!(take(-9.), [0]);
+        assert_eq!(take(18.), [0, 1]);
+        assert_eq!(take(-10.), [1, 0]);
+
+        // Same resource, two independent pairs of producer + user.
+        uneven.truncate(2);
+        uneven[0].end_cut = 2;
+        uneven[1].start_cut = 2;
+        uneven[1].end_cut = 4;
+        let mut local = ItemRouter::new(&mut cache, &uneven, &[], &BTreeSet::new(), 4);
+        for (branch, rate) in [10., -10., 25., -25.].into_iter().enumerate() {
+            let active = local
+                .transfer(
+                    branch,
+                    &ItemPort {
+                        item: "ore",
+                        x: 0,
+                        rate,
+                    },
+                )
+                .unwrap();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].track_id, branch / 2);
+        }
     }
 }

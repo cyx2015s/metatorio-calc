@@ -16,6 +16,7 @@ pub(crate) fn step((x, y): Tile, d: Direction, n: i32) -> Tile {
 pub(crate) struct Geometry<'a> {
     sizes: HashMap<&'a str, (i32, i32)>,
     splitter: String,
+    pole: (String, (i32, i32)),
 }
 impl<'a> Geometry<'a> {
     pub(crate) fn new(plan: &'a BusPlan, options: &LayoutOptions) -> Self {
@@ -37,9 +38,17 @@ impl<'a> Geometry<'a> {
         Self {
             sizes,
             splitter: options.effective_belt_spec().splitter_name,
+            pole:(options.pole_name.clone(),options.pole_size()),
         }
     }
+    pub(crate) fn is_production_entity(&self, name: &str) -> bool {
+        self.sizes.contains_key(name)
+    }
+
     pub(crate) fn rect(&self, e: &BlueprintEntity) -> (i32, i32, i32, i32) {
+        if e.name == self.pole.0 {
+            return crate::verify::top_left(e, self.pole.1);
+        }
         if e.name == self.splitter {
             let size = if matches!(dir(e), Direction::East | Direction::West) {
                 (1, 2)
@@ -407,6 +416,59 @@ struct ItemTerminals {
     exports: Vec<u32>,
 }
 
+mod arms;
+mod fluids;
+mod machines;
+
+pub use arms::ArmRateGap;
+
+#[derive(Default)]
+pub(crate) struct TransportChecks {
+    pub items: Vec<String>,
+    pub arm_rate_gaps: Vec<ArmRateGap>,
+    pub fluids: Vec<String>,
+    pub max_pipe_extent: i32,
+}
+
+/// Reconstruct once from the emitted entities. Never substitute the intended
+/// net list for a missing physical connection.
+pub(crate) fn verify_transport(
+    bp: &Blueprint,
+    generated: Option<(&BusPlan, &crate::LayoutReport)>,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> TransportChecks {
+    let geometry = Geometry::new_opt(generated.map(|(plan, _)| plan), options);
+    let net = match network(bp, &geometry, ports, options) {
+        Ok(net) => net,
+        Err(error) => {
+            return TransportChecks {
+                items: vec![error],
+                ..Default::default()
+            };
+        }
+    };
+    let mut items = Vec::new();
+    let mut arm_rate_gaps = Vec::new();
+    let assigned = generated
+        .map(|(plan, layout)| {
+            let assigned = machines::bind(bp, plan, layout, &mut items);
+            let (paths, gaps) =
+                item_errors(bp, plan, layout, options, &geometry, &net, &assigned, ports);
+            items.extend(paths);
+            arm_rate_gaps = gaps;
+            assigned
+        })
+        .unwrap_or_default();
+    TransportChecks {
+        max_pipe_extent: largest_pipe_extent(bp, &net.pipes),
+        fluids: fluids::verify(bp, &geometry, &net.pipes, generated, ports, &assigned),
+        items,
+        arm_rate_gaps,
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn verify_item_transport(
     bp: &Blueprint,
     plan: &BusPlan,
@@ -414,26 +476,27 @@ pub(crate) fn verify_item_transport(
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Vec<String> {
-    let geometry = Geometry::new(plan, options);
-    let network = match network(bp, &geometry, ports, options) {
-        Ok(network) => network,
-        Err(error) => return vec![error],
-    };
+    verify_transport(bp, Some((plan, layout)), ports, options).items
+}
+
+fn item_errors(
+    bp: &Blueprint,
+    plan: &BusPlan,
+    layout: &crate::LayoutReport,
+    options: &LayoutOptions,
+    geometry: &Geometry,
+    network: &Network,
+    machines: &machines::Machines<'_>,
+    ports: &FluidPortRegistry,
+) -> (Vec<String>, Vec<ArmRateGap>) {
     let spec = options.effective_belt_spec();
+    let mut access = arms::Access::default();
     let by_id: HashMap<_, _> = bp
         .entities
         .iter()
         .map(|entity| (entity.entity_number, entity))
         .collect();
-    let mut branch_types = HashMap::<&str, Vec<_>>::new();
-    for (summary, branch) in layout.branch_layouts.iter().zip(&plan.branches) {
-        branch_types
-            .entry(branch.machine.as_str())
-            .or_default()
-            .push((summary, branch));
-    }
     let mut belt_tiles = HashMap::new();
-    let mut machines = HashMap::new();
     let mut items = BTreeMap::<&str, ItemTerminals>::new();
     for entity in &bp.entities {
         let id = entity.entity_number;
@@ -446,21 +509,7 @@ pub(crate) fn verify_item_transport(
             }
             continue;
         }
-        let Some(branches) = branch_types.get(entity.name.as_str()) else {
-            continue;
-        };
-        let branch = branches.iter().find_map(|&(summary, branch)| {
-            (summary.rotated == (entity.position.y < -1.0)
-                && entity.position.x >= f64::from(summary.x_start)
-                && entity.position.x < f64::from(summary.x_end + 1)
-                && entity
-                    .recipe
-                    .as_ref()
-                    .is_none_or(|recipe| recipe == &branch.recipe))
-            .then_some(branch)
-        });
-        if let Some(branch) = branch {
-            machines.insert(id, branch);
+        if let Some(branch) = machines.get(&id) {
             for (item, rate) in &branch.item_inputs {
                 if *rate > 1e-6 {
                     items.entry(item).or_default().consumers.push(id);
@@ -474,23 +523,18 @@ pub(crate) fn verify_item_transport(
         }
     }
 
-    let external: HashSet<_> = plan
-        .external_items
-        .iter()
-        .filter(|(_, rate)| *rate > 1e-6)
-        .map(|(item, _)| item.as_str())
-        .collect();
+    let ends = layout.terminals(plan);
     let exported: HashSet<_> = plan
         .target_outputs
         .iter()
         .chain(&plan.overflow_items)
         .chain(&plan.terrain_demand_items)
-        .filter(|(item, rate)| *rate > 1e-6 && !item.starts_with("fluid:"))
+        .filter(|(item, _)| !item.starts_with("fluid:"))
         .map(|(item, _)| item.as_str())
         .collect();
     let mut errors = Vec::new();
     let mut bus_ownership = HashMap::<u32, Vec<(u16, &str)>>::new();
-    for lane in &layout.bus_item_lanes {
+    for (lane, terminal) in layout.bus_item_lanes.iter().zip(ends.items) {
         let item = lane.item.as_str();
         for &(id, half) in &lane.belt_checkpoints {
             if by_id.contains_key(&id) {
@@ -500,12 +544,8 @@ pub(crate) fn verify_item_transport(
         let Some((&start, &end)) = lane.path.first().zip(lane.path.last()) else {
             continue;
         };
-        let track = plan.bus_opt.item_tracks.get(lane.lane_index);
-        let source =
-            lane.direction == Direction::East.as_u8() && start.0 == 0 && external.contains(item);
-        let export = lane.direction == Direction::East.as_u8()
-            && exported.contains(item)
-            && track.is_some_and(|track| track.is_overflow || track.end_cut >= plan.branches.len());
+        let source = terminal.input.is_some() && (start.0 == 0 || !plan.bus_opt.lines.is_empty());
+        let export = terminal.output.is_some();
         for (tile, required) in [(start, source), (end, export)] {
             if let Some(&entity) = belt_tiles.get(&tile) {
                 if start != end || required {
@@ -577,6 +617,11 @@ pub(crate) fn verify_item_transport(
     }
 
     let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec);
+    for &id in &layout.circulating_inputs {
+        if !lanes.returns_to_both_lanes(id) {
+            errors.push(format!("易腐原料回流带未闭合或换道 (#{id})"));
+        }
+    }
     for (item, terminals) in items {
         let allows = |from: Port, to: Port| {
             let emitter = by_id[&from.0];
@@ -621,6 +666,7 @@ pub(crate) fn verify_item_transport(
                     continue;
                 }
                 if let Some(branch) = machines.get(&to.0) {
+                    access.record(to.0, false, from.0, item);
                     if delivered.insert(to.0)
                         && !branch
                             .item_inputs
@@ -713,6 +759,7 @@ pub(crate) fn verify_item_transport(
                     continue;
                 }
                 if machines.contains_key(&from.0) {
+                    access.record(from.0, true, to.0, item);
                     supplied.insert(from.0);
                 } else {
                     queue.push_back(prev);
@@ -730,7 +777,7 @@ pub(crate) fn verify_item_transport(
     }
     errors.sort_unstable();
     errors.dedup();
-    errors
+    (errors, access.gaps(machines, &by_id, ports, options))
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -769,6 +816,7 @@ pub fn compare_topology(
                 || e.quality != t.quality
                 || e.filters != t.filters
                 || e.use_filters != t.use_filters
+                || e.override_stack_size != t.override_stack_size
                 || e.items != t.items
                 || e.recipe_quality != t.recipe_quality
             {
@@ -954,21 +1002,6 @@ pub(crate) fn assert_paired_feeds(
                 "machine {id} cannot reach output {item}"
             );
         }
-    }
-}
-
-/// Compute the largest single-pipeline bounding-box extent (pipes + connected machines,
-/// split at pumps) for any blueprint so `verify.rs` can enforce Factorio 2.1's `pipeline_extent` limit.
-pub(crate) fn compute_max_pipe_extent(
-    bp: &Blueprint,
-    plan: Option<&BusPlan>,
-    ports: &FluidPortRegistry,
-    opt: &LayoutOptions,
-) -> i32 {
-    let g = Geometry::new_opt(plan, opt);
-    match network(bp, &g, ports, opt) {
-        Ok(net) => largest_pipe_extent(bp, &net.pipes),
-        Err(_) => 0,
     }
 }
 

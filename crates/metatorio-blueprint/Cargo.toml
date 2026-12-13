@@ -12,6 +12,7 @@ highs = ["metatorio-runtime/highs", "metatorio-solver/highs"]
 [dependencies]
 base64 = "0.22"
 flate2 = "1"
+rayon = "1"
 metatorio-core = { path = "../metatorio-core" }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }

@@ -27,10 +27,32 @@ pub struct TechBonuses {
 }
 
 impl TechBonuses {
+    pub(crate) fn hand(self, bonus: u32, bulk: bool, use_tech: bool) -> u32 {
+        let research = if !use_tech {
+            0
+        } else if bulk {
+            // The unlock technology already grants the initial bulk bonus.
+            self.bulk_inserter_capacity_bonus
+        } else {
+            self.inserter_stack_size_bonus
+        };
+        1u32.saturating_add(bonus).saturating_add(research)
+    }
+
     /// Maximum belt stack size unlocked by technologies (`1 + belt_stack_size_bonus`).
     pub fn max_belt_stack_size(self) -> u32 {
-        1 + self.belt_stack_size_bonus
+        1u32.saturating_add(self.belt_stack_size_bonus)
     }
+}
+
+/// Approximate a belt pickup cycle. Extension and rotation overlap. Budget
+/// four ticks for acquisition and 1.5 ticks per additional item in a hand.
+/// A row's reachable lanes and belt rate are separate upper bounds.
+pub(crate) fn arm_throughput(rotation: f64, extension: f64, hand: u32) -> f64 {
+    let turns = 2.0 * (0.5 / rotation.max(1e-6)).ceil();
+    let travel = (1.0 / extension.max(1e-6)).ceil();
+    let ticks = turns.max(travel) + 4.0 + 1.5 * f64::from(hand.saturating_sub(1));
+    60.0 * f64::from(hand) / ticks
 }
 
 /// A matched `(transport-belt, underground-belt, splitter)` triple resolved from prototypes.
@@ -203,6 +225,7 @@ impl LogisticsCatalog {
         let max_ins_stack = self
             .inserters
             .iter()
+            .filter(|i| i.reach == 1)
             .map(|i| i.max_belt_stack_size)
             .max()
             .unwrap_or(1);
@@ -224,13 +247,7 @@ impl LogisticsCatalog {
         if req <= 1 {
             return (1, None);
         }
-        let max_ins = self
-            .inserters
-            .iter()
-            .filter(|i| i.reach == 1)
-            .map(|i| i.max_belt_stack_size)
-            .max()
-            .unwrap_or(1);
+        let max_ins = self.max_achievable_belt_stack_size();
         if max_ins <= 1 {
             return (
                 1,
@@ -275,14 +292,6 @@ impl LogisticsCatalog {
                     && (!require_stacking || i.max_belt_stack_size >= belt_stack_size)
             })
             .collect();
-        if candidates.is_empty() {
-            // Fallback to any inserter of matching reach if no stacking inserter exists for this reach.
-            return self
-                .inserters
-                .iter()
-                .filter(|i| i.reach == reach)
-                .max_by(|a, b| a.estimated_items_per_sec.total_cmp(&b.estimated_items_per_sec));
-        }
         if !require_stacking
             && let Some(pref) = preferred
             && let Some(found) = candidates.iter().copied().find(|i| i.name == pref)
@@ -363,10 +372,12 @@ pub fn is_electric_entity(store: &PrototypeStore, entity_name: &str) -> Option<b
     if let Some(pump) = rec.component::<PumpComponent>() {
         return Some(matches!(pump.energy_source, EnergySource::Electric(_)));
     }
-    Some(false)
+    // Non-crafting consumers such as combinators need the verifier's
+    // fallback. This store has no energy component for those entities.
+    None
 }
 
-fn parse_vec2(v: &serde_json::Value) -> Option<(f64, f64)> {
+pub(crate) fn parse_vec2(v: &serde_json::Value) -> Option<(f64, f64)> {
     if let Some(arr) = v.as_array() {
         Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
     } else if let Some(obj) = v.as_object() {
@@ -612,26 +623,13 @@ fn resolve_inserters(
         }
 
         let base_bonus = u32::from(ins.stack_size_bonus.unwrap_or(0));
-        let tech_bonus = if ins.uses_inserter_stack_size_bonus {
-            if ins.bulk {
-                // In Factorio 2.0/2.1, bulk inserters start with +1 base bonus plus bulk capacity tech.
-                1 + tech.bulk_inserter_capacity_bonus
-            } else {
-                tech.inserter_stack_size_bonus
-            }
-        } else {
-            0
-        };
-        let hand_capacity = (1 + base_bonus + tech_bonus).max(1);
+        let hand_capacity = tech.hand(base_bonus, ins.bulk, ins.uses_inserter_stack_size_bonus);
         let max_belt_stack_size = u32::from(ins.max_belt_stack_size.unwrap_or(1))
             .min(tech.max_belt_stack_size())
             .max(1);
         let rot = ins.rotation_speed.max(1e-4);
         let ext = ins.extension_speed.max(1e-4);
-        // Realistic belt pickup/drop cycle: 2 half-turns + extension + belt-item acquisition overhead.
-        let swing_ticks =
-            2.0 * (0.5 / rot).ceil() + (1.0 / ext).ceil() + 4.0 + 1.5 * hand_capacity as f64;
-        let estimated_items_per_sec = 60.0 * (hand_capacity as f64) / swing_ticks;
+        let estimated_items_per_sec = arm_throughput(rot, ext, hand_capacity);
 
         out.push(InserterSpec {
             name: rec.name.clone(),

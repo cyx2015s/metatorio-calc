@@ -57,6 +57,7 @@ impl Direction {
 
 /// Factorio 2.0/2.1 `defines.wire_connector_id.pole_copper`.
 pub const WIRE_CONNECTOR_POLE_COPPER: u32 = 5;
+pub const WIRE_CONNECTOR_CIRCUIT_RED: u32 = 1;
 
 /// Factorio 2.0/2.1 `defines.inventory` IDs for module slots.
 pub const INVENTORY_BEACON_MODULES: u32 = 1;
@@ -146,6 +147,8 @@ pub struct BlueprintEntity {
     pub filter: Option<SignalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_filters: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub override_stack_size: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<ItemFilter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

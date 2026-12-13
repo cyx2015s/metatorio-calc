@@ -26,6 +26,38 @@ impl Lanes {
         .take(if belt { 2 } else { 1 })
     }
 
+    // A broken return can still supply every pickup on its first
+    // pass. Check both lanes using the physical connections, including
+    // the effect of side loads on bends. Ignore inserter pick-ups.
+    pub(super) fn returns_to_both_lanes(&self, id: u32) -> bool {
+        if self.belts.get(&id) != Some(&BeltPort::Surface) {
+            return false;
+        }
+        self.points(id).all(|start| {
+            let mut cursor = start;
+            let mut seen = std::collections::HashSet::new();
+            while seen.insert(cursor.0) {
+                let mut next = self
+                    .outgoing
+                    .get(&cursor)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(q, _)| q.1.is_some());
+                let Some(&(q, _)) = next.next() else {
+                    return false;
+                };
+                if next.next().is_some()
+                    || q.1 != start.1
+                    || self.belts.get(&q.0) != Some(&BeltPort::Surface)
+                {
+                    return false;
+                }
+                cursor = q;
+            }
+            cursor == start && seen.len() >= 4
+        })
+    }
+
     pub(super) fn new(
         graph: &Graph,
         entities: &HashMap<u32, &BlueprintEntity>,

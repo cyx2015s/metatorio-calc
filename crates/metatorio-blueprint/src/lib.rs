@@ -13,21 +13,29 @@ pub mod layout;
 mod pathfinder;
 pub mod sandbox_io;
 pub mod schema;
+mod search;
 mod segment_router;
+use search::finish_blueprint;
+mod selection;
+pub use selection::{ClusteredLayoutComparison, LayoutDecision};
 pub mod topology;
 pub mod verify;
 
 pub use bus_fabric::{BeltSpec, BusFabric};
 pub use bus_opt::{BusOptimizationReport, BusTrack, SegmentFlowSummary};
 pub use extract::{
-    BusPlan, ColdStartLoop, ConvertedTerrainMechanic, ExtractError, extract_bus_plan,
+    BandPressure, BusPlan, ColdStartLoop, ColdStartSeed, ConvertedTerrainMechanic, ExtractError,
+    band_pressure, extract_bus_plan,
 };
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{BeltTier, LayoutError, LayoutOptions, LayoutReport, generate_main_bus_blueprint};
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,
 };
-pub use verify::{VerificationReport, verify_blueprint, verify_blueprint_with_prototypes};
+pub use topology::ArmRateGap;
+pub use verify::{
+    VerificationReport, verify_blueprint, verify_blueprint_with_prototypes, verify_generated,
+};
 
 use metatorio_core::GameState;
 use metatorio_data::store::PrototypeStore;
@@ -44,27 +52,25 @@ pub struct GeneratedBlueprint {
     pub blueprint_string: String,
     pub layout_report: LayoutReport,
     pub verification: VerificationReport,
+    /// The selected order balances parallel paths before applying geometry.
+    pub balanced_bands: bool,
 }
 
 impl LayoutReport {
+    fn has_fewer_risks_or_saves_area(&self, previous: &Self) -> bool {
+        let rank = |r: &Self| (r.unmetered_inputs.len(), r.unsorted_exports.len(), r.area());
+        rank(self) < rank(previous)
+    }
+
     fn area(&self) -> i64 {
         let (x0, y0, x1, y1) = self.bounding_box;
         (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1)
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ClusteredLayoutComparison {
-    pub baseline_area: Option<i64>,
-    pub candidate_area: Option<i64>,
-    pub baseline_pipe_extent: Option<i32>,
-    pub candidate_pipe_extent: Option<i32>,
-    pub candidate_verified: bool,
-    pub used_candidate: bool,
-}
-
-/// Try a cluster-seeded bus order. When both builds pass verification, it must
-/// save area and improve the area weighted by the longest pipeline extent.
+/// Compare the default routing with a cluster-seeded alternative.
+/// Never trade static validity or increased parallel-route contention
+/// for a smaller footprint.
 pub fn build_clustered_factory_blueprint(
     factory: &FactoryDocument,
     status: &SolveStatus,
@@ -75,53 +81,65 @@ pub fn build_clustered_factory_blueprint(
 ) -> Result<(GeneratedBlueprint, ClusteredLayoutComparison), BlueprintPipelineError> {
     let baseline = build_factory_blueprint(factory, status, store, fluid_ports, game, options);
     let belt_speed = options.effective_belt_spec().items_per_sec;
-    let candidate = extract_factory_graph_with_game(factory, status, store, game, belt_speed)
-        .ok()
-        .and_then(|graph| {
-            let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), false);
-            floorplan::cluster_branch_ranks(&graph, &partition)
-        })
-        .and_then(|ranks| {
-            let plan = extract::extract_with_branch_ranks(
-                factory,
-                status,
-                store,
-                fluid_ports,
-                game,
-                belt_speed,
-                options,
-                Some(&ranks),
-            )
-            .ok()?;
-            finish_blueprint(plan, store, fluid_ports, options).ok()
-        });
-
-    let weighted_area = |bp: &GeneratedBlueprint| {
-        i128::from(bp.layout_report.area()) * i128::from(bp.verification.max_pipe_extent.max(1))
-    };
-    let mut comparison = ClusteredLayoutComparison {
-        baseline_area: baseline.as_ref().ok().map(|bp| bp.layout_report.area()),
-        candidate_area: candidate.as_ref().map(|bp| bp.layout_report.area()),
-        baseline_pipe_extent: baseline
-            .as_ref()
-            .ok()
-            .map(|bp| bp.verification.max_pipe_extent),
-        candidate_pipe_extent: candidate.as_ref().map(|bp| bp.verification.max_pipe_extent),
-        candidate_verified: candidate.as_ref().is_some_and(|bp| bp.verification.passed),
-        used_candidate: false,
-    };
-    if let Some(candidate) = candidate
-        && candidate.verification.passed
-        && !baseline.as_ref().is_ok_and(|bp| {
-            bp.verification.passed
-                && (bp.layout_report.area() <= candidate.layout_report.area()
-                    || weighted_area(bp) <= weighted_area(&candidate))
-        })
+    let candidate = (|| {
+        if baseline.as_ref().is_ok_and(|bp| {
+            !bp.plan.cold_start_loops.is_empty()
+                && (bp.layout_report.additional_machines > 0 || !bp.plan.bus_opt.lines.is_empty())
+        }) {
+            // Clustering the original unrounded graph would undo fuel
+            // headroom and reconnect isolated perishable return loops.
+            return Err(LayoutDecision::NoAlternative);
+        }
+        let graph = extract_factory_graph_with_game(factory, status, store, game, belt_speed)
+            .map_err(|_| LayoutDecision::BuildFailed)?;
+        let partition = fafp_ns_partition(&graph, &SplitCostConfig::default(), false);
+        let ranks = floorplan::cluster_branch_ranks(&graph, &partition)
+            .ok_or(LayoutDecision::NoAlternative)?;
+        let plan = extract::extract_with_branch_ranks(
+            factory,
+            status,
+            store,
+            fluid_ports,
+            game,
+            belt_speed,
+            options,
+            Some(&ranks),
+        )
+        .map_err(|_| LayoutDecision::BuildFailed)?
+        .plan;
+        // Different starting orders can converge to the same physical
+        // problem. Ignore search cost metadata when comparing plans.
+        if let Ok(base) = &baseline
+            && same_layout_inputs(&base.plan, &plan)
+        {
+            return Err(LayoutDecision::SamePlan);
+        }
+        let mut bp = finish_blueprint(plan, store, fluid_ports, options, RoutingOrder::Compact)
+            .map_err(|_| LayoutDecision::BuildFailed)?;
+        layout::power::optimize(&mut bp, store, fluid_ports, options);
+        Ok(bp)
+    })();
+    let comparison = ClusteredLayoutComparison::evaluate(
+        baseline.as_ref().ok(),
+        candidate.as_ref().map_err(|reason| *reason),
+    );
+    if comparison.used_candidate
+        && let Ok(bp) = candidate
     {
-        comparison.used_candidate = true;
-        return Ok((candidate, comparison));
+        return Ok((bp, comparison));
     }
     baseline.map(|bp| (bp, comparison))
+}
+
+fn same_layout_inputs(a: &BusPlan, b: &BusPlan) -> bool {
+    // Both plans originate from the same solved factory and layout options.
+    // Compare the ordered equipment, rates, active intervals and exit roles.
+    a.branches == b.branches
+        && a.bus_opt.item_tracks == b.bus_opt.item_tracks
+        && a.bus_opt.fluid_tracks == b.bus_opt.fluid_tracks
+        && a.bus_opt.segment_flows == b.bus_opt.segment_flows
+        && a.overflow_items == b.overflow_items
+        && a.overflow_fluids == b.overflow_fluids
 }
 
 #[derive(Debug)]
@@ -151,7 +169,20 @@ pub fn build_factory_blueprint(
     game: &GameState,
     options: &LayoutOptions,
 ) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
-    let plan = extract::extract_with_options(
+    let mut bp = route_factory(factory, status, store, fluid_ports, game, options)?;
+    layout::power::optimize(&mut bp, store, fluid_ports, options);
+    Ok(bp)
+}
+
+fn route_factory(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    game: &GameState,
+    options: &LayoutOptions,
+) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
+    let extract::Extracted{plan,raw} = extract::extract_with_options(
         factory,
         status,
         store,
@@ -161,38 +192,182 @@ pub fn build_factory_blueprint(
         options,
     )
     .map_err(BlueprintPipelineError::Extract)?;
-    finish_blueprint(plan, store, fluid_ports, options)
+    if let Some((mut line, copies)) = extract::renewal::isolate(&raw, &plan, fluid_ports, options) {
+        extract::renewal::refresh_seeds(&mut line, store);
+        let candidate = if copies == 1 {
+            single_bus(line, store, fluid_ports, options, BusScope::Factory)
+        } else {
+            // All copies have the same geometry, even when the target
+            // changes their common share. Route and certify it only once.
+            let mut joint = plan.clone();
+            joint.cold_start_loops.clone_from(&line.cold_start_loops);
+            for seed in joint.cold_start_loops.iter_mut().flat_map(|c| &mut c.seeds) {
+                seed.machines *= copies;
+            }
+            search::compose(
+                joint,
+                extract::lines::Partitions::copies(line, copies),
+                store,
+                fluid_ports,
+                options,
+            )
+        };
+        if let Ok(mut fresh) = candidate
+            && fresh.verification.passed
+            && fresh.layout_report.unmetered_inputs.is_empty()
+            && fresh.layout_report.unsorted_exports.is_empty()
+            && fresh
+                .plan
+                .cold_start_loops
+                .iter()
+                .all(|c| !c.seeds.is_empty())
+        {
+            let original = plan.branches.iter().map(|b| b.machine_count).sum();
+            fresh.layout_report.additional_machines =
+                fresh.layout_report.total_machines.saturating_sub(original);
+            return Ok(fresh);
+        }
+    }
+    let parallel = if options.single_bus || options.keep_bus_straight {
+        None
+    } else {
+        (plan.target_outputs.len() > 1 && band_pressure(&plan).split_transfers >= 4)
+            .then(|| extract::lines::partition(&raw, &plan, fluid_ports, options))
+            .flatten()
+            .or_else(|| extract::lines::equal_shares(&raw, &plan, fluid_ports, options))
+    };
+    match parallel {
+        Some(parts) => search::compose(plan, parts, store, fluid_ports, options),
+        None => single_bus(plan, store, fluid_ports, options, BusScope::Factory),
+    }
 }
 
-fn finish_blueprint(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BusScope {
+    Factory,
+    Independent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoutingOrder {
+    Compact,
+    Balanced(BusScope),
+}
+
+fn single_bus(
     plan: BusPlan,
     store: &PrototypeStore,
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
+    scope: BusScope,
 ) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
-    let (blueprint, report) = generate_main_bus_blueprint(&plan, fluid_ports, options)
-        .map_err(BlueprintPipelineError::Layout)?;
-    let (mut blueprint, mut layout_report, mut verification) =
-        finish_layout(blueprint, report, &plan, store, fluid_ports, options);
-    for packing in layout::packing_candidates(&plan, fluid_ports, options) {
-        let Ok((packed, report)) = layout::generate_rows(&plan, fluid_ports, options, packing) else {
-            continue;
-        };
-        let (packed, report, check) =
-            finish_layout(packed, report, &plan, store, fluid_ports, options);
-        if check.passed && (!verification.passed || report.area() < layout_report.area()) {
-            (blueprint, layout_report, verification) = (packed, report, check);
+    use extract::grouping::{self, Placement};
+    // Dedicated short pickups can reduce the integer machine count
+    // dramatically. Route the smaller bank first. The ordinary plan is
+    // still available if the extra terminals cannot be connected.
+    if let Some(individual) = grouping::individual(&plan, fluid_ports, options)
+        && let Ok(bp) = finish_blueprint(
+            individual,
+            store,
+            fluid_ports,
+            options,
+            RoutingOrder::Compact,
+        )
+        && bp.verification.passed
+        && bp.layout_report.unmetered_inputs.is_empty()
+        && bp.layout_report.unsorted_exports.is_empty()
+    {
+        return Ok(bp);
+    }
+    let placement = match scope {
+        BusScope::Factory => Placement::Local,
+        // With several full lanes of one intermediate, adjacent
+        // producers avoid shipping each feed across the whole panel.
+        BusScope::Independent if options.belt_stack_size > 1 => Placement::Local,
+        BusScope::Independent => Placement::Parallel,
+    };
+    let alternative = grouping::proposed(&plan, fluid_ports, options, placement);
+    let originally_installed = plan.branches.iter().map(|b| b.machine_count).sum::<usize>();
+    let baseline = || ordinary_bus(plan, store, fluid_ports, options, scope);
+    let Some(mut grouped) = alternative else {
+        return baseline();
+    };
+    if scope == BusScope::Independent {
+        extract::lines::reserve_shared_capacity(
+            &mut grouped.branches,
+            &grouped.external_items,
+            options.effective_belt_spec().items_per_sec,
+        );
+        if grouped.bus_opt.allocation == bus_opt::Allocation::Dedicated {
+            grouping::reserve_dedicated(&mut grouped, options.effective_belt_spec().items_per_sec);
         }
     }
-    let blueprint_string =
-        encode_blueprint_string(&blueprint).map_err(BlueprintPipelineError::Codec)?;
-    Ok(GeneratedBlueprint {
-        plan,
-        blueprint,
-        blueprint_string,
-        layout_report,
-        verification,
-    })
+    let (base, alternative) = rayon::join(baseline, || {
+        finish_blueprint(
+            grouped,
+            store,
+            fluid_ports,
+            options,
+            RoutingOrder::Balanced(scope),
+        )
+    });
+    let Ok(mut alt) = alternative else {
+        return base;
+    };
+    if !alt.verification.passed
+        || !alt.layout_report.unmetered_inputs.is_empty()
+        || !alt.layout_report.unsorted_exports.is_empty()
+    {
+        return base;
+    }
+    if let Ok(old) = &base
+        && old.verification.passed
+        && !selection::prefer_grouped(old, &alt, options)
+    {
+        return base;
+    }
+    alt.layout_report.additional_machines = alt
+        .layout_report
+        .total_machines
+        .saturating_sub(originally_installed);
+    Ok(alt)
+}
+
+fn ordinary_bus(
+    mut plan: BusPlan,
+    store: &PrototypeStore,
+    fluid_ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    scope: BusScope,
+) -> Result<GeneratedBlueprint, BlueprintPipelineError> {
+    let reserve = |p: &mut BusPlan| {
+        if scope == BusScope::Independent && p.cold_start_loops.is_empty() {
+            extract::lines::reserve_shared_capacity(
+                &mut p.branches,
+                &p.external_items,
+                options.effective_belt_spec().items_per_sec,
+            );
+        }
+    };
+    if let Some(mut balanced) = extract::upstream_candidate(
+        &plan,
+        fluid_ports,
+        options.effective_belt_spec().items_per_sec,
+    ) {
+        reserve(&mut balanced);
+        if let Ok(bp) = finish_blueprint(
+            balanced,
+            store,
+            fluid_ports,
+            options,
+            RoutingOrder::Balanced(scope),
+        ) && bp.verification.passed
+        {
+            return Ok(bp);
+        }
+    }
+    reserve(&mut plan);
+    finish_blueprint(plan, store, fluid_ports, options, RoutingOrder::Compact)
 }
 
 fn finish_layout(
@@ -203,6 +378,7 @@ fn finish_layout(
     fluid_ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> (Blueprint, LayoutReport, VerificationReport) {
+    layout::outlets::collect(&mut blueprint, &mut layout_report, plan, options);
     if options.include_port_labels || options.include_sandbox_io {
         let catalog = LogisticsCatalog::from_store(store, fluid_ports, None);
         sandbox_io::attach_port_helpers(
@@ -214,12 +390,13 @@ fn finish_layout(
             options,
         );
     }
-    let verification = verify::verify_layout(
+    let verification = verify_generated(
         &blueprint,
         options,
-        Some((plan, &layout_report)),
-        Some(fluid_ports),
-        Some(store),
+        plan,
+        &layout_report,
+        store,
+        fluid_ports,
     );
     (blueprint, layout_report, verification)
 }

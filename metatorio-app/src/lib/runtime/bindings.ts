@@ -386,6 +386,7 @@ export type BlueprintColdStartLoop_Deserialize = {
 	loop_items: BlueprintResourceRef_Deserialize[],
 	loop_fluids: BlueprintResourceRef_Deserialize[],
 	suggested_seed: BlueprintResourceRef_Deserialize,
+	seeds: BlueprintColdStartSeed_Deserialize[],
 };
 
 export type BlueprintColdStartLoop_Serialize = {
@@ -393,12 +394,53 @@ export type BlueprintColdStartLoop_Serialize = {
 	loop_items: BlueprintResourceRef_Serialize[],
 	loop_fluids: BlueprintResourceRef_Serialize[],
 	suggested_seed: BlueprintResourceRef_Serialize,
+	seeds: BlueprintColdStartSeed_Serialize[],
+};
+
+export type BlueprintColdStartSeed = BlueprintColdStartSeed_Serialize | BlueprintColdStartSeed_Deserialize;
+
+export type BlueprintColdStartSeed_Deserialize = {
+	recipe: string,
+	recipe_quality: string,
+	machine: string,
+	machine_quality: string,
+	resource: BlueprintResourceRef_Deserialize,
+	fuel: boolean,
+	per_machine: number,
+	machines: number,
+};
+
+export type BlueprintColdStartSeed_Serialize = {
+	recipe: string,
+	recipe_quality: string,
+	machine: string,
+	machine_quality: string,
+	resource: BlueprintResourceRef_Serialize,
+	fuel: boolean,
+	per_machine: number,
+	machines: number,
 };
 
 export type BlueprintCompactionSummary = {
 	folded: boolean,
 	straight_width: number,
 	baseline_bounds: BlueprintBounds,
+};
+
+export type BlueprintConnection = BlueprintConnection_Serialize | BlueprintConnection_Deserialize;
+
+export type BlueprintConnection_Deserialize = {
+	x: number,
+	y: number,
+	output: boolean,
+	flow: BlueprintPortFlow_Deserialize,
+};
+
+export type BlueprintConnection_Serialize = {
+	x: number,
+	y: number,
+	output: boolean,
+	flow: BlueprintPortFlow_Serialize,
 };
 
 export type BlueprintConvertedTerrain = BlueprintConvertedTerrain_Serialize | BlueprintConvertedTerrain_Deserialize;
@@ -432,6 +474,9 @@ export type BlueprintEffectiveOptions_Deserialize = {
 	double_row_threshold: number,
 	max_bundle_lanes: number,
 	keep_bus_straight: boolean,
+	single_bus: boolean,
+	/**  True only when the production blueprint contains the pacing circuit. */
+	pace_recovery: boolean,
 	include_port_labels: boolean,
 	include_sandbox_io: boolean,
 };
@@ -447,6 +492,9 @@ export type BlueprintEffectiveOptions_Serialize = {
 	double_row_threshold: number,
 	max_bundle_lanes: number,
 	keep_bus_straight: boolean,
+	single_bus: boolean,
+	/**  True only when the production blueprint contains the pacing circuit. */
+	pace_recovery: boolean,
 	include_port_labels: boolean,
 	include_sandbox_io: boolean,
 };
@@ -454,6 +502,9 @@ export type BlueprintEffectiveOptions_Serialize = {
 export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
 
 export type BlueprintExportResult_Deserialize = {
+	balanced_bands: boolean,
+	production_lines: BlueprintProductionLine_Deserialize[],
+	additional_machines: number,
 	layout_comparison?: BlueprintLayoutComparison_Deserialize | null,
 	blueprint_string: string,
 	label: string,
@@ -477,6 +528,9 @@ export type BlueprintExportResult_Deserialize = {
 };
 
 export type BlueprintExportResult_Serialize = {
+	balanced_bands: boolean,
+	production_lines: BlueprintProductionLine_Serialize[],
+	additional_machines: number,
 	layout_comparison: BlueprintLayoutComparison_Serialize | null,
 	blueprint_string: string,
 	label: string,
@@ -512,6 +566,9 @@ export type BlueprintGenerateOptions_Deserialize = {
 	double_row_threshold?: number | null,
 	max_bundle_lanes?: number | null,
 	keep_bus_straight?: boolean | null,
+	single_bus?: boolean | null,
+	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
+	pace_recovery?: boolean | null,
 	include_port_labels?: boolean | null,
 	include_sandbox_io?: boolean | null,
 };
@@ -527,6 +584,9 @@ export type BlueprintGenerateOptions_Serialize = {
 	double_row_threshold: number | null,
 	max_bundle_lanes: number | null,
 	keep_bus_straight: boolean | null,
+	single_bus: boolean | null,
+	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
+	pace_recovery: boolean | null,
 	include_port_labels: boolean | null,
 	include_sandbox_io: boolean | null,
 };
@@ -543,6 +603,11 @@ export type BlueprintInserterOption = {
 export type BlueprintLayoutComparison = BlueprintLayoutComparison_Serialize | BlueprintLayoutComparison_Deserialize;
 
 export type BlueprintLayoutComparison_Deserialize = {
+	decision: string,
+	baseline_reverse_tracks?: number | null,
+	candidate_reverse_tracks?: number | null,
+	baseline_split_transfers?: number | null,
+	candidate_split_transfers?: number | null,
 	baseline_area?: number | null,
 	candidate_area?: number | null,
 	baseline_pipe_extent?: number | null,
@@ -552,6 +617,11 @@ export type BlueprintLayoutComparison_Deserialize = {
 };
 
 export type BlueprintLayoutComparison_Serialize = {
+	decision: string,
+	baseline_reverse_tracks: number | null,
+	candidate_reverse_tracks: number | null,
+	baseline_split_transfers: number | null,
+	candidate_split_transfers: number | null,
 	baseline_area: number | null,
 	candidate_area: number | null,
 	baseline_pipe_extent: number | null,
@@ -605,11 +675,13 @@ export type BlueprintPortFlow = BlueprintPortFlow_Serialize | BlueprintPortFlow_
 
 export type BlueprintPortFlow_Deserialize = {
 	resource: BlueprintResourceRef_Deserialize,
+	temperature?: [number, number] | null,
 	rate: number | null,
 };
 
 export type BlueprintPortFlow_Serialize = {
 	resource: BlueprintResourceRef_Serialize,
+	temperature: [number, number] | null,
 	rate: number | null,
 };
 
@@ -633,6 +705,20 @@ export type BlueprintPortSummary_Serialize = {
 	overflow_fluids: BlueprintPortFlow_Serialize[],
 	terrain_demand_items: BlueprintPortFlow_Serialize[],
 	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
+};
+
+export type BlueprintProductionLine = BlueprintProductionLine_Serialize | BlueprintProductionLine_Deserialize;
+
+export type BlueprintProductionLine_Deserialize = {
+	bounds: BlueprintBounds,
+	machines: number,
+	connections: BlueprintConnection_Deserialize[],
+};
+
+export type BlueprintProductionLine_Serialize = {
+	bounds: BlueprintBounds,
+	machines: number,
+	connections: BlueprintConnection_Serialize[],
 };
 
 export type BlueprintResourceRef = BlueprintResourceRef_Serialize | BlueprintResourceRef_Deserialize;
@@ -664,6 +750,7 @@ export type BlueprintVerificationDetail_Deserialize = {
 	invalid_inserters: string[],
 	unpaired_undergrounds: string[],
 	item_transport_errors: string[],
+	fluid_transport_errors: string[],
 	uncovered_beacons: string[],
 	beacon_count_mismatches: string[],
 };
@@ -681,6 +768,7 @@ export type BlueprintVerificationDetail_Serialize = {
 	invalid_inserters: string[],
 	unpaired_undergrounds: string[],
 	item_transport_errors: string[],
+	fluid_transport_errors: string[],
 	uncovered_beacons: string[],
 	beacon_count_mismatches: string[],
 };

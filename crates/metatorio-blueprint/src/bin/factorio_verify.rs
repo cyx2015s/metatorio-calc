@@ -1,23 +1,29 @@
 //! Real-machine Factorio 2.1 headless blueprint verifier and benchmark suite.
 //!
-//! Generates a broad matrix of Vanilla + Space Age blueprints (excluding Aquilo,
-//! automatically skipping any blueprint with non-empty `cold_start_loops`), attaches
-//! `sandbox_io` infinity sources/drains, boots `factorio.exe --benchmark` ONCE with
-//! an isolated temporary config/mod directory, runs every blueprint on its own clean
-//! planet-matched lab surface, and verifies:
-//!   1. Zero placement/revive failures (exact entity count revived, all module proxies fulfilled)
-//!   2. Zero unpowered entities & zero unpaired underground belts
-//!   3. Warmup + Window 1 + Window 2 steady-state target delivery >= min_ratio (default 95%)
-//!      of the LP-planned target rate (proving end-to-end throughput & no delayed jamming).
+//! Generates Vanilla + Space Age blueprints and attaches sandbox sources and drains.
+//! Runs Factorio once for the full suite, with isolated configuration and a separate
+//! planet-matched lab surface per case. By default, hold production until every
+//! external belt backs up, then release the machines and seed item loops once.
+//! Check the following conditions on each surface.
+//!
+//!   1. All requested belts backed up, no early crafts and all held machines released.
+//!   2. Zero placement/revive failures (exact entity count revived, all module proxies fulfilled)
+//!   3. Zero unpowered entities & zero unpaired underground belts
+//!   4. After warm-up, target delivery >= min_ratio (default 95%)
+//!      of the LP-planned target rate during both observation windows.
+//!   5. Optional additional --sustain-ticks interval with independent gating,
+//!      cumulative deliveries, and --diagnose per-machine status histograms
+//!      and net use of external resources from per-surface statistics.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use metatorio_blueprint::{
-    BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
-    build_clustered_factory_blueprint, build_factory_blueprint, encode_blueprint_string, sandbox_io,
+    BeltSpec, BeltTier, ColdStartSeed, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
+    build_clustered_factory_blueprint, build_factory_blueprint, encode_blueprint_string,
+    sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
@@ -41,6 +47,8 @@ struct ScenarioConfig {
     external_items: Vec<&'static str>,
     external_fluids: Vec<(&'static str, [i32; 2])>,
     external_entities: Vec<&'static str>,
+    electricity_penalty: f64,
+    equipment_quality: &'static str,
     modules: Vec<&'static str>,
     beacons: Vec<AutoBeaconPlan>,
     machine_prefs_override: Option<Vec<&'static str>>,
@@ -60,6 +68,8 @@ impl ScenarioConfig {
             external_items: Vec::new(),
             external_fluids: Vec::new(),
             external_entities: Vec::new(),
+            electricity_penalty: 0.,
+            equipment_quality: "normal",
             modules: Vec::new(),
             beacons: Vec::new(),
             machine_prefs_override: None,
@@ -190,11 +200,11 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         s.push(c);
     }
 
-    // 15: Gleba Ag Science (expected to auto-skip due to cold_start_loops)
+    // 15: Gleba Ag Science (finite startup stock)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s07_gleba_ag_science",
-            "Gleba Ag Science (auto-skip cold start)",
+            "Gleba Ag Science",
         );
         c.planet = "gleba";
         c.targets = vec![("agricultural-science-pack", 1.0), ("spoilage", 2.0)];
@@ -297,11 +307,11 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         s.push(c);
     }
 
-    // 23: Many-input 5-item + fluid (Foundry on Vulcanus, 0.5/s)
+    // 23: Many-input 4-item + fluid (Foundry on Vulcanus, 0.5/s)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s14_foundry_5in_fluid",
-            "Foundry 0.5/s (5 Solid + 1 Fluid on Vulcanus)",
+            "Foundry 0.5/s (4 Solid + 1 Fluid on Vulcanus)",
         );
         c.planet = "vulcanus";
         c.targets = vec![("foundry", 0.5)];
@@ -463,6 +473,24 @@ fn build_scenarios() -> Vec<ScenarioConfig> {
         s.push(c);
     }
 
+    // Same raw-resource boundary and LP settings as floorplan_2d_exp.
+    // This long bus requires both eastbound and westbound pump stations.
+    {
+        let mut c = ScenarioConfig::default_nauvis("s25_six_sciences", "Nauvis 六瓶科研包各 2/s");
+        c.targets = vec![
+            ("automation-science-pack", 2.),
+            ("logistic-science-pack", 2.),
+            ("military-science-pack", 2.),
+            ("chemical-science-pack", 2.),
+            ("production-science-pack", 2.),
+            ("utility-science-pack", 2.),
+        ];
+        c.external_entities = vec!["iron-ore", "copper-ore", "coal", "crude-oil", "stone"];
+        c.electricity_penalty = 1e-6;
+        c.modules = vec!["productivity-module-3"];
+        c.machine_prefs_override = Some(vec![]);
+        s.push(c);
+    }
     s
 }
 
@@ -475,28 +503,50 @@ fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
     (store, ports)
 }
 
+fn layout_options(cfg: &ScenarioConfig, catalog: &LogisticsCatalog) -> LayoutOptions {
+    let mut options = LayoutOptions {
+        keep_bus_straight: cfg.keep_bus_straight,
+        belt_tier: cfg.belt_tier,
+        belt_spec: Some(BeltSpec::from_tier(cfg.belt_tier).with_stack_size(cfg.stack_size)),
+        belt_stack_size: cfg.stack_size,
+        tech_bonuses: catalog.tech_bonuses,
+        output_inserter_name: (cfg.stack_size > 1).then(|| "stack-inserter".to_string()),
+        include_port_labels: false,
+        include_sandbox_io: false,
+        ..LayoutOptions::default()
+    };
+    if let Some(pole_name) = cfg.pole_override
+        && let Some(pole) = catalog.pole_by_name(pole_name)
+    {
+        options.set_pole(pole);
+    }
+    options
+}
+
 fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     let project_id = ProjectId(1);
     let factory_id = FactoryId(2);
 
-    let mut settings = ProjectSettings::default();
-    settings.all_accessible = true;
-    settings.quality_limit = Some("normal".to_string());
-    settings.major_quality = "normal".to_string();
-    settings.solver = LpSolver::Highs;
+    let settings = ProjectSettings {
+        all_accessible: true,
+        quality_limit: Some(cfg.equipment_quality.to_string()),
+        major_quality: cfg.equipment_quality.to_string(),
+        solver: LpSolver::Highs,
+        ..ProjectSettings::default()
+    };
 
     let machine_preferences = if let Some(ref ov) = cfg.machine_prefs_override {
-        ov.iter().map(|m| IdWithQuality::new(*m, "normal")).collect()
+        ov.iter().map(|m| IdWithQuality::new(*m, cfg.equipment_quality)).collect()
     } else if cfg.planet == "fulgora" || cfg.planet == "gleba" {
         Vec::new()
     } else {
         vec![
-            IdWithQuality::new("assembling-machine-3", "normal"),
-            IdWithQuality::new("electric-furnace", "normal"),
-            IdWithQuality::new("chemical-plant", "normal"),
-            IdWithQuality::new("oil-refinery", "normal"),
-            IdWithQuality::new("foundry", "normal"),
-            IdWithQuality::new("electromagnetic-plant", "normal"),
+            IdWithQuality::new("assembling-machine-3", cfg.equipment_quality),
+            IdWithQuality::new("electric-furnace", cfg.equipment_quality),
+            IdWithQuality::new("chemical-plant", cfg.equipment_quality),
+            IdWithQuality::new("oil-refinery", cfg.equipment_quality),
+            IdWithQuality::new("foundry", cfg.equipment_quality),
+            IdWithQuality::new("electromagnetic-plant", cfg.equipment_quality),
         ]
     };
 
@@ -506,7 +556,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         enumerate_modules: cfg
             .modules
             .iter()
-            .map(|m| IdWithQuality::new(*m, "normal"))
+            .map(|m| IdWithQuality::new(*m, cfg.equipment_quality))
             .collect(),
         enumerate_beacons: cfg.beacons.clone(),
         preserve_existing_mechanics: false,
@@ -528,7 +578,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     external_inputs.push(ExternalInput {
         id: ExternalInputId(ext_id),
         flow: DualVar::Electricity,
-        penalty: 0.0,
+        penalty: cfg.electricity_penalty,
     });
     ext_id += 1;
 
@@ -597,19 +647,49 @@ struct TargetExpectation {
     rate: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ScenarioMetrics {
     slug: String,
     name: String,
     planet: String,
     skipped_cold_start: bool,
     cold_start_loops: usize,
+    #[serde(default)]
+    balanced_bands: bool,
+    #[serde(default)]
+    band_pressure: metatorio_blueprint::BandPressure,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recovery_inputs: Vec<metatorio_blueprint::extract::RecoveryInput>,
+    #[serde(default)]
+    layout_hash: Option<String>,
+    #[serde(default)]
+    layout_comparison: Option<metatorio_blueprint::ClusteredLayoutComparison>,
+    #[serde(default)]
+    routing_probes: usize,
+    #[serde(default)]
+    reused_routing_probes: usize,
+    #[serde(default)]
+    height_splits: usize,
+    #[serde(default)]
+    narrowed_branches: usize,
+    #[serde(default)]
+    production_lines: usize,
+    #[serde(default)]
+    total_machines: usize,
+    #[serde(default)]
+    additional_machines: usize,
     build_error: Option<String>,
     build_time_ms: u128,
     clean_width: i32,
     clean_height: i32,
     clean_area: i64,
     clean_entities: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arm_rate_gaps: Vec<metatorio_blueprint::ArmRateGap>,
+    #[serde(default)]
+    clean_poles: usize,
+    #[serde(default)]
+    clean_wires: usize,
     folded: bool,
     branches_total: usize,
     branches_free_routed: usize,
@@ -638,15 +718,16 @@ where
     }
 }
 
-fn de_lua_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, usize>, D::Error>
+fn de_lua_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
     let v = serde_json::Value::deserialize(deserializer)?;
     match v {
         serde_json::Value::Object(map) => map
             .into_iter()
-            .map(|(k, v)| Ok((k, v.as_u64().unwrap_or(0) as usize)))
+            .map(|(k, v)| Ok((k, serde_json::from_value(v).map_err(serde::de::Error::custom)?)))
             .collect(),
         serde_json::Value::Array(arr) if arr.is_empty() => Ok(BTreeMap::new()),
         other => Err(serde::de::Error::custom(format!(
@@ -655,20 +736,60 @@ where
     }
 }
 
+/// Sampled every 30 simulated seconds during diagnostics. A peak may
+/// occur in the warm-up even if the factory subsequently recovers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PerishableSample {
+    peak_count: u64,
+    max_spoil_fraction: f64,
+    sample_tick: u32,
+    carrier: String,
+    blueprint_x: f64,
+    blueprint_y: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FactorioCaseResult {
     slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefill: Option<prefill::Report>,
     import_code: i32,
     expected_entities: usize,
     ghosts_created: usize,
     revived_entities: usize,
     revive_failed: usize,
+    #[serde(default)]
+    requested_modules: usize,
     proxies_fulfilled: usize,
     proxies_remaining: usize,
     drain_chests_hooked: usize,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    drains: Vec<DrainMeasurement>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    seeds: Vec<SeedMeasurement>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    diagnostics: Vec<MachineSample>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    inputs: Vec<InputSample>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    sources: Vec<SupplySample>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
+    sustain_samples: Vec<DeliverySample>,
+    #[serde(
+        default,
+        deserialize_with = "de_lua_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    intermediate_counts: Vec<intermediates::Sample>,
+    #[serde(default, deserialize_with = "de_lua_map")]
+    perishables: BTreeMap<String, PerishableSample>,
+    peak_unexpected_units: usize,
+    first_unexpected_unit_tick: Option<u32>,
     no_power_count: usize,
     unpaired_undergrounds: usize,
     fluid_mixed_or_error: usize,
+    #[serde(default)]
+    fluid_port_errors: usize,
     #[serde(deserialize_with = "de_lua_map")]
     machine_statuses: BTreeMap<String, usize>,
     #[serde(default)]
@@ -683,6 +804,146 @@ struct FactorioCaseResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct SeedMeasurement {
+    recipe: String,
+    item: String,
+    fuel: bool,
+    machines: usize,
+    inserted: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DrainMeasurement {
+    x: i32,
+    y: i32,
+    name: String,
+    quality: String,
+    target: bool,
+    w1: usize,
+    w2: usize,
+    #[serde(default)]
+    sustain: usize,
+    wrong_items: usize,
+    #[serde(default)]
+    contaminant: Option<String>,
+    #[serde(default)]
+    first_delivery_tick: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ArmFlow {
+    inputs: usize,
+    outputs: usize,
+    #[serde(deserialize_with = "de_lua_map")]
+    in_w1: BTreeMap<String, usize>,
+    #[serde(deserialize_with = "de_lua_map")]
+    in_w2: BTreeMap<String, usize>,
+    #[serde(deserialize_with = "de_lua_map")]
+    out_w1: BTreeMap<String, usize>,
+    #[serde(deserialize_with = "de_lua_map")]
+    out_w2: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MachineSample {
+    machine: String,
+    recipe: String,
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    blueprint_x: f64,
+    #[serde(default)]
+    blueprint_y: f64,
+    #[serde(default)]
+    branch_index: Option<usize>,
+    #[serde(default)]
+    first_craft_tick: Option<u32>,
+    #[serde(default)]
+    start_products: u64,
+    observed: u64,
+    crafted: u64,
+    #[serde(default)]
+    crafted_w1: u64,
+    #[serde(default)]
+    crafted_w2: u64,
+    #[serde(default)]
+    crafted_sustain: u64,
+    #[serde(default)]
+    arm_flow: Option<ArmFlow>,
+    #[serde(default, deserialize_with = "de_lua_map")]
+    input_inventory: BTreeMap<String, usize>,
+    #[serde(deserialize_with = "de_lua_map")]
+    statuses: BTreeMap<String, usize>,
+    /// First and last active tick observed in each status. There can be
+    /// gaps between observations, including several independent stalls.
+    #[serde(default, deserialize_with = "de_lua_map")]
+    status_ticks: BTreeMap<String, [u32; 2]>,
+    #[serde(deserialize_with = "de_lua_map")]
+    shortages: BTreeMap<String, usize>,
+}
+
+impl MachineSample {
+    fn valid_statuses(&self, opt: &SuiteOptions) -> bool {
+        let start = opt.warmup_ticks;
+        let end = start + 2 * opt.window_ticks + opt.sustain_ticks;
+        // The Lua probe samples every three seconds after warmup and at
+        // the two gate ends and finish, even when they fall off that grid.
+        let sampled = |tick: u32| {
+            tick > start
+                && tick <= end
+                && ((tick - start).is_multiple_of(180)
+                    || tick == start + opt.window_ticks
+                    || tick == start + 2 * opt.window_ticks
+                    || tick == end)
+        };
+        let mut expected = (end - start) / 180;
+        for offset in [opt.window_ticks, 2 * opt.window_ticks] {
+            expected += u32::from(!offset.is_multiple_of(180));
+        }
+        if opt.sustain_ticks > 0 && !(end - start).is_multiple_of(180) {
+            expected += 1;
+        }
+        self.observed == u64::from(expected)
+            && self.statuses.values().sum::<usize>() as u64 == self.observed
+            && self.statuses.len() == self.status_ticks.len()
+            && self.statuses.iter().all(|(k, &n)| {
+                self.status_ticks.get(k).is_some_and(|&[first, last]| {
+                    sampled(first)
+                        && sampled(last)
+                        && n > 0
+                        && first <= last
+                        && (n == 1) == (first == last)
+                })
+            })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SupplySample {
+    x: i32,
+    y: i32,
+    resource: String,
+    rate_limit: f64,
+    supplied: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct InputSample {
+    resource: String,
+    expected_rate: f64,
+    net_use_warmup: f64,
+    net_use_w1_rate: f64,
+    net_use_w2_rate: f64,
+    net_use_sustain_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DeliverySample {
+    ticks: u32,
+    cumulative: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FactorioTargetResult {
     name: String,
     quality: String,
@@ -693,11 +954,292 @@ struct FactorioTargetResult {
     crafted_w2_rate: f64,
     ratio_w1: f64,
     ratio_w2: f64,
+    #[serde(default)]
+    delivered_sustain_rate: Option<f64>,
+    #[serde(default)]
+    ratio_sustain: Option<f64>,
+    /// Computed from cumulative outlet counts in Rust. Lua does not
+    /// supply these diagnostics. A short tail counts towards the mean
+    /// but is not compared directly to a full window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sustained_windows: Option<SustainedWindows>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SustainedWindows {
+    full_windows: u32,
+    windows_below_min: u32,
+    longest_shortfall_windows: u32,
+    worst_ratio: f64,
+    worst_end_tick: u32,
+    /// Measured from the start of sustain, as for worst_end_tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_shortfall_end_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_shortfall_end_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    periods: Vec<DeliveryPeriod>,
+}
+
+/// Bucket by operating hour, using only measured endpoints. Never split
+/// a delivery count across an unobserved boundary. The first and last
+/// periods may be short. Ticks here are relative to release, not placement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DeliveryPeriod {
+    start_active_tick: u32,
+    end_active_tick: u32,
+    delivered: u64,
+    delivered_rate: f64,
+    ratio: f64,
+    full_windows: u32,
+    windows_below_min: u32,
+}
+
+fn sustained_windows(
+    key: &str,
+    expected_rate: f64,
+    samples: &[DeliverySample],
+    total: u64,
+    opt: &SuiteOptions,
+) -> Result<Option<SustainedWindows>, &'static str> {
+    if opt.sustain_ticks == 0 {
+        return Ok(None);
+    }
+    if !expected_rate.is_finite() || expected_rate <= 0. {
+        return Err("invalid target rate");
+    }
+    if samples.len() != opt.sustain_ticks.div_ceil(opt.window_ticks) as usize {
+        return Err("incomplete sustained samples");
+    }
+    const HOUR: u32 = 60 * 60 * 60;
+    let active_start = opt.warmup_ticks + 2 * opt.window_ticks;
+    let (mut period_start, mut period_count) = (active_start, 0);
+    let (mut prior_windows, mut prior_lows) = (0, 0);
+    let (mut last, mut count) = (0_u32, 0_u64);
+    let mut streak = 0;
+    let mut stats = SustainedWindows {
+        full_windows: 0,
+        windows_below_min: 0,
+        longest_shortfall_windows: 0,
+        worst_ratio: f64::INFINITY,
+        worst_end_tick: 0,
+        first_shortfall_end_tick: None,
+        last_shortfall_end_tick: None,
+        periods: Vec::new(),
+    };
+    for sample in samples {
+        let new = *sample
+            .cumulative
+            .get(key)
+            .ok_or("missing sustained sample")?;
+        let duration = opt.window_ticks.min(opt.sustain_ticks - last);
+        if new < count || sample.ticks != last + duration {
+            return Err("invalid sustained sample");
+        }
+        if duration == opt.window_ticks {
+            let rate = (new - count) as f64 * 60. / f64::from(duration);
+            let ratio = rate / expected_rate;
+            if !ratio.is_finite() {
+                return Err("invalid delivery ratio");
+            }
+            stats.full_windows += 1;
+            if ratio < stats.worst_ratio {
+                stats.worst_ratio = ratio;
+                stats.worst_end_tick = sample.ticks;
+            }
+            if rate + 1e-9 < opt.min_ratio * expected_rate {
+                stats.windows_below_min += 1;
+                stats.first_shortfall_end_tick.get_or_insert(sample.ticks);
+                stats.last_shortfall_end_tick = Some(sample.ticks);
+                streak += 1;
+                stats.longest_shortfall_windows = stats.longest_shortfall_windows.max(streak);
+            } else {
+                streak = 0;
+            }
+        }
+        let now = active_start + sample.ticks;
+        if now / HOUR != period_start / HOUR || sample.ticks == opt.sustain_ticks {
+            let delivered = new - period_count;
+            let delivered_rate = delivered as f64 * 60. / f64::from(now - period_start);
+            let ratio = delivered_rate / expected_rate;
+            if !ratio.is_finite() {
+                return Err("invalid delivery ratio");
+            }
+            stats.periods.push(DeliveryPeriod {
+                start_active_tick: period_start,
+                end_active_tick: now,
+                delivered,
+                delivered_rate,
+                ratio,
+                full_windows: stats.full_windows - prior_windows,
+                windows_below_min: stats.windows_below_min - prior_lows,
+            });
+            (period_start, period_count) = (now, new);
+            (prior_windows, prior_lows) = (stats.full_windows, stats.windows_below_min);
+        }
+        last = sample.ticks;
+        count = new;
+    }
+    if count != total {
+        return Err("sustained delivery totals disagree");
+    }
+    Ok((stats.full_windows > 0).then_some(stats))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SuiteReport {
     scenarios: Vec<ScenarioMetrics>,
+    #[serde(default)]
+    errors: Vec<String>,
+    #[serde(default)]
+    options: Option<SuiteOptions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SuiteOptions {
+    // Reports predating this option always started with empty belts.
+    #[serde(default)]
+    prefill_timeout_ticks: u32,
+    warmup_ticks: u32,
+    window_ticks: u32,
+    min_ratio: f64,
+    skip_factorio: bool,
+    #[serde(default)]
+    skip_cold_start: bool,
+    cluster_layout: bool,
+    #[serde(default)]
+    single_bus: bool,
+    #[serde(default)]
+    free_output: bool,
+    #[serde(default)]
+    high_throughput: bool,
+    #[serde(default = "unit_scale")]
+    rate_scale: f64,
+    #[serde(default)]
+    input_scale: Option<f64>,
+    #[serde(default)]
+    sustain_ticks: u32,
+    #[serde(default)]
+    diagnose: bool,
+    #[serde(default)]
+    trace_inserters: bool,
+    #[serde(default = "default_seed")]
+    map_gen_seed: u32,
+}
+
+fn default_seed() -> u32 {
+    42
+}
+fn unit_scale() -> f64 {
+    1.
+}
+
+fn scale_scenario(mut cfg: ScenarioConfig, factor: f64) -> ScenarioConfig {
+    for (_, rate) in &mut cfg.targets {
+        *rate *= factor;
+    }
+    cfg
+}
+
+impl SuiteOptions {
+    fn validate(&self) -> Result<(), &'static str> {
+        if !self.rate_scale.is_finite() || self.rate_scale <= 0. {
+            return Err("--rate-scale must be finite and positive");
+        }
+        if self
+            .input_scale
+            .is_some_and(|factor| !factor.is_finite() || factor <= 0.)
+        {
+            return Err("--input-scale must be finite and positive");
+        }
+        if self.input_scale.is_some() && self.skip_factorio {
+            return Err("--input-scale requires a Factorio run");
+        }
+        if !self.min_ratio.is_finite() || self.min_ratio <= 0.0 {
+            return Err("--min-ratio must be finite and positive");
+        }
+        if self.window_ticks == 0
+            || self.warmup_ticks == 0
+            || u64::from(self.prefill_timeout_ticks)
+                + u64::from(self.warmup_ticks)
+                + 2 * u64::from(self.window_ticks)
+                + u64::from(self.sustain_ticks)
+                + 10
+                > u64::from(u32::MAX)
+        {
+            return Err("warmup and measurement windows must be positive and fit in a game run");
+        }
+        Ok(())
+    }
+}
+
+fn verification_issues(result: &metatorio_blueprint::VerificationReport) -> Vec<String> {
+    let mut static_errs = Vec::new();
+    if !result.tile_collisions.is_empty() {
+        static_errs.push(format!("collisions={}", result.tile_collisions.len()));
+    }
+    if !result.unpowered_entities.is_empty() {
+        static_errs.push(format!("unpowered={}", result.unpowered_entities.len()));
+    }
+    if result.power_grid_components > 1 {
+        static_errs.push(format!("grid_comp={}", result.power_grid_components));
+    }
+    if !result.invalid_wires.is_empty() {
+        static_errs.extend(result.invalid_wires.iter().cloned());
+    }
+    if !result.invalid_inserters.is_empty() {
+        static_errs.push(format!("bad_ins={}", result.invalid_inserters.len()));
+    }
+    if !result.unpaired_undergrounds.is_empty() {
+        static_errs.push(format!("bad_ug={}", result.unpaired_undergrounds.len()));
+    }
+    static_errs.extend(result.item_transport_errors.iter().cloned());
+    static_errs.extend(result.fluid_transport_errors.iter().cloned());
+    if !result.roundtrip_ok {
+        static_errs.push("blueprint roundtrip mismatch".into());
+    }
+    if !result.uncovered_beacons.is_empty() {
+        static_errs.push(format!("unused_beacons={}", result.uncovered_beacons.len()));
+    }
+    static_errs.extend(result.beacon_count_mismatches.iter().cloned());
+    if let Some(ref pe) = result.pipeline_extent_exceeded {
+        static_errs.push(pe.clone());
+    }
+
+    static_errs
+}
+
+/// A process can exit cleanly while a test fails. Check the planned cases,
+/// not just the (possibly incomplete) subset returned by the game.
+fn suite_errors(metrics: &[ScenarioMetrics], skip_factorio: bool) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut active = 0;
+    for m in metrics.iter().filter(|m| !m.skipped_cold_start) {
+        active += 1;
+        let failure = if let Some(error) = &m.build_error {
+            Some(error.as_str())
+        } else if !m.static_verify_passed {
+            Some("static verification failed")
+        } else if !skip_factorio {
+            match &m.factorio {
+                None => Some("missing Factorio result"),
+                Some(f) if !f.passed || !f.failure_reasons.is_empty() => {
+                    Some("Factorio verification failed")
+                }
+                Some(f) if f.targets.is_empty() => Some("no measured targets"),
+                Some(_) => None,
+            }
+        } else {
+            None
+        };
+        if let Some(msg) = failure {
+            errors.push(format!("{}: {msg}", m.slug));
+        }
+    }
+    if active == 0 {
+        errors.push("no active scenarios".to_owned());
+    }
+    errors
 }
 
 struct PreparedCase {
@@ -707,7 +1249,18 @@ struct PreparedCase {
     expected_entities: usize,
     bp_width: i32,
     bp_height: i32,
+    inputs: Vec<(String, f64)>,
+    sources: Vec<sandbox_io::SandboxSource>,
+    inlets: Vec<prefill::Inlet>,
+    intermediates: Vec<String>,
+    sandbox_tiles: Vec<(i32, i32)>,
     targets: Vec<TargetExpectation>,
+    seeds: Vec<ColdStartSeed>,
+    perishables: std::collections::BTreeSet<String>,
+    branches: Vec<metatorio_blueprint::layout::BranchLayoutSummary>,
+    crafting_machines: usize,
+    drains: Vec<sandbox_io::ItemDrain>,
+    requested_modules: u64,
 }
 
 fn lua_escape_long_string(s: &str) -> String {
@@ -721,12 +1274,10 @@ fn lua_escape_long_string(s: &str) -> String {
 fn write_factorio_mod(
     mod_dir: &Path,
     cases: &[PreparedCase],
-    warmup_ticks: u32,
-    window_ticks: u32,
-    min_ratio: f64,
-) {
+    options: &SuiteOptions,
+) -> std::io::Result<()> {
     let pkg_dir = mod_dir.join("metatorio-verify_0.1.0");
-    std::fs::create_dir_all(&pkg_dir).expect("create mod dir");
+    std::fs::create_dir_all(&pkg_dir)?;
 
     std::fs::write(
         mod_dir.join("mod-list.json"),
@@ -739,10 +1290,8 @@ fn write_factorio_mod(
                 {"name": "space-age", "enabled": true},
                 {"name": "metatorio-verify", "enabled": true}
             ]
-        }))
-        .unwrap(),
-    )
-    .expect("write mod-list.json");
+        }))?,
+    )?;
 
     std::fs::write(
         pkg_dir.join("info.json"),
@@ -753,17 +1302,26 @@ fn write_factorio_mod(
             "author": "metatorio",
             "factorio_version": "2.1",
             "dependencies": ["base", "space-age", "quality", "recycler"]
-        }))
-        .unwrap(),
-    )
-    .expect("write info.json");
+        }))?,
+    )?;
 
     // Generate blueprints_data.lua
     let mut data_lua = String::new();
     data_lua.push_str("return {\n");
-    data_lua.push_str(&format!("  warmup_ticks = {warmup_ticks},\n"));
-    data_lua.push_str(&format!("  window_ticks = {window_ticks},\n"));
-    data_lua.push_str(&format!("  min_ratio = {min_ratio:.6},\n"));
+    data_lua.push_str(&format!(
+        "  prefill_timeout_ticks = {},\n  prefill_stable_ticks = {},\n",
+        options.prefill_timeout_ticks,
+        prefill::STABLE_TICKS
+    ));
+    data_lua.push_str(&format!("  warmup_ticks = {},\n", options.warmup_ticks));
+    data_lua.push_str(&format!("  window_ticks = {},\n", options.window_ticks));
+    data_lua.push_str(&format!("  sustain_ticks = {},\n", options.sustain_ticks));
+    data_lua.push_str(&format!("  diagnose = {},\n", options.diagnose));
+    data_lua.push_str(&format!(
+        "  trace_inserters = {},\n",
+        options.trace_inserters
+    ));
+    data_lua.push_str(&format!("  min_ratio = {:?},\n", options.min_ratio));
     data_lua.push_str("  cases = {\n");
     for c in cases {
         data_lua.push_str("    {\n");
@@ -776,10 +1334,85 @@ fn write_factorio_mod(
             "      blueprint_string = {},\n",
             lua_escape_long_string(&c.blueprint_string)
         ));
+        data_lua.push_str(&format!("      requested_modules = {},\n", c.requested_modules));
+        if (options.diagnose || options.prefill_timeout_ticks > 0) && !c.perishables.is_empty() {
+            data_lua.push_str("      watch_items = {\n");
+            for name in &c.perishables{
+                data_lua.push_str(&format!("        [{name:?}] = true,\n"));
+            }
+            data_lua.push_str("      },\n");
+        }
+        data_lua.push_str("      inputs = {\n");
+        for (resource,rate) in &c.inputs {
+            let fluid=resource.starts_with("fluid:");
+            let key=resource.split_once(':').unwrap().1;
+            let (name,quality)=if fluid {(key,"normal")}else{key.split_once('@').unwrap_or((key,"normal"))};
+            data_lua.push_str(&format!(
+                "        {{ resource = {resource:?}, fluid = {fluid}, name = {name:?}, quality = {quality:?}, rate = {rate:?} }},\n"
+            ));
+        }
+        data_lua.push_str("      },\n");
+        if !c.intermediates.is_empty() {
+            data_lua.push_str("      intermediates = {\n");
+            for key in &c.intermediates {
+                let (name, quality) = key.split_once('@').expect("normalized signal");
+                data_lua.push_str(&format!(
+                    "        {{ name = {name:?}, quality = {quality:?}, key = {key:?} }},\n"
+                ));
+            }
+            data_lua.push_str("      },\n");
+        }
+        data_lua.push_str("      sandbox_tiles = {\n");
+        if options.prefill_timeout_ticks > 0 && !c.inlets.is_empty() {
+            for (x, y) in &c.sandbox_tiles {
+                data_lua.push_str(&format!("        [\"{x},{y}\"] = true,\n"));
+            }
+        }
+        data_lua.push_str("      },\n");
+        data_lua.push_str("      inlets = {\n");
+        for inlet in &c.inlets {
+            let (name, quality) = inlet.item.split_once('@').unwrap_or((&inlet.item, "normal"));
+            data_lua.push_str(&format!(
+                "        {{ x = {}, y = {}, name = {name:?}, quality = {quality:?} }},\n",
+                inlet.x, inlet.y
+            ));
+        }
+        data_lua.push_str("      },\n");
+        data_lua.push_str("      sources = {\n");
+        if let Some(scale)=options.input_scale {
+            for src in &c.sources {
+                let temperature=src.temperature.map_or_else(||"nil".into(), |t|format!("{t:?}"));
+                let key=src.resource.split_once(':').unwrap().1;
+                let (name,quality)=if src.temperature.is_some(){(key,"normal")}else{key.split_once('@').unwrap_or((key,"normal"))};
+                data_lua.push_str(&format!(
+                    "        {{ x = {}, y = {}, resource = {:?}, rate_limit = {:?}, temperature = {temperature}, name = {name:?}, quality = {quality:?} }},\n",
+                    src.x, src.y, src.resource, src.rate*scale
+                ));
+            }
+        }
+        data_lua.push_str("      },\n");
+        data_lua.push_str("      seeds = {\n");
+        for seed in &c.seeds {
+            let (name, quality) = seed.item.split_once('@').unwrap_or((&seed.item, "normal"));
+            data_lua.push_str(&format!(
+                "        {{ recipe = {:?}, recipe_quality = {:?}, machine = {:?}, machine_quality = {:?}, item = {:?}, name = {:?}, quality = {:?}, fuel = {}, per_machine = {}, machines = {} }},\n",
+                seed.recipe, seed.recipe_quality, seed.machine, seed.machine_quality, seed.item,
+                name, quality, seed.fuel, seed.per_machine, seed.machines,
+            ));
+        }
+        data_lua.push_str("      },\n");
+        data_lua.push_str("      drains = {\n");
+        for d in &c.drains {
+            data_lua.push_str(&format!(
+                "        {{ x = {}, y = {}, name = {:?}, quality = {:?}, target = {} }},\n",
+                d.x, d.y, d.item, d.quality, d.target
+            ));
+        }
+        data_lua.push_str("      },\n");
         data_lua.push_str("      targets = {\n");
         for t in &c.targets {
             data_lua.push_str(&format!(
-                "        {{ name = {:?}, quality = {:?}, rate = {:.6} }},\n",
+                "        {{ name = {:?}, quality = {:?}, rate = {:?} }},\n",
                 t.name, t.quality, t.rate
             ));
         }
@@ -788,473 +1421,58 @@ fn write_factorio_mod(
     }
     data_lua.push_str("  },\n");
     data_lua.push_str("}\n");
-    std::fs::write(pkg_dir.join("blueprints_data.lua"), data_lua).expect("write blueprints_data.lua");
+    std::fs::write(pkg_dir.join("blueprints_data.lua"), data_lua)?;
 
-    let control_lua = r#"
-local cfg = require("blueprints_data")
+    std::fs::write(
+        pkg_dir.join("prefill.lua"),
+        include_str!("factorio_verify/prefill.lua"),
+    )?;
+    let control_lua = include_str!("factorio_verify/control.lua");
 
-local function status_name(st)
-  if st == nil then return "nil" end
-  for k, v in pairs(defines.entity_status) do
-    if v == st then return k end
-  end
-  return tostring(st)
-end
+    std::fs::write(pkg_dir.join("control.lua"), control_lua)
+}
 
-local function fulfill_proxies(surf)
-  local fulfilled = 0
-  local remaining = 0
-  for _, proxy in pairs(surf.find_entities_filtered{name = "item-request-proxy"}) do
-    local target = proxy.proxy_target
-    if target and target.valid then
-      local plans = proxy.insert_plan
-      if plans then
-        for _, plan in pairs(plans) do
-          local id = plan.id
-          local item_name = id and id.name
-          local item_qual = (id and id.quality) or "normal"
-          if item_name and plan.items and plan.items.in_inventory then
-            for _, slot in pairs(plan.items.in_inventory) do
-              local inv = target.get_inventory(slot.inventory)
-              if inv and inv.valid then
-                local count = slot.count or 1
-                local inserted = inv.insert({name = item_name, quality = item_qual, count = count})
-                fulfilled = fulfilled + inserted
-              end
-            end
-          end
-        end
-      end
-      proxy.destroy()
-    else
-      remaining = remaining + 1
-    end
-  end
-  remaining = remaining + #surf.find_entities_filtered{name = "item-request-proxy"}
-  return fulfilled, remaining
-end
-
-local function init_all()
-  local force = game.forces.player
-  force.research_all_technologies()
-  storage.runs = {}
-  storage.initialized = true
-  storage.start_tick = game.tick
-
-  for idx, case in ipairs(cfg.cases) do
-    local sname = "mv_" .. idx
-    local half_w = math.max(96, math.ceil(case.bp_width / 2) + 64)
-    local half_h = math.max(96, math.ceil(case.bp_height / 2) + 64)
-    local mgs = {
-      width = half_w * 2 + 64,
-      height = half_h * 2 + 64,
-      default_enable_all_autoplace_controls = false,
-      autoplace_controls = {},
-      cliff_settings = { name = "", richness = 0 },
-      property_expression_names = {},
+// Never delete an existing mod directory and never reuse a prior
+// script-output. An interrupted run must not be able to pass by reading
+// stale measurements from an older game.
+fn fresh_environment(out_dir: &Path) -> std::io::Result<PathBuf> {
+    for i in 0u64.. {
+        let path = if i == 0 {
+            out_dir.join("factorio-env")
+        } else {
+            out_dir.join(format!("factorio-env-{i}"))
+        };
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
-    local surf = game.create_surface(sname, mgs)
-    surf.always_day = true
-
-    local planet = game.planets[case.planet]
-    if planet and planet.prototype and planet.prototype.surface_properties then
-      for prop, val in pairs(planet.prototype.surface_properties) do
-        pcall(function() surf.set_property(prop, val) end)
-      end
-    end
-
-    local chunk_r = math.ceil(math.max(half_w, half_h) / 32) + 1
-    surf.request_to_generate_chunks({0, 0}, chunk_r)
-    surf.force_generate_chunk_requests()
-
-    local tiles = {}
-    local n = 0
-    for y = -half_h, half_h do
-      for x = -half_w, half_w do
-        n = n + 1
-        tiles[n] = { name = "lab-dark-1", position = {x, y} }
-      end
-    end
-    surf.set_tiles(tiles, true, false, false, false)
-
-    local inv = game.create_inventory(1)
-    local stack = inv[1]
-    local import_code = stack.import_stack(case.blueprint_string)
-    local ghosts_created = 0
-    local revived_entities = 0
-    local revive_failed = 0
-    local failure_reasons = {}
-
-    if import_code == 0 or import_code == 1 then
-      local ghosts = stack.build_blueprint{
-        surface = surf,
-        force = force,
-        position = {0, 0},
-        direction = defines.direction.north,
-        build_mode = defines.build_mode.normal,
-        skip_fog_of_war = false,
-      }
-      ghosts_created = #ghosts
-      -- Revive non-pole/non-proxy first, then two passes to handle any order dependencies
-      for pass = 1, 2 do
-        local pending = surf.find_entities_filtered{type = "entity-ghost"}
-        if #pending == 0 then break end
-        for _, g in pairs(pending) do
-          if g.valid then
-            local _, ent = g.revive{raise_revive = false}
-            if ent and ent.valid then
-              revived_entities = revived_entities + 1
-            elseif pass == 2 then
-              revive_failed = revive_failed + 1
-              if #failure_reasons < 8 then
-                table.insert(failure_reasons, "revive failed: " .. g.ghost_name .. " at (" .. g.position.x .. "," .. g.position.y .. ")")
-              end
-            end
-          end
-        end
-      end
-    else
-      table.insert(failure_reasons, "import_stack failed with code " .. tostring(import_code))
-    end
-    inv.destroy()
-
-    local proxies_fulfilled, proxies_remaining = fulfill_proxies(surf)
-
-    -- Hook void drain infinity-chests so we measure exact delivered items per window
-    local drain_chests = {}
-    for _, chest in pairs(surf.find_entities_filtered{name = "infinity-chest"}) do
-      if chest.remove_unfiltered_items then
-        chest.remove_unfiltered_items = false
-        table.insert(drain_chests, chest)
-      end
-    end
-
-    storage.runs[idx] = {
-      slug = case.slug,
-      surface_name = sname,
-      import_code = import_code,
-      expected_entities = case.expected_entities,
-      ghosts_created = ghosts_created,
-      revived_entities = revived_entities,
-      revive_failed = revive_failed,
-      proxies_fulfilled = proxies_fulfilled,
-      proxies_remaining = proxies_remaining,
-      drain_chests = drain_chests,
-      targets = case.targets,
-      failure_reasons = failure_reasons,
-      w1_delivered = {},
-      w2_delivered = {},
-      w0_crafted = {},
-      w1_crafted = {},
-      w2_crafted = {},
-    }
-  end
-end
-
-local function snapshot_crafted(surf, targets)
-  local stats = game.forces.player.get_item_production_statistics(surf)
-  local out = {}
-  for _, t in ipairs(targets) do
-    local key = t.name .. "@" .. t.quality
-    local ok, val = pcall(function()
-      return stats.get_input_count({name = t.name, quality = t.quality})
-    end)
-    if ok then
-      out[key] = val
-    else
-      out[key] = stats.get_input_count(t.name)
-    end
-  end
-  local ok_all, all_in = pcall(function() return stats.input_counts end)
-  if ok_all and all_in then
-    for k, v in pairs(all_in) do
-      out["__all__" .. tostring(k)] = v
-    end
-  end
-  return out
-end
-
-local function drain_and_record(run, bucket)
-  for _, chest in ipairs(run.drain_chests) do
-    if chest and chest.valid then
-      local inv = chest.get_inventory(defines.inventory.chest)
-      if inv and not inv.is_empty() then
-        if bucket then
-          local contents = inv.get_contents()
-          for _, item in ipairs(contents) do
-            local qual = item.quality or "normal"
-            local key = item.name .. "@" .. qual
-            bucket[key] = (bucket[key] or 0) + item.count
-          end
-        end
-        inv.clear()
-      end
-    end
-  end
-end
-
-local function finalize_and_write()
-  local window_secs = cfg.window_ticks / 60.0
-  local results = {}
-  for _, run in ipairs(storage.runs) do
-    local surf = game.surfaces[run.surface_name]
-    local no_power_count = 0
-    local unpaired_undergrounds = 0
-    local fluid_mixed_or_error = 0
-    local machine_statuses = {}
-    local recipe_statuses = {}
-    local starved_details = {}
-    local reasons = {}
-    for _, r in ipairs(run.failure_reasons) do table.insert(reasons, r) end
-
-    if run.revived_entities < run.expected_entities then
-      table.insert(reasons, "revived " .. run.revived_entities .. " < expected " .. run.expected_entities)
-    end
-    if run.revive_failed > 0 then
-      table.insert(reasons, "revive_failed=" .. run.revive_failed)
-    end
-    if run.proxies_remaining > 0 then
-      table.insert(reasons, "proxies_remaining=" .. run.proxies_remaining)
-    end
-
-    for _, ent in pairs(surf.find_entities()) do
-      if ent.valid then
-        local st = ent.status
-        if st == defines.entity_status.no_power or st == defines.entity_status.low_power then
-          no_power_count = no_power_count + 1
-        end
-        if ent.type == "assembling-machine" or ent.type == "furnace" then
-          local sn = status_name(st)
-          machine_statuses[sn] = (machine_statuses[sn] or 0) + 1
-          local r = ent.get_recipe()
-          local rname = (r and r.name) or ent.name
-          if not recipe_statuses[rname] then recipe_statuses[rname] = {} end
-          recipe_statuses[rname][sn] = (recipe_statuses[rname][sn] or 0) + 1
-          if sn ~= "working" and #starved_details < 10 then
-            local extra = ""
-            if r then
-              local inv = defines.inventory.crafter_input and ent.get_inventory(defines.inventory.crafter_input)
-              local have = {}
-              if inv and inv.valid then
-                for _, c in ipairs(inv.get_contents()) do
-                  have[c.name] = (have[c.name] or 0) + c.count
-                end
-              end
-              local fhave = {}
-              local ok_fb, fbox = pcall(function() return ent.fluidbox end)
-              if ok_fb and fbox then
-                for fi = 1, #fbox do
-                  local fb = fbox[fi]
-                  if fb then fhave[fb.name] = (fhave[fb.name] or 0) + fb.amount end
-                end
-              end
-              local parts = {}
-              for _, ing in ipairs(r.ingredients) do
-                if ing.type == "fluid" then
-                  local amt = fhave[ing.name] or 0
-                  if amt < ing.amount then table.insert(parts, "fluid:" .. ing.name .. "=" .. string.format("%.1f", amt)) end
-                else
-                  local amt = have[ing.name] or 0
-                  if amt < ing.amount then table.insert(parts, ing.name .. "=" .. amt) end
-                end
-              end
-              if #parts > 0 then extra = " missing[" .. table.concat(parts, ",") .. "]" end
-            end
-            table.insert(starved_details, rname .. "(" .. sn .. ")@" .. string.format("(%.1f,%.1f)", ent.position.x, ent.position.y) .. extra)
-          end
-        end
-        if ent.type == "underground-belt" then
-          local ok_n, nb = pcall(function() return ent.neighbours end)
-          if ok_n then
-            if nb == nil then
-              unpaired_undergrounds = unpaired_undergrounds + 1
-            end
-          else
-            local ok_un, unb = pcall(function() return ent.underground_neighbour end)
-            if ok_un and unb == nil then
-              unpaired_undergrounds = unpaired_undergrounds + 1
-            end
-          end
-        end
-        if ent.type == "pipe-to-ground" then
-          local has_ug = false
-          local ok_nb, nbs = pcall(function() return ent.neighbours end)
-          if ok_nb and nbs then
-            for _, list in pairs(nbs) do
-              if type(list) == "table" then
-                for _, nb in pairs(list) do
-                  if nb and nb.valid and nb.type == "pipe-to-ground" then
-                    has_ug = true
-                    break
-                  end
-                end
-              elseif list and list.valid and list.type == "pipe-to-ground" then
-                has_ug = true
-              end
-              if has_ug then break end
-            end
-          end
-          if not has_ug then
-            fluid_mixed_or_error = fluid_mixed_or_error + 1
-          end
-        end
-      end
-    end
-
-    if no_power_count > 0 then
-      table.insert(reasons, "no_power_count=" .. no_power_count)
-    end
-    if unpaired_undergrounds > 0 then
-      table.insert(reasons, "unpaired_undergrounds=" .. unpaired_undergrounds)
-    end
-
-    local target_results = {}
-    for _, t in ipairs(run.targets) do
-      local key = t.name .. "@" .. t.quality
-      local d1 = (run.w1_delivered[key] or 0) / window_secs
-      local d2 = (run.w2_delivered[key] or 0) / window_secs
-      local c1 = ((run.w1_crafted[key] or 0) - (run.w0_crafted[key] or 0)) / window_secs
-      local c2 = ((run.w2_crafted[key] or 0) - (run.w1_crafted[key] or 0)) / window_secs
-      local r1 = t.rate > 0 and (d1 / t.rate) or 1.0
-      local r2 = t.rate > 0 and (d2 / t.rate) or 1.0
-      table.insert(target_results, {
-        name = t.name,
-        quality = t.quality,
-        expected_rate = t.rate,
-        delivered_w1_rate = d1,
-        delivered_w2_rate = d2,
-        crafted_w1_rate = c1,
-        crafted_w2_rate = c2,
-        ratio_w1 = r1,
-        ratio_w2 = r2,
-      })
-      if r1 < cfg.min_ratio then
-        table.insert(reasons, string.format("target %s W1 %.3f/%.3f/s (%.1f%% < %.0f%%; crafted=%.3f/s)",
-          t.name, d1, t.rate, r1 * 100.0, cfg.min_ratio * 100.0, c1))
-      end
-      if r2 < cfg.min_ratio then
-        table.insert(reasons, string.format("target %s W2 %.3f/%.3f/s (%.1f%% < %.0f%%; crafted=%.3f/s)",
-          t.name, d2, t.rate, r2 * 100.0, cfg.min_ratio * 100.0, c2))
-      end
-    end
-
-    if #reasons > 0 then
-      for k, v2 in pairs(run.w2_crafted) do
-        if string.sub(k, 1, 7) == "__all__" then
-          local nm = string.sub(k, 8)
-          local v1 = run.w1_crafted[k] or 0
-          local rate2 = (v2 - v1) / window_secs
-          if rate2 > 0.001 then
-            table.insert(starved_details, string.format("CRAFTED:%s=%.3f/s", nm, rate2))
-          end
-        end
-      end
-    end
-
-    table.insert(results, {
-      slug = run.slug,
-      import_code = run.import_code,
-      expected_entities = run.expected_entities,
-      ghosts_created = run.ghosts_created,
-      revived_entities = run.revived_entities,
-      revive_failed = run.revive_failed,
-      proxies_fulfilled = run.proxies_fulfilled,
-      proxies_remaining = run.proxies_remaining,
-      drain_chests_hooked = #run.drain_chests,
-      no_power_count = no_power_count,
-      unpaired_undergrounds = unpaired_undergrounds,
-      fluid_mixed_or_error = fluid_mixed_or_error,
-      machine_statuses = machine_statuses,
-      recipe_statuses = recipe_statuses,
-      starved_details = starved_details,
-      targets = target_results,
-      passed = (#reasons == 0),
-      failure_reasons = reasons,
-    })
-  end
-
-  helpers.write_file("metatorio-verify-report.json", helpers.table_to_json(results), false)
-  storage.done = true
-end
-
-script.on_event(defines.events.on_tick, function(event)
-  if storage.done then return end
-  if not storage.initialized then
-    init_all()
-    return
-  end
-
-  local elapsed = event.tick - storage.start_tick
-  local w1_start = cfg.warmup_ticks
-  local w1_end = cfg.warmup_ticks + cfg.window_ticks
-  local w2_end = cfg.warmup_ticks + 2 * cfg.window_ticks
-
-  if elapsed == w1_start then
-    for _, run in ipairs(storage.runs) do
-      drain_and_record(run, nil)
-      run.w0_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
-    end
-  elseif elapsed > w1_start and elapsed <= w1_end then
-    if (elapsed % 15 == 0) or (elapsed == w1_end) then
-      for _, run in ipairs(storage.runs) do
-        drain_and_record(run, run.w1_delivered)
-      end
-    end
-    if elapsed == w1_end then
-      for _, run in ipairs(storage.runs) do
-        run.w1_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
-      end
-    end
-  elseif elapsed > w1_end and elapsed <= w2_end then
-    if (elapsed % 15 == 0) or (elapsed == w2_end) then
-      for _, run in ipairs(storage.runs) do
-        drain_and_record(run, run.w2_delivered)
-      end
-    end
-    if elapsed == w2_end then
-      for _, run in ipairs(storage.runs) do
-        run.w2_crafted = snapshot_crafted(game.surfaces[run.surface_name], run.targets)
-      end
-      finalize_and_write()
-    end
-  elseif elapsed < w1_start then
-    if elapsed % 30 == 0 then
-      for _, run in ipairs(storage.runs) do
-        drain_and_record(run, nil)
-      end
-    end
-  end
-end)
-"#;
-
-    std::fs::write(pkg_dir.join("control.lua"), control_lua).expect("write control.lua");
+    unreachable!()
 }
 
 fn run_factorio_batch(
     factorio_exe: &Path,
-    work_dir: &Path,
+    out_dir: &Path,
     cases: &[PreparedCase],
-    warmup_ticks: u32,
-    window_ticks: u32,
-    min_ratio: f64,
-) -> Vec<FactorioCaseResult> {
+    options: &SuiteOptions,
+) -> Result<Vec<FactorioCaseResult>, Box<dyn std::error::Error>> {
     if cases.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let factorio_exe = std::path::absolute(factorio_exe)?;
+    let work_dir = fresh_environment(out_dir)?;
+    println!("[Factorio] Working directory: {}", work_dir.display());
     let write_data = work_dir.join("write-data");
     let mods_dir = work_dir.join("mods");
-    let _ = std::fs::remove_dir_all(&mods_dir);
-    let _ = std::fs::remove_dir_all(write_data.join("script-output"));
-    std::fs::create_dir_all(&write_data).expect("create write-data");
-    std::fs::create_dir_all(&mods_dir).expect("create mods dir");
-
-    write_factorio_mod(&mods_dir, cases, warmup_ticks, window_ticks, min_ratio);
+    std::fs::create_dir_all(&write_data)?;
+    write_factorio_mod(&mods_dir, cases, options)?;
 
     let factorio_root = factorio_exe
         .parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
-        .expect("factorio root dir");
+        .ok_or("could not resolve the game data directory relative to --factorio-exe")?;
     let read_data = factorio_root.join("data");
     let config_path = work_dir.join("config.ini");
     std::fs::write(
@@ -1264,20 +1482,15 @@ fn run_factorio_batch(
             read_data.display(),
             write_data.display()
         ),
-    )
-    .expect("write config.ini");
+    )?;
 
     let save_path = work_dir.join("verify_blank.zip");
-    if save_path.exists() {
-        let _ = std::fs::remove_file(&save_path);
-    }
-
     println!(
         "\n[Factorio] Creating blank map ({} scenarios queued)...",
         cases.len()
     );
     let t0 = Instant::now();
-    let create_out = Command::new(factorio_exe)
+    let create_out = Command::new(&factorio_exe)
         .arg("--config")
         .arg(&config_path)
         .arg("--mod-directory")
@@ -1285,23 +1498,30 @@ fn run_factorio_batch(
         .arg("--create")
         .arg(&save_path)
         .arg("--map-gen-seed")
-        .arg("42")
+        .arg(options.map_gen_seed.to_string())
         .output()
-        .expect("failed to launch factorio --create");
+        .map_err(|e|format!("could not start {} --create: {e}",factorio_exe.display()))?;
     if !create_out.status.success() {
         eprintln!(
             "factorio --create failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
             String::from_utf8_lossy(&create_out.stdout),
             String::from_utf8_lossy(&create_out.stderr)
         );
-        panic!("factorio --create failed");
+        return Err("factorio --create failed".into());
     }
 
-    let total_ticks = warmup_ticks + 2 * window_ticks + 10;
+    let SuiteOptions {
+        prefill_timeout_ticks,
+        warmup_ticks,
+        window_ticks,
+        sustain_ticks,
+        ..
+    } = *options;
+    let total_ticks = prefill_timeout_ticks + warmup_ticks + 2 * window_ticks + sustain_ticks + 10;
     println!(
-        "[Factorio] Running --benchmark ({total_ticks} ticks: warmup={warmup_ticks}, 2x window={window_ticks})..."
+        "[Factorio] Running --benchmark ({total_ticks} ticks: prefill limit={prefill_timeout_ticks}, warmup={warmup_ticks}, 2x window={window_ticks}, sustain={sustain_ticks})..."
     );
-    let bench_out = Command::new(factorio_exe)
+    let bench_out = Command::new(&factorio_exe)
         .arg("--config")
         .arg(&config_path)
         .arg("--mod-directory")
@@ -1313,7 +1533,7 @@ fn run_factorio_batch(
         .arg("--benchmark-runs")
         .arg("1")
         .output()
-        .expect("failed to launch factorio --benchmark");
+        .map_err(|e|format!("could not start {} --benchmark: {e}",factorio_exe.display()))?;
     println!(
         "[Factorio] Finished in {:.2}s (exit={})",
         t0.elapsed().as_secs_f64(),
@@ -1325,66 +1545,350 @@ fn run_factorio_batch(
             String::from_utf8_lossy(&bench_out.stdout),
             String::from_utf8_lossy(&bench_out.stderr)
         );
-        panic!("factorio --benchmark failed");
+        return Err("factorio --benchmark failed".into());
     }
 
     let report_path = write_data
         .join("script-output")
         .join("metatorio-verify-report.json");
-    let raw = std::fs::read_to_string(&report_path).unwrap_or_else(|e| {
+    let raw = std::fs::read_to_string(&report_path).map_err(|e| {
         eprintln!(
             "STDOUT:\n{}\nSTDERR:\n{}",
             String::from_utf8_lossy(&bench_out.stdout),
             String::from_utf8_lossy(&bench_out.stderr)
         );
-        panic!("failed to read {}: {e}", report_path.display());
-    });
-    serde_json::from_str(&raw).expect("failed to parse Factorio verification JSON")
+        format!("failed to read {}: {e}", report_path.display())
+    })?;
+    Ok(serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid report {}: {e}", report_path.display()))?)
 }
 
-fn main() {
-    let mut args = std::env::args().skip(1);
-    let mut factorio_exe = std::env::var("FACTORIO_EXE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(DEFAULT_FACTORIO_EXE));
-    let mut out_dir = PathBuf::from("target/factorio-verify-run");
-    let mut filter: Option<String> = None;
-    let mut warmup_ticks: u32 = 64800;
-    let mut window_ticks: u32 = 7200;
-    let mut min_ratio: f64 = 0.95;
-    let mut skip_factorio = false;
-    let mut cluster_layout = false;
-    let mut compare_path: Option<PathBuf> = None;
+/// Reconstruct the measured rate from physical counters. A successful Lua
+/// exit or a rounded ratio must not hide a missing or misattributed drain.
+fn supply_matches(
+    planned: &[(String, f64)],
+    sources: &[sandbox_io::SandboxSource],
+    measured: &[SupplySample],
+    scale: f64,
+    seconds: f64,
+) -> bool {
+    if sources.len() != measured.len() {
+        return false;
+    }
+    let mut totals = BTreeMap::<&str, f64>::new();
+    let mut tiles = std::collections::BTreeSet::new();
+    for (port, sample) in sources.iter().zip(measured) {
+        let rate = port.rate * scale;
+        if !tiles.insert((port.x,port.y)) || port.resource!=sample.resource ||
+            (port.x,port.y)!=(sample.x,sample.y) || !(rate.is_finite() && rate>0.) ||
+            (rate-sample.rate_limit).abs()>1e-7*rate.max(1.) ||
+            // Each fluid write returns the actual amount as a game float.
+            !(0.0..=rate*seconds*(1.+1e-7)+1e-6).contains(&sample.supplied)
+        {
+            return false;
+        }
+        *totals.entry(&port.resource).or_default() += port.rate;
+    }
+    planned.len() == totals.len()
+        && planned.iter().all(|(k, r)| {
+            totals
+                .get(k.as_str())
+                .is_some_and(|sum| (sum - r).abs() <= 1e-7 * r.max(1.))
+        })
+}
 
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--factorio-exe" => factorio_exe = PathBuf::from(args.next().expect("missing --factorio-exe")),
-            "--out-dir" => out_dir = PathBuf::from(args.next().expect("missing --out-dir")),
-            "--filter" => filter = Some(args.next().expect("missing --filter")),
-            "--warmup-ticks" => warmup_ticks = args.next().expect("missing --warmup-ticks").parse().unwrap(),
-            "--window-ticks" => window_ticks = args.next().expect("missing --window-ticks").parse().unwrap(),
-            "--min-ratio" => min_ratio = args.next().expect("missing --min-ratio").parse().unwrap(),
-            "--skip-factorio" => skip_factorio = true,
-            "--cluster-layout" => cluster_layout = true,
-            "--compare" => compare_path = Some(PathBuf::from(args.next().expect("missing --compare"))),
-            other => panic!("unknown arg: {other}"),
+fn check_measurements(
+    case: &PreparedCase,
+    options: &SuiteOptions,
+    result: &mut FactorioCaseResult,
+) {
+    let reasons = &mut result.failure_reasons;
+    if let Err(reason) = prefill::validate(
+        options.prefill_timeout_ticks,
+        case.inlets.len(),
+        case.crafting_machines,
+        result.prefill.as_ref(),
+    ) {
+        if !reasons
+            .iter()
+            .any(|r| r.starts_with("input belt prefill timed out:"))
+        {
+            reasons.push(reason.into());
         }
     }
+    if result.prefill.as_ref().is_some_and(|f| f.timed_out) {
+        // No production window was opened. The failure above is definitive.
+        return;
+    }
+    if let Err(reason) =
+        intermediates::validate(&case.intermediates, &result.intermediate_counts, options)
+    {
+        reasons.push(reason.into());
+    }
+    if result.fluid_port_errors > 0
+        && !reasons
+            .iter()
+            .any(|r| r.contains("invalid_machine_fluid_ports"))
+    {
+        reasons.push(format!(
+            "invalid_machine_fluid_ports={}",
+            result.fluid_port_errors
+        ));
+    }
+    if result.peak_unexpected_units > 0 && !reasons.iter().any(|r| r.contains("unexpected units")) {
+        reasons.push(format!(
+            "unexpected units on blank surface at tick {:?}",
+            result.first_unexpected_unit_tick
+        ));
+    }
+    if let Some(scale) = options.input_scale {
+        let seconds =
+            f64::from(options.warmup_ticks + 2 * options.window_ticks + options.sustain_ticks)
+                / 60.;
+        if !supply_matches(&case.inputs, &case.sources, &result.sources, scale, seconds) {
+            reasons.push(
+                "capped physical supplies differ from solved boundary or exceed budget".into(),
+            );
+        }
+    }
+    if result.seeds.len() != case.seeds.len()
+        || !case.seeds.iter().zip(&result.seeds).all(|(s, m)| {
+            m.recipe == s.recipe
+                && m.item == s.item
+                && m.fuel == s.fuel
+                && m.machines == s.machines
+                && m.inserted == s.machines as u64 * u64::from(s.per_machine)
+        })
+    {
+        reasons.push("startup stock differs from declared plan".into());
+    }
+    if result.drains.len() != case.drains.len()
+        || result.drain_chests_hooked != case.drains.len()
+        || !case.drains.iter().all(|d| {
+            result
+                .drains
+                .iter()
+                .filter(|m| {
+                    d.x == m.x
+                        && d.y == m.y
+                        && d.item == m.name
+                        && d.quality == m.quality
+                        && d.target == m.target
+                        && m.wrong_items == 0
+                })
+                .count()
+                == 1
+        })
+    {
+        reasons.push("drain identity, contents or count differs from blueprint".into());
+    }
+    if options.diagnose {
+        if case.inputs.len() != result.inputs.len()
+            || case.inputs.iter().zip(&result.inputs).any(|((key, r), m)| {
+                key != &m.resource
+                    || (r - m.expected_rate).abs() > 1e-7
+                    || m.net_use_sustain_rate.is_some() != (options.sustain_ticks > 0)
+            })
+        {
+            reasons.push("external resource samples differ from declared inputs".into());
+        }
+        if result.diagnostics.len() != case.crafting_machines {
+            reasons.push(format!(
+                "machine samples {} / {}",
+                result.diagnostics.len(),
+                case.crafting_machines
+            ));
+        }
+        for d in &mut result.diagnostics {
+            d.branch_index = case.branches.iter().position(|b| {
+                b.machine == d.machine && b.contains_machine(d.blueprint_x, d.blueprint_y)
+            });
+            if d.branch_index.is_none()
+                || !d.valid_statuses(options)
+                || d.crafted_w1 + d.crafted_w2 + d.crafted_sustain != d.crafted
+            {
+                reasons.push(format!(
+                    "invalid machine diagnostics at ({}, {})",
+                    d.blueprint_x, d.blueprint_y
+                ));
+            }
+        }
+        if options.trace_inserters && !result.diagnostics.iter().any(|d| d.arm_flow.is_some()) {
+            reasons.push("missing inserter trace".into());
+        }
+    }
+    let sustain = options.sustain_ticks;
+    for t in &mut result.targets {
+        let mut counts = [0_u64; 3];
+        for d in result
+            .drains
+            .iter()
+            .filter(|d| d.target && d.name == t.name && d.quality == t.quality)
+        {
+            counts[0] += d.w1 as u64;
+            counts[1] += d.w2 as u64;
+            counts[2] += d.sustain as u64;
+        }
+        let agrees = |count: u64, ticks: u32, rate: f64, ratio: f64| {
+            let actual = count as f64 * 60.0 / f64::from(ticks);
+            (actual - rate).abs() <= 1e-6
+                && (ratio - actual / t.expected_rate).abs() <= 1e-6
+                && actual + 1e-9 >= t.expected_rate * options.min_ratio
+        };
+        if !(t.expected_rate > 0.0
+            && agrees(
+                counts[0],
+                options.window_ticks,
+                t.delivered_w1_rate,
+                t.ratio_w1,
+            )
+            && agrees(
+                counts[1],
+                options.window_ticks,
+                t.delivered_w2_rate,
+                t.ratio_w2,
+            )
+            && (sustain == 0
+                || t.delivered_sustain_rate
+                    .zip(t.ratio_sustain)
+                    .is_some_and(|(rate, ratio)| agrees(counts[2], sustain, rate, ratio))))
+        {
+            reasons.push(format!(
+                "{}@{} physical deliveries below threshold or inconsistent with rates",
+                t.name, t.quality
+            ));
+        }
+        let key = format!("{}@{}", t.name, t.quality);
+        t.sustained_windows = match sustained_windows(
+            &key,
+            t.expected_rate,
+            &result.sustain_samples,
+            counts[2],
+            options,
+        ) {
+            Ok(stats) => stats,
+            Err(why) => {
+                reasons.push(format!("{key} {why}"));
+                None
+            }
+        };
+    }
+}
 
-    std::fs::create_dir_all(&out_dir).expect("create out_dir");
+/// Repeatability key over the exact production string, before sandbox I/O.
+/// FNV-1a is a comparison aid only.
+fn layout_hash(blueprint: &str) -> String {
+    let hash = blueprint.bytes().fold(0xcbf29ce484222325_u64, |state, b| {
+        (state ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("fnv1a64-{hash:016x}")
+}
+
+#[path = "factorio_verify/cli.rs"]
+mod cli;
+#[path = "factorio_verify/comparison.rs"]
+mod comparison;
+#[path = "factorio_verify/intermediates.rs"]
+mod intermediates;
+#[path = "factorio_verify/prefill.rs"]
+mod prefill;
+#[path = "factorio_verify/throughput.rs"]
+mod throughput;
+
+impl ScenarioMetrics {
+    fn failed(cfg: &ScenarioConfig, duration: u128, reason: String) -> Self {
+        eprintln!("  [BUILD ERR] {:38} | {duration:5}ms | {reason}", cfg.slug);
+        Self {
+            slug: cfg.slug.into(),
+            name: cfg.name.into(),
+            planet: cfg.planet.into(),
+            build_time_ms: duration,
+            build_error: Some(reason.clone()),
+            static_verify_errors: vec![reason],
+            ..Default::default()
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cmd = match cli::parse(std::env::args().skip(1)) {
+        Ok(Some(cmd)) => cmd,
+        Ok(None) => {
+            println!("{}", cli::HELP);
+            return ExitCode::SUCCESS;
+        }
+        Err(reason) => {
+            eprintln!("{reason}\nUse --help for usage.");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(cmd) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("factorio_verify failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
+    let cli::Args {
+        factorio_exe,
+        out_dir,
+        filter,
+        compare,
+        options: suite_options,
+    } = cmd;
+    let SuiteOptions {
+        rate_scale,
+        cluster_layout,
+        single_bus,
+        skip_cold_start,
+        skip_factorio,
+        diagnose,
+        ..
+    } = suite_options;
+    let out_dir = std::path::absolute(&out_dir)?;
+    let report_path = out_dir.join("suite_report.json");
+    let baseline = compare
+        .as_deref()
+        .map(|p| cli::baseline(p, &report_path, &suite_options))
+        .transpose()?;
+    std::fs::create_dir_all(&out_dir)?;
     println!("Loading Factorio 2.1 PrototypeStore + FluidPortRegistry...");
     let (store, fluid_ports) = load_store_and_ports();
     let catalog = LogisticsCatalog::from_store(&store, &fluid_ports, None);
 
-    let scenarios: Vec<ScenarioConfig> = build_scenarios()
-        .into_iter()
+    let suite = if suite_options.high_throughput {
+        throughput::scenarios()
+    } else {
+        build_scenarios()
+    };
+    let scenarios: Vec<ScenarioConfig> = suite.into_iter()
         .filter(|s| {
             filter.as_deref().is_none_or(|f| {
                 f.split(',').any(|tok| !tok.is_empty() && s.slug.contains(tok))
             })
         })
+        .map(|cfg| scale_scenario(cfg, rate_scale))
         .collect();
 
+    let mut errors = Vec::new();
+    if let Some(filter) = &filter {
+        for token in filter.split(',') {
+            if token.is_empty() || !scenarios.iter().any(|cfg| cfg.slug.contains(token)) {
+                errors.push(format!("unmatched scenario filter: {token:?}"));
+            }
+        }
+    }
+    // A typo in one of several filters must not launch a partial run.
+    // Still write an error report so scripts see the failure.
+    let scenarios = if errors.is_empty() {
+        scenarios
+    } else {
+        Vec::new()
+    };
     let mut metrics: Vec<ScenarioMetrics> = Vec::new();
     let mut prepared: Vec<PreparedCase> = Vec::new();
 
@@ -1392,9 +1896,13 @@ fn main() {
         let doc = build_doc(cfg);
         let mut rt = Runtime::from_document(doc);
         rt.install_context("demo".to_string(), store.clone());
-        let solve_res = rt
-            .auto_plan(ProjectId(1), FactoryId(2))
-            .unwrap_or_else(|e| panic!("{}: auto_plan failed: {e:?}", cfg.slug));
+        let solve_res=match rt.auto_plan(ProjectId(1),FactoryId(2)){
+            Ok(result)=>result,
+            Err(e)=>{
+                metrics.push(ScenarioMetrics::failed(cfg,0,format!("auto_plan failed: {e:?}")));
+                continue;
+            }
+        };
 
         let project = &rt.state.document.projects[0];
         let factory = &project.factories[0];
@@ -1406,68 +1914,20 @@ fn main() {
             factory.settings.surface.as_deref(),
         );
 
-        let mut options = LayoutOptions {
-            keep_bus_straight: cfg.keep_bus_straight,
-            belt_tier: cfg.belt_tier,
-            belt_spec: Some(BeltSpec::from_tier(cfg.belt_tier).with_stack_size(cfg.stack_size)),
-            belt_stack_size: cfg.stack_size,
-            output_inserter_name: (cfg.stack_size > 1).then(|| "stack-inserter".to_string()),
-            include_port_labels: false,
-            include_sandbox_io: false,
-            ..LayoutOptions::default()
-        };
-        if let Some(pole_name) = cfg.pole_override {
-            if let Some(pole) = catalog.pole_by_name(pole_name) {
-                options.pole_name = pole.name.clone();
-                options.pole_wire_reach = pole.wire_reach;
-                options.pole_supply_radius = pole.supply_radius.floor() as i32;
-            }
-        }
-
+        let mut options = layout_options(cfg, &catalog);
+        options.single_bus = single_bus || options.keep_bus_straight;
+        options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
-        if let Ok(plan_preview) = metatorio_blueprint::extract_bus_plan(
-            factory,
-            &solve_res.status,
-            &store,
-            &fluid_ports,
-            &game,
-            options.effective_belt_spec().items_per_sec,
-        ) && !plan_preview.cold_start_loops.is_empty()
-        {
-            let cold_loops = plan_preview.cold_start_loops.len();
-            println!(
-                "  [SKIP CS] {:38} | cold_start_loops={}",
-                cfg.slug, cold_loops
-            );
-            metrics.push(ScenarioMetrics {
-                slug: cfg.slug.to_string(),
-                name: cfg.name.to_string(),
-                planet: cfg.planet.to_string(),
-                skipped_cold_start: true,
-                cold_start_loops: cold_loops,
-                build_error: None,
-                build_time_ms: t0.elapsed().as_millis(),
-                clean_width: 0,
-                clean_height: 0,
-                clean_area: 0,
-                clean_entities: 0,
-                folded: false,
-                branches_total: plan_preview.branches.len(),
-                branches_free_routed: 0,
-                static_verify_passed: true,
-                static_verify_errors: Vec::new(),
-                factorio: None,
-            });
-            continue;
-        }
+        let mut layout_comparison = None;
         let build_res = if cluster_layout {
             build_clustered_factory_blueprint(
                 factory, &solve_res.status, &store, &fluid_ports, &game, &options,
             ).map(|(blueprint, comparison)| {
-                println!("  [LAYOUT] {:38} | area={:?}->{:?} pipe={:?}->{:?} selected={}",
+                layout_comparison = Some(comparison);
+                println!("  [LAYOUT] {:38} | area={:?}->{:?} pipe={:?}->{:?} decision={:?}",
                     cfg.slug, comparison.baseline_area, comparison.candidate_area,
                     comparison.baseline_pipe_extent, comparison.candidate_pipe_extent,
-                    if comparison.used_candidate { "clustered" } else { "legacy" });
+                    comparison.decision);
                 blueprint
             })
         } else {
@@ -1478,31 +1938,7 @@ fn main() {
         let build_time_ms = t0.elapsed().as_millis();
 
         match build_res {
-            Err(e) => {
-                println!(
-                    "  [BUILD ERR] {:38} | {:5}ms | {e}",
-                    cfg.slug, build_time_ms
-                );
-                metrics.push(ScenarioMetrics {
-                    slug: cfg.slug.to_string(),
-                    name: cfg.name.to_string(),
-                    planet: cfg.planet.to_string(),
-                    skipped_cold_start: false,
-                    cold_start_loops: 0,
-                    build_error: Some(e.to_string()),
-                    build_time_ms,
-                    clean_width: 0,
-                    clean_height: 0,
-                    clean_area: 0,
-                    clean_entities: 0,
-                    folded: false,
-                    branches_total: 0,
-                    branches_free_routed: 0,
-                    static_verify_passed: false,
-                    static_verify_errors: vec![e.to_string()],
-                    factorio: None,
-                });
-            }
+            Err(e)=>metrics.push(ScenarioMetrics::failed(cfg,build_time_ms,e.to_string())),
             Ok(mut generated) => {
                 let cold_loops = generated.plan.cold_start_loops.len();
                 let bb = generated.layout_report.bounding_box;
@@ -1510,7 +1946,10 @@ fn main() {
                 let clean_h = bb.3 - bb.1 + 1;
                 let clean_area = i64::from(clean_w) * i64::from(clean_h);
                 let clean_entities = generated.blueprint.entities.len();
-                let folded = generated.layout_report.compaction.as_ref().is_some_and(|c| c.folded);
+                let clean_poles=generated.layout_report.total_poles;
+                let clean_wires=generated.blueprint.wires.len();
+                let folded = generated.layout_report.compaction.as_ref().is_some_and(|c| c.folded)
+                    || generated.layout_report.branch_layouts.iter().any(|b| b.rotated);
                 let branches_total = generated.layout_report.branch_layouts.len();
                 let branches_free_routed = generated
                     .layout_report
@@ -1519,36 +1958,19 @@ fn main() {
                     .filter(|b| b.used_free_routing)
                     .count();
 
-                let mut static_errs = Vec::new();
-                if !generated.verification.tile_collisions.is_empty() {
-                    static_errs.push(format!("collisions={}", generated.verification.tile_collisions.len()));
-                }
-                if !generated.verification.unpowered_entities.is_empty() {
-                    static_errs.push(format!("unpowered={}", generated.verification.unpowered_entities.len()));
-                }
-                if generated.verification.power_grid_components > 1 {
-                    static_errs.push(format!("grid_comp={}", generated.verification.power_grid_components));
-                }
-                if !generated.verification.invalid_wires.is_empty() {
-                    static_errs.push(format!("bad_wires={}", generated.verification.invalid_wires.len()));
-                }
-                if !generated.verification.invalid_inserters.is_empty() {
-                    static_errs.push(format!("bad_ins={}", generated.verification.invalid_inserters.len()));
-                }
-                if !generated.verification.unpaired_undergrounds.is_empty() {
-                    static_errs.push(format!("bad_ug={}", generated.verification.unpaired_undergrounds.len()));
-                }
-                if !generated.verification.item_transport_errors.is_empty() {
-                    static_errs.push(format!("transport={}", generated.verification.item_transport_errors.len()));
-                }
-                if !generated.verification.beacon_count_mismatches.is_empty() {
-                    static_errs.push(format!("beacon_mismatch={}", generated.verification.beacon_count_mismatches.len()));
-                }
-                if let Some(ref pe) = generated.verification.pipeline_extent_exceeded {
-                    static_errs.push(pe.clone());
+                let mut static_errs = verification_issues(&generated.verification);
+                let mut static_ok = generated.verification.passed;
+                let arm_rate_gaps = generated.verification.arm_rate_gaps.clone();
+                if let Some(g) = arm_rate_gaps.first() {
+                    eprintln!(
+                        "  [ARM EST] {} | {} rate warnings, first at branch {} {} {} {:?}: {:.2}/s estimated vs {:.2}/s planned across {} arms",
+                        cfg.slug, arm_rate_gaps.len(), g.branch_index, g.recipe,
+                        if g.output { "output" } else { "input" },
+                        g.items, g.estimated_per_sec, g.required_per_sec, g.arms,
+                    );
                 }
 
-                let skipped_cold_start = cold_loops > 0;
+                let skipped_cold_start = skip_cold_start && cold_loops > 0;
                 println!(
                     "  [{}] {:38} | {:3}x{:<3} ({:6}) | {:5}ms | free {}/{} | static={}{}",
                     if skipped_cold_start { "SKIP-CS" } else if generated.verification.passed { "GEN OK " } else { "GEN ERR" },
@@ -1570,10 +1992,30 @@ fn main() {
                 );
 
                 if !skipped_cold_start {
+                    if diagnose {
+                        std::fs::write(out_dir.join(format!("{}.clean.bp.txt", cfg.slug)), &generated.blueprint_string)?;
+                        std::fs::write(out_dir.join(format!("{}.plan.json", cfg.slug)),
+                            serde_json::to_vec_pretty(&generated.plan)?)?;
+                        std::fs::write(out_dir.join(format!("{}.layout.json", cfg.slug)),
+                            serde_json::to_vec_pretty(&generated.layout_report)?)?;
+                    }
+                    let mut seeds = Vec::new();
+                    for component in &generated.plan.cold_start_loops {
+                        if component.seeds.is_empty() {
+                            errors.push(format!("{}: no automatic startup for {:?}", cfg.slug, component.recipes));
+                        }
+                        for seed in &component.seeds {
+                            if cfg.targets.iter().any(|&(name, _)| seed.item == name) {
+                                errors.push(format!("{}: refusing to seed a measured product {}", cfg.slug, seed.item));
+                                continue;
+                            }
+                            seeds.push(seed.clone());
+                        }
+                    }
                     let mut io_opts = options.clone();
                     io_opts.include_sandbox_io = true;
                     io_opts.include_port_labels = false;
-                    sandbox_io::attach_port_helpers(
+                    let (drains,sources) = sandbox_io::attach_with_sources(
                         &mut generated.blueprint,
                         &mut generated.layout_report,
                         &generated.plan,
@@ -1581,11 +2023,22 @@ fn main() {
                         Some(&catalog),
                         &io_opts,
                     );
-                    let io_bp_str = encode_blueprint_string(&generated.blueprint)
-                        .expect("encode sandbox blueprint");
+                    // Test the exact artifact we launch as well as the production
+                    // design. In particular, a feeder can be severed by a fold
+                    // even if the clean input belt is perfectly reachable.
+                    let attached = metatorio_blueprint::verify_generated(
+                        &generated.blueprint, &io_opts, &generated.plan,
+                        &generated.layout_report, &store, &fluid_ports,
+                    );
+                    if !attached.passed {
+                        static_ok = false;
+                        let issues = verification_issues(&attached);
+                        eprintln!("  [SANDBOX ERR] {} {:?}", cfg.slug, issues);
+                        static_errs.extend(issues.into_iter().map(|s| format!("sandbox: {s}")));
+                    }
+                    let io_bp_str = encode_blueprint_string(&generated.blueprint)?;
                     let io_bb = generated.layout_report.bounding_box;
-                    std::fs::write(out_dir.join(format!("{}.sandbox.bp.txt", cfg.slug)), &io_bp_str)
-                        .expect("write bp");
+                    std::fs::write(out_dir.join(format!("{}.sandbox.bp.txt", cfg.slug)), &io_bp_str)?;
                     let targets = cfg
                         .targets
                         .iter()
@@ -1599,7 +2052,35 @@ fn main() {
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
                         blueprint_string: io_bp_str,
+                        seeds,
+                        sources,
+                        inlets: prefill::inlets(&generated)?,
+                        intermediates: if suite_options.diagnose {
+                            intermediates::watched(&generated.plan, &fluid_ports)
+                        } else {
+                            Vec::new()
+                        },
+                        // attach_with_sources appends the sandbox to the production entities.
+                        sandbox_tiles: generated.blueprint.entities[clean_entities..].iter()
+                            .map(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32))
+                            .collect(),
+                        perishables:generated.plan.branches.iter()
+                            .flat_map(|b| b.item_inputs.iter().chain(&b.item_outputs))
+                            .filter(|(item,_)|fluid_ports.spoil_ticks(item).is_some())
+                            .map(|(item,_)|item.split('@').next().unwrap_or(item).to_owned()).collect(),
+                        inputs: generated.plan.external_items.iter().map(|(k,r)|(format!("item:{k}"),*r))
+                            .chain(generated.plan.external_fluids.iter().map(|(k,r)|(format!("fluid:{k}"),*r)))
+                            .collect(),
+                        branches: generated.layout_report.branch_layouts.clone(),
+                        crafting_machines: generated.plan.branches.iter().filter(|b|!b.is_spoil_buffer)
+                            .map(|b|b.machine_count).sum(),
                         expected_entities: generated.blueprint.entities.len(),
+                        drains,
+                        requested_modules: generated.blueprint.entities.iter()
+                            .flat_map(|e| &e.items)
+                            .flat_map(|p| &p.items.in_inventory)
+                            .map(|slot| u64::from(slot.count.unwrap_or(1)))
+                            .sum(),
                         bp_width: io_bb.2 - io_bb.0 + 1,
                         bp_height: io_bb.3 - io_bb.1 + 1,
                         targets,
@@ -1612,16 +2093,30 @@ fn main() {
                     planet: cfg.planet.to_string(),
                     skipped_cold_start,
                     cold_start_loops: cold_loops,
+                    balanced_bands: generated.balanced_bands,
+                    band_pressure: metatorio_blueprint::band_pressure(&generated.plan),
+                    recovery_inputs:generated.plan.recovery_inputs(&fluid_ports),
+                    layout_hash: Some(layout_hash(&generated.blueprint_string)),
+                    layout_comparison,
+                    routing_probes: generated.layout_report.routing_probes,
+                    reused_routing_probes: generated.layout_report.reused_routing_probes,
+                    height_splits: generated.layout_report.height_splits,
+                    narrowed_branches: generated.layout_report.narrowed_branches,
+                    production_lines: generated.plan.bus_opt.lines.len().max(1),
+                    total_machines: generated.layout_report.total_machines,
+                    additional_machines: generated.layout_report.additional_machines,
                     build_error: None,
                     build_time_ms,
                     clean_width: clean_w,
                     clean_height: clean_h,
                     clean_area,
                     clean_entities,
+                    arm_rate_gaps,
+                    clean_poles,clean_wires,
                     folded,
                     branches_total,
                     branches_free_routed,
-                    static_verify_passed: generated.verification.passed,
+                    static_verify_passed: static_ok,
                     static_verify_errors: static_errs,
                     factorio: None,
                 });
@@ -1632,28 +2127,56 @@ fn main() {
     if !skip_factorio && !prepared.is_empty() {
         let factorio_results = run_factorio_batch(
             &factorio_exe,
-            &out_dir.join("factorio-env"),
+            &out_dir,
             &prepared,
-            warmup_ticks,
-            window_ticks,
-            min_ratio,
-        );
-        let mut by_slug: BTreeMap<String, FactorioCaseResult> = factorio_results
-            .into_iter()
-            .map(|r| (r.slug.clone(), r))
-            .collect();
+            &suite_options,
+        ).unwrap_or_else(|e| {
+            errors.push(format!("Factorio failed: {e}"));
+            Vec::new()
+        });
+        let mut by_slug = BTreeMap::new();
+        for res in factorio_results {
+            let slug = res.slug.clone();
+            if by_slug.insert(slug.clone(), res).is_some() {
+                errors.push(format!("duplicate Factorio result: {slug}"));
+            }
+        }
         println!("\n==================== FACTORIO 2.1 REAL-MACHINE RESULTS ====================");
         for m in &mut metrics {
-            if let Some(res) = by_slug.remove(&m.slug) {
+            if let Some(mut res) = by_slug.remove(&m.slug) {
+                if let Some(case) = prepared.iter().find(|c| c.slug == m.slug) {
+                    let timed_out = res.prefill.as_ref().is_some_and(|f| f.timed_out);
+                    if !timed_out && (res.targets.len() != case.targets.len() || !case.targets.iter().all(|expected| {
+                        res.targets.iter().any(|got| got.name == expected.name
+                            && got.quality == expected.quality
+                            && (got.expected_rate - expected.rate).abs() < 1e-6)
+                    })) {
+                        res.failure_reasons.push("measurement targets differ from requested targets".into());
+                    }
+                    if res.revived_entities != case.expected_entities
+                        || res.proxies_fulfilled as u64 != case.requested_modules
+                        || res.drains.len() != case.drains.len()
+                    {
+                        res.failure_reasons.push("physical setup differs from blueprint".into());
+                    }
+                    check_measurements(case, &suite_options, &mut res);
+                    res.passed &= res.failure_reasons.is_empty();
+                } else {
+                    errors.push(format!("unexpected Factorio result: {}", m.slug));
+                }
                 let rates: Vec<String> = res
                     .targets
                     .iter()
                     .map(|t| {
                         format!(
-                            "{}:{:.0}%/{:.0}%",
+                            "{}:{:.1}%/{:.1}%{}{}",
                             t.name,
                             t.ratio_w1 * 100.0,
-                            t.ratio_w2 * 100.0
+                            t.ratio_w2 * 100.0,
+                            t.ratio_sustain.map(|r|format!("/sustained {:.1}%",r*100.)).unwrap_or_default(),
+                            t.sustained_windows.as_ref().filter(|w|w.windows_below_min>0)
+                                .map(|w|format!(" (min {:.1}%, {}/{} low)",w.worst_ratio*100.,
+                                    w.windows_below_min,w.full_windows)).unwrap_or_default()
                         )
                     })
                     .collect();
@@ -1667,6 +2190,29 @@ fn main() {
                     res.unpaired_undergrounds,
                     rates.join(" ")
                 );
+                if let Some(f) = &res.prefill {
+                    println!(
+                        "      prefill {:.2}s | {}/{} belts blocked | {} items on production belts | {}/{} machines resumed | {} early crafts",
+                        f.ticks as f64 / 60., f.blocked, f.inlets, f.stock(), f.resumed, f.machines, f.completed,
+                    );
+                }
+                if suite_options.diagnose {
+                    for t in &res.targets {
+                        let Some(w) = &t.sustained_windows else { continue };
+                        if w.periods.len() < 2 || w.windows_below_min == 0 {
+                            continue;
+                        }
+                        let periods = w.periods.iter().map(|p| format!(
+                            "{:.1}-{:.1}m {:.2}/min ({}/{} low)",
+                            f64::from(p.start_active_tick)/3600.,
+                            f64::from(p.end_active_tick)/3600.,
+                            p.delivered_rate*60.,
+                            p.windows_below_min,
+                            p.full_windows
+                        )).collect::<Vec<_>>();
+                        println!("      {}@{} after release | {}", t.name, t.quality, periods.join(" | "));
+                    }
+                }
                 if !res.passed {
                     for r in &res.failure_reasons {
                         println!("      -> {r}");
@@ -1674,6 +2220,9 @@ fn main() {
                 }
                 m.factorio = Some(res);
             }
+        }
+        for slug in by_slug.keys() {
+            errors.push(format!("unknown Factorio result: {slug}"));
         }
     }
 
@@ -1711,66 +2260,35 @@ fn main() {
     );
     println!("  Total clean area: {} tiles^2", total_area);
     println!("  Total build time: {} ms", total_time_ms);
-    if factorio_ran > 0 {
-        println!("  Factorio 2.1 OK:  {}/{}", factorio_pass, factorio_ran);
+    if !skip_factorio {
+        println!(
+            "  Factorio 2.1 OK:  {}/{} (reported: {})",
+            factorio_pass,
+            active.len(),
+            factorio_ran
+        );
     }
 
+    errors.extend(suite_errors(&metrics, skip_factorio));
+    if let Some(base) = baseline
+        && let Err(reason) = comparison::print(&base.scenarios, &metrics)
+    {
+        errors.push(reason.to_string());
+    }
+    for error in &errors {
+        eprintln!("  [FAIL] {error}");
+    }
     let report = SuiteReport {
-        scenarios: metrics.clone(),
+        scenarios: metrics,
+        errors,
+        options: Some(suite_options),
     };
-    let report_path = out_dir.join("suite_report.json");
-    std::fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap())
-        .expect("write suite_report.json");
+    std::fs::write(&report_path, serde_json::to_vec_pretty(&report)?)?;
     println!("  Report written:   {}", report_path.display());
 
-    if let Some(base_path) = compare_path {
-        let base_raw = std::fs::read_to_string(&base_path).expect("read baseline report");
-        let base: SuiteReport = serde_json::from_str(&base_raw).expect("parse baseline report");
-        let base_map: BTreeMap<String, ScenarioMetrics> = base
-            .scenarios
-            .into_iter()
-            .map(|s| (s.slug.clone(), s))
-            .collect();
-        println!("\n====================== BASELINE COMPARISON ======================");
-        println!(
-            "  {:38} | {:>11} -> {:>11} | {:>8} | {:>7} -> {:>7}",
-            "Scenario", "Base WxH", "New WxH", "Area %", "BaseF", "NewF"
-        );
-        let mut sum_base_area = 0i64;
-        let mut sum_new_area = 0i64;
-        for m in &metrics {
-            if m.skipped_cold_start {
-                continue;
-            }
-            if let Some(b) = base_map.get(&m.slug)
-                && b.clean_area > 0
-                && m.clean_area > 0
-            {
-                sum_base_area += b.clean_area;
-                sum_new_area += m.clean_area;
-                let pct = 100.0 * (m.clean_area as f64 - b.clean_area as f64) / b.clean_area as f64;
-                let bf = b.factorio.as_ref().map_or("-", |f| if f.passed { "PASS" } else { "FAIL" });
-                let nf = m.factorio.as_ref().map_or("-", |f| if f.passed { "PASS" } else { "FAIL" });
-                println!(
-                    "  {:38} | {:>4}x{:<4}    -> {:>4}x{:<4}    | {:>+7.1}% | {:>7} -> {:>7}",
-                    m.slug,
-                    b.clean_width,
-                    b.clean_height,
-                    m.clean_width,
-                    m.clean_height,
-                    pct,
-                    bf,
-                    nf
-                );
-            }
-        }
-        if sum_base_area > 0 {
-            let total_pct =
-                100.0 * (sum_new_area as f64 - sum_base_area as f64) / sum_base_area as f64;
-            println!(
-                "  TOTAL AREA: {} -> {} ({:+.1}%)",
-                sum_base_area, sum_new_area, total_pct
-            );
-        }
-    }
+    Ok(report.errors.is_empty())
 }
+
+#[cfg(test)]
+#[path = "factorio_verify/tests.rs"]
+mod tests;

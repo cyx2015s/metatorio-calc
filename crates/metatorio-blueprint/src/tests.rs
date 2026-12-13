@@ -1,3 +1,5 @@
+mod contracts;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -48,11 +50,12 @@ fn test_basic_oil_processing_fluidbox_index() {
     assert!((petro.position.1 + 2.0).abs() < 1e-6);
 }
 
-fn many_plan(count: usize, machines: usize) -> BusPlan {
+pub(crate) fn many_plan(count: usize, machines: usize) -> BusPlan {
     let items: Vec<_> = (0..count).map(|i| (format!("in-{i:02}"), 0.1)).collect();
     let mut plan = BusPlan {
         name: "five-input-test".to_string(),
         bus_items: vec![],
+        fluid_temperatures: Default::default(),
         bus_fluids: vec![],
         external_items: items.clone(),
         external_fluids: vec![],
@@ -82,18 +85,7 @@ fn many_plan(count: usize, machines: usize) -> BusPlan {
             fluid_outputs: vec![],
         }],
         cold_start_loops: Vec::new(),
-        bus_opt: BusOptimizationReport {
-            initial_cost: 0.0,
-            optimized_cost: 0.0,
-            total_item_tracks: 0,
-            packed_item_rows: 0,
-            westbound_item_tracks: 0,
-            total_fluid_tracks: 0,
-            packed_fluid_rows: 0,
-            item_tracks: vec![],
-            fluid_tracks: vec![],
-            segment_flows: vec![],
-        },
+        bus_opt: BusOptimizationReport::default(),
         converted_terrain_mechanics: vec![],
     };
 
@@ -230,7 +222,7 @@ fn many_input_variants_keep_ports_and_physical_capacity() {
     let mut b = many_plan(10, 2).branches.remove(0);
     b.item_inputs[2].1 = 30.0;
     let rows = crate::extract::split_high_throughput_branches(vec![b], &[], &reg, 30.0, &opt);
-    let limit = reg.arm_rate("long-handed-inserter");
+    let limit = reg.arm_rate("long-handed-inserter", opt.tech_bonuses);
     assert!(rows.iter().all(|b| b.item_inputs[2].1 <= 15.0
         && (b.item_inputs[2].1 + b.item_inputs[3].1) / b.machine_count as f64 <= limit + 1e-9));
     assert_eq!(rows.iter().map(|b| b.exact_machines).sum::<f64>(), 2.0);
@@ -288,13 +280,34 @@ fn test_half_belt_split_logic_for_beaconed_two_inputs() {
         fluid_inputs: vec![],
         fluid_outputs: vec![],
     };
-    let branches = crate::extract::split_high_throughput_branches(
-        vec![b],
+    let (store, ports) = load_test_dump_store_and_ports();
+    let options = LayoutOptions {
+        belt_tier: BeltTier::Blue,
+        tech_bonuses: crate::LogisticsCatalog::from_store(&store, &ports, None).tech_bonuses,
+        ..LayoutOptions::default()
+    };
+    // Without capacity research, the filtered iron arm leaves only three
+    // slots for cable. The same three lanes then require extra machines.
+    let limited = LayoutOptions {
+        tech_bonuses: Default::default(),
+        ..options.clone()
+    };
+    let weak = crate::extract::split_high_throughput_branches(
+        vec![b.clone()],
         &[],
-        &load_registry(),
+        &ports,
         45.0,
-        &LayoutOptions::default(),
+        &limited,
     );
+    assert_eq!(weak.len(), 3);
+    let cable = 3. * ports.arm_rate("bulk-inserter", limited.tech_bonuses);
+    assert!(weak.iter().all(
+        |r| r.machine_count > 1 && r.item_inputs[0].1 <= r.machine_count as f64 * cable + 1e-9
+    ));
+    assert!((weak.iter().map(|r| r.exact_machines).sum::<f64>() - 0.9).abs() < 1e-9);
+    assert!((weak.iter().map(|r| r.item_inputs[0].1).sum::<f64>() - 53.29).abs() < 1e-9);
+    let branches =
+        crate::extract::split_high_throughput_branches(vec![b], &[], &ports, 45.0, &options);
     assert_eq!(branches.len(), 3);
     assert!(
         branches
@@ -873,6 +886,7 @@ fn test_substation_2x2_layout_and_verify() {
                 output_priority: None,
                 filter: None,
                 use_filters: None,
+                override_stack_size: None,
                 filters: Vec::new(),
                 items: Vec::new(),
                 infinity_settings: None,
@@ -892,6 +906,7 @@ fn test_substation_2x2_layout_and_verify() {
                 output_priority: None,
                 filter: None,
                 use_filters: None,
+                override_stack_size: None,
                 filters: Vec::new(),
                 items: Vec::new(),
                 infinity_settings: None,
@@ -964,6 +979,47 @@ fn test_cold_start_scc_detection_gleba_and_kovarex() {
     assert_eq!(loops.len(), 2, "expected bioflux<->nutrients and pentapod-egg loops, got: {loops:?}");
     assert!(loops.iter().any(|l| l.recipes == vec!["bioflux", "nutrients-from-bioflux"]));
     assert!(loops.iter().any(|l| l.recipes == vec!["pentapod-egg"] && l.suggested_seed == "pentapod-egg"));
+
+    let mut supplied = branches.clone();
+    supplied.push(mk(
+        4,
+        "starter",
+        vec![("yumako-mash", 1.)],
+        vec![("nutrients", 1.)],
+    ));
+    let remaining = crate::extract::detect_cold_start_loops(&supplied, &ext_items, &ext_fluids);
+    assert_eq!(
+        remaining.len(),
+        1,
+        "independent sources can start a closed cycle"
+    );
+    assert_eq!(remaining[0].suggested_seed, "pentapod-egg");
+
+    let mut rare = mk(
+        5,
+        "pentapod-egg",
+        vec![("pentapod-egg@rare", 1.)],
+        vec![("pentapod-egg@rare", 2.)],
+    );
+    rare.recipe_quality = "rare".into();
+    supplied.push(rare);
+    let separate = crate::extract::detect_cold_start_loops(&supplied, &ext_items, &ext_fluids);
+    assert_eq!(
+        separate.len(),
+        2,
+        "quality variants must be primed separately"
+    );
+    assert_eq!(separate[1].suggested_seed, "pentapod-egg@rare");
+    supplied.push(mk(
+        6,
+        "no-free-lunch",
+        vec![("pentapod-egg@rare", 0.1)],
+        vec![("pentapod-egg", 1.)],
+    ));
+    assert_eq!(
+        crate::extract::detect_cold_start_loops(&supplied, &ext_items, &ext_fluids).len(),
+        2
+    );
 }
 
 #[test]
@@ -1043,6 +1099,7 @@ fn test_shared_beacon_column_between_adjacent_branches() {
             ("iron-gear-wheel".to_string(), 5.0),
             ("copper-cable".to_string(), 10.0),
         ],
+        fluid_temperatures: Default::default(),
         bus_fluids: Vec::new(),
         external_items: ext_items.into_iter().collect(),
         external_fluids: Vec::new(),
@@ -1103,6 +1160,7 @@ fn test_double_row_mirrored_ew_fluid_and_flush_pipe() {
         name: "mirrored-ew-fluid-test".to_string(),
         branches,
         bus_items: vec![("superconductor".to_string(), 4.0)],
+        fluid_temperatures: Default::default(),
         bus_fluids: vec![("light-oil".to_string(), 20.0)],
         external_items: Vec::new(),
         external_fluids: ext_fluids.into_iter().collect(),

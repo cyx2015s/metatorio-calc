@@ -16,7 +16,7 @@
 //!   congestion heatmaps, with parallel multi-strategy search for complex filter cascades.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::belt_routing::{RouteStep, RoutedNet};
@@ -35,6 +35,9 @@ pub(crate) struct SegmentFilterItemSpec {
     pub tracks: Vec<PartitionBusTrackSpec>,
     pub catalyst_in_xs: Vec<i32>,
     pub net_producer: bool,
+    /// The loop returns at least twice its own demand. Half the product
+    /// can leave immediately instead of filling the entire feedback belt.
+    pub share_feedback: bool,
 }
 use crate::schema::{Direction, SignalId};
 
@@ -157,10 +160,13 @@ pub(crate) struct SegmentFluidNetSpec {
 pub(crate) struct FreeCatalystLoopSpec {
     pub in_xs: Vec<i32>,
     pub out_x: i32,
-    pub track: PartitionBusTrackSpec,
+    pub tracks: Vec<PartitionBusTrackSpec>,
     /// True if net branch flow is positive (net producer -> feed excess to bus),
     /// false if net branch flow is negative (net consumer -> pull make-up from bus).
     pub net_producer: bool,
+    /// The loop returns at least twice its own demand. Half the product
+    /// can leave immediately instead of filling the entire feedback belt.
+    pub share_feedback: bool,
 }
 
 /// Opposing T-merge lane-share inside the free zone:
@@ -179,46 +185,20 @@ pub(crate) struct UnifiedSegmentSolution {
     pub x_left: i32,
     pub x_right: i32,
     pub splitters: Vec<ChannelSplitter>,
+    /// Catalyst, return splitter and (for two columns) the fork.
+    /// Indices survive translation of a cached route.
+    pub feedback_pairs: Vec<(usize, usize, Option<usize>)>,
     pub belt_nets: Vec<RoutedNet>,
     pub pipe_nets: Vec<RoutedPipeNet>,
 }
 
 impl UnifiedSegmentSolution {
-    pub(crate) fn entity_cost(&self) -> usize {
-        let belts: usize = self
-            .belt_nets
-            .iter()
-            .map(|n| {
-                n.steps
-                    .iter()
-                    .map(|s| match s {
-                        RouteStep::Surface { .. } => 1,
-                        RouteStep::Underground { .. } => 3,
-                    })
-                    .sum::<usize>()
-            })
-            .sum();
-        let pipes: usize = self
-            .pipe_nets
-            .iter()
-            .map(|n| {
-                n.steps
-                    .iter()
-                    .map(|s| match s {
-                        PipeStep::Pipe { .. } => 1,
-                        PipeStep::Underground { .. } => 2,
-                    })
-                    .sum::<usize>()
-            })
-            .sum();
-        belts + pipes + self.splitters.len() * 4
-    }
-
     pub(crate) fn shifted_x(&self, dx: i32) -> Self {
         Self {
             best_y_bot: self.best_y_bot,
             x_left: self.x_left + dx,
             x_right: self.x_right + dx,
+            feedback_pairs: self.feedback_pairs.clone(),
             splitters: self
                 .splitters
                 .iter()
@@ -364,46 +344,48 @@ fn route_unified_nets(
     }
     let n_cells = w * h;
     let idx_of = |x: i32, y: i32| -> usize { ((y - y_min) as usize) * w + ((x - x_min) as usize) };
-    let in_bounds = |x: i32, y: i32| -> bool { x >= x_min && x <= x_max && y >= y_min && y <= y_max };
+    let bounds = Bounds {
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+    };
 
     // Static obstacles & pre-existing underground mouths from `grid`.
-    let mut blocked = vec![false; n_cells];
-    let mut static_belt_mouth: Vec<Option<usize>> = vec![None; n_cells];
-    let mut static_pipe_mouth: Vec<Option<usize>> = vec![None; n_cells];
-    for y in y_min..=y_max {
-        for x in x_min..=x_max {
-            let i = idx_of(x, y);
-            blocked[i] = !grid.belt_tile_is_free(x, y);
-            if let Some(ent) = grid.entity_at(x, y) {
-                if ent.name == spec.underground_name {
-                    static_belt_mouth[i] = Some(axis_of(crate::topology::dir(ent)));
-                } else if ent.name == "pipe-to-ground" {
-                    static_pipe_mouth[i] = Some(axis_of(crate::topology::dir(ent)));
-                }
-            }
+    let mut surface = vec![Surface::Free; n_cells];
+    let mut belt_contacts = contacts::BeltContacts::new(x_min, y_min, w, h);
+    for ((x, y), entity) in grid.belt_obstacles() {
+        if let Some(ent) = entity
+            && let Some(port) = crate::belt_routing::BeltPort::from_entity(ent, spec)
+        {
+            belt_contacts.fixed(x, y, crate::topology::dir(ent), port);
         }
+        if !bounds.contains(x, y) {
+            continue;
+        }
+        let i = idx_of(x, y);
+        surface[i] = match entity {
+            Some(e) if e.name == spec.underground_name => {
+                Surface::BeltMouth(axis_of(crate::topology::dir(e)))
+            }
+            Some(e) if e.name == "pipe-to-ground" => {
+                Surface::PipeMouth(axis_of(crate::topology::dir(e)))
+            }
+            _ => Surface::Blocked,
+        };
     }
 
-    // Map static boundary pipe anchors (outside/on border) so fluid isolation checks them too.
-    let mut static_pipe_fluid: HashMap<(i32, i32), usize> = HashMap::new();
-    for &(px, py, fid) in boundary_pipe_anchors {
-        static_pipe_fluid.insert((px, py), fid);
-    }
-
-    // Reserve terminals so no other net overwrites them.
-    // `belt_term_owner[i] = Some(net_i)`, `pipe_term_owner[i] = Some(fluid_net_idx)`
-    let mut belt_term_owner: Vec<Option<usize>> = vec![None; n_cells];
-    let mut pipe_term_owner: Vec<Option<usize>> = vec![None; n_cells];
+    // Reserve each terminal for its own net.
     for (i, bn) in belt_nets.iter().enumerate() {
         for (x, y) in [bn.net.start, bn.net.end] {
-            if !in_bounds(x, y) {
+            if !bounds.contains(x, y) {
                 return Err(RoutingFailure {
                     tile_heat: HashMap::new(),
                     hot_splitters: bn.splitter_refs.iter().map(|&s| (s, 100.0)).collect(),
                 });
             }
             let ci = idx_of(x, y);
-            if blocked[ci] || belt_term_owner[ci].is_some_and(|o| o != i) {
+            if !surface[ci].admits(Surface::BeltTerminal(i)) {
                 let mut heat = HashMap::new();
                 heat.insert((x, y), 100.0);
                 return Err(RoutingFailure {
@@ -411,7 +393,7 @@ fn route_unified_nets(
                     hot_splitters: bn.splitter_refs.iter().map(|&s| (s, 100.0)).collect(),
                 });
             }
-            belt_term_owner[ci] = Some(i);
+            surface[ci] = Surface::BeltTerminal(i);
         }
     }
 
@@ -419,20 +401,20 @@ fn route_unified_nets(
     let mut fluid_terminals: Vec<Vec<(i32, i32)>> = Vec::with_capacity(fluid_nets.len());
     for (fi, fn_spec) in fluid_nets.iter().enumerate() {
         let mut terms = Vec::new();
-        if fn_spec.has_west_anchor && in_bounds(x_min, fn_spec.y_row) {
+        if fn_spec.has_west_anchor && bounds.contains(x_min, fn_spec.y_row) {
             terms.push((x_min, fn_spec.y_row));
         }
-        if fn_spec.has_east_anchor && in_bounds(x_max, fn_spec.y_row) {
+        if fn_spec.has_east_anchor && bounds.contains(x_max, fn_spec.y_row) {
             terms.push((x_max, fn_spec.y_row));
         }
         for &(bx, by) in &fn_spec.branch_pins {
-            if in_bounds(bx, by) && !terms.contains(&(bx, by)) {
+            if bounds.contains(bx, by) && !terms.contains(&(bx, by)) {
                 terms.push((bx, by));
             }
         }
         for &(tx, ty) in &terms {
             let ci = idx_of(tx, ty);
-            if blocked[ci] || belt_term_owner[ci].is_some() || pipe_term_owner[ci].is_some_and(|o| o != fi) {
+            if !surface[ci].admits(Surface::PipeTerminal(fi)) {
                 let mut heat = HashMap::new();
                 heat.insert((tx, ty), 100.0);
                 return Err(RoutingFailure {
@@ -440,7 +422,7 @@ fn route_unified_nets(
                     hot_splitters: Vec::new(),
                 });
             }
-            pipe_term_owner[ci] = Some(fi);
+            surface[ci] = Surface::PipeTerminal(fi);
         }
         fluid_terminals.push(terms);
     }
@@ -453,12 +435,14 @@ fn route_unified_nets(
     let mut pipe_tun_occ: [Vec<u16>; 2] = std::array::from_fn(|_| vec![0; n_cells]);
     let mut pipe_tun_hist: [Vec<f64>; 2] = std::array::from_fn(|_| vec![0.0; n_cells]);
 
-    // Per-cell fluid surface connection count: tracks which fluid IDs have open surface pipes on each tile.
-    // Stored sparsely per tile via `(fluid_id, count)` small vec? Even faster: since `fluid_nets.len()` is small
-    // (typically 0..8), track `pipe_surf_fluid[ci]` as `Option<(usize, u16)>` or per-fluid bitmask `u64`!
-    // Wait: a `u64` bitmask of fluid_ids present on tile `ci` handles up to 64 fluids in O(1) bit ops!
-    let mut cell_pipe_mask = vec![0u64; n_cells]; // bit `fid` set if plain `Pipe` of fluid `fid` is on tile
-    let mut cell_pipe_open_dir = vec![[0u64; 4]; n_cells]; // bit `fid` set if pipe-to-ground on tile opens toward `dir`
+    let mut neighbors = contacts::FluidNeighbors::new(
+        x_min,
+        y_min,
+        w,
+        h,
+        boundary_pipe_anchors,
+        !fluid_nets.is_empty(),
+    );
     let mut fluid_mix_hist = vec![0.0f64; n_cells];
 
     let apply_belt = |route: &RoutedNet,
@@ -487,39 +471,6 @@ fn route_unified_nets(
                         }
                         cx += dx;
                         cy += dy;
-                    }
-                }
-            }
-        }
-    };
-
-    // Helper to rebuild fluid surface masks cleanly from current `pipe_routes`.
-    let rebuild_pipe_masks = |pipe_routes: &[Option<RoutedPipeNet>],
-                              cell_pipe_mask: &mut [u64],
-                              cell_pipe_open_dir: &mut [[u64; 4]]| {
-        cell_pipe_mask.fill(0);
-        for d in cell_pipe_open_dir.iter_mut() {
-            *d = [0; 4];
-        }
-        for r in pipe_routes.iter().flatten() {
-            let bit = 1u64 << (r.fluid_id & 63);
-            for step in &r.steps {
-                match *step {
-                    PipeStep::Pipe { x, y } => {
-                        let i = idx_of(x, y);
-                        cell_pipe_mask[i] |= bit;
-                    }
-                    PipeStep::Underground {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        travel,
-                    } => {
-                        let i0 = idx_of(x0, y0);
-                        let i1 = idx_of(x1, y1);
-                        cell_pipe_open_dir[i0][dir_to_idx(travel.opposite()) as usize] |= bit;
-                        cell_pipe_open_dir[i1][dir_to_idx(travel) as usize] |= bit;
                     }
                 }
             }
@@ -598,6 +549,9 @@ fn route_unified_nets(
     let mut p_pstep: Vec<Option<PipeStep>> = vec![None; n_cells];
     let mut p_stamp = vec![0u32; n_cells];
     let mut cur_p_stamp = 0u32;
+    let mut tree_mask = vec![false; if fluid_nets.is_empty() { 0 } else { n_cells }];
+    let mut belt_heap = BinaryHeap::new();
+    let mut pipe_heap = BinaryHeap::new();
 
     let max_belt_jump = spec.max_underground_span();
     let max_pipe_jump = pipe_span.max(2);
@@ -671,62 +625,6 @@ fn route_unified_nets(
         false
     };
 
-    // Check if placing a plain `Pipe` of fluid `fid` at `(x, y)` mixes with another fluid.
-    let plain_pipe_mixes = |x: i32,
-                            y: i32,
-                            fid: usize,
-                            cell_pipe_mask: &[u64],
-                            cell_pipe_open_dir: &[[u64; 4]]|
-     -> bool {
-        let own_bit = 1u64 << (fid & 63);
-        for &d in &[Direction::North, Direction::East, Direction::South, Direction::West] {
-            let (dx, dy) = d.delta();
-            let (nx, ny) = (x + dx, y + dy);
-            if let Some(&sfid) = static_pipe_fluid.get(&(nx, ny))
-                && sfid != fid
-            {
-                return true;
-            }
-            if in_bounds(nx, ny) {
-                let ni = idx_of(nx, ny);
-                let other_plain = cell_pipe_mask[ni] & !own_bit;
-                let other_open = cell_pipe_open_dir[ni][dir_to_idx(d.opposite()) as usize] & !own_bit;
-                if (other_plain | other_open) != 0 {
-                    return true;
-                }
-            }
-        }
-        false
-    };
-
-    // Check if placing a `pipe-to-ground` of fluid `fid` at `(x, y)` with surface opening `sdir` mixes.
-    let ug_mouth_mixes = |x: i32,
-                          y: i32,
-                          sdir: Direction,
-                          fid: usize,
-                          cell_pipe_mask: &[u64],
-                          cell_pipe_open_dir: &[[u64; 4]]|
-     -> bool {
-        let own_bit = 1u64 << (fid & 63);
-        let (dx, dy) = sdir.delta();
-        let (nx, ny) = (x + dx, y + dy);
-        if let Some(&sfid) = static_pipe_fluid.get(&(nx, ny))
-            && sfid != fid
-        {
-            return true;
-        }
-        if in_bounds(nx, ny) {
-            let ni = idx_of(nx, ny);
-            let other_plain = cell_pipe_mask[ni] & !own_bit;
-            let other_open = cell_pipe_open_dir[ni][dir_to_idx(sdir.opposite()) as usize] & !own_bit;
-            if (other_plain | other_open) != 0 {
-                return true;
-            }
-        }
-        false
-    };
-
-    let raw_channel_nets: Vec<ChannelNet> = belt_nets.iter().map(|b| b.net.clone()).collect();
     let mut best_conflicts = usize::MAX;
     let mut stale_iters = 0usize;
 
@@ -749,18 +647,15 @@ fn route_unified_nets(
             any_rerouted = true;
             let bn = &belt_nets[bi];
             let net = &bn.net;
-            let can_occupy = |ci: usize| {
-                !blocked[ci]
-                    && pipe_term_owner[ci].is_none()
-                    && belt_term_owner[ci].is_none_or(|o| o == bi)
-            };
+            let can_occupy = |ci: usize| surface[ci].admits(Surface::BeltTerminal(bi));
 
             cur_b_stamp = cur_b_stamp.wrapping_add(1);
             if cur_b_stamp == 0 {
                 b_stamp.fill(0);
                 cur_b_stamp = 1;
             }
-            let mut heap = BinaryHeap::new();
+            let heap = &mut belt_heap;
+            heap.clear();
             let s_dir = dir_to_idx(net.start_dir);
             let s_state = idx_of(net.start.0, net.start.1) * 4 + s_dir as usize;
             b_stamp[s_state] = cur_b_stamp;
@@ -799,7 +694,7 @@ fn route_unified_nets(
                     }
                     let (dx, dy) = nd.delta();
                     let (nx, ny) = (node.x + dx, node.y + dy);
-                    if !in_bounds(nx, ny) {
+                    if !bounds.contains(nx, ny) {
                         continue;
                     }
                     let ni = idx_of(nx, ny);
@@ -849,22 +744,17 @@ fn route_unified_nets(
                 } else {
                     0.0
                 };
-                for jump in 2..=max_belt_jump {
+                let space = bounds.clearance(node.x, node.y, nd);
+                for jump in 2..=max_belt_jump.min(space) {
                     let (mx, my) = (node.x + dx * (jump - 1), node.y + dy * (jump - 1));
-                    if !in_bounds(mx, my) {
-                        break;
-                    }
                     let mi = idx_of(mx, my);
-                    if static_belt_mouth[mi] == Some(ax) {
+                    if surface[mi] == Surface::BeltMouth(ax) {
                         break;
                     }
                     if span_occ[mi] > 0 {
                         span_pen += (1.0 + span_hist[mi]) * present_factor * (span_occ[mi] as f64) * 2.2;
                     }
                     let (ex, ey) = (node.x + dx * jump, node.y + dy * jump);
-                    if !in_bounds(ex, ey) {
-                        break;
-                    }
                     let ei = idx_of(ex, ey);
                     if !can_occupy(ei) {
                         continue;
@@ -882,7 +772,7 @@ fn route_unified_nets(
                         (ex, ey, 0.0)
                     } else {
                         let (ax_x, ax_y) = (ex + dx, ey + dy);
-                        if !in_bounds(ax_x, ax_y) || !can_occupy(idx_of(ax_x, ax_y)) {
+                        if jump == space || !can_occupy(idx_of(ax_x, ax_y)) {
                             continue;
                         }
                         let ai = idx_of(ax_x, ax_y);
@@ -963,9 +853,6 @@ fn route_unified_nets(
         }
 
         // 2. Route / rip-up-and-reroute fluid nets (Steiner tree per fluid with pipe + pipe-to-ground).
-        if !fluid_nets.is_empty() {
-            rebuild_pipe_masks(&pipe_routes, &mut cell_pipe_mask, &mut cell_pipe_open_dir);
-        }
         for &fi in &fluid_order {
             let terms = &fluid_terminals[fi];
             if terms.is_empty() {
@@ -982,24 +869,21 @@ fn route_unified_nets(
                     }
                     apply_pipe_occ(r, -1, &mut surf_occ, &mut pipe_tun_occ);
                     pipe_routes[fi] = None;
-                    rebuild_pipe_masks(&pipe_routes, &mut cell_pipe_mask, &mut cell_pipe_open_dir);
+                    neighbors.rebuild(&pipe_routes);
                 }
             }
             any_rerouted = true;
             let fspec = &fluid_nets[fi];
             let fid = fspec.fluid_id;
-            let can_occupy = |ci: usize| {
-                !blocked[ci]
-                    && belt_term_owner[ci].is_none()
-                    && pipe_term_owner[ci].is_none_or(|o| o == fi)
-            };
+            let can_occupy = |ci: usize| surface[ci].admits(Surface::PipeTerminal(fi));
 
             let mut steps: Vec<PipeStep> = Vec::new();
-            let mut tree_pipes: HashSet<(i32, i32)> = HashSet::new();
+            let mut tree_pipes = BTreeSet::new();
             // Place plain `Pipe` at `terms[0]` to start the Steiner tree!
             let root = terms[0];
             steps.push(PipeStep::Pipe { x: root.0, y: root.1 });
             tree_pipes.insert(root);
+            tree_mask[idx_of(root.0,root.1)]=true;
 
             for &target in &terms[1..] {
                 if tree_pipes.contains(&target) {
@@ -1011,7 +895,8 @@ fn route_unified_nets(
                     p_stamp.fill(0);
                     cur_p_stamp = 1;
                 }
-                let mut heap = BinaryHeap::new();
+                let heap = &mut pipe_heap;
+                heap.clear();
                 for &(sx, sy) in &tree_pipes {
                     let si = idx_of(sx, sy);
                     p_stamp[si] = cur_p_stamp;
@@ -1042,14 +927,14 @@ fn route_unified_nets(
                     for &d in &[Direction::North, Direction::East, Direction::South, Direction::West] {
                         let (dx, dy) = d.delta();
                         let (nx, ny) = (node.x + dx, node.y + dy);
-                        if !in_bounds(nx, ny) {
+                        if !bounds.contains(nx, ny) {
                             continue;
                         }
                         let ni = idx_of(nx, ny);
                         if !can_occupy(ni) {
                             continue;
                         }
-                        let mix_pen = if plain_pipe_mixes(nx, ny, fid, &cell_pipe_mask, &cell_pipe_open_dir) {
+                        let mix_pen = if neighbors.plain(ni,fid) {
                             25.0 + 15.0 * present_factor + fluid_mix_hist[ni] * 5.0
                         } else {
                             0.0
@@ -1059,7 +944,7 @@ fn route_unified_nets(
                         } else {
                             0.0
                         };
-                        let occ = if tree_pipes.contains(&(nx, ny)) { 0.0 } else { surf_occ[ni] as f64 };
+                        let occ = if tree_mask[ni] { 0.0 } else { surf_occ[ni] as f64 };
                         let tile_cost = (1.0 + surf_hist[ni]) * (1.0 + present_factor * occ) + mix_pen + off_row;
                         let ng = node.g + tile_cost;
                         if p_stamp[ni] != cur_p_stamp || ng < p_g[ni] - 1e-9 {
@@ -1085,20 +970,20 @@ fn route_unified_nets(
                     for &travel in &[Direction::North, Direction::East, Direction::South, Direction::West] {
                         let (dx, dy) = travel.delta();
                         let (x0, y0) = (node.x + dx, node.y + dy);
-                        if !in_bounds(x0, y0) {
+                        // A pipe needs one tile to reach the entrance
+                        // and another to land past the far mouth.
+                        let span = max_pipe_jump.min(bounds.clearance(node.x, node.y, travel) - 2);
+                        if span < 2 {
                             continue;
                         }
                         let i0 = idx_of(x0, y0);
-                        if !can_occupy(i0) || tree_pipes.contains(&(x0, y0)) {
+                        if !can_occupy(i0) || tree_mask[i0] {
                             continue;
                         }
                         let ax = axis_of(travel);
-                        if static_pipe_mouth[i0] == Some(ax) {
-                            continue;
-                        }
                         let span_occ = &pipe_tun_occ[ax];
                         let span_hist = &pipe_tun_hist[ax];
-                        let m0_mix = if ug_mouth_mixes(x0, y0, travel.opposite(), fid, &cell_pipe_mask, &cell_pipe_open_dir) {
+                        let m0_mix = if neighbors.mouth(i0,travel.opposite(),fid) {
                             30.0 + 15.0 * present_factor
                         } else {
                             0.0
@@ -1109,13 +994,10 @@ fn route_unified_nets(
                         } else {
                             0.0
                         };
-                        for jump in 2..=max_pipe_jump {
+                        for jump in 2..=span {
                             let (mx, my) = (x0 + dx * (jump - 1), y0 + dy * (jump - 1));
-                            if !in_bounds(mx, my) {
-                                break;
-                            }
                             let mi = idx_of(mx, my);
-                            if static_pipe_mouth[mi] == Some(ax) {
+                            if surface[mi] == Surface::PipeMouth(ax) {
                                 break;
                             }
                             if span_occ[mi] > 0 {
@@ -1123,34 +1005,28 @@ fn route_unified_nets(
                             }
                             let (x1, y1) = (x0 + dx * jump, y0 + dy * jump);
                             let (lx, ly) = (x1 + dx, y1 + dy);
-                            if !in_bounds(x1, y1) || !in_bounds(lx, ly) {
-                                break;
-                            }
                             let i1 = idx_of(x1, y1);
                             let li = idx_of(lx, ly);
-                            if !can_occupy(i1) || !can_occupy(li) || tree_pipes.contains(&(x1, y1)) {
+                            if !can_occupy(i1) || !can_occupy(li) || tree_mask[i1] {
                                 continue;
-                            }
-                            if static_pipe_mouth[i1] == Some(ax) {
-                                break;
                             }
                             let end_span = if span_occ[i1] > 0 {
                                 (1.0 + span_hist[i1]) * present_factor * (span_occ[i1] as f64) * 2.2
                             } else {
                                 0.0
                             };
-                            let m1_mix = if ug_mouth_mixes(x1, y1, travel, fid, &cell_pipe_mask, &cell_pipe_open_dir) {
+                            let m1_mix = if neighbors.mouth(i1,travel,fid) {
                                 30.0 + 15.0 * present_factor
                             } else {
                                 0.0
                             };
-                            let l_mix = if plain_pipe_mixes(lx, ly, fid, &cell_pipe_mask, &cell_pipe_open_dir) {
+                            let l_mix = if neighbors.plain(li,fid) {
                                 25.0 + 15.0 * present_factor + fluid_mix_hist[li] * 5.0
                             } else {
                                 0.0
                             };
                             let m1_surf = (1.0 + surf_hist[i1]) * (1.0 + present_factor * (surf_occ[i1] as f64)) + m1_mix;
-                            let l_occ = if tree_pipes.contains(&(lx, ly)) { 0.0 } else { surf_occ[li] as f64 };
+                            let l_occ = if tree_mask[li] { 0.0 } else { surf_occ[li] as f64 };
                             let l_surf = (1.0 + surf_hist[li]) * (1.0 + present_factor * l_occ) + l_mix;
                             let ng = node.g
                                 + (jump as f64) * 0.85
@@ -1199,6 +1075,8 @@ fn route_unified_nets(
                 let mut seg_steps = Vec::new();
                 while p_parent[cur] != u32::MAX {
                     if let Some(st) = p_pstep[cur] {
+                        // Every visited state ends on a plain pipe, including a landing.
+                        tree_mask[cur]=true;
                         match st {
                             PipeStep::Pipe { x, y } => {
                                 seg_steps.push(st);
@@ -1231,13 +1109,14 @@ fn route_unified_nets(
                 steps.extend(seg_steps);
             }
 
+            for (x,y) in tree_pipes { tree_mask[idx_of(x,y)]=false; }
             let routed = RoutedPipeNet {
                 fluid_id: fid,
                 steps,
             };
             apply_pipe_occ(&routed, 1, &mut surf_occ, &mut pipe_tun_occ);
+            neighbors.add(&routed);
             pipe_routes[fi] = Some(routed);
-            rebuild_pipe_masks(&pipe_routes, &mut cell_pipe_mask, &mut cell_pipe_open_dir);
         }
 
         if !any_rerouted {
@@ -1266,13 +1145,13 @@ fn route_unified_nets(
 
         belt_contacted.fill(false);
         for (src, dst_opt, (x, y)) in
-            crate::pathfinder::crossing_contacts_pub(&belt_routes, &raw_channel_nets, grid, spec)
+            belt_contacts.scan(&belt_routes,belt_nets)
         {
             belt_contacted[src] = true;
             if let Some(dst) = dst_opt {
                 belt_contacted[dst] = true;
             }
-            if in_bounds(x, y) {
+            if bounds.contains(x, y) {
                 surf_hist[idx_of(x, y)] += 1.4;
             }
             conflicts += 1;
@@ -1286,7 +1165,7 @@ fn route_unified_nets(
                 for &step in &r.steps {
                     match step {
                         PipeStep::Pipe { x, y } => {
-                            if plain_pipe_mixes(x, y, fid, &cell_pipe_mask, &cell_pipe_open_dir) {
+                            if neighbors.plain(idx_of(x, y),fid) {
                                 pipe_mixed[fi] = true;
                                 fluid_mix_hist[idx_of(x, y)] += 1.5;
                                 conflicts += 1;
@@ -1299,8 +1178,8 @@ fn route_unified_nets(
                             y1,
                             travel,
                         } => {
-                            if ug_mouth_mixes(x0, y0, travel.opposite(), fid, &cell_pipe_mask, &cell_pipe_open_dir)
-                                || ug_mouth_mixes(x1, y1, travel, fid, &cell_pipe_mask, &cell_pipe_open_dir)
+                            if neighbors.mouth(idx_of(x0, y0),travel.opposite(),fid)
+                                || neighbors.mouth(idx_of(x1, y1),travel,fid)
                             {
                                 pipe_mixed[fi] = true;
                                 fluid_mix_hist[idx_of(x0, y0)] += 1.5;
@@ -1395,88 +1274,12 @@ fn build_failure(
     }
 }
 
-#[derive(Clone, Copy)]
-enum FilterOrderStrategy {
-    DescRow,
-    AscRow,
-    WestFirst,
-    EastFirst,
-    SpreadCenter,
-}
+mod contacts;
+mod surface;
+use surface::{Bounds, Surface};
+mod filters;
 
-/// Find a free splitter placement `(sx, sy, dir)` considering both wirelength and LNS congestion heatmap!
-#[allow(clippy::too_many_arguments)]
-fn find_splitter_spot_lns(
-    scratch: &GridBuilder,
-    allowed_dirs: &[Direction],
-    pref_x: i32,
-    pref_y: i32,
-    x_min: i32,
-    x_max: i32,
-    y_min: i32,
-    y_max: i32,
-    reserved: &HashSet<(i32, i32)>,
-    heat: &HashMap<(i32, i32), f64>,
-    jitter: (i32, i32),
-) -> Option<(i32, i32, Direction)> {
-    let mut best: Option<(f64, i32, i32, Direction)> = None;
-    for &d in allowed_dirs {
-        let (sw, sh) = match d {
-            Direction::North | Direction::South => (2, 1),
-            Direction::East | Direction::West => (1, 2),
-        };
-        let x_hi = x_max - sw + 1;
-        let y_hi = y_max - sh + 1;
-        if x_min > x_hi || y_min > y_hi {
-            continue;
-        }
-        for sy in y_min..=y_hi {
-            for sx in x_min..=x_hi {
-                let sp = ChannelSplitter {
-                    x: sx,
-                    y: sy,
-                    dir: d,
-                    input_priority: None,
-                    output_priority: None,
-                    filter: None,
-                };
-                let occ = sp.occupied_tiles();
-                if occ
-                    .iter()
-                    .any(|&(tx, ty)| !scratch.is_free(tx, ty) || reserved.contains(&(tx, ty)))
-                {
-                    continue;
-                }
-                let pins_ok = sp.input_pins().iter().chain(sp.output_pins().iter()).all(|&(px, py)| {
-                    px >= x_min - 1
-                        && px <= x_max + 1
-                        && py >= y_min
-                        && py <= y_max + 1
-                        && scratch.is_free(px, py)
-                        && !reserved.contains(&(px, py))
-                });
-                if !pins_ok {
-                    continue;
-                }
-                let mut h_pen = 0.0f64;
-                for &(tx, ty) in occ
-                    .iter()
-                    .chain(sp.input_pins().iter())
-                    .chain(sp.output_pins().iter())
-                {
-                    h_pen += heat.get(&(tx, ty)).copied().unwrap_or(0.0);
-                }
-                let dist = ((sx - (pref_x + jitter.0)).abs() + (sy - (pref_y + jitter.1)).abs()) as f64;
-                let dir_pen = if d == allowed_dirs[0] { 0.0 } else { 1.5 };
-                let score = dist + h_pen * 6.0 + dir_pen;
-                if best.is_none_or(|(bs, _, _, _)| score < bs) {
-                    best = Some((score, sx, sy, d));
-                }
-            }
-        }
-    }
-    best.map(|(_, x, y, d)| (x, y, d))
-}
+use filters::find_splitter_spot_lns;
 
 #[derive(Debug, Clone)]
 pub(crate) struct UnifiedSegmentRequest<'a> {
@@ -1500,7 +1303,7 @@ fn solve_segment_single_strategy(
     grid: &GridBuilder,
     spec: &BeltSpec,
     req: &UnifiedSegmentRequest<'_>,
-    strategy: FilterOrderStrategy,
+    order: &[usize],
     lns_rounds: usize,
     pf_iters_cap: usize,
     stop_flag: Option<&AtomicBool>,
@@ -1577,7 +1380,9 @@ fn solve_segment_single_strategy(
                 reserved.insert((ix, y_bot));
             }
             reserved.insert((cl.out_x, y_bot));
-            belt_anchors.push((cl.track.y_row, cl.track.dir, cl.track.has_west_anchor, cl.track.has_east_anchor));
+            for t in &cl.tracks {
+                belt_anchors.push((t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor));
+            }
         }
         if let Some((src_x, items)) = req.mixed_output {
             reserved.insert((src_x, y_bot));
@@ -2174,152 +1979,175 @@ fn solve_segment_single_strategy(
             continue;
         }
 
-        // 6. Catalyst self-loops (branch output feeds back with priority into branch input!).
-        for cl in req.catalyst_loops {
-            let mid_x = cl.out_x.clamp(x_in_l + 1, (x_in_r - 1).max(x_in_l + 1));
-            let pref_y = ((cl.track.y_row + y_bot) / 2).clamp(0, (y_bot - 1).max(0));
-            let Some((sx, sy, sd)) = find_splitter_spot_lns(
-                &scratch,
-                &[Direction::South, Direction::West, Direction::East],
-                mid_x,
-                pref_y,
-                x_in_l + 1,
-                (x_in_r - 1).max(x_in_l + 1),
-                0,
-                (y_bot - 1).max(0),
-                &reserved,
-                &heat,
-                jitter,
-            ) else {
-                ok = false;
-                break;
-            };
-            // Priority input = branch output (`in_pins[0]` = left), Priority output = branch input (`out_pins[0]` = left)!
-            let sp = ChannelSplitter {
-                x: sx,
-                y: sy,
-                dir: sd,
-                input_priority: Some("left".into()),
-                output_priority: Some("left".into()),
-                filter: None,
-            };
-            let sp_idx = splitters.len();
-            for &(ox, oy) in &sp.occupied_tiles() {
-                reserved.insert((ox, oy));
-            }
-            for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                reserved.insert((px, py));
-            }
-            let in_pins = sp.input_pins();
-            let out_pins = sp.output_pins();
-            splitters.push(sp);
-
-            // Branch output -> priority input `in_pins[0]`!
-            belt_nets.push(UnifiedBeltNet {
-                net: ChannelNet {
-                    start: (cl.out_x, y_bot),
-                    start_dir: Direction::North,
-                    end: in_pins[0],
-                    end_dir: sd,
-                },
-                prefer_y: None,
-                splitter_refs: vec![sp_idx],
-            });
-            // Priority output `out_pins[0]` -> branch input(s)!
-            if cl.in_xs.len() == 1 {
-                belt_nets.push(UnifiedBeltNet {
-                    net: ChannelNet {
-                        start: out_pins[0],
-                        start_dir: sd,
-                        end: (cl.in_xs[0], y_bot),
-                        end_dir: Direction::South,
-                    },
-                    prefer_y: None,
-                    splitter_refs: vec![sp_idx],
-                });
-            } else if cl.in_xs.len() == 2 {
-                // Split recycled stream across both double-row columns.
-                let Some((bx, by, bd)) = find_splitter_spot_lns(
+        // The feedback splitter consumes the gross flow locally. Its spare pin
+        // still has to reach *every* band crossed by the net transfer, including
+        // a westbound deficit followed by an eastbound surplus.
+        let connect_item_tracks = |tracks: &[PartitionBusTrackSpec],
+                                   feedback: &[i32],
+                                   producing: bool,
+                                   share_feedback: bool,
+                                   mut pin: (i32, i32),
+                                   mut pin_dir: Direction,
+                                   mut sp_ref: Option<usize>,
+                                   splitters: &mut Vec<ChannelSplitter>,
+                                   reserved: &mut HashSet<(i32, i32)>,
+                                   belt_nets: &mut Vec<UnifiedBeltNet>| -> bool {
+            if !feedback.is_empty() {
+                let t = &tracks[0];
+                let mid_x = pin.0.clamp(x_in_l + 1, (x_in_r - 1).max(x_in_l + 1));
+                let pref_y = ((t.y_row + y_bot) / 2).clamp(0, (y_bot - 1).max(0));
+                let Some((sx, sy, sd)) = find_splitter_spot_lns(
                     &scratch,
-                    &[Direction::South, Direction::East, Direction::West],
-                    (cl.in_xs[0] + cl.in_xs[1]) / 2,
-                    (y_bot - 2).max(0),
+                    &[Direction::South, Direction::West, Direction::East],
+                    mid_x,
+                    pref_y,
                     x_in_l + 1,
                     (x_in_r - 1).max(x_in_l + 1),
                     0,
                     (y_bot - 1).max(0),
-                    &reserved,
+                    reserved,
                     &heat,
                     jitter,
                 ) else {
-                    ok = false;
-                    break;
+                    return false;
                 };
-                let bsp = ChannelSplitter {
-                    x: bx,
-                    y: by,
-                    dir: bd,
-                    input_priority: None,
-                    output_priority: None,
+                let sp = ChannelSplitter {
+                    x: sx,
+                    y: sy,
+                    dir: sd,
+                    input_priority: Some("left".into()),
+                    output_priority: (!share_feedback).then(|| "left".into()),
                     filter: None,
                 };
-                let bsp_idx = splitters.len();
-                for &(ox, oy) in &bsp.occupied_tiles() {
+                let c_idx = splitters.len();
+                for &(ox, oy) in &sp.occupied_tiles() {
                     reserved.insert((ox, oy));
                 }
-                for &(px, py) in bsp.input_pins().iter().chain(bsp.output_pins().iter()) {
+                for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
                     reserved.insert((px, py));
                 }
-                let bin = bsp.input_pins();
-                let bout = bsp.output_pins();
-                splitters.push(bsp);
-                belt_nets.push(UnifiedBeltNet {
-                    net: ChannelNet {
-                        start: out_pins[0],
-                        start_dir: sd,
-                        end: bin[0],
-                        end_dir: bd,
-                    },
-                    prefer_y: None,
-                    splitter_refs: vec![sp_idx, bsp_idx],
-                });
-                belt_nets.push(UnifiedBeltNet {
-                    net: ChannelNet {
-                        start: bout[0],
-                        start_dir: bd,
-                        end: (cl.in_xs[0], y_bot),
-                        end_dir: Direction::South,
-                    },
-                    prefer_y: None,
-                    splitter_refs: vec![bsp_idx],
-                });
-                belt_nets.push(UnifiedBeltNet {
-                    net: ChannelNet {
-                        start: bout[1],
-                        start_dir: bd,
-                        end: (cl.in_xs[1], y_bot),
-                        end_dir: Direction::South,
-                    },
-                    prefer_y: None,
-                    splitter_refs: vec![bsp_idx],
-                });
-            }
-            // Bus side: if net producer -> `out_pins[1]` feeds bus; if net consumer -> bus taps into `in_pins[1]`!
-            let t = &cl.track;
-            if cl.net_producer {
-                if !connect_bus_track(
-                    t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, false, false,
-                    out_pins[1], sd, Some(sp_idx), &mut splitters, &mut reserved, &mut belt_nets,
-                ) {
-                    ok = false;
-                    break;
+                let cin = sp.input_pins();
+                let cout = sp.output_pins();
+                splitters.push(sp);
+                let mut refs = vec![c_idx];
+                if let Some(r) = sp_ref {
+                    refs.push(r);
                 }
-            } else if !connect_bus_track(
-                t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, true, t.is_overflow,
-                in_pins[1], sd, Some(sp_idx), &mut splitters, &mut reserved, &mut belt_nets,
+                belt_nets.push(UnifiedBeltNet {
+                    net: ChannelNet { start: pin, start_dir: pin_dir, end: cin[0], end_dir: sd },
+                    prefer_y: None,
+                    splitter_refs: refs,
+                });
+                if feedback.len() == 1 {
+                    belt_nets.push(UnifiedBeltNet {
+                        net: ChannelNet { start: cout[0], start_dir: sd, end: (feedback[0], y_bot), end_dir: Direction::South },
+                        prefer_y: None,
+                        splitter_refs: vec![c_idx],
+                    });
+                } else if feedback.len() == 2 {
+                    let Some((bx, by, bd)) = find_splitter_spot_lns(
+                        &scratch,
+                        &[Direction::South, Direction::East, Direction::West],
+                        (feedback[0] + feedback[1]) / 2,
+                        (y_bot - 2).max(0),
+                        x_in_l + 1,
+                        (x_in_r - 1).max(x_in_l + 1),
+                        0,
+                        (y_bot - 1).max(0),
+                        reserved,
+                        &heat,
+                        jitter,
+                    ) else {
+                        return false;
+                    };
+                    let bsp = ChannelSplitter { x: bx, y: by, dir: bd, input_priority: None, output_priority: None, filter: None };
+                    let b_idx = splitters.len();
+                    for &(ox, oy) in &bsp.occupied_tiles() { reserved.insert((ox, oy)); }
+                    for &(px, py) in bsp.input_pins().iter().chain(bsp.output_pins().iter()) { reserved.insert((px, py)); }
+                    let bin = bsp.input_pins();
+                    let bout = bsp.output_pins();
+                    splitters.push(bsp);
+                    belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: cout[0], start_dir: sd, end: bin[0], end_dir: bd }, prefer_y: None, splitter_refs: vec![c_idx, b_idx] });
+                    belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: bout[0], start_dir: bd, end: (feedback[0], y_bot), end_dir: Direction::South }, prefer_y: None, splitter_refs: vec![b_idx] });
+                    belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: bout[1], start_dir: bd, end: (feedback[1], y_bot), end_dir: Direction::South }, prefer_y: None, splitter_refs: vec![b_idx] });
+                }
+                pin = if producing { cout[1] } else { cin[1] };
+                pin_dir = sd;
+                sp_ref = Some(c_idx);
+            }
+            let attach = |t: &PartitionBusTrackSpec, p, d, idx, splitters: &mut Vec<_>, reserved: &mut HashSet<_>, belt_nets: &mut Vec<_>| {
+                connect_bus_track(
+                    t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor,
+                    !producing, !producing && t.is_overflow, p, d, idx,
+                    splitters, reserved, belt_nets,
+                )
+            };
+            match tracks {
+                [t] => attach(t, pin, pin_dir, sp_ref, splitters, reserved, belt_nets),
+                [t0, t1] => {
+                    let pref_x = pin.0.clamp(x_in_l + 1, (x_in_r - 1).max(x_in_l + 1));
+                    let pref_y = ((pin.1 + t0.y_row) / 2).clamp(0, (y_bot - 1).max(0));
+                    let directions = if producing {
+                        [Direction::North, Direction::East, Direction::West]
+                    } else {
+                        [Direction::South, Direction::East, Direction::West]
+                    };
+                    let Some((x, y, dir)) = find_splitter_spot_lns(
+                        &scratch, &directions, pref_x, pref_y,
+                        x_in_l + 1, (x_in_r - 1).max(x_in_l + 1), 0,
+                        (y_bot - 1).max(0), reserved, &heat, jitter,
+                    ) else { return false };
+                    let sp = ChannelSplitter {
+                        x, y, dir,
+                        input_priority: Some("left".into()),
+                        output_priority: if producing && t0.dir == t1.dir {
+                            Some("right".into())
+                        } else if share_feedback && !t1.is_overflow {
+                            None
+                        } else {
+                            Some("left".into())
+                        },
+                        filter: None,
+                    };
+                    let idx = splitters.len();
+                    reserved.extend(sp.occupied_tiles());
+                    reserved.extend(sp.input_pins());
+                    reserved.extend(sp.output_pins());
+                    let (link, ports) = if producing {
+                        (sp.input_pins()[0], sp.output_pins())
+                    } else {
+                        (sp.output_pins()[0], sp.input_pins())
+                    };
+                    splitters.push(sp);
+                    let net = if producing {
+                        ChannelNet { start: pin, start_dir: pin_dir, end: link, end_dir: dir }
+                    } else {
+                        ChannelNet { start: link, start_dir: dir, end: pin, end_dir: pin_dir }
+                    };
+                    belt_nets.push(UnifiedBeltNet {
+                        net,
+                        prefer_y: None,
+                        splitter_refs: std::iter::once(idx).chain(sp_ref).collect(),
+                    });
+                    attach(t0, ports[0], dir, Some(idx), splitters, reserved, belt_nets)
+                        && attach(t1, ports[1], dir, Some(idx), splitters, reserved, belt_nets)
+                }
+                _ => false,
+            }
+        };
+
+        let mut feedback_pairs=Vec::new();
+        for (index,cl) in req.catalyst_loops.iter().enumerate() {
+            let first=splitters.len();
+            if !connect_item_tracks(
+                &cl.tracks, &cl.in_xs, cl.net_producer, cl.share_feedback, (cl.out_x, y_bot),
+                Direction::North, None, &mut splitters, &mut reserved, &mut belt_nets,
             ) {
                 ok = false;
                 break;
+            }
+            if cl.net_producer && cl.share_feedback && !cl.in_xs.is_empty() {
+                feedback_pairs.push((index,first,(cl.in_xs.len()==2).then_some(first+1)));
             }
         }
         if !ok {
@@ -2330,208 +2158,21 @@ fn solve_segment_single_strategy(
         if let Some((src_x, raw_items)) = req.mixed_output
             && raw_items.len() >= 2
         {
-            let mut order: Vec<usize> = (0..raw_items.len()).collect();
-            // Extract unique/unshared products (not merging onto an already-occupied passing bus)
-            // before shared-bus co-products so another producer's backpressure can never deadlock
-            // a mixed-output recycler before its unique co-product escapes (e.g. LDS copper-plate vs plastic-bar).
-            let is_shared_non_ovf = |i: usize| {
-                let t = &raw_items[i].tracks[0];
-                !t.is_overflow && t.has_west_anchor && t.has_east_anchor
-            };
-            match strategy {
-                FilterOrderStrategy::DescRow => {
-                    order.sort_by_key(|&i| (is_shared_non_ovf(i), std::cmp::Reverse(raw_items[i].tracks[0].y_row), raw_items[i].tracks[0].dir == Direction::East));
-                }
-                FilterOrderStrategy::AscRow => {
-                    order.sort_by_key(|&i| (is_shared_non_ovf(i), raw_items[i].tracks[0].y_row, raw_items[i].tracks[0].dir == Direction::West));
-                }
-                FilterOrderStrategy::WestFirst => {
-                    order.sort_by_key(|&i| (is_shared_non_ovf(i), raw_items[i].tracks[0].dir != Direction::West, std::cmp::Reverse(raw_items[i].tracks[0].y_row)));
-                }
-                FilterOrderStrategy::EastFirst => {
-                    order.sort_by_key(|&i| (is_shared_non_ovf(i), raw_items[i].tracks[0].dir != Direction::East, std::cmp::Reverse(raw_items[i].tracks[0].y_row)));
-                }
-                FilterOrderStrategy::SpreadCenter => {
-                    let mid = y_bot / 2;
-                    order.sort_by_key(|&i| (is_shared_non_ovf(i), (raw_items[i].tracks[0].y_row - mid).abs(), raw_items[i].tracks[0].y_row));
-                }
-            }
-
+            let mut field = filters::FilterField::new(&scratch, x_in_l, x_in_r, y_bot, &heat);
             let mut cur_rem_pin = (src_x, y_bot);
             let mut cur_rem_dir = Direction::North;
             let mut prev_sp_ref: Option<usize> = None;
 
-            let connect_item_tracks = |it: &SegmentFilterItemSpec,
-                                       pin: (i32, i32),
-                                       pin_dir: Direction,
-                                       sp_ref: Option<usize>,
-                                       splitters: &mut Vec<ChannelSplitter>,
-                                       reserved: &mut HashSet<(i32, i32)>,
-                                       belt_nets: &mut Vec<UnifiedBeltNet>|
-             -> bool {
-                let tracks = &it.tracks;
-                if !it.catalyst_in_xs.is_empty() && tracks.len() == 1 {
-                    // Catalyst feedback on a filtered mixed output (e.g. Kovarex U-235 / U-238):
-                    // priority-in from `pin` -> priority-out to `catalyst_in_xs`, secondary side to bus track!
-                    let t = &tracks[0];
-                    let mid_x = it.catalyst_in_xs[0].clamp(x_in_l + 1, (x_in_r - 1).max(x_in_l + 1));
-                    let pref_y = ((t.y_row + y_bot) / 2).clamp(0, (y_bot - 1).max(0));
-                    let Some((sx, sy, sd)) = find_splitter_spot_lns(
-                        &scratch,
-                        &[Direction::South, Direction::West, Direction::East],
-                        mid_x,
-                        pref_y,
-                        x_in_l + 1,
-                        (x_in_r - 1).max(x_in_l + 1),
-                        0,
-                        (y_bot - 1).max(0),
-                        reserved,
-                        &heat,
-                        jitter,
-                    ) else {
-                        return false;
-                    };
-                    let sp = ChannelSplitter {
-                        x: sx,
-                        y: sy,
-                        dir: sd,
-                        input_priority: Some("left".into()),
-                        output_priority: Some("left".into()),
-                        filter: None,
-                    };
-                    let c_idx = splitters.len();
-                    for &(ox, oy) in &sp.occupied_tiles() {
-                        reserved.insert((ox, oy));
-                    }
-                    for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                        reserved.insert((px, py));
-                    }
-                    let cin = sp.input_pins();
-                    let cout = sp.output_pins();
-                    splitters.push(sp);
-                    let mut refs = vec![c_idx];
-                    if let Some(r) = sp_ref {
-                        refs.push(r);
-                    }
-                    belt_nets.push(UnifiedBeltNet {
-                        net: ChannelNet { start: pin, start_dir: pin_dir, end: cin[0], end_dir: sd },
-                        prefer_y: None,
-                        splitter_refs: refs,
-                    });
-                    if it.catalyst_in_xs.len() == 1 {
-                        belt_nets.push(UnifiedBeltNet {
-                            net: ChannelNet { start: cout[0], start_dir: sd, end: (it.catalyst_in_xs[0], y_bot), end_dir: Direction::South },
-                            prefer_y: None,
-                            splitter_refs: vec![c_idx],
-                        });
-                    } else if it.catalyst_in_xs.len() == 2 {
-                        let Some((bx, by, bd)) = find_splitter_spot_lns(
-                            &scratch,
-                            &[Direction::South, Direction::East, Direction::West],
-                            (it.catalyst_in_xs[0] + it.catalyst_in_xs[1]) / 2,
-                            (y_bot - 2).max(0),
-                            x_in_l + 1,
-                            (x_in_r - 1).max(x_in_l + 1),
-                            0,
-                            (y_bot - 1).max(0),
-                            reserved,
-                            &heat,
-                            jitter,
-                        ) else {
-                            return false;
-                        };
-                        let bsp = ChannelSplitter { x: bx, y: by, dir: bd, input_priority: None, output_priority: None, filter: None };
-                        let b_idx = splitters.len();
-                        for &(ox, oy) in &bsp.occupied_tiles() { reserved.insert((ox, oy)); }
-                        for &(px, py) in bsp.input_pins().iter().chain(bsp.output_pins().iter()) { reserved.insert((px, py)); }
-                        let bin = bsp.input_pins();
-                        let bout = bsp.output_pins();
-                        splitters.push(bsp);
-                        belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: cout[0], start_dir: sd, end: bin[0], end_dir: bd }, prefer_y: None, splitter_refs: vec![c_idx, b_idx] });
-                        belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: bout[0], start_dir: bd, end: (it.catalyst_in_xs[0], y_bot), end_dir: Direction::South }, prefer_y: None, splitter_refs: vec![b_idx] });
-                        belt_nets.push(UnifiedBeltNet { net: ChannelNet { start: bout[1], start_dir: bd, end: (it.catalyst_in_xs[1], y_bot), end_dir: Direction::South }, prefer_y: None, splitter_refs: vec![b_idx] });
-                    }
-                    if it.net_producer {
-                        connect_bus_track(t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, false, false, cout[1], sd, Some(c_idx), splitters, reserved, belt_nets)
-                    } else {
-                        connect_bus_track(t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, true, t.is_overflow, cin[1], sd, Some(c_idx), splitters, reserved, belt_nets)
-                    }
-                } else if tracks.len() == 1 {
-                    let t = &tracks[0];
-                    connect_bus_track(
-                        t.y_row, t.dir, t.has_west_anchor, t.has_east_anchor, false, false,
-                        pin, pin_dir, sp_ref, splitters, reserved, belt_nets,
-                    )
-                } else if tracks.len() == 2 {
-                    let pref_x = pin.0.clamp(x_in_l + 1, (x_in_r - 1).max(x_in_l + 1));
-                    let pref_y = ((pin.1 + tracks[0].y_row) / 2).clamp(0, (y_bot - 1).max(0));
-                    let Some((sx, sy, sd)) = find_splitter_spot_lns(
-                        &scratch,
-                        &[Direction::North, Direction::East, Direction::West],
-                        pref_x,
-                        pref_y,
-                        x_in_l + 1,
-                        (x_in_r - 1).max(x_in_l + 1),
-                        0,
-                        (y_bot - 1).max(0),
-                        reserved,
-                        &heat,
-                        jitter,
-                    ) else {
-                        return false;
-                    };
-                    let (t0, t1) = (&tracks[0], &tracks[1]);
-                    // Same direction (`[lower, upper]`): prioritize upper band (`out_p[1]` = "right").
-                    // Opposite direction (`[Westbound feedback, Eastbound overflow]`): prioritize Westbound (`out_p[0]` = "left").
-                    let out_p_side = if t0.dir == t1.dir { "right" } else { "left" };
-                    let sp = ChannelSplitter {
-                        x: sx,
-                        y: sy,
-                        dir: sd,
-                        input_priority: Some("left".into()),
-                        output_priority: Some(out_p_side.into()),
-                        filter: None,
-                    };
-                    let idx = splitters.len();
-                    for &(ox, oy) in &sp.occupied_tiles() {
-                        reserved.insert((ox, oy));
-                    }
-                    for &(px, py) in sp.input_pins().iter().chain(sp.output_pins().iter()) {
-                        reserved.insert((px, py));
-                    }
-                    let in_p = sp.input_pins()[0];
-                    let out_p = sp.output_pins();
-                    splitters.push(sp);
-                    let mut refs = vec![idx];
-                    if let Some(r) = sp_ref {
-                        refs.push(r);
-                    }
-                    belt_nets.push(UnifiedBeltNet {
-                        net: ChannelNet { start: pin, start_dir: pin_dir, end: in_p, end_dir: sd },
-                        prefer_y: None,
-                        splitter_refs: refs,
-                    });
-                    connect_bus_track(
-                        t0.y_row, t0.dir, t0.has_west_anchor, t0.has_east_anchor, false, false,
-                        out_p[0], sd, Some(idx), splitters, reserved, belt_nets,
-                    ) && connect_bus_track(
-                        t1.y_row, t1.dir, t1.has_west_anchor, t1.has_east_anchor, false, false,
-                        out_p[1], sd, Some(idx), splitters, reserved, belt_nets,
-                    )
-                } else {
-                    false
-                }
-            };
-
             for (step_idx, &item_i) in order.iter().enumerate() {
+                if stop_flag.is_some_and(|f| f.load(AtomicOrdering::Relaxed)) {
+                    return None;
+                }
                 let it = &raw_items[item_i];
                 let t0 = &it.tracks[0];
-                let target_x = if t0.dir == Direction::West { x_in_l } else { x_in_r };
-                let target_pt = (target_x, t0.y_row);
 
                 if step_idx + 1 == order.len() {
                     if !connect_item_tracks(
-                        it,
+                        &it.tracks, &it.catalyst_in_xs, it.net_producer, it.share_feedback,
                         cur_rem_pin,
                         cur_rem_dir,
                         prev_sp_ref,
@@ -2546,118 +2187,18 @@ fn solve_segment_single_strategy(
                 }
 
                 let next_t0 = &raw_items[order[step_idx + 1]].tracks[0];
-                let next_pt = (if next_t0.dir == Direction::West { x_in_l } else { x_in_r }, next_t0.y_row);
-
-                let can_fuse_merge = it.catalyst_in_xs.is_empty()
-                    && it.tracks.len() == 1
-                    && t0.has_west_anchor
-                    && t0.has_east_anchor
-                    && matches!(t0.dir, Direction::East | Direction::West);
-                let bus_in_pt = if t0.dir == Direction::East { (x_in_l, t0.y_row) } else { (x_in_r, t0.y_row) };
-                let bus_out_pt = if t0.dir == Direction::East { (x_in_r, t0.y_row) } else { (x_in_l, t0.y_row) };
-
-                let mut best_cand: Option<(f64, ChannelSplitter, (i32, i32), Option<(i32, i32)>, (i32, i32), (i32, i32))> = None;
-                for &d in &[Direction::North, Direction::East, Direction::West, Direction::South] {
-                    let (sw, sh) = match d {
-                        Direction::North | Direction::South => (2, 1),
-                        Direction::East | Direction::West => (1, 2),
-                    };
-                    let y_hi = (y_bot - sh).max(0);
-                    let x_hi = (x_in_r - sw).max(x_in_l + 1);
-                    for sy in 0..=y_hi {
-                        for sx in (x_in_l + 1)..=x_hi {
-                            let cand = ChannelSplitter {
-                                x: sx,
-                                y: sy,
-                                dir: d,
-                                input_priority: None,
-                                output_priority: None,
-                                filter: None,
-                            };
-                            let occ = cand.occupied_tiles();
-                            if occ.iter().any(|&(tx, ty)| !scratch.is_free(tx, ty) || reserved.contains(&(tx, ty))) {
-                                continue;
-                            }
-                            let in_pins = cand.input_pins();
-                            let out_pins = cand.output_pins();
-                            let pin_ok = |(px, py): (i32, i32)| {
-                                px >= x_in_l
-                                    && px <= x_in_r
-                                    && py >= 0
-                                    && py <= y_bot
-                                    && scratch.is_free(px, py)
-                                    && !reserved.contains(&(px, py))
-                            };
-                            if !pin_ok(out_pins[0]) || !pin_ok(out_pins[1]) {
-                                continue;
-                            }
-                            let (in_pin, bus_merge_in_pin, in_dist) = if can_fuse_merge {
-                                if !pin_ok(in_pins[0]) || !pin_ok(in_pins[1]) {
-                                    continue;
-                                }
-                                let c0 = (in_pins[0].0 - cur_rem_pin.0).abs()
-                                    + (in_pins[0].1 - cur_rem_pin.1).abs()
-                                    + (in_pins[1].0 - bus_in_pt.0).abs()
-                                    + (in_pins[1].1 - bus_in_pt.1).abs();
-                                let c1 = (in_pins[1].0 - cur_rem_pin.0).abs()
-                                    + (in_pins[1].1 - cur_rem_pin.1).abs()
-                                    + (in_pins[0].0 - bus_in_pt.0).abs()
-                                    + (in_pins[0].1 - bus_in_pt.1).abs();
-                                if c0 <= c1 {
-                                    (in_pins[0], Some(in_pins[1]), c0)
-                                } else {
-                                    (in_pins[1], Some(in_pins[0]), c1)
-                                }
-                            } else {
-                                let ip = match (pin_ok(in_pins[0]), pin_ok(in_pins[1])) {
-                                    (true, true) => {
-                                        let d0 = (in_pins[0].0 - cur_rem_pin.0).abs() + (in_pins[0].1 - cur_rem_pin.1).abs();
-                                        let d1 = (in_pins[1].0 - cur_rem_pin.0).abs() + (in_pins[1].1 - cur_rem_pin.1).abs();
-                                        if d0 <= d1 { in_pins[0] } else { in_pins[1] }
-                                    }
-                                    (true, false) => in_pins[0],
-                                    (false, true) => in_pins[1],
-                                    (false, false) => continue,
-                                };
-                                (ip, None, (ip.0 - cur_rem_pin.0).abs() + (ip.1 - cur_rem_pin.1).abs())
-                            };
-                            let mut h_pen = 0.0f64;
-                            for &(tx, ty) in occ.iter().chain(in_pins.iter()).chain(out_pins.iter()) {
-                                h_pen += heat.get(&(tx, ty)).copied().unwrap_or(0.0);
-                            }
-                            for filt_side in 0..2usize {
-                                let filt_pin = out_pins[filt_side];
-                                let rem_pin = out_pins[1 - filt_side];
-                                let filt_dist = (filt_pin.0 - target_pt.0).abs() + (filt_pin.1 - target_pt.1).abs();
-                                let rem_dist = (rem_pin.0 - next_pt.0).abs() + (rem_pin.1 - next_pt.1).abs();
-                                let row_dist = (filt_pin.1 - t0.y_row).abs();
-                                let crowd_pen = if in_dist <= 1 { 8 } else { 0 };
-                                let (rdx, rdy) = cur_rem_dir.delta();
-                                let hairpin_pen = if (in_pin.0 - cur_rem_pin.0) * rdx + (in_pin.1 - cur_rem_pin.1) * rdy < 0 { 14 } else { 0 };
-                                let guide_x = x_in_l + 2 + ((step_idx as i32) * (x_in_r - x_in_l - 4).max(1)) / (order.len().max(2) as i32) + jitter.0;
-                                let spread_pen = (sx - guide_x).abs();
-                                let score = (in_dist * 2 + filt_dist + row_dist * 3 + rem_dist + spread_pen * 2 + crowd_pen + hairpin_pen) as f64
-                                    + h_pen * 6.0;
-                                if best_cand.as_ref().is_none_or(|b| score < b.0) {
-                                    let sp = ChannelSplitter {
-                                        x: sx,
-                                        y: sy,
-                                        dir: d,
-                                        input_priority: None,
-                                        output_priority: Some(if filt_side == 0 { "left" } else { "right" }.into()),
-                                        filter: Some(parse_sig(&it.item_name)),
-                                    };
-                                    best_cand = Some((score, sp, in_pin, bus_merge_in_pin, filt_pin, rem_pin));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let Some((_, sp, in_pin, bus_merge_in_pin, filt_pin, rem_pin)) = best_cand else {
+                // Reservations grow monotonically as the chain is connected.
+                field.reserve(&reserved);
+                let guide_x = x_in_l + 2 + (step_idx as i32) * (x_in_r - x_in_l - 4).max(1)
+                    / order.len() as i32 + jitter.0;
+                let Some(best) = field.choose(it, next_t0, cur_rem_pin, cur_rem_dir, guide_x) else {
                     ok = false;
                     break;
                 };
+                let filters::Placement {
+                    mut sp, in_pin, bus_merge_in_pin, filt_pin, rem_pin, bus_in_pt, bus_out_pt, ..
+                } = best;
+                sp.filter = Some(parse_sig(&it.item_name));
                 let sp_dir = sp.dir;
                 let sp_idx = splitters.len();
                 for &(ox, oy) in &sp.occupied_tiles() {
@@ -2707,7 +2248,7 @@ fn solve_segment_single_strategy(
                         splitter_refs: vec![sp_idx],
                     });
                 } else if !connect_item_tracks(
-                    it,
+                    &it.tracks, &it.catalyst_in_xs, it.net_producer, it.share_feedback,
                     filt_pin,
                     sp_dir,
                     Some(sp_idx),
@@ -2776,14 +2317,11 @@ fn solve_segment_single_strategy(
             stop_flag,
         ) {
             Ok((mut routed_belts, mut routed_pipes)) => {
-                if let Some(flag) = stop_flag {
-                    flag.store(true, AtomicOrdering::Relaxed);
-                }
                 routed_belts.push(RoutedNet {
                     steps: boundary_belt_steps,
                 });
                 // Append boundary pipe anchors to each matching fluid net.
-                let mut by_fid: HashMap<usize, Vec<PipeStep>> = HashMap::new();
+                let mut by_fid: BTreeMap<usize, Vec<PipeStep>> = BTreeMap::new();
                 for (fid, st) in boundary_pipe_steps {
                     by_fid.entry(fid).or_default().push(st);
                 }
@@ -2800,6 +2338,7 @@ fn solve_segment_single_strategy(
                     x_left,
                     x_right,
                     splitters,
+                    feedback_pairs,
                     belt_nets: routed_belts,
                     pipe_nets: routed_pipes,
                 });
@@ -2820,7 +2359,7 @@ fn solve_segment_single_strategy(
 }
 
 /// Public entry point: solves a segment using LNS + parallel multi-strategy search for complex
-/// mixed-output branches (with atomic early-stop once a clean solution is found!).
+/// mixed-output branches. Strategy priority is independent of thread timing.
 pub(crate) fn solve_unified_segment(
     grid: &GridBuilder,
     spec: &BeltSpec,
@@ -2829,52 +2368,49 @@ pub(crate) fn solve_unified_segment(
     parse_sig: &(dyn Fn(&str) -> SignalId + Sync),
 ) -> Option<UnifiedSegmentSolution> {
     let (lns_rounds, pf_iters) = if fast_probe { (3, 75) } else { (5, 120) };
-    let is_complex = req.mixed_output.is_some_and(|(_, items)| items.len() >= 3);
-    if !is_complex {
+    let orders = match req.mixed_output {
+        Some((_, items)) if items.len() >= 2 => filters::orders(items, req.y_bot)?,
+        _ => Vec::new(),
+    };
+    if orders.len() <= 1 {
+        let order = orders.first().map_or(&[][..], Vec::as_slice);
         return solve_segment_single_strategy(
-            grid,
-            spec,
-            req,
-            FilterOrderStrategy::DescRow,
-            lns_rounds,
-            pf_iters,
-            None,
-            parse_sig,
+            grid, spec, req, order, lns_rounds, pf_iters, None, parse_sig,
         );
     }
 
-    // Complex mixed-output filter cascade: run 5 diverse filter orderings in parallel via `std::thread::scope`!
-    let strategies = [
-        FilterOrderStrategy::DescRow,
-        FilterOrderStrategy::AscRow,
-        FilterOrderStrategy::WestFirst,
-        FilterOrderStrategy::EastFirst,
-        FilterOrderStrategy::SpreadCenter,
-    ];
-    let found_flag = AtomicBool::new(false);
-    let results: Vec<Option<UnifiedSegmentSolution>> = std::thread::scope(|s| {
-        let handles: Vec<_> = strategies
+    // A faster thread may only cancel lower-priority strategies. Otherwise
+    // the same plan and seed could produce a different belt topology on
+    // every run. Each worker checks its own cancellation token.
+    let cancelled: Vec<_> = orders.iter().map(|_| AtomicBool::new(false)).collect();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = orders
             .iter()
-            .map(|&st| {
-                let flag_ref = &found_flag;
+            .enumerate()
+            .map(|(i, st)| {
+                let cancelled = &cancelled;
                 s.spawn(move || {
-                    solve_segment_single_strategy(
+                    let outcome = solve_segment_single_strategy(
                         grid,
                         spec,
                         req,
                         st,
                         lns_rounds,
                         pf_iters,
-                        Some(flag_ref),
+                        Some(&cancelled[i]),
                         parse_sig,
-                    )
+                    );
+                    if outcome.is_some() {
+                        for token in &cancelled[i + 1..] {
+                            token.store(true, AtomicOrdering::Relaxed);
+                        }
+                    }
+                    outcome
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
-    });
-    results
-        .into_iter()
-        .flatten()
-        .min_by_key(UnifiedSegmentSolution::entity_cost)
+        handles
+            .into_iter()
+            .find_map(|h| h.join().expect("routing worker failed"))
+    })
 }

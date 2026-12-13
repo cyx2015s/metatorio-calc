@@ -5,7 +5,9 @@
 //! Runs AFTER layout & bus compaction (`compact.rs`) so all interfaces attach directly to the
 //! final folded or straight bus endpoints with zero collisions.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+pub(crate) mod banks;
+
+use std::collections::{HashMap, HashSet};
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{FluidComponent, LoaderComponent, TransportBeltConnectableComponent};
@@ -72,6 +74,28 @@ fn fluid_default_temperature(store: &PrototypeStore, fluid_name: &str) -> f64 {
         .unwrap_or(25.0)
 }
 
+/// An intended sandbox drain. Coordinates are relative to the blueprint,
+/// not the world. The verifier must match these to actual chests after import.
+#[derive(Debug, Clone)]
+pub struct ItemDrain {
+    pub x: i32,
+    pub y: i32,
+    pub item: String,
+    pub quality: String,
+    pub target: bool,
+}
+
+/// A physical inlet of the test fixture. Stacked feeds divide the
+/// scheduled lane rate evenly between their supply chests.
+#[derive(Debug, Clone)]
+pub struct SandboxSource {
+    pub x: i32,
+    pub y: i32,
+    pub resource: String,
+    pub temperature: Option<f64>,
+    pub rate: f64,
+}
+
 /// Attach optional `constant-combinator` port labels and/or sandbox test I/O interfaces to `bp`.
 pub fn attach_port_helpers(
     bp: &mut Blueprint,
@@ -80,9 +104,24 @@ pub fn attach_port_helpers(
     store: &PrototypeStore,
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
-) {
+) -> Vec<ItemDrain> {
+    attach_with_sources(bp, report, plan, store, catalog, options).0
+}
+
+/// Also return inlet locations so a test can disable infinite supply
+/// and meter the original LP budget from the very first game tick.
+pub fn attach_with_sources(
+    bp: &mut Blueprint,
+    report: &mut LayoutReport,
+    plan: &BusPlan,
+    store: &PrototypeStore,
+    catalog: Option<&LogisticsCatalog>,
+    options: &LayoutOptions,
+) -> (Vec<ItemDrain>, Vec<SandboxSource>) {
+    let mut drains = Vec::new();
+    let mut sources = Vec::new();
     if !options.include_port_labels && !options.include_sandbox_io {
-        return;
+        return (drains, sources);
     }
 
     let mut next_id = bp
@@ -102,8 +141,9 @@ pub fn attach_port_helpers(
     let mut max_x = report.bounding_box.2;
     let mut max_y = report.bounding_box.3;
 
-    let pole_footprint = entity_footprint_from_store(store, &options.pole_name).unwrap_or((1, 1));
-    let pole_wire_reach = options.pole_wire_reach.max(6.0);
+    let pole_footprint = entity_footprint_from_store(store, &options.pole_name)
+        .unwrap_or_else(|| options.pole_size());
+    let pole_wire_reach = options.pole_wire_reach;
     let pole_supply_radius = (options.pole_supply_radius as f64).max(2.0);
 
     let spec = options.effective_belt_spec();
@@ -129,7 +169,7 @@ pub fn attach_port_helpers(
                 .unwrap_or(Direction::East);
             belt_dir_at.insert((tx0, ty0), bd);
         }
-        if e.name.contains("pole") || e.name == "substation" {
+        if e.name == options.pole_name {
             poles.push((e.entity_number, e.position.x, e.position.y, tx0, ty0));
         }
     }
@@ -179,6 +219,7 @@ pub fn attach_port_helpers(
             output_priority: None,
             filter: None,
             use_filters: None,
+            override_stack_size: None,
             filters: Vec::new(),
             items: Vec::new(),
             infinity_settings: None,
@@ -187,82 +228,6 @@ pub fn attach_port_helpers(
         customize(&mut ent);
         bp.entities.push(ent);
         Some(id)
-    };
-
-    // Helper: connect a newly placed pole `(pid, cx, cy)` to the nearest existing pole in `poles`,
-    // placing intermediate bridge poles within `pole_wire_reach` if needed so real Factorio never drops the wire.
-    let wire_pole_to_grid = |bp: &mut Blueprint,
-                             occupied: &mut HashSet<(i32, i32)>,
-                             poles: &mut Vec<(u32, f64, f64, i32, i32)>,
-                             push_ent: &mut dyn FnMut(
-                                 &mut Blueprint,
-                                 &mut HashSet<(i32, i32)>,
-                                 &str,
-                                 i32,
-                                 i32,
-                                 i32,
-                                 i32,
-                                 Option<Direction>,
-                                 Box<dyn FnOnce(&mut BlueprintEntity)>,
-                             ) -> Option<u32>,
-                             new_id: u32,
-                             new_x: f64,
-                             new_y: f64| {
-        let Some((target_id, tx, ty, _, _)) = poles
-            .iter()
-            .copied()
-            .min_by(|a, b| {
-                let da = (a.1 - new_x).hypot(a.2 - new_y);
-                let db = (b.1 - new_x).hypot(b.2 - new_y);
-                da.total_cmp(&db)
-            })
-        else {
-            return;
-        };
-        let dist = (tx - new_x).hypot(ty - new_y);
-        if dist <= pole_wire_reach - 0.1 {
-            bp.wires.push([target_id, 5, new_id, 5]);
-            return;
-        }
-        // Step along the vector from `(new_x, new_y)` toward `(tx, ty)` in increments of `step`.
-        let step = (pole_wire_reach - 1.5).max(4.0);
-        let hops = (dist / step).ceil() as i32;
-        let mut prev_id = new_id;
-        let (pw, ph) = pole_footprint;
-        for h in 1..hops {
-            let frac = h as f64 / hops as f64;
-            let gx = (new_x + (tx - new_x) * frac).round() as i32;
-            let gy = (new_y + (ty - new_y) * frac).round() as i32;
-            let mut placed = None;
-            'search: for r in 0..=3 {
-                for dx in -r..=r {
-                    for dy in -r..=r {
-                        if let Some(bid) = push_ent(
-                            bp,
-                            occupied,
-                            &options.pole_name,
-                            gx + dx,
-                            gy + dy,
-                            pw,
-                            ph,
-                            None,
-                            Box::new(|_| {}),
-                        ) {
-                            let bx = (gx + dx) as f64 + pw as f64 / 2.0;
-                            let by = (gy + dy) as f64 + ph as f64 / 2.0;
-                            poles.push((bid, bx, by, gx + dx, gy + dy));
-                            placed = Some(bid);
-                            break 'search;
-                        }
-                    }
-                }
-            }
-            if let Some(bid) = placed {
-                bp.wires.push([prev_id, 5, bid, 5]);
-                prev_id = bid;
-            }
-        }
-        bp.wires.push([prev_id, 5, target_id, 5]);
     };
 
     let eff_stack = options.belt_stack_size.max(1);
@@ -277,61 +242,46 @@ pub fn attach_port_helpers(
         .map(|i| i.estimated_items_per_sec)
         .unwrap_or(28.0);
 
-    let ext_items: BTreeSet<&str> = plan.external_items.iter().map(|(k, _)| k.as_str()).collect();
-    let ext_fluids: BTreeSet<&str> = plan.external_fluids.iter().map(|(k, _)| k.as_str()).collect();
-    let drain_items: BTreeSet<&str> = plan
-        .target_outputs
-        .iter()
-        .chain(plan.overflow_items.iter())
-        .chain(plan.terrain_demand_items.iter())
-        .map(|(k, _)| k.as_str())
-        .collect();
-    let drain_fluids: BTreeSet<&str> = plan
-        .overflow_fluids
-        .iter()
-        .chain(plan.terrain_demand_fluids.iter())
-        .map(|(k, _)| k.as_str())
-        .collect();
+    let ends = report.terminals(plan);
 
     // Pre-count stacked external item feeds so all feeder banks sit strictly West of every
     // vertical `route_x` lane (eliminating cross-item belt collisions) with 7-tile vertical pitch
     // and top+bottom pole rows (100% power coverage on both inserter rows!).
     let total_stacked_feeds = if options.include_sandbox_io && eff_stack > 1 {
-        report
-            .bus_item_lanes
-            .iter()
-            .filter(|lane| {
-                lane.x_start == 0
-                    && lane.direction == Direction::East.as_u8()
-                    && ext_items.contains(lane.item.as_str())
-            })
+        ends.items.iter().filter(|p| p.input.is_some())
             .count() as i32
     } else {
         0
     };
-    let stacked_banks_x_right = -4 - total_stacked_feeds * 2;
+    // A folded return can extend west of the input (x = 0). Its
+    // machines, power lines and west-facing drains must all be east
+    // of the vertical supply runs. A drain and label need four tiles.
+    let rightmost_route_x = report.bounding_box.0.min(0) - 5;
+    let stacked_banks_x_right = rightmost_route_x - 1 - total_stacked_feeds * 2;
     let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
     let mut stacked_feeder_idx = 0i32;
+    let local = if total_stacked_feeds > 0 {
+        banks::banks(plan, report, pole_footprint.1)
+    } else {
+        Default::default()
+    };
     let mut feeder_poles = Vec::new();
-    let mut lanes: Vec<_> = report.bus_item_lanes.iter().collect();
+    let mut lanes: Vec<_> = report.bus_item_lanes.iter().zip(ends.items).collect();
     if total_stacked_feeds > 0 {
         // With deeper terminals first, each Eastbound tail passes below later
         // feeders instead of crossing their Southbound belts.
-        lanes.sort_by_key(|lane| std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1)));
+        lanes.sort_by_key(|(lane, _)| std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1)));
     }
 
     // 2. Item Bus Inputs (West) & Drains (East / folded terminal).
-    for lane in lanes {
+    for (lane, terminal) in lanes {
         let base_item = lane.item.split('@').next().unwrap_or(&lane.item);
         let quality = lane.item.split('@').nth(1).unwrap_or("normal");
         let start_tile = lane.path.first().copied().unwrap_or((lane.x_start, lane.y));
         let end_tile = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
 
         // 2A. External West item feed
-        if lane.x_start == 0
-            && lane.direction == Direction::East.as_u8()
-            && ext_items.contains(lane.item.as_str())
-        {
+        if let Some(rate) = terminal.input {
             let (sx, sy) = start_tile;
             let mut stacked_label_pos: Option<(i32, i32)> = None;
             if options.include_sandbox_io {
@@ -339,6 +289,13 @@ pub fn attach_port_helpers(
                     // 1-layer belt: vanilla `infinity-chest` + `loader` (`output`, 2x1 East) -> 1-tile height, zero collisions!
                     let item_s = base_item.to_string();
                     let qual_s = quality.to_string();
+                    // The supply chest is not part of the factory's buffer.
+                    // Keep the metered input fresh even when the gate closes.
+                    sources.push(SandboxSource {
+                        x:sx-3,y:sy,resource:format!("item:{}",lane.item),
+                        temperature:None,rate,
+                    });
+                    let count = if report.metered_inputs.iter().any(|m|m.item==lane.item) {1} else {200};
                     let _ = push_ent(
                         bp,
                         &mut occupied,
@@ -354,7 +311,7 @@ pub fn attach_port_helpers(
                                 "filters": [{
                                     "name": item_s,
                                     "quality": qual_s,
-                                    "count": 200,
+                                    "count": count,
                                     "mode": "at-least",
                                     "index": 1
                                 }]
@@ -379,31 +336,22 @@ pub fn attach_port_helpers(
                     // Build a dedicated West feeder bank using `infinity-chest` + `stack-inserter` pairs
                     // conservatively sized from `InserterSpec.estimated_items_per_sec` feeding BOTH lanes,
                     // with a properly bridged pole chain powering every arm!
-                    let needed_per_lane = (lane.rate_per_sec / 2.0).max(base_belt_ips * 0.5);
+                    let needed_per_lane = (rate / 2.0).max(base_belt_ips * 0.5);
                     let arms_per_lane =
                         ((needed_per_lane / (stack_arm_rate * 0.65)).ceil() as i32).clamp(2, 6);
-                    let bank_y = next_stacked_y;
-                    next_stacked_y -= 7;
-                    let route_x = sx - 3 - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
-                    stacked_feeder_idx += 1;
-                    let bank_x1 = stacked_banks_x_right.min(route_x - 2);
-                    let bank_x0 = bank_x1 - arms_per_lane - 1;
+                    let bank = local.get(&(sx,sy)).copied().unwrap_or_else(|| {
+                        let turn = rightmost_route_x - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
+                        let b = banks::Bank{y:next_stacked_y,turn,right:stacked_banks_x_right.min(turn-2)};
+                        next_stacked_y -= 5 + 2*pole_footprint.1;
+                        stacked_feeder_idx += 1;
+                        b
+                    });
+                    let bank_x0 = bank.start(arms_per_lane);
+                    let bank_y = bank.y;
                     stacked_label_pos = Some((bank_x0 - 1, bank_y));
-
-                    // Belt inside the feeder bank (`bank_x0..=bank_x1`) + horizontal bridge to `route_x - 1`.
-                    for x in bank_x0..route_x {
-                        let _ = push_ent(
-                            bp,
-                            &mut occupied,
-                            &spec.belt_name,
-                            x,
-                            bank_y,
-                            1,
-                            1,
-                            Some(Direction::East),
-                            Box::new(|_| {}),
-                        );
-                    }
+                    bank.path(arms_per_lane,(sx,sy),|(x,y),dir|{
+                        let _ = push_ent(bp,&mut occupied,&spec.belt_name,x,y,1,1,Some(dir),Box::new(|_|{}));
+                    });
                     // North & South rows of `infinity-chest` + `stack-inserter` dropping onto `bank_y` belt!
                     for i in 0..arms_per_lane {
                         let ax = bank_x0 + i;
@@ -411,6 +359,10 @@ pub fn attach_port_helpers(
                             (bank_y - 2, bank_y - 1, Direction::North),
                             (bank_y + 2, bank_y + 1, Direction::South),
                         ] {
+                            sources.push(SandboxSource {
+                                x:ax,y:chest_y,resource:format!("item:{}",lane.item),
+                                temperature:None,rate:rate / f64::from(2 * arms_per_lane),
+                            });
                             let item_s = base_item.to_string();
                             let qual_s = quality.to_string();
                             let _ = push_ent(
@@ -451,7 +403,7 @@ pub fn attach_port_helpers(
                     // Power BOTH North (`bank_y - 1`) and South (`bank_y + 1`) inserter rows + bridge to grid!
                     let (pw, ph) = pole_footprint;
                     let pole_step = ((pole_supply_radius * 2.0).floor() as i32 - 1).max(3);
-                    for &pole_y in &[bank_y - 3, bank_y + 3] {
+                    for &pole_y in &[bank_y - 2 - ph, bank_y + 3] {
                         let mut px = bank_x0;
                         while px <= bank_x0 + arms_per_lane {
                             if let Some(pid) = push_ent(
@@ -472,55 +424,6 @@ pub fn attach_port_helpers(
                             px += pole_step;
                         }
                     }
-                    // Route East -> South/North -> East directly into `(sx, sy)`!
-                    let vdir = if bank_y < sy {
-                        Direction::South
-                    } else {
-                        Direction::North
-                    };
-                    let _ = push_ent(
-                        bp,
-                        &mut occupied,
-                        &spec.belt_name,
-                        route_x,
-                        bank_y,
-                        1,
-                        1,
-                        Some(vdir),
-                        Box::new(|_| {}),
-                    );
-                    let (y_lo, y_hi) = if bank_y < sy {
-                        (bank_y + 1, sy)
-                    } else {
-                        (sy, bank_y - 1)
-                    };
-                    for y in y_lo..=y_hi {
-                        let d = if y == sy { Direction::East } else { vdir };
-                        let _ = push_ent(
-                            bp,
-                            &mut occupied,
-                            &spec.belt_name,
-                            route_x,
-                            y,
-                            1,
-                            1,
-                            Some(d),
-                            Box::new(|_| {}),
-                        );
-                    }
-                    for x in (route_x + 1)..sx {
-                        let _ = push_ent(
-                            bp,
-                            &mut occupied,
-                            &spec.belt_name,
-                            x,
-                            sy,
-                            1,
-                            1,
-                            Some(Direction::East),
-                            Box::new(|_| {}),
-                        );
-                    }
                 }
             }
             if options.include_port_labels {
@@ -532,7 +435,7 @@ pub fn attach_port_helpers(
                     };
                     (x, sy)
                 });
-                let cb = make_combinator_signal("item", base_item, quality, lane.rate_per_sec);
+                let cb = make_combinator_signal("item", base_item, quality, rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
@@ -548,11 +451,7 @@ pub fn attach_port_helpers(
         }
 
         // 2B. Terminal item drain (targets, overflows, terrain demands) — works for ANY stack size via vanilla loader!
-        if drain_items.contains(lane.item.as_str())
-            && lane.direction == Direction::East.as_u8()
-            && plan.bus_opt.item_tracks.get(lane.lane_index)
-                .is_some_and(|t| t.is_overflow || t.end_cut >= plan.branches.len())
-        {
+        if let Some(rate) = terminal.output {
             let (ex, ey) = end_tile;
             let term_dir = belt_dir_at
                 .get(&(ex, ey))
@@ -567,6 +466,12 @@ pub fn attach_port_helpers(
                     Direction::South => (1, 2, ex, ey + 1, ex, ey + 3),
                     Direction::North => (1, 2, ex, ey - 2, ex, ey - 3),
                 };
+                // Record even an obstructed drain so the test cannot
+                // accidentally credit a different infinity chest instead.
+                drains.push(ItemDrain {
+                    x: cx, y: cy, item: base_item.to_owned(), quality: quality.to_owned(),
+                    target: plan.target_outputs.iter().any(|(k,r)| *k == lane.item && *r > 0.0),
+                });
                 if push_ent(
                     bp,
                     &mut occupied,
@@ -599,7 +504,7 @@ pub fn attach_port_helpers(
             }
             if options.include_port_labels {
                 let off = if options.include_sandbox_io { 4 } else { 1 };
-                let cb = make_combinator_signal("item", base_item, quality, lane.rate_per_sec);
+                let cb = make_combinator_signal("item", base_item, quality, rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
@@ -616,15 +521,22 @@ pub fn attach_port_helpers(
     }
 
     // 3. Fluid Bus Inputs (West) & Overflow/Demand Drains (East).
-    for fl in &report.bus_fluid_lanes {
+    for (fl, terminal) in report.bus_fluid_lanes.iter().zip(ends.fluids) {
         let start_tile = fl.path.first().copied().unwrap_or((fl.x_start, fl.y));
         let end_tile = fl.path.last().copied().unwrap_or((fl.x_end, fl.y));
 
-        if fl.x_start == 0 && ext_fluids.contains(fl.fluid.as_str()) {
+        if let Some(rate) = terminal.input {
             let (sx, sy) = start_tile;
             if options.include_sandbox_io {
                 let fname = fl.fluid.clone();
-                let temp = fluid_default_temperature(store, &fname);
+                let default = fluid_default_temperature(store, &fname);
+                let temp = plan.fluid_temperatures.get(&fname).map_or(default, |&[lo, hi]| {
+                    default.clamp(f64::from(lo), f64::from(hi))
+                });
+                sources.push(SandboxSource {
+                    x:sx-1,y:sy,resource:format!("fluid:{}",fl.fluid),
+                    temperature:Some(temp),rate,
+                });
                 let _ = push_ent(
                     bp,
                     &mut occupied,
@@ -650,7 +562,7 @@ pub fn attach_port_helpers(
                 } else {
                     sx - 1
                 };
-                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", fl.rate_per_sec);
+                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
@@ -665,16 +577,17 @@ pub fn attach_port_helpers(
             }
         }
 
-        if fl.is_overflow || drain_fluids.contains(fl.fluid.as_str()) {
+        if let Some(rate) = terminal.output {
             let (ex, ey) = end_tile;
+            let (dx, dy) = fl.outward().delta();
             if options.include_sandbox_io {
                 let fname = fl.fluid.clone();
                 let _ = push_ent(
                     bp,
                     &mut occupied,
                     "infinity-pipe",
-                    ex + 1,
-                    ey,
+                    ex + dx,
+                    ey + dy,
                     1,
                     1,
                     None,
@@ -688,18 +601,14 @@ pub fn attach_port_helpers(
                 );
             }
             if options.include_port_labels {
-                let lx = if options.include_sandbox_io {
-                    ex + 2
-                } else {
-                    ex + 1
-                };
-                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", fl.rate_per_sec);
+                let off = if options.include_sandbox_io {2} else {1};
+                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
                     "constant-combinator",
-                    lx,
-                    ey,
+                    ex+dx*off,
+                    ey+dy*off,
                     1,
                     1,
                     None,
@@ -709,11 +618,8 @@ pub fn attach_port_helpers(
         }
     }
 
-    // Route pole bridges only after the feeder and drain geometry is occupied.
-    for (id, cx, cy, x, y) in feeder_poles {
-        wire_pole_to_grid(bp, &mut occupied, &mut poles, &mut push_ent, id, cx, cy);
-        poles.push((id, cx, cy, x, y));
-    }
+    let fixed = poles.len();
+    poles.extend(feeder_poles);
 
     // 1. Sandbox Power Interface (`electric-energy-interface` guaranteed powered & wired to grid!).
     if options.include_sandbox_io && !poles.is_empty() {
@@ -779,16 +685,62 @@ pub fn attach_port_helpers(
                 ) {
                     let cx = (ex + 2) as f64 + pw as f64 / 2.0;
                     let cy = ey as f64 + ph as f64 / 2.0;
-                    wire_pole_to_grid(bp, &mut occupied, &mut poles, &mut push_ent, pid, cx, cy);
                     poles.push((pid, cx, cy, ex + 2, ey));
                 }
             }
         }
     }
 
+    // Route only after the feeders, labels, drains and power interface
+    // occupy their final tiles. A straight-line relay shifted around an
+    // obstruction can exceed the pole's wire reach on either side.
+    if poles.len() > fixed {
+        let mut points: Vec<_> = poles.iter().map(|&(id, _, _, x, y)| (id, x, y)).collect();
+        let (pw, ph) = pole_footprint;
+        loop {
+            let sites =
+                crate::layout::power::bridge(&points, pole_wire_reach, pole_footprint, |(x, y)| {
+                    (0..pw).all(|dx| (0..ph).all(|dy| !occupied.contains(&(x + dx, y + dy))))
+                });
+            if sites.is_empty() {
+                break;
+            }
+            let before = points.len();
+            for (x, y) in sites {
+                if let Some(id) = push_ent(
+                    bp,
+                    &mut occupied,
+                    &options.pole_name,
+                    x,
+                    y,
+                    pw,
+                    ph,
+                    None,
+                    Box::new(|_| {}),
+                ) {
+                    points.push((id, x, y));
+                }
+            }
+            if before == points.len() {
+                break;
+            }
+        }
+        bp.wires.extend(crate::layout::power::extend(
+            &points,
+            fixed,
+            pole_wire_reach,
+            5,
+        ));
+    }
     report.total_entities = bp.entities.len();
     report.total_wires = bp.wires.len();
+    report.total_poles = bp
+        .entities
+        .iter()
+        .filter(|e| e.name == options.pole_name)
+        .count();
     report.bounding_box = (min_x, min_y, max_x, max_y);
+    (drains, sources)
 }
 
 fn make_combinator_signal(
@@ -797,7 +749,13 @@ fn make_combinator_signal(
     quality: &str,
     rate_per_sec: f64,
 ) -> serde_json::Value {
-    let count = (rate_per_sec * 60.0).round().max(1.0) as i64; // items or fluid per minute
+    // Rounded units per minute. Reserve zero for an unscheduled relief
+    // port, keeping tiny positive flows visible as at least one unit.
+    let count = if rate_per_sec > 0.0 {
+        (rate_per_sec * 60.0).round().max(1.0) as i64
+    } else {
+        0
+    };
     serde_json::json!({
         "sections": {
             "sections": [{

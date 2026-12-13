@@ -10,6 +10,7 @@
     BlueprintResourceRef,
     TimeScale,
   } from "$lib/runtime/types";
+  import BlueprintLines from "./BlueprintLines.svelte";
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
   import { createBackdropClose } from "./modal-backdrop";
@@ -58,6 +59,8 @@
   let doubleRowThreshold = $state<number>(2);
   let maxBundleLanesText = $state<string>("");
   let keepBusStraight = $state<boolean>(false);
+  let singleBus = $state(false);
+  let paceRecovery = $state(true);
   let clusterLayout = $state(false);
   let includePortLabels = $state<boolean>(true);
   let includeSandboxIo = $state<boolean>(false);
@@ -85,6 +88,8 @@
       doubleRowThreshold,
       maxBundleLanesText: maxBundleLanesText.trim(),
       keepBusStraight,
+      singleBus: singleBus || keepBusStraight,
+      paceRecovery,
       includePortLabels,
       includeSandboxIo,
       solveKey,
@@ -131,7 +136,9 @@
 
   const effectivePreviewBeltRate = $derived.by(() => {
     if (!selectedBeltOption || selectedBeltOption.base_items_per_sec == null) return null;
-    const effStack = Math.min(Math.max(1, Math.round(stackSize || 1)), maxStackLimit);
+    const armLimit = outputInserterName === "none" ? 1
+      : (catalog?.inserters.find((i) => i.name === outputInserterName && i.reach === 1)?.max_belt_stack_size ?? maxStackLimit);
+    const effStack = Math.min(Math.max(1, Math.round(stackSize || 1)), maxStackLimit, armLimit);
     return selectedBeltOption.base_items_per_sec * effStack;
   });
 
@@ -205,6 +212,8 @@
       double_row_threshold: cleanDoubleRow,
       max_bundle_lanes: maxBundleLanes,
       keep_bus_straight: keepBusStraight,
+      single_bus: singleBus || keepBusStraight,
+      pace_recovery: paceRecovery,
       include_port_labels: includePortLabels,
       include_sandbox_io: includeSandboxIo,
     };
@@ -310,6 +319,7 @@
   }
 
   function portRateText(entry: BlueprintPortFlow): string {
+    if (entry.rate === 0) return "按需溢流";
     const rate = Math.abs(entry.rate ?? 0);
     const factor = timeScale === "hours" ? 3600 : timeScale === "minutes" ? 60 : 1;
     const unit = timeScale === "hours" ? "/h" : timeScale === "minutes" ? "/min" : "/s";
@@ -361,6 +371,7 @@
       v.invalid_inserters.length +
       v.unpaired_undergrounds.length +
       v.item_transport_errors.length +
+      v.fluid_transport_errors.length +
       v.uncovered_beacons.length +
       v.beacon_count_mismatches.length +
       (v.pipeline_extent_exceeded ? 1 : 0) +
@@ -399,6 +410,10 @@
             />
             <span class="bp-port-name" title={entry.resource.name}>
               {resourceLabel(entry.resource)}
+              {#if entry.temperature}
+                {@const [lo, hi] = entry.temperature}
+                <span class="muted">{lo === hi ? lo : `${lo}–${hi}`} °C</span>
+              {/if}
             </span>
             <span class="bp-port-rate mono">{portRateText(entry)}</span>
           </div>
@@ -444,7 +459,7 @@
                 class:warn={!result.verification_passed}
               >
                 <span class="status-dot"></span>
-                {result.verification_passed ? "物理校核通过" : `存在 ${verificationIssueCount} 项异常`}
+                {result.verification_passed ? "静态校验通过" : `存在 ${verificationIssueCount} 项异常`}
               </span>
             {/if}
           </div>
@@ -483,10 +498,10 @@
               >
                 <span class="bp-strategy-top">
                   <span class="bp-radio-dot" aria-hidden="true"></span>
-                  <strong>旧版主总线</strong>
+                  <strong>自适应主总线</strong>
                   <span class="bp-strategy-tag">默认</span>
                 </span>
-                <span class="bp-strategy-desc">按拓扑顺序铺设经典主总线，构建快且结构稳定。</span>
+                <span class="bp-strategy-desc">根据物流量调整分支顺序和并行带分配，再比较排布与折叠方案。</span>
               </button>
               <button
                 type="button"
@@ -507,7 +522,7 @@
                   <strong>聚类优化主总线</strong>
                   <span class="bp-strategy-tag">自动择优</span>
                 </span>
-                <span class="bp-strategy-desc">按功能区物流二维块级摆位，仅在占地与管网更优且校核通过时采用。</span>
+                <span class="bp-strategy-desc">按功能区尝试重排分支，先检查运输连接和分流风险，再比较占地与管网跨度。</span>
               </button>
             </div>
           </div>
@@ -578,16 +593,35 @@
           </div>
 
           <div class="bp-toggles">
-            <label class="check">
+            <label class="check" title="各端口的每分钟净流量取整。非零流量至少标 1，按需溢流标 0。">
               <input type="checkbox" bind:checked={includePortLabels} />
               <span>端口常量组合器标注</span>
             </label>
             <label
               class="check"
-              title="关闭 180° 折返折叠，仍保留段内自由布线与路径优化"
+              title="仅用单条总线并关闭 180° 折返，仍保留段内自由布线与路径优化"
             >
               <input type="checkbox" bind:checked={keepBusStraight} />
               <span>保持主总线笔直</span>
+            </label>
+            <label
+              class="check"
+              title="关闭按目标分区，所有原料从同一条总线接入。仍可自动折返。"
+            >
+              <input
+                type="checkbox"
+                checked={singleBus || keepBusStraight}
+                disabled={keepBusStraight}
+                onchange={(event) => (singleBus = event.currentTarget.checked)}
+              />
+              <span>仅用单条总线</span>
+            </label>
+            <label
+              class="check"
+              title="对有随机回收供料的单目标产线，尝试用两个算术运算器按目标速率放行成品。关闭后可送出全部余量。"
+            >
+              <input type="checkbox" bind:checked={paceRecovery} />
+              <span>回收产线按目标定速</span>
             </label>
             <label
               class="check"
@@ -672,7 +706,7 @@
                   <div class="field">
                     <label
                       for="bp-double-row"
-                      title="单个配方分支的机器数 ≥ 此阈值且几何条件满足时启用对称双排共享布局（默认 2）"
+                      title="每个分支达到此机器数后允许用双排（默认 2）。若有缺料风险、空间受限或单排占地更小，仍可能用单排。"
                     >双排布局阈值</label>
                     <input
                       id="bp-double-row"
@@ -711,7 +745,7 @@
           <div class="err-box" role="alert">{genError}</div>
         {:else if generating && !result}
           <div class="bp-loading-card">
-            <span>正在生成主总线蓝图并执行 2D 段内布线与物理校核…</span>
+            <span>正在生成主总线蓝图并执行 2D 段内布线与静态校验…</span>
           </div>
         {:else if result}
           {#if isDirty}
@@ -800,22 +834,41 @@
             <div class="bp-alert-warn" role="status">
               <div class="bp-alert-head">
                 <strong>检测到 {result.cold_start_loops.length} 组生产自循环（需手动冷启动投料）</strong>
-                <span class="muted">稳态 LP 求解不含初始原料，落地后请先在对应输入端投入初始物料启动循环。</span>
+                <span class="muted">先接通外部原料和电力，再按建议向机器一次性投料。启动用量不计入每秒消耗，长距离运输时可能需要补充。</span>
               </div>
               <div class="bp-loop-list">
                 {#each result.cold_start_loops as loop, idx (idx)}
                   <div class="bp-loop-item">
-                    <div class="bp-loop-seed">
-                      <span class="eyebrow">建议投料</span>
-                      <HoverIcon
-                        type={loop.suggested_seed.kind}
-                        name={loop.suggested_seed.name}
-                        detailKind={loop.suggested_seed.kind}
-                        quality={loop.suggested_seed.quality ?? undefined}
-                        size={18}
-                      />
-                      <strong>{resourceLabel(loop.suggested_seed)}</strong>
-                    </div>
+                    {#each loop.seeds as seed}
+                      <div class="bp-loop-seed">
+                        <HoverIcon
+                          type={seed.resource.kind}
+                          name={seed.resource.name}
+                          detailKind={seed.resource.kind}
+                          quality={seed.resource.quality ?? undefined}
+                          size={18}
+                        />
+                        <strong>{resourceLabel(seed.resource)} × {seed.per_machine * seed.machines}</strong>
+                        <span>
+                          {runtime.localizedName("recipe", seed.recipe)}{#if seed.recipe_quality && seed.recipe_quality !== "normal"}（{runtime.localizedName("quality", seed.recipe_quality)}）{/if}
+                          · {seed.machines} 台{runtime.localizedName("entity", seed.machine)}{#if seed.machine_quality && seed.machine_quality !== "normal"}（{runtime.localizedName("quality", seed.machine_quality)}）{/if}
+                        </span>
+                        <span>每台{seed.fuel ? "燃料槽" : "原料槽"}放 {seed.per_machine} 个</span>
+                      </div>
+                    {:else}
+                      <div class="bp-loop-seed">
+                        <span>请手动预填</span>
+                        <HoverIcon
+                          type={loop.suggested_seed.kind}
+                          name={loop.suggested_seed.name}
+                          detailKind={loop.suggested_seed.kind}
+                          quality={loop.suggested_seed.quality ?? undefined}
+                          size={18}
+                        />
+                        <strong>{resourceLabel(loop.suggested_seed)}</strong>
+                        <span>启动用量待确认</span>
+                      </div>
+                    {/each}
                     <div class="bp-loop-recipes muted">
                       涉及配方：{loop.recipes.map((r) => runtime.localizedName("recipe", r)).join(" → ")}
                     </div>
@@ -868,7 +921,7 @@
           <div class="bp-effective-strip">
             <span class="eyebrow">实际生效</span>
             <span class="bp-effective-tag">
-              {result.layout_comparison?.used_candidate ? "聚类优化布局" : "旧版主总线"}
+              {result.production_lines.length > 1 ? "分区供料" : result.layout_comparison?.used_candidate ? "聚类优化布局" : result.balanced_bands ? "并行带均衡" : "自适应主总线"}
             </span>
             <span class="bp-sep">·</span>
             <span class="bp-effective-item">
@@ -896,6 +949,9 @@
             <span class="bp-sep">·</span>
             <span class="mono muted">
               单束≤{result.effective_options.max_bundle_lanes}道 · 双排≥{result.effective_options.double_row_threshold}机
+              {#if result.effective_options.pace_recovery}
+                · 成品出口已定速
+              {/if}
             </span>
           </div>
 
@@ -941,6 +997,19 @@
 
           {#if activeTab === "overview"}
             <div class="bp-tab-panel">
+              {#if result.production_lines.length > 1}
+                <div class="bp-inline-warnings">
+                  <span>
+                    {result.production_lines.length} 个生产区需要分别接入原料。
+                    {#if result.additional_machines > 0}
+                      分区后比单总线多用 {result.additional_machines} 台机器。
+                    {/if}
+                  </span>
+                  <button type="button" class="bp-link-btn" onclick={() => (activeTab = "ports")}>
+                    查看分区接驳图 →
+                  </button>
+                </div>
+              {/if}
               <textarea
                 class="bp-text mono"
                 readonly
@@ -966,17 +1035,23 @@
             </div>
           {:else if activeTab === "ports"}
             <div class="bp-tab-panel bp-ports-panel">
+              {#if result.production_lines.some((line) => line.connections.length)}
+                {#key result}
+                  <BlueprintLines {result} {resourceLabel} {portRateText} />
+                {/key}
+                <div class="eyebrow">{result.production_lines.length > 1 ? "全部生产区合计" : "按资源合计"}</div>
+              {/if}
               {#if totalPortItems === 0}
                 <div class="muted bp-empty">无外部接驳端口或已转接口的地形机制。</div>
               {:else}
                 <div class="bp-ports-columns">
-                  {@render portFlowList("西侧外部物品输入", "输入", result.ports.external_items)}
-                  {@render portFlowList("西侧外部流体输入", "输入", result.ports.external_fluids)}
-                  {@render portFlowList("东侧目标产出", "目标", result.ports.target_outputs)}
-                  {@render portFlowList("东侧溢流物品出口", "溢流", result.ports.overflow_items)}
-                  {@render portFlowList("东侧溢流流体出口", "溢流", result.ports.overflow_fluids)}
-                  {@render portFlowList("东侧地形机制物料需求", "地形需求", result.ports.terrain_demand_items)}
-                  {@render portFlowList("东侧地形机制流体需求", "地形需求", result.ports.terrain_demand_fluids)}
+                  {@render portFlowList("外部物品输入", "输入", result.ports.external_items)}
+                  {@render portFlowList("外部流体输入", "输入", result.ports.external_fluids)}
+                  {@render portFlowList("目标产出", "目标", result.ports.target_outputs)}
+                  {@render portFlowList("溢流物品出口", "溢流", result.ports.overflow_items)}
+                  {@render portFlowList("溢流流体出口", "溢流", result.ports.overflow_fluids)}
+                  {@render portFlowList("地形机制物料需求", "地形需求", result.ports.terrain_demand_items)}
+                  {@render portFlowList("地形机制流体需求", "地形需求", result.ports.terrain_demand_fluids)}
                 </div>
 
                 {#if result.converted_terrain_mechanics.length > 0}
@@ -1055,6 +1130,10 @@
                   <strong class="mono">{result.verification.item_transport_errors.length}</strong>
                 </div>
                 <div class="bp-kv-pill">
+                  <span class="muted">流体运输</span>
+                  <strong class="mono">{result.verification.fluid_transport_errors.length}</strong>
+                </div>
+                <div class="bp-kv-pill">
                   <span class="muted">插件塔</span>
                   <strong class="mono">
                     {result.verification.uncovered_beacons.length + result.verification.beacon_count_mismatches.length}
@@ -1092,11 +1171,12 @@
               {@render verificationGroup("机械臂异常", result.verification.invalid_inserters)}
               {@render verificationGroup("未配对地下带", result.verification.unpaired_undergrounds)}
               {@render verificationGroup("物品运输诊断", result.verification.item_transport_errors)}
+              {@render verificationGroup("流体运输诊断", result.verification.fluid_transport_errors)}
               {@render verificationGroup("未覆盖插件塔", result.verification.uncovered_beacons)}
               {@render verificationGroup("插件塔数量不符", result.verification.beacon_count_mismatches)}
 
               {#if result.warnings.length === 0 && verificationIssueCount === 0}
-                <div class="muted bp-empty">全部物理几何、供电、地下带、管网跨度与运输拓扑校验均通过。</div>
+                <div class="muted bp-empty">静态校验通过，已检查布局、供电和运输连接。实际产量与启动时间仍需在游戏中验证。</div>
               {/if}
             </div>
           {/if}
@@ -1654,6 +1734,8 @@
 
   .bp-loop-seed {
     display: flex;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     align-items: center;
     gap: 6px;
     font-size: 11.5px;

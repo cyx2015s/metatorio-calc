@@ -3349,6 +3349,9 @@ pub struct BlueprintGenerateOptions {
     pub double_row_threshold: Option<u32>,
     pub max_bundle_lanes: Option<i32>,
     pub keep_bus_straight: Option<bool>,
+    pub single_bus: Option<bool>,
+    /// Smooth a compatible terminal belt when random recycling feeds the factory.
+    pub pace_recovery: Option<bool>,
     pub include_port_labels: Option<bool>,
     pub include_sandbox_io: Option<bool>,
 }
@@ -3365,7 +3368,25 @@ pub struct BlueprintResourceRef {
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintPortFlow {
     pub resource: BlueprintResourceRef,
+    pub temperature: Option<[i32; 2]>,
     pub rate: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintConnection {
+    pub x: i32,
+    pub y: i32,
+    pub output: bool,
+    pub flow: BlueprintPortFlow,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintProductionLine {
+    pub bounds: BlueprintBounds,
+    pub machines: usize,
+    pub connections: Vec<BlueprintConnection>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -3406,11 +3427,25 @@ pub struct BlueprintCompactionSummary {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+pub struct BlueprintColdStartSeed {
+    pub recipe: String,
+    pub recipe_quality: String,
+    pub machine: String,
+    pub machine_quality: String,
+    pub resource: BlueprintResourceRef,
+    pub fuel: bool,
+    pub per_machine: u32,
+    pub machines: usize,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct BlueprintColdStartLoop {
     pub recipes: Vec<String>,
     pub loop_items: Vec<BlueprintResourceRef>,
     pub loop_fluids: Vec<BlueprintResourceRef>,
     pub suggested_seed: BlueprintResourceRef,
+    pub seeds: Vec<BlueprintColdStartSeed>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -3450,6 +3485,7 @@ pub struct BlueprintVerificationDetail {
     pub invalid_inserters: Vec<String>,
     pub unpaired_undergrounds: Vec<String>,
     pub item_transport_errors: Vec<String>,
+    pub fluid_transport_errors: Vec<String>,
     pub uncovered_beacons: Vec<String>,
     pub beacon_count_mismatches: Vec<String>,
 }
@@ -3467,6 +3503,9 @@ pub struct BlueprintEffectiveOptions {
     pub double_row_threshold: u32,
     pub max_bundle_lanes: i32,
     pub keep_bus_straight: bool,
+    pub single_bus: bool,
+    /// True only when the production blueprint contains the pacing circuit.
+    pub pace_recovery: bool,
     pub include_port_labels: bool,
     pub include_sandbox_io: bool,
 }
@@ -3474,6 +3513,9 @@ pub struct BlueprintEffectiveOptions {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintExportResult {
+    pub balanced_bands: bool,
+    pub production_lines: Vec<BlueprintProductionLine>,
+    pub additional_machines: usize,
     pub layout_comparison: Option<BlueprintLayoutComparison>,
     pub blueprint_string: String,
     pub label: String,
@@ -3499,6 +3541,11 @@ pub struct BlueprintExportResult {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintLayoutComparison {
+    pub decision: String,
+    pub baseline_reverse_tracks: Option<usize>,
+    pub candidate_reverse_tracks: Option<usize>,
+    pub baseline_split_transfers: Option<usize>,
+    pub candidate_split_transfers: Option<usize>,
     pub baseline_area: Option<i64>,
     pub candidate_area: Option<i64>,
     pub baseline_pipe_extent: Option<i32>,
@@ -3627,16 +3674,6 @@ fn parse_blueprint_resource(raw: &str, force_fluid: bool) -> BlueprintResourceRe
             quality: None,
         }
     }
-}
-
-fn map_port_flows(entries: &[(String, f64)], force_fluid: bool) -> Vec<BlueprintPortFlow> {
-    entries
-        .iter()
-        .map(|(raw, rate)| BlueprintPortFlow {
-            resource: parse_blueprint_resource(raw, force_fluid),
-            rate: *rate,
-        })
-        .collect()
 }
 
 fn load_blueprint_logistics_context(
@@ -3852,15 +3889,9 @@ pub async fn generate_factory_blueprint(
             .filter(|s| !s.is_empty() && *s != "auto")
         {
             if name == "none" {
-                options.output_inserter_name = None;
+                catalog_warnings.extend(options.set_output_inserter(None));
             } else if let Some(ins) = catalog.inserters.iter().find(|i| i.name == name && i.reach == 1) {
-                if options.belt_stack_size > 1 && ins.max_belt_stack_size < options.belt_stack_size {
-                    catalog_warnings.push(format!(
-                        "指定的输出机械臂「{name}」最大堆叠层数为 {}，低于当前请求的 {} 层",
-                        ins.max_belt_stack_size, options.belt_stack_size
-                    ));
-                }
-                options.output_inserter_name = Some(name.to_string());
+                catalog_warnings.extend(options.set_output_inserter(Some(ins)));
             } else {
                 catalog_warnings.push(format!(
                     "请求的输出机械臂「{name}」不可用（需 1 格供电直臂），已保持自动选择"
@@ -3886,6 +3917,8 @@ pub async fn generate_factory_blueprint(
             }
         }
         options.keep_bus_straight = opts.keep_bus_straight.unwrap_or(false);
+        options.single_bus = options.keep_bus_straight || opts.single_bus.unwrap_or(false);
+        options.pace_recovery=opts.pace_recovery.unwrap_or(options.pace_recovery);
         options.include_port_labels = opts.include_port_labels.unwrap_or(false);
         options.include_sandbox_io = opts.include_sandbox_io.unwrap_or(false);
 
@@ -3909,6 +3942,11 @@ pub async fn generate_factory_blueprint(
             )
             .map(|(blueprint, comparison)| {
                 let comparison = BlueprintLayoutComparison {
+                    decision: format!("{:?}", comparison.decision),
+                    baseline_reverse_tracks: comparison.baseline_pressure.map(|v| v.reverse_tracks),
+                    candidate_reverse_tracks: comparison.candidate_pressure.map(|v| v.reverse_tracks),
+                    baseline_split_transfers: comparison.baseline_pressure.map(|v| v.split_transfers),
+                    candidate_split_transfers: comparison.candidate_pressure.map(|v| v.split_transfers),
                     baseline_area: comparison.baseline_area,
                     candidate_area: comparison.candidate_area,
                     baseline_pipe_extent: comparison.baseline_pipe_extent,
@@ -3933,27 +3971,125 @@ pub async fn generate_factory_blueprint(
 
         let v = &generated.verification;
         let verification_summary = format!(
-            "碰撞={} / 断电={} / 电网连通分量={} / 机械臂异常={} / 地下带异常={} / 物品运输异常={} / 信标覆盖异常={}",
+            "碰撞={} / 断电={} / 电网连通分量={} / 接线异常={} / 机械臂异常={} / 地下带异常={} / 物品运输异常={} / 流体运输异常={} / 信标覆盖异常={}",
             v.tile_collisions.len(),
             v.unpowered_entities.len(),
             v.power_grid_components,
+            v.invalid_wires.len(),
             v.invalid_inserters.len(),
             v.unpaired_undergrounds.len(),
             v.item_transport_errors.len(),
+            v.fluid_transport_errors.len(),
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
+        let controls = |arms: bool| {
+            generated.layout_report.metered_inputs.iter()
+                .filter(|m| m.output_arm.is_some() == arms)
+                .map(|m| format!("{} < {}", m.item, m.limit))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter().collect::<Vec<_>>().join("、")
+        };
+        let perishable = controls(false);
+        if !perishable.is_empty() {
+            warnings.push(format!(
+                "蓝图用红线控制易腐物品的进料量（{perishable}）。请保留接线和读数传送带，停产前清空虫卵。"
+            ));
+        }
+        if !generated.layout_report.circulating_inputs.is_empty() {
+            warnings.push(format!(
+                "有 {} 条混合输入带会把末端未取走的物品送回原车道。请保留回流段和地下带，避免在弯道侧向进料。",
+                generated.layout_report.circulating_inputs.len()
+            ));
+        }
+        let outlets=generated.layout_report.metered_inputs.iter().filter_map(|m|
+            m.outlet.as_ref().map(|o|format!("{} < {}",m.item,o.limit)))
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("、");
+        if !outlets.is_empty(){
+            warnings.push(format!(
+                "循环产物的出料机械臂会根据分流器下游的库存启停（{outlets}）。请让这组红线和回流带的红线保持独立。"
+            ));
+        }
+        let fluid_controls=generated.layout_report.fluid_controls.iter().map(|c|
+            format!("{} {} {}",c.fluid,if c.reserve_input {">"} else {"<"},c.limit)
+        ).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("、");
+        if !fluid_controls.is_empty(){
+            warnings.push(format!(
+                "部分流体配方按管网存量启停（{fluid_controls}），为其他配方保留原料。请保留机器与相邻管道之间的红线。"
+            ));
+        }
+        let gaps = &generated.verification.arm_rate_gaps;
+        if let Some(gap) = gaps.iter().min_by(|x, y| {
+            (x.estimated_per_sec / x.required_per_sec)
+                .total_cmp(&(y.estimated_per_sec / y.required_per_sec))
+        }) {
+            warnings.push(format!(
+                "有 {} 处机械臂的估算运力低于需求。{} 分支的 {} 需要{} {:.2} 件/秒，{} 台机械臂合计估算 {:.2} 件/秒，建议实测出货。",
+                gaps.len(), gap.recipe, gap.items.join("、"),
+                if gap.output { "送出" } else { "送入" }, gap.required_per_sec,
+                gap.arms, gap.estimated_per_sec
+            ));
+        }
+        for feed in generated.plan.recovery_inputs(&fluid_ports) {
+            warnings.push(format!(
+                "{} 的求解用量为 {:.3} 件/秒，已安装的回收机满载时理论上可消耗 {:.3} 件/秒。回收产物有随机波动，按均值供料时可能短时缺料。",
+                feed.item, feed.planned_per_sec, feed.installed_per_sec
+            ));
+        }
+        if let Some(pacing)=&generated.layout_report.paced_output {
+            warnings.push(format!(
+                "为缓冲随机回收的产量波动，{} 出口按目标 {:.4} 件/秒放行（每 {} 刻开启 {} 刻）。请为两个算术运算器供电并保留红线。需要送出全部余量时，可关闭回收产线定速。",
+                pacing.item,pacing.rate_per_sec,pacing.cycle_ticks,pacing.open_ticks
+            ));
+        }
+        let intermediate = controls(true);
+        if !intermediate.is_empty() {
+            warnings.push(format!(
+                "为给下游留出共用的原料，出料机械臂按带上库存启停（{intermediate}）。请保留红线和读数传送带。"
+            ));
+        }
+        if generated.plan.bus_opt.lines.is_empty() && generated.layout_report.additional_machines > 0 {
+            let purpose = if generated.plan.cold_start_loops.is_empty() {
+                "为分开供应共用的中间品"
+            } else {
+                "为给易腐物品的循环生产留出余量"
+            };
+            warnings.push(format!(
+                "{purpose}，蓝图增加了 {} 台机器。",
+                generated.layout_report.additional_machines
+            ));
+        }
+        if !generated.layout_report.unmetered_inputs.is_empty() {
+            warnings.push(format!(
+                "以下物品未能自动限流，请控制供给。若包含虫卵，请留意孵化风险。{}",
+                generated.layout_report.unmetered_inputs.join("、")
+            ));
+        }
+        if generated.layout_report.cleanup_chests > 0 {
+            warnings.push(format!(
+                "有 {} 个钢箱收集腐烂物。请定期清空或接出处理，装满后可能堵塞产线。",
+                generated.layout_report.cleanup_chests
+            ));
+        }
+        if !generated.layout_report.unsorted_exports.is_empty() {
+            warnings.push(format!(
+                "以下出口没有足够空间分离腐烂物，请在接入下游前加筛选分流器。{}",
+                generated.layout_report.unsorted_exports.join("、")
+            ));
+        }
         if let Some(reason) = &generated.layout_report.routing_fallback {
             warnings.push(format!("原布局无法完成铺设，已重新布线：{reason}"));
         }
         if !v.passed {
             warnings.push("已保留当前布局，可复制蓝图到游戏中检查。".into());
             const MAX_TRANSPORT_DETAILS: usize = 8;
-            warnings.extend(v.item_transport_errors.iter().take(MAX_TRANSPORT_DETAILS).cloned());
-            if v.item_transport_errors.len() > MAX_TRANSPORT_DETAILS {
+            let transport = v.invalid_wires.iter().chain(&v.item_transport_errors).chain(&v.fluid_transport_errors);
+            let count = v.invalid_wires.len() + v.item_transport_errors.len() + v.fluid_transport_errors.len();
+            warnings.extend(transport.take(MAX_TRANSPORT_DETAILS).cloned());
+            if count > MAX_TRANSPORT_DETAILS {
                 warnings.push(format!(
-                    "另有 {} 条物品运输诊断。",
-                    v.item_transport_errors.len() - MAX_TRANSPORT_DETAILS
+                    "另有 {} 条接线或运输诊断。",
+                    count - MAX_TRANSPORT_DETAILS
                 ));
             }
         }
@@ -3964,6 +4100,9 @@ pub async fn generate_factory_blueprint(
                 generated.plan.overflow_fluids.len()
             ));
         }
+        if generated.plan.overflow_items.iter().any(|(_, rate)| *rate == 0.0) {
+            warnings.push("随机副产物优先供给产线。请接通按需溢流口，防止余料堵塞回收机。端口速率按求解均值显示，额外设备追补缺料时可能短时超出。".into());
+        }
         if !generated.plan.converted_terrain_mechanics.is_empty() {
             warnings.push(format!(
                 "已自动将 {} 项地形/采矿/种植机制转为总线接口",
@@ -3971,6 +4110,45 @@ pub async fn generate_factory_blueprint(
             ));
         }
 
+        let port_flow = |raw: &str, rate, force_fluid| {
+            let resource = parse_blueprint_resource(raw, force_fluid);
+            let temperature = if resource.kind == "fluid" {
+                generated.plan.fluid_temperatures.get(&resource.name).copied()
+            } else {
+                None
+            };
+            BlueprintPortFlow { resource, temperature, rate }
+        };
+        let map_port_flows = |entries: &[(String, f64)], force_fluid: bool| -> Vec<BlueprintPortFlow> {
+            entries.iter().map(|(raw, rate)| port_flow(raw, *rate, force_fluid)).collect()
+        };
+        let layout = &generated.layout_report;
+        let make_line = |index, rect, machines| {
+            let bounds = BlueprintBounds::from_tuple(rect);
+            let connections = layout
+                .production_ports(&generated.plan, index)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|port| BlueprintConnection {
+                    x: port.x,
+                    y: port.y,
+                    output: port.output,
+                    flow: port_flow(port.resource, port.rate, port.fluid),
+                })
+                .collect();
+            BlueprintProductionLine { bounds, machines, connections }
+        };
+        let production_lines = if generated.plan.bus_opt.lines.is_empty() {
+            vec![make_line(0, layout.bounding_box, layout.total_machines)]
+        } else {
+            generated.plan.bus_opt.lines.iter().zip(&layout.line_bounds).enumerate()
+                .map(|(index, (line, &rect))| {
+                    let machines = generated.plan.branches[line.branches.clone()]
+                        .iter().map(|b| b.machine_count).sum();
+                    make_line(index, rect, machines)
+                })
+                .collect()
+        };
         let effective_spec = options.effective_belt_spec();
         let effective_options = BlueprintEffectiveOptions {
             belt_name: effective_spec.belt_name.clone(),
@@ -3983,11 +4161,16 @@ pub async fn generate_factory_blueprint(
             double_row_threshold: options.double_row_threshold.max(2) as u32,
             max_bundle_lanes: effective_spec.bundle_size(),
             keep_bus_straight: options.keep_bus_straight,
+            single_bus: options.single_bus,
+            pace_recovery:generated.layout_report.paced_output.is_some(),
             include_port_labels: options.include_port_labels,
             include_sandbox_io: options.include_sandbox_io,
         };
 
         Ok(BlueprintExportResult {
+            balanced_bands: generated.balanced_bands,
+            production_lines,
+            additional_machines: generated.layout_report.additional_machines,
             layout_comparison,
             blueprint_string: generated.blueprint_string,
             label: generated.layout_report.label,
@@ -4021,6 +4204,16 @@ pub async fn generate_factory_blueprint(
                         .map(|r| parse_blueprint_resource(r, true))
                         .collect(),
                     suggested_seed: parse_blueprint_resource(&l.suggested_seed, false),
+                    seeds: l.seeds.iter().map(|seed| BlueprintColdStartSeed {
+                        recipe: seed.recipe.clone(),
+                        recipe_quality: seed.recipe_quality.clone(),
+                        machine: seed.machine.clone(),
+                        machine_quality: seed.machine_quality.clone(),
+                        resource: parse_blueprint_resource(&seed.item, false),
+                        fuel: seed.fuel,
+                        per_machine: seed.per_machine,
+                        machines: seed.machines,
+                    }).collect(),
                 })
                 .collect(),
             converted_terrain_mechanics: generated
@@ -4057,6 +4250,7 @@ pub async fn generate_factory_blueprint(
                 invalid_inserters: v.invalid_inserters.clone(),
                 unpaired_undergrounds: v.unpaired_undergrounds.clone(),
                 item_transport_errors: v.item_transport_errors.clone(),
+                fluid_transport_errors: v.fluid_transport_errors.clone(),
                 uncovered_beacons: v.uncovered_beacons.clone(),
                 beacon_count_mismatches: v.beacon_count_mismatches.clone(),
             },
