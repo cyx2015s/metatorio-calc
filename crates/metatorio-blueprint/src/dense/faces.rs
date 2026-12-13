@@ -261,7 +261,14 @@ fn taps<'a>(
         let limit = parts.hand_limit(name, output, count, rate);
         for side in SIDES {
             let pickup = if output { side.opposite() } else { side };
-            for at in m.sites(side) {
+            // Long hands can stand one tile farther out, reaching back to
+            // the rim of the machine. A short inner belt may then end just
+            // before this arm, leaving room for a third independent feed.
+            let outer = !output && reach == 2 && crowded(machines) && matches!(side, North | South);
+            for at in m
+                .sites(side)
+                .flat_map(|p| std::iter::once(p).chain(outer.then(|| step(p, side, 1))))
+            {
                 let tile = step(at, side, reach);
                 if m.contains(step(at, side.opposite(), reach))
                     && !machines
@@ -291,6 +298,12 @@ fn rails<'a>(
     parts: &Parts<'a>,
     base: Bounds,
 ) -> Vec<Link<'a>> {
+    if let [m] = machines
+        && t.output
+        && t.rate > parts.speed / 2. + crate::boundary::EPS
+    {
+        return opposed_drops(t, *m, parts, base);
+    }
     let mut sets = vec![];
     for &m in machines {
         let node = m.node;
@@ -302,7 +315,11 @@ fn rails<'a>(
         if let Some((_, r)) = ports.iter().find(|(k, _)| k == t.item) {
             sets.push(taps(
                 m,
-                *r / node.machine_count as f64,
+                if machines.len() == 1 {
+                    t.rate
+                } else {
+                    *r / node.machine_count as f64
+                },
                 t.output,
                 parts,
                 machines,
@@ -378,7 +395,19 @@ fn rails<'a>(
                         continue 'offset;
                     }
                 }
-                if vertical && lo == hi {
+                // An east-side pickup needs a turn around the machine.
+                // This is also useful for a single hand on a crowded face.
+                let around = vertical
+                    && !t.output
+                    && line > base.right
+                    && machines.len() == 1
+                    && (machines[0].node.inputs.len() > 5
+                        || machines[0]
+                            .node
+                            .inputs
+                            .iter()
+                            .any(|(_, r)| *r > parts.speed));
+                if vertical && lo == hi && !around {
                     continue;
                 }
                 // On a cold start, feeding opposite ends first can fill
@@ -479,8 +508,15 @@ fn rails<'a>(
                 for down in [false, true] {
                     let dir = if down == t.output { North } else { South };
                     let end = if down { hi } else { lo };
-                    for extra in 0..=2 {
+                    let max_extra = if around { base.height() + 3 } else { 2 };
+                    for extra in 0..=max_extra {
                         let y = if down { lo - extra } else { hi + extra };
+                        if around
+                            && !(base.top - 4..base.top).contains(&y)
+                            && !(base.bottom + 1..=base.bottom + 4).contains(&y)
+                        {
+                            continue;
+                        }
                         let mut b = bounds;
                         b.include((line, y));
                         let mut belts = vec![];
@@ -495,7 +531,134 @@ fn rails<'a>(
             }
         }
     }
-    choices.sort_by_key(|l| (l.bounds.area(), l.belts.len(), l.arms.len()));
+    if !t.output && crowded(machines) {
+        // Avoid exhausting the completion budget on equivalent permutations
+        // of a solid wall of west-facing arms: a middle arm may have no
+        // place for a pole in range. Try leaving evenly spaced holes first.
+        // All sites remain candidates if another route needs one of them.
+        let h = base.height();
+        let span = 2 * parts.options.supply_distance().clamp(0., f64::from(h)) as i32 + 1;
+        let poles = if h > span { (h + span - 1) / span } else { 0 };
+        choices.sort_by_key(|l| {
+            let first = l.arms[0];
+            let rank = match first.pickup {
+                West if l.arms.len() == 1 => {
+                    let row = first.at.1 - base.top;
+                    if (1..=poles).any(|k| row == k * h / (poles + 1)) {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                North | South => 1,
+                West => 2,
+                East => 4,
+            };
+            (rank, l.bounds.area(), l.belts.len(), l.arms.len())
+        });
+    } else {
+        choices.sort_by_key(|l| (l.bounds.area(), l.belts.len(), l.arms.len()));
+    }
+    choices
+}
+
+fn crowded(machines: &[Machine<'_>]) -> bool {
+    matches!(machines, [m] if m.node.inputs.len() >= 6.max(m.node.footprint.1 as usize))
+}
+
+// Adjacent inserters on a single straight belt unload onto the same
+// half, regardless of their count. Run the two discharge banks towards
+// one another instead. At the east-facing T both feeds side-load, onto
+// distinct lanes. Each bank must independently carry its half of the load.
+fn opposed_drops<'a>(
+    t: Terminal<'a>,
+    m: Machine<'a>,
+    parts: &Parts<'a>,
+    base: Bounds,
+) -> Vec<Link<'a>> {
+    let rate = t.rate / 2.;
+    let Some((name, count)) = parts.hands(1, true, rate) else {
+        return vec![];
+    };
+    let limit = parts.hand_limit(name, true, count, rate);
+    let mut choices = vec![];
+    let (w, h) = m.node.footprint;
+    if count > w.max(h) {
+        return choices;
+    }
+    let mut add =
+        |x: i32, y: i32, arms: Vec<Arm<'a>>, mut belts: Vec<(Point, Direction)>, tunnel| {
+            let mut bounds = base;
+            for &(p, _) in &belts {
+                bounds.include(p);
+            }
+            for u in x..=base.right + MARGIN {
+                belts.push(((u, y), East));
+            }
+            choices.push(Link {
+                terminal: Some(Terminal { y, ..t }),
+                arms,
+                belts,
+                tunnel,
+                spill: None,
+                order: vec![],
+                bounds,
+            });
+        };
+    for y in base.top + count..=base.bottom - count {
+        let x = base.right + 2;
+        let mut arms = vec![];
+        let mut belts = vec![];
+        for (sign, dir) in [(-1, South), (1, North)] {
+            for i in 1..=count {
+                let row = y + sign * i;
+                arms.push(Arm {
+                    at: (x - 1, row),
+                    pickup: West,
+                    name,
+                    limit,
+                });
+                belts.push(((x, row), dir));
+            }
+        }
+        add(x, y, arms, belts, None);
+    }
+    // Where an entire face is too short for two banks, opposing
+    // faces each get a rail. The columns meet outside the machine.
+    // With two output belts, use the same two faces for a second T
+    // surrounding the east-facing one. Pass under its central outlet.
+    let dual = m.node.outputs[0].1 > parts.speed + crate::boundary::EPS;
+    let crossing =
+        dual && h >= 5 && parts.options.effective_belt_spec().max_underground_span() >= 2;
+    if count <= w && (h < 2 * count + 1 || crossing) {
+        let x = base.right + if crossing { 3 } else { 1 };
+        let mid = base.top + h / 2;
+        let y = if crossing { base.top } else { mid };
+        let tunnel = crossing.then_some(((x, mid + 1), (x, mid - 1)));
+        let mut arms = vec![];
+        let mut belts = vec![];
+        for (row, dir) in [(base.top - 2, South), (base.bottom + 2, North)] {
+            for u in base.right + 1 - count..=base.right {
+                arms.push(Arm {
+                    at: step((u, row), dir, 1),
+                    pickup: dir,
+                    name,
+                    limit,
+                });
+                belts.push(((u, row), East));
+            }
+            for u in base.right + 1..x {
+                belts.push(((u, row), East));
+            }
+            for i in 0..(row - y).abs() {
+                let p = step((x, row), dir, i);
+                if !crossing || p.1 != mid {
+                    belts.push((p, dir));
+                }
+            }
+        }
+        add(x, y, arms, belts, tunnel);
+    }
     choices
 }
 
@@ -755,7 +918,10 @@ impl<'a> Scene<'a> {
             return;
         };
         for link in first {
-            if *budget == 0 || *visits == 0 || link.bounds.area() > self.bound.get() {
+            if *budget == 0
+                || *visits == 0
+                || !crowded(&self.machines) && link.bounds.area() > self.bound.get()
+            {
                 break;
             }
             *visits -= 1;
@@ -792,21 +958,37 @@ pub(super) fn search(
     bound: &Cell<i64>,
     mut consider: impl FnMut(Result<Candidate, String>),
 ) {
-    if demand.nodes.iter().map(|n| n.machine_count).sum::<usize>() > super::MAX_CELL
+    let count = demand.nodes.iter().map(|n| n.machine_count).sum::<usize>();
+    if count > super::MAX_CELL
         || demand
             .nodes
             .iter()
-            .any(|n| n.footprint.0 != n.footprint.1 || n.footprint.0 > 9)
-        || demand.inputs.len() > 5
+            .any(|n| n.footprint.0 != n.footprint.1 || (count > 1 && n.footprint.0 > 9))
         || demand.outputs.len() != 1
         || demand.fluids.len() > 2
-        || demand
-            .inputs
-            .iter()
-            .chain(&demand.outputs)
-            .any(|(_, rate)| *rate > parts.speed + 1e-8)
+        || count > 1
+            && demand
+                .inputs
+                .iter()
+                .any(|(_, r)| *r > parts.speed + crate::boundary::EPS)
     {
         return;
+    }
+    let (product, rate) = &demand.outputs[0];
+    let outlets = crate::boundary::minimum(*rate, parts.speed);
+    if outlets != 1 && !(count == 1 && outlets == 2) {
+        return;
+    }
+    // A single physical machine can have several independent pickups
+    // for a high-rate ingredient. Allocate exactly the boundary minimum,
+    // with one share per belt, before reserving perimeter positions.
+    let mut inputs = vec![];
+    for (item, rate) in &demand.inputs {
+        let n = crate::boundary::minimum(*rate, parts.speed);
+        if n == 0 || n > 16 - inputs.len() {
+            return;
+        }
+        inputs.extend(std::iter::repeat_n((item.as_str(), rate / n as f64), n));
     }
     let nodes: Vec<_> = demand
         .nodes
@@ -862,20 +1044,21 @@ pub(super) fn search(
             let Some(mut groups) = transfers(&machines, &edges, parts, base) else {
                 continue;
             };
-            for (output, ports) in [(true, &demand.outputs), (false, &demand.inputs)] {
-                for (item, rate) in ports {
-                    groups.push(rails(
-                        Terminal {
-                            item,
-                            rate: *rate,
-                            output,
-                            y: 0,
-                        },
-                        &machines,
-                        parts,
-                        base,
-                    ));
-                }
+            for (item, rate, output) in
+                std::iter::repeat_n((product.as_str(), rate / outlets as f64, true), outlets)
+                    .chain(inputs.iter().map(|&(item, rate)| (item, rate, false)))
+            {
+                groups.push(rails(
+                    Terminal {
+                        item,
+                        rate,
+                        output,
+                        y: 0,
+                    },
+                    &machines,
+                    parts,
+                    base,
+                ));
             }
             if groups.iter().any(Vec::is_empty) {
                 continue;
@@ -928,6 +1111,74 @@ pub(super) fn search(
 mod tests {
     use super::*;
     use crate::dense::demand::tests::{DATA, scenario};
+
+    // Exercise the geometry contract with synthetic machine dimensions and
+    // recipe rates. Neither a specific mod nor a local game is required.
+    fn single_machine(width: i32, rates: &[f64], output: f64, options: &crate::LayoutOptions) {
+        let (store, ports) = &*DATA;
+        let (factory, solve) = scenario("assembling-machine-3", &[("copper-cable", 1.)]);
+        let mut d =
+            super::super::demand::extract(&factory, &solve, store, ports, &Default::default())
+                .unwrap();
+        d.inputs = rates
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (format!("part-{i}"), r))
+            .collect();
+        d.outputs[0].1 = output;
+        d.nodes[0].footprint = (width, width);
+        d.nodes[0].inputs.clone_from(&d.inputs);
+        d.nodes[0].outputs.clone_from(&d.outputs);
+        let parts = Parts {
+            options,
+            ports,
+            speed: options.effective_belt_spec().items_per_sec,
+        };
+        let area = Cell::new(super::super::MAX_AREA);
+        search("perimeter", &d, &parts, store, &area, |result| {
+            let c = result.unwrap();
+            if c.layout.area() >= area.get() {
+                return;
+            }
+            let audit =
+                crate::verify_generated(&c.blueprint, options, &c.plan, &c.layout, store, ports);
+            if !audit.passed {
+                return;
+            }
+            let budget = crate::boundary::measure(&c.plan, &c.layout, options);
+            assert!(budget.is_minimal(), "{budget:?}");
+            area.set(c.layout.area());
+        });
+        assert!(
+            area.get() < super::super::MAX_AREA,
+            "no verified layout for {width}×{width}, {rates:?} → {output}/s"
+        );
+    }
+
+    #[test]
+    fn single_machine_uses_both_lanes_and_only_required_connections() {
+        let mut options = crate::LayoutOptions::default();
+        options.tech_bonuses.inserter_stack_size_bonus = 2;
+        options.belt_tier = crate::BeltTier::Blue;
+        single_machine(9, &[40., 2.], 40., &options);
+        single_machine(9, &[8.], 80., &options);
+        single_machine(9, &[50., 1., 1., 1.], 1., &options);
+        options.belt_tier = crate::BeltTier::Yellow;
+        single_machine(3, &[2.], 12., &options);
+    }
+
+    #[test]
+    fn many_ingredients_share_the_perimeter_with_power() {
+        let mut options = crate::LayoutOptions::default();
+        options.tech_bonuses.inserter_stack_size_bonus = 2;
+        single_machine(3, &[1.; 9], 1., &options);
+        single_machine(
+            9,
+            &[8., 8., 4., 4., 0.4, 0.1, 0.1, 0.1, 0.1, 0.1],
+            0.1,
+            &options,
+        );
+    }
 
     #[test]
     fn contacts_use_each_cardinal_face_for_load_unload_and_handoff() {
