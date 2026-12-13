@@ -1001,7 +1001,7 @@ fn meter_wires_follow_belt_ids_quality_and_reader_reach() {
             .enumerate()
             .map(|(i, e)| (e.entity_number, i))
             .collect();
-        freshness::verify(bp, &layout, &indices, &spec.belt_name, &mut errors);
+        freshness::verify(bp, &layout, &indices, &spec.belt_name, None, &mut errors);
         errors.is_empty()
     };
     assert!(check(&bp));
@@ -1078,7 +1078,7 @@ fn surplus_reader_relays_to_distant_arms_without_joining_the_return() {
             .enumerate()
             .map(|(i, e)| (e.entity_number, i))
             .collect();
-        freshness::verify(bp, &layout, &indices, &spec.belt_name, &mut errors);
+        freshness::verify(bp, &layout, &indices, &spec.belt_name, None, &mut errors);
         errors.is_empty()
     };
     assert!(valid(&bp));

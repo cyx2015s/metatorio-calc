@@ -341,7 +341,7 @@ impl<'a> FeedPolicy<'a> {
 /// If an early stage stockpiles all of a shared solution (or the plates
 /// made from it), a later stage can sit empty for a long time. Pause
 /// unloading, leaving the observed belt free to empty again.
-pub(super) fn shared_input_buffer<'a>(
+pub(crate) fn shared_input_buffer<'a>(
     plan: &BusPlan,
     b: &'a crate::extract::BranchSpec,
 ) -> Option<(&'a str, u32)> {
@@ -484,7 +484,7 @@ pub(crate) fn limit_inputs(
     let mut indices = HashMap::new();
     for (i, e) in bp.entities.iter().enumerate() {
         if e.name != spec.belt_name {
-            if ports.inserter_reach(&e.name) == Some(1) {
+            if ports.inserter_reach(&e.name).is_some() {
                 indices.insert(e.entity_number, i);
             }
             continue;
@@ -669,6 +669,7 @@ pub(crate) fn verify(
     report: &LayoutReport,
     indices: &HashMap<u32, usize>,
     belt_name: &str,
+    ports: Option<&FluidPortRegistry>,
     errors: &mut Vec<String>,
 ) {
     for &id in &report.circulating_inputs {
@@ -709,10 +710,11 @@ pub(crate) fn verify(
                     b.control_behavior.as_ref() == Some(&reader_settings())
                         && (m.output_arm.is_none()
                             || (m.readers.len() == 1
-                                && (b.position.x - g.position.x, b.position.y - g.position.y) == {
+                                && ports.map_or(Some(1), |p| p.inserter_reach(&g.name)).is_some_and(|reach| {
                                     let (dx, dy) = dir(g).opposite().delta();
-                                    (dx as f64, dy as f64)
-                                }))
+                                    (b.position.x - g.position.x, b.position.y - g.position.y)
+                                        == (f64::from(dx * reach), f64::from(dy * reach))
+                                })))
                         && (b.position.x - g.position.x).hypot(b.position.y - g.position.y)
                             <= BELT_WIRE_REACH
                 });

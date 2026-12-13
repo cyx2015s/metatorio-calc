@@ -1441,6 +1441,16 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
             1
         );
         assert!(bp.plan.bus_opt.segment_flows.is_empty());
+        assert!(report.unmetered_inputs.is_empty());
+        for item in ["holmium-plate", "superconductor", "supercapacitor"] {
+            let meter = report.metered_inputs.iter().find(|m| m.item == item).unwrap();
+            let entity = |id| bp.blueprint.entities.iter().find(|e| e.entity_number == id).unwrap();
+            let arm = entity(meter.gate);
+            let reader = entity(meter.readers[0]);
+            let reach = if item == "holmium-plate" { 1. } else { 2. };
+            assert_eq!(reader.position.x - arm.position.x, reach, "{prefix} {item}");
+            assert_eq!(reader.position.y, arm.position.y);
+        }
     }
 }
 

@@ -819,7 +819,56 @@ fn layout(
         a.report.bus_fluid_lanes =
             pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
     }
+    // A shared, stochastically replenished fluid can disappear into a
+    // long belt of plates before its other consumers ever see it. Use
+    // the local output belt as a sensor and stop the unloading hand.
+    let recovery = a
+        .plan
+        .branches
+        .iter()
+        .any(|b| b.is_direct_drop && b.item_outputs.len() > 1);
+    if recovery {
+        use crate::layout::freshness::{MeteredFeed, shared_input_buffer};
+        for (b, row) in a.plan.branches.iter().zip(&a.report.branch_layouts) {
+            let Some((item, limit)) = shared_input_buffer(&a.plan, b) else {
+                continue;
+            };
+            let Some((first, last)) = row.machine_rows else {
+                continue;
+            };
+            // Compact links are short. A reader only sees up to the
+            // next splitter. Limit stock to 30 seconds, keeping room
+            // for a batch even when the solved rate is very low.
+            let limit = limit.min(((b.item_outputs[0].1 * 30.).ceil() as u32).max(16));
+            for y in first..=last {
+                if let Some(arm) = a.grid.entity_at(row.x_end + 1, y)
+                    && arm.direction == Some(West.as_u8())
+                    && let Some(reach) = parts.ports.inserter_reach(&arm.name)
+                    && let Some(tile) = a.grid.entity_at(row.x_end + 1 + reach, y)
+                    && tile.name == s.belt_name
+                {
+                    a.report.metered_inputs.push(MeteredFeed {
+                        item: item.into(),
+                        gate: arm.entity_number,
+                        readers: vec![tile.entity_number],
+                        output_arm: Some(arm.name.clone()),
+                        outlet: None,
+                        limit,
+                    });
+                }
+            }
+        }
+    }
     let mut c = a.complete(minimum, parts.options, width, height)?;
+    if recovery {
+        crate::layout::freshness::limit_inputs(
+            &mut c.blueprint,
+            &mut c.layout,
+            &c.plan,
+            parts.ports,
+            parts.options,
+        );
+    }
     crate::layout::pace::attach(
         &mut c.blueprint,
         &mut c.layout,

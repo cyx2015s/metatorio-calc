@@ -314,6 +314,7 @@ pub(crate) fn verify_layout(
             layout,
             &id_to_idx,
             &options.effective_belt_spec().belt_name,
+            prototypes,
             &mut invalid_wires,
         );
     }
