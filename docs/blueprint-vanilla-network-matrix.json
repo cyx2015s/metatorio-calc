@@ -1,0 +1,44 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "scrap",
+      "wood",
+      "iron-plate",
+      "copper-plate",
+      "coal"
+    ],
+    "free_fluids": {"water": [15, 15], "light-oil": [25, 25], "heavy-oil": [25, 25], "lubricant": [25, 25]},
+    "machine_preferences": ["recycler", "assembling-machine-2", "chemical-plant", "electric-furnace", "electromagnetic-plant", "foundry"],
+    "demands": [
+      { "id": "vn01_power_line", "targets": { "big-electric-pole": 0.075, "medium-electric-pole": 0.12, "accumulator": 0.05 } },
+      { "id": "vn02_power_hub", "targets": { "substation": 0.05, "solar-panel": 0.025, "accumulator": 0.05 } },
+      { "id": "vn03_station", "targets": { "train-stop": 0.05, "rail-signal": 0.1, "rail-chain-signal": 0.05, "rail": 0.2 } },
+      { "id": "vn04_track", "targets": { "rail": 0.35, "rail-support": 0.01, "rail-ramp": 0.002 } },
+      { "id": "vn05_cargo", "targets": { "cargo-wagon": 0.015, "locomotive": 0.01, "solid-fuel": 0.55 } },
+      { "id": "vn06_tanker", "targets": { "fluid-wagon": 0.02, "pump": 0.05, "storage-tank": 0.025, "concrete": 0.25 } },
+      { "id": "vn07_waterworks", "targets": { "offshore-pump": 0.06, "pipe-to-ground": 0.2, "pump": 0.04, "accumulator": 0.04 } },
+      { "id": "vn08_turbine", "targets": { "steam-turbine": 0.02, "heat-exchanger": 0.02, "heat-pipe": 0.08, "solid-fuel": 0.5 } },
+      { "id": "vn09_belt_corner", "targets": { "fast-splitter": 0.025, "fast-transport-belt": 0.2, "fast-underground-belt": 0.05, "concrete": 0.3 } },
+      { "id": "vn10_express", "targets": { "express-transport-belt": 0.12, "express-underground-belt": 0.04, "express-splitter": 0.02, "battery": 0.32 } },
+      { "id": "vn11_sorting", "targets": { "bulk-inserter": 0.08, "long-handed-inserter": 0.08, "splitter": 0.04, "concrete": 0.3 } },
+      { "id": "vn12_assemblers", "targets": { "assembling-machine-2": 0.04, "electric-mining-drill": 0.04, "repair-pack": 0.2, "accumulator": 0.05 } },
+      { "id": "vn13_science", "targets": { "lab": 0.035, "automation-science-pack": 0.12, "logistic-science-pack": 0.12, "accumulator": 0.05 } },
+      { "id": "vn14_landfill", "targets": { "landfill": 0.025, "refined-concrete": 0.15, "hazard-concrete": 0.1 } },
+      { "id": "vn15_heating", "targets": { "heating-tower": 0.02, "heat-pipe": 0.06, "solid-fuel": 0.45 } },
+      { "id": "vn16_launch", "targets": { "rocket-fuel": 0.07, "processing-unit": 0.1, "low-density-structure": 0.05 } },
+      { "id": "vn17_fuel_hub", "targets": { "rocket-fuel": 0.06, "storage-tank": 0.04, "pump": 0.06 } },
+      { "id": "vn18_pump_grid", "targets": { "steam-engine": 0.05, "boiler": 0.04, "solar-panel": 0.025, "battery": 0.36 } },
+      { "id": "vn19_relay", "targets": { "power-switch": 0.06, "display-panel": 0.15, "small-lamp": 0.12, "accumulator": 0.05 } },
+      { "id": "vn20_remote", "targets": { "radar": 0.045, "decider-combinator": 0.06, "constant-combinator": 0.08, "accumulator": 0.05 } },
+      { "id": "vn21_cargo_hub", "targets": { "cargo-bay": 0.015, "repair-pack": 0.3, "accumulator": 0.09 } },
+      { "id": "vn22_chest", "targets": { "passive-provider-chest": 0.05, "requester-chest": 0.05, "storage-chest": 0.06, "accumulator": 0.06 } },
+      { "id": "vn23_em", "targets": { "superconductor": 0.15, "supercapacitor": 0.06 } },
+      { "id": "vn24_cap_heat", "targets": { "supercapacitor": 0.04, "accumulator": 0.04, "heat-pipe": 0.04 } }
+    ]
+  }
+}

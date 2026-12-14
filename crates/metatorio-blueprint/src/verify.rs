@@ -293,10 +293,10 @@ pub(crate) fn verify_layout(
     // Power wire length & connectivity check.
     let mut invalid_wires = Vec::new();
     if let Some((plan, layout)) = generated {
-        if let Some(clock) = &layout.paced_output
-            && !clock.verify(bp, &id_to_idx, plan, layout, options)
-        {
-            invalid_wires.push(format!("{} 出口定速电路设置或连线异常", clock.item));
+        for clock in layout.paced_output.iter().chain(&layout.branch_clocks) {
+            if !clock.verify(bp, &id_to_idx, plan, layout, options) {
+                invalid_wires.push(format!("{} 出口定速电路设置或连线异常", clock.item));
+            }
         }
         if let Some(ports) = prototypes {
             crate::layout::fluid_control::verify(

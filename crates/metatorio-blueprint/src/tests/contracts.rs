@@ -924,6 +924,126 @@ fn internal_pump_direction_includes_taps_before_the_first_straight_segment() {
 }
 
 #[test]
+fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
+    use crate::schema::{BlueprintEntity, Direction};
+
+    let (store, ports) = data();
+    let (factory, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
+    let clean = LayoutOptions {
+        include_sandbox_io: false,
+        include_port_labels: false,
+        ..Default::default()
+    };
+    let factory = crate::dense::build(
+        &factory,
+        &status,
+        store,
+        ports,
+        &GameState::default(),
+        &clean,
+    )
+    .unwrap();
+    let plan = &factory.plan;
+    let spec = clean.effective_belt_spec();
+    for dir in [Direction::North, Direction::South] {
+        let mut layout = factory.layout_report.clone();
+        let mut bp = factory.blueprint.clone();
+        let lane = layout
+            .bus_item_lanes
+            .iter_mut()
+            .find(|l| l.item == "iron-gear-wheel")
+            .unwrap();
+        // Leave a column between the turn and the unused end of the
+        // iron feed. Turning flush here would actually side-load iron.
+        let (x, mut y) = (layout.bounding_box.2 + 2, lane.y);
+        let step = dir.delta().1;
+        let end = if step < 0 {
+            layout.bounding_box.1 - 1
+        } else {
+            layout.bounding_box.3 + 1
+        };
+        let mut id = bp.entities.iter().map(|e| e.entity_number).max().unwrap();
+        for col in lane.x_end + 1..x {
+            id += 1;
+            let mut approach =
+                BlueprintEntity::new(id, &spec.belt_name, col as f64 + 0.5, y as f64 + 0.5);
+            approach.direction = Some(Direction::East.as_u8());
+            bp.entities.push(approach);
+        }
+        loop {
+            id += 1;
+            let mut belt =
+                BlueprintEntity::new(id, &spec.belt_name, x as f64 + 0.5, y as f64 + 0.5);
+            // The blueprint codec permits omitted North.
+            belt.direction = (dir != Direction::North).then_some(dir.as_u8());
+            bp.entities.push(belt);
+            if y == end {
+                break;
+            }
+            y += step;
+        }
+        lane.direction = dir.as_u8();
+        lane.path = vec![(x, y)];
+        lane.x_start = x;
+        lane.x_end = x;
+        lane.y = y;
+        layout.bounding_box.2 = x;
+        layout.bounding_box.1 = layout.bounding_box.1.min(y);
+        layout.bounding_box.3 = layout.bounding_box.3.max(y);
+        let exits: Vec<_> = layout
+            .production_ports(plan, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.output)
+            .map(|p| (p.resource, p.x, p.y))
+            .collect();
+        assert_eq!(exits, [("iron-gear-wheel", x, y)]);
+        let options = LayoutOptions {
+            include_sandbox_io: true,
+            include_port_labels: true,
+            ..clean.clone()
+        };
+        let drains = crate::sandbox_io::attach_port_helpers(
+            &mut bp,
+            &mut layout,
+            plan,
+            store,
+            None,
+            &options,
+        );
+        assert_eq!(drains.len(), 1);
+        assert_eq!((drains[0].x, drains[0].y), (x, y + 3 * step));
+        assert!(bp.entities.iter().any(|e| e.name == "constant-combinator"
+            && e.position.x == x as f64 + 0.5
+            && e.position.y == (y + 4 * step) as f64 + 0.5));
+        let check = |bp: &crate::Blueprint| {
+            crate::verify_generated(bp, &options, plan, &layout, store, ports)
+        };
+        let report = check(&bp);
+        assert!(report.passed, "{report:?}");
+        let mut broken = bp.clone();
+        let loader = broken
+            .entities
+            .iter_mut()
+            .find(|e| e.name.ends_with("loader") && e.io_type.as_deref() == Some("input"))
+            .unwrap();
+        loader.direction = Some(dir.opposite().as_u8());
+        assert!(!check(&broken).item_transport_errors.is_empty());
+        bp.entities
+            .iter_mut()
+            .find(|e| e.entity_number == id)
+            .unwrap()
+            .direction = Some(Direction::East.as_u8());
+        assert!(
+            check(&bp)
+                .item_transport_errors
+                .iter()
+                .any(|e| e.contains("unexpected iron-gear-wheel terminal"))
+        );
+    }
+}
+
+#[test]
 fn an_import_can_have_a_smaller_rate_than_its_busiest_segment() {
     let (store, registry) = data();
     let mut plan = super::many_plan(1, 1);

@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Mixed,
+    Network,
     Opposed,
 }
 
@@ -12,6 +13,27 @@ pub(super) enum Mode {
 pub(super) struct Bank {
     mate: Option<(BranchSpec, usize)>,
     taps: Vec<BranchSpec>,
+}
+
+// Upper bound per belt side at installed speed. The root is the larger
+// half of an opposed pair. Local consumers have a separate discharge
+// that can join the very same mixed stream downstream.
+pub(super) fn collector_load(block: &Block, key: &str) -> Option<f64> {
+    let installed = |b: &BranchSpec| {
+        b.item_outputs
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, rate)| rate * b.machine_count as f64 / b.exact_machines)
+            .sum::<f64>()
+    };
+    let root = installed(&block.branch);
+    let Some(bank) = &block.local else {
+        return (block.branch.is_direct_drop || root == 0.).then_some(root);
+    };
+    let local = bank.taps.iter().map(installed).sum::<f64>();
+    // An ordinary producer's direct handoff recipient emits independently
+    // rather than joining the collector in Bank::unload.
+    (block.branch.is_direct_drop || local == 0.).then_some(root + local)
 }
 
 fn drop_at(parts: &Parts<'_>, b: &BranchSpec, dir: Direction) -> Result<(i32, i32)> {
@@ -63,7 +85,7 @@ pub(super) fn group(
             && b.item_outputs.iter().map(|p| p.1).sum::<f64>() < speed * 0.5
         {
             let mut bank = Bank::default();
-            if mode == Mode::Mixed && b.machine_count == 1 {
+            if mode != Mode::Opposed && b.machine_count == 1 {
                 let handoff = blocks
                     .iter()
                     .enumerate()
@@ -113,7 +135,7 @@ pub(super) fn group(
             let other = blocks.remove(i + 1);
             bank.mate = Some((other.branch, other.inlet));
         }
-        if mode == Mode::Mixed {
+        if mode != Mode::Opposed {
             pickups(&mut bank, &mut blocks, i, parts, links, base, speed);
         }
         balance(&mut bank, &mut blocks[i], speed);
@@ -123,7 +145,7 @@ pub(super) fn group(
         }
         i += 1;
     }
-    if !changed {
+    if !changed && mode != Mode::Network {
         return Err("没有就地接料候选".into());
     }
     Ok(blocks)
@@ -285,6 +307,14 @@ fn stripe(
 impl Bank {
     pub(super) fn is_paired(&self) -> bool {
         self.mate.is_some()
+    }
+    pub(super) fn has_material(&self, k: &str) -> bool {
+        self.taps.iter().any(|b| {
+            b.item_inputs
+                .iter()
+                .chain(&b.item_outputs)
+                .any(|p| p.0 == k)
+        })
     }
     pub(super) fn shared_output(&self, a: &str, b: &str) -> bool {
         [a, b].iter().all(|key| {
@@ -512,5 +542,49 @@ impl Bank {
             bottom = bottom.max(y + ch - 1);
         }
         Ok((end, bottom))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_load_counts_local_discharge_but_not_the_opposite_lane_twice() {
+        let mut root = crate::tests::many_plan(1, 2).branches.remove(0);
+        root.is_direct_drop = true;
+        root.item_outputs = vec![("a".into(), 3.)];
+        let mut tap = root.clone();
+        tap.machine_count = 1;
+        tap.exact_machines = 0.5;
+        tap.item_outputs = vec![("a".into(), 2.), ("b".into(), 1.)];
+        let block = Block {
+            local: Some(Bank {
+                mate: Some((root.clone(), 0)),
+                taps: vec![tap],
+            }),
+            rows: vec![],
+            branch: root,
+            inlet: 0,
+        };
+        assert_eq!(collector_load(&block, "a"), Some(7.));
+        assert_eq!(collector_load(&block, "b"), Some(2.));
+    }
+
+    #[test]
+    fn imported_coproduct_cannot_follow_a_mixed_discharge() {
+        let mut branch = crate::tests::many_plan(1, 1).branches.remove(0);
+        branch.item_outputs = vec![("a".into(), 1.), ("b".into(), 1.), ("c".into(), 1.)];
+        let mut links = Links::default();
+        links.allocate("c", 0, 1.);
+        links.allocate("a", 0, 0.);
+        links.allocate("b", 0, 0.);
+        links.get("b", 0).y = 2;
+        links.get("a", 0).mixed = true;
+        links.stream.keys = vec!["a".into(), "b".into()];
+        let spec = LayoutOptions::default().effective_belt_spec();
+        let mut grid = GridBuilder::new();
+        assert!(collect(&mut grid, &spec, &mut links, 5, 9, &branch, false).is_err());
+        assert!(grid.entities.is_empty());
     }
 }

@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod cluster;
 mod local;
+mod network;
 mod share;
 
 type Result<T> = std::result::Result<T, String>;
@@ -31,12 +32,15 @@ struct Edge {
     exports: Option<f64>,
     taps: usize,
     feeds: usize,
+    join: Option<network::Join>,
+    mixed: bool,
     interleaved: bool,
     supplements: Vec<i32>,
 }
 
 #[derive(Default, Clone)]
 struct Links {
+    stream: network::Stream,
     edges: BTreeMap<(String, usize), Edge>,
     bottom: i32,
 }
@@ -46,6 +50,7 @@ impl Links {
         &self.edges[&(key.to_owned(), lane)]
     }
     fn get(&mut self, key: &str, lane: usize) -> &mut Edge {
+        let key = self.stream.leader(key);
         self.edges.get_mut(&(key.to_owned(), lane)).unwrap()
     }
     fn allocate(&mut self, key: &str, lane: usize, import: f64) {
@@ -59,6 +64,8 @@ impl Links {
                 exports: None,
                 taps: 0,
                 feeds: 0,
+                join: None,
+                mixed: false,
                 interleaved: false,
                 supplements: vec![],
             }
@@ -330,6 +337,9 @@ fn take_segment(
         g.reserve_unused_outlet(x, end + 1);
     }
     edge.taps -= 1;
+    if edge.mixed {
+        return network::tap(g, s, edge, x, end, key);
+    }
     let y = edge.y;
     if edge.taps == 0 && edge.exports.is_none() {
         run(g, s, (from, y), x - 1, East)?;
@@ -391,14 +401,23 @@ fn collect(
 ) -> Result<()> {
     let mut products = b.item_outputs.clone();
     products.sort_by_key(|(k, _)| std::cmp::Reverse(links.index(k, 0).y));
+    if !links.stream.keys.is_empty() {
+        products.dedup_by(|a, b| links.stream.carries(&a.0) && links.stream.carries(&b.0));
+    }
     let n = products.len();
     let mut tunnels = vec![];
     for (i, (k, _)) in products.into_iter().enumerate() {
         let edge = links.get(&k, 0);
         let y = edge.y;
         let last = i + 1 == n;
+        // A filter can extract only one product. The entire remaining
+        // mix must take the straight path out of this collector.
+        if edge.mixed && !last {
+            return Err("混带必须位于收集带末端".into());
+        }
         let turn = if last { x } else { x + 1 };
         if last
+            && !edge.mixed
             && !both_sides
             && y > 0
             && edge
@@ -579,7 +598,20 @@ fn place(
         .iter()
         .map(|(k, r)| (k.as_str(), *r, false))
         .collect();
-    inputs.sort_by_key(|p| links.index(p.0, block.inlet).y);
+    inputs.sort_by_key(|p| {
+        let e = links.index(p.0, block.inlet);
+        (e.join.is_some(), e.y)
+    });
+    if let [(key, _, _)] = inputs.as_slice()
+        && links.index(key, block.inlet).join == Some(network::Join::Hand)
+    {
+        let e = links.get(key, block.inlet);
+        if e.from.take() != Some(start) {
+            return Err("直插供需位置不符".into());
+        }
+        e.taps -= 1;
+        inputs.clear();
+    }
     let mut outputs: Vec<_> = if b.is_direct_drop {
         vec![]
     } else {
@@ -636,6 +668,17 @@ fn place(
         right.arms(a, parts, b, (x, y), true, dir)?;
     }
     for (i, &(key, _, _)) in left.legs.iter().enumerate().rev() {
+        let e = links.get(key, block.inlet);
+        if e.join == Some(network::Join::Column) {
+            let col = x - 2 - i as i32;
+            if e.from.take() != Some(col) {
+                return Err("共用取料带位置不符".into());
+            }
+            e.taps -= 1;
+            run(&mut a.grid, s, (col, top), top + 1, South)?;
+            a.grid.reserve_unused_outlet(col, top + 2);
+            continue;
+        }
         take(
             &mut a.grid,
             s,
@@ -674,7 +717,11 @@ fn place(
             let col = x + w + 1 + i as i32;
             let edge = links.get(key, 0);
             if out {
-                emit(&mut a.grid, s, edge, col, bottom)?;
+                if edge.join.is_some() {
+                    edge.from = Some(col);
+                } else {
+                    emit(&mut a.grid, s, edge, col, bottom)?;
+                }
                 end = end.max(edge.from.unwrap() + 1);
             } else {
                 take(&mut a.grid, s, edge, col, bottom, key)?;
@@ -755,11 +802,22 @@ fn layout(
     if blocks.len() > 64 || links.edges.len() > 128 {
         return Err("超过拼接搜索预算".into());
     }
+    let network = matches!(strategy, Some(cluster::Strategy::Network(_)));
     let blocks = if let Some(style) = strategy {
         for e in links.edges.values_mut() {
             e.interleaved = true;
         }
-        if let cluster::Strategy::Distributed(mode) = style {
+        if style == cluster::Strategy::Network(network::Mode::Adjacent) {
+            let blocks = if blocks.len() <= 16 {
+                cluster::arrange(blocks, &links, parts.speed, true)?
+            } else {
+                blocks
+            };
+            network::join(&blocks, &mut links, parts);
+            blocks
+        } else if network {
+            local::group(blocks, &links, parts, base, local::Mode::Network)?
+        } else if let cluster::Strategy::Distributed(mode) = style {
             local::group(blocks, &links, parts, base, mode)?
         } else {
             cluster::group(blocks, &links, parts, style)?
@@ -767,15 +825,50 @@ fn layout(
     } else {
         blocks
     };
+    if let Some(cluster::Strategy::Network(network::Mode::Deferred)) = strategy {
+        network::bundle(&blocks, base, &mut links, parts)?;
+    }
     if compact {
         // Only adjacent ports of a common cell need a spare row.
         // Interleave unrelated links in the holes between sorting stages.
         let mut order = links.edges.keys().cloned().collect::<Vec<_>>();
         order.sort_by_key(|k| links.edges[k].y);
-        let mut placed = Vec::<(String, i32)>::new();
+        let mut placed = Vec::<(String, i32, (usize, usize))>::new();
+        let deferred = !links.stream.keys.is_empty();
         for (key, idx) in order {
+            if links.index(&key, idx).join.is_some() {
+                links.get(&key, idx).y = 0;
+                continue;
+            }
+            if links.stream.carries(&key) {
+                links.edges.get_mut(&(key, idx)).unwrap().y = 2;
+                continue;
+            }
             let mut used = BTreeSet::new();
-            for (item, y) in &placed {
+            let edge = links.index(&key, idx);
+            let span = if network {
+                network::span(&blocks, &key, edge)
+            } else {
+                (0, blocks.len())
+            };
+            let first = if !deferred {
+                0
+            } else if placed.is_empty()
+                && edge.imports > 0.
+                && !base
+                    .branches
+                    .iter()
+                    .any(|b| b.item_outputs.iter().any(|p| p.0 == key))
+                && links.edges.values().filter(|e| e.imports > 0.).count() > 1
+            {
+                0
+            } else {
+                4
+            };
+            for (item, y, prev) in &placed {
+                if prev.1 < span.0 || span.1 < prev.0 {
+                    continue;
+                }
                 used.insert(*y);
                 for block in &blocks {
                     let has = |k: &String| {
@@ -798,16 +891,16 @@ fn layout(
                     }
                 }
             }
-            let y = (0..).find(|n| !used.contains(n)).unwrap();
+            let y = (first..).find(|n| !used.contains(n)).unwrap();
             links.get(&key, idx).y = y;
-            placed.push((key, y));
+            placed.push((key, y, span));
         }
         links.bottom = links.edges.values().map(|e| e.y).max().unwrap_or_default() + 2;
     }
     // Put the last product next to the machines. A straight outlet
     // away from the crowded sorting lanes leaves room for a pacing
     // circuit and makes the dedicated take-away belt shorter.
-    if let Some(cluster::Strategy::Distributed(_)) = strategy
+    if let Some(cluster::Strategy::Distributed(_) | cluster::Strategy::Network(_)) = strategy
         && let [(key, _)] = base.target_outputs.as_slice()
         && let Some(last) = blocks.last()
         && !last.branch.is_direct_drop
@@ -924,16 +1017,20 @@ fn layout(
     if i64::from(height) * i64::from(width) > super::MAX_AREA {
         return Err("占地超限".into());
     }
+    network::finish_stream(&mut a, &s, &links, width)?;
     let mut ends: Vec<_> = links.edges.into_iter().collect();
     ends.sort_by_key(|(_, e)| e.y);
     for ((k, _), e) in ends {
+        if links.stream.carries(&k) {
+            continue;
+        }
         // Input priority alone works per belt side. A saturated import
         // can still fill the other half, preventing the co-product from
         // draining. Read beyond the splitter, on a separate belt segment.
         // Whole-belt readers include the dead end beyond the final
         // pickup arm. Reserve both lanes of that tail before setting
         // a low-stock threshold, especially on tall machines.
-        for x in e.supplements {
+        for &x in &e.supplements {
             let tail = a
                 .plan
                 .branches
@@ -965,14 +1062,8 @@ fn layout(
         if e.imports > 0. {
             a.terminal(&k, e.imports, false, width, e.y);
         }
-        if let Some(rate) = e.exports {
-            let start = e.from.ok_or_else(|| format!("缺少 {k} 出口"))?;
-            run(&mut a.grid, &s, (start, e.y), width - 1, East)?;
-            a.terminal(&k, rate, true, width, e.y);
-            if rate <= EPS {
-                a.report.bus_item_lanes.last_mut().unwrap().is_overflow = true;
-                a.plan.bus_opt.item_tracks.last_mut().unwrap().is_overflow = true;
-            }
+        if e.exports.is_some() {
+            network::drain(&mut a, &s, &k, &e, width, network)?;
         } else if e.from.is_some() {
             return Err(format!("未用完 {k}"));
         }
@@ -1047,6 +1138,7 @@ fn layout(
         parts.ports,
         parts.options,
     );
+    share::distribute(&mut c, parts);
     Ok(c)
 }
 

@@ -25,7 +25,6 @@ pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) {
             .any(|arm| parts.ports.arm_stack_limit(arm) > 1);
         if stacked
             || (tap.rate - target).abs() < EPS
-            || layout.paced_output.is_some()
             || pace::timing(parts.ports, parts.options, tap.rate).is_none()
         {
             blueprint.entities[tap.splitter].output_priority = None;
@@ -98,4 +97,83 @@ pub(super) fn shared_buffer<'a>(
                 .any(|other| other.index > b.index && other.item_inputs.iter().any(|p| p.0 == *k))
     });
     shared.then_some((key, u32::MAX))
+}
+
+// When a shared ingredient is scarce a rounded-up consumer may take
+// several times its contract and starve later taps. Apply backpressure
+// only to pure terminal products, never to a mixed or recirculating belt.
+pub(super) fn distribute(c: &mut Candidate, parts: &Parts<'_>) {
+    let Candidate {
+        blueprint,
+        layout,
+        plan,
+    } = c;
+    let o = parts.options;
+    if !o.pace_recovery
+        || plan.target_outputs.len() < 2
+        || o.belt_stack_size != 1
+        || parts
+            .ports
+            .arm_stack_limit(o.output_inserter_name.as_ref().unwrap_or(&o.inserter_name))
+            > 1
+    {
+        return;
+    }
+    let spec = o.effective_belt_spec();
+    for (key, rate) in &plan.target_outputs {
+        let Some(gate) = pace::local_gate(plan, layout, key) else {
+            continue;
+        };
+        let Some(b) = plan
+            .branches
+            .iter()
+            .find(|b| b.item_outputs.iter().any(|p| p.0 == *key))
+        else {
+            continue;
+        };
+        if b.exact_machines + EPS >= b.machine_count as f64
+            || (b.item_outputs[0].1 - rate).abs() > EPS
+            || !b.item_inputs.iter().any(|(k, use_rate)| {
+                // Only an earlier pickup can steal from a later one. An
+                // unconstrained output is preferable when even a fully
+                // loaded row cannot exhaust the planned surplus.
+                let extra = use_rate * (b.machine_count as f64 / b.exact_machines - 1.);
+                let surplus = plan
+                    .overflow_items
+                    .iter()
+                    .filter(|p| &p.0 == k)
+                    .map(|p| p.1)
+                    .sum::<f64>();
+                // Intermediate splitters are balanced. The downstream
+                // half can only fall short if later consumers need more
+                // than this pickup and all the slack combined.
+                let downstream = plan
+                    .branches
+                    .iter()
+                    .filter(|p| p.index > b.index)
+                    .flat_map(|p| &p.item_inputs)
+                    .filter(|p| &p.0 == k)
+                    .map(|p| p.1)
+                    .sum::<f64>();
+                extra > surplus + EPS
+                    && downstream > use_rate + surplus + EPS
+                    && !plan.external_items.iter().any(|p| &p.0 == k)
+            })
+            || !blueprint.entities.iter().any(|e| {
+                e.name == spec.belt_name
+                    && e.direction == Some(crate::schema::Direction::North.as_u8())
+                    && (e.position.x.floor() as i32, e.position.y.floor() as i32) == gate
+            })
+        {
+            continue;
+        }
+        if pace::install(blueprint, layout, parts.ports, o, key, *rate, gate).is_some() {
+            blueprint
+                .description
+                .get_or_insert_default()
+                .push_str(&format!(
+                    "\n{key} output paced at {rate}/s. Keep both arithmetic combinators powered."
+                ));
+        }
+    }
 }

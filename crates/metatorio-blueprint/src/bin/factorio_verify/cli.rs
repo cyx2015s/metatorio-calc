@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir DIR] [--filter SUBSTR,...]
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
   [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
+  [--lab-surface] Create a 50x50 main map and lab-generated test surfaces.
+    Use for mods that explicitly support lab environments, such as SE.
+    The platform tile and the dimensions of each factory are unchanged.
   [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
   [--matrix FILE [--mod-directory DIR | --dump FILE --skip-factorio]]
     Compare machines on shared recipes or auto-plan the listed demands.
@@ -53,6 +56,7 @@ impl Default for SuiteOptions {
             diagnose: false,
             trace_inserters: false,
             map_gen_seed: default_seed(),
+            lab_surface: false,
             skip_factorio: false,
             skip_cold_start: false,
             cluster_layout: false,
@@ -117,6 +121,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--sustain-ticks" => options.sustain_ticks = value(&mut args, &arg)?,
             "--min-ratio" => options.min_ratio = value(&mut args, &arg)?,
             "--map-gen-seed" => options.map_gen_seed = value(&mut args, &arg)?,
+            "--lab-surface" => options.lab_surface = true,
             "--rate-scale" => options.rate_scale = value(&mut args, &arg)?,
             "--input-scale" => options.input_scale = Some(value(&mut args, &arg)?),
             "--skip-cold-start" => options.skip_cold_start = true,
@@ -203,6 +208,12 @@ pub(super) fn baseline(
     }
     if !options.skip_factorio
         && old.is_none_or(|o| !o.skip_factorio)
+        && old.is_some_and(|o| o.lab_surface) != options.lab_surface
+    {
+        return Err("cannot compare live runs with different --lab-surface settings".into());
+    }
+    if !options.skip_factorio
+        && old.is_none_or(|o| !o.skip_factorio)
         && (old.map_or(0, |o| o.prefill_timeout_ticks) > 0) != (options.prefill_timeout_ticks > 0)
     {
         eprintln!(
@@ -264,12 +275,29 @@ mod tests {
             "--prefill-timeout-ticks 4294967295",
             "--min-ratio NaN",
             "--input-scale 1 --skip-factorio",
+            "--lab-surface --skip-factorio",
             "--rate-scale 0",
             "--sustain-ticks inf",
         ] {
             assert!(cli(s).is_err(), "{s}");
         }
         assert!(cli("--help").unwrap().is_none());
+    }
+
+    #[test]
+    fn lab_surfaces_are_explicit_and_old_reports_keep_their_original_environment() {
+        let default = serde_json::to_value(SuiteOptions::default()).unwrap();
+        assert!(default.get("lab_surface").is_none());
+        let restored: SuiteOptions = serde_json::from_value(default).unwrap();
+        assert!(!restored.lab_surface);
+        let cmd = cli("--matrix m --mod-directory mods --lab-surface --map-gen-seed 137")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cmd.options.map_gen_seed, 137);
+        assert_eq!(
+            serde_json::to_value(cmd.options).unwrap()["lab_surface"],
+            true
+        );
     }
 
     #[test]

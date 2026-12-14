@@ -96,10 +96,17 @@ impl PacedOutput {
                 && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
                 && gate_tile(t, plan) == tile(gate)
         });
+        let local = gate.direction == Some(Direction::North.as_u8())
+            && plan
+                .target_outputs
+                .iter()
+                .any(|(k, r)| k == &self.item && (*r - self.rate_per_sec).abs() < 1e-7)
+            && local_gate(plan, layout, &self.item) == Some(tile(gate));
         if gate.name != belt.belt_name
             || gate.control_behavior.as_ref() != Some(&self.condition())
             || schedule(self.rate_per_sec, lane) != Some((self.open_ticks, self.cycle_ticks))
             || !(export
+                || local
                 || recovery_tap(bp, layout, plan, options, &self.item).is_some_and(|tap| {
                     tap.gates.contains(&tile(gate)) && (tap.rate - self.rate_per_sec).abs() < 1e-7
                 }))
@@ -310,7 +317,6 @@ pub(crate) fn recovery_tap(
     let source = sources.next()?;
     if consumers.next().is_some()
         || (!source.is_direct_drop && options.belt_stack_size > 1)
-        || source.item_outputs.len() < 2
         || sources.next().is_some()
         || plan.external_items.iter().any(|p| p.0 == item)
     {
@@ -329,7 +335,9 @@ pub(crate) fn recovery_tap(
             && e.filter.is_none()
             && e.output_priority.as_deref() == Some("right")
             && y == lane.y + 1
-            && (2..=4).contains(&(row.x_start - x - 1))
+            // Local handoffs can reserve either face of this consumer.
+            && ((2..=4).contains(&(row.x_start - x - 1))
+                || (2..=4).contains(&(x + 1 - row.x_end)))
     })?;
     let x = tile(&bp.entities[splitter]).0 + 1;
     // Timing a corner depends on which side of the belt carries the item.
@@ -504,7 +512,10 @@ pub(crate) fn attach(
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Option<()> {
-    if !options.pace_recovery || !plan.cold_start_loops.is_empty() || !plan.bus_opt.lines.is_empty()
+    if layout.paced_output.is_some()
+        || !options.pace_recovery
+        || !plan.cold_start_loops.is_empty()
+        || !plan.bus_opt.lines.is_empty()
     {
         return None;
     }
@@ -594,7 +605,12 @@ pub(crate) fn install(
     rate: f64,
     point: (i32, i32),
 ) -> Option<()> {
-    if layout.paced_output.is_some() {
+    if layout
+        .paced_output
+        .iter()
+        .chain(&layout.branch_clocks)
+        .any(|c| c.item == key)
+    {
         return None;
     }
     let belt = options.effective_belt_spec();
@@ -648,10 +664,44 @@ pub(crate) fn install(
     bp.entities[i].control_behavior = Some(pacing.condition());
     bp.entities.extend(patch.entities);
     bp.wires.extend(pacing.wires());
-    layout.paced_output = Some(pacing);
+    if layout.paced_output.is_none() {
+        layout.paced_output = Some(pacing);
+    } else {
+        layout.branch_clocks.push(pacing);
+    }
     layout.total_wires = bp.wires.len();
     layout.total_entities = bp.entities.len();
     Some(())
+}
+
+// An export taken off a single unstacked output face has a straight
+// northbound tile just before it enters the routing field. Stopping it
+// here bounds inventory even if the final port is on the distant edge.
+pub(crate) fn local_gate(plan: &BusPlan, report: &LayoutReport, key: &str) -> Option<(i32, i32)> {
+    if !report.dense
+        || plan
+            .branches
+            .iter()
+            .any(|b| b.item_inputs.iter().any(|p| p.0 == key))
+    {
+        return None;
+    }
+    let mut makers = plan
+        .branches
+        .iter()
+        .filter(|b| b.item_outputs.iter().any(|p| p.0 == key));
+    let b = makers.next()?;
+    if makers.next().is_some()
+        || b.is_direct_drop
+        || b.item_outputs.len() != 1
+        || b.item_inputs.len() > 3
+        || !b.fluid_outputs.is_empty()
+        || plan.overflow_items.iter().any(|p| p.0 == key)
+    {
+        return None;
+    }
+    let row = report.branch_layouts.get(b.index)?;
+    Some((row.x_end + 2, row.machine_rows?.0 - 1))
 }
 
 #[cfg(test)]

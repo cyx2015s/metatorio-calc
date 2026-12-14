@@ -80,12 +80,21 @@ impl LayoutReport {
         let mut lanes: Vec<_> = self.bus_item_lanes.iter().enumerate().collect();
         lanes.sort_unstable_by_key(|(_, l)| l.lane_index);
         for (i, lane) in lanes {
-            if lane.direction != Direction::East.as_u8() {
+            // Dense outlets expose the physical travel direction. Their
+            // logical cuts still run forward, as on an unfolded bus.
+            let vertical = self.dense
+                && matches!(
+                    Direction::from_u8(lane.direction),
+                    Some(Direction::North | Direction::South)
+                );
+            if !vertical && lane.direction != Direction::East.as_u8() {
                 continue;
             }
             let key = lane.item.as_str();
             let track = plan.bus_opt.item_tracks.get(lane.lane_index);
-            let start = if separate {
+            let start = if vertical {
+                None
+            } else if separate {
                 track.map(|t| t.start_cut)
             } else {
                 (lane.x_start == 0).then_some(0)

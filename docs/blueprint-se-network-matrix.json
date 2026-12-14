@@ -1,0 +1,47 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "se-core-fragment-iron-ore",
+      "se-core-fragment-stone",
+      "copper-plate",
+      "steel-plate",
+      "plastic-bar",
+      "sulfur",
+      "solid-fuel",
+      "se-heavy-girder"
+    ],
+    "free_fluids": {"water": [15, 15], "lubricant": [25, 25], "sulfuric-acid": [25, 25]},
+    "machine_preferences": ["se-pulveriser", "assembling-machine-2", "chemical-plant", "electric-furnace"],
+    "demands": [
+      { "id": "sn01_electro", "targets": { "electric-motor": 0.12, "motor": 0.1, "se-core-fragment-omni": 0.07 } },
+      { "id": "sn02_conveyor", "targets": { "splitter": 0.04, "underground-belt": 0.08, "transport-belt": 0.25, "se-core-fragment-omni": 0.255 } },
+      { "id": "sn03_assemblers", "targets": { "assembling-machine-1": 0.04, "electric-mining-drill": 0.03, "se-core-fragment-omni": 0.235 } },
+      { "id": "sn04_science", "targets": { "automation-science-pack": 0.1, "logistic-science-pack": 0.1, "se-core-fragment-omni": 0.08 } },
+      { "id": "sn05_drill", "targets": { "electric-mining-drill": 0.04, "pump": 0.05, "se-core-fragment-omni": 0.19 } },
+      { "id": "sn06_sorting", "targets": { "fast-inserter": 0.06, "long-handed-inserter": 0.06, "se-core-fragment-omni": 0.125 } },
+      { "id": "sn07_steam", "targets": { "steam-engine": 0.04, "offshore-pump": 0.06, "se-core-fragment-omni": 0.19 } },
+      { "id": "sn08_generator", "targets": { "se-fluid-burner-generator": 0.015, "burner-lab": 0.03, "se-core-fragment-omni": 0.224 } },
+      { "id": "sn09_glassworks", "targets": { "glass": 0.25, "stone-tablet": 0.4, "small-lamp": 0.08, "se-core-fragment-omni": 0.135 } },
+      { "id": "sn10_substrate", "targets": { "se-data-storage-substrate": 0.1, "advanced-circuit": 0.05, "se-core-fragment-omni": 0.098 } },
+      { "id": "sn11_research", "targets": { "lab": 0.025, "se-material-testing-pack": 0.12, "se-core-fragment-omni": 0.215 } },
+      { "id": "sn12_processing", "targets": { "se-pulveriser": 0.018, "se-heat-shielding": 0.025, "se-core-fragment-omni": 0.161 } },
+      { "id": "sn13_refined", "targets": { "refined-concrete": 0.2, "stone-furnace": 0.06, "se-core-fragment-omni": 0.18 } },
+      { "id": "sn14_smelting", "targets": { "steel-furnace": 0.04, "se-heat-shielding": 0.05, "se-core-fragment-omni": 0.18 } },
+      { "id": "sn15_electric", "targets": { "electric-furnace": 0.02, "solar-panel": 0.015, "se-core-fragment-omni": 0.12 } },
+      { "id": "sn16_panel", "targets": { "solar-panel": 0.02, "substation": 0.018, "se-core-fragment-omni": 0.085 } },
+      { "id": "sn17_circuits", "targets": { "constant-combinator": 0.08, "display-panel": 0.1, "se-core-fragment-omni": 0.032 } },
+      { "id": "sn18_rail", "targets": { "rail": 0.3, "rail-chain-signal": 0.06, "rail-signal": 0.09, "se-core-fragment-omni": 0.11 } },
+      { "id": "sn19_electrics", "targets": { "electric-engine-unit": 0.05, "battery": 0.12, "se-core-fragment-omni": 0.06 } },
+      { "id": "sn20_data", "targets": { "se-data-storage-substrate": 0.08, "se-material-testing-pack": 0.12, "se-heat-shielding": 0.02, "se-core-fragment-omni": 0.12 } },
+      { "id": "sn21_platform", "targets": { "se-space-platform-scaffold": 0.025, "se-space-pipe": 0.09, "se-core-fragment-omni": 0.101 } },
+      { "id": "sn22_orbital", "targets": { "se-space-platform-plating": 0.012, "se-space-pipe-to-ground": 0.012, "se-core-fragment-omni": 0.06 } },
+      { "id": "sn23_vacuum", "targets": { "se-space-transport-belt": 0.09, "se-space-pipe": 0.1, "se-core-fragment-omni": 0.11 } },
+      { "id": "sn24_vacuum_split", "targets": { "se-space-underground-belt": 0.006, "se-space-splitter": 0.004, "se-core-fragment-omni": 0.062 } }
+    ]
+  }
+}

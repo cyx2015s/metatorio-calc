@@ -324,6 +324,9 @@ pub struct LayoutReport {
     pub metered_inputs: Vec<freshness::MeteredFeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paced_output: Option<PacedOutput>,
+    /// Separate controls for competing branches of a dense network.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branch_clocks: Vec<PacedOutput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fluid_controls: Vec<FluidControl>,
     /// At least one required gate or reader could not be placed for this item.
@@ -345,7 +348,8 @@ pub struct BusLaneSummary {
     /// Belt entity and splitter half belonging to this item on the bus.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub belt_checkpoints: Vec<(u32, u16)>,
-    /// Flow direction in the original branch order. A fold changes the path, not the terminal roles.
+    /// Bus lanes use the original branch order even after folding. Single-tile
+    /// dense connectors instead record the physical belt direction at the edge.
     pub direction: u8,
     pub y: i32,
     pub x_start: i32,
@@ -2991,6 +2995,7 @@ fn layout_with_channels(
         narrowed_branches: policy.narrow.iter().filter(|&&single| single).count(),
         metered_inputs,
         paced_output:None,
+        branch_clocks:Vec::new(),
         fluid_controls:Vec::new(),
         unmetered_inputs,
         unsorted_exports,

@@ -73,6 +73,56 @@ fn check_relief(
     })
 }
 
+// A mixed tap is a diamond in the transport graph. The selected product
+// may either turn into the factory or continue with the bypass. A maximum
+// flow can choose the factory even when a real splitter prefers the exit.
+fn check_mixed_taps(
+    bp: &Blueprint,
+    tiles: &HashMap<Tile, &BlueprintEntity>,
+    spec: &crate::BeltSpec,
+) -> Result<(), String> {
+    let east =
+        |e: &BlueprintEntity| e.name == spec.splitter_name && super::dir(e) == Direction::East;
+    for sort in bp.entities.iter().filter(|e| east(e)) {
+        // The center of an east-facing splitter rounds down to its
+        // right-hand tile. The branch is one row below the sorter.
+        let (x, y) = (
+            sort.position.x.floor() as i32,
+            sort.position.y.floor() as i32,
+        );
+        let (Some(branch), Some(merge)) = (tiles.get(&(x + 1, y)), tiles.get(&(x + 2, y))) else {
+            continue;
+        };
+        if !east(branch)
+            || !east(merge)
+            || branch.position.y != sort.position.y + 1.
+            || merge.position.y != sort.position.y
+            || !tiles
+                .get(&(x + 1, y - 1))
+                .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == Direction::East)
+            || !tiles
+                .get(&(x + 2, y + 1))
+                .is_some_and(|e| super::dir(e) == Direction::South)
+        {
+            continue;
+        }
+        if sort.filter.is_none()
+            || sort.output_priority.as_deref() != Some("right")
+            || branch.filter.is_some()
+            || branch.output_priority.as_deref() != Some("right")
+            || merge.filter.is_some()
+            || merge.output_priority.as_deref() != Some("left")
+            || tiles.contains_key(&(x + 3, y))
+        {
+            return Err(format!(
+                "dense: mixed tap #{} must prioritize the local feed and rejoin the bypass",
+                branch.entity_number
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn audit(
     bp: &Blueprint,
     plan: &BusPlan,
@@ -93,6 +143,7 @@ pub(super) fn audit(
         ));
     }
     crate::dense::feedback::verify(bp, plan, options, ports, tiles)?;
+    check_mixed_taps(bp, tiles, &spec)?;
     // A direct drop never stacks. Only the sorted products may share
     // a lane, never a raw material with one of those products.
     let chute_items: std::collections::HashSet<_> = plan
@@ -149,11 +200,30 @@ pub(super) fn audit(
                 ));
             }
         };
-        let Some(belt) = tile.and_then(|p| tiles.get(p)) else {
+        let Some((&(x, y), belt)) = tile.and_then(|p| tiles.get_key_value(p)) else {
             return Err(format!("dense: missing {item} belt at {tile:?}"));
         };
         let id = belt.entity_number;
-        if belt.name != spec.belt_name || super::dir(belt) != Direction::East {
+        let face = Direction::from_u8(belt.direction.unwrap_or_default());
+        let outward = match face {
+            Some(Direction::East) => true,
+            Some(dir @ (Direction::North | Direction::South)) if !inlet => {
+                // The sandbox and power poles can enlarge the bounding box.
+                // A vertical port must still be the outermost belt in its
+                // column and point away from the production network.
+                lane.path.len() == 1
+                    && !tiles.keys().any(|&(tx, ty)| {
+                        tx == x
+                            && if dir == Direction::North {
+                                ty < y
+                            } else {
+                                ty > y
+                            }
+                    })
+            }
+            _ => false,
+        };
+        if belt.name != spec.belt_name || !outward || face != Direction::from_u8(lane.direction) {
             return Err(format!("dense: unexpected {item} terminal belt #{id}"));
         }
         if rate > spec.items_per_sec + EPS {
@@ -542,6 +612,26 @@ mod tests {
             bottom,
             tunnel,
         }
+    }
+
+    #[test]
+    fn only_forward_dense_exports_can_change_their_physical_direction() {
+        let mut f = fixture(1);
+        let outlet = &mut f.layout.bus_item_lanes[1];
+        outlet.direction = Direction::North.as_u8();
+        outlet.rate_per_sec = 0.;
+        outlet.is_overflow = true;
+        f.plan.bus_opt.item_tracks[outlet.lane_index].is_overflow = true;
+        f.plan.target_outputs.clear();
+        f.plan.overflow_items = vec![("out".into(), 0.)];
+        assert_eq!(f.layout.terminals(&f.plan).items[1].output, Some(0.));
+
+        f.layout.dense = false;
+        assert!(f.layout.terminals(&f.plan).items[1].output.is_none());
+        f.layout.dense = true;
+        f.layout.bus_item_lanes[0].direction = Direction::South.as_u8();
+        assert!(f.layout.terminals(&f.plan).items[0].input.is_none());
+        assert!(f.check(2.).iter().any(|e| e.contains("unused in-00")));
     }
 
     #[test]

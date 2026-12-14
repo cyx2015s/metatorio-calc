@@ -81,9 +81,6 @@ pub(super) fn check(
     let ends = layout.terminals(plan);
     let mut rates = BTreeMap::<&str, f64>::new();
     for (l, terminal) in layout.bus_item_lanes.iter().zip(ends.items) {
-        if l.direction != Direction::East.as_u8() {
-            continue;
-        }
         let key = &l.item;
         if let Some(rate) = terminal.input {
             *rates.entry(key).or_default() += rate;

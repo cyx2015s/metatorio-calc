@@ -6,6 +6,7 @@ use metatorio_runtime::cluster::SplitCostConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Strategy {
+    Network(network::Mode),
     Distributed(local::Mode),
     MinCut,
     Stable,
@@ -14,6 +15,9 @@ pub(super) enum Strategy {
 
 pub(super) fn strategies(wet: bool) -> impl Iterator<Item = (Strategy, i32)> {
     [
+        Strategy::Network(network::Mode::Deferred),
+        Strategy::Network(network::Mode::Separate),
+        Strategy::Network(network::Mode::Adjacent),
         Strategy::Distributed(local::Mode::Mixed),
         Strategy::Distributed(local::Mode::Opposed),
         Strategy::MinCut,
@@ -68,12 +72,11 @@ fn affinity(a: &BranchSpec, b: &BranchSpec, speed: f64) -> f64 {
 
 // Avoid merging endpoints of any path, including dependencies through
 // other recipes. Such a merge would introduce a cycle in the quotient.
-fn pair_drops(blocks: &mut Vec<Block>, links: &Links, parts: &Parts<'_>) {
+fn pair_drops(blocks: &mut Vec<Block>, links: &Links, speed: f64) {
     if !blocks.iter().any(|b| secondary(b, links)) {
         return;
     }
     let n = blocks.len();
-    let speed = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
     let mut reachable = vec![0u64; n];
     for i in (0..n).rev() {
         for j in i + 1..n {
@@ -182,7 +185,12 @@ fn contract(reachable: &mut [u64], a: usize, b: usize) -> bool {
 // Treat the parallel primary sorters as a fixed source. Enumerate ideals
 // of the remaining DAG, minimizing the integral of active cross-group
 // flows over the estimated width of the next group.
-fn arrange(blocks: Vec<Block>, links: &Links, speed: f64, weighted: bool) -> Result<Vec<Block>> {
+pub(super) fn arrange(
+    blocks: Vec<Block>,
+    links: &Links,
+    speed: f64,
+    weighted: bool,
+) -> Result<Vec<Block>> {
     let first = blocks
         .iter()
         .take_while(|b| {
@@ -193,7 +201,7 @@ fn arrange(blocks: Vec<Block>, links: &Links, speed: f64, weighted: bool) -> Res
     if n < 2 {
         return Ok(blocks);
     }
-    if n > 14 {
+    if n > 16 {
         return Err("超出聚类排序预算".into());
     }
     let mut needs = vec![0usize; n];
@@ -292,7 +300,8 @@ pub(super) fn group(
     parts: &Parts<'_>,
     style: Strategy,
 ) -> Result<Vec<Block>> {
-    pair_drops(&mut blocks, links, parts);
+    let speed = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
+    pair_drops(&mut blocks, links, speed);
     let mut blocks = arrange(blocks, links, parts.speed, style == Strategy::MinCut)?;
     if style == Strategy::Local {
         // Place consumers of private direct-drop products against the
@@ -350,7 +359,15 @@ pub(super) fn pack(
     let mut wall = start;
     for block in blocks {
         let b = &block.branch;
-        let root = block.local.is_some()
+        let adjacent = b.item_inputs.iter().find_map(|(k, _)| {
+            let e = links.index(k, block.inlet);
+            e.join.and(e.from)
+        });
+        let root = adjacent.is_some()
+            || b.item_outputs
+                .iter()
+                .any(|p| links.index(&p.0, 0).join.is_some())
+            || block.local.is_some()
             || b.is_direct_drop && links.index(&b.item_inputs[0].0, block.inlet).imports > 0.;
         let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
         let clearance = if !b.fluid_outputs.is_empty() {
@@ -449,7 +466,7 @@ pub(super) fn pack(
                 }
             }
         }
-        let (x, y) = placed.unwrap_or((frontier, top));
+        let (x, y) = placed.unwrap_or((adjacent.unwrap_or(frontier), top));
         let (end, bottom) = place(a, links, parts, block, x, y, root && b.machine_count <= 4)
             .map_err(|e| format!("{}: {e}", b.recipe))?;
         height = height.max(bottom + 1);
@@ -463,7 +480,62 @@ pub(super) fn pack(
 
 #[cfg(test)]
 mod tests {
-    use super::{contract, topological_order};
+    use super::{Block, BranchSpec, Links, contract, pair_drops, topological_order};
+
+    #[test]
+    fn disjoint_pairs_can_share_drops_up_to_the_belt_limit() {
+        for n in 4..=6 {
+            let mut links = Links::default();
+            links.allocate("dust", 0, 0.);
+            links.get("dust", 0).exports = Some(n as f64);
+            let blocks: Vec<_> = (0..n)
+                .map(|index| {
+                    let input = format!("ore-{index}");
+                    links.allocate(&input, 0, 0.);
+                    Block {
+                        local: None,
+                        rows: vec![],
+                        inlet: 0,
+                        branch: BranchSpec {
+                            index,
+                            recipe: format!("sift-{index}"),
+                            machine: "sifter".into(),
+                            recipe_quality: "normal".into(),
+                            machine_quality: "normal".into(),
+                            exact_machines: 1.,
+                            machine_count: 1,
+                            footprint: (2, 3),
+                            is_direct_drop: true,
+                            can_mirror: false,
+                            is_spoil_buffer: false,
+                            machine_modules: vec![],
+                            beacon: None,
+                            item_inputs: vec![(input, 1.)],
+                            item_outputs: vec![("dust".into(), 1.)],
+                            catalyst_items: vec![],
+                            fluid_inputs: vec![],
+                            fluid_outputs: vec![],
+                        },
+                    }
+                })
+                .collect();
+            for speed in [4., 15.] {
+                let mut grouped = blocks.clone();
+                pair_drops(&mut grouped, &links, speed);
+                let pairs = if speed == 4. { 0 } else { n / 2 };
+                assert_eq!(grouped.len(), n - pairs);
+                assert_eq!(grouped.iter().filter(|g| g.rows.len() == 2).count(), pairs);
+                assert_eq!(
+                    grouped
+                        .iter()
+                        .map(|g| g.branch.machine_count)
+                        .sum::<usize>(),
+                    n
+                );
+            }
+        }
+    }
+
     #[test]
     fn merging_independent_pairs_checks_the_quotient_not_just_the_original_graph() {
         let mut deps = [2, 0, 8, 0, 0, 0];

@@ -163,11 +163,8 @@ pub fn attach_with_sources(
         if e.name == spec.belt_name || e.name == spec.underground_name
             || e.name.ends_with("transport-belt") || e.name.ends_with("underground-belt")
         {
-            let bd = e
-                .direction
-                .and_then(Direction::from_u8)
-                .unwrap_or(Direction::East);
-            belt_dir_at.insert((tx0, ty0), bd);
+            // An omitted direction is North in blueprint JSON.
+            belt_dir_at.insert((tx0, ty0), d);
         }
         if e.name == options.pole_name {
             poles.push((e.entity_number, e.position.x, e.position.y, tx0, ty0));

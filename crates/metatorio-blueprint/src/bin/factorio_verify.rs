@@ -1436,6 +1436,9 @@ struct SuiteOptions {
     trace_inserters: bool,
     #[serde(default = "default_seed")]
     map_gen_seed: u32,
+    // Keep default reports compatible with pre-lab-surface comparisons.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lab_surface: bool,
 }
 
 fn default_seed() -> u32 {
@@ -1465,6 +1468,9 @@ impl SuiteOptions {
         }
         if self.input_scale.is_some() && self.skip_factorio {
             return Err("--input-scale requires a Factorio run");
+        }
+        if self.lab_surface && self.skip_factorio {
+            return Err("--lab-surface requires a Factorio run");
         }
         if !self.min_ratio.is_finite() || self.min_ratio <= 0.0 {
             return Err("--min-ratio must be finite and positive");
@@ -1631,6 +1637,9 @@ fn write_factorio_mod(
     // Generate blueprints_data.lua
     let mut data_lua = String::new();
     data_lua.push_str("return {\n");
+    if options.lab_surface {
+        data_lua.push_str("  lab_surface = true,\n");
+    }
     if let Some(matrix) = matrix {
         data_lua.push_str(&format!("  modded = {modded},\n"));
         data_lua.push_str(&format!("  enable_recipes = {},\n", matrix.enable_recipes));
@@ -1800,11 +1809,20 @@ fn run_factorio_batch(
         cases.len()
     );
     let t0 = Instant::now();
-    let create_out = env.command()
+    let mut create = env.command();
+    create
         .arg("--create")
         .arg(&save_path)
         .arg("--map-gen-seed")
-        .arg(options.map_gen_seed.to_string())
+        .arg(options.map_gen_seed.to_string());
+    if options.lab_surface {
+        // Space Exploration uses the *default* 50x50 map to detect a test
+        // game. Each measured factory still gets its full-size surface.
+        let settings = env.dir.join("lab-map-gen.json");
+        std::fs::write(&settings, r#"{"width":50,"height":50}"#)?;
+        create.arg("--map-gen-settings").arg(settings);
+    }
+    let create_out = create
         .output()
         .map_err(|e|format!("could not start factorio --create: {e}"))?;
     if !create_out.status.success() {

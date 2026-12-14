@@ -321,6 +321,10 @@ local function init_all()
   storage.placed_tick = game.tick
   storage.results = {}
 
+  if cfg.lab_surface then
+    local defaults = game.default_map_gen_settings
+    assert(defaults.width == 50 and defaults.height == 50, "expected a 50x50 lab game")
+  end
   for idx, case in ipairs(cfg.cases) do
     local force = case_force(case)
     local sname = "mv_" .. idx
@@ -335,6 +339,8 @@ local function init_all()
       property_expression_names = {},
     }
     local surf = game.create_surface(sname, mgs)
+    -- Setting existing tiles alone does not mark a surface as a lab.
+    if cfg.lab_surface then surf.generate_with_lab_tiles = true end
     surf.always_day = true
 
     local planet = game.planets and game.planets[case.planet]

@@ -1460,8 +1460,78 @@ fn recycler_collectors(
 }
 
 #[test]
+fn dense_mixed_tap_cannot_bypass_local_demand() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, ports) = data();
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("s06_", 1., |o| options = o.clone());
+    let spec = options.effective_belt_spec();
+    let splitters: BTreeMap<_, _> = bp
+        .blueprint
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            e.name == spec.splitter_name && e.direction == Some(Direction::East.as_u8())
+        })
+        .map(|(i, e)| {
+            (
+                (e.position.x.floor() as i32, e.position.y.floor() as i32),
+                i,
+            )
+        })
+        .collect();
+    let pickups: Vec<_> = splitters
+        .iter()
+        .filter_map(|(&(x, y), &i)| {
+            bp.blueprint.entities[i].filter.as_ref()?;
+            Some([
+                i,
+                *splitters.get(&(x + 1, y + 1))?,
+                *splitters.get(&(x + 2, y))?,
+            ])
+        })
+        .collect();
+    // Two consumers must be able to draw the same item from the stream.
+    let mut stops = BTreeMap::new();
+    for &[i, _, _] in &pickups {
+        let item = &bp.blueprint.entities[i].filter.as_ref().unwrap().name;
+        *stops.entry(item.as_str()).or_insert(0) += 1;
+    }
+    assert_eq!(stops.get("battery"), Some(&2));
+    assert_eq!(stops.get("stone"), Some(&2));
+    let [sort, branch, merge] = pickups[0];
+    for (i, priority) in [
+        (sort, Some("left")),
+        (branch, Some("left")),
+        (branch, None),
+        (merge, Some("right")),
+    ] {
+        let mut broken = bp.blueprint.clone();
+        broken.entities[i].output_priority = priority.map(str::to_owned);
+        let check = metatorio_blueprint::verify_generated(
+            &broken,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
+        );
+        assert!(
+            !check.passed
+                && check
+                    .item_transport_errors
+                    .iter()
+                    .any(|s| s.contains("mixed tap")),
+            "{i} {priority:?}: {:?}",
+            check.item_transport_errors
+        );
+    }
+}
+
+#[test]
 fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_fluids() {
-    for (prefix, feeds, limit) in [("s06_", 2, 8_120), ("s06b_", 1, 7_884), ("s21_", 3, 13_260)] {
+    for (prefix, feeds, limit) in [("s06_", 2, 7_448), ("s06b_", 1, 7_182), ("s21_", 3, 11_544)] {
         let bp = generate_case(prefix);
         let report = &bp.layout_report;
         let (l, t, r, b) = report.bounding_box;
@@ -1576,13 +1646,17 @@ fn dense_demand(
 
 #[test]
 fn dense_secondary_recyclers_share_drops_and_require_their_pickup_filters() {
-    for (slug, expected) in [
-        ("vl06_four_feeds", vec![2, 2]),
-        ("vl10_five_feeds", vec![1, 2, 2]),
-        ("vl11_six_feeds", vec![2, 2, 2]),
+    // Pairing every possible drop can lose to shorter independent outlets.
+    for (slug, count, paired_area) in [
+        ("vl06_four_feeds", 4, 1050),
+        ("vl10_five_feeds", 5, 1170),
+        ("vl11_six_feeds", 6, 1500),
     ] {
         let (bp, _) = dense_demand("local", slug);
-        assert_eq!(recycler_collectors(&bp, false).0, expected, "{slug}");
+        let (l, t, r, b) = bp.layout_report.bounding_box;
+        assert!((r - l + 1) * (b - t + 1) < paired_area, "{slug}");
+        let (sizes, _) = recycler_collectors(&bp, false);
+        assert_eq!(sizes.iter().sum::<usize>(), count, "{slug}");
     }
 
     let (store, ports) = data();
@@ -1692,6 +1766,57 @@ fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
 }
 
 #[test]
+fn dense_shared_products_only_meter_the_competing_pickup() {
+    use metatorio_blueprint::schema::Direction;
+    let (bp, _) = dense_demand("network", "vn06_tanker");
+    let report = &bp.layout_report;
+    let gate = report.paced_output.as_ref().unwrap();
+    assert_eq!(gate.item, "storage-tank");
+    assert!((gate.rate_per_sec - 0.02).abs() < 1e-8);
+    let wagon = report
+        .branch_layouts
+        .iter()
+        .find(|r| r.recipe == "fluid-wagon")
+        .unwrap();
+    let belt = bp
+        .blueprint
+        .entities
+        .iter()
+        .find(|e| e.entity_number == gate.gate)
+        .unwrap();
+    assert_eq!(belt.direction, Some(Direction::South.as_u8()));
+    assert_eq!(belt.position.x.floor() as i32, wagon.x_end + 2);
+
+    // Even a fully busy lab feed cannot exhaust the gear surplus.
+    let (bp, _) = dense_demand("local", "vl17_science");
+    assert!(bp.layout_report.paced_output.is_none());
+    assert!(bp.layout_report.branch_clocks.is_empty());
+}
+
+#[test]
+fn dense_independent_clocks_each_require_a_feedback_path() {
+    let (store, ports) = data();
+    let (bp, options) = dense_demand("network", "vn03_station");
+    let report = &bp.layout_report;
+    let primary = report.paced_output.as_ref().unwrap();
+    let [extra] = report.branch_clocks.as_slice() else {
+        panic!("expected two competing products to have independent gates");
+    };
+    assert_ne!(primary.item, extra.item);
+    assert_ne!(primary.gate, extra.gate);
+    for clock in [primary, extra] {
+        let mut broken = bp.blueprint.clone();
+        broken
+            .wires
+            .retain(|w| w[0] != clock.remainder && w[2] != clock.remainder);
+        let check = metatorio_blueprint::verify_generated(
+            &broken, &options, &bp.plan, report, store, ports,
+        );
+        assert!(check.invalid_wires.iter().any(|s| s.contains(&clock.item)));
+    }
+}
+
+#[test]
 fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
     let (store, ports) = data();
     let mut options = LayoutOptions::default();
@@ -1703,6 +1828,8 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
         .iter()
         .find(|lane| lane.item == "copper-plate" && lane.is_overflow)
         .unwrap();
+    use metatorio_blueprint::schema::Direction;
+    assert_eq!(Direction::from_u8(lane.direction), Some(Direction::North));
     let tap = bp
         .blueprint
         .entities
@@ -1710,7 +1837,8 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
         .find(|e| {
             e.filter.is_none()
                 && e.output_priority.as_deref() == Some("right")
-                && e.position.y == f64::from(lane.y + 1)
+                && e.direction == Some(Direction::East.as_u8())
+                && e.position.x.floor() as i32 == lane.x_start - 2
         })
         .unwrap();
     tap.output_priority = Some("left".into());
