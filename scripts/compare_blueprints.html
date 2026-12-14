@@ -47,8 +47,12 @@ nav button span { margin-left:12px; opacity:.75; font-weight:400 }
 .legend { margin:11px 0 7px; font-size:12px; gap:8px 16px }
 .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; border:1px solid #18283526 }
 .legend .small { margin-left:auto; font-size:12px }
-#processes[hidden] { display:none }
-#process { max-width:100%; padding:4px 8px; font-size:13px }
+#processes[hidden],#routeTools[hidden] { display:none }
+#process,#axis { max-width:100%; padding:4px 8px; font-size:13px }
+#routeTools { margin:0 0 9px; gap:8px 12px; font-size:13px }
+#routeTools label { display:flex; align-items:center; gap:6px }
+#span { accent-color:var(--teal); width:135px; margin:0; padding:0 }
+#threshold { min-width:46px }
 #recovery { overflow-wrap:anywhere }
 .plots { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch }
 .card { min-width:0; border:1px solid var(--line); background:white; border-radius:11px; overflow:hidden }
@@ -117,6 +121,8 @@ code { font-size:12px }
   <div class="row">
     <div class="badges"><h2 id="title"></h2><span id="delta"></span></div>
     <div class="tools">
+      <button id="routes" aria-pressed="false" title="高亮连续同向直带，含地下跨距">长直带</button>
+      <button id="taps" hidden aria-pressed="false" title="查看混带上优先取料并回并溢流的三个分流器">混带取料</button>
       <button id="focus" hidden>放大二次回收</button>
       <label><input id="lock" type="checkbox" checked>同一比例</label>
       <button id="zout" aria-label="缩小两张图">−</button>
@@ -132,6 +138,11 @@ code { font-size:12px }
   <div class="legend" id="processes" hidden>
     <select id="process" aria-label="工序间距，选择下游配方与来料"></select>
     <span id="distance"></span>
+  </div>
+  <div class="tools" id="routeTools" hidden>
+    <select id="axis" aria-label="直带方向"><option value="x">横向</option><option value="y">纵向</option></select>
+    <label>最短跨度 <input type="range" id="span" min="1" step="1"><output id="threshold" for="span"></output></label>
+    <span id="runResults"></span>
   </div>
   <div id="recovery"></div>
   <div class="plots"><article class="card" id="left"></article><article class="card" id="right"></article></div>
@@ -157,7 +168,8 @@ code { font-size:12px }
   <summary>统计口径与当前蓝图哈希</summary>
   <p>组内运行使用相同场景顺序、测试参数和原型矩阵。通过率分母包括生成失败、校验未通过和缺少实收记录的场景。切换对照会更新双图、原料消耗和场景列表。汇总只统计当前两套内核都通过的场景，按总格数变化计算，单个大工厂对结果影响更大。</p>
   <p>实收来自对应物品的收货箱，单位为件/秒。静态组只核对生成与静态校验。占地率是生产机器格数占整张蓝图的比例。每百格实体数包含机器、物流和供电设备。带类合计按实体统计，地下带两端各算一个实体，每台分流器算一个。计划带按实际边界带数 / 理论最少带数列示，流体接口另计。</p>
-  <p>图按生产蓝图坐标绘制。箭头表示带的行进方向或机械臂的放料方向，不显示地下跨距或电线。点选场景可切换，鼠标悬停查看实体名称。双击图面可复位。</p>
+  <p>横纵总长按同方向连续直带的格数求和，包含首尾、地下跨越的格子和分流器的两个并行位置。分流器仅沿原行或原列直穿，转弯、换向或换行即断。按静态校验通过的正式蓝图几何计算，不代表物料实际路径或流量。长直带视图两图使用相同跨度门槛，初始为两者较短一方相应尺寸的一半，向上取整。</p>
+  <p>图按生产蓝图坐标绘制。箭头表示带的行进方向或机械臂的放料方向。点选场景可切换，鼠标悬停查看实体名称。双击图面可复位。</p>
   <code id="hashes"></code>
 </details>
 </main>
@@ -352,8 +364,53 @@ function processOptions(panels, keepFocus) {
   select.append(...groups.filter(g=>g.childElementCount));
   $("processes").hidden=!options.size;
   $("focus").hidden=!panels.every(p=>p?.secondary.length);
+  $("routes").disabled=!panels.some(p=>p?.runs?.length);
+  $("taps").hidden=!panels.some(p=>p?.taps.length);
+  if(activeFocus==="taps"&&!$("taps").hidden)return focusViews("taps");
   const available=activeFocus==="secondary"?!$("focus").hidden:options.has(activeFocus);
-  focusViews(keepFocus&&available?activeFocus:"");
+  if(activeFocus==="runs"&&!$("routes").disabled)focusViews("runs",!keepFocus);
+  else focusViews(keepFocus&&available?activeFocus:"");
+}
+
+// Geometry only. A straight splitter connection says nothing about the
+// item or how much of it passes through. Tunnel dashes join paired mouths.
+const forward="#ffcf53", backward="#ff8bc7";
+const horizontal=d=>d===4||d===12;
+function runStroke([x,y,d,n,gaps]){
+  const positive=d===4||d===8;
+  const color=positive?forward:backward;
+  const path=(start,end,dashed=false)=>
+    `<path d="M${start} 0 H${end}" ${dashed?'stroke-dasharray=".49 .34"':""}/>`;
+  let at=-.42, line="";
+  for(let j=0;j<gaps.length;j+=2){
+    line+=path(at,gaps[j])+path(gaps[j],gaps[j+1],true);
+    at=gaps[j+1];
+  }
+  line+=path(at,n-.58);
+  return `<g transform="translate(${x+.5} ${y+.5}) rotate(${d*22.5-90})" stroke="${color}" stroke-width=".65">${line}</g>`;
+}
+function showRuns(reset){
+  const axis=$("axis").value==="x";
+  const row=group.rows[index], panels=[row[left].plot,row[right].plot];
+  const size=panels.filter(p=>p?.runs).map(p=>axis?p.w:p.h);
+  const slider=$("span");
+  slider.max=Math.max(...size);
+  if(reset)slider.value=Math.ceil(Math.min(...size)/2);
+  const min=Number(slider.value);
+  $("threshold").textContent=min+" 格";
+  const results=panels.map((p,i)=>{
+    if(!p?.runs)return "—";
+    const all=p.runs.filter(([,,d])=>horizontal(d)===axis);
+    const longest=all.reduce((v,r)=>Math.max(v,r[3]),0);
+    const runs=all.filter(r=>r[3]>=min);
+    const svg=$(i?"right":"left").querySelector("svg");
+    svg.querySelector(".highlight")?.remove();
+    if(runs.length)svg.insertAdjacentHTML("beforeend",`<g class="highlight" pointer-events="none">
+      <rect width="${p.w}" height="${p.h}" fill="#081723" opacity=".65"/>${runs.map(runStroke).join("")}</g>`);
+    const total=runs.reduce((v,r)=>v+r[3],0);
+    return `<b>${runs.length}</b> 段 · 合计 <b>${total.toLocaleString()}</b> 格 · 全图最长 <b>${longest}</b> 格`;
+  });
+  $("runResults").innerHTML=results.map((s,i)=>caption([left,right][i])+"　"+s).join("　→　");
 }
 // Sum of the horizontal and vertical gaps between machine footprints.
 // A touching pair has zero gap. No belt route or actual supplier is inferred.
@@ -373,18 +430,33 @@ function proximity(p, id) {
     text:`${dst.length} 台 · 平均 <b>${fmt(avg)} 格</b>${range}`,sources
   };
 }
-function focusViews(mode){
+function focusViews(mode,resetSpan=true){
   activeFocus=mode;
   const row=group.rows[index], panels=[row[left].plot,row[right].plot];
   const legend=(c,name)=>`<span><i style="background:${c}"></i>${esc(name)}</span>`;
   let marks=[[],[]], color, note="";
-  $("process").value=mode==="secondary"?"":mode;
+  const routes=mode==="runs";
+  $("taps").setAttribute("aria-pressed",String(mode==="taps"));
+  $("routes").setAttribute("aria-pressed",String(routes));
+  $("routeTools").hidden=!routes;
+  $("process").value=routes||mode==="secondary"||mode==="taps"?"":mode;
   $("distance").textContent="";
-  if(mode==="secondary"){
-    marks=panels.map(p=>p.secondary);
+  if(routes){
+    const x=$("axis").value==="x";
+    note=legend(forward,x?"向东 →":"向南 ↓")+legend(backward,x?"向西 ←":"向北 ↑")
+      +'<span>虚线为地下段</span><span class="small">按连续同向格数计算。分流器只算直穿，转弯即断。未追踪具体物料。</span>';
+  }else if(mode==="secondary"||mode==="taps"){
+    const taps=mode==="taps";
+    marks=panels.map(p=>taps?(p?.taps||[]).flatMap(([x,y,key])=>
+      [[x+.5,y,1,2,key],[x+1.5,y+1,1,2,key],[x+2.5,y,1,2,key]]):p.secondary);
     const names=[...new Set(marks.flat().map(e=>e[4]))].sort();
     color=n=>["#ffb152","#91e585","#a997ff","#ff769d","#4fd8f7"][names.indexOf(n)%5];
     note=names.map(n=>legend(color(n),n)).join("");
+    if(taps){
+      const stops=panels.map((p,i)=>caption([left,right][i])+"　"+(p?p.taps.length+" 处":"—"));
+      $("distance").innerHTML=stops.join("　→　");
+      note+='<span class="small">每组三台分流器。先筛出指定物料，优先送入支路，满载时余料回到混带。</span>';
+    }
   }else if(mode){
     const details=panels.map(p=>proximity(p,mode));
     marks=details.map(d=>d.marks);
@@ -410,6 +482,12 @@ function focusViews(mode){
     if(marks[i].length){
       const rects=marks[i].map(([x,y,w,h,n])=>
         `<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx=".2" stroke="${color(n)}" stroke-width=".24" fill="${color(n)}" fill-opacity=".68"/>`);
+      if(mode==="taps"){
+        rects.unshift(`<rect width="${p.w}" height="${p.h}" fill="#081723" opacity=".46"/>`);
+        for(const [x,y,key] of p.taps){
+          rects.push(`<path d="M${x+.25} ${y-3.1}h2.5l-1.25 1.6z" fill="${color(key)}" stroke="#fff" stroke-width=".18"/>`);
+        }
+      }
       svg.insertAdjacentHTML("beforeend",`<g class="highlight" pointer-events="none">${rects.join("")}</g>`);
     }
     const full=$("lock").checked?panels.filter(Boolean):[p];
@@ -420,6 +498,7 @@ function focusViews(mode){
     const fit=(a,b)=>Math.max(a/svg.clientWidth,b/svg.clientHeight);
     camera(svg,p,fw,fh,boxes[i],Math.max(1,fit(fw,fh)/fit(w,h)));
   });
+  if(routes)showRuns(resetSpan);
 }
 function table(head, rows){
   return '<table><thead><tr>'+head.map(s=>"<th>"+s+"</th>").join("")+'</tr></thead><tbody>'+rows.join("")+"</tbody></table>";
@@ -427,7 +506,7 @@ function table(head, rows){
 function equipment(row) {
   const columns=["内核","校验","面积","相对总线"];
   if(row.previous)columns.push("相对上版");
-  columns.push("机器占地率","实体 / 百格","实体总数","带类合计","传送带","地下带","分流器","机械臂","电杆");
+  columns.push("机器占地率","实体 / 百格","实体总数","横 / 纵总长","最长横 / 纵","带类合计","传送带","地下带","分流器","机械臂","电杆");
   $("equipment").innerHTML=table(columns,group.keys.map(key=>{
     const r=row[key],p=r.plot;
     const start=`<tr class="${key===left||key===right?"selected":""}"><td>${caption(key)}</td><td>${mark(r)}</td>`;
@@ -438,7 +517,15 @@ function equipment(row) {
       return `<td class="${d>0?"worse":"good"}">${signed(d)}</td>`;
     };
     const c=p.counts;
+    const totalsByAxis=[0,0], longest=[0,0];
+    for(const [,,d,n] of p.runs||[]){
+      const axis=horizontal(d)?0:1;
+      totalsByAxis[axis]+=n;
+      longest[axis]=Math.max(longest[axis],n);
+    }
+    const byAxis=counts=>p.runs?counts.map(n=>n.toLocaleString()).join(" / "):"—";
     const totals=[pct(p.occupied/p.area),(p.entities*100/p.area).toFixed(1),p.entities,
+      byAxis(totalsByAxis),byAxis(longest),
       (c.belt||0)+(c.tunnel||0)+(c.split||0),c.belt||0,c.tunnel||0,c.split||0,c.arm||0,p.poles];
     return start+`<td>${p.area.toLocaleString()}</td>`+delta("bus")
       +(row.previous?(key==="dense"?delta("previous"):"<td>—</td>"):"")
@@ -527,9 +614,13 @@ $("views").onclick=e=>{const b=e.target.closest("button");if(b)compare(b.dataset
 $("prev").onclick=()=>show(index-1);
 $("next").onclick=()=>show(index+1);
 $("focus").onclick=()=>focusViews("secondary");
+$("taps").onclick=()=>focusViews(activeFocus==="taps"?"":"taps");
+$("routes").onclick=()=>focusViews(activeFocus==="runs"?"":"runs");
+$("axis").onchange=()=>focusViews("runs");
+$("span").oninput=()=>showRuns(false);
 $("process").onchange=()=>focusViews($("process").value);
 $("fit").onclick=()=>focusViews("");
-$("lock").onchange=()=>focusViews(activeFocus);
+$("lock").onchange=()=>focusViews(activeFocus,false);
 $("zin").onclick=()=>zoom(1.5);
 $("zout").onclick=()=>zoom(1/1.5);
 $("search").oninput=$("onlyFail").onchange=listing;

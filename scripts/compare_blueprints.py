@@ -62,7 +62,7 @@ def layout_hash(encoded):
     return f"fnv1a64-{value:016x}"
 
 
-def symbol(entity, machines):
+def symbol(entity, machines, transport=None):
     """Glyph dimensions refer to the local north-facing coordinate system."""
     name = entity["name"]
     label = name
@@ -73,6 +73,10 @@ def symbol(entity, machines):
         # Branch footprints for chutes already include the eastward turn.
         if direct:
             w, h = h, w
+    elif transport and name in transport:
+        kind = transport[name]
+        if kind == "split":
+            w = 2
     elif "splitter" in name:
         kind, w = "split", 2
     elif "underground-belt" in name:
@@ -180,7 +184,86 @@ def process_links(branches, sites):
     }
 
 
-def geometry(directory, row):
+def belt_runs(segments, x0, y0):
+    """Straight geometry on verified blueprints, independent of planned flows.
+
+    Each splitter has two through positions. Never jump between those positions
+    or follow a side load. The static verifier already checked underground reach.
+    """
+    steps = {0: (0, -1), 4: (1, 0), 8: (0, 1), 12: (-1, 0)}
+    tiles, mouths = {}, defaultdict(list)
+    for kind, entity in segments:
+        pos = entity["position"]
+        x, y = math.floor(pos["x"]) - x0, math.floor(pos["y"]) - y0
+        d = entity.get("direction", 0)
+        if d not in steps:
+            return None
+        tiles[x, y] = (d, entity.get("type"))
+        if kind == "split":
+            dx, dy = steps[d]
+            tiles[x - abs(dy), y - abs(dx)] = d, None
+        elif kind == "tunnel":
+            # Same name, axis and line. The closest mouth along the axis
+            # interrupts pairing even when it faces the opposite way.
+            horizontal = d in (4, 12)
+            mouths[entity["name"], horizontal, y if horizontal else x].append((x, y))
+    tunnels = {}
+    for line in mouths.values():
+        line.sort()
+        for a, b in zip(line, line[1:]):
+            d = tiles[a][0]
+            start, end = (a, b) if d in (4, 8) else (b, a)
+            if tiles[start] == (d, "input") and tiles[end] == (d, "output"):
+                tunnels[start] = end
+    if len(tunnels) * 2 != sum(map(len, mouths.values())):
+        return None
+
+    links = {}
+    for p, (d, port) in tiles.items():
+        if p in tunnels:
+            links[p] = tunnels[p]
+        elif port != "input":
+            dx, dy = steps[d]
+            dest = p[0] + dx, p[1] + dy
+            if dest in tiles and tiles[dest][0] == d and tiles[dest][1] != "output":
+                links[p] = dest
+    # Runs encode start tile, heading, inclusive span and pairs of
+    # underground entrance/exit offsets from that start.
+    runs = []
+    for x, y in sorted(tiles.keys() - set(links.values())):
+        p, distance, gaps = (x, y), 0, []
+        while p in links:
+            q = links[p]
+            step = abs(p[0] - q[0]) + abs(p[1] - q[1])
+            if step > 1:
+                gaps.extend([distance, distance + step])
+            p, distance = q, distance + step
+        runs.append([x, y, tiles[x, y][0], distance + 1, gaps])
+    return runs
+
+
+def mixed_taps(segments, x0, y0):
+    """The eastbound three-splitter pickup, in physical order along each belt."""
+    east, belts = {}, {}
+    for kind, entity in segments:
+        pos = entity["position"]
+        x, y = math.floor(pos["x"]) - x0, math.floor(pos["y"]) - y0
+        if kind == "split" and entity.get("direction") == 4:
+            east[x, y] = entity.get("output_priority"), entity.get("filter")
+        elif kind == "belt":
+            belts[x, y] = entity.get("direction", 0)
+    taps = []
+    for (x, y), (priority, item) in sorted(east.items(), key=lambda e: e[0][::-1]):
+        if (priority == "right" and item and east.get((x + 1, y + 1)) == ("right", None)
+                and east.get((x + 2, y)) == ("left", None)
+                and belts.get((x + 1, y - 1)) == 4 and belts.get((x + 2, y + 1)) == 8):
+            quality = item.get("quality") or "normal"
+            key = item["name"] + ("@" + quality if quality != "normal" else "")
+            taps.append([x, y, key])
+    return taps
+
+
+def geometry(directory, row, spec=None):
     stem = row["slug"]
     encoded = (directory / (stem + ".clean.bp.txt")).read_bytes().strip()
     check(layout_hash(encoded) == row["layout_hash"], f"{directory} · {stem} 蓝图与报告哈希不符")
@@ -207,13 +290,19 @@ def geometry(directory, row):
     # Emit each SVG glyph only once per diagram. Half-tile coordinates keep
     # splitters and even-sized buildings aligned on the same grid as belts.
     sites = defaultdict(list)
+    transport = {spec[k]: kind for k, kind in
+                 (("belt", "belt"), ("splitter", "split"), ("underground", "tunnel"))
+                 if spec and spec.get(k)}
+    segments = []
     marks = {}
     counts = Counter()
     occupied = 0
     for entity in bp["entities"]:
         pos = entity["position"]
-        glyph = symbol(entity, machines)
+        glyph = symbol(entity, machines, transport)
         counts[glyph[0]] += 1
+        if glyph[0] in ("belt", "split", "tunnel"):
+            segments.append((glyph[0], entity))
         if glyph[0] == "machine":
             w, h = glyph[2:4]
             occupied += w * h
@@ -229,6 +318,8 @@ def geometry(directory, row):
     return {
         "w": width, "h": height, "area": row["clean_area"], "occupied": occupied,
         "counts": counts, **process_links(plan["branches"], sites),
+        "taps": mixed_taps(segments, x0, y0) if row["static_verify_passed"] else [],
+        "runs": belt_runs(segments, x0, y0) if row["static_verify_passed"] else None,
         "marks": [[*glyph, points] for glyph, points in marks.items()],
         "machines": row["total_machines"], "entities": row["clean_entities"],
         "poles": row["clean_poles"], "hash": row["layout_hash"], "code": encoded.decode("ascii"),
@@ -257,7 +348,7 @@ def materials(row, game):
     return items
 
 
-def result(directory, row, live):
+def result(directory, row, live, spec=None):
     game = row.get("factorio") or {}
     reason = []
     if row.get("skipped_cold_start"):
@@ -272,7 +363,7 @@ def result(directory, row, live):
         reason = row.get("errors", [])
     drawing, targets = None, {}
     if row.get("layout_hash") and not row.get("skipped_cold_start"):
-        drawing, targets = geometry(directory, row)
+        drawing, targets = geometry(directory, row, spec)
     if not drawing and not reason:
         raise ValueError(f"{row['slug']} 缺少蓝图")
     measured, requested = {}, {}
@@ -317,7 +408,8 @@ def comparison(name, bus, *dense):
         for key, (directory, data) in zip(keys, runs):
             case = data["scenarios"][i]
             check(case["planet"] == base["scenarios"][i]["planet"], f"{slug} 生产地点不同")
-            row[key], rates = result(directory, case, not opts["skip_factorio"])
+            spec = (data.get("matrix") or {}).get("spec", {})
+            row[key], rates = result(directory, case, not opts["skip_factorio"], spec)
             # A failed build may have no targets. Compare any remaining
             # successful runs with each other, even when the bus failed.
             if rates:
