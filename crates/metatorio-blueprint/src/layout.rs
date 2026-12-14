@@ -1442,6 +1442,23 @@ fn layout_with_channels(
             None
         };
         let is_spoil_buffer = branch.is_spoil_buffer;
+        let furnace = fluid_ports
+            .is_furnace(&branch.machine)
+            .unwrap_or(is_direct_drop);
+        let inventory = if furnace {
+            INVENTORY_FURNACE_MODULES
+        } else {
+            INVENTORY_ASSEMBLING_MACHINE_MODULES
+        };
+        let machine_items = build_module_insert_plans(&branch.machine_modules, inventory);
+        // Preserve ordinary furnace recipe annotations. A result chute
+        // on an assembling machine still requires an explicit recipe.
+        let explicit = !is_spoil_buffer && !(furnace && is_direct_drop);
+        let recipe_opt = explicit.then(|| branch.recipe.clone());
+        let recipe_quality = (explicit && !matches!(branch.recipe_quality.as_str(), "" | "normal"))
+            .then(|| branch.recipe_quality.clone());
+        let machine_quality = (!matches!(branch.machine_quality.as_str(), "" | "normal"))
+            .then(|| branch.machine_quality.clone());
         let machine_gap = if close_packed || flush_side_ports {
             0
         } else if north_port_count > 0 && south_port_count > 0 {
@@ -1623,24 +1640,6 @@ fn layout_with_channels(
             let y_branch_top = y_entry_top + dr_north_clearance;
             let y_branch_bottom = y_branch_top + rows.body(left_n);
             let right_end = seg.x_right;
-
-            let inv_id = if branch.machine.contains("furnace") || is_direct_drop {
-                INVENTORY_FURNACE_MODULES
-            } else {
-                INVENTORY_ASSEMBLING_MACHINE_MODULES
-            };
-            let machine_items = build_module_insert_plans(&branch.machine_modules, inv_id);
-            let recipe_opt = if is_direct_drop { None } else { Some(branch.recipe.clone()) };
-            let recipe_quality = if is_direct_drop || branch.recipe_quality.is_empty() || branch.recipe_quality == "normal" {
-                None
-            } else {
-                Some(branch.recipe_quality.clone())
-            };
-            let machine_quality = if branch.machine_quality.is_empty() || branch.machine_quality == "normal" {
-                None
-            } else {
-                Some(branch.machine_quality.clone())
-            };
 
             let dr_max_in_per_m = branch
                 .item_inputs
@@ -2382,12 +2381,6 @@ fn layout_with_channels(
         let x_branch_end = seg.x_right.max(branch_body_right);
 
         // 1. Place machines + inserters.
-        let inv_id = if branch.machine.contains("furnace") || is_direct_drop {
-            INVENTORY_FURNACE_MODULES
-        } else {
-            INVENTORY_ASSEMBLING_MACHINE_MODULES
-        };
-        let machine_items = build_module_insert_plans(&branch.machine_modules, inv_id);
         let west_fluid_rows = transfer::west_pipes(branch, fluid_ports);
         let split_pickup = transfer::pickup(branch, fluid_ports, options).filter(|_| {
             !use_paired_feeds && !recovering && !router.feeds.buffers.contains_key(&branch.index)
@@ -2397,26 +2390,6 @@ fn layout_with_channels(
 
         for m_idx in 0..n_machines {
             let my = y_branch_top + rows.offset(m_idx);
-            let recipe_opt = if is_direct_drop || is_spoil_buffer {
-                None
-            } else {
-                Some(branch.recipe.clone())
-            };
-            let recipe_quality = if is_direct_drop || is_spoil_buffer
-                || branch.recipe_quality.is_empty()
-                || branch.recipe_quality == "normal"
-            {
-                None
-            } else {
-                Some(branch.recipe_quality.clone())
-            };
-            let machine_quality =
-                if branch.machine_quality.is_empty() || branch.machine_quality == "normal" {
-                    None
-                } else {
-                    Some(branch.machine_quality.clone())
-                };
-            let items = machine_items.clone();
             let machine_dir = if is_direct_drop {
                 Some(Direction::East)
             } else {
@@ -2424,10 +2397,10 @@ fn layout_with_channels(
             };
             grid.place_rect(&branch.machine, x_machine, my, mw, mh, machine_dir, |e| {
                 if rows.mirror(m_idx){e.mirror=Some(true);}
-                e.recipe = recipe_opt;
-                e.recipe_quality = recipe_quality;
-                e.quality = machine_quality;
-                e.items = items;
+                e.recipe = recipe_opt.clone();
+                e.recipe_quality = recipe_quality.clone();
+                e.quality = machine_quality.clone();
+                e.items = machine_items.clone();
             })?;
             total_machines += 1;
 

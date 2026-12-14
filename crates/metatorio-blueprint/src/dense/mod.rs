@@ -143,7 +143,7 @@ impl Assembly {
                 .place_rect(&n.machine, dx + x, y, w, h, direction, |e| {
                     e.mirror = mirror.then_some(true);
                     e.quality = quality(&n.machine_quality);
-                    if !n.is_direct_drop {
+                    if !n.is_furnace || !n.is_direct_drop {
                         e.recipe = Some(n.recipe.clone());
                         e.recipe_quality = quality(&n.recipe_quality);
                     }
@@ -525,6 +525,45 @@ fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_furnaces_accept_only_matching_recipe_annotations() {
+        let (store, ports) = &*demand::tests::DATA;
+        let (factory, status) = demand::tests::scenario("electric-furnace", &[("iron-plate", 1.)]);
+        let options = LayoutOptions::default();
+        let mut bp = build(
+            &factory,
+            &status,
+            store,
+            ports,
+            &GameState::default(),
+            &options,
+        )
+        .unwrap();
+        let i = bp
+            .blueprint
+            .entities
+            .iter()
+            .position(|e| e.name == "electric-furnace")
+            .unwrap();
+        assert_eq!(
+            bp.blueprint.entities[i].recipe.as_deref(),
+            Some("iron-plate")
+        );
+        let errors = |blueprint: &Blueprint| {
+            crate::topology::verify_item_transport(
+                blueprint,
+                &bp.plan,
+                &bp.layout_report,
+                ports,
+                &options,
+            )
+        };
+        bp.blueprint.entities[i].recipe = None;
+        assert!(errors(&bp.blueprint).is_empty());
+        bp.blueprint.entities[i].recipe = Some("copper-plate".into());
+        assert!(!errors(&bp.blueprint).is_empty());
+    }
 
     #[test]
     fn search_keeps_the_unsplit_thirty_tile_row_in_the_candidate_set() {

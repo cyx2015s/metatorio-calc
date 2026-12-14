@@ -209,8 +209,8 @@ fn cover(
     }
 }
 
-/// Machines have explicit footprints. Every other entity in a dense
-/// strip occupies one tile. The east and west faces remain open for belts.
+/// Machines have explicit footprints. Account for multi-tile logistics
+/// entities before searching for free pole positions.
 pub(super) fn power(
     bp: &mut Blueprint,
     options: &LayoutOptions,
@@ -224,7 +224,9 @@ pub(super) fn power(
     for e in &bp.entities {
         first = first.max(e.entity_number + 1);
         let size = sizes.get(&e.entity_number);
-        let shape = if e.name == splitter {
+        let shape = if e.name == "pump" {
+            crate::verify::entity_size(e)
+        } else if e.name == splitter {
             if e.direction == Some(crate::schema::Direction::East.as_u8()) {
                 (1, 2)
             } else {
@@ -236,6 +238,7 @@ pub(super) fn power(
         let rect = top_left(e, shape);
         obstacles.push(rect);
         if size.is_some()
+            || e.name == "pump"
             || e.name == options.inserter_name
             || e.name == options.long_inserter_name
             || options.output_inserter_name.as_ref() == Some(&e.name)

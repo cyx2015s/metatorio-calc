@@ -1,9 +1,9 @@
 //! Lift physical contacts into directed item-lane connections for material tracing.
-use super::{Edge, Graph, INSERTER_CONTACT, RECYCLER_CHUTE, UNDERGROUND_BELT_PORT};
-use crate::BeltSpec;
+use super::{Edge, Graph, INSERTER_CONTACT, RECYCLER_CHUTE, UNDERGROUND_BELT_PORT, dir};
 use crate::belt_lanes::{BeltSide, LaneConnection};
 use crate::belt_routing::BeltPort;
 use crate::schema::BlueprintEntity;
+use crate::{BeltSpec, FluidPortRegistry};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -13,6 +13,28 @@ pub(super) struct Lanes {
     belts: HashMap<u32, BeltPort>,
     pub outgoing: HashMap<Point, Vec<(Point, Edge)>>,
     pub incoming: HashMap<Point, Vec<(Point, Edge)>>,
+}
+
+fn chute_side(
+    machine: &BlueprintEntity,
+    belt: &BlueprintEntity,
+    ports: &FluidPortRegistry,
+) -> Option<BeltSide> {
+    let (x, y) = ports.direct_drop_position(
+        &machine.name,
+        (machine.position.x, machine.position.y),
+        dir(machine),
+    )?;
+    // Project the exact landing point onto the belt's right-hand normal.
+    let (dx, dy) = dir(belt).delta();
+    let offset = (x - belt.position.x) * f64::from(-dy) + (y - belt.position.y) * f64::from(dx);
+    if offset.abs() < 1e-7 {
+        None
+    } else if offset < 0. {
+        Some(BeltSide::Left)
+    } else {
+        Some(BeltSide::Right)
+    }
 }
 
 impl Lanes {
@@ -62,6 +84,7 @@ impl Lanes {
         graph: &Graph,
         entities: &HashMap<u32, &BlueprintEntity>,
         spec: &BeltSpec,
+        ports: &FluidPortRegistry,
     ) -> Self {
         let belts = entities
             .iter()
@@ -134,9 +157,18 @@ impl Lanes {
                     }
                 }
                 (false, true) if from.1 == RECYCLER_CHUTE => {
-                    // Chute drop offsets vary by prototype; include both possible landing sides.
-                    for side in BeltSide::BOTH {
+                    // A row of chutes cannot borrow capacity from the other
+                    // lane. Retain both possibilities on curved or special
+                    // tiles and for a prototype landing on the center line.
+                    if receiver == Some(BeltPort::Surface)
+                        && bend.is_none()
+                        && let Some(side) = chute_side(entities[&from.0], entities[&to.0], ports)
+                    {
                         add(Point(from.0, None), Point(to.0, Some(side)));
+                    } else {
+                        for side in BeltSide::BOTH {
+                            add(Point(from.0, None), Point(to.0, Some(side)));
+                        }
                     }
                 }
                 (false, true) => add(Point(from.0, None), Point(to.0, Some(drop_side))),
@@ -152,10 +184,72 @@ mod tests {
     use super::*;
     use crate::belt_lanes::BeltSide::{Left, Right};
     use crate::layout::GridBuilder;
-    use crate::schema::Direction::{East, North, South};
+    use crate::schema::Direction::{East, North, South, West};
     use crate::topology::{Geometry, network};
     use crate::{Blueprint, FluidPortRegistry, LayoutOptions};
     use std::collections::HashSet;
+
+    fn trace(grid: GridBuilder, offset: f64) -> Lanes {
+        let opt = LayoutOptions::default();
+        let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+            "furnace": {"recycler": {"vector_to_place_result": [-0.35, offset]}}
+        }));
+        let mut bp = Blueprint::new("chute lanes", None, vec![]);
+        bp.entities = grid.entities;
+        let physical = network(&bp, &Geometry::new_opt(None, &opt), &ports, &opt).unwrap();
+        let ids = bp.entities.iter().map(|e| (e.entity_number, e)).collect();
+        Lanes::new(&physical.belts, &ids, &opt.effective_belt_spec(), &ports)
+    }
+
+    #[test]
+    fn facing_chutes_use_opposite_lanes_and_parallel_chutes_share_one() {
+        let spec = LayoutOptions::default().effective_belt_spec();
+        for (direction, west, east) in [(North, Left, Right), (South, Right, Left)] {
+            let mut grid = GridBuilder::new();
+            let a = grid
+                .place_rect("recycler", -5, -4, 4, 2, Some(East), |_| {})
+                .unwrap();
+            let b = grid
+                .place_rect("recycler", 0, -4, 4, 2, Some(West), |_| {})
+                .unwrap();
+            let c = grid
+                .place_rect("recycler", -5, -2, 4, 2, Some(East), |_| {})
+                .unwrap();
+            for y in -4..=-2 {
+                grid.place_belt_spec(&spec, -1, y, direction).unwrap();
+            }
+            let lanes = trace(grid, -2.3);
+            for (id, side) in [(a, west), (b, east), (c, west)] {
+                let contacts = &lanes.outgoing[&Point(id, None)];
+                assert_eq!(contacts.len(), 1);
+                assert_eq!(contacts[0].0.1, Some(side));
+            }
+        }
+    }
+
+    #[test]
+    fn chute_lane_follows_the_prototype_bias_only_on_straight_surface_belts() {
+        let spec = LayoutOptions::default().effective_belt_spec();
+        let sides = |offset, bend| {
+            let mut grid = GridBuilder::new();
+            let id = grid
+                .place_rect("recycler", -4, 0, 4, 2, Some(East), |_| {})
+                .unwrap();
+            grid.place_belt_spec(&spec, 0, 0, North).unwrap();
+            if bend {
+                grid.place_belt_spec(&spec, 1, 0, West).unwrap();
+            }
+            let lanes = trace(grid, offset);
+            lanes.outgoing[&Point(id, None)]
+                .iter()
+                .map(|(p, _)| p.1.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sides(-2.3, false), [Left]);
+        assert_eq!(sides(-2.7, false), [Right]);
+        assert_eq!(sides(-2.5, false), [Left, Right]);
+        assert_eq!(sides(-2.3, true), [Left, Right]);
+    }
 
     #[test]
     fn opposite_side_loads_stay_separate_through_splitter_hood_and_bend() {
@@ -184,7 +278,7 @@ mod tests {
         )
         .unwrap();
         let ids = bp.entities.iter().map(|e| (e.entity_number, e)).collect();
-        let lanes = Lanes::new(&physical.belts, &ids, &spec);
+        let lanes = Lanes::new(&physical.belts, &ids, &spec, &FluidPortRegistry::default());
         let reachable = |source| {
             let mut seen = HashSet::new();
             let mut queue: Vec<_> = lanes.points(source).collect();

@@ -1,9 +1,9 @@
-//! A target can also feed another direct-drop recipe. A priority tap can
+//! A target can also feed another recipe. A priority tap can
 //! consume every item before one reaches the export, even at tiny LP rates.
-use super::{Candidate, EPS, Parts, Result};
+use super::{Candidate, EPS, Parts};
 use crate::layout::pace;
 
-pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) -> Result<()> {
+pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) {
     let Candidate {
         blueprint,
         layout,
@@ -15,37 +15,47 @@ pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) -> Result<()> {
         };
         // A normal splitter is exact for equal demand. If clocks are
         // unavailable, both sides still get a share of the supply.
-        if (tap.rate - target).abs() < EPS
+        let o = parts.options;
+        let stacked = !tap.direct
+            && [
+                o.output_inserter_name.as_ref().unwrap_or(&o.inserter_name),
+                &o.long_inserter_name,
+            ]
+            .iter()
+            .any(|arm| parts.ports.arm_stack_limit(arm) > 1);
+        if stacked
+            || (tap.rate - target).abs() < EPS
             || layout.paced_output.is_some()
             || pace::timing(parts.ports, parts.options, tap.rate).is_none()
         {
             blueprint.entities[tap.splitter].output_priority = None;
             continue;
         }
-        // Queue the sorted recovery feed, never the shared sorter or the
+        // Queue the sorted feed, never the shared sorter or the
         // export. Excess from random drops can always leave the factory.
-        let gate = tap
-            .gate
-            .ok_or_else(|| format!("{key} 回收支路缺少限速直带"))?;
-        pace::install(
-            blueprint,
-            layout,
-            parts.ports,
-            parts.options,
-            key,
-            tap.rate,
-            gate,
-        )
-        .ok_or_else(|| format!("{key} 回收支路缺少限速电路空间"))?;
+        let installed = tap.gates.into_iter().find_map(|gate| {
+            pace::install(
+                blueprint,
+                layout,
+                parts.ports,
+                parts.options,
+                key,
+                tap.rate,
+                gate,
+            )
+        });
+        if installed.is_none() {
+            blueprint.entities[tap.splitter].output_priority = None;
+            continue;
+        }
         blueprint
             .description
             .get_or_insert_default()
             .push_str(&format!(
-                "\n{} recovery feed paced at {}/s. Keep both arithmetic combinators powered.",
+                "\n{} internal feed paced at {}/s. Keep both arithmetic combinators powered.",
                 key, tap.rate
             ));
     }
-    Ok(())
 }
 
 // Control accumulation when a rounded-up intermediate diverts a

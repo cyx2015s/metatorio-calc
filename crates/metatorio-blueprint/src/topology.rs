@@ -474,7 +474,7 @@ pub(crate) fn verify_transport(
     let mut arm_rate_gaps = Vec::new();
     let assigned = generated
         .map(|(plan, layout)| {
-            let assigned = machines::bind(bp, plan, layout, &mut items);
+            let assigned = machines::bind(bp, plan, layout, ports, &mut items);
             let (paths, gaps) =
                 item_errors(bp, plan, layout, options, &geometry, &net, &assigned, ports);
             items.extend(paths);
@@ -638,7 +638,7 @@ fn item_errors(
         }
     }
 
-    let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec);
+    let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec, ports);
     if layout.dense
         && let Err(error) = dense::audit(
             bp, plan, layout, options, ports, machines, &belt_tiles, &lanes, &by_id,

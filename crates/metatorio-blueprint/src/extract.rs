@@ -762,6 +762,7 @@ fn project(
             &ext_names,
             belt_speed,
             options,
+            cells,
         );
     }
 

@@ -65,12 +65,13 @@ pub(crate) struct CraftingEntity {
     pub size: Option<(i32, i32)>,
     pub electric: Option<bool>,
     pub wire_reach: Option<f64>,
+    is_furnace: bool,
     /// Offset from the machine centre in the prototype's north orientation.
     result_offset: Option<(f64, f64)>,
 }
 
 impl CraftingEntity {
-    fn from_raw(proto: &serde_json::Value) -> Self {
+    fn from_raw(proto: &serde_json::Value, category: &str) -> Self {
         let bounds = &proto["collision_box"];
         let size = (|| {
             let lo = crate::catalog::parse_vec2(bounds.get(0).or_else(|| bounds.get("left_top"))?)?;
@@ -81,6 +82,7 @@ impl CraftingEntity {
         })();
         Self {
             size,
+            is_furnace: category == "furnace",
             electric: proto["energy_source"]["type"]
                 .as_str()
                 .map(|kind| kind == "electric"),
@@ -109,6 +111,7 @@ pub struct FluidPortRegistry {
     underground_pipe_span: Option<i32>,
     pipeline_extent: Option<i32>,
     pump_capacity: Option<f64>,
+    pub(crate) pump_wire_reach: Option<f64>,
     /// Usable circuit range and fluid volume of an ordinary pipe.
     pub(crate) pipe_sensor: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
@@ -191,7 +194,7 @@ impl FluidPortRegistry {
             };
             for (name, proto) in table {
                 if matches!(cat, "assembling-machine" | "furnace") {
-                    crafting.insert(name.clone(), CraftingEntity::from_raw(proto));
+                    crafting.insert(name.clone(), CraftingEntity::from_raw(proto, cat));
                 }
                 let Some(fbs) = proto.get("fluid_boxes").and_then(|v| v.as_array()) else {
                     continue;
@@ -420,7 +423,7 @@ impl FluidPortRegistry {
             });
         let mut clock_lane_rates = HashMap::new();
         if let Some(c) = dump.pointer("/arithmetic-combinator/arithmetic-combinator")
-            && CraftingEntity::from_raw(c).size == Some((1, 2))
+            && CraftingEntity::from_raw(c, "arithmetic-combinator").size == Some((1, 2))
             && c["energy_source"]["type"] == "electric"
             && c["circuit_wire_max_distance"]
                 .as_f64()
@@ -444,6 +447,11 @@ impl FluidPortRegistry {
             pipe_sensor:dump.pointer("/pipe/pipe").and_then(|pipe|{
                 let volume=pipe["fluid_box"]["volume"].as_f64().filter(|v| v.is_finite() && *v>1.)?;
                 Some((wire_reach(pipe)?,volume))
+            }),
+            pump_wire_reach: dump.pointer("/pump/pump").and_then(|p| {
+                (CraftingEntity::from_raw(p, "pump").size == Some((1, 2))
+                    && p["energy_source"]["type"] == "electric")
+                    .then(|| wire_reach(p))?
             }),
             pump_capacity: dump
                 .pointer("/pump/pump/pumping_speed")
@@ -479,6 +487,12 @@ impl FluidPortRegistry {
 
     pub(crate) fn crafting_entity(&self, name: &str) -> Option<CraftingEntity> {
         self.crafting.get(name).copied()
+    }
+
+    /// A result chute describes unloading. The prototype category determines
+    /// the module inventory and whether the machine selects its own recipe.
+    pub(crate) fn is_furnace(&self, name: &str) -> Option<bool> {
+        self.crafting.get(name).map(|entity| entity.is_furnace)
     }
 
     pub(crate) fn inserter_reach(&self, name: &str) -> Option<i32> {
@@ -523,6 +537,9 @@ impl FluidPortRegistry {
                 .map(|item| item.place_result.as_str())
                 .collect();
             let clock="arithmetic-combinator";
+            if !placeable.contains("pump") {
+                self.pump_wire_reach = None;
+            }
             if !placeable.contains(clock) || (store.entity(clock).is_some() && !access.is_accessible(
                 &metatorio_core::accessibility::Accessible::Entity(clock.to_owned()))) {
                 self.clock_lane_rates.clear();
@@ -616,16 +633,28 @@ impl FluidPortRegistry {
         self.underground_pipe_span
     }
 
+    /// Preserve the sub-tile offset. It selects the landing lane on a
+    /// straight belt, even for machines of the same shape and orientation.
+    pub(crate) fn direct_drop_position(
+        &self,
+        machine: &str,
+        (x, y): (f64, f64),
+        direction: Direction,
+    ) -> Option<(f64, f64)> {
+        let (dx, dy) = rotate_offset(self.crafting.get(machine)?.result_offset?, direction);
+        Some((x + dx, y + dy))
+    }
+
     /// Rotate before rounding. The fractional bias selects the receiving
     /// tile on even-sized machines, including those at negative coordinates.
     pub(crate) fn direct_drop_tile(
         &self,
         machine: &str,
-        (x, y): (f64, f64),
+        center: (f64, f64),
         direction: Direction,
     ) -> Option<(i32, i32)> {
-        let (dx, dy) = rotate_offset(self.crafting.get(machine)?.result_offset?, direction);
-        Some(((x + dx).floor() as i32, (y + dy).floor() as i32))
+        let (x, y) = self.direct_drop_position(machine, center, direction)?;
+        Some((x.floor() as i32, y.floor() as i32))
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {

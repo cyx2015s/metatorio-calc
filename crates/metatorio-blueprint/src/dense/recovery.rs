@@ -348,9 +348,9 @@ mod tests {
 
     #[test]
     fn modded_chute_can_skip_a_column_and_drop_off_centre() {
-        let registry = |bias: f64| {
+        let registry = |category: &str, bias: f64| {
             crate::FluidPortRegistry::from_raw_dump(&serde_json::json!({
-                "furnace": {"sifter": {
+                (category): {"sifter": {
                     "collision_box": [[-1.4, -2.4], [1.4, 2.4]],
                     "energy_source": {"type": "electric"},
                     "vector_to_place_result": {"x": bias, "y": -4.1}
@@ -363,7 +363,7 @@ mod tests {
                 }}
             }))
         };
-        let ports = registry(1.2);
+        let ports = registry("furnace", 1.2);
         let options = LayoutOptions::default();
         let parts = Parts {
             options: &options,
@@ -374,12 +374,51 @@ mod tests {
         d.nodes[0].machine = "sifter".into();
         d.nodes[0].footprint = (5, 3);
         let c = build("sifter", &d, &parts).unwrap();
-        let errors = |p| {
+        let errors = |p: &crate::FluidPortRegistry| {
             crate::topology::verify_item_transport(&c.blueprint, &c.plan, &c.layout, p, &options)
         };
         assert!(errors(&ports).is_empty());
         // The same physical belt cannot collect a drop two rows farther up.
-        assert!(!errors(&registry(-1.2)).is_empty());
+        assert!(!errors(&registry("furnace", -1.2)).is_empty());
+
+        // An assembler with the very same chute still needs a recipe.
+        let assembler = registry("assembling-machine", 1.2);
+        assert_eq!(ports.is_furnace("sifter"), Some(true));
+        assert_eq!(assembler.is_furnace("sifter"), Some(false));
+        assert!(!errors(&assembler).is_empty());
+        d.nodes[0].is_furnace = false;
+        d.nodes[0].recipe_quality = "uncommon".into();
+        d.nodes[0].machine_modules = vec![("speed-module".into(), "normal".into())];
+        let parts = Parts {
+            ports: &assembler,
+            ..parts
+        };
+        let c = build("sifter", &d, &parts).unwrap();
+        let e = c
+            .blueprint
+            .entities
+            .iter()
+            .find(|e| e.name == "sifter")
+            .unwrap();
+        assert_eq!(e.recipe.as_deref(), Some(d.nodes[0].recipe.as_str()));
+        assert_eq!(e.recipe_quality.as_deref(), Some("uncommon"));
+        assert_eq!(
+            e.items,
+            crate::schema::build_module_insert_plans(
+                &d.nodes[0].machine_modules,
+                crate::schema::INVENTORY_ASSEMBLING_MACHINE_MODULES
+            )
+        );
+        assert!(
+            crate::topology::verify_item_transport(
+                &c.blueprint,
+                &c.plan,
+                &c.layout,
+                &assembler,
+                &options,
+            )
+            .is_empty()
+        );
     }
 
     #[test]

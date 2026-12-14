@@ -4,17 +4,24 @@
 use super::*;
 use metatorio_runtime::cluster::SplitCostConfig;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Strategy {
+    Distributed(local::Mode),
     MinCut,
     Stable,
     Local,
 }
 
 pub(super) fn strategies(wet: bool) -> impl Iterator<Item = (Strategy, i32)> {
-    [Strategy::MinCut, Strategy::Stable, Strategy::Local]
-        .into_iter()
-        .flat_map(move |s| (2..=if wet { 5 } else { 2 }).map(move |pad| (s, pad)))
+    [
+        Strategy::Distributed(local::Mode::Mixed),
+        Strategy::Distributed(local::Mode::Opposed),
+        Strategy::MinCut,
+        Strategy::Stable,
+        Strategy::Local,
+    ]
+    .into_iter()
+    .flat_map(move |s| (2..=if wet { 5 } else { 2 }).map(move |pad| (s, pad)))
 }
 
 pub(super) fn eligible(plan: &BusPlan) -> bool {
@@ -26,7 +33,7 @@ fn secondary(b: &Block, links: &Links) -> bool {
     b.is_direct_drop
         && b.item_inputs.len() == 1
         && b.machine_count == 1
-        && b.item_outputs.len() > 1
+        && !b.item_outputs.is_empty()
         && b.fluid_inputs.is_empty()
         && b.fluid_outputs.is_empty()
         && links.index(&b.item_inputs[0].0, 0).imports == 0.
@@ -102,7 +109,14 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, parts: &Parts<'_>) {
                 .chain(&y.item_outputs)
                 .map(|p| p.1)
                 .sum::<f64>();
-            if load > speed * 0.49 {
+            // A mixed discharge cannot drain if an unconsumed
+            // ingredient backs up. Give closed products their own lane.
+            if load > speed * 0.49
+                || x.item_outputs
+                    .iter()
+                    .chain(&y.item_outputs)
+                    .any(|p| links.index(&p.0, 0).exports.is_none())
+            {
                 continue;
             }
             let common = blocks
@@ -122,8 +136,16 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, parts: &Parts<'_>) {
         }
     }
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if let Some((_, i, j)) = pairs.first().copied() {
-        let b = blocks.remove(j).branch;
+    let mut matched = 0u64;
+    let mut removed = BTreeSet::new();
+    for (_, i, j) in pairs {
+        let pair = (1u64 << i) | (1u64 << j);
+        if matched & pair != 0 || !contract(&mut reachable, i, j) {
+            continue;
+        }
+        matched |= pair;
+        removed.insert(j);
+        let b = blocks[j].branch.clone();
         let a = &mut blocks[i];
         a.rows = vec![a.branch.clone(), b.clone()];
         a.branch.machine_count += 1;
@@ -136,6 +158,25 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, parts: &Parts<'_>) {
             }
         }
     }
+    for i in removed.into_iter().rev() {
+        blocks.remove(i);
+    }
+}
+
+// Legality must be checked after every contraction. For example
+// A->B, C->D permits either A+D or B+C, but not both.
+fn contract(reachable: &mut [u64], a: usize, b: usize) -> bool {
+    let pair = (1u64 << a) | (1u64 << b);
+    let descendants = reachable[a] | reachable[b];
+    if descendants & pair != 0 {
+        return false;
+    }
+    for (i, paths) in reachable.iter_mut().enumerate() {
+        if i == a || i == b || *paths & pair != 0 {
+            *paths |= descendants | pair;
+        }
+    }
+    true
 }
 
 // Treat the parallel primary sorters as a fixed source. Enumerate ideals
@@ -309,7 +350,8 @@ pub(super) fn pack(
     let mut wall = start;
     for block in blocks {
         let b = &block.branch;
-        let root = b.is_direct_drop && links.index(&b.item_inputs[0].0, block.inlet).imports > 0.;
+        let root = block.local.is_some()
+            || b.is_direct_drop && links.index(&b.item_inputs[0].0, block.inlet).imports > 0.;
         let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
         let clearance = if !b.fluid_outputs.is_empty() {
             pad
@@ -421,7 +463,14 @@ pub(super) fn pack(
 
 #[cfg(test)]
 mod tests {
-    use super::topological_order;
+    use super::{contract, topological_order};
+    #[test]
+    fn merging_independent_pairs_checks_the_quotient_not_just_the_original_graph() {
+        let mut deps = [2, 0, 8, 0, 0, 0];
+        assert!(contract(&mut deps, 0, 3));
+        assert!(!contract(&mut deps, 1, 2));
+        assert!(contract(&mut deps, 4, 5));
+    }
 
     #[test]
     fn keep_the_busiest_of_two_equal_width_consumers_close() {

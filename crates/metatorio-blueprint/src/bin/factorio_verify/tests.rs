@@ -1385,15 +1385,83 @@ fn all_fluid_inputs_skip_the_belt_hold() {
     assert!(prefill::inlets(&bp).unwrap().is_empty());
 }
 
-// The legacy fold, buffer and pacing assertions exercise bus-specific
-// internals. Check the adaptive selection and the physical boundary here.
+// Trace only uninterrupted belts, stopping *before* the first sorter. A
+// shared export downstream of a splitter does not count as a shared drop.
+fn recycler_collectors(
+    bp: &metatorio_blueprint::GeneratedBlueprint,
+    opposed: bool,
+) -> (Vec<usize>, BTreeMap<&str, u32>) {
+    use metatorio_blueprint::schema::{BlueprintEntity, Direction};
+    use std::collections::HashSet;
+
+    let entities = &bp.blueprint.entities;
+    let direction = |e: &BlueprintEntity| Direction::from_u8(e.direction.unwrap_or(0)).unwrap();
+    let tile = |e: &BlueprintEntity| (e.position.x.floor() as i32, e.position.y.floor() as i32);
+    let recycler = |x, y| {
+        bp.layout_report
+            .branch_layouts
+            .iter()
+            .find(|r| r.machine == "recycler" && r.contains_machine(x, y))
+    };
+    let belts: BTreeMap<_, _> = entities
+        .iter()
+        .filter(|e| e.name.ends_with("transport-belt"))
+        .map(|e| (tile(e), direction(e).delta()))
+        .collect();
+    let offset = metatorio_blueprint::catalog::direct_drop_vector(&data().0, "recycler").unwrap();
+    let mut feeds = BTreeMap::<_, HashSet<_>>::new();
+    let mut groups = BTreeMap::<_, usize>::new();
+    for e in entities.iter().filter(|e| e.name == "recycler") {
+        let (x, y) = (e.position.x, e.position.y);
+        let primary = recycler(x, y).unwrap().recipe == "scrap-recycling";
+        let dir = direction(e);
+        let (dx, dy) = metatorio_blueprint::fluid_ports::rotate_offset(offset, dir);
+        let mut p = ((x + dx).floor() as i32, (y + dy).floor() as i32);
+        for _ in 0..belts.len() {
+            let (dx, dy) = belts[&p];
+            if primary {
+                feeds.entry(p).or_default().insert(dir);
+            }
+            let next = (p.0 + dx, p.1 + dy);
+            if !belts.contains_key(&next) {
+                break;
+            }
+            p = next;
+        }
+        if !primary {
+            *groups.entry(p).or_default() += 1;
+        }
+    }
+    let mut taps = BTreeMap::new();
+    for arm in entities
+        .iter()
+        .filter(|e| e.use_filters == Some(true) && e.name.ends_with("inserter"))
+    {
+        let (x, y) = tile(arm);
+        let (dx, dy) = direction(arm).delta();
+        let Some(sources) = feeds.get(&(x + dx, y + dy)) else {
+            continue;
+        };
+        let row = recycler(f64::from(x - dx) + 0.5, f64::from(y - dy) + 0.5).unwrap();
+        let item = row.recipe.strip_suffix("-recycling").unwrap();
+        assert_eq!(arm.filters.len(), 1);
+        assert_eq!(arm.filters[0].name, item);
+        if opposed {
+            assert!(
+                sources.iter().any(|d| sources.contains(&d.opposite())),
+                "{item}"
+            );
+        }
+        taps.insert(item, arm.entity_number);
+    }
+    let mut sizes: Vec<_> = groups.into_values().collect();
+    sizes.sort_unstable();
+    (sizes, taps)
+}
+
 #[test]
 fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_fluids() {
-    for (prefix, feeds, limit) in [
-        ("s06_", 2, 10_640),
-        ("s06b_", 1, 10_260),
-        ("s21_", 3, 16_692),
-    ] {
+    for (prefix, feeds, limit) in [("s06_", 2, 8_120), ("s06b_", 1, 7_884), ("s21_", 3, 13_260)] {
         let bp = generate_case(prefix);
         let report = &bp.layout_report;
         let (l, t, r, b) = report.bounding_box;
@@ -1401,39 +1469,15 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
             report.dense && (r - l + 1) * (b - t + 1) < limit,
             "{prefix}"
         );
-        // Secondary recyclers occupy different heights in the same columns.
-        // The second pair is flush, while the first also leaves room for a
-        // non-recycling process below it. Allow horizontal offsets.
-        let row = |recipe: &str| {
-            report
-                .branch_layouts
-                .iter()
-                .find(|b| b.recipe == recipe)
-                .unwrap()
-        };
-        for (upper, lower) in [
-            ("iron-gear-wheel-recycling", "processing-unit-recycling"),
-            ("processing-unit-recycling", "holmium-plate"),
-            (
-                "low-density-structure-recycling",
-                "advanced-circuit-recycling",
-            ),
-        ] {
-            let (a, b) = (row(upper), row(lower));
-            assert!(
-                a.x_start <= b.x_end
-                    && b.x_start <= a.x_end
-                    && a.machine_rows.unwrap().1 < b.machine_rows.unwrap().0,
-                "{prefix} expected {upper} above {lower}"
-            );
-        }
+        let (_, taps) = recycler_collectors(&bp, true);
         assert_eq!(
-            row("low-density-structure-recycling")
-                .machine_rows
-                .unwrap()
-                .1
-                + 1,
-            row("advanced-circuit-recycling").machine_rows.unwrap().0,
+            taps.into_keys().collect::<Vec<_>>(),
+            [
+                "advanced-circuit",
+                "iron-gear-wheel",
+                "low-density-structure",
+                "processing-unit"
+            ],
             "{prefix}"
         );
         let ports = report.production_ports(&bp.plan, 0).unwrap();
@@ -1499,38 +1543,90 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
     }
 }
 
-#[test]
-fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
-    use metatorio_blueprint::schema::Direction;
+fn dense_demand(
+    matrix: &str,
+    slug: &str,
+) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
     let (store, ports) = data();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/blueprint-vanilla-cluster-matrix.json");
+        .join(format!("../../docs/blueprint-vanilla-{matrix}-matrix.json"));
     let spec = matrix::Matrix::load(&path).unwrap();
     let cases = spec.auto_plan.as_ref().unwrap().scenarios(store).unwrap();
     let options = spec
         .logistics(&LogisticsCatalog::from_store(store, ports, None))
         .unwrap();
+    let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
+    let mut rt = Runtime::from_document(build_doc(cfg));
+    rt.install_context("demo".into(), store.clone());
+    let solve = solve_case(&mut rt, cfg).unwrap();
+    let project = &rt.state.document.projects[0];
+    let game = metatorio_runtime::solve::make_game_state(store, project);
+    let bp = metatorio_blueprint::dense::build(
+        &project.factories[0],
+        &solve.status,
+        store,
+        ports,
+        &game,
+        &options,
+    )
+    .unwrap();
+    assert!(bp.layout_report.dense && bp.verification.passed, "{slug}");
+    (bp, options)
+}
+
+#[test]
+fn dense_secondary_recyclers_share_drops_and_require_their_pickup_filters() {
+    for (slug, expected) in [
+        ("vl06_four_feeds", vec![2, 2]),
+        ("vl10_five_feeds", vec![1, 2, 2]),
+        ("vl11_six_feeds", vec![2, 2, 2]),
+    ] {
+        let (bp, _) = dense_demand("local", slug);
+        assert_eq!(recycler_collectors(&bp, false).0, expected, "{slug}");
+    }
+
+    let (store, ports) = data();
+    let (bp, options) = dense_demand("local", "vl19_capacitor");
+    let pace = bp.layout_report.paced_output.as_ref().unwrap();
+    assert_eq!(pace.item, "battery");
+    assert!((pace.rate_per_sec - 4. / 75.).abs() < 1e-7);
+    let (sizes, taps) = recycler_collectors(&bp, false);
+    assert_eq!(sizes, [4]);
+    assert_eq!(taps.len(), 4);
+    for (item, id) in taps {
+        let mut broken = bp.blueprint.clone();
+        let arm = broken
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == id)
+            .unwrap();
+        arm.filters[0].name = "scrap".into();
+        let check = metatorio_blueprint::verify_generated(
+            &broken,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
+        );
+        assert!(
+            !check.passed && check.item_transport_errors.iter().any(|s| s.contains(item)),
+            "{item}: {:?}",
+            check.item_transport_errors
+        );
+    }
+}
+
+#[test]
+fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, ports) = data();
     for (slug, item, rate, period) in [
         ("vk26_water", "offshore-pump", 0.1, 450),
         ("vk30_recycle", "low-density-structure", 0.03, 1500),
     ] {
-        let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
-        let mut rt = Runtime::from_document(build_doc(cfg));
-        rt.install_context("demo".into(), store.clone());
-        let solve = solve_case(&mut rt, cfg).unwrap();
-        let project = &rt.state.document.projects[0];
-        let game = metatorio_runtime::solve::make_game_state(store, project);
-        let bp = metatorio_blueprint::dense::build(
-            &project.factories[0],
-            &solve.status,
-            store,
-            ports,
-            &game,
-            &options,
-        )
-        .unwrap();
+        let (bp, options) = dense_demand("cluster", slug);
         let report = &bp.layout_report;
-        assert!(report.dense && bp.verification.passed, "{slug}");
         let clock = report.paced_output.as_ref().unwrap();
         assert_eq!(clock.item, item);
         assert!((clock.rate_per_sec - rate).abs() < 1e-8);

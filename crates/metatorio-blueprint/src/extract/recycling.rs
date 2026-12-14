@@ -79,6 +79,7 @@ pub(super) fn reserve(
     external: &[String],
     belt_speed: f64,
     options: &LayoutOptions,
+    unsplit: bool,
 ) {
     if variable.is_empty() {
         return;
@@ -116,11 +117,15 @@ pub(super) fn reserve(
         } else {
             belt_speed
         });
-        if output * scale <= out_cap + 1e-6
-            && b.item_inputs.iter().all(|(k, r)| {
-                r * scale
-                    <= crate::belt_lanes::bus_band_capacity(belt_speed, external.contains(k)) + 1e-6
-            })
+        // For an unsplit producer the dense kernel sizes the parallel
+        // lanes after this reserve. Its complete flow need not fit one belt.
+        if (unsplit && drop)
+            || output * scale <= out_cap + 1e-6
+                && b.item_inputs.iter().all(|(k, r)| {
+                    r * scale
+                        <= crate::belt_lanes::bus_band_capacity(belt_speed, external.contains(k))
+                            + 1e-6
+                })
         {
             b.machine_count = wanted;
         }

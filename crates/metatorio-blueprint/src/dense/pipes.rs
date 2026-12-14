@@ -62,6 +62,7 @@ struct Board {
     cells: Vec<Cell>,
     span: i32,
     inlets: Vec<Option<usize>>,
+    pumps: Vec<usize>,
     inlet_floor: usize,
 }
 
@@ -81,6 +82,7 @@ impl Board {
             cells: vec![Cell::default(); (width * height) as usize],
             span: meta.underground_pipe_span(),
             inlets: vec![None; inputs],
+            pumps: Vec::new(),
             inlet_floor: 0,
         };
         for ((x, y), _) in grid.belt_obstacles() {
@@ -103,6 +105,43 @@ impl Board {
             return None;
         }
         Some(base)
+    }
+
+    // The west face of the pump is the terminal itself. The root of the
+    // shared network is a readable pipe immediately after its east face.
+    // No other path may connect the outside supply to the local producers.
+    fn pump_inlet(&mut self, fluid: usize, reverse: bool) -> Option<()> {
+        if self.width < 3 {
+            return None;
+        }
+        let height = self.cells.len() / self.width;
+        for i in self.inlet_floor..height {
+            let y = if reverse {
+                height - 1 - i + self.inlet_floor
+            } else {
+                i
+            };
+            let p = y * self.width;
+            if self
+                .inlets
+                .iter()
+                .flatten()
+                .any(|&other| y.abs_diff(other) <= 1)
+                || self.cells[p..p + 2]
+                    .iter()
+                    .any(|cell| cell.blocked || cell.contact != [0; 4])
+                || !self.cells[p + 2].accepts(fluid, ALL)
+            {
+                continue;
+            }
+            self.emit(p + 2, fluid, ALL)?;
+            self.cells[p].blocked = true;
+            self.cells[p + 1].blocked = true;
+            self.inlets[fluid - 1] = Some(y);
+            self.pumps.push(y);
+            return Some(());
+        }
+        None
     }
 
     fn register(
@@ -159,6 +198,9 @@ impl Board {
             })
             .collect::<Option<Vec<_>>>()?;
         grid.place_belt_batch(|g| {
+            for &y in &board.pumps {
+                g.place_pump(0, y as i32, Direction::East)?;
+            }
             for (i, cell) in board.cells.iter().enumerate() {
                 if cell.owner == 0 {
                     continue;
@@ -571,6 +613,12 @@ pub(super) fn route_network(
     }
     let mut search = Search::new(base.cells.len());
     let mut order: Vec<_> = (0..names.len()).collect();
+    let mixed: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| crate::layout::fluid_control::local_source(plan, name).is_some())
+        .map(|(i, _)| i + 1)
+        .collect();
     let mut failure = String::new();
     for attempt in 0..12 {
         if attempt == 4 {
@@ -585,6 +633,13 @@ pub(super) fn route_network(
         let mut board = base.clone();
         if attempt < 8 {
             board.inlet_floor = floor.max(0) as usize;
+        }
+        if mixed
+            .iter()
+            .any(|&f| board.pump_inlet(f, attempt % 2 == 0).is_none())
+        {
+            failure = "混合源管网缺少外供泵及管道传感器空间".into();
+            continue;
         }
         search.remaining = (board.cells.len() * 20).clamp(32_768, 262_144);
         let mut success = true;
@@ -694,12 +749,11 @@ mod tests {
         Some((a, bp))
     }
 
-    #[test]
-    fn internal_water_crosses_a_belt_without_creating_an_import() {
+    fn ice_and_sulfur(ice: f64) -> (Blueprint, crate::BusPlan, crate::LayoutReport) {
         let (store, meta) = &*DATA;
         let (factory, status) = scenario(
             "chemical-plant",
-            &[("ice-melting", 1.), ("sulfur", 2. / 3.)],
+            &[("ice-melting", ice), ("sulfur", 2. / 3.)],
         );
         let plan = crate::extract::extract_bus_plan(
             &factory,
@@ -744,16 +798,78 @@ mod tests {
         }
         layout.bus_fluid_lanes =
             route_network(&mut grid, &plan, &layout, width, height, meta).unwrap();
+        let mut bp = Blueprint::new("internal water", None, vec![]);
+        bp.entities = grid.entities;
+        layout.dense = true;
+        crate::layout::fluid_control::attach_imports(&mut bp, &mut layout, &plan, meta).unwrap();
+        (bp, plan, layout)
+    }
+
+    #[test]
+    fn internal_water_crosses_a_belt_without_creating_an_import() {
+        let (mut bp, plan, layout) = ice_and_sulfur(1.);
+        let meta = &DATA.1;
+        let options = LayoutOptions::default();
+        assert!(layout.fluid_controls.is_empty());
+        assert!(bp.entities.iter().all(|e| e.name != "pump"));
         assert_eq!(layout.bus_fluid_lanes.len(), 1);
         assert_eq!(layout.bus_fluid_lanes[0].fluid, "petroleum-gas");
         assert!(layout.bus_fluid_lanes[0].y >= 2);
-        let mut bp = Blueprint::new("internal water", None, vec![]);
-        bp.entities = grid.entities;
         let verify =
             |bp: &Blueprint| verify_transport(bp, Some((&plan, &layout)), meta, &options).fluids;
         assert_eq!(verify(&bp), Vec::<String>::new());
         bp.entities.retain(|e| e.name != "pipe-to-ground");
         assert!(verify(&bp).iter().any(|s| s.contains("water")));
+    }
+
+    #[test]
+    fn a_mixed_water_inlet_requires_a_pump_reading_its_downstream_segment() {
+        let (bp, plan, layout) = ice_and_sulfur(0.5);
+        let options = LayoutOptions::default();
+        let meta = &DATA.1;
+        assert_eq!(layout.fluid_controls.len(), 1);
+        let control = &layout.fluid_controls[0];
+        assert_eq!(control.fluid, "water");
+        assert!(!control.reserve_input);
+        assert!(
+            verify_transport(&bp, Some((&plan, &layout)), meta, &options)
+                .fluids
+                .is_empty()
+        );
+        let check = |bp: &Blueprint, layout: &crate::LayoutReport| {
+            let ids = bp
+                .entities
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.entity_number, i))
+                .collect();
+            let mut errors = Vec::new();
+            crate::layout::fluid_control::verify(
+                bp,
+                layout,
+                &plan,
+                meta,
+                &options,
+                &ids,
+                &mut errors,
+            );
+            errors
+        };
+        assert!(check(&bp, &layout).is_empty());
+        let mut broken = bp.clone();
+        broken.wires.clear();
+        assert!(!check(&broken, &layout).is_empty());
+        let mut reversed = bp.clone();
+        reversed
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == control.gate)
+            .unwrap()
+            .direction = Some(Direction::West.as_u8());
+        assert!(!check(&reversed, &layout).is_empty());
+        let mut hidden = layout.clone();
+        hidden.fluid_controls.clear();
+        assert!(!check(&bp, &hidden).is_empty());
     }
 
     #[test]

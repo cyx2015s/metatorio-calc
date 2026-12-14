@@ -7,7 +7,7 @@ use crate::extract::BranchSpec;
 use crate::schema::{
     INVENTORY_ASSEMBLING_MACHINE_MODULES, INVENTORY_FURNACE_MODULES, build_module_insert_plans,
 };
-use crate::{Blueprint, BusPlan, LayoutReport};
+use crate::{Blueprint, BusPlan, FluidPortRegistry, LayoutReport};
 
 pub(super) type Machines<'a> = HashMap<u32, &'a BranchSpec>;
 
@@ -19,6 +19,7 @@ pub(super) fn bind<'a>(
     bp: &Blueprint,
     plan: &'a BusPlan,
     layout: &LayoutReport,
+    ports: &FluidPortRegistry,
     errors: &mut Vec<String>,
 ) -> Machines<'a> {
     let mut by_type = HashMap::<&str, Vec<_>>::new();
@@ -64,9 +65,15 @@ pub(super) fn bind<'a>(
         let id = e.entity_number;
         counts[i] += 1;
         assigned.insert(id, branch);
+        // Ordinary furnaces select a recipe from their input. Older layouts
+        // may also record it explicitly; validate that annotation if present.
+        // With no prototype registry preserve the original chute convention.
+        let furnace = ports.is_furnace(&e.name).unwrap_or(branch.is_direct_drop);
+        let automatic = furnace && (branch.is_direct_drop || e.recipe.is_none());
         let expected_recipe =
-            (!branch.is_direct_drop && !branch.is_spoil_buffer).then_some(branch.recipe.as_str());
+            (!automatic && !branch.is_spoil_buffer).then_some(branch.recipe.as_str());
         if e.recipe.as_deref() != expected_recipe
+            || (expected_recipe.is_none() && e.recipe_quality.is_some())
             || (expected_recipe.is_some()
                 && quality(e.recipe_quality.as_deref().unwrap_or(""))
                     != quality(&branch.recipe_quality))
@@ -81,7 +88,7 @@ pub(super) fn bind<'a>(
                 quality(&branch.machine_quality)
             ));
         }
-        let inventory = if branch.is_direct_drop || branch.machine.contains("furnace") {
+        let inventory = if furnace {
             INVENTORY_FURNACE_MODULES
         } else {
             INVENTORY_ASSEMBLING_MACHINE_MODULES

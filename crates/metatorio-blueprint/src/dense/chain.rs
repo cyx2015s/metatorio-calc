@@ -17,6 +17,7 @@ use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cluster;
+mod local;
 mod share;
 
 type Result<T> = std::result::Result<T, String>;
@@ -31,6 +32,7 @@ struct Edge {
     taps: usize,
     feeds: usize,
     interleaved: bool,
+    supplements: Vec<i32>,
 }
 
 #[derive(Default, Clone)]
@@ -58,23 +60,25 @@ impl Links {
                 taps: 0,
                 feeds: 0,
                 interleaved: false,
+                supplements: vec![],
             }
         });
     }
 }
 
+#[derive(Clone)]
 struct Block {
+    local: Option<local::Bank>,
     // One geometric envelope can carry two independent recipes on
     // different rows, sharing only their mixed output chute.
     rows: Vec<BranchSpec>,
     branch: BranchSpec,
     inlet: usize,
-    furnace: bool,
 }
 
 // Size independent banks for direct drops. Two half-width chutes may
 // share an inlet. Preserve solved material totals even with spare capacity.
-fn split(plan: &BusPlan, parts: &Parts<'_>, store: &PrototypeStore) -> Result<(Vec<Block>, Links)> {
+fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
     let mut links = Links::default();
     let mut blocks = Vec::new();
     // Every row is an unsplit solved production column. Do not merge
@@ -152,12 +156,7 @@ fn split(plan: &BusPlan, parts: &Parts<'_>, store: &PrototypeStore) -> Result<(V
             links.allocate(key, i, rate / lanes as f64);
         }
     }
-    for mut b in ordered {
-        let furnace = match store.entity(&b.machine).map(|p| p.type_.as_str()) {
-            Some("furnace") => true,
-            Some("assembling-machine") if !b.is_direct_drop => false,
-            _ => return Err(format!("暂不支持设备配置 {}", b.machine)),
-        };
+    for b in ordered {
         let mut n = 1;
         let mut lanes = 1;
         if b.is_direct_drop {
@@ -166,17 +165,6 @@ fn split(plan: &BusPlan, parts: &Parts<'_>, store: &PrototypeStore) -> Result<(V
             };
             if plan.external_items.iter().any(|p| p.0 == *item) {
                 lanes = crate::boundary::minimum(*r, parts.speed).max(1);
-                if b.item_outputs.len() > 1
-                    && b.machine_count >= 5
-                    && parts
-                        .ports
-                        .recipe_output_stats(&b.recipe)
-                        .is_some_and(|r| r.var_per_craft > EPS)
-                {
-                    b.machine_count = b
-                        .machine_count
-                        .max((b.exact_machines * 1.125 - 1e-9).ceil() as usize);
-                }
             }
             let mixed = b.item_outputs.iter().map(|p| p.1).sum::<f64>();
             let installed = mixed * b.machine_count as f64 / b.exact_machines;
@@ -225,9 +213,9 @@ fn split(plan: &BusPlan, parts: &Parts<'_>, store: &PrototypeStore) -> Result<(V
                 edge.taps += 1;
             }
             blocks.push(Block {
+                local: None,
                 rows: vec![],
                 branch: row.clone(),
-                furnace,
                 inlet,
             });
         }
@@ -323,11 +311,22 @@ fn take(
     end: i32,
     key: &str,
 ) -> Result<()> {
+    take_segment(g, s, edge, x, end, key, true)
+}
+fn take_segment(
+    g: &mut GridBuilder,
+    s: &BeltSpec,
+    edge: &mut Edge,
+    x: i32,
+    end: i32,
+    key: &str,
+    terminal: bool,
+) -> Result<()> {
     let from = edge.from.ok_or_else(|| format!("未找到 {key} 的供料端"))?;
     if !g.belt_tile_is_free(x, end + 1) || from > x {
         return Err(format!("没有 {key} 的带尾间隙"));
     }
-    if edge.interleaved {
+    if edge.interleaved && terminal {
         g.reserve_unused_outlet(x, end + 1);
     }
     edge.taps -= 1;
@@ -348,6 +347,23 @@ fn take(
     Ok(())
 }
 
+// Supplemental imports must yield to a local by-product. If an
+// ingredient keeps arriving while the consumer waits for its sibling,
+// a fair merger can back up the very machine producing that sibling.
+fn merge(g: &mut GridBuilder, s: &BeltSpec, x: i32, y: i32, edge: &mut Edge) -> Result<()> {
+    g.place_rect(&s.splitter_name, x, y, 1, 2, Some(East), |e| {
+        e.output_priority = Some("left".into());
+        if edge.imports > 0. {
+            e.input_priority = Some("right".into());
+            edge.supplements.push(x);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    g.reserve_unused_outlet(x + 1, y + 1);
+    edge.from = Some(x + 1);
+    Ok(())
+}
+
 fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32) -> Result<()> {
     let y = edge.y;
     if let Some(from) = edge.from {
@@ -355,9 +371,7 @@ fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32)
         belt(g, s, x, y + 1, East)?;
         belt(g, s, x + 1, y + 1, East)?;
         run(g, s, (from, y), x + 1, East)?;
-        splitter(g, s, x + 2, y, East, Some("left"), None)?;
-        g.reserve_unused_outlet(x + 3, y + 1);
-        edge.from = Some(x + 3);
+        merge(g, s, x + 2, y, edge)?;
     } else {
         run(g, s, (x, y + 1), bottom, North)?;
         belt(g, s, x, y, East)?;
@@ -373,6 +387,7 @@ fn collect(
     x: i32,
     mut bottom: i32,
     b: &BranchSpec,
+    both_sides: bool,
 ) -> Result<()> {
     let mut products = b.item_outputs.clone();
     products.sort_by_key(|(k, _)| std::cmp::Reverse(links.index(k, 0).y));
@@ -384,6 +399,7 @@ fn collect(
         let last = i + 1 == n;
         let turn = if last { x } else { x + 1 };
         if last
+            && !both_sides
             && y > 0
             && edge
                 .exports
@@ -417,9 +433,7 @@ fn collect(
                 belt(g, s, c, y + 1, East)?;
             }
             tunnels.push((from, y, x + 2));
-            splitter(g, s, x + 3, y, East, Some("left"), None)?;
-            g.reserve_unused_outlet(x + 4, y + 1);
-            edge.from = Some(x + 4);
+            merge(g, s, x + 3, y, edge)?;
         } else {
             for c in turn..=x + 1 {
                 belt(g, s, c, y + 1, East)?
@@ -537,6 +551,9 @@ fn place(
     let b = &block.branch;
     let (w, h) = b.footprint;
     let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+    if let Some(bank) = &block.local {
+        return bank.place(a, links, parts, block, start, level);
+    }
     let (dir, pitch) = if b.is_direct_drop {
         (East, h)
     } else if wet {
@@ -611,26 +628,10 @@ fn place(
         level
     };
     let mut bottom = top + (b.machine_count as i32 - 1) * pitch + h - 1;
-    let inv = if block.furnace {
-        INVENTORY_FURNACE_MODULES
-    } else {
-        INVENTORY_ASSEMBLING_MACHINE_MODULES
-    };
     for j in 0..b.machine_count as i32 {
         let y = top + j * pitch;
         let b = block.rows.get(j as usize).unwrap_or(b);
-        let id = a
-            .grid
-            .place_rect(&b.machine, x, y, w, h, Some(dir), |e| {
-                e.quality = super::quality(&b.machine_quality);
-                if !b.is_direct_drop {
-                    e.recipe = Some(b.recipe.clone());
-                    e.recipe_quality = super::quality(&b.recipe_quality);
-                }
-                e.items = build_module_insert_plans(&b.machine_modules, inv);
-            })
-            .map_err(|e| e.to_string())?;
-        a.machines.push((id, w, h));
+        machine(a, b, parts, x, y, dir)?;
         left.arms(a, parts, b, (x, y), false, dir)?;
         right.arms(a, parts, b, (x, y), true, dir)?;
     }
@@ -666,7 +667,7 @@ fn place(
             belt(&mut a.grid, s, chute, bottom, East)?;
             feed = bottom;
         }
-        collect(&mut a.grid, s, links, outlet, feed, b)?;
+        collect(&mut a.grid, s, links, outlet, feed, b, false)?;
         end = outlet + if merge { 5 } else { 3 };
     } else {
         for (i, &(key, _, out)) in right.legs.iter().enumerate() {
@@ -687,41 +688,70 @@ fn place(
         block.rows.as_slice()
     };
     for (i, b) in rows.iter().enumerate() {
-        let mut branch = b.clone();
-        branch.index = a.plan.branches.len();
-        a.plan.branches.push(branch);
-        a.report.branch_layouts.push(BranchLayoutSummary {
-            recipe: b.recipe.clone(),
-            machine: b.machine.clone(),
-            machine_count: b.machine_count,
-            exact_machines: b.exact_machines,
-            beacon_count: 0,
-            x_start: x,
-            x_end: x + w - 1,
-            rotated: false,
-            machine_rows: Some(if rows.len() == 1 {
-                (top, bottom)
-            } else {
-                let y = top + i as i32 * pitch;
-                (y, y + h - 1)
-            }),
-            is_double_row: false,
-            used_free_routing: false,
-        });
+        let y = top + i as i32 * pitch;
+        record(a, b, x, y, if rows.len() == 1 { bottom } else { y + h - 1 });
     }
     Ok((end, bottom))
 }
 
+fn machine(
+    a: &mut Assembly,
+    b: &BranchSpec,
+    parts: &Parts<'_>,
+    x: i32,
+    y: i32,
+    dir: Direction,
+) -> Result<()> {
+    let (w, h) = b.footprint;
+    let furnace = parts.ports.is_furnace(&b.machine).ok_or("未知生产机器")?;
+    let inv = if furnace {
+        INVENTORY_FURNACE_MODULES
+    } else {
+        INVENTORY_ASSEMBLING_MACHINE_MODULES
+    };
+    let id = a
+        .grid
+        .place_rect(&b.machine, x, y, w, h, Some(dir), |e| {
+            e.quality = super::quality(&b.machine_quality);
+            if !furnace || !b.is_direct_drop {
+                e.recipe = Some(b.recipe.clone());
+                e.recipe_quality = super::quality(&b.recipe_quality);
+            }
+            e.items = build_module_insert_plans(&b.machine_modules, inv);
+        })
+        .map_err(|e| e.to_string())?;
+    a.machines.push((id, w, h));
+    Ok(())
+}
+
+fn record(a: &mut Assembly, b: &BranchSpec, x: i32, top: i32, bottom: i32) {
+    let (w, _) = b.footprint;
+    let mut branch = b.clone();
+    branch.index = a.plan.branches.len();
+    a.plan.branches.push(branch);
+    a.report.branch_layouts.push(BranchLayoutSummary {
+        recipe: b.recipe.clone(),
+        machine: b.machine.clone(),
+        machine_count: b.machine_count,
+        exact_machines: b.exact_machines,
+        beacon_count: 0,
+        x_start: x,
+        x_end: x + w - 1,
+        rotated: false,
+        machine_rows: Some((top, bottom)),
+        is_double_row: false,
+        used_free_routing: false,
+    });
+}
 fn layout(
     base: &BusPlan,
-    store: &PrototypeStore,
     parts: &Parts<'_>,
     pad: i32,
     minimum: usize,
     compact: bool,
     strategy: Option<cluster::Strategy>,
 ) -> Result<Candidate> {
-    let (blocks, mut links) = split(base, parts, store)?;
+    let (blocks, mut links) = split(base, parts)?;
     if blocks.len() > 64 || links.edges.len() > 128 {
         return Err("超过拼接搜索预算".into());
     }
@@ -729,7 +759,11 @@ fn layout(
         for e in links.edges.values_mut() {
             e.interleaved = true;
         }
-        cluster::group(blocks, &links, parts, style)?
+        if let cluster::Strategy::Distributed(mode) = style {
+            local::group(blocks, &links, parts, base, mode)?
+        } else {
+            cluster::group(blocks, &links, parts, style)?
+        }
     } else {
         blocks
     };
@@ -752,7 +786,12 @@ fn layout(
                             .chain(&block.branch.item_outputs)
                             .any(|p| p.0 == *k)
                     };
-                    if has(&key) && has(item) {
+                    if has(&key) && has(item)
+                        || block
+                            .local
+                            .as_ref()
+                            .is_some_and(|b| b.shared_output(&key, item))
+                    {
                         used.insert(y + 1);
                         used.insert(y - 1);
                         break;
@@ -764,6 +803,38 @@ fn layout(
             placed.push((key, y));
         }
         links.bottom = links.edges.values().map(|e| e.y).max().unwrap_or_default() + 2;
+    }
+    // Put the last product next to the machines. A straight outlet
+    // away from the crowded sorting lanes leaves room for a pacing
+    // circuit and makes the dedicated take-away belt shorter.
+    if let Some(cluster::Strategy::Distributed(_)) = strategy
+        && let [(key, _)] = base.target_outputs.as_slice()
+        && let Some(last) = blocks.last()
+        && !last.branch.is_direct_drop
+        && last.branch.item_outputs.len() == 1
+        && last.branch.item_outputs[0].0 == *key
+        && links.index(key, 0).taps == 0
+        && blocks
+            .iter()
+            .any(|block| block.local.as_ref().is_some_and(|bank| bank.is_paired()))
+    {
+        links.get(key, 0).y = links.bottom;
+        // Long approaches on the two sides of a fork can absorb many
+        // minutes of a scarce intermediate before the larger tap sees it.
+        // Give the last free shortcut to the busiest internal fork.
+        if let Some((item, _)) = base
+            .branches
+            .iter()
+            .filter(|b| !b.is_direct_drop)
+            .flat_map(|b| b.item_outputs.iter())
+            .filter(|(k, _)| {
+                let e = links.index(k, 0);
+                e.taps > 1 && e.imports == 0. && e.exports.is_none()
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            links.get(item, 0).y = links.bottom - 1;
+        }
     }
     let mut plan = base.clone();
     plan.branches.clear();
@@ -837,7 +908,18 @@ fn layout(
             height = height.max(bottom + 1);
         }
     }
-    let width = x.max(3);
+    // A tunnel may span the last occupied column, but the boundary
+    // itself must be a normal straight belt, never an underground exit.
+    let mut width = x.max(3);
+    if strategy.is_some() {
+        for e in links.edges.values().filter(|e| e.exports.is_some()) {
+            for col in x - 2..x {
+                if !a.grid.belt_tile_is_free(col, e.y) {
+                    width = width.max(col + 3);
+                }
+            }
+        }
+    }
     height += if wet { 3 } else { 0 };
     if i64::from(height) * i64::from(width) > super::MAX_AREA {
         return Err("占地超限".into());
@@ -845,6 +927,41 @@ fn layout(
     let mut ends: Vec<_> = links.edges.into_iter().collect();
     ends.sort_by_key(|(_, e)| e.y);
     for ((k, _), e) in ends {
+        // Input priority alone works per belt side. A saturated import
+        // can still fill the other half, preventing the co-product from
+        // draining. Read beyond the splitter, on a separate belt segment.
+        // Whole-belt readers include the dead end beyond the final
+        // pickup arm. Reserve both lanes of that tail before setting
+        // a low-stock threshold, especially on tall machines.
+        for x in e.supplements {
+            let tail = a
+                .plan
+                .branches
+                .iter()
+                .filter(|b| b.item_inputs.iter().any(|p| p.0 == k))
+                .map(|b| b.footprint.1.saturating_sub(1) as u32)
+                .max()
+                .unwrap_or(0);
+            if let (Some(gate), Some(reader)) =
+                (a.grid.entity_at(x - 1, e.y), a.grid.entity_at(x + 1, e.y))
+                && gate.name == s.belt_name
+                && reader.name == s.belt_name
+                && gate.direction == Some(East.as_u8())
+                && reader.direction == Some(East.as_u8())
+            {
+                a.report
+                    .metered_inputs
+                    .push(crate::layout::freshness::MeteredFeed {
+                        item: k.clone(),
+                        gate: gate.entity_number,
+                        readers: vec![reader.entity_number],
+                        output_arm: None,
+                        outlet: None,
+                        limit: 8 * tail * parts.options.belt_stack_size.max(1)
+                            + ((e.imports * 2.).ceil() as u32).max(4),
+                    });
+            }
+        }
         if e.imports > 0. {
             a.terminal(&k, e.imports, false, width, e.y);
         }
@@ -907,6 +1024,12 @@ fn layout(
         }
     }
     let mut c = a.complete(minimum, parts.options, width, height)?;
+    crate::layout::fluid_control::attach_imports(
+        &mut c.blueprint,
+        &mut c.layout,
+        &c.plan,
+        parts.ports,
+    )?;
     if !c.layout.metered_inputs.is_empty() {
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
@@ -916,7 +1039,7 @@ fn layout(
             parts.options,
         );
     }
-    share::protect(&mut c, parts)?;
+    share::protect(&mut c, parts);
     crate::layout::pace::attach(
         &mut c.blueprint,
         &mut c.layout,
@@ -1017,13 +1140,13 @@ pub(super) fn search(
             .iter()
             .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
         for (style, pad) in cluster::strategies(wet) {
-            let r = layout(&data.plan, store, parts, pad, minimum, true, Some(style));
+            let r = layout(&data.plan, parts, pad, minimum, true, Some(style));
             consider(r);
         }
     }
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
-            let r = layout(&data.plan, store, parts, pad, minimum, compact, None);
+            let r = layout(&data.plan, parts, pad, minimum, compact, None);
             let old = bound.get();
             let skip = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
             consider(r);

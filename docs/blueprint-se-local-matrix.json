@@ -1,0 +1,51 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "radar",
+      "substation",
+      "medium-electric-pole",
+      "small-electric-pole",
+      "se-core-fragment-se-cryonite",
+      "se-core-fragment-se-vitamelange",
+      "se-core-fragment-se-holmium-ore",
+      "plastic-bar",
+      "copper-plate",
+      "glass",
+      "sulfur",
+      "se-vulcanite-block"
+    ],
+    "free_fluids": { "water": [15, 15], "lubricant": [25, 25], "steam": [165, 165], "heavy-oil": [25, 25] },
+    "machine_preferences": ["se-recycling-facility", "se-pulveriser", "assembling-machine-2", "chemical-plant", "electric-furnace"],
+    "demands": [
+      { "id": "sl01_gear", "targets": { "iron-gear-wheel": 0.5, "electric-motor": 0.2 } },
+      { "id": "sl02_data", "targets": { "se-data-storage-substrate": 0.12, "electronic-circuit": 0.192 } },
+      { "id": "sl03_twin", "targets": { "iron-gear-wheel": 0.75, "stone-tablet": 1.2, "electric-motor": 0.3 } },
+      { "id": "sl04_fork", "targets": { "se-data-storage-substrate": 0.12, "stone-tablet": 0.384, "electric-motor": 0.096 } },
+      { "id": "sl05_science_shielding", "targets": { "automation-science-pack": 0.3, "se-heat-shielding": 0.024 } },
+      { "id": "sl06_data_shielding", "targets": { "se-data-storage-substrate": 0.125, "se-heat-shielding": 0.02 } },
+      { "id": "sl07_engine_data", "targets": { "electric-engine-unit": 0.06, "se-data-storage-substrate": 0.15 } },
+      { "id": "sl08_solar", "targets": { "solar-panel": 0.04, "electric-motor": 0.3 } },
+      { "id": "sl09_motor", "targets": { "motor": 0.25, "electronic-circuit": 0.3 } },
+      { "id": "sl10_inserter", "targets": { "inserter": 0.15, "electronic-circuit": 0.3 } },
+      { "id": "sl11_belts", "targets": { "underground-belt": 0.08, "transport-belt": 0.2 } },
+      { "id": "sl12_pump", "targets": { "pump": 0.075, "electronic-circuit": 0.3 } },
+      { "id": "sl13_lamp", "targets": { "small-lamp": 0.2, "stone-brick": 0.1 } },
+      { "id": "sl14_fork_lamp", "targets": { "iron-stick": 1.1, "small-lamp": 0.2, "stone-tablet": 0.6 } },
+      { "id": "sl15_holmium_testing", "targets": { "se-holmium-ore-crushed": 0.75, "se-material-testing-pack": 0.1, "electronic-circuit": 0.04 } },
+      { "id": "sl16_vita_testing", "targets": { "se-vitamelange-nugget": 1.1, "se-material-testing-pack": 0.1, "electronic-circuit": 0.04 } },
+      { "id": "sl17_tablets", "targets": { "se-holmium-ore-crushed": 0.8, "stone-tablet": 0.4 } },
+      { "id": "sl18_wood", "targets": { "se-vitamelange-nugget": 1.2, "wooden-chest": 0.02 } },
+      { "id": "sl19_stone_furnace", "targets": { "se-vitamelange-nugget": 1.2, "se-holmium-ore-crushed": 0.8, "stone-furnace": 0.04 } },
+      { "id": "sl20_bloom", "targets": { "se-vitamelange-bloom": 0.3, "wood": 0.03 } },
+      { "id": "sl21_bloom_furnace", "targets": { "se-holmium-ore-crushed": 1.2, "se-vitamelange-bloom": 0.22, "stone-furnace": 0.05 } },
+      { "id": "sl22_triple_ores", "targets": { "se-holmium-ore-crushed": 0.45, "se-cryonite-powder": 0.9, "se-vitamelange-bloom": 0.26 } },
+      { "id": "sl23_crystal", "targets": { "se-cryonite-powder": 0.8, "se-vitamelange-bloom": 0.18, "se-cryonite-crystal": 0.15 } },
+      { "id": "sl24_rod", "targets": { "se-cryonite-rod": 0.05, "se-vitamelange-bloom": 0.08 } }
+    ]
+  }
+}

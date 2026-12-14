@@ -35,7 +35,7 @@ fn schedule(rate: f64, lane: f64) -> Option<(u32, u32)> {
     }
     for open in 1..=24 {
         let period = (f64::from(open) * lane / rate).round();
-        if period > 2400. {
+        if period > 2400. * f64::from(open) {
             break;
         }
         if (rate * period - f64::from(open) * lane).abs() <= 1e-8 {
@@ -43,6 +43,13 @@ fn schedule(rate: f64, lane: f64) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+// When a long rational period would lead to a burst, advance by
+// the numerator instead. Exactly one two-tick pulse per wrap keeps
+// the same duty cycle and limits the gap between releases.
+fn clock_step(open: u32, cycle: u32) -> u32 {
+    if cycle > 4800 { open / 2 } else { 1 }
 }
 
 fn clock(op: &str, operand: u32) -> Value {
@@ -94,7 +101,7 @@ impl PacedOutput {
             || schedule(self.rate_per_sec, lane) != Some((self.open_ticks, self.cycle_ticks))
             || !(export
                 || recovery_tap(bp, layout, plan, options, &self.item).is_some_and(|tap| {
-                    tap.gate == Some(tile(gate)) && (tap.rate - self.rate_per_sec).abs() < 1e-7
+                    tap.gates.contains(&tile(gate)) && (tap.rate - self.rate_per_sec).abs() < 1e-7
                 }))
         {
             return false;
@@ -107,7 +114,12 @@ impl PacedOutput {
                     && e.control_behavior.as_ref() == Some(&clock(op, n))
             })
         };
-        if !valid(self.increment, "+", 1) || !valid(self.remainder, "%", self.cycle_ticks / 2) {
+        if !valid(
+            self.increment,
+            "+",
+            clock_step(self.open_ticks, self.cycle_ticks),
+        ) || !valid(self.remainder, "%", self.cycle_ticks / 2)
+        {
             return false;
         }
         let canonical = |[a, p, b, q]: [u32; 4]| {
@@ -261,11 +273,13 @@ fn gate_tile(lane: &super::BusLaneSummary, plan: &BusPlan) -> (i32, i32) {
 
 pub(crate) struct RecoveryTap {
     pub splitter: usize,
-    pub gate: Option<(i32, i32)>,
+    pub gates: Vec<(i32, i32)>,
+    pub direct: bool,
     pub rate: f64,
 }
 
-/// Only a single sorted direct-drop source supplies a known unstacked lane.
+/// A sorted drop or a filtered unstacked output feeds a dedicated lane.
+/// Other materials in the consumer may use separate input lanes.
 /// Match the last eastbound tap of the requested product to its sole consumer.
 /// Never time the mixed chute itself or a relief outlet.
 pub(crate) fn recovery_tap(
@@ -288,17 +302,14 @@ pub(crate) fn recovery_tap(
         .iter()
         .filter(|b| b.item_inputs.iter().any(|p| p.0 == item));
     let consumer = consumers.next()?;
-    let [(_, rate)] = consumer.item_inputs.as_slice() else {
-        return None;
-    };
+    let (_, rate) = consumer.item_inputs.iter().find(|p| p.0 == item)?;
     let mut sources = plan
         .branches
         .iter()
         .filter(|b| b.item_outputs.iter().any(|p| p.0 == item));
     let source = sources.next()?;
-    if !consumer.is_direct_drop
-        || consumers.next().is_some()
-        || !source.is_direct_drop
+    if consumers.next().is_some()
+        || (!source.is_direct_drop && options.belt_stack_size > 1)
         || source.item_outputs.len() < 2
         || sources.next().is_some()
         || plan.external_items.iter().any(|p| p.0 == item)
@@ -318,23 +329,35 @@ pub(crate) fn recovery_tap(
             && e.filter.is_none()
             && e.output_priority.as_deref() == Some("right")
             && y == lane.y + 1
-            && (2..=3).contains(&(row.x_start - x - 1))
+            && (2..=4).contains(&(row.x_start - x - 1))
     })?;
     let x = tile(&bp.entities[splitter]).0 + 1;
     // Timing a corner depends on which side of the belt carries the item.
     // Use a straight tile before the first pickup instead.
-    let gate = (x, lane.y + 2);
-    let straight = gate.1 < row.machine_rows?.0
-        && (1..=2).all(|dy| {
-            bp.entities.iter().any(|e| {
-                e.name == belt.belt_name
-                    && tile(e) == (x, lane.y + dy)
-                    && e.direction == Some(Direction::South.as_u8())
-            })
-        });
+    let mut gates = vec![];
+    // Prefer the splitter end. The factory end can reach a free slot
+    // near the machine when the sorting field has no space for a clock.
+    for y in lane.y + 1..row.machine_rows?.0 {
+        if !bp.entities.iter().any(|e| {
+            e.name == belt.belt_name
+                && tile(e) == (x, y)
+                && e.direction == Some(Direction::South.as_u8())
+        }) {
+            break;
+        }
+        if y >= lane.y + 2 {
+            gates.push((x, y));
+        }
+    }
+    if gates.len() > 2 {
+        let last = gates.pop()?;
+        gates.truncate(1);
+        gates.push(last);
+    }
     Some(RecoveryTap {
         splitter,
-        gate: straight.then_some(gate),
+        gates,
+        direct: source.is_direct_drop,
         rate: *rate,
     })
 }
@@ -595,7 +618,7 @@ pub(crate) fn install(
         .checked_add(1)?;
     let increment = patch
         .place_rect(CLOCK, x, y, 2, 1, Some(Direction::East), |e| {
-            e.control_behavior = Some(clock("+", 1))
+            e.control_behavior = Some(clock("+", clock_step(open_ticks, cycle_ticks)))
         })
         .ok()?;
     let remainder = patch
@@ -636,13 +659,25 @@ mod tests {
     use super::schedule;
 
     #[test]
-    fn short_exact_periods_only() {
+    fn exact_duty_cycles_with_bounded_waits() {
         assert_eq!(schedule(1., 30.), Some((2, 60)));
         assert_eq!(schedule(2., 30.), Some((2, 30)));
         assert_eq!(schedule(0.75, 22.5), Some((2, 60)));
         assert_eq!(schedule(0.9, 30.), Some((6, 200)));
         assert_eq!(schedule(1., 7.5), Some((4, 30)));
         assert_eq!(schedule(0.19, 22.5), Some((38, 4500)));
+        let (open, cycle) = schedule(4. / 75., 22.5).unwrap();
+        assert_eq!((open, cycle), (16, 6750));
+        let step = super::clock_step(open, cycle);
+        let pulses: Vec<_> = (0..cycle / 2)
+            .filter(|i| i * step % (cycle / 2) < open / 2)
+            .collect();
+        assert_eq!(pulses.len(), 8);
+        assert!(
+            pulses
+                .windows(2)
+                .all(|p| (421..=422).contains(&(p[1] - p[0])))
+        );
         for f in [0., f64::NAN, -0.1, 0.001, 2.333_456, 29.] {
             assert_eq!(schedule(f, 30.), None);
         }

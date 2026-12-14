@@ -225,9 +225,6 @@ pub(super) fn extract(
         let direct = catalog::is_direct_drop_machine(store, machine);
         let catalysts = meta.recipe_catalysts(recipe).to_vec();
         if !matches!(entity.type_.as_str(), "assembling-machine" | "furnace")
-            // Automatic recipe selection and inventory slots for direct drops
-            // are currently modelled for furnaces only.
-            || (direct && entity.type_ != "furnace")
             || (catalog::is_electric_entity(store, machine) != Some(true) && row.flows.len() <= 2)
             || rm.module_config.beacons.iter().any(|b| b.count > 0)
         {

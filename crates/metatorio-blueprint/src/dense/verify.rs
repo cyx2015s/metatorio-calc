@@ -98,7 +98,9 @@ pub(super) fn audit(
     let chute_items: std::collections::HashSet<_> = plan
         .branches
         .iter()
-        .filter(|b| b.is_direct_drop)
+        // A filtered multi-output face can unload several products to
+        // the same unstacked belt. Each arm still has its own channel.
+        .filter(|b| b.is_direct_drop || b.item_outputs.len() > 1 && options.belt_stack_size == 1)
         .flat_map(|b| b.item_outputs.iter().map(|(item, _)| item.as_str()))
         .collect();
     let shared = chute_items.len() > 1;
