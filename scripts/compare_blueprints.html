@@ -17,7 +17,7 @@ h2 { font-size:19px; overflow-wrap:anywhere }
 h3 { font-size:17px }
 a { color:var(--teal) }
 .small,small { color:var(--muted); font-size:13px }
-button,input { color:inherit; background:white; border:1px solid #c6d2d6; border-radius:7px; padding:6px 11px; font:inherit }
+button,input,select { color:inherit; background:white; border:1px solid #c6d2d6; border-radius:7px; padding:6px 11px; font:inherit }
 button { cursor:pointer; font-weight:600 }
 button:hover,button[aria-pressed="true"],button:focus-visible { background:#e2f3f0; border-color:var(--teal); color:var(--teal) }
 button:disabled { opacity:.45; cursor:auto }
@@ -47,6 +47,9 @@ nav button span { margin-left:12px; opacity:.75; font-weight:400 }
 .legend { margin:11px 0 7px; font-size:12px; gap:8px 16px }
 .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; border:1px solid #18283526 }
 .legend .small { margin-left:auto; font-size:12px }
+#processes[hidden] { display:none }
+#process { max-width:100%; padding:4px 8px; font-size:13px }
+#recovery { overflow-wrap:anywhere }
 .plots { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch }
 .card { min-width:0; border:1px solid var(--line); background:white; border-radius:11px; overflow:hidden }
 .card .row { padding:10px 15px }
@@ -126,6 +129,10 @@ code { font-size:12px }
     </div>
   </div>
   <div class="legend" id="legend"></div>
+  <div class="legend" id="processes" hidden>
+    <select id="process" aria-label="工序间距，选择下游配方与来料"></select>
+    <span id="distance"></span>
+  </div>
   <div id="recovery"></div>
   <div class="plots"><article class="card" id="left"></article><article class="card" id="right"></article></div>
   <div class="card scroll" id="equipment"></div>
@@ -189,7 +196,7 @@ function choose(i) {
   index=0;
   compare(group.keys.length===3 ? "previous" : "bus","dense");
 }
-function compare(a,b) {
+function compare(a,b,keepFocus=false) {
   left=a;
   right=b;
   const triple=group.keys.length===3;
@@ -216,7 +223,7 @@ function compare(a,b) {
   if (o.free_output) settings += " · 关闭定速";
   if (m.length) settings += `　｜　共同通过的占地　${nameOf(left)} ${area(left).toLocaleString()} → ${nameOf(right)} ${area(right).toLocaleString()} 格`;
   $("conditions").textContent = settings;
-  show(index);
+  show(index,keepFocus);
 }
 function symbol([kind,label,w,h,d]) {
   const box = (gap,r,color) => `<rect x="${-w/2+gap}" y="${-h/2+gap}" width="${w-2*gap}" height="${h-2*gap}" rx="${r}" fill="${color}"/>`;
@@ -330,48 +337,89 @@ function panel(slot,key,r) {
     }
   };
 }
-function focusRecovery(){
-  const slots=["left","right"], row=group.rows[index];
-  const panels=[row[left].plot,row[right].plot];
-  const names=[...new Set(panels.flatMap(p=>p.secondary.map(e=>e[4])))].sort();
-  const color=name=>["#ffb152","#91e585","#a997ff","#ff769d","#4fd8f7"][names.indexOf(name)%5];
-  $("recovery").innerHTML='<div class="legend">'+names.map(n=>
-    `<span><i style="background:${color(n)}"></i>${esc(n)}</span>`).join("")+"</div>";
-  const boxes=panels.map(p=>{
-    const xs=p.secondary.flatMap(([x,,w])=>[x-w/2,x+w/2]);
-    const ys=p.secondary.flatMap(([,y,,h])=>[y-h/2,y+h/2]);
+let activeFocus="";
+const linkId = ([dest,kind,key])=>JSON.stringify([dest,kind,key]);
+function processOptions(panels, keepFocus) {
+  const options=new Map();
+  for(const link of panels.flatMap(p=>p?.links||[]))options.set(linkId(link),link);
+  const select=$("process");
+  select.replaceChildren(new Option("工序间距 · 选择下游与来料",""));
+  const titles=["多产物供料","多产物供料 · 下游直出","其他供料","其他供料 · 下游直出"];
+  const groups=titles.map(title=>Object.assign(document.createElement("optgroup"),{label:title}));
+  for(const [id,[dest,kind,key,,priority]] of [...options].sort(([a],[b])=>a.localeCompare(b))){
+    groups[priority].append(new Option(`${dest} ← ${key}${kind==="fluid"?"（流体）":""}`,id));
+  }
+  select.append(...groups.filter(g=>g.childElementCount));
+  $("processes").hidden=!options.size;
+  $("focus").hidden=!panels.every(p=>p?.secondary.length);
+  const available=activeFocus==="secondary"?!$("focus").hidden:options.has(activeFocus);
+  focusViews(keepFocus&&available?activeFocus:"");
+}
+// Sum of the horizontal and vertical gaps between machine footprints.
+// A touching pair has zero gap. No belt route or actual supplier is inferred.
+function proximity(p, id) {
+  const link=p?.links.find(l=>linkId(l)===id);
+  if(!link)return {marks:[],text:p?"无此关联":"无布局"};
+  const [dest,,,sources]=link;
+  if(![dest,...sources].every(n=>Array.isArray(p.sites[n])))return {marks:[],text:"机器位置未确认"};
+  const src=sources.flatMap(n=>p.sites[n]), dst=p.sites[dest];
+  const gaps=dst.map(([x,y,w,h])=>Math.min(...src.map(([a,b,u,v])=>
+    Math.max(0,Math.abs(x-a)-(w+u)/2)+Math.max(0,Math.abs(y-b)-(h+v)/2))));
+  const avg=gaps.reduce((s,n)=>s+n,0)/gaps.length;
+  const lo=Math.min(...gaps), hi=Math.max(...gaps);
+  const range=lo<hi?`（${lo}–${hi}）`:"";
+  return {
+    marks:[...src.map(r=>[...r,"up"]),...dst.map(r=>[...r,"down"])],
+    text:`${dst.length} 台 · 平均 <b>${fmt(avg)} 格</b>${range}`,sources
+  };
+}
+function focusViews(mode){
+  activeFocus=mode;
+  const row=group.rows[index], panels=[row[left].plot,row[right].plot];
+  const legend=(c,name)=>`<span><i style="background:${c}"></i>${esc(name)}</span>`;
+  let marks=[[],[]], color, note="";
+  $("process").value=mode==="secondary"?"":mode;
+  $("distance").textContent="";
+  if(mode==="secondary"){
+    marks=panels.map(p=>p.secondary);
+    const names=[...new Set(marks.flat().map(e=>e[4]))].sort();
+    color=n=>["#ffb152","#91e585","#a997ff","#ff769d","#4fd8f7"][names.indexOf(n)%5];
+    note=names.map(n=>legend(color(n),n)).join("");
+  }else if(mode){
+    const details=panels.map(p=>proximity(p,mode));
+    marks=details.map(d=>d.marks);
+    color=n=>n==="up"?"#ffbf58":"#ff7ca6";
+    $("distance").innerHTML=details.map((d,i)=>caption([left,right][i])+"　"+d.text).join("　→　");
+    const suppliers=details.map(d=>d.sources?.join("、")||"—");
+    note=legend(color("up"),"候选上游 · "+[...new Set(suppliers)].join(" → "))+legend(color("down"),"所选下游")
+      +'<span class="small">按计划物料配对。每台下游取最近上游的占地横、纵间隙之和，括号内为范围。未追踪实际物流路线。</span>';
+  }
+  $("recovery").innerHTML=note?`<div class="legend">${note}</div>`:"";
+  const boxes=marks.map(rects=>{
+    if(!rects.length)return null;
+    const xs=rects.flatMap(([x,,w])=>[x-w/2,x+w/2]);
+    const ys=rects.flatMap(([,y,,h])=>[y-h/2,y+h/2]);
     return {x:(Math.min(...xs)+Math.max(...xs))/2,y:(Math.min(...ys)+Math.max(...ys))/2,
       w:Math.max(...xs)-Math.min(...xs)+12,h:Math.max(...ys)-Math.min(...ys)+10};
   });
   cameras.clear();
-  slots.forEach((slot,i)=>{
-    const svg=$(slot).querySelector("svg"), p=panels[i];
+  panels.forEach((p,i)=>{
+    if(!p)return;
+    const svg=$(i?"right":"left").querySelector("svg");
     svg.querySelector(".highlight")?.remove();
-    const rects=p.secondary.map(([x,y,w,h,n])=>
-      `<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx=".2" stroke="${color(n)}" stroke-width=".24" fill="${color(n)}" fill-opacity=".48"/>`);
-    svg.insertAdjacentHTML("beforeend",`<g class="highlight" pointer-events="none">${rects.join("")}</g>`);
-    const scale=$("lock").checked?boxes:[boxes[i]];
-    const w=Math.max(...scale.map(b=>b.w)), h=Math.max(...scale.map(b=>b.h));
-    const full=$("lock").checked?panels:[p];
+    if(marks[i].length){
+      const rects=marks[i].map(([x,y,w,h,n])=>
+        `<rect x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}" rx=".2" stroke="${color(n)}" stroke-width=".24" fill="${color(n)}" fill-opacity=".68"/>`);
+      svg.insertAdjacentHTML("beforeend",`<g class="highlight" pointer-events="none">${rects.join("")}</g>`);
+    }
+    const full=$("lock").checked?panels.filter(Boolean):[p];
     const fw=Math.max(...full.map(b=>b.w))*1.09, fh=Math.max(...full.map(b=>b.h))*1.09;
+    const scale=$("lock").checked?boxes.filter((_,j)=>panels[j]):[boxes[i]];
+    if(!scale.every(Boolean))return camera(svg,p,fw,fh);
+    const w=Math.max(...scale.map(b=>b.w)), h=Math.max(...scale.map(b=>b.h));
     const fit=(a,b)=>Math.max(a/svg.clientWidth,b/svg.clientHeight);
     camera(svg,p,fw,fh,boxes[i],Math.max(1,fit(fw,fh)/fit(w,h)));
   });
-}
-function resetViews(){
-  $("recovery").textContent="";
-  document.querySelectorAll(".highlight").forEach(n=>n.remove());
-  cameras.clear();
-  const row=group.rows[index];
-  const plots=[row[left].plot,row[right].plot].filter(Boolean);
-  $("focus").hidden=plots.length!==2||plots.some(p=>!p.secondary.length);
-  for(const [slot,key] of [["left",left],["right",right]]){
-    const p=row[key].plot;
-    if(!p)continue;
-    const scale=$("lock").checked?plots:[p];
-    const w=Math.max(...scale.map(d=>d.w)), h=Math.max(...scale.map(d=>d.h));
-    camera($(slot).querySelector("svg"),p,w*1.09,h*1.09);
-  }
 }
 function table(head, rows){
   return '<table><thead><tr>'+head.map(s=>"<th>"+s+"</th>").join("")+'</tr></thead><tbody>'+rows.join("")+"</tbody></table>";
@@ -435,7 +483,7 @@ function materials(row){
     return `<tr><td>${key[0]} · ${esc(key.slice(1))}</td>${cells(row[left])}${cells(row[right])}</tr>`;
   }));
 }
-function show(i) {
+function show(i,keepFocus=false) {
   const n=group.rows.length;
   index=(i+n)%n;
   const row=group.rows[index];
@@ -454,7 +502,7 @@ function show(i) {
   equipment(row);
   rates(row);
   materials(row);
-  resetViews();
+  processOptions([row[left].plot,row[right].plot],keepFocus);
   listing();
 }
 function listing(){
@@ -475,11 +523,13 @@ function listing(){
     rows.length?rows:['<tr><td colspan="8">没有匹配场景</td></tr>']);
 }
 $("groups").onclick=e=>{const b=e.target.closest("button");if(b)choose(+b.dataset.i)};
-$("views").onclick=e=>{const b=e.target.closest("button");if(b)compare(b.dataset.a,b.dataset.b)};
+$("views").onclick=e=>{const b=e.target.closest("button");if(b)compare(b.dataset.a,b.dataset.b,true)};
 $("prev").onclick=()=>show(index-1);
 $("next").onclick=()=>show(index+1);
-$("focus").onclick=focusRecovery;
-$("fit").onclick=$("lock").onchange=resetViews;
+$("focus").onclick=()=>focusViews("secondary");
+$("process").onchange=()=>focusViews($("process").value);
+$("fit").onclick=()=>focusViews("");
+$("lock").onchange=()=>focusViews(activeFocus);
 $("zin").onclick=()=>zoom(1.5);
 $("zout").onclick=()=>zoom(1/1.5);
 $("search").oninput=$("onlyFail").onchange=listing;

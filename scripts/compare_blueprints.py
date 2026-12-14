@@ -11,7 +11,7 @@ the CLI options, prototype dump, matrix and selection identical within a group.
 
 import argparse
 import base64
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -69,13 +69,10 @@ def symbol(entity, machines):
     kind, w, h = "other", 1, 1
     if name in machines:
         kind = "machine"
-        (w, h), direct, recipes = machines[name]
+        (w, h), direct = machines[name]
         # Branch footprints for chutes already include the eastward turn.
         if direct:
             w, h = h, w
-        recipe = entity.get("recipe") or (next(iter(recipes)) if len(recipes) == 1 else "")
-        if recipe:
-            label += " · " + recipe
     elif "splitter" in name:
         kind, w = "split", 2
     elif "underground-belt" in name:
@@ -102,6 +99,87 @@ def symbol(entity, machines):
     return kind, label, w, h, (entity.get("direction", 0) + turn) % 16
 
 
+def stage(branch):
+    quality = branch.get("recipe_quality") or "normal"
+    return branch["recipe"] + ("@" + quality if quality != "normal" else "")
+
+
+def resolve_machine(entity, w, h, recipes, samples, areas):
+    """Resolve unmarked furnaces by observed recipe or unambiguous tile bounds."""
+    name, pos = entity["name"], entity["position"]
+    quality = entity.get("quality") or "normal"
+    x, y = pos["x"], pos["y"]
+    observed = samples.get((name, x, y), set())
+    if entity.get("recipe"):
+        recipe = entity["recipe"]
+        if (not observed or observed == {recipe}) and stage(entity) in recipes.get((name, quality, recipe), ()):
+            return stage(entity)
+        return None
+    if not observed:
+        # Never take the first X match. Compacted rows can overlap in X,
+        # and legacy/folded layouts may lack reliable Y bounds.
+        observed = set()
+        for area in areas:
+            if area["machine"] != name or not area["x_start"] <= x < area["x_end"] + 1:
+                continue
+            rows = area.get("machine_rows")
+            if not rows:
+                return None
+            if (area["x_start"] <= x-w/2 and x+w/2 <= area["x_end"]+1
+                    and rows[0] <= y-h/2 and y+h/2 <= rows[1]+1):
+                observed.add(area["recipe"])
+    if len(observed) == 1:
+        choices = recipes.get((name, quality, next(iter(observed))), set())
+        if len(choices) == 1:
+            return next(iter(choices))
+    return None
+
+
+def process_links(branches, sites):
+    """Match potential suppliers by planned material, never by recipe naming."""
+    def flows(branch, side):
+        return {(kind, key) for kind in ("item", "fluid")
+                for key, rate in branch[kind + "_" + side] if rate > 0}
+
+    expected = Counter()
+    sources, consumers = defaultdict(set), defaultdict(set)
+    direct, multiple = set(), set()
+    signatures, ambiguous = {}, set()
+    for b in branches:
+        name = stage(b)
+        expected[name] += b["machine_count"]
+        inputs, products = flows(b, "inputs"), flows(b, "outputs")
+        # One recipe can be run by machines with different fuels or yields.
+        # Don't count every site as handling every material in that case.
+        if signatures.setdefault(name, (inputs, products)) != (inputs, products):
+            ambiguous.add(name)
+        if b["is_direct_drop"]:
+            direct.add(name)
+        for material in inputs:
+            consumers[material].add(name)
+        if len(products) > 1:
+            multiple.add(name)
+        for material in products:
+            sources[material].add(name)
+
+    # A missing machine can change the nearest neighbour on either side.
+    complete = {k: v for k, v in sites.items() if len(v) == expected[k] and k not in ambiguous}
+    links, secondary = [], set()
+    for material in sorted(consumers.keys() & sources.keys()):
+        for dest in sorted(consumers[material]):
+            upstream = sources[material] - {dest}
+            if not upstream:
+                continue
+            if dest in direct and material[0] == "item":
+                secondary.add(dest)
+            priority = (0 if multiple & upstream else 2) + int(dest in direct)
+            links.append([dest, *material, sorted(upstream), priority])
+    return {
+        "links": links, "sites": complete,
+        "secondary": [[*rect, k] for k in sorted(secondary) for rect in complete.get(k, [])],
+    }
+
+
 def geometry(directory, row):
     stem = row["slug"]
     encoded = (directory / (stem + ".clean.bp.txt")).read_bytes().strip()
@@ -114,48 +192,43 @@ def geometry(directory, row):
     check((x1-x0+1, y1-y0+1, width*height) == (width, height, row["clean_area"]),
           f"{stem} 布局与报告的包围盒不符")
     plan = read(directory / (stem + ".plan.json"))
-    machines = {}
+    machines, recipes = {}, defaultdict(set)
     for branch in plan["branches"]:
-        machines.setdefault(branch["machine"], (
-            branch["footprint"], branch["is_direct_drop"], set()
-        ))[2].add(branch["recipe"])
+        name = branch["machine"]
+        machines[name] = branch["footprint"], branch["is_direct_drop"]
+        recipes[name, branch["machine_quality"] or "normal", branch["recipe"]].add(stage(branch))
+    samples = defaultdict(set)
+    for d in (row.get("factorio") or {}).get("diagnostics", []):
+        if d.get("recipe") and d["recipe"] != d["machine"]:
+            name = d.get("blueprint_machine") or d["machine"]
+            samples[name, d["blueprint_x"], d["blueprint_y"]].add(d["recipe"])
+    areas = [] if row.get("folded") else layout["branch_layouts"]
 
     # Emit each SVG glyph only once per diagram. Half-tile coordinates keep
     # splitters and even-sized buildings aligned on the same grid as belts.
-    # Furnaces infer a recipe from the input. Resolve it only where a
-    # unique planned branch actually contains the physical machine.
-    produced = {key for b in plan["branches"] for key, _ in b["item_outputs"]}
-    secondary = {(b["machine"], b["recipe"]) for b in plan["branches"]
-                 if b["is_direct_drop"] and any(k in produced for k, _ in b["item_inputs"])}
-    focus = []
+    sites = defaultdict(list)
     marks = {}
     counts = Counter()
     occupied = 0
     for entity in bp["entities"]:
         pos = entity["position"]
-        name = entity["name"]
-        if name in machines and machines[name][1] and not entity.get("recipe"):
-            recipes = {b["recipe"] for b in layout["branch_layouts"]
-                       if b["machine"] == name and b.get("machine_rows")
-                       and b["x_start"] <= pos["x"] < b["x_end"] + 1
-                       and b["machine_rows"][0] <= pos["y"] < b["machine_rows"][1] + 1}
-            if len(recipes) == 1:
-                entity = {**entity, "recipe": recipes.pop()}
         glyph = symbol(entity, machines)
-        if (name, entity.get("recipe")) in secondary:
-            w, h = glyph[2:4]
-            if glyph[4] in (4, 12):
-                w, h = h, w
-            focus.append([pos["x"]-x0, pos["y"]-y0, w, h, entity["recipe"]])
         counts[glyph[0]] += 1
         if glyph[0] == "machine":
-            occupied += glyph[2] * glyph[3]
+            w, h = glyph[2:4]
+            occupied += w * h
+            if glyph[4] in (4, 12):
+                w, h = h, w
+            recipe = resolve_machine(entity, w, h, recipes, samples, areas)
+            if recipe:
+                sites[recipe].append([pos["x"]-x0, pos["y"]-y0, w, h])
+                glyph = (glyph[0], glyph[1] + " · " + recipe, *glyph[2:])
         marks.setdefault(glyph, []).extend((
             round(2 * (pos["x"] - x0)), round(2 * (pos["y"] - y0))
         ))
     return {
         "w": width, "h": height, "area": row["clean_area"], "occupied": occupied,
-        "counts": counts, "secondary": focus,
+        "counts": counts, **process_links(plan["branches"], sites),
         "marks": [[*glyph, points] for glyph, points in marks.items()],
         "machines": row["total_machines"], "entities": row["clean_entities"],
         "poles": row["clean_poles"], "hash": row["layout_hash"], "code": encoded.decode("ascii"),
