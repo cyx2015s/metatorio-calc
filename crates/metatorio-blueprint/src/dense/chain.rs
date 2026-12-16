@@ -45,7 +45,9 @@ struct Edge {
 #[derive(Default, Clone)]
 struct Links {
     stream: network::Stream,
+    tight: bool,
     paired: BTreeSet<(String, usize)>,
+    taps: Vec<crate::layout::quota::Tap>,
     edges: BTreeMap<(String, usize), Edge>,
     bottom: i32,
 }
@@ -57,6 +59,35 @@ impl Links {
     fn get(&mut self, key: &str, lane: usize) -> &mut Edge {
         let key = self.stream.leader(key);
         self.edges.get_mut(&(key.to_owned(), lane)).unwrap()
+    }
+    // Record the actual fork, before the next bank consumes the remainder.
+    // This works for rotated service faces and non-adjacent consumers alike.
+    fn supply(
+        &mut self,
+        a: &mut Assembly,
+        s: &BeltSpec,
+        block: &Block,
+        key: &str,
+        x: i32,
+        end: i32,
+    ) -> Result<()> {
+        let edge = self.get(key, block.lane(key));
+        take(&mut a.grid, s, edge, x, end, key)?;
+        if !block.channels.is_empty() && edge.taps > 0 && edge.imports == 0. {
+            let y = edge.y + 1;
+            if let Some(e) = a.grid.entity_at(x - 1, y)
+                && e.name == s.splitter_name
+            {
+                self.taps.push(crate::layout::quota::Tap {
+                    branch: a.plan.branches.len(),
+                    item: key.to_owned(),
+                    x,
+                    y,
+                    splitter: e.entity_number,
+                });
+            }
+        }
+        Ok(())
     }
     fn allocate(&mut self, key: &str, lane: usize, import: f64) {
         self.edges.entry((key.into(), lane)).or_insert_with(|| {
@@ -390,7 +421,15 @@ fn take_segment(
         return network::tap(g, s, edge, x, end, key);
     }
     let y = edge.y;
-    if edge.taps == 0 && edge.exports.is_none() {
+    let last = edge.taps == 0 && edge.exports.is_none();
+    let turn = y + i32::from(!last);
+    // A splitter feeds both lanes into an ordinary corner. Feeding the
+    // side of a perpendicular underground entrance instead loses a lane.
+    // Leave the second tile free so run() cannot start with a tunnel.
+    if edge.imports > 0. && turn < end && !g.belt_tile_is_free(x, turn + 1) {
+        return Err(format!("{key} 的转角不能从侧面进入地下带"));
+    }
+    if last {
         run(g, s, (from, y), x - 1, East)?;
         edge.from = None;
         run(g, s, (x, y), end, South)?;
@@ -571,7 +610,19 @@ impl Face<'_> {
             let (arm, count) = parts
                 .hands(reach, out, key, load)
                 .ok_or_else(|| format!("{key} 缺少合适的机械臂"))?;
-            let hand = parts.hand_limit(arm, out, count, load);
+            let hand = if !out
+                && parts.ports.spoil_ticks(key).is_some()
+                && parts
+                    .ports
+                    .arm_rate_with_limit(arm, parts.options.tech_bonuses, Some(1))
+                    * f64::from(count)
+                    + EPS
+                    >= load
+            {
+                Some(1)
+            } else {
+                parts.hand_limit(arm, out, count, load)
+            };
             let side = if right ^ out { East } else { West };
             let filter = out && b.item_outputs.len() > 1;
             if filter && !parts.ports.can_filter(arm) {
@@ -656,6 +707,16 @@ fn place(
         let e = links.index(p.0, block.lane(p.0));
         (e.join.is_some(), e.y)
     });
+    // A third reach crosses the innermost belt underground. Use the next
+    // belt for a slow perishable so its last two tiles can carry a sensor.
+    if inputs.len() >= 3
+        && parts.ports.spoil_ticks(inputs[0].0).is_some()
+        && parts
+            .hands(2, false, inputs[0].0, inputs[0].1 / b.machine_count as f64)
+            .is_some()
+    {
+        inputs.swap(0, 1);
+    }
     if let [(key, _, _)] = inputs.as_slice()
         && links.index(key, block.lane(key)).join == Some(network::Join::Hand)
     {
@@ -733,7 +794,12 @@ fn place(
         left.arms(a, parts, b, (x, y), false, dir)?;
         right.arms(a, parts, b, (x, y), true, dir)?;
     }
-    for (i, &(key, _, _)) in left.legs.iter().enumerate().rev() {
+    let mut feeds: Vec<_> = left.legs.iter().enumerate().rev().collect();
+    feeds.sort_by_key(|(_, (key, _, _))| {
+        let edge = links.index(key, block.lane(key));
+        edge.near && edge.taps == 1 && parts.ports.spoil_ticks(key).is_some()
+    });
+    for (i, &(key, _, _)) in feeds {
         let e = links.get(key, block.lane(key));
         if e.join == Some(network::Join::Column) {
             let col = x - 2 - i as i32;
@@ -745,14 +811,33 @@ fn place(
             a.grid.reserve_unused_outlet(col, top + 2);
             continue;
         }
-        take(
-            &mut a.grid,
-            s,
-            links.get(key, block.lane(key)),
-            x - 2 - i as i32,
-            bottom,
-            key,
-        )?;
+        let col = x - 2 - i as i32;
+        links.supply(a, s, block, key, col, bottom)?;
+        // Whole-belt stock alone does not prevent the end inserter from
+        // repeatedly taking newer arrivals while the front stack ages.
+        if parts.ports.spoil_ticks(key).is_some()
+            && b.machine_count > 1
+            && let Some(gate) = a.grid.entity_at(col, bottom - 1)
+            && let Some(reader) = a.grid.entity_at(col, bottom)
+            && gate.name == s.belt_name
+            && reader.name == s.belt_name
+            && a.grid.entity_at(x - 1, bottom).is_some_and(|arm| {
+                arm.override_stack_size == Some(1)
+                    && parts.ports.inserter_reach(&arm.name) == Some(x - 1 - col)
+            })
+        {
+            a.report
+                .metered_inputs
+                .push(crate::layout::freshness::MeteredFeed {
+                    terminal: true,
+                    item: key.to_owned(),
+                    gate: gate.entity_number,
+                    readers: vec![reader.entity_number],
+                    limit: 1,
+                    output_arm: None,
+                    outlet: None,
+                });
+        }
     }
     let mut end = x + w;
     if b.is_direct_drop {
@@ -790,7 +875,7 @@ fn place(
                 }
                 end = end.max(edge.from.unwrap() + 1);
             } else {
-                take(&mut a.grid, s, edge, col, bottom, key)?;
+                links.supply(a, s, block, key, col, bottom)?;
                 end = col + 1;
             }
         }
@@ -895,8 +980,9 @@ fn layout(
     minimum: usize,
     compact: bool,
     strategy: Option<cluster::Strategy>,
+    skeleton: &(Vec<Block>, Links),
 ) -> Result<Candidate> {
-    let (blocks, mut links) = split(base, parts)?;
+    let (blocks, mut links) = skeleton.clone();
     let multiple = banks::needed(base, parts);
     if multiple && strategy.is_some() {
         return Err("独立带道需要按工序布置".into());
@@ -1076,12 +1162,13 @@ fn layout(
             if pipes && pad >= 3 {
                 x += pad - 1;
             }
+            let x0 = banks::slot(&mut a, &links, &cell, block, x, top, pad);
             let (end, bottom) = place(
                 &mut a,
                 &mut links,
                 &cell,
                 block,
-                x,
+                x0,
                 top,
                 compact && !wet,
                 pad,
@@ -1158,6 +1245,7 @@ fn layout(
                 a.report
                     .metered_inputs
                     .push(crate::layout::freshness::MeteredFeed {
+                        terminal: false,
                         item: k.clone(),
                         gate: gate.entity_number,
                         readers: vec![reader.entity_number],
@@ -1216,6 +1304,7 @@ fn layout(
                     && tile.name == s.belt_name
                 {
                     a.report.metered_inputs.push(MeteredFeed {
+                        terminal: false,
                         item: item.into(),
                         gate: arm.entity_number,
                         readers: vec![tile.entity_number],
@@ -1229,6 +1318,7 @@ fn layout(
     }
     if multiple && base.target_outputs.len() > 1 {
         crate::layout::quota::place_banks(
+            &links.taps,
             &mut a.grid,
             &mut a.report,
             &a.plan,
@@ -1391,20 +1481,53 @@ pub(super) fn search(
     if !structured {
         return;
     }
-    if cluster::eligible(&data.plan) && !banks::needed(&data.plan, parts) {
+    let skeleton = match split(&data.plan, parts) {
+        Ok(v) => v,
+        Err(e) => return consider(Err(e)),
+    };
+    if banks::needed(&data.plan, parts) {
+        let mut local = skeleton.clone();
+        let remote = parts.options.belt_stack_size <= 1;
+        banks::order(&mut local.0, &local.1, remote);
+        if remote {
+            for e in local.1.edges.values_mut() {
+                e.near = e.imports > 0.;
+            }
+        }
+        'ordered: for tight in [true, false] {
+            local.1.tight = tight;
+            for pad in 0..=5 {
+                let r = layout(&data.plan, parts, pad, minimum, true, None, &local);
+                let bound_before = bound.get();
+                let done = r.as_ref().is_ok_and(|c| c.layout.area() >= bound_before);
+                consider(r);
+                if done || bound.get() < bound_before {
+                    break 'ordered;
+                }
+            }
+        }
+    } else if cluster::eligible(&data.plan) {
         let wet = data
             .plan
             .branches
             .iter()
             .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
         for (style, pad) in cluster::strategies(wet) {
-            let r = layout(&data.plan, parts, pad, minimum, true, Some(style));
+            let r = layout(
+                &data.plan,
+                parts,
+                pad,
+                minimum,
+                true,
+                Some(style),
+                &skeleton,
+            );
             consider(r);
         }
     }
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
-            let r = layout(&data.plan, parts, pad, minimum, compact, None);
+            let r = layout(&data.plan, parts, pad, minimum, compact, None, &skeleton);
             let old = bound.get();
             let skip = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
             consider(r);

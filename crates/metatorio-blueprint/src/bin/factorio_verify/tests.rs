@@ -775,9 +775,31 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                 let meter = r
                     .metered_inputs
                     .iter()
-                    .find(|g| g.item == "biter-egg")
+                    .find(|g| g.item == "biter-egg" && !g.terminal)
                     .unwrap();
-                assert!(meter.limit > 0 && !meter.readers.is_empty());
+                assert!(meter.limit > 1 && !meter.readers.is_empty());
+                let tail = r
+                    .metered_inputs
+                    .iter()
+                    .find(|g| g.item == "biter-egg" && g.terminal)
+                    .unwrap();
+                assert_eq!((tail.limit, tail.readers.len()), (1, 1));
+                let mut wrong = bp.blueprint.clone();
+                let sensor = wrong
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.entity_number == tail.readers[0])
+                    .unwrap();
+                let mode =
+                    &mut sensor.control_behavior.as_mut().unwrap()["circuit_contents_read_mode"];
+                assert_eq!(*mode, 1);
+                *mode = serde_json::json!(2);
+                assert!(
+                    !check(&wrong).passed,
+                    "an entire-line reader would lock its own upstream gate"
+                );
+                let (x, y, l, t) = r.bounding_box;
+                assert!((l - x + 1) * (t - y + 1) < 70000);
                 broken
                     .wires
                     .retain(|w| w[0] != meter.gate && w[2] != meter.gate);
@@ -795,7 +817,27 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                     "inverted pressure should invalidate the link"
                 );
                 let mut cut = bp.blueprint.clone();
-                let meter = &r.bank_quotas.first().unwrap().counter;
+                let (x, y, l, t) = r.bounding_box;
+                assert!((l - x + 1) * (t - y + 1) < 80000);
+                assert!(
+                    r.bank_quotas
+                        .iter()
+                        .any(|q| q.splitter.is_none() && q.counter.gates.contains_key("sulfur"))
+                );
+                let quota = r
+                    .bank_quotas
+                    .iter()
+                    .find(|q| q.splitter.is_some() && q.counter.gates.contains_key("engine-unit"))
+                    .unwrap();
+                let meter = &quota.counter;
+                let mut fork = bp.blueprint.clone();
+                let contact = fork
+                    .entities
+                    .iter_mut()
+                    .find(|e| Some(e.entity_number) == quota.splitter)
+                    .unwrap();
+                contact.output_priority = None;
+                assert!(!check(&fork).passed);
                 cut.wires
                     .retain(|w| w[0] != meter.balance && w[2] != meter.balance);
                 assert!(!check(&cut).invalid_wires.is_empty());

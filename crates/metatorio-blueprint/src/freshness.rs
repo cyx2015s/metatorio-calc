@@ -62,6 +62,10 @@ pub(super) fn return_belt(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MeteredFeed {
+    /// A slow last pickup must drain the final tile before admitting
+    /// more perishables. Other gates read their entire belt section.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal: bool,
     pub item: String,
     pub gate: u32,
     pub readers: Vec<u32>,
@@ -415,6 +419,13 @@ impl MeteredFeed {
     fn wire(&self, reader: u32) -> [u32; 4] {
         [self.gate, RED, reader, RED]
     }
+    fn sensor(&self) -> serde_json::Value {
+        if self.terminal {
+            serde_json::json!({"circuit_contents_read_mode":1,"circuit_read_hand_contents":true})
+        } else {
+            reader_settings()
+        }
+    }
     fn condition(&self) -> serde_json::Value {
         if self.output_arm.is_some() {
             return arm_condition(&self.item, self.limit);
@@ -502,6 +513,7 @@ pub(crate) fn limit_inputs(
             return false;
         };
         meters.push(MeteredFeed {
+            terminal: false,
             item: key.to_owned(),
             gate: bp.entities[i].entity_number,
             output_arm: None,
@@ -664,7 +676,7 @@ pub(crate) fn limit_inputs(
         }
         bp.entities[i].control_behavior = Some(meter.condition());
         for &reader in &meter.readers {
-            bp.entities[indices[&reader]].control_behavior = Some(reader_settings());
+            bp.entities[indices[&reader]].control_behavior = Some(meter.sensor());
             bp.wires.push(meter.wire(reader));
         }
         // The return works independently. Preserve it even if compaction
@@ -739,14 +751,25 @@ pub(crate) fn verify(
             valid &= used.insert(r)
                 && wires.insert(key(m.gate, r))
                 && gate.zip(belt(&r)).is_some_and(|(g, b)| {
-                    b.control_behavior.as_ref() == Some(&reader_settings())
+                    b.control_behavior.as_ref() == Some(&m.sensor())
+                        && (!m.terminal || {
+                            let (dx, dy) = dir(g).delta();
+                            m.readers.len() == 1
+                                && m.limit == 1
+                                && m.output_arm.is_none()
+                                && dir(g) == dir(b)
+                                && b.position.x - g.position.x == dx as f64
+                                && b.position.y - g.position.y == dy as f64
+                        })
                         && (m.output_arm.is_none()
                             || (m.readers.len() == 1
-                                && ports.map_or(Some(1), |p| p.inserter_reach(&g.name)).is_some_and(|reach| {
-                                    let (dx, dy) = dir(g).opposite().delta();
-                                    (b.position.x - g.position.x, b.position.y - g.position.y)
-                                        == (f64::from(dx * reach), f64::from(dy * reach))
-                                })))
+                                && ports
+                                    .map_or(Some(1), |p| p.inserter_reach(&g.name))
+                                    .is_some_and(|reach| {
+                                        let (dx, dy) = dir(g).opposite().delta();
+                                        (b.position.x - g.position.x, b.position.y - g.position.y)
+                                            == (f64::from(dx * reach), f64::from(dy * reach))
+                                    })))
                         && (b.position.x - g.position.x).hypot(b.position.y - g.position.y)
                             <= BELT_WIRE_REACH
                 });

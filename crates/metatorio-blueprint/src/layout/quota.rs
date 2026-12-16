@@ -586,6 +586,8 @@ fn components(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankQuota {
     pub branch: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splitter: Option<u32>,
     pub counter: ExportQuota,
 }
 fn bank_rate(plan: &BusPlan, index: usize) -> Option<(&str, f64)> {
@@ -595,11 +597,20 @@ fn bank_rate(plan: &BusPlan, index: usize) -> Option<(&str, f64)> {
     };
     if !b.fluid_outputs.is_empty()
         || b.is_direct_drop
-        || !b.item_inputs.iter().any(|(input, _)| {
-            plan.branches.iter().any(|other| {
-                other.index != index && other.item_inputs.iter().any(|(key, _)| key == input)
+        || !b
+            .item_inputs
+            .iter()
+            .chain(&b.fluid_inputs)
+            .any(|(input, _)| {
+                plan.branches.iter().any(|other| {
+                    other.index != index
+                        && other
+                            .item_inputs
+                            .iter()
+                            .chain(&other.fluid_inputs)
+                            .any(|(key, _)| key == input)
+                })
             })
-        })
     {
         return None;
     }
@@ -608,7 +619,26 @@ fn bank_rate(plan: &BusPlan, index: usize) -> Option<(&str, f64)> {
     (headroom > 1.01 && (0.0001..=120.).contains(&pace)).then_some((item.as_str(), pace))
 }
 
+/// At a fork, the first machine bank may fill a long input line before
+/// any material reaches the other consumers. Pace that tap and let the
+/// remaining flow continue. A terminal tap never needs such a counter.
+#[derive(Clone)]
+pub(crate) struct Tap {
+    pub branch: usize,
+    pub item: String,
+    pub x: i32,
+    pub y: i32,
+    pub splitter: u32,
+}
+fn tap_rate(plan: &BusPlan, index: usize, item: &str) -> Option<f64> {
+    let b = plan.branches.get(index)?;
+    let (_, value) = b.item_inputs.iter().find(|(k, _)| k == item)?;
+    let pace = value * 1.002;
+    (0.0001..=120.).contains(&pace).then_some(pace)
+}
+
 pub(crate) fn place_banks(
+    taps: &[Tap],
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,
     plan: &BusPlan,
@@ -622,6 +652,33 @@ pub(crate) fn place_banks(
         || !ports.clock_lane_rates.contains_key(&belt.belt_name)
     {
         return;
+    }
+    let mut gates = vec![];
+    for tap in taps {
+        let Some(rate) = tap_rate(plan, tap.branch, &tap.item) else {
+            continue;
+        };
+        let Some((top, _)) = layout.branch_layouts[tap.branch].machine_rows else {
+            continue;
+        };
+        let Some((y, id)) = (tap.y..top).find_map(|y| {
+            let e = grid.entity_at(tap.x, y)?;
+            (e.name == belt.belt_name
+                && e.direction == Some(Direction::South.as_u8())
+                && e.control_behavior.is_none())
+            .then_some((y, e.entity_number))
+        }) else {
+            continue;
+        };
+        gates.push((
+            tap.branch,
+            tap.item.as_str(),
+            rate,
+            tap.x,
+            y,
+            id,
+            Some(tap.splitter),
+        ));
     }
     for (i, row) in layout.branch_layouts.iter().enumerate() {
         let Some((item, rate)) = bank_rate(plan, i) else {
@@ -639,16 +696,29 @@ pub(crate) fn place_banks(
         }) else {
             continue;
         };
+        gates.push((i, item, rate, x, top, id, None));
+    }
+    for (i, item, rate, x, top, id, splitter) in gates {
         let rates = BTreeMap::from([(item, rate)]);
         let mark = grid.placement_mark();
-        let Ok([multiply, balance, constant]) = components(grid, &rates, &[(x, top)], size, true)
+        // Preserve the narrow gaps between hands for power poles.
+        // Prefer the transport side of the bank for additional logic.
+        let ceiling = layout.branch_layouts[i]
+            .machine_rows
+            .map_or(size.1, |r| r.0);
+        let Ok([multiply, balance, constant]) =
+            components(grid, &rates, &[(x, top)], (size.0, ceiling), true)
         else {
             grid.undo_placement(mark);
             continue;
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
+        if let Some(fork) = splitter {
+            grid.entities[fork as usize - 1].output_priority = Some("right".to_owned());
+        }
         layout.bank_quotas.push(BankQuota {
             branch: i,
+            splitter,
             counter: ExportQuota {
                 multiply,
                 balance,
@@ -679,7 +749,15 @@ impl BankQuota {
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {
-        let Some((item, rate)) = bank_rate(plan, self.branch) else {
+        let quota =
+            if self.splitter.is_some() {
+                self.counter.gates.keys().next().and_then(|key| {
+                    tap_rate(plan, self.branch, key).map(|rate| (key.as_str(), rate))
+                })
+            } else {
+                bank_rate(plan, self.branch)
+            };
+        let Some((item, rate)) = quota else {
             return false;
         };
         let Some(row) = layout.branch_layouts.get(self.branch) else {
@@ -698,6 +776,23 @@ impl BankQuota {
             options,
             &BTreeMap::from([(item, rate)]),
             |_, e| {
+                if let Some(id) = self.splitter {
+                    let x = e.position.x.floor() as i32;
+                    return ((row.x_start - 4..=row.x_start - 2).contains(&x)
+                        || (row.x_end + 2..=row.x_end + 4).contains(&x))
+                        && e.direction == Some(Direction::South.as_u8())
+                        && e.position.y < top as f64
+                        && indices
+                            .get(&id)
+                            .and_then(|&n| bp.entities.get(n))
+                            .is_some_and(|s| {
+                                s.name == options.effective_belt_spec().splitter_name
+                                    && s.output_priority.as_deref() == Some("right")
+                                    && s.direction == Some(Direction::East.as_u8())
+                                    && s.position.x + 1. == e.position.x
+                                    && s.position.y < e.position.y
+                            });
+                }
                 (row.x_end + 2..=row.x_end + 3).contains(&(e.position.x.floor() as i32))
                     && e.position.y.floor() as i32 == top
                     && e.direction == Some(Direction::North.as_u8())

@@ -723,6 +723,7 @@ impl<'a> Board<'a> {
                 a.report
                     .metered_inputs
                     .push(crate::layout::freshness::MeteredFeed {
+                        terminal: false,
                         item: problem.nets[i].key.to_owned(),
                         gate: id(j.spare.step(j.d, -1))?,
                         readers: vec![id(j.head.step(j.d, -1))?],
@@ -758,6 +759,7 @@ impl<'a> Board<'a> {
             a.report
                 .metered_inputs
                 .push(crate::layout::freshness::MeteredFeed {
+                    terminal: false,
                     item: net.key.to_owned(),
                     gate: e.entity_number,
                     readers: vec![reader.entity_number],

@@ -1318,6 +1318,7 @@ fn layout_with_channels(
                 .saturating_mul(4)
                 .max(if hatches { 16 } else { 8 });
             metered_inputs.push(freshness::MeteredFeed {
+                terminal: false,
                 item: item.clone(),
                 gate: belt.gate,
                 readers: belt.readers.clone(),
@@ -2696,6 +2697,7 @@ fn layout_with_channels(
                     && fluid_ports.inserter_reach(&e.name) == Some(1)
                 {
                     metered_inputs.push(freshness::MeteredFeed {
+                        terminal: false,
                         item: key.to_owned(),
                         gate: e.entity_number,
                         readers: vec![id],

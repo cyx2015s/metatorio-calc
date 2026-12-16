@@ -1168,6 +1168,7 @@ fn surplus_reader_relays_to_distant_arms_without_joining_the_return() {
         }
     }
     layout.metered_inputs = vec![MeteredFeed {
+        terminal: false,
         gate,
         readers: vec![reader],
         limit: 16,

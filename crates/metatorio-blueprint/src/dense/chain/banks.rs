@@ -7,6 +7,8 @@
 //! and outputs may belong to different channels of their respective nets.
 use super::*;
 mod cuts;
+mod order;
+pub(super) use order::order;
 
 #[derive(Default)]
 struct Material {
@@ -239,7 +241,11 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
                 touches.push(i + 1);
             }
         }
-        let from = if e.imports > 0. {
+        let from = if e.near {
+            // North-side ports enter at the first consumer. Leave the
+            // preceding two groups for a possible short lateral turn.
+            touches.first().copied().unwrap_or(0).saturating_sub(2)
+        } else if e.imports > 0. {
             0
         } else {
             touches.first().copied().unwrap_or(0)
@@ -314,4 +320,55 @@ pub(super) fn collect_pairs(
         network::port(a, key, rate, width - 1, y, East);
     }
     Ok(())
+}
+
+/// The branch from a bank turns and joins its peers above the machine
+/// rectangle. The next bank can often begin under that junction. Keep
+/// the prefix only if every open transfer still has a way out.
+pub(super) fn slot(
+    a: &mut Assembly,
+    links: &Links,
+    parts: &Parts<'_>,
+    block: &Block,
+    frontier: i32,
+    top: i32,
+    pad: i32,
+) -> i32 {
+    let b = &block.branch;
+    let prev = a.plan.branches.last();
+    if !links.tight
+        || !b.fluid_outputs.is_empty()
+        || !b.fluid_inputs.is_empty()
+        || prev.is_none_or(|p| !p.fluid_outputs.is_empty() || !p.fluid_inputs.is_empty())
+    {
+        return frontier;
+    }
+    let spec = parts.options.effective_belt_spec();
+    let earliest = (frontier - if pad % 2 == 0 { 6 } else { 3 }).max(2);
+    let count = a.machines.len();
+    let branches = a.plan.branches.len();
+    for x in earliest..frontier {
+        if !a.grid.belt_tile_is_free(x, top) {
+            continue;
+        }
+        let mark = a.grid.placement_mark();
+        let mut draft = links.clone();
+        let ok = place(a, &mut draft, parts, block, x, top, false, pad).is_ok_and(|(end, _)| {
+            draft.edges.values().all(|e| {
+                e.from.is_none_or(|from| {
+                    // Imports not yet connected enter near their first tap.
+                    (e.near && from == 0)
+                        || run(&mut a.grid, &spec, (from, e.y), end + 1, East).is_ok()
+                })
+            })
+        });
+        a.grid.undo_placement(mark);
+        a.machines.truncate(count);
+        a.plan.branches.truncate(branches);
+        a.report.branch_layouts.truncate(branches);
+        if ok {
+            return x;
+        }
+    }
+    frontier
 }
