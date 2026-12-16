@@ -62,8 +62,9 @@ pub(super) fn return_belt(
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MeteredFeed {
-    /// A slow last pickup must drain the final tile before admitting
-    /// more perishables. Other gates read their entire belt section.
+    /// Read just the handoff tile. This can be a perishable pickup
+    /// immediately past a belt gate or the drop of a replenishing arm
+    /// feeding multiple consumers. Other gates read the full belt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
     pub item: String,
@@ -756,10 +757,10 @@ pub(crate) fn verify(
                             let (dx, dy) = dir(g).delta();
                             m.readers.len() == 1
                                 && m.limit == 1
-                                && m.output_arm.is_none()
-                                && dir(g) == dir(b)
-                                && b.position.x - g.position.x == dx as f64
-                                && b.position.y - g.position.y == dy as f64
+                                && (m.output_arm.is_some()
+                                    || (dir(g) == dir(b)
+                                        && b.position.x - g.position.x == dx as f64
+                                        && b.position.y - g.position.y == dy as f64))
                         })
                         && (m.output_arm.is_none()
                             || (m.readers.len() == 1
@@ -811,6 +812,50 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_refill_hand_reads_its_own_drop_even_if_the_belt_continues() {
+        use crate::schema::BlueprintEntity;
+        let m = MeteredFeed {
+            terminal: true,
+            item: "stone".into(),
+            gate: 1,
+            readers: vec![2],
+            limit: 1,
+            output_arm: Some("inserter".into()),
+            outlet: None,
+        };
+        let mut arm = BlueprintEntity::new(1, "inserter", 0.5, 0.5);
+        arm.direction = Some(Direction::West as u8);
+        arm.control_behavior = Some(m.condition());
+        let mut belt = BlueprintEntity::new(2, "transport-belt", 1.5, 0.5);
+        belt.direction = Some(Direction::South as u8);
+        belt.control_behavior = Some(m.sensor());
+        let mut bp = Blueprint::new("refill", None, vec![]);
+        bp.entities = vec![arm, belt];
+        bp.wires = vec![m.wire(2)];
+        let report = LayoutReport {
+            metered_inputs: vec![m],
+            ..Default::default()
+        };
+        let valid = |bp: &Blueprint| {
+            let mut errors = vec![];
+            verify(
+                bp,
+                &report,
+                &HashMap::from([(1, 0), (2, 1)]),
+                "transport-belt",
+                None,
+                &mut errors,
+            );
+            errors.is_empty()
+        };
+        assert!(valid(&bp));
+        bp.entities[1].position.y += 1.;
+        assert!(!valid(&bp));
+        bp.entities[1].position.y -= 1.;
+        bp.entities[1].control_behavior = Some(reader_settings());
+        assert!(!valid(&bp));
+    }
     #[test]
     fn a_dominant_tap_shares_a_nearly_full_internal_lane() {
         let mut plan = crate::tests::many_plan(2, 1);

@@ -17,6 +17,29 @@ fn handoff<'a>(board: &mut Board<'a>, net: &Net<'a>, a: Pin, b: Pin) -> bool {
         if filter && !parts.ports.can_filter(name) {
             continue;
         }
+        // A direct handoff can reserve several *finished machines*
+        // in the target assembler. Limit slow deliveries into competing
+        // outputs before that extra work drains a shared intermediate.
+        let limit = (board.problem.base.target_outputs.len() > 1
+            && parts.options.pace_recovery
+            && rate <= 0.2
+            && rate
+                <= 0.75
+                    * parts
+                        .ports
+                        .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(1))
+            && board.problem.units[b.machine]
+                .item_outputs
+                .iter()
+                .any(|(item, _)| {
+                    board
+                        .problem
+                        .base
+                        .target_outputs
+                        .iter()
+                        .any(|(key, _)| key == item)
+                }))
+        .then_some(1);
         let before = board.arms.len();
         from.edges(|p, d| {
             for step in 1..=reach {
@@ -33,7 +56,7 @@ fn handoff<'a>(board: &mut Board<'a>, net: &Net<'a>, a: Pin, b: Pin) -> bool {
                         pickup: d.opposite(),
                         name,
                         filter: filter.then_some(net.key),
-                        limit: None,
+                        limit,
                     });
                 }
             }

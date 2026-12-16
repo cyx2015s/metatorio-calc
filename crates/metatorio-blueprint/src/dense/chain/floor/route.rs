@@ -759,7 +759,10 @@ impl<'a> Board<'a> {
             a.report
                 .metered_inputs
                 .push(crate::layout::freshness::MeteredFeed {
-                    terminal: false,
+                    // A downstream pickup can hold the end of a shared belt
+                    // indefinitely while an earlier pickup is still hungry.
+                    // Refill the drop tile as soon as the last batch moves.
+                    terminal: limit == 1 && net.sinks.len() > 1,
                     item: net.key.to_owned(),
                     gate: e.entity_number,
                     readers: vec![reader.entity_number],
