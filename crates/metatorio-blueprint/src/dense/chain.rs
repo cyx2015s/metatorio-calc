@@ -16,6 +16,7 @@ use crate::{
 use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod banks;
 mod cluster;
 mod floor;
 mod local;
@@ -30,6 +31,8 @@ struct Edge {
     y: i32,
     from: Option<i32>,
     imports: f64,
+    near: bool,
+    inlet_x: Option<i32>,
     exports: Option<f64>,
     taps: usize,
     feeds: usize,
@@ -42,6 +45,7 @@ struct Edge {
 #[derive(Default, Clone)]
 struct Links {
     stream: network::Stream,
+    paired: BTreeSet<(String, usize)>,
     edges: BTreeMap<(String, usize), Edge>,
     bottom: i32,
 }
@@ -62,6 +66,8 @@ impl Links {
                 y,
                 from: (import > 0.).then_some(0),
                 imports: import,
+                near: false,
+                inlet_x: None,
                 exports: None,
                 taps: 0,
                 feeds: 0,
@@ -82,6 +88,12 @@ struct Block {
     rows: Vec<BranchSpec>,
     branch: BranchSpec,
     inlet: usize,
+    channels: BTreeMap<String, usize>,
+}
+impl Block {
+    fn lane(&self, key: &str) -> usize {
+        self.channels.get(key).copied().unwrap_or(self.inlet)
+    }
 }
 
 // Size independent banks for direct drops. Two half-width chutes may
@@ -145,14 +157,17 @@ fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
         let b = grouped.remove(i);
         if b.is_spoil_buffer
             || b.beacon.is_some()
-            || b.item_inputs
-                .iter()
-                .chain(&b.item_outputs)
-                .any(|p| parts.ports.spoil_ticks(&p.0).is_some())
+            || b.item_inputs.iter().chain(&b.item_outputs).any(|p| {
+                parts.ports.spoil_ticks(&p.0).is_some()
+                    && !plan.external_items.iter().any(|(k, _)| k == &p.0)
+            })
         {
             return Err("暂不拼接易腐或带信标的工序".into());
         }
         ordered.push(b);
+    }
+    if banks::needed(plan, parts) {
+        return banks::split(plan, &ordered, parts);
     }
     let base = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
     for (key, rate) in &plan.external_items {
@@ -225,6 +240,7 @@ fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
                 rows: vec![],
                 branch: row.clone(),
                 inlet,
+                channels: BTreeMap::new(),
             });
         }
     }
@@ -323,6 +339,34 @@ fn take(
     end: i32,
     key: &str,
 ) -> Result<()> {
+    // Bring a remote import down from the north, stopping at the
+    // first consumer. Leave two ordinary tiles for a freshness gate
+    // and its downstream reader. Revert the entire probe on collision.
+    if edge.near && edge.from == Some(0) && x > 24 {
+        let solo = edge.taps == 1 && edge.exports.is_none();
+        let y = if solo { 0 } else { edge.y };
+        let last = if solo { x } else { x - 2 };
+        for col in (last - if solo { 0 } else { 12 }..=last).rev() {
+            if !solo && y < 2 {
+                break;
+            }
+            if !(0..=2).all(|v| g.belt_tile_is_free(col, v)) {
+                continue;
+            }
+            let mark = g.placement_mark();
+            let mut probe = edge.clone();
+            probe.y = y;
+            probe.inlet_x = Some(col);
+            probe.from = Some(col);
+            if (solo || run(g, s, (col, 0), y - 1, South).is_ok())
+                && take_segment(g, s, &mut probe, x, end, key, true).is_ok()
+            {
+                *edge = probe;
+                return Ok(());
+            }
+            g.undo_placement(mark);
+        }
+    }
     take_segment(g, s, edge, x, end, key, true)
 }
 fn take_segment(
@@ -534,10 +578,14 @@ impl Face<'_> {
                 return Err(format!("{arm} 无法筛选 {key}"));
             }
             for _ in 0..count {
+                // A perishable must not be stranded one tile beyond
+                // the last pickup, even if every machine is running.
+                let last = !out && parts.ports.spoil_ticks(key).is_some();
                 let v = slots
                     .iter()
                     .copied()
-                    .find(|&v| dist == 1 || (v > y && v < y + h - 1))
+                    .filter(|&v| dist == 1 || (v > y && v < y + h - 1))
+                    .min_by_key(|v| if last { -*v } else { *v })
                     .ok_or_else(|| format!("{} 臂位不足 {key} {right}", b.recipe))?;
                 slots.remove(&v);
                 a.grid
@@ -570,6 +618,7 @@ fn place(
     start: i32,
     level: i32,
     fold: bool,
+    clearance: i32,
 ) -> Result<(i32, i32)> {
     let s = &parts.options.effective_belt_spec();
     let b = &block.branch;
@@ -594,7 +643,7 @@ fn place(
         if dir == East && w != h {
             return Err("暂不旋转非方形流体设备".into());
         }
-        (dir, h + gap)
+        (dir, h + gap.max(clearance.saturating_sub(3).max(0)))
     } else {
         (North, h)
     };
@@ -604,13 +653,13 @@ fn place(
         .map(|(k, r)| (k.as_str(), *r, false))
         .collect();
     inputs.sort_by_key(|p| {
-        let e = links.index(p.0, block.inlet);
+        let e = links.index(p.0, block.lane(p.0));
         (e.join.is_some(), e.y)
     });
     if let [(key, _, _)] = inputs.as_slice()
-        && links.index(key, block.inlet).join == Some(network::Join::Hand)
+        && links.index(key, block.lane(key)).join == Some(network::Join::Hand)
     {
-        let e = links.get(key, block.inlet);
+        let e = links.get(key, block.lane(key));
         if e.from.take() != Some(start) {
             return Err("直插供需位置不符".into());
         }
@@ -625,7 +674,7 @@ fn place(
             .map(|(k, r)| (k.as_str(), *r, true))
             .collect()
     };
-    outputs.sort_by_key(|p| links.index(p.0, 0).y);
+    outputs.sort_by_key(|p| links.index(p.0, block.lane(p.0)).y);
     // Keep the primary output on a short hand. The fourth input can
     // share its face with the upward output belt.
     let len = if inputs.len() + outputs.len() > 4 {
@@ -669,11 +718,23 @@ fn place(
         let y = top + j * pitch;
         let b = block.rows.get(j as usize).unwrap_or(b);
         machine(a, b, parts, x, y, dir)?;
+        // Alternate the handedness of multi-fluid stacks. Equal ports
+        // on facing corners can share a pipe instead of sealing a tap
+        // between two unrelated networks.
+        if wet
+            && b.item_inputs.is_empty()
+            && b.item_outputs.is_empty()
+            && dir == East
+            && clearance % 2 == 1
+            && j % 2 == 1
+        {
+            a.grid.entities.last_mut().unwrap().mirror = Some(true);
+        }
         left.arms(a, parts, b, (x, y), false, dir)?;
         right.arms(a, parts, b, (x, y), true, dir)?;
     }
     for (i, &(key, _, _)) in left.legs.iter().enumerate().rev() {
-        let e = links.get(key, block.inlet);
+        let e = links.get(key, block.lane(key));
         if e.join == Some(network::Join::Column) {
             let col = x - 2 - i as i32;
             if e.from.take() != Some(col) {
@@ -687,7 +748,7 @@ fn place(
         take(
             &mut a.grid,
             s,
-            links.get(key, block.inlet),
+            links.get(key, block.lane(key)),
             x - 2 - i as i32,
             bottom,
             key,
@@ -720,7 +781,7 @@ fn place(
     } else {
         for (i, &(key, _, out)) in right.legs.iter().enumerate() {
             let col = x + w + 1 + i as i32;
-            let edge = links.get(key, 0);
+            let edge = links.get(key, block.lane(key));
             if out {
                 if edge.join.is_some() {
                     edge.from = Some(col);
@@ -836,7 +897,11 @@ fn layout(
     strategy: Option<cluster::Strategy>,
 ) -> Result<Candidate> {
     let (blocks, mut links) = split(base, parts)?;
-    if blocks.len() > 64 || links.edges.len() > 128 {
+    let multiple = banks::needed(base, parts);
+    if multiple && strategy.is_some() {
+        return Err("独立带道需要按工序布置".into());
+    }
+    if blocks.len() > 256 || links.edges.len() > 256 {
         return Err("超过拼接搜索预算".into());
     }
     let network = matches!(strategy, Some(cluster::Strategy::Network(_)));
@@ -865,7 +930,16 @@ fn layout(
     if let Some(cluster::Strategy::Network(network::Mode::Deferred)) = strategy {
         network::bundle(&blocks, base, &mut links, parts)?;
     }
-    if compact {
+    if compact && multiple {
+        banks::compact(&blocks, &mut links, pad % 2 == 1);
+        if parts.options.belt_stack_size <= 1 {
+            for e in links.edges.values_mut() {
+                e.near = e.imports > 0.;
+                e.y += 2;
+            }
+            links.bottom += 2;
+        }
+    } else if compact && links.paired.is_empty() {
         // Only adjacent ports of a common cell need a spare row.
         // Interleave unrelated links in the holes between sorting stages.
         let mut order = links.edges.keys().cloned().collect::<Vec<_>>();
@@ -990,19 +1064,33 @@ fn layout(
         !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty()
     });
     let top = links.bottom + 1;
-    if top > 128 {
+    if top > 256 {
         return Err("超过拼接搜索预算".into());
     }
     if let Some(style) = strategy {
         (x, height) = cluster::pack(&mut a, &mut links, &cell, &blocks, x, top, pad, style)?;
     } else {
         for block in &blocks {
-            let (end, bottom) = place(&mut a, &mut links, &cell, block, x, top, compact && !wet)
-                .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
+            let pipes =
+                !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty();
+            if pipes && pad >= 3 {
+                x += pad - 1;
+            }
+            let (end, bottom) = place(
+                &mut a,
+                &mut links,
+                &cell,
+                block,
+                x,
+                top,
+                compact && !wet,
+                pad,
+            )
+            .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
             x = end
                 + if block.branch.fluid_inputs.is_empty() && block.branch.fluid_outputs.is_empty() {
                     pad.min(1)
-                } else if block.branch.fluid_outputs.is_empty() {
+                } else if block.branch.fluid_outputs.is_empty() && pad < 3 {
                     (pad / 2).max(1)
                 } else {
                     pad
@@ -1013,6 +1101,10 @@ fn layout(
     // A tunnel may span the last occupied column, but the boundary
     // itself must be a normal straight belt, never an underground exit.
     let mut width = x.max(3);
+    if !links.paired.is_empty() {
+        width += 3;
+        banks::collect_pairs(&mut a, &mut links, &s, width)?;
+    }
     if strategy.is_some() {
         for e in links.edges.values().filter(|e| e.exports.is_some()) {
             for col in x - 2..x {
@@ -1022,7 +1114,15 @@ fn layout(
             }
         }
     }
-    height += if wet { 3 } else { 0 };
+    height += if wet {
+        3 + if strategy.is_some() {
+            0
+        } else {
+            (pad - 2).max(0)
+        }
+    } else {
+        0
+    };
     if i64::from(height) * i64::from(width) > super::MAX_AREA {
         return Err("占地超限".into());
     }
@@ -1069,7 +1169,11 @@ fn layout(
             }
         }
         if e.imports > 0. {
-            a.terminal(&k, e.imports, false, width, e.y);
+            if let Some(x) = e.inlet_x {
+                a.connector(&k, e.imports, false, (x, 0), South);
+            } else {
+                a.terminal(&k, e.imports, false, width, e.y);
+            }
         }
         if e.exports.is_some() {
             network::drain(&mut a, &s, &k, &e, width, network)?;
@@ -1123,14 +1227,40 @@ fn layout(
             }
         }
     }
+    if multiple && base.target_outputs.len() > 1 {
+        crate::layout::quota::place_banks(
+            &mut a.grid,
+            &mut a.report,
+            &a.plan,
+            parts.options,
+            parts.ports,
+            (width, height),
+        );
+    }
     let mut c = a.complete(minimum, parts.options, width, height)?;
+    for q in &c.layout.bank_quotas {
+        q.wire(&mut c.blueprint);
+    }
+    c.layout.total_wires = c.blueprint.wires.len();
+    crate::layout::fluid_control::attach(
+        &mut c.blueprint,
+        &mut c.layout,
+        &c.plan,
+        parts.ports,
+        parts.options,
+    );
     crate::layout::fluid_control::attach_imports(
         &mut c.blueprint,
         &mut c.layout,
         &c.plan,
         parts.ports,
     )?;
-    if !c.layout.metered_inputs.is_empty() {
+    if !c.layout.metered_inputs.is_empty()
+        || c.plan
+            .external_items
+            .iter()
+            .any(|(k, _)| parts.ports.spoils_without_item(k))
+    {
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
             &mut c.layout,
@@ -1138,6 +1268,9 @@ fn layout(
             parts.ports,
             parts.options,
         );
+    }
+    if !c.layout.unmetered_inputs.is_empty() {
+        return Err("易腐输入缺少库存保护".into());
     }
     share::protect(&mut c, parts);
     crate::layout::pace::attach(
@@ -1258,7 +1391,7 @@ pub(super) fn search(
     if !structured {
         return;
     }
-    if cluster::eligible(&data.plan) {
+    if cluster::eligible(&data.plan) && !banks::needed(&data.plan, parts) {
         let wet = data
             .plan
             .branches

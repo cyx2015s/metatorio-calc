@@ -87,7 +87,9 @@ pub(super) fn check(
             // Stacked feeders use inserters and ordinary transport belts.
             // The item graph traces those from the actual filtered chests.
             let tile = l.path.first().copied().unwrap_or((l.x_start, l.y));
-            if options.belt_stack_size <= 1 && !linked(tile, Direction::West, key, true) {
+            if options.belt_stack_size <= 1
+                && !at(tile).is_some_and(|e| linked(tile, dir(e).opposite(), key, true))
+            {
                 items.push(format!("沙盒 {key} 入口 {tile:?} 的装卸机或供料箱异常"));
             }
         }
@@ -110,7 +112,9 @@ pub(super) fn check(
         let key = &l.fluid;
         if terminal.input.is_some() {
             let tile = l.path.first().copied().unwrap_or((l.x_start, l.y));
-            if !at(step(tile, Direction::West, 1)).is_some_and(|e| fluid_pipe(e, plan, key, true)) {
+            if !at(step(tile, l.inlet_side.unwrap_or(Direction::West), 1))
+                .is_some_and(|e| fluid_pipe(e, plan, key, true))
+            {
                 fluids.push(format!("沙盒 {key} 入口 {tile:?} 缺失或供液设置异常"));
             }
         }

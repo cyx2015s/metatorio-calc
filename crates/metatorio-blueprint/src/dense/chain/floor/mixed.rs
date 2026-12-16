@@ -164,7 +164,7 @@ impl Stream {
             let last = j + 1 == self.exits.len();
             let port = at.step(along, i32::from(!last)).step(outer, 1);
             b.conveyor(port, outer, None)?;
-            b.ports.push((i, port, Some(outer)));
+            b.ports.push((i, port, outer, true));
             if last {
                 b.conveyor(at, outer, None)?;
                 break;

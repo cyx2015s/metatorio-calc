@@ -331,6 +331,8 @@ pub struct LayoutReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_quota: Option<ExportQuota>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bank_quotas: Vec<quota::BankQuota>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fluid_controls: Vec<FluidControl>,
     /// At least one required gate or reader could not be placed for this item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -364,6 +366,9 @@ pub struct BusLaneSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FluidLaneSummary {
     pub fluid: String,
+    /// External face of the first pipe. Older reports used west inlets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inlet_side: Option<Direction>,
     /// Centerline in the order of the original branch sequence, including any bends.
     #[serde(default)]
     pub path: Vec<(i32, i32)>,
@@ -578,6 +583,7 @@ impl std::error::Error for LayoutError {}
 
 pub(crate) struct PlacementMark(u32, HashSet<(i32, i32)>);
 
+#[derive(Clone)]
 pub(crate) struct GridBuilder {
     next_id: u32,
     pub(crate) entities: Vec<BlueprintEntity>,
@@ -604,6 +610,14 @@ impl GridBuilder {
             poles: Vec::new(),
             pole_size:None,
         }
+    }
+
+    pub(crate) fn occupied_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        let mut iter = self.occupied.keys();
+        let &(x, y) = iter.next()?;
+        Some(iter.fold((x, y, x, y), |(l, t, r, b), &(u, v)| {
+            (l.min(u), t.min(v), r.max(u), b.max(v))
+        }))
     }
 
     // The cluster search appends machines, belts and reservations before
@@ -2999,10 +3013,11 @@ fn layout_with_channels(
         height_splits: 0,
         narrowed_branches: policy.narrow.iter().filter(|&&single| single).count(),
         metered_inputs,
-        paced_output:None,
-        branch_clocks:Vec::new(),
-        export_quota:None,
-        fluid_controls:Vec::new(),
+        paced_output: None,
+        branch_clocks: Vec::new(),
+        export_quota: None,
+        bank_quotas: Vec::new(),
+        fluid_controls: Vec::new(),
         unmetered_inputs,
         unsorted_exports,
         bounding_box: (min_x, min_y, max_x, max_y),

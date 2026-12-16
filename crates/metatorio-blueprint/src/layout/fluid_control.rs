@@ -141,10 +141,41 @@ pub(crate) fn attach_imports(
     Ok(())
 }
 
+/// A converter competes with a downstream process when it consumes
+/// one co-product to make another co-product from that same source.
+/// This is a material dependency, independent of the pipe routing.
+pub(crate) fn competing<'a>(plan: &'a BusPlan, b: &'a BranchSpec) -> Option<&'a str> {
+    let [(output, _)] = b.fluid_outputs.as_slice() else {
+        return None;
+    };
+    if !b.item_inputs.is_empty() || !b.item_outputs.is_empty() {
+        return None;
+    }
+    for (input, _) in &b.fluid_inputs {
+        if input == output || plan.external_fluids.iter().any(|(k, _)| k == input) {
+            continue;
+        }
+        let coupled = plan.branches.iter().any(|source| {
+            source.fluid_outputs.iter().any(|(k, _)| k == input)
+                && source.fluid_outputs.iter().any(|(k, _)| k == output)
+        });
+        if coupled
+            && plan.branches.iter().any(|sink| {
+                sink.fluid_inputs.iter().any(|(k, _)| k == input)
+                    && !sink.fluid_outputs.iter().any(|(k, _)| k == output)
+            })
+        {
+            return Some(input);
+        }
+    }
+    None
+}
+
 fn rule<'a>(
     plan: &'a BusPlan,
     b: &'a BranchSpec,
     intakes: &Intakes,
+    dense: bool,
     volume: f64,
 ) -> Option<(&'a str, u32, bool)> {
     let [(output, rate)] = b.fluid_outputs.as_slice() else {
@@ -159,7 +190,10 @@ fn rule<'a>(
     {
         return None;
     }
-    if let Some(key) = intakes.competing_input(plan, b.index) {
+    if let Some(key) = intakes
+        .competing_input(plan, b.index)
+        .or_else(|| dense.then(|| competing(plan, b)).flatten())
+    {
         // The output of cracking also comes from the refinery. It
         // cannot identify which of them is using up the shared input.
         // Leave a fraction of ONE pipe for the priority consumer so
@@ -200,7 +234,7 @@ fn rule<'a>(
     (limit <= f64::from(i32::MAX)).then_some((output, limit as u32, false))
 }
 
-pub(super) fn attach(
+pub(crate) fn attach(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
     plan: &BusPlan,
@@ -228,7 +262,8 @@ pub(super) fn attach(
         })
         .collect();
     for (b, row) in plan.branches.iter().zip(&report.branch_layouts) {
-        let Some((fluid, limit, reserve_input)) = rule(plan, b, &intakes, volume) else {
+        let Some((fluid, limit, reserve_input)) = rule(plan, b, &intakes, report.dense, volume)
+        else {
             continue;
         };
         if !ports.recipe_fluid_catalysts(&b.recipe).is_empty() {

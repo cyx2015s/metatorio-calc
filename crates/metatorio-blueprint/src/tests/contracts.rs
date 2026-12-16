@@ -263,6 +263,7 @@ fn fluid_routes_reject_reversed_pumps_or_mixed_pipelines() {
         plan.external_fluids.push((fluid.into(), 1.0));
         plan.target_outputs.push((format!("fluid:{fluid}"), 1.0));
         layout.bus_fluid_lanes.push(FluidLaneSummary {
+            inlet_side: None,
             fluid: fluid.into(),
             path: vec![(0, y), (4, y)],
             physical_row: y as usize,

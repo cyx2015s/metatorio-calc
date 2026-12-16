@@ -63,8 +63,14 @@ fn check_relief(
             let e = by_id[&prev.0];
             if e.name == splitter {
                 return e.filter.is_none()
-                    && feed.is_none_or(|gate|lanes.outgoing.get(prev).into_iter().flatten()
-                        .any(|(dest,(other,_))|dest.0==gate && other.1!=from.1))
+                    && feed.is_none_or(|gate| {
+                        lanes
+                            .outgoing
+                            .get(prev)
+                            .into_iter()
+                            .flatten()
+                            .any(|(dest, (other, _))| dest.0 == gate && other.1 != from.1)
+                    })
                     && matches!(
                         (from.1, e.output_priority.as_deref()),
                         (0, Some("right")) | (1, Some("left"))
@@ -276,7 +282,8 @@ pub(super) fn audit(
         let face = Direction::from_u8(belt.direction.unwrap_or_default());
         let outward = match face {
             Some(Direction::East) => true,
-            Some(dir @ (Direction::North | Direction::South)) if !inlet => {
+            Some(dir @ (Direction::North | Direction::South)) => {
+                let dir = if inlet { dir.opposite() } else { dir };
                 // The sandbox and power poles can enlarge the bounding box.
                 // A vertical port must still be the outermost belt in its
                 // column and point away from the production network.
@@ -290,6 +297,9 @@ pub(super) fn audit(
                             }
                     })
             }
+            Some(Direction::West) if inlet => {
+                lane.path.len() == 1 && !tiles.keys().any(|&(tx, ty)| ty == y && tx > x)
+            }
             _ => false,
         };
         if belt.name != spec.belt_name || !outward || face != Direction::from_u8(lane.direction) {
@@ -301,29 +311,43 @@ pub(super) fn audit(
                 "dense: {item} {role} exceeds belt capacity at #{id}"
             ));
         }
+        if inlet
+            && let Some(q) = &layout.export_quota
+            && q.supplies.contains(item)
+            && q.gates.get(item) != Some(&id)
+        {
+            return Err(format!("dense: {item} input bypasses quota"));
+        }
         if !inlet
-            && let Some(q)=&layout.export_quota
-            && let Some(&gate)=q.gates.get(item)
+            && let Some(q) = &layout.export_quota
+            && let Some(&gate) = q.gates.get(item)
             && !(if q.diversions.contains(item) {
-                check_relief(id,lanes,by_id,&spec.splitter_name,Some(gate))
-            }else{
-                on_export(id,gate,lanes)
-            }) {
+                check_relief(id, lanes, by_id, &spec.splitter_name, Some(gate))
+            } else {
+                on_export(id, gate, lanes)
+            })
+        {
             return Err(format!("dense: {item} bypasses quota gate #{gate}"));
         }
         if !inlet
             && rate == 0.
             && lane.is_overflow
-            && !check_relief(id, lanes, by_id, &spec.splitter_name,None)
+            && !check_relief(id, lanes, by_id, &spec.splitter_name, None)
         {
             return Err(format!(
                 "dense: {item} relief outlet #{id} lacks internal priority"
             ));
         }
         if inlet {
-            if plan.branches.iter().any(|b|b.item_outputs.iter().any(|(k,_)|k==item))
-                && !local_first(id,lanes,by_id,&spec.splitter_name) {
-                return Err(format!("dense: {item} import #{id} must yield to local production"));
+            if plan
+                .branches
+                .iter()
+                .any(|b| b.item_outputs.iter().any(|(k, _)| k == item))
+                && !local_first(id, lanes, by_id, &spec.splitter_name)
+            {
+                return Err(format!(
+                    "dense: {item} import #{id} must yield to local production"
+                ));
             }
             let source = flow.node(rate, item);
             for point in lanes.points(id) {

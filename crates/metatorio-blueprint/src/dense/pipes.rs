@@ -61,9 +61,17 @@ struct Board {
     width: usize,
     cells: Vec<Cell>,
     span: i32,
+    // Linear tile index. A wide factory can also draw fluid directly
+    // from its north/south edge instead of running a pipe across it.
     inlets: Vec<Option<usize>>,
+    vertical: bool,
     pumps: Vec<usize>,
+    underground: Vec<(usize, usize, usize)>,
+    relays: Vec<(usize, Direction)>,
     inlet_floor: usize,
+    // Horizontal bounds of each connected tree. Used as an admissible
+    // distance bound for A* on wide factory floors.
+    extent: Vec<(usize, usize)>,
 }
 
 impl Board {
@@ -74,7 +82,7 @@ impl Board {
         inputs: usize,
         meta: &FluidPortRegistry,
     ) -> Option<Self> {
-        if width <= 0 || height <= 0 || width.checked_mul(height)? > 160_000 {
+        if width <= 0 || height <= 0 || width.checked_mul(height)? > super::MAX_AREA as i32 {
             return None;
         }
         let mut base = Board {
@@ -82,8 +90,12 @@ impl Board {
             cells: vec![Cell::default(); (width * height) as usize],
             span: meta.underground_pipe_span(),
             inlets: vec![None; inputs],
+            vertical: meta.pipeline_extent() > 0 && width > meta.pipeline_extent() - 8,
             pumps: Vec::new(),
+            underground: Vec::new(),
+            relays: Vec::new(),
             inlet_floor: 0,
+            extent: vec![],
         };
         for ((x, y), _) in grid.belt_obstacles() {
             if (0..width).contains(&x) && (0..height).contains(&y) {
@@ -126,7 +138,7 @@ impl Board {
                 .inlets
                 .iter()
                 .flatten()
-                .any(|&other| y.abs_diff(other) <= 1)
+                .any(|&other| y.abs_diff(other / self.width) <= 1)
                 || self.cells[p..p + 2]
                     .iter()
                     .any(|cell| cell.blocked || cell.contact != [0; 4])
@@ -137,7 +149,7 @@ impl Board {
             self.emit(p + 2, fluid, ALL)?;
             self.cells[p].blocked = true;
             self.cells[p + 1].blocked = true;
-            self.inlets[fluid - 1] = Some(y);
+            self.inlets[fluid - 1] = Some(p);
             self.pumps.push(y);
             return Some(());
         }
@@ -184,14 +196,21 @@ impl Board {
             .iter()
             .enumerate()
             .map(|(i, (name, rate))| {
-                let y = board.inlets[i]? as i32;
+                let p = board.inlets[i]?;
+                let x = (p % board.width) as i32;
+                let y = (p / board.width) as i32;
                 Some(FluidLaneSummary {
                     fluid: name.clone(),
-                    path: vec![(0, y)],
+                    inlet_side: (x != 0).then_some(if y == 0 {
+                        Direction::North
+                    } else {
+                        Direction::South
+                    }),
+                    path: vec![(x, y)],
                     physical_row: i,
                     y,
-                    x_start: 0,
-                    x_end: 0,
+                    x_start: x,
+                    x_end: x,
                     rate_per_sec: *rate,
                     is_overflow: false,
                 })
@@ -200,6 +219,9 @@ impl Board {
         grid.place_belt_batch(|g| {
             for &y in &board.pumps {
                 g.place_pump(0, y as i32, Direction::East)?;
+            }
+            for &(at, dir) in &board.relays {
+                g.place_pump((at % board.width) as i32, (at / board.width) as i32, dir)?;
             }
             for (i, cell) in board.cells.iter().enumerate() {
                 if cell.owner == 0 {
@@ -238,6 +260,12 @@ impl Board {
             return None;
         }
         cell.owner = fluid;
+        if self.extent.len() <= fluid {
+            self.extent.resize(fluid + 1, (usize::MAX, 0));
+        }
+        let span = &mut self.extent[fluid];
+        span.0 = span.0.min(pos % self.width);
+        span.1 = span.1.max(pos % self.width);
         cell.openings = mask;
         for d in 0..4 {
             if mask & (1 << d) != 0
@@ -256,6 +284,9 @@ impl Board {
         }
         let face = state % 4;
         let axis = 1 << (face % 2);
+        if p / self.width == exit / self.width {
+            self.underground.push((fluid, p.min(exit), p.max(exit)));
+        }
         self.emit(p, fluid, 1 << face)?;
         self.emit(exit, fluid, 1 << (face ^ 2))?;
         loop {
@@ -270,6 +301,68 @@ impl Board {
         }
     }
 
+    /// Divide a long horizontal tree at an underground span. The two
+    /// replacement hoods expose only the pump, so even a nearby pipe
+    /// cannot bypass it. The normal graph check independently validates
+    /// direction, flow across every cut and the new segment lengths.
+    fn relay(
+        &mut self,
+        fluid: usize,
+        limit: usize,
+        capacity: f64,
+        loads: &[(usize, f64)],
+    ) -> Option<()> {
+        let Some(&(mut left, right)) = self.extent.get(fluid) else {
+            return Some(());
+        };
+        if limit == 0 || left >= right || right - left + 1 <= limit {
+            return Some(());
+        }
+        let reach = limit.checked_sub(8)?;
+        while right - left + 1 > reach {
+            let mut best = None;
+            for &(owner, from, to) in &self.underground {
+                if owner != fluid || to - from < 5 {
+                    continue;
+                }
+                for start in from + 1..=to - 4 {
+                    let x = start % self.width;
+                    if x <= left || x > left + reach || best.is_some_and(|(prev, _, _)| prev >= x) {
+                        continue;
+                    }
+                    if self.cells[start..start + 4]
+                        .iter()
+                        .any(|c| c.blocked || c.owner != 0 || c.contact != [0; 4])
+                    {
+                        continue;
+                    }
+                    let flow = loads
+                        .iter()
+                        .filter(|(pos, _)| *pos <= x)
+                        .map(|(_, v)| v)
+                        .sum::<f64>();
+                    if flow.abs() <= 1e-7 || flow.abs() > capacity + 1e-7 {
+                        continue;
+                    }
+                    let dir = if flow > 0. {
+                        Direction::East
+                    } else {
+                        Direction::West
+                    };
+                    best = Some((x, start, dir));
+                }
+            }
+            let (x, at, dir) = best?;
+            self.emit(at, fluid, 1 << 1)?;
+            self.emit(at + 3, fluid, 1 << 3)?;
+            self.cells[at + 1].blocked = true;
+            self.cells[at + 2].blocked = true;
+            self.relays.push((at + 1, dir));
+            left = x + 3;
+        }
+        Some(())
+    }
+
     // Keep the two outside supply pipes from touching one another. The
     // per-face checks in Cell handle all internal pipe-to-ground contacts.
     fn next(&self, p: usize, d: usize, fluid: usize) -> Option<usize> {
@@ -280,14 +373,20 @@ impl Board {
             let c = &self.cells[q];
             return (!c.blocked && (c.owner == 0 || c.owner == fluid)).then_some(4 * q + (d ^ 2));
         }
-        (d == WEST
-            && p / self.width >= self.inlet_floor
+        let x = p % self.width;
+        let y = p / self.width;
+        let open = match d {
+            WEST => y >= self.inlet_floor,
+            0 | 2 => self.vertical && x >= 2 && x + 2 < self.width,
+            _ => false,
+        };
+        (open
             && self.inlets.get(fluid - 1).is_some_and(Option::is_none)
             && self
                 .inlets
                 .iter()
                 .flatten()
-                .all(|&y| y.abs_diff(p / self.width) > 1))
+                .all(|&q| x.abs_diff(q % self.width) + y.abs_diff(q / self.width) > 1))
         .then_some(4 * self.cells.len())
     }
 }
@@ -295,7 +394,8 @@ impl Board {
 // Only clear reached states between contacts. Typical taps are a couple
 // of tiles apart even when the factory has thousands of occupied cells.
 struct Search {
-    queue: BinaryHeap<Reverse<(u32, usize)>>,
+    queue: BinaryHeap<Reverse<(u32, u32, usize)>>,
+    goal: Option<(usize, usize, usize, u32, u32)>,
     cost: Vec<u32>,
     previous: Vec<(usize, usize)>,
     touched: Vec<usize>,
@@ -306,6 +406,7 @@ impl Search {
     fn new(area: usize) -> Self {
         Self {
             queue: BinaryHeap::new(),
+            goal: None,
             cost: vec![u32::MAX; 4 * area + 1],
             previous: vec![(0, 0); 4 * area + 1],
             touched: Vec::new(),
@@ -322,7 +423,15 @@ impl Search {
         }
         self.cost[state] = cost;
         self.previous[state] = (from, exit);
-        self.queue.push(Reverse((cost, state)));
+        let h = if let Some((left, right, width, num, den)) = self.goal
+            && state + 1 != self.cost.len()
+        {
+            let x = state / 4 % width;
+            (left.saturating_sub(x) + x.saturating_sub(right)) as u32 * num / den
+        } else {
+            0
+        };
+        self.queue.push(Reverse((cost + h, cost, state)));
     }
 
     fn join(
@@ -337,19 +446,39 @@ impl Search {
         for i in self.touched.drain(..) {
             self.cost[i] = u32::MAX;
         }
+        // Each surface step costs two. A tunnel skips at most span+1
+        // steps in total. For short taps keep the old queue ordering.
+        self.goal = None;
+        if board.width > 128 {
+            let target = if board.inlets.get(fluid - 1).is_some_and(Option::is_none) {
+                (!board.vertical).then_some((0, 0))
+            } else {
+                board.extent.get(fluid).copied().filter(|(x, y)| x <= y)
+            };
+            if let Some((lo, hi)) = target {
+                let den = board.span.max(0) as u32 + 1;
+                self.goal = Some((
+                    lo,
+                    hi,
+                    board.width,
+                    if compact { 5.min(2 * den) } else { 2 * den },
+                    den,
+                ));
+            }
+        }
         for &start in ports {
             self.relax(start, 0, usize::MAX, 0);
         }
         let root = board.cells.len() * 4;
         let mut end = loop {
-            let Reverse((cost, state)) = self.queue.pop()?;
+            let Reverse((_, cost, state)) = self.queue.pop()?;
             if self.cost[state] != cost {
                 continue;
             }
             self.remaining = self.remaining.checked_sub(1)?;
             if state == root {
                 if let Some(inlet) = board.inlets.get_mut(fluid - 1) {
-                    *inlet = Some(self.previous[state].1 / board.width);
+                    *inlet = Some(self.previous[state].1);
                 }
                 break state;
             }
@@ -542,6 +671,8 @@ pub(super) fn route_network(
     let mut base = Board::new(grid, width, height, inputs.len(), meta)
         .ok_or("管网范围过大或西侧缺少可用的流体接口")?;
     let mut taps = vec![Vec::new(); names.len()];
+    let mut sensors = Vec::new();
+    let mut loads = vec![Vec::new(); names.len()];
     let mut floor = height;
     for (b, area) in plan.branches.iter().zip(&report.branch_layouts) {
         if b.fluid_inputs.is_empty() && b.fluid_outputs.is_empty() {
@@ -591,6 +722,19 @@ pub(super) fn route_network(
                             tiles.collect::<Vec<_>>()
                         )
                     })?;
+                    if meta.pipe_sensor.is_some()
+                        && matches!(kind, Input)
+                        && crate::layout::fluid_control::competing(plan, b) == Some(name.as_str())
+                        && let [port] = candidates.as_slice()
+                    {
+                        sensors.push(port / 4);
+                    }
+                    let load = if matches!(kind, Output) {
+                        list[slot].1
+                    } else {
+                        -list[slot].1
+                    };
+                    loads[f].push(((x + w / 2).max(0) as usize, load / b.machine_count as f64));
                     taps[f].push(candidates);
                 }
             }
@@ -632,6 +776,11 @@ pub(super) fn route_network(
         }
         let mut board = base.clone();
         if attempt < 8 {
+            // A sensor reads the continuous segment from a regular
+            // pipe only. Leave a fallback for obstructed port faces.
+            for &tile in &sensors {
+                board.cells[tile].required = ALL;
+            }
             board.inlet_floor = floor.max(0) as usize;
         }
         if mixed
@@ -641,7 +790,7 @@ pub(super) fn route_network(
             failure = "混合源管网缺少外供泵及管道传感器空间".into();
             continue;
         }
-        search.remaining = (board.cells.len() * 20).clamp(32_768, 262_144);
+        search.remaining = (board.cells.len() * 20).clamp(32_768, 1_048_576);
         let mut success = true;
         for &i in &order {
             let reverse = attempt % 4 >= 2 && i >= inputs.len();
@@ -666,6 +815,33 @@ pub(super) fn route_network(
             }
         }
         if success {
+            let limit = meta.pipeline_extent().max(0) as usize;
+            if limit > 0 && board.width > limit {
+                for (i, takes) in loads.iter().enumerate() {
+                    let mut rates = takes.clone();
+                    if let Some((_, rate)) = inputs.get(i)
+                        && let Some(p) = board.inlets[i]
+                    {
+                        rates.push((p % board.width, *rate));
+                    }
+                    if board
+                        .relay(
+                            i + 1,
+                            limit,
+                            meta.available_pump_capacity().unwrap_or(0.),
+                            &rates,
+                        )
+                        .is_none()
+                    {
+                        failure = format!("{} 缺少可承载跨段流量的泵位", names[i]);
+                        success = false;
+                        break;
+                    }
+                }
+                if !success {
+                    continue;
+                }
+            }
             return board
                 .finish(grid, inputs)
                 .ok_or_else(|| "管道落位冲突".into());

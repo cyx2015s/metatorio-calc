@@ -298,9 +298,15 @@ pub(crate) fn verify_layout(
     // Power wire length & connectivity check.
     let mut invalid_wires = Vec::new();
     if let Some((plan, layout)) = generated {
-        if let Some(counter)=&layout.export_quota
-            && !counter.verify(bp, &id_to_idx, plan, layout, options) {
+        if let Some(counter) = &layout.export_quota
+            && !counter.verify(bp, &id_to_idx, plan, layout, options)
+        {
             invalid_wires.push("共享出口计数电路设置或连线异常".into());
+        }
+        for q in &layout.bank_quotas {
+            if !q.verify(bp, &id_to_idx, plan, layout, options) {
+                invalid_wires.push(format!("第 {} 组机器的过带计数电路异常", q.branch + 1));
+            }
         }
         for clock in layout.paced_output.iter().chain(&layout.branch_clocks) {
             if !clock.verify(bp, &id_to_idx, plan, layout, options) {
@@ -454,18 +460,20 @@ pub(crate) fn verify_layout(
     let mut uncovered_beacons = Vec::new();
     let mut beacon_count_mismatches = Vec::new();
     let placed_machines: Vec<_> = bp.entities.iter().filter(|e| is_machine(&e.name)).collect();
-    let mut counts = vec![0usize; placed_machines.len()];
+    let mut effects = vec![Vec::new(); placed_machines.len()];
     for e in &bp.entities {
-        let radius = radii.get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal"))).copied()
+        let radius = radii
+            .get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal")))
+            .copied()
             .or_else(|| (e.name == "beacon").then_some(3));
         let Some(r) = radius else { continue };
         let (bx, by, bw, bh) = entity_top_left(e);
         let mut reaches_machine = false;
-        for (m, count) in placed_machines.iter().zip(&mut counts) {
+        for (m, hits) in placed_machines.iter().zip(&mut effects) {
             let (mx, my, mw, mh) = entity_top_left(m);
             if bx - r < mx + mw && bx + bw + r > mx && by - r < my + mh && by + bh + r > my {
                 reaches_machine = true;
-                *count += 1;
+                hits.push(e);
             }
         }
         if !reaches_machine {
@@ -473,10 +481,15 @@ pub(crate) fn verify_layout(
         }
     }
     if let Some((plan, layout)) = generated {
-        for (m, actual) in placed_machines.into_iter().zip(counts) {
-            let Some(i) = layout.branch_layouts.iter().position(|b|
-                b.machine == m.name && b.contains_machine(m.position.x, m.position.y)) else {
-                beacon_count_mismatches.push(format!("machine #{} outside branch bounds", m.entity_number));
+        for (m, hits) in placed_machines.into_iter().zip(effects) {
+            let actual = hits.len();
+            let Some(i) = layout.branch_layouts.iter().position(|b| {
+                b.machine == m.name && b.contains_machine(m.position.x, m.position.y)
+            }) else {
+                beacon_count_mismatches.push(format!(
+                    "machine #{} outside branch bounds",
+                    m.entity_number
+                ));
                 continue;
             };
             if let Some(b) = plan.branches.get(i)
@@ -484,8 +497,35 @@ pub(crate) fn verify_layout(
             {
                 let expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if actual != expected {
-                    beacon_count_mismatches.push(format!("#{} {} receives {actual} beacons, expected {expected}",
-                        m.entity_number, b.recipe));
+                    beacon_count_mismatches.push(format!(
+                        "#{} {} receives {actual} beacons, expected {expected}",
+                        m.entity_number, b.recipe
+                    ));
+                }
+                if let Some(bc) = &b.beacon {
+                    // Counts alone miss a neighbour with a different quality,
+                    // transmission profile or module loadout. Preserve the
+                    // full per-receiver input to the nonlinear effect model.
+                    let items = crate::schema::build_module_insert_plans(
+                        &bc.modules_per_beacon,
+                        crate::schema::INVENTORY_BEACON_MODULES,
+                    );
+                    let quality = if bc.quality.is_empty() {
+                        "normal"
+                    } else {
+                        &bc.quality
+                    };
+                    for tower in hits {
+                        if tower.name != bc.beacon
+                            || tower.quality.as_deref().unwrap_or("normal") != quality
+                            || tower.items != items
+                        {
+                            beacon_count_mismatches.push(format!(
+                                "#{} {} receives a different loadout from beacon #{}",
+                                m.entity_number, b.recipe, tower.entity_number
+                            ));
+                        }
+                    }
                 }
             }
         }

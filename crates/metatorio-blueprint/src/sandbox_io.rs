@@ -277,28 +277,41 @@ pub fn attach_with_sources(
         let start_tile = lane.path.first().copied().unwrap_or((lane.x_start, lane.y));
         let end_tile = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
 
-        // 2A. External West item feed
+        // 2A. External item feed. Only stacked fixtures require west entry.
         if let Some(rate) = terminal.input {
             let (sx, sy) = start_tile;
+            let travel = if report.dense {
+                Direction::from_u8(lane.direction).unwrap_or(Direction::East)
+            } else {
+                Direction::East
+            };
+            let (dx, dy) = travel.opposite().delta();
             let mut stacked_label_pos: Option<(i32, i32)> = None;
             if options.include_sandbox_io {
                 if eff_stack <= 1 {
-                    // 1-layer belt: vanilla `infinity-chest` + `loader` (`output`, 2x1 East) -> 1-tile height, zero collisions!
+                    // The two loader tiles point inward from the chest.
                     let item_s = base_item.to_string();
                     let qual_s = quality.to_string();
                     // The supply chest is not part of the factory's buffer.
                     // Keep the metered input fresh even when the gate closes.
                     sources.push(SandboxSource {
-                        x:sx-3,y:sy,resource:format!("item:{}",lane.item),
-                        temperature:None,rate,
+                        x: sx + 3 * dx,
+                        y: sy + 3 * dy,
+                        resource: format!("item:{}", lane.item),
+                        temperature: None,
+                        rate,
                     });
-                    let count = if report.metered_inputs.iter().any(|m|m.item==lane.item) {1} else {200};
+                    let count = if report.metered_inputs.iter().any(|m| m.item == lane.item) {
+                        1
+                    } else {
+                        200
+                    };
                     let _ = push_ent(
                         bp,
                         &mut occupied,
                         "infinity-chest",
-                        sx - 3,
-                        sy,
+                        sx + 3 * dx,
+                        sy + 3 * dy,
                         1,
                         1,
                         None,
@@ -319,11 +332,11 @@ pub fn attach_with_sources(
                         bp,
                         &mut occupied,
                         &loader_name,
-                        sx - 2,
-                        sy,
-                        2,
-                        1,
-                        Some(Direction::East),
+                        sx + dx + dx.min(0),
+                        sy + dy + dy.min(0),
+                        1 + dx.abs(),
+                        1 + dy.abs(),
+                        Some(travel),
                         Box::new(|e| {
                             e.io_type = Some("output".to_string());
                         }),
@@ -425,12 +438,8 @@ pub fn attach_with_sources(
             }
             if options.include_port_labels {
                 let (lx, ly) = stacked_label_pos.unwrap_or_else(|| {
-                    let x = if options.include_sandbox_io {
-                        sx - 4
-                    } else {
-                        sx - 1
-                    };
-                    (x, sy)
+                    let distance = if options.include_sandbox_io { 4 } else { 1 };
+                    (sx + distance * dx, sy + distance * dy)
                 });
                 let cb = make_combinator_signal("item", base_item, quality, rate);
                 let _ = push_ent(
@@ -517,29 +526,36 @@ pub fn attach_with_sources(
         }
     }
 
-    // 3. Fluid Bus Inputs (West) & Overflow/Demand Drains (East).
+    // 3. Fluid inputs & Overflow/Demand Drains (East).
     for (fl, terminal) in report.bus_fluid_lanes.iter().zip(ends.fluids) {
         let start_tile = fl.path.first().copied().unwrap_or((fl.x_start, fl.y));
         let end_tile = fl.path.last().copied().unwrap_or((fl.x_end, fl.y));
 
         if let Some(rate) = terminal.input {
             let (sx, sy) = start_tile;
+            let (dx, dy) = fl.inlet_side.unwrap_or(Direction::West).delta();
             if options.include_sandbox_io {
                 let fname = fl.fluid.clone();
                 let default = fluid_default_temperature(store, &fname);
-                let temp = plan.fluid_temperatures.get(&fname).map_or(default, |&[lo, hi]| {
-                    default.clamp(f64::from(lo), f64::from(hi))
-                });
+                let temp = plan
+                    .fluid_temperatures
+                    .get(&fname)
+                    .map_or(default, |&[lo, hi]| {
+                        default.clamp(f64::from(lo), f64::from(hi))
+                    });
                 sources.push(SandboxSource {
-                    x:sx-1,y:sy,resource:format!("fluid:{}",fl.fluid),
-                    temperature:Some(temp),rate,
+                    x: sx + dx,
+                    y: sy + dy,
+                    resource: format!("fluid:{}", fl.fluid),
+                    temperature: Some(temp),
+                    rate,
                 });
                 let _ = push_ent(
                     bp,
                     &mut occupied,
                     "infinity-pipe",
-                    sx - 1,
-                    sy,
+                    sx + dx,
+                    sy + dy,
                     1,
                     1,
                     None,
@@ -554,18 +570,14 @@ pub fn attach_with_sources(
                 );
             }
             if options.include_port_labels {
-                let lx = if options.include_sandbox_io {
-                    sx - 2
-                } else {
-                    sx - 1
-                };
+                let span = if options.include_sandbox_io { 2 } else { 1 };
                 let cb = make_combinator_signal("fluid", &fl.fluid, "normal", rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
                     "constant-combinator",
-                    lx,
-                    sy,
+                    sx + dx * span,
+                    sy + dy * span,
                     1,
                     1,
                     None,

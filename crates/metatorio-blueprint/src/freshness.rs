@@ -522,7 +522,9 @@ pub(crate) fn limit_inputs(
     };
     for lane in &report.bus_item_lanes {
         let key = lane.item.as_str();
-        if !items.contains(key) || lane.x_start != 0 || lane.direction != Direction::East.as_u8() {
+        if !items.contains(key)
+            || (!report.dense && (lane.x_start != 0 || lane.direction != Direction::East.as_u8()))
+        {
             continue;
         }
         let length: i32 = lane
@@ -530,6 +532,28 @@ pub(crate) fn limit_inputs(
             .windows(2)
             .map(|p| (p[1].0 - p[0].0).abs() + (p[1].1 - p[0].1).abs())
             .sum();
+        // Free routes report a terminal tile, not a centreline down
+        // every branch. Budget at least the distance to the furthest
+        // actual pickup. A one-tile path would cap a long supply line
+        // at thirty seconds of work even when transit takes minutes.
+        let length = if report.dense {
+            plan.branches
+                .iter()
+                .zip(&report.branch_layouts)
+                .filter(|(b, _)| b.item_inputs.iter().any(|(k, _)| k == key))
+                .filter_map(|(_, r)| {
+                    let (top, bottom) = r.machine_rows?;
+                    Some(
+                        (r.x_end - lane.x_start).abs()
+                            + (top - lane.y).abs().max((bottom - lane.y).abs()),
+                    )
+                })
+                .max()
+                .unwrap_or(0)
+                .max(length)
+        } else {
+            length
+        };
         // Two travel times at planned consumption cover replenishment
         // and detours through the branch router. At least 30 seconds of
         // demand accommodates short lanes and batch crafting.
@@ -541,7 +565,15 @@ pub(crate) fn limit_inputs(
             lane.rate_per_sec,
             30. * lane.rate_per_sec + 1.,
         ));
-        if !add(key, (0, lane.y), (1, lane.y), limit) {
+        let (dx, dy) = Direction::from_u8(lane.direction)
+            .unwrap_or(Direction::East)
+            .delta();
+        if !add(
+            key,
+            (lane.x_start, lane.y),
+            (lane.x_start + dx, lane.y + dy),
+            limit,
+        ) {
             unprotected.insert(key.to_owned());
         }
     }

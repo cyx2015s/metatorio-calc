@@ -566,6 +566,7 @@ mod tests {
             rows: vec![],
             branch: root,
             inlet: 0,
+            channels: Default::default(),
         };
         assert_eq!(collector_load(&block, "a"), Some(7.));
         assert_eq!(collector_load(&block, "b"), Some(2.));

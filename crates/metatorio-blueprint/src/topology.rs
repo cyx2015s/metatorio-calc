@@ -566,7 +566,8 @@ fn item_errors(
         let Some((&start, &end)) = lane.path.first().zip(lane.path.last()) else {
             continue;
         };
-        let source = terminal.input.is_some() && (start.0 == 0 || !plan.bus_opt.lines.is_empty());
+        let source = terminal.input.is_some()
+            && (layout.dense || start.0 == 0 || !plan.bus_opt.lines.is_empty());
         let export = terminal.output.is_some();
         for (tile, required) in [(start, source), (end, export)] {
             if let Some(&entity) = belt_tiles.get(&tile) {

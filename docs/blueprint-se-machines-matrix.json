@@ -1,0 +1,225 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "plan_without_planet": true,
+    "free_items": [
+      "coal",
+      "concrete",
+      "copper-plate",
+      "electric-engine-unit",
+      "glass",
+      "iron-plate",
+      "pipe",
+      "plastic-bar",
+      "processing-unit",
+      "radar",
+      "refined-concrete",
+      "rocket-fuel",
+      "sand",
+      "se-aeroframe-bulkhead",
+      "se-aeroframe-pole",
+      "se-antimatter-canister",
+      "se-arcosphere-a",
+      "se-astronomic-catalogue-1",
+      "se-beryllium-plate",
+      "se-biological-catalogue-1",
+      "se-cryonite-rod",
+      "se-deep-catalogue-2",
+      "se-dynamic-emitter",
+      "se-empty-data",
+      "se-energy-catalogue-3",
+      "se-heavy-assembly",
+      "se-heavy-bearing",
+      "se-heavy-girder",
+      "se-holmium-cable",
+      "se-material-catalogue-3",
+      "se-nanomaterial",
+      "se-naquium-plate",
+      "se-naquium-processor",
+      "se-superconductive-cable",
+      "se-thruster-suit-2",
+      "se-vitalic-epoxy",
+      "se-vitalic-reagent",
+      "se-vulcanite-block",
+      "steel-chest",
+      "steel-plate",
+      "stone",
+      "storage-tank"
+    ],
+    "free_fluids": {
+      "se-chemical-gel": [
+        25,
+        25
+      ],
+      "se-ion-stream": [
+        5000,
+        5000
+      ],
+      "se-methane-gas": [
+        15,
+        15
+      ],
+      "se-molten-beryllium": [
+        1300,
+        1300
+      ],
+      "se-molten-copper": [
+        1100,
+        1100
+      ],
+      "se-molten-holmium": [
+        1400,
+        1400
+      ],
+      "se-molten-iron": [
+        1600,
+        1600
+      ],
+      "se-particle-stream": [
+        5000,
+        5000
+      ],
+      "se-vitalic-acid": [
+        25,
+        25
+      ],
+      "steam": [
+        165,
+        165
+      ],
+      "sulfuric-acid": [
+        25,
+        25
+      ]
+    },
+    "machine_preferences": [
+      "se-space-manufactory",
+      "se-space-biochemical-laboratory",
+      "se-casting-machine",
+      "se-space-material-fabricator",
+      "se-space-particle-collider"
+    ],
+    "demands": [
+      {
+        "id": "sm01_cast",
+        "targets": {
+          "se-iron-ingot": 0.03
+        }
+      },
+      {
+        "id": "sm02_steel",
+        "targets": {
+          "se-steel-ingot": 0.1
+        }
+      },
+      {
+        "id": "sm03_holmium",
+        "targets": {
+          "se-holmium-ingot": 0.08,
+          "se-beryllium-ingot": 0.06
+        }
+      },
+      {
+        "id": "sm04_mixed_foundry",
+        "targets": {
+          "se-copper-ingot": 0.16,
+          "se-iron-ingot": 0.2,
+          "se-steel-ingot": 0.08
+        }
+      },
+      {
+        "id": "sm05_manufactory",
+        "se_orbit": true,
+        "targets": {
+          "se-material-testing-pack": 1
+        }
+      },
+      {
+        "id": "sm06_linked",
+        "se_orbit": true,
+        "targets": {
+          "se-linked-container": 0.04
+        }
+      },
+      {
+        "id": "sm07_launch_pad",
+        "se_orbit": true,
+        "targets": {
+          "se-rocket-launch-pad": 0.02
+        }
+      },
+      {
+        "id": "sm08_space_elevator",
+        "se_orbit": true,
+        "targets": {
+          "se-space-elevator": 0.015
+        }
+      },
+      {
+        "id": "sm09_armour",
+        "se_orbit": true,
+        "targets": {
+          "se-thruster-suit-3": 0.05
+        }
+      },
+      {
+        "id": "sm10_upgrade",
+        "se_orbit": true,
+        "targets": {
+          "se-thruster-suit-4": 0.03
+        }
+      },
+      {
+        "id": "sm11_gel",
+        "se_orbit": true,
+        "targets": {
+          "se-self-sealing-gel": 2
+        }
+      },
+      {
+        "id": "sm12_vessels",
+        "se_orbit": true,
+        "targets": {
+          "se-lattice-pressure-vessel": 0.5,
+          "se-self-sealing-gel": 0.6
+        }
+      },
+      {
+        "id": "sm13_materialisation",
+        "se_orbit": true,
+        "targets": {
+          "se-naquium-cube": 1
+        }
+      },
+      {
+        "id": "sm14_atomic",
+        "se_orbit": true,
+        "targets": {
+          "se-atomic-data": 0.2
+        }
+      },
+      {
+        "id": "sm15_biochemistry",
+        "se_orbit": true,
+        "targets": {
+          "se-bioscrubber": 1,
+          "se-cryonite-ion-exchange-beads": 1.5,
+          "se-vulcanite-ion-exchange-beads": 1.5
+        }
+      },
+      {
+        "id": "sm16_mixed_lab",
+        "se_orbit": true,
+        "targets": {
+          "se-atomic-data": 0.25,
+          "se-material-testing-pack": 0.1,
+          "se-self-sealing-gel": 0.1
+        }
+      }
+    ]
+  }
+}

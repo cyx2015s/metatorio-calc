@@ -719,6 +719,7 @@ impl BusFabric {
                 x += 1;
             }
             bus_fluid_lanes.push(FluidLaneSummary {
+                inlet_side: None,
                 path: vec![(x0, y), (x1, y)],
                 fluid: f_track.resource.clone(),
                 physical_row: f_row,

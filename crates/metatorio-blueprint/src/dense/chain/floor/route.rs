@@ -17,7 +17,7 @@ pub(super) struct Arm<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Kind<'a> {
     Arm(Arm<'a>),
-    Import,
+    Import(Direction),
     Export(Direction),
     Fixed(Direction),
     Chute(Direction, usize),
@@ -49,20 +49,29 @@ pub(super) enum Space {
     End,
 }
 
+#[derive(Clone)]
 pub(super) struct Board<'a> {
     pub problem: &'a Problem<'a>,
     pub shape: &'a Floor,
     pub(super) surface: Vec<Space>,
     pub(super) chutes: Vec<Option<Direction>>,
     pub(super) stubs: BTreeMap<usize, Site<'a>>,
+    pub(super) outlets: BTreeMap<usize, Site<'a>>,
+    pub(super) runs: BTreeMap<(usize, usize), runs::Run>,
+    pub(super) served: BTreeSet<(usize, usize)>,
     tunnel: Vec<u8>,
     pub arms: Vec<Arm<'a>>,
     belts: Vec<(Point, Direction, Option<&'static str>)>,
-    pub(super) ports: Vec<(usize, Point, Option<Direction>)>,
+    pub(super) ports: Vec<(usize, Point, Direction, bool)>,
+    pub(super) perimeter: bool,
     assembly: Option<Assembly>,
     pub(super) dividers: Vec<(Point, Direction, &'static str, Option<&'a str>)>,
     joins: Vec<(usize, Junction)>,
     pub buffers: Vec<(usize, Point, u32)>,
+    /// Repeated consumers should see their different ingredients in
+    /// the same order. Opposite priorities can strand a partial set
+    /// of inputs in two different machines at the ends of the runs.
+    pub order: BTreeMap<Vec<usize>, Vec<usize>>,
     pub distance: i32,
     pub release: BTreeMap<&'a str, (i32, i32)>,
 }
@@ -103,7 +112,11 @@ fn axis(d: Direction) -> u8 {
 impl<'a> Board<'a> {
     pub fn new(problem: &'a Problem<'a>, shape: &'a Floor) -> Self {
         let mut surface = vec![Space::Free; shape.area() as usize];
-        for r in &shape.rects {
+        for r in shape
+            .rects
+            .iter()
+            .chain(shape.towers.iter().map(|(_, r)| r))
+        {
             for y in r.p.1..r.p.1 + r.h {
                 for x in r.p.0..r.p.0 + r.w {
                     surface[shape.index(Point(x, y))] = Space::Solid;
@@ -116,14 +129,19 @@ impl<'a> Board<'a> {
             surface,
             chutes: vec![None; problem.units.len()],
             stubs: BTreeMap::new(),
+            outlets: BTreeMap::new(),
+            runs: BTreeMap::new(),
+            served: BTreeSet::new(),
             tunnel: vec![0; shape.area() as usize],
             arms: vec![],
             belts: vec![],
             ports: vec![],
+            perimeter: false,
             assembly: None,
             dividers: vec![],
             joins: vec![],
             buffers: vec![],
+            order: BTreeMap::new(),
             distance: 0,
             release: BTreeMap::new(),
         }
@@ -157,14 +175,41 @@ impl<'a> Board<'a> {
         match s.kind {
             Kind::Arm(a) => self.arm(a),
             Kind::Chute(d, m) => self.chutes[m] = Some(d),
-            Kind::Import => {
-                if self.ports.last() != Some(&(net, s.at, None)) {
-                    self.ports.push((net, s.at, None))
+            Kind::Import(d) => {
+                if self.ports.last() != Some(&(net, s.at, d, false)) {
+                    self.ports.push((net, s.at, d, false))
                 }
             }
-            Kind::Export(d) => self.ports.push((net, s.at, Some(d))),
+            Kind::Export(d) => self.ports.push((net, s.at, d, true)),
             Kind::Tail(_) | Kind::Fixed(_) => {}
         }
+    }
+    pub(super) fn inlets(&self) -> Vec<Site<'a>> {
+        let mut choices = vec![];
+        let mut add = |at, dir| {
+            if self.free(at) {
+                choices.push(Site {
+                    at,
+                    kind: Kind::Import(dir),
+                    pin: 0,
+                    cost: 0,
+                });
+            }
+        };
+        let f = self.shape;
+        for y in 0..f.h {
+            add(Point(0, y), East);
+        }
+        if self.perimeter {
+            for y in 0..f.h {
+                add(Point(f.w - 1, y), West);
+            }
+            for x in 1..f.w - 1 {
+                add(Point(x, 0), South);
+                add(Point(x, f.h - 1), North);
+            }
+        }
+        choices
     }
     /// Pick both contacts at once. Only the final tile is left unbuilt:
     /// its direction depends on the next contact selected by the router.
@@ -222,7 +267,7 @@ impl<'a> Board<'a> {
                 let total = cost + goal.cost;
                 if total < win.0
                     && !matches!(goal.kind,Kind::Export(d)|Kind::Fixed(d) if via==Some(d.opposite()))
-                    && !(matches!(src.kind, Kind::Import)
+                    && !(matches!(src.kind, Kind::Import(_))
                         && from == NONE
                         && matches!(goal.kind, Kind::Export(_)))
                     && goal
@@ -233,9 +278,14 @@ impl<'a> Board<'a> {
                 }
                 j = links[j];
             }
+            // A reserved run entry is a destination, never a
+            // through tile on the approach to another run.
+            if head[id / SLOT] != NONE && matches!(target[head[id / SLOT]].kind, Kind::Fixed(_)) {
+                continue;
+            }
             for (k, d) in DIRS.iter().copied().enumerate() {
                 if via == Some(d.opposite())
-                    || from == NONE && matches!(src.kind, Kind::Import) && d != East
+                    || from == NONE && matches!(src.kind, Kind::Import(face) if d!=face)
                 {
                     continue;
                 }
@@ -315,7 +365,7 @@ impl<'a> Board<'a> {
                 self.conveyor(end.at, d, None)?;
                 end.kind
             }
-            _ if matches!(src.kind, Kind::Import) && src.at == end.at => Kind::Import,
+            _ if matches!(src.kind, Kind::Import(_)) && src.at == end.at => src.kind,
             _ => Kind::Tail(via),
         };
         Some((
@@ -413,16 +463,8 @@ impl<'a> Board<'a> {
         self.surface[f.index(feed)] = Space::Transport;
         self.surface[f.index(j.spare.step(j.d, 1))] = Space::End;
         self.joins.push((i, j));
-        let supply: Vec<_> = (0..f.h)
-            .map(|y| Point(0, y))
-            .filter(|&p| self.free(p) && (p != inlet || j.d == East))
-            .map(|at| Site {
-                at,
-                kind: Kind::Import,
-                pin: 0,
-                cost: 0,
-            })
-            .collect();
+        let mut supply = self.inlets();
+        supply.retain(|s| s.at != inlet || matches!(s.kind,Kind::Import(face) if face==j.d));
         self.extend(
             i,
             &supply,
@@ -467,6 +509,63 @@ impl<'a> Board<'a> {
         ));
         Some((from(j.head), relief))
     }
+    /// Two one-sided collection paths approach an outward-facing belt
+    /// from opposite sides. The junction and approaches are *inside*
+    /// the production rectangle and own just one boundary terminal.
+    pub fn pair(&mut self, i: usize, j: usize) -> Option<()> {
+        let f = self.shape;
+        let mut best = None;
+        for (d, n) in [(East, f.h), (North, f.w), (South, f.w)] {
+            let side = if d == East { North } else { West };
+            for t in 1..n - 1 {
+                let p = match d {
+                    East => Point(f.w - 1, t),
+                    North => Point(t, 0),
+                    _ => Point(t, f.h - 1),
+                };
+                let center = p.step(d, -1);
+                if !self.free(p)
+                    || !self.free(center)
+                    || !self.free(center.step(side, 1))
+                    || !self.free(center.step(side, -1))
+                {
+                    continue;
+                }
+                for s in [side, side.opposite()] {
+                    let score = |m: usize, v: Direction| {
+                        self.problem.nets[m]
+                            .sources
+                            .iter()
+                            .map(|pin| f.rects[pin.machine].center().dist(center.step(v, 1)))
+                            .sum::<i32>()
+                    };
+                    let cost = score(i, s) + score(j, s.opposite());
+                    if best.is_none_or(|(c, ..): (i32, _, _, _)| cost < c) {
+                        best = Some((cost, p, d, s));
+                    }
+                }
+            }
+        }
+        let (_, p, d, side) = best?;
+        let center = p.step(d, -1);
+        self.conveyor(center, d, None)?;
+        self.conveyor(p, d, None)?;
+        self.ports.push((i, p, d, true));
+        for (m, s) in [(i, side), (j, side.opposite())] {
+            let at = center.step(s, 1);
+            self.surface[f.index(at)] = Space::End;
+            self.outlets.insert(
+                m,
+                Site {
+                    at,
+                    kind: Kind::Fixed(s.opposite()),
+                    pin: 0,
+                    cost: 0,
+                },
+            );
+        }
+        Some(())
+    }
     pub fn resume(&mut self, site: Site<'a>) {
         self.surface[self.shape.index(site.at)] = Space::Free;
     }
@@ -476,7 +575,7 @@ impl<'a> Board<'a> {
         }
         let mut choice = None;
         for d in DIRS {
-            if matches!(tail.kind, Kind::Import) && d != East
+            if matches!(tail.kind, Kind::Import(face) if d!=face)
                 || matches!(tail.kind,Kind::Tail(Some(v)) if d==v.opposite())
             {
                 continue;
@@ -499,14 +598,28 @@ impl<'a> Board<'a> {
     fn machines(&self, rotation: usize) -> Result<Assembly> {
         let problem = self.problem;
         let mut a = empty_assembly(problem.base);
-        for (b, r) in problem.units.iter().zip(&self.shape.rects) {
+        for (id, (b, r)) in problem.units.iter().zip(&self.shape.rects).enumerate() {
             let Point(x, y) = r.p;
             let dir = if b.is_direct_drop {
                 East
             } else if b.fluid_inputs.is_empty() && b.fluid_outputs.is_empty() {
                 North
             } else if r.w == r.h {
-                DIRS[rotation % 4]
+                let mut turn = rotation;
+                if problem.units.len() > 20 {
+                    for j in [id.checked_sub(1), Some(id + 1)].into_iter().flatten() {
+                        if let Some(neighbor) = self.shape.rects.get(j)
+                            && problem.units[j].index == b.index
+                        {
+                            if neighbor.p.0 == x && (neighbor.p.1 - y).abs() == r.h {
+                                turn = rotation | 1;
+                            } else if neighbor.p.1 == y && (neighbor.p.0 - x).abs() == r.w {
+                                turn = rotation & 2;
+                            }
+                        }
+                    }
+                }
+                DIRS[turn % 4]
             } else {
                 DIRS[rotation % 2 * 2]
             };
@@ -518,6 +631,7 @@ impl<'a> Board<'a> {
                 .unwrap()
                 .used_free_routing = true;
         }
+        beacon::place(&mut a, &self.shape.towers)?;
         Ok(a)
     }
     pub fn pipes(&mut self, rotation: usize) -> Result<()> {
@@ -618,12 +732,12 @@ impl<'a> Board<'a> {
                     });
             }
         }
-        for (i, Point(x, y), dir) in self.ports {
+        for (i, Point(x, y), d, out) in self.ports {
             let net = &problem.nets[i];
-            if let Some(d) = dir {
+            if out {
                 network::port(&mut a, net.key, net.export, x, y, d);
             } else {
-                a.terminal(net.key, net.supply, false, self.shape.w, y);
+                a.connector(net.key, net.supply, false, (x, y), d);
             }
         }
         let options = problem.parts.options;
@@ -662,6 +776,19 @@ impl<'a> Board<'a> {
             &self.release,
         )?;
         let mut c = a.complete(minimum, options, self.shape.w, self.shape.h)?;
+        crate::layout::fluid_control::attach(
+            &mut c.blueprint,
+            &mut c.layout,
+            &c.plan,
+            problem.parts.ports,
+            options,
+        );
+        crate::layout::fluid_control::attach_imports(
+            &mut c.blueprint,
+            &mut c.layout,
+            &c.plan,
+            problem.parts.ports,
+        )?;
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
             &mut c.layout,

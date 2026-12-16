@@ -207,6 +207,7 @@ mod tests {
         ];
         p.overflow_items = vec![("slag".into(), 0.)];
         l.bus_fluid_lanes.push(FluidLaneSummary {
+            inlet_side: None,
             fluid: "iron".into(),
             path: vec![(0, 4), (5, 4)],
             physical_row: 4,

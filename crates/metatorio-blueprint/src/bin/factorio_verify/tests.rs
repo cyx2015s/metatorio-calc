@@ -30,6 +30,16 @@ fn generate_with(
     settings: impl FnOnce(&mut LayoutOptions),
     bus_only: bool,
 ) -> metatorio_blueprint::GeneratedBlueprint {
+    generate_using(prefix, scale, settings, bus_only, None)
+}
+
+fn generate_using(
+    prefix: &str,
+    scale: f64,
+    settings: impl FnOnce(&mut LayoutOptions),
+    bus_only: bool,
+    dense_trials: Option<usize>,
+) -> metatorio_blueprint::GeneratedBlueprint {
     let (store, ports) = data();
     let cfg = scale_scenario(
         build_scenarios()
@@ -54,8 +64,25 @@ fn generate_with(
     );
     let mut options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
     settings(&mut options);
-    let build = if bus_only { metatorio_blueprint::build_bus_blueprint } else { build_factory_blueprint };
-    let out = build(factory, &solve.status, store, ports, &game, &options).unwrap();
+    let build = if bus_only {
+        metatorio_blueprint::build_bus_blueprint
+    } else {
+        build_factory_blueprint
+    };
+    let out = if let Some(trials) = dense_trials {
+        metatorio_blueprint::dense::build_with_budget(
+            factory,
+            &solve.status,
+            store,
+            ports,
+            &game,
+            &options,
+            trials,
+        )
+        .unwrap()
+    } else {
+        build(factory, &solve.status, store, ports, &game, &options).unwrap()
+    };
     assert!(out.verification.passed, "{:?}", out.verification);
     assert_eq!(out.plan.target_outputs.len(), cfg.targets.len());
     for (target, rate) in &cfg.targets {
@@ -305,7 +332,7 @@ fn dual_fluid_labels_and_sandbox_keep_the_same_machine_ports() {
 
 #[test]
 fn heavily_loaded_shared_belts_reserve_the_minor_ingredient() {
-    let bp = generate_case("s04_");
+    let bp = generate_with("s04_", 1., |_| {}, true);
     assert!(bp.layout_report.paced_output.is_none());
     let arms = bp
         .blueprint
@@ -473,7 +500,7 @@ fn renewable_lines_share_only_the_solved_boundary() {
 #[test]
 fn fast_intermediate_unloading_is_parallel_even_at_half_factory_rate() {
     use metatorio_blueprint::schema::Direction;
-    let bp = generate_scaled("s04_", 0.5);
+    let bp = generate_with("s04_", 0.5, |_| {}, true);
     let cables: Vec<_> = bp
         .blueprint
         .entities
@@ -524,7 +551,8 @@ fn co_product_intake_precedes_cracking() {
 
 #[test]
 fn shared_raw_materials_do_not_prime_the_entire_first_output_belt() {
-    let bp = generate_case("s22_");
+    // This topology meters the output arms, unlike the dense bank counters.
+    let bp = generate_with("s22_", 1., |_| {}, true);
     let plan = &bp.plan;
     let limits: Vec<_> = bp
         .layout_report
@@ -569,7 +597,7 @@ fn shared_raw_materials_do_not_prime_the_entire_first_output_belt() {
 
 #[test]
 fn rare_parts_do_not_have_to_fill_a_chain_of_priority_splitters() {
-    let bp = generate_case("s13_");
+    let bp = generate_with("s13_", 1., |_| {}, true);
     let key = "fission-reactor-equipment";
     let ports: Vec<_> = bp
         .layout_report
@@ -645,10 +673,193 @@ fn port_labels_and_map_use_boundary_flow_even_after_folding() {
 }
 
 #[test]
+fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
+    for (slug, ports, ceiling) in [
+        ("s12_", 14, 900),
+        ("s13_", 9, 650),
+        ("s10_", 6, 3500),
+        ("s16_", 4, 3300),
+    ] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        let r = &bp.layout_report;
+        let (l, t, x, y) = r.bounding_box;
+        assert!(
+            r.dense && (x - l + 1) * (y - t + 1) <= ceiling,
+            "{slug} {:?}",
+            r.bounding_box
+        );
+        let check = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+        assert!(check.is_minimal());
+        assert_eq!(check.actual_belts, ports);
+        assert_eq!(
+            bp.plan
+                .branches
+                .iter()
+                .map(|b| b.machine_count)
+                .sum::<usize>(),
+            r.total_machines
+        );
+        if slug == "s12_" || slug == "s13_" {
+            assert!(
+                (bp.plan
+                    .branches
+                    .iter()
+                    .map(|b| b.exact_machines)
+                    .sum::<f64>()
+                    - 4.8)
+                    .abs()
+                    < 1e-7
+            );
+        }
+    }
+}
+
+#[test]
+fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, ports) = data();
+    for slug in ["s19_", "s20_", "s24_", "s25_"] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(1));
+        let r = &bp.layout_report;
+        assert!(
+            r.dense && metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal()
+        );
+        assert!((1..=ports.pipeline_extent()).contains(&bp.verification.max_pipe_extent));
+        let mut broken = bp.blueprint.clone();
+        let check = |test: &metatorio_blueprint::Blueprint| {
+            metatorio_blueprint::verify_generated(test, &options, &bp.plan, r, store, ports)
+        };
+        match slug {
+            "s19_" => {
+                let priority = r
+                    .fluid_controls
+                    .iter()
+                    .find(|g| g.reserve_input && g.fluid == "heavy-oil")
+                    .unwrap();
+                broken
+                    .wires
+                    .retain(|w| w[0] != priority.gate && w[2] != priority.gate);
+                assert!(!check(&broken).invalid_wires.is_empty());
+            }
+            "s20_" => {
+                let lane = r
+                    .bus_fluid_lanes
+                    .iter()
+                    .find(|l| l.inlet_side.is_some())
+                    .unwrap();
+                {
+                    let mut moved = r.clone();
+                    let inlet = moved
+                        .bus_fluid_lanes
+                        .iter_mut()
+                        .find(|l| l.fluid == lane.fluid)
+                        .unwrap();
+                    inlet.inlet_side = None;
+                    assert!(
+                        !metatorio_blueprint::verify_generated(
+                            &broken, &options, &bp.plan, &moved, store, ports
+                        )
+                        .passed
+                    );
+                }
+            }
+            "s24_" => {
+                let inlet = r
+                    .bus_item_lanes
+                    .iter()
+                    .find(|l| l.item == "biter-egg")
+                    .unwrap();
+                assert_eq!(inlet.direction, Direction::South.as_u8());
+                let meter = r
+                    .metered_inputs
+                    .iter()
+                    .find(|g| g.item == "biter-egg")
+                    .unwrap();
+                assert!(meter.limit > 0 && !meter.readers.is_empty());
+                broken
+                    .wires
+                    .retain(|w| w[0] != meter.gate && w[2] != meter.gate);
+                assert!(!check(&broken).passed);
+            }
+            _ => {
+                let pump = broken
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.name == "pump")
+                    .unwrap();
+                pump.direction = Some((pump.direction.unwrap_or(0) + 8) % 16);
+                assert!(
+                    !check(&broken).passed,
+                    "inverted pressure should invalidate the link"
+                );
+                let mut cut = bp.blueprint.clone();
+                let meter = &r.bank_quotas.first().unwrap().counter;
+                cut.wires
+                    .retain(|w| w[0] != meter.balance && w[2] != meter.balance);
+                assert!(!check(&cut).invalid_wires.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn dense_beacons_keep_the_full_receiver_loadout() {
+    let (store, ports) = data();
+    for (slug, ceiling) in [("s04_", 1500), ("s18_", 1550)] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        let r = &bp.layout_report;
+        let (l, t, x, y) = r.bounding_box;
+        assert!(r.dense && (x - l + 1) * (y - t + 1) <= ceiling, "{slug}");
+        let towers = bp
+            .blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == "beacon")
+            .count();
+        assert!(towers > 0 && towers == r.total_beacons);
+        assert_eq!(
+            r.total_machines,
+            bp.plan
+                .branches
+                .iter()
+                .map(|b| b.machine_count)
+                .sum::<usize>()
+        );
+        assert_eq!(
+            towers,
+            r.branch_layouts
+                .iter()
+                .map(|b| b.beacon_count)
+                .sum::<usize>()
+        );
+        let mut broken = bp.blueprint.clone();
+        let tower = broken
+            .entities
+            .iter_mut()
+            .find(|e| e.name == "beacon")
+            .unwrap();
+        tower.items.clear();
+        let check =
+            metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, ports);
+        assert!(!check.passed);
+        assert!(
+            check
+                .beacon_count_mismatches
+                .iter()
+                .any(|m| m.contains("loadout"))
+        );
+    }
+}
+
+#[test]
 fn terminating_belts_can_feed_large_batches_without_rounding_each_pair_up() {
     use metatorio_blueprint::bus_opt::Allocation;
     for (slug, machines, max_area) in [("s12_", 8, 4000), ("s13_", 5, 2200)] {
-        let bp = generate_case(slug);
+        // Exercise the original terminating bulk pickup explicitly.
+        let bp = generate_with(slug, 1., |_| {}, true);
         let layout = &bp.layout_report;
         let plan = &bp.plan;
         assert_eq!(plan.bus_opt.allocation, Allocation::Individual);
@@ -933,15 +1144,16 @@ fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
 #[test]
 fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_tracks() {
     let (store, meta) = data();
-    for (slug, machines, ports, max_area) in [
-        ("d14_", 11, 3, 264),
-        ("d19_", 4, 4, 108),
-    ] {
+    for (slug, machines, ports, max_area) in [("d14_", 11, 3, 264), ("d19_", 4, 4, 108)] {
         let mut options = LayoutOptions::default();
-        let bp = generate_configured(slug, 1., |o| options = o.clone());
+        // Exercise the serial packer even if a free placement is smaller.
+        let bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(0));
         let r = &bp.layout_report;
         let (x, y, right, bottom) = r.bounding_box;
-        assert!(r.dense && (right - x + 1) * (bottom - y + 1) <= max_area, "{slug}");
+        assert!(
+            r.dense && (right - x + 1) * (bottom - y + 1) <= max_area,
+            "{slug}"
+        );
         assert_eq!(r.total_machines, machines, "{slug}");
         let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
         assert!(budget.is_minimal() && budget.actual_belts == ports, "{slug} {budget:?}");
@@ -1089,7 +1301,7 @@ fn large_regular_factories_reuse_the_template_beyond_the_subset_search_limit() {
 #[test]
 fn repeated_lines_balance_each_physical_port_including_partial_exports() {
     for (slug, count) in [("s19_", 2), ("s10_", 3)] {
-        let bp = generate_scaled(slug, 4.);
+        let bp = generate_with(slug, 4., |_| {}, true);
         let plan = &bp.plan;
         let r = &bp.layout_report;
         assert_eq!(plan.bus_opt.lines.len(), count, "{slug}");
@@ -1219,7 +1431,7 @@ fn export_uses_the_reduced_grid_and_checks_the_last_connection() {
 #[test]
 fn substations_fit_inside_the_blue_science_equipment_bounds() {
     let mut options = LayoutOptions::default();
-    let bp = generate_configured("s23_", 1., |opt| options = opt.clone());
+    let bp = generate_with("s23_", 1., |opt| options = opt.clone(), true);
     assert_eq!(options.pole_name, "substation");
     let (x, y, right, bottom) = bp.layout_report.bounding_box;
     // The assembly rows and pipe spurs fit in 29 rows. An overhanging
@@ -1233,6 +1445,28 @@ fn substations_fit_inside_the_blue_science_equipment_bounds() {
     assert!(bp.verification.unpowered_entities.is_empty());
     let decoded = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
     assert_eq!(decoded, bp.blueprint);
+}
+
+#[test]
+fn dense_equipment_includes_the_substations_and_output_control() {
+    for slug in ["s22_", "s23_"] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_using(slug, 1., |opt| options = opt.clone(), false, Some(440));
+        let r = &bp.layout_report;
+        let (left, top, right, bottom) = r.bounding_box;
+        assert!(
+            r.dense && (right - left + 1) * (bottom - top + 1) <= 159 * 29,
+            "{slug} {:?}",
+            r.bounding_box
+        );
+        assert_eq!(bp.verification.power_grid_components, 1);
+        assert!(bp.verification.unpowered_entities.is_empty());
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        assert_eq!(
+            bp.blueprint,
+            metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -2284,7 +2518,7 @@ fn intermediate_buffer_controls_the_hand_so_the_belt_can_empty() {
 
 #[test]
 fn parallel_processing_units_preserve_the_solved_demand() {
-    let bp = generate_case("s20_");
+    let bp = generate_with("s20_", 1., |_| {}, true);
     assert_eq!(
         metatorio_blueprint::band_pressure(&bp.plan).reverse_tracks,
         0
@@ -2378,7 +2612,7 @@ fn parallel_processing_units_preserve_the_solved_demand() {
 
 #[test]
 fn saturated_parallel_rows_do_not_round_each_tap_up_independently() {
-    let bp = generate_scaled("s20_", 2.);
+    let bp = generate_with("s20_", 2., |_| {}, true);
     let units: Vec<_> = bp
         .plan
         .branches
@@ -2412,7 +2646,7 @@ fn saturated_parallel_rows_do_not_round_each_tap_up_independently() {
 
 #[test]
 fn distributed_intermediates_stop_exactly_at_their_last_user() {
-    let bp = generate_scaled("s20_", 1.5);
+    let bp = generate_with("s20_", 1.5, |_| {}, true);
     let plan = &bp.plan;
     let pressure = metatorio_blueprint::band_pressure(plan);
     assert_eq!((pressure.reverse_tracks, pressure.split_transfers), (0, 0));
@@ -2544,7 +2778,7 @@ fn copies_have_separate_ports_and_meters_and_conserve_the_global_budget() {
 
 #[test]
 fn imported_eggs_have_an_entry_gate_and_a_mixed_lane_gate() {
-    let bp = generate_case("s24_");
+    let bp = generate_with("s24_", 1., |_| {}, true);
     assert!(bp.layout_report.unmetered_inputs.is_empty());
     let meters = &bp.layout_report.metered_inputs;
     assert_eq!(meters.len(), 2);
@@ -2599,7 +2833,7 @@ fn imported_eggs_have_an_entry_gate_and_a_mixed_lane_gate() {
         );
         assert!((taps.iter().sum::<f64>() - lanes.iter().sum::<f64>()).abs() < 1e-7);
     }
-    let smaller = generate_scaled("s24_", 0.5);
+    let smaller = generate_with("s24_", 0.5, |_| {}, true);
     let mut limits: Vec<_> = smaller
         .layout_report
         .metered_inputs
@@ -2623,7 +2857,7 @@ fn every_egg_return_needs_both_belt_lanes_even_after_shifting_the_merge() {
     // and its reader have to move together, before any of the pickups.
     for scale in [1., 0.625] {
         let mut opts = LayoutOptions::default();
-        let mut bp = generate_configured("s24_", scale, |o| opts = o.clone());
+        let mut bp = generate_with("s24_", scale, |o| opts = o.clone(), true);
         let r = &bp.layout_report;
         assert_eq!(r.circulating_inputs.len(), 1);
         let id = r.circulating_inputs[0];
@@ -2687,7 +2921,7 @@ fn a_full_intermediate_lane_keeps_feeding_the_robot_frame_machines() {
     // The rounded processing-unit column alone can draw more green
     // circuits than the single feed has to spare. Unconditional priority
     // drains the buffer at the far end long after the warm-up.
-    let bp = generate_case("s25_");
+    let bp = generate_with("s25_", 1., |_| {}, true);
     let line = bp
         .plan
         .bus_opt

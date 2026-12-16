@@ -97,7 +97,24 @@ impl<'a> Board<'a> {
                     continue;
                 }
             }
-            let limit = parts.hand_limit(name, need.out, need.count, need.pin.rate);
+            // A slow consumer that grabs a whole handful can repeatedly
+            // drain a trickle before its neighbours see a single item.
+            // Bound the pickup batch only if a one-item hand can keep up.
+            let limit = if !need.out
+                && net.sinks.len() > 1
+                && net.supply <= EPS
+                && parts.options.belt_stack_size == 1
+                && need.pin.rate
+                    <= 0.75
+                        * f64::from(need.count)
+                        * parts
+                            .ports
+                            .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(1))
+            {
+                Some(1)
+            } else {
+                parts.hand_limit(name, need.out, need.count, need.pin.rate)
+            };
             r.edges(|p, d| {
                 for step in 1..=reach {
                     let at = p.step(d, step);
@@ -128,6 +145,13 @@ impl<'a> Board<'a> {
         let mut todo = Vec::new();
         for (out, pins) in [(true, &net.sources), (false, &net.sinks)] {
             for &pin in pins {
+                if self.served.contains(&(i, pin.machine)) {
+                    continue;
+                }
+                if self.runs.contains_key(&(i, pin.machine)) {
+                    todo.push(Need { pin, out, count: 0 });
+                    continue;
+                }
                 if out && self.problem.units[pin.machine].is_direct_drop {
                     if net.isolated {
                         todo.push(Need { pin, out, count: 1 });
@@ -161,17 +185,7 @@ impl<'a> Board<'a> {
             self.resume(s);
             start.push(s);
         } else if net.supply > EPS && !merge {
-            for y in 0..f.h {
-                let p = Point(0, y);
-                if self.free(p) {
-                    start.push(Site {
-                        at: p,
-                        kind: Kind::Import,
-                        pin: 0,
-                        cost: 0,
-                    });
-                }
-            }
+            start = self.inlets();
         } else {
             let sources = todo.iter().take_while(|v| v.out).count();
             let start_id = (0..sources).max_by_key(|&j| {
@@ -187,10 +201,27 @@ impl<'a> Board<'a> {
                 }
             })?;
             let first = todo.remove(start_id);
-            primary = Some(first.pin.machine);
-            self.sites(net, first, 0, &mut start);
+            if let Some(&r) = self.runs.get(&(i, first.pin.machine)) {
+                start.push(self.start_run(r, true)?);
+            } else {
+                primary = Some(first.pin.machine);
+                self.sites(net, first, 0, &mut start);
+            }
         }
         let mut goals = vec![];
+        let align = self.runs.is_empty()
+            && net.sinks.len() > 1
+            && net.supply <= EPS
+            && net.sinks.iter().all(|p| {
+                self.problem.units[p.machine].recipe
+                    == self.problem.units[net.sinks[0].machine].recipe
+            });
+        let group: Vec<_> = if align {
+            net.sinks.iter().map(|s| s.machine).collect()
+        } else {
+            Vec::new()
+        };
+        let mut visits = vec![];
         while let Some(first) = todo.first() {
             if !first.out && merge {
                 let feed = self.merge(i, &start)?;
@@ -223,10 +254,27 @@ impl<'a> Board<'a> {
                 .enumerate()
                 .take_while(|(_, v)| v.out == first.out)
             {
-                self.sites(net, need, j, &mut goals);
+                if align
+                    && !first.out
+                    && let Some(order) = self.order.get(&group)
+                    && order.get(visits.len()) != Some(&need.pin.machine)
+                {
+                    continue;
+                }
+                if let Some(&r) = self.runs.get(&(i, need.pin.machine)) {
+                    goals.push(self.end_run(r, j));
+                } else {
+                    self.sites(net, need, j, &mut goals);
+                }
             }
-            let (_, next) = self.extend(i, &start, &goals)?;
+            let (_, mut next) = self.extend(i, &start, &goals)?;
             let need = todo.remove(next.pin);
+            if let Some(&r) = self.runs.get(&(i, need.pin.machine)) {
+                next = self.start_run(r, false)?;
+            }
+            if align && !need.out && !todo.iter().any(|v| v.pin.machine == need.pin.machine) {
+                visits.push(need.pin.machine);
+            }
 
             if let Some(m) = primary.take()
                 && net.supplement.contains(&m)
@@ -240,13 +288,19 @@ impl<'a> Board<'a> {
             start.clear();
             start.push(next);
         }
+        if align {
+            self.order.entry(group).or_insert(visits);
+        }
         if let Some(excess) = spill {
             self.cap(*start.first()?)?;
             self.resume(excess);
             start.clear();
             start.push(excess);
         }
-        if net.export > EPS || net.spill {
+        if let Some(&outlet) = self.outlets.get(&i) {
+            self.resume(outlet);
+            self.extend(i, &start, &[outlet])?;
+        } else if net.export > EPS || net.spill {
             goals.clear();
             let mut outlet = |p: Point, d| {
                 if self.free(p) && (net.sinks.is_empty() || net.spill || start[0].at != p) {
@@ -277,6 +331,8 @@ impl<'a> Board<'a> {
         // A slow, unbranched intermediate can otherwise hold several
         // minutes of work before its producer sees backpressure. In a
         // split-and-rejoin dependency this also starves its sibling.
+        // Never watch a whole multi-consumer segment. If its last
+        // pickup stalls, that tail would lock out every earlier pickup.
         if net.sinks.len() == 1
             && net.export <= EPS
             && !net.spill
@@ -294,7 +350,7 @@ impl<'a> Board<'a> {
             && self.arms.len() - first_arm == net.sinks.len() + 1
         {
             let transit = f64::from(self.distance - before) * 8.0 / self.problem.parts.speed;
-            let limit = (p.rate * (transit + 5.)).ceil() as u32 + net.sinks.len() as u32;
+            let limit = (p.rate * (transit + 5.)).ceil() as u32 + 1;
             if limit < 4 * (self.distance - before) as u32 {
                 self.buffers.push((i, self.arms[first_arm].at, limit));
             }
@@ -303,16 +359,65 @@ impl<'a> Board<'a> {
     }
 }
 
+/// Reuse the piped floor (including failed rotations) across
+/// independent belt orders. The cache never outlives one placement.
+#[derive(Default)]
+pub(super) struct Utilities<'a>([Option<Option<Board<'a>>>; 4]);
+
+#[derive(Clone, Copy)]
+pub(super) enum Pass {
+    Crowded,
+    Shuffle,
+    Perimeter,
+    Runs,
+    PerimeterRuns,
+}
+impl Pass {
+    pub(super) fn variants(grouped: bool, all_edges: bool) -> &'static [Self] {
+        use Pass::*;
+        match (grouped, all_edges) {
+            (true, true) => &[Crowded, Perimeter, PerimeterRuns, Runs],
+            (false, true) => &[Crowded, Shuffle, Perimeter],
+            (true, false) => &[Crowded, Shuffle, Runs],
+            (false, false) => &[Crowded, Shuffle],
+        }
+    }
+    pub(super) fn primary(self) -> bool {
+        !matches!(self, Self::Runs | Self::PerimeterRuns)
+    }
+    fn bundles(self) -> bool {
+        matches!(self, Self::Runs | Self::PerimeterRuns)
+    }
+}
+
 pub(super) fn connect<'a>(
     problem: &'a Problem<'a>,
     shape: &'a Floor,
     pressure: &[i32],
     rng: &mut Random,
-    pass: usize,
+    pass: Pass,
+    cached: &mut Utilities<'a>,
 ) -> std::result::Result<Board<'a>, usize> {
-    let mut board = Board::new(problem, shape);
-    if problem.wet {
-        board.pipes(rng.index(4)).map_err(|_| problem.nets.len())?;
+    let mut board = if problem.wet {
+        let rotation = rng.index(4);
+        cached.0[rotation]
+            .get_or_insert_with(|| {
+                let mut board = Board::new(problem, shape);
+                board.pipes(rotation).ok()?;
+                Some(board)
+            })
+            .clone()
+            .ok_or(problem.nets.len())?
+    } else {
+        Board::new(problem, shape)
+    };
+    board.perimeter = matches!(pass, Pass::Perimeter | Pass::PerimeterRuns);
+    for (i, net) in problem.nets.iter().enumerate() {
+        if let Some(j) = net.paired_with
+            && i < j
+        {
+            board.pair(i, j).ok_or(i)?;
+        }
     }
     let mut pending = vec![];
     if let Some(stream) = &problem.stream {
@@ -331,12 +436,18 @@ pub(super) fn connect<'a>(
             pending.push(i);
         }
     }
+    if pass.bundles() && problem.stream.is_none() {
+        board.reserve_runs(&pending, &mut *rng);
+    }
     rng.shuffle(&mut pending);
     pending.sort_by_key(|&i| {
         let net = &problem.nets[i];
         let size = (net.sinks.len() + net.sources.len()) as i32;
-        -(if pass == 0 {
+        -(if matches!(pass, Pass::Crowded) {
             size * 2 + pressure[i].min(6)
+        } else if pass.bundles() {
+            (size.min(4) + pressure[i].min(6))
+                * i32::from(!net.sources.is_empty() && !net.sinks.is_empty())
         } else {
             0
         })

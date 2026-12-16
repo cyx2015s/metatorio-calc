@@ -13,6 +13,10 @@ pub(super) struct Suite {
     #[serde(default)]
     free_fluids: BTreeMap<String, [i32; 2]>,
     machine_preferences: Option<Vec<String>>,
+    /// Keep fixed-planet comparison plans reproducible even when played
+    /// on an SE orbit. Opt in for prototypes not present on any planet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plan_without_planet: bool,
     demands: Vec<Demand>,
 }
 
@@ -83,6 +87,7 @@ impl Suite {
         for demand in &self.demands {
             let mut cfg = ScenarioConfig::default_nauvis(&demand.id, &demand.id);
             cfg.free_imports = true;
+            cfg.plan_without_planet = self.plan_without_planet && demand.se_orbit;
             cfg.external_items = self.free_items.iter().map(String::as_str).collect();
             cfg.external_fluids = self
                 .free_fluids

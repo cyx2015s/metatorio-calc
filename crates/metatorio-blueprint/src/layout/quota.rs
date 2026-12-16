@@ -29,6 +29,9 @@ pub struct ExportQuota {
     /// For a mixed drop the gate is on the internal branch. The
     /// corresponding external output is always allowed to drain.
     pub diversions: BTreeSet<String>,
+    /// Foreign input to a dedicated make-up source in a closed merge.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub supplies: BTreeSet<String>,
 }
 
 fn allowance(rate: f64) -> i32 {
@@ -62,9 +65,53 @@ fn gate(key: &str, rate: f64) -> Value {
     })
 }
 
+/// Only a producer whose entire useful output can be made by its
+/// sibling is replaceable. Counting products alone may mistakenly stop
+/// the sole source of an ingredient needed by the sibling itself.
+pub(crate) fn supplemental_recipes(plan: &BusPlan) -> BTreeSet<&str> {
+    let wanted: BTreeSet<_> = plan
+        .branches
+        .iter()
+        .flat_map(|b| b.item_inputs.iter().map(|(k, _)| k.as_str()))
+        .chain(plan.target_outputs.iter().map(|(k, _)| k.as_str()))
+        .collect();
+    let outputs: Vec<_> = plan
+        .branches
+        .iter()
+        .filter(|b| b.fluid_outputs.is_empty())
+        .map(|b| {
+            (
+                &b.recipe,
+                b.item_outputs
+                    .iter()
+                    .filter(|(k, _)| wanted.contains(k.as_str()))
+                    .map(|(k, _)| k.as_str())
+                    .collect::<BTreeSet<_>>(),
+            )
+        })
+        .collect();
+    outputs
+        .iter()
+        .filter(|(_, o)| {
+            !o.is_empty()
+                && outputs
+                    .iter()
+                    .any(|(_, other)| o.len() < other.len() && o.is_subset(other))
+        })
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
 // Trace demand backwards. Raw materials fed directly from outside do
 // not by themselves imply a shared production bottleneck.
-fn competing(plan: &BusPlan) -> (BTreeMap<&str, f64>, BTreeSet<String>) {
+#[derive(Default)]
+struct Quotas<'a> {
+    rates: BTreeMap<&'a str, f64>,
+    diversions: BTreeSet<String>,
+    supplies: BTreeSet<String>,
+}
+
+fn competing(plan: &BusPlan) -> Quotas<'_> {
     let mut reach = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (key, _) in &plan.target_outputs {
         reach.entry(key).or_default().insert(key);
@@ -156,7 +203,63 @@ fn competing(plan: &BusPlan) -> (BTreeMap<&str, f64>, BTreeSet<String>) {
             rates.insert(key.as_str(), *rate * ceiling);
         }
     }
-    (rates, diversions)
+    // If there is already a drain for the common product, a fast
+    // supplemental line cannot back up its sibling. In particular,
+    // throttling a batch producer here would put the slowest target at
+    // the mercy of a single late batch. Regulate only closed merges.
+    let mut supplies = BTreeSet::new();
+    let secondary = supplemental_recipes(plan);
+    let closed = |k: &str| {
+        !plan
+            .overflow_items
+            .iter()
+            .chain(&plan.target_outputs)
+            .any(|(p, _)| p == k)
+            && plan
+                .branches
+                .iter()
+                .any(|b| b.item_inputs.iter().any(|(p, _)| p == k))
+    };
+    for (key, rate) in &plan.external_items {
+        if rates.contains_key(key.as_str()) {
+            continue;
+        }
+        let mut users = plan
+            .branches
+            .iter()
+            .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key))
+            .peekable();
+        let top_up = plan
+            .branches
+            .iter()
+            .any(|b| b.item_outputs.iter().any(|(p, _)| p == key));
+        if top_up
+            || users.peek().is_some()
+                && users.all(|b| {
+                    b.item_outputs.len() > 1
+                        && secondary.contains(b.recipe.as_str())
+                        && !b.is_direct_drop
+                        && b.item_outputs.iter().any(|(k, _)| {
+                            closed(k)
+                                && !plan.external_items.iter().any(|(p, _)| p == k)
+                                && plan
+                                    .branches
+                                    .iter()
+                                    .filter(|u| u.item_inputs.iter().any(|(p, _)| p == k))
+                                    .count()
+                                    == 1
+                        })
+                })
+        {
+            rates.insert(key.as_str(), *rate * ceiling);
+            supplies.insert(key.clone());
+        }
+    }
+    Quotas {
+        rates,
+        diversions,
+        supplies,
+    }
 }
 
 pub(crate) fn place(
@@ -169,7 +272,11 @@ pub(crate) fn place(
     release: &BTreeMap<&str, (i32, i32)>,
 ) -> Result<(), String> {
     let belt = options.effective_belt_spec();
-    let (rates, diversions) = competing(plan);
+    let Quotas {
+        rates,
+        diversions,
+        supplies,
+    } = competing(plan);
     if rates.is_empty() {
         return Ok(());
     }
@@ -193,7 +300,11 @@ pub(crate) fn place(
             .iter()
             .find(|l| l.item == key && l.rate_per_sec > 0.)
             .ok_or("出口缺少独立计数带")?;
-        let (x, y) = release.get(key).copied().unwrap_or((lane.x_end, lane.y));
+        let (x, y) = if supplies.contains(key) {
+            (lane.x_start, lane.y)
+        } else {
+            release.get(key).copied().unwrap_or((lane.x_end, lane.y))
+        };
         let id = grid
             .entity_at(x, y)
             .filter(|e| e.name == belt.belt_name && e.control_behavior.is_none())
@@ -203,65 +314,14 @@ pub(crate) fn place(
         centers.push((x, y));
         grid.entities[id as usize - 1].control_behavior = Some(gate(key, rate));
     }
-    let mut pos = vec![];
-    let mut ids = [0; 3];
-    for (i, (name, control)) in [MULTIPLY, BALANCE, RATES]
-        .into_iter()
-        .zip(controls(&rates))
-        .enumerate()
-    {
-        let mut best = None;
-        for y in 0..h {
-            for x in 0..w {
-                for (a, b) in if i == 2 {
-                    &[(1, 1)][..]
-                } else {
-                    &[(1, 2), (2, 1)][..]
-                } {
-                    if x + a > w
-                        || y + b > h
-                        || !grid.belt_tile_is_free(x, y)
-                        || !grid.belt_tile_is_free(x + a - 1, y + b - 1)
-                    {
-                        continue;
-                    }
-                    let dist = |&(u, v): &(i32, i32)| (x - u).pow(2) + (y - v).pow(2);
-                    if pos.iter().any(|p| dist(p) > 56) {
-                        continue;
-                    }
-                    let cost = centers.iter().map(dist).sum::<i32>()
-                        + pos.iter().map(dist).sum::<i32>() * 5;
-                    let candidate = (cost, x, y, *a, *b);
-                    if best.is_none_or(|prev| candidate < prev) {
-                        best = Some(candidate);
-                    }
-                }
-            }
-        }
-        let (_, x, y, a, b) = best.ok_or("共享计数器缺少空间")?;
-        pos.push((x, y));
-        ids[i] = grid
-            .place_rect(
-                name,
-                x,
-                y,
-                a,
-                b,
-                Some(if a == 2 {
-                    Direction::East
-                } else {
-                    Direction::North
-                }),
-                |e| e.control_behavior = Some(control),
-            )
-            .map_err(|e| e.to_string())?;
-    }
+    let ids = components(grid, &rates, &centers, (w, h), false)?;
     layout.export_quota = Some(ExportQuota {
         multiply: ids[0],
         balance: ids[1],
         rates: ids[2],
         gates,
         diversions,
+        supplies,
     });
     Ok(())
 }
@@ -329,9 +389,9 @@ impl ExportQuota {
                 }
             }
         }
-        bp.description
-            .get_or_insert_default()
-            .push_str("\nShared exports use one pulse counter. Keep both combinators powered.");
+        bp.description.get_or_insert_default().push_str(
+            "\nShared material flows use a pulse counter. Keep both combinators powered.",
+        );
         Ok(())
     }
 
@@ -343,16 +403,42 @@ impl ExportQuota {
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {
-        let entity = |id: u32| indices.get(&id).and_then(|&i| bp.entities.get(i));
-        let (rates, diversions) = competing(plan);
+        let Quotas {
+            rates,
+            diversions,
+            supplies,
+        } = competing(plan);
         if rates.is_empty()
             || rates.len() > 20
             || rates.values().any(|&r| !(0.0001..=120.).contains(&r))
             || self.gates.len() != rates.len()
             || self.diversions != diversions
+            || self.supplies != supplies
         {
             return false;
         }
+        self.verify_circuit(bp, indices, options, &rates, |key, _| {
+            layout.bus_item_lanes.iter().any(|l| {
+                l.item == *key
+                    && (if supplies.contains(key) {
+                        &plan.external_items
+                    } else {
+                        &plan.target_outputs
+                    })
+                    .iter()
+                    .any(|(k, target)| k == key && (l.rate_per_sec - target).abs() < 1e-7)
+            })
+        })
+    }
+    fn verify_circuit(
+        &self,
+        bp: &Blueprint,
+        indices: &HashMap<u32, usize>,
+        options: &LayoutOptions,
+        rates: &BTreeMap<&str, f64>,
+        valid: impl Fn(&String, &BlueprintEntity) -> bool,
+    ) -> bool {
+        let entity = |id: u32| indices.get(&id).and_then(|&i| bp.entities.get(i));
         for ((id, name), c) in [
             (self.multiply, MULTIPLY),
             (self.balance, BALANCE),
@@ -376,13 +462,7 @@ impl ExportQuota {
             };
             if e.name != options.effective_belt_spec().belt_name
                 || e.control_behavior != Some(gate(key, rate))
-                || !layout.bus_item_lanes.iter().any(|l| {
-                    l.item == *key
-                        && plan
-                            .target_outputs
-                            .iter()
-                            .any(|(k, target)| k == key && (l.rate_per_sec - target).abs() < 1e-7)
-                })
+                || !valid(key, e)
             {
                 return false;
             }
@@ -422,5 +502,206 @@ impl ExportQuota {
             }
         }
         true
+    }
+}
+
+fn components(
+    grid: &mut GridBuilder,
+    rates: &BTreeMap<&str, f64>,
+    centers: &[(i32, i32)],
+    (w, h): (i32, i32),
+    local: bool,
+) -> Result<[u32; 3], String> {
+    let mut pos = vec![];
+    let mut ids = [0; 3];
+    for (i, (name, control)) in [MULTIPLY, BALANCE, RATES]
+        .into_iter()
+        .zip(controls(&rates))
+        .enumerate()
+    {
+        let mut best = None;
+        let (l, t, r, b) = if local {
+            let (u, v) = centers[0];
+            (
+                (u - 6).max(0),
+                (v - 6).max(0),
+                (u + 7).min(w),
+                (v + 7).min(h),
+            )
+        } else {
+            (0, 0, w, h)
+        };
+        for y in t..b {
+            for x in l..r {
+                for (a, b) in if i == 2 {
+                    &[(1, 1)][..]
+                } else {
+                    &[(1, 2), (2, 1)][..]
+                } {
+                    if x + a > w
+                        || y + b > h
+                        || !grid.belt_tile_is_free(x, y)
+                        || !grid.belt_tile_is_free(x + a - 1, y + b - 1)
+                    {
+                        continue;
+                    }
+                    let dist = |&(u, v): &(i32, i32)| (x - u).pow(2) + (y - v).pow(2);
+                    if pos.iter().any(|p| dist(p) > 56) || local && dist(&centers[0]) > 49 {
+                        continue;
+                    }
+                    let cost = centers.iter().map(dist).sum::<i32>()
+                        + pos.iter().map(dist).sum::<i32>() * 5;
+                    let candidate = (cost, x, y, *a, *b);
+                    if best.is_none_or(|prev| candidate < prev) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+        let (_, x, y, a, b) = best.ok_or("共享计数器缺少空间")?;
+        pos.push((x, y));
+        ids[i] = grid
+            .place_rect(
+                name,
+                x,
+                y,
+                a,
+                b,
+                Some(if a == 2 {
+                    Direction::East
+                } else {
+                    Direction::North
+                }),
+                |e| e.control_behavior = Some(control),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(ids)
+}
+
+/// When a rate cut straddles a machine, the extra whole machine would
+/// otherwise draw at full speed from a neighbouring bank's allocation.
+/// Count actual discharges immediately before the first merge. Each
+/// isolated counter can reuse the same item signal on another channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BankQuota {
+    pub branch: usize,
+    pub counter: ExportQuota,
+}
+fn bank_rate(plan: &BusPlan, index: usize) -> Option<(&str, f64)> {
+    let b = plan.branches.get(index)?;
+    let [(item, rate)] = b.item_outputs.as_slice() else {
+        return None;
+    };
+    if !b.fluid_outputs.is_empty()
+        || b.is_direct_drop
+        || !b.item_inputs.iter().any(|(input, _)| {
+            plan.branches.iter().any(|other| {
+                other.index != index && other.item_inputs.iter().any(|(key, _)| key == input)
+            })
+        })
+    {
+        return None;
+    }
+    let headroom = b.machine_count as f64 / b.exact_machines;
+    let pace = rate * 1.005;
+    (headroom > 1.01 && (0.0001..=120.).contains(&pace)).then_some((item.as_str(), pace))
+}
+
+pub(crate) fn place_banks(
+    grid: &mut GridBuilder,
+    layout: &mut LayoutReport,
+    plan: &BusPlan,
+    options: &LayoutOptions,
+    ports: &FluidPortRegistry,
+    size: (i32, i32),
+) {
+    let belt = options.effective_belt_spec();
+    if !options.pace_recovery
+        || !ports.pulse_counter
+        || !ports.clock_lane_rates.contains_key(&belt.belt_name)
+    {
+        return;
+    }
+    for (i, row) in layout.branch_layouts.iter().enumerate() {
+        let Some((item, rate)) = bank_rate(plan, i) else {
+            continue;
+        };
+        let Some((top, _)) = row.machine_rows else {
+            continue;
+        };
+        let Some((x, id)) = (row.x_end + 2..=row.x_end + 3).find_map(|x| {
+            let e = grid.entity_at(x, top)?;
+            (e.name == belt.belt_name
+                && e.direction == Some(Direction::North.as_u8())
+                && e.control_behavior.is_none())
+            .then_some((x, e.entity_number))
+        }) else {
+            continue;
+        };
+        let rates = BTreeMap::from([(item, rate)]);
+        let mark = grid.placement_mark();
+        let Ok([multiply, balance, constant]) = components(grid, &rates, &[(x, top)], size, true)
+        else {
+            grid.undo_placement(mark);
+            continue;
+        };
+        grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
+        layout.bank_quotas.push(BankQuota {
+            branch: i,
+            counter: ExportQuota {
+                multiply,
+                balance,
+                rates: constant,
+                gates: BTreeMap::from([(item.to_owned(), id)]),
+                diversions: BTreeSet::new(),
+                supplies: BTreeSet::new(),
+            },
+        });
+    }
+}
+
+impl BankQuota {
+    pub(crate) fn wire(&self, bp: &mut Blueprint) {
+        for pins in self.counter.groups() {
+            let (a, p) = pins[0];
+            for &(b, q) in &pins[1..] {
+                bp.wires.push([a, p, b, q]);
+            }
+        }
+    }
+
+    pub(crate) fn verify(
+        &self,
+        bp: &Blueprint,
+        indices: &HashMap<u32, usize>,
+        plan: &BusPlan,
+        layout: &LayoutReport,
+        options: &LayoutOptions,
+    ) -> bool {
+        let Some((item, rate)) = bank_rate(plan, self.branch) else {
+            return false;
+        };
+        let Some(row) = layout.branch_layouts.get(self.branch) else {
+            return false;
+        };
+        let Some((top, _)) = row.machine_rows else {
+            return false;
+        };
+        let q = &self.counter;
+        if q.gates.len() != 1 || !q.diversions.is_empty() || !q.supplies.is_empty() {
+            return false;
+        }
+        q.verify_circuit(
+            bp,
+            indices,
+            options,
+            &BTreeMap::from([(item, rate)]),
+            |_, e| {
+                (row.x_end + 2..=row.x_end + 3).contains(&(e.position.x.floor() as i32))
+                    && e.position.y.floor() as i32 == top
+                    && e.direction == Some(Direction::North.as_u8())
+            },
+        )
     }
 }

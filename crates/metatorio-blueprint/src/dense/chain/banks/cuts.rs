@@ -1,0 +1,209 @@
+//! Choose common rate cuts across recipes that touch several belts.
+//!
+//! Project existing cuts back onto the current material. Each projection
+//! is a chance to keep an existing machine group intact. Moving different
+//! material boundaries independently can otherwise split one group three
+//! or four times, installing an almost-idle machine for every fraction.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Span {
+    pub step: usize,
+    pub start: f64,
+    pub rate: f64,
+}
+impl Span {
+    fn at(self, fraction: f64) -> f64 {
+        self.start + self.rate * fraction
+    }
+}
+
+struct Range {
+    lo: f64,
+    hi: f64,
+    units: f64,
+}
+impl Range {
+    fn cost(&self, left: f64, right: f64) -> f64 {
+        let lo = left.max(self.lo);
+        let hi = right.min(self.hi);
+        if hi - lo <= EPS {
+            return 0.;
+        }
+        let load = (hi - lo) * self.units;
+        // Opening a separate block costs a column and a tap. Among
+        // equally split alternatives prefer fewer rounded machines.
+        4. + (load - 1e-8).ceil() + (0.25 - load).max(0.)
+    }
+}
+
+fn spans(key: &str, materials: &BTreeMap<&str, Material>, steps: &[BranchSpec]) -> Vec<Range> {
+    let mut spans = vec![];
+    for &span in &materials[key].spans {
+        let step = &steps[span.step];
+        let mut breaks = vec![0., 1.];
+        for (name, _) in step.item_inputs.iter().chain(&step.item_outputs) {
+            if name == key {
+                continue;
+            }
+            let other = &materials[name.as_str()];
+            for p in other.spans.iter().filter(|v| v.step == span.step) {
+                for pos in &other.boundaries {
+                    let at = (*pos - p.start) / p.rate;
+                    if at > EPS && at < 1. - EPS {
+                        breaks.push(at);
+                    }
+                }
+            }
+        }
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        for win in breaks.windows(2) {
+            spans.push(Range {
+                lo: span.at(win[0]),
+                hi: span.at(win[1]),
+                units: step.exact_machines / span.rate,
+            });
+        }
+    }
+    spans
+}
+
+#[derive(Clone, Copy)]
+struct Label {
+    at: f64,
+    score: f64,
+    from: usize,
+}
+
+/// Layers are cumulative throughput at successive belt boundaries.
+/// Edges never exceed physical capacity, and the current partition
+/// is always available as a complete path.
+fn best(m: &Material, spans: &[Range]) -> Option<Vec<f64>> {
+    let total = m.produced + m.import;
+    let mean = total / m.channels as f64;
+    let mut levels = vec![vec![Label {
+        at: 0.,
+        score: 0.,
+        from: 0,
+    }]];
+    for j in 1..=m.channels {
+        let equal = mean * j as f64;
+        let lo = total - (m.channels - j) as f64 * m.capacity;
+        let hi = j as f64 * m.capacity;
+        let mut positions = if j == m.channels {
+            vec![total]
+        } else {
+            let mut points = vec![];
+            for s in spans {
+                for at in [s.lo, s.hi] {
+                    if at >= lo - EPS && at <= hi + EPS && at > EPS && at < total - EPS {
+                        points.push(at);
+                    }
+                }
+            }
+            // A whole-machine cut can save a machine even when no
+            // neighbouring material ends at this position.
+            points.sort_by(|a, b| (a - equal).abs().total_cmp(&(b - equal).abs()));
+            points.dedup_by(|a, b| (*a - *b).abs() < EPS);
+            points.truncate(24);
+            for s in spans.iter().filter(|s| s.lo < hi && lo < s.hi) {
+                let at = equal.clamp(s.lo, s.hi);
+                for (origin, scale) in [(s.lo, s.units), (s.hi, -s.units)] {
+                    let near = ((at - origin) * scale).floor();
+                    for count in [near, near + 1.] {
+                        let pos = origin + count / scale;
+                        if pos > s.lo + EPS
+                            && pos < s.hi - EPS
+                            && pos >= lo - EPS
+                            && pos <= hi + EPS
+                        {
+                            points.push(pos);
+                        }
+                    }
+                }
+            }
+            points.extend([equal, m.boundaries[j - 1]]);
+            points
+        };
+        positions.sort_by(f64::total_cmp);
+        positions.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        let prev = levels.last()?;
+        let mut next = vec![];
+        for at in positions {
+            let win = prev
+                .iter()
+                .enumerate()
+                .filter_map(|(from, label)| {
+                    let width = at - label.at;
+                    if width <= EPS || width > m.capacity + EPS {
+                        return None;
+                    }
+                    let split = spans.iter().map(|s| s.cost(label.at, at)).sum::<f64>();
+                    let score = label.score + split + 0.15 * (width / mean - 1.).powi(2);
+                    Some(Label { at, score, from })
+                })
+                .min_by(|a, b| a.score.total_cmp(&b.score));
+            if let Some(win) = win {
+                next.push(win);
+            }
+        }
+        levels.push(next);
+    }
+    let mut id = levels.pop()?.first()?.from;
+    let mut cuts = Vec::with_capacity(m.channels - 1);
+    for level in levels[1..].iter().rev() {
+        cuts.push(level[id].at);
+        id = level[id].from;
+    }
+    cuts.reverse();
+    Some(cuts)
+}
+
+pub(super) fn align(steps: &[BranchSpec], materials: &mut BTreeMap<&str, Material>) {
+    let mut keys: Vec<_> = materials
+        .iter()
+        .filter(|(_, m)| m.channels > 1)
+        .map(|(&key, m)| (key, m.channels))
+        .collect();
+    keys.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    for _ in 0..2 {
+        for &(key, _) in &keys {
+            let spans = spans(key, materials, steps);
+            if let Some(cuts) = best(&materials[key], &spans) {
+                materials.get_mut(key).unwrap().boundaries = cuts;
+            }
+        }
+        keys.reverse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn joins_can_move_onto_another_ingredients_cut_without_an_extra_belt() {
+        let mut m = Material {
+            import: 28.,
+            channels: 2,
+            capacity: 15.,
+            boundaries: vec![14.],
+            ..Default::default()
+        };
+        let spans = [
+            Range {
+                lo: 0.,
+                hi: 13.,
+                units: 1.,
+            },
+            Range {
+                lo: 13.,
+                hi: 28.,
+                units: 1.,
+            },
+        ];
+        assert_eq!(best(&m, &spans), Some(vec![13.]));
+        m.capacity = 14.;
+        assert_eq!(best(&m, &spans), Some(vec![14.]));
+    }
+}

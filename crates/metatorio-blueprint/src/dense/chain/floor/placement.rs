@@ -207,8 +207,12 @@ pub(super) fn sample(problem: &Problem<'_>, rng: &mut Random, trial: usize, expa
         w: 0,
         h: 0,
         rects: vec![Rect::default(); n],
+        towers: vec![],
     };
     let mut cost = seq.decode(problem, &mut shape);
+    if n == 1 {
+        return shape;
+    }
     let mut best = shape.clone();
     let mut low = cost;
     let steps = n * 16;
@@ -255,7 +259,12 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
                 (r.p.0, r.p.0 + r.w)
             }
         };
-        let mut covered: Vec<_> = f.rects.iter().map(span).collect();
+        let mut covered: Vec<_> = f
+            .rects
+            .iter()
+            .chain(f.towers.iter().map(|(_, r)| r))
+            .map(span)
+            .collect();
         covered.sort_unstable();
         let mut start = 0;
         for (u, v) in covered.into_iter().chain([(end, end)]) {
@@ -268,7 +277,11 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
                     } else {
                         g.w -= delta;
                     }
-                    for r in &mut g.rects {
+                    for r in g
+                        .rects
+                        .iter_mut()
+                        .chain(g.towers.iter_mut().map(|(_, r)| r))
+                    {
                         if span(r).0 >= u {
                             if vertical {
                                 r.p.1 -= delta;
@@ -285,4 +298,132 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
     }
     candidates.sort_by_key(|g| (g.area(), g.w + g.h));
     candidates
+}
+
+/// Preserve the regular contact faces inside a repeated operation but
+/// move short runs as independent rectangles. Break a run at a change of
+/// belt assignment. The detailed router can still contact any of its sides.
+pub(super) fn grouped(
+    problem: &Problem<'_>,
+    rng: &mut Random,
+    trial: usize,
+    expand: bool,
+) -> Floor {
+    let n = problem.units.len();
+    let mut masks = vec![0_u64; n];
+    for (i, net) in problem.nets.iter().enumerate() {
+        for p in net.pins() {
+            masks[p.machine] |= 1_u64 << i;
+        }
+    }
+    let body = problem
+        .units
+        .iter()
+        .map(|b| b.footprint.0 * b.footprint.1)
+        .sum::<i32>();
+    let length = (f64::from(body).sqrt() * [1.25, 1.7, 2.4, 3.2][rng.index(4)]) as usize;
+    let mut runs = vec![];
+    let mut first = 0;
+    while first < n {
+        let unit = &problem.units[first];
+        let size = unit.footprint;
+        let mut end = first + 1;
+        while end < n && problem.units[end].index == unit.index && masks[first] == masks[end] {
+            end += 1;
+        }
+        let vertical = match trial % 5 {
+            0 | 1 => true,
+            2 => false,
+            _ => rng.index(2) == 1,
+        };
+        let step = if vertical { size.1 } else { size.0 };
+        let count = end - first;
+        // A fifth contact or two belts behind a fluid port need
+        // another exposed face at the end of a pair.
+        let contacts = unit.item_inputs.len() + unit.item_outputs.len();
+        let max = if contacts > 4 || !unit.fluid_inputs.is_empty() && contacts >= 3 {
+            2
+        } else {
+            (length / step as usize).clamp(2, 32)
+        };
+        let groups = count.div_ceil(max);
+        for i in 0..groups {
+            let a = first + i * count / groups;
+            let b = first + (i + 1) * count / groups;
+            let len = (b - a) as i32;
+            let w = if vertical { size.0 } else { len * size.0 };
+            let h = if vertical { len * size.1 } else { size.1 };
+            runs.push((a, b, vertical, w, h));
+        }
+        first = end;
+    }
+    match trial % 4 {
+        0 => runs.sort_by_key(|&(_, _, _, w, h)| std::cmp::Reverse(w * h)),
+        1 => {}
+        _ => rng.shuffle(&mut runs),
+    }
+    let margin = if expand { 6 } else { 3 + rng.index(3) as i32 };
+    let gap = if expand {
+        8 + rng.index(3) as i32
+    } else {
+        5 + rng.index(4) as i32
+    };
+    let total = runs
+        .iter()
+        .map(|&(_, _, _, w, h)| (w + gap) * (h + gap))
+        .sum::<i32>();
+    let widest = runs.iter().map(|r| r.3 + gap).max().unwrap();
+    let target =
+        widest.max((f64::from(total).sqrt() * [0.66, 0.8, 1., 1.25, 1.6][rng.index(5)]) as i32);
+    let mut skyline = vec![0; target as usize];
+    let mut rects = vec![Rect::default(); n];
+    let mut used: Vec<(Point, u64)> = vec![];
+    let mut width = 0;
+    let mut height: i32 = 0;
+    for (a, b, vertical, w, h) in runs {
+        let mut best = None;
+        let span = w + gap;
+        for x in 0..=target - span {
+            if x > 0
+                && x + span < target
+                && skyline[x as usize] == skyline[x as usize - 1]
+                && skyline[(x + span) as usize] == skyline[(x + span - 1) as usize]
+            {
+                continue;
+            }
+            let y = *skyline[x as usize..(x + span) as usize]
+                .iter()
+                .max()
+                .unwrap();
+            let p = Point(x + w / 2, y + h / 2);
+            let distance: i32 = used
+                .iter()
+                .map(|&(prev, mask)| p.dist(prev) * (mask & masks[a]).count_ones() as i32)
+                .sum();
+            let score = (height.max(y + h) * target + distance + 2 * y, y, x);
+            if best.is_none_or(|v| score < v) {
+                best = Some(score);
+            }
+        }
+        let (_, y, x) = best.unwrap();
+        skyline[x as usize..(x + span) as usize].fill(y + h + gap);
+        width = width.max(x + w);
+        height = height.max(y + h);
+        used.push((Point(x + w / 2, y + h / 2), masks[a]));
+        for (j, r) in rects[a..b].iter_mut().enumerate() {
+            let (w, h) = problem.units[a].footprint;
+            let (dx, dy) = if vertical { (0, h) } else { (w, 0) };
+            *r = Rect {
+                p: Point(x + margin + dx * j as i32, y + margin + dy * j as i32),
+                w,
+                h,
+            };
+        }
+    }
+    Floor {
+        w: width + 2 * margin,
+        h: height + 2 * margin,
+        rects,
+        towers: vec![],
+    }
 }

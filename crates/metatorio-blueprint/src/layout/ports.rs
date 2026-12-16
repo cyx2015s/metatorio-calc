@@ -80,20 +80,15 @@ impl LayoutReport {
         let mut lanes: Vec<_> = self.bus_item_lanes.iter().enumerate().collect();
         lanes.sort_unstable_by_key(|(_, l)| l.lane_index);
         for (i, lane) in lanes {
-            // Dense outlets expose the physical travel direction. Their
-            // logical cuts still run forward, as on an unfolded bus.
-            let vertical = self.dense
-                && matches!(
-                    Direction::from_u8(lane.direction),
-                    Some(Direction::North | Direction::South)
-                );
-            if !vertical && lane.direction != Direction::East.as_u8() {
+            // A physical connector may turn at any edge. Its logical
+            // endpoints distinguish an inlet from an outlet.
+            if !self.dense && lane.direction != Direction::East.as_u8() {
                 continue;
             }
             let key = lane.item.as_str();
             let track = plan.bus_opt.item_tracks.get(lane.lane_index);
-            let start = if vertical {
-                None
+            let start = if self.dense && lane.direction != Direction::East.as_u8() {
+                track.filter(|t| t.end_cut == 0).map(|_| 0)
             } else if separate {
                 track.map(|t| t.start_cut)
             } else {
@@ -150,7 +145,7 @@ impl LayoutReport {
                 let key = lane.fluid.as_str();
                 let input = supplies
                     .get(key)
-                    .filter(|_| lane.x_start == 0 || separate)
+                    .filter(|_| lane.x_start == 0 || separate || lane.inlet_side.is_some())
                     .map(|rate| if separate { lane.rate_per_sec } else { *rate });
                 let output = drains
                     .get(key)

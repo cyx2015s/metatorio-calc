@@ -185,7 +185,7 @@ pub(super) fn verify(
                     let (tile, face) = if input {
                         (
                             lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
-                            Direction::West,
+                            lane.inlet_side.unwrap_or(Direction::West),
                         )
                     } else {
                         (
@@ -193,6 +193,25 @@ pub(super) fn verify(
                             lane.outward(),
                         )
                     };
+                    if input && layout.dense {
+                        let valid = match face {
+                            Direction::West => tile.0 == 0,
+                            Direction::North => tile.1 == 0,
+                            Direction::South => {
+                                tile.1 > 0
+                                    && !layout
+                                        .branch_layouts
+                                        .iter()
+                                        .filter_map(|r| r.machine_rows)
+                                        .any(|(_, end)| end > tile.1)
+                            }
+                            Direction::East => false,
+                        };
+                        if !valid || tile != (lane.x_start, lane.y) {
+                            errors.push(format!("{name} 入口 {tile:?} 与登记的接驳边不符"));
+                            continue;
+                        }
+                    }
                     let port = at
                         .get(&tile)
                         .and_then(|e| fluid_face(e, face).map(|p| Port(e.entity_number, p)));

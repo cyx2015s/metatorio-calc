@@ -870,6 +870,14 @@ local function finalize_run(run)
             end
             table.sort(parts)
             if #parts > 0 then extra = " missing[" .. table.concat(parts, ",") .. "]" end
+          elseif sn == "full_output" or sn == "waiting_for_space_in_destination" then
+            local out = ent.get_output_inventory()
+            local parts = {}
+            for _, item in pairs(out and out.get_contents() or {}) do
+              table.insert(parts, item.name .. "=" .. item.count)
+            end
+            table.sort(parts)
+            if #parts > 0 then extra = " blocked[" .. table.concat(parts, ",") .. "]" end
           end
           table.insert(starved_details, rname .. "(" .. sn .. ")@" .. string.format("(%.1f,%.1f)", ent.position.x, ent.position.y) .. extra)
         end

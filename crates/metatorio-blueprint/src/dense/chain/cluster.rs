@@ -447,7 +447,7 @@ pub(super) fn pack(
             let mark = a.grid.placement_mark();
             let count = a.machines.len();
             let branches = a.plan.branches.len();
-            let r = place(a, &mut draft, parts, block, x, y, false);
+            let r = place(a, &mut draft, parts, block, x, y, false, 0);
             let usable = r.as_ref().is_ok_and(|(e, _)| {
                 draft.edges.values().all(|edge| {
                     edge.from.is_none_or(|x| {
@@ -467,8 +467,17 @@ pub(super) fn pack(
             }
         }
         let (x, y) = placed.unwrap_or((adjacent.unwrap_or(frontier), top));
-        let (end, bottom) = place(a, links, parts, block, x, y, root && b.machine_count <= 4)
-            .map_err(|e| format!("{}: {e}", b.recipe))?;
+        let (end, bottom) = place(
+            a,
+            links,
+            parts,
+            block,
+            x,
+            y,
+            root && b.machine_count <= 4,
+            0,
+        )
+        .map_err(|e| format!("{}: {e}", b.recipe))?;
         height = height.max(bottom + 1);
         frontier = frontier.max(end + clearance + if !wet { 1 } else { 0 });
         if root || wet && b.machine_count > 1 {
@@ -496,6 +505,7 @@ mod tests {
                         local: None,
                         rows: vec![],
                         inlet: 0,
+                        channels: Default::default(),
                         branch: BranchSpec {
                             index,
                             recipe: format!("sift-{index}"),

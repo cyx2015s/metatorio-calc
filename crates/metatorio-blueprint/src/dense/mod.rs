@@ -2,7 +2,7 @@
 //! physical contacts. Only the export adapter knows about legacy bus reports.
 const MAX_CELL: usize = 12;
 const MAX_AREA: i64 = 200_000;
-const MAX_FLOOR_MACHINES: usize = 20;
+const MAX_FLOOR_MACHINES: usize = 96;
 pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 
 mod bins;
@@ -51,6 +51,7 @@ fn quality(value: &str) -> Option<String> {
 }
 
 /// Shared materialization and export for both the row and free-face searches.
+#[derive(Clone)]
 struct Assembly {
     grid: GridBuilder,
     report: LayoutReport,
@@ -183,11 +184,22 @@ impl Assembly {
         Ok(())
     }
     fn terminal(&mut self, item: &str, rate: f64, output: bool, width: i32, y: i32) {
+        let x = if output { width - 1 } else { 0 };
+        self.connector(item, rate, output, (x, y), Direction::East);
+    }
+
+    fn connector(
+        &mut self,
+        item: &str,
+        rate: f64,
+        output: bool,
+        (x, y): (i32, i32),
+        dir: Direction,
+    ) {
         let Self { report, plan, .. } = self;
         let i = plan.bus_items.len();
-        let direction = Direction::East.as_u8();
-        // This is a physical connector, not a path through a branched network.
-        let x = if output { width - 1 } else { 0 };
+        let direction = dir.as_u8();
+        // One physical connector, not a path through a branched network.
         let path = vec![(x, y)];
         plan.bus_items.push((item.to_owned(), rate));
         let end = plan.branches.len();
@@ -248,23 +260,29 @@ impl Assembly {
         plan.bus_opt.total_item_tracks = plan.bus_opt.item_tracks.len();
         plan.bus_opt.packed_item_rows = plan.bus_opt.total_item_tracks;
         let mut blueprint = Blueprint::new(&report.label, None, target_icons(&plan));
+        // Include the occupied prototype cells. A search margin or a
+        // reserved but empty routing corridor costs no land at the edge.
+        let (mut left, mut top, mut right, mut bottom) =
+            grid.occupied_bounds()
+                .unwrap_or((0, 0, width - 1, height - 1));
         blueprint.entities = grid.entities;
         let count = blueprint.entities.len();
         power::power(&mut blueprint, options, &machines)?;
         report.total_poles = blueprint.entities.len() - count;
         report.total_wires = blueprint.wires.len();
-        report.total_machines = machines.len();
+        report.total_machines = machines.len() - report.total_beacons;
         report.total_entities = blueprint.entities.len();
-        report.additional_machines = machines.len().saturating_sub(baseline);
-        let mut top = 0;
-        let mut bottom = height - 1;
-        let ph = options.pole_size().1;
+        report.additional_machines = report.total_machines.saturating_sub(baseline);
+        let (pw, ph) = options.pole_size();
         for pole in &blueprint.entities[count..] {
+            let x = (pole.position.x - f64::from(pw) / 2.).round() as i32;
+            left = left.min(x);
+            right = right.max(x + pw - 1);
             let y = (pole.position.y - f64::from(ph) / 2.).round() as i32;
             top = top.min(y);
             bottom = bottom.max(y + ph - 1);
         }
-        report.bounding_box = (0, top, width - 1, bottom);
+        report.bounding_box = (left, top, right, bottom);
         Ok(Candidate {
             blueprint,
             plan,
@@ -373,7 +391,7 @@ pub fn build_with_budget(
     let cross = chain::accepts(factory, status, store);
     let demand = match &assembly {
         Ok(d) => Some(d),
-        Err(e) if !cross => return Err(e.clone()),
+        Err(e) if !cross && placement_trials == 0 => return Err(e.clone()),
         _ => None,
     };
     let speed = options.effective_belt_spec().items_per_sec;
@@ -499,9 +517,11 @@ pub fn build_with_budget(
     }
     let structured = cross
         || (bound.get() == MAX_AREA
-            && demand.is_some_and(|d| {
-                d.nodes.len() >= 2 && !feedback && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
-            }));
+            && !feedback
+            && (placement_trials > 0
+                || demand.is_some_and(|d| {
+                    d.nodes.len() >= 2 && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
+                })));
     if structured
         || (placement_trials > 0
             && demand.is_some_and(|d| {
