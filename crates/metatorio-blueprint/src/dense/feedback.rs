@@ -36,7 +36,7 @@ fn product_filter(item: &str) -> ItemFilter {
     }
 }
 
-fn filter(e: &mut BlueprintEntity, item: &str) {
+pub(super) fn filter(e: &mut BlueprintEntity, item: &str) {
     e.use_filters = Some(true);
     e.filters.push(product_filter(item));
 }
@@ -57,10 +57,10 @@ fn gate(item: &str) -> serde_json::Value {
 
 /// Both hands must move the first item immediately. In particular a
 /// wait-for-full-hand output must never wait for the second craft.
-fn cell(
+pub(super) fn cell(
     a: &mut Assembly,
     parts: &Parts<'_>,
-    x: i32,
+    (x, top): (i32, i32),
     item: &str,
     gross: f64,
     recycle: f64,
@@ -78,7 +78,7 @@ fn cell(
             return None;
         }
         a.grid
-            .place_rect(arm, x + dx, 2, 1, 1, Some(pickup), |e| {
+            .place_rect(arm, x + dx, top + 2, 1, 1, Some(pickup), |e| {
                 e.override_stack_size = Some(1);
                 // Keep spoiled fuel out of the seed pocket.
                 if unload {
@@ -88,20 +88,20 @@ fn cell(
             .ok()?;
     }
     a.grid
-        .place_rect(&spec.splitter_name, x, 0, 1, 2, Some(East), |e| {
+        .place_rect(&spec.splitter_name, x, top, 1, 2, Some(East), |e| {
             e.input_priority = Some("right".into());
             e.output_priority = Some("right".into());
         })
         .ok()?;
     let entrance = a
         .grid
-        .place_rect(&spec.belt_name, x + 1, 1, 1, 1, Some(East), |e| {
+        .place_rect(&spec.belt_name, x + 1, top + 1, 1, 1, Some(East), |e| {
             e.control_behavior = Some(gate(item))
         })
         .ok()?;
     let pickup = a
         .grid
-        .place_rect(&spec.belt_name, x + 2, 1, 1, 1, Some(South), |e| {
+        .place_rect(&spec.belt_name, x + 2, top + 1, 1, 1, Some(South), |e| {
             e.control_behavior = Some(reader())
         })
         .ok()?;
@@ -209,7 +209,7 @@ fn layout(
         wires.push(cell(
             &mut a,
             parts,
-            x,
+            (x, 0),
             item,
             gross / f64::from(count),
             recycle / f64::from(count),
@@ -412,12 +412,38 @@ pub(crate) fn verify(
             Some(((x, y), (e, reach)))
         })
         .collect();
+    let bins: HashMap<_, _> = bp
+        .entities
+        .iter()
+        .filter(|e| e.name == "steel-chest")
+        .map(|e| {
+            let (x, y, _, _) = top_left(e, (1, 1));
+            ((x, y), e)
+        })
+        .collect();
     let mut locked = HashMap::new();
     for b in feedback {
         let spec = options.effective_belt_spec();
         let [(item, _)] = b.item_outputs.as_slice() else {
             return Err(format!("dense: ambiguous return product at {}", b.recipe));
         };
+        // Fuel can be shared by burners. It is verified as a flow, not
+        // as one physical seed that must remain with its own producer.
+        if !b.catalyst_items.contains(item)
+            && !ports
+                .recipe_catalysts(&b.recipe)
+                .iter()
+                .any(|s| s == item.split('@').next().unwrap())
+            && plan
+                .cold_start_loops
+                .iter()
+                .flat_map(|c| &c.seeds)
+                .any(|s| {
+                    s.fuel && s.item == *item && s.recipe == b.recipe && s.machine == b.machine
+                })
+        {
+            continue;
+        }
         let filter = product_filter(item);
         for machine in bp
             .entities
@@ -464,18 +490,24 @@ pub(crate) fn verify(
             }
             for mx in x..x + w {
                 for my in y..y + h {
-                    locked.insert((mx, my), Some(drop.entity_number));
+                    locked.insert((mx, my), (Some(drop.entity_number), Some(machine)));
                 }
             }
-            locked.insert((x, y - 2), None);
-            locked.insert((x + 1, y - 2), None);
-            locked.insert((x, y - 3), None);
-            locked.insert((x + 2, y - 2), Some(pickup.entity_number));
+            locked.insert((x, y - 2), (None, None));
+            locked.insert((x + 1, y - 2), (None, None));
+            locked.insert((x, y - 3), (None, None));
+            locked.insert((x + 2, y - 2), (Some(pickup.entity_number), None));
         }
     }
     for (pos, (e, reach)) in arms {
-        if let Some(allowed) = locked.get(&step(pos, dir(e), reach))
-            && *allowed != Some(e.entity_number)
+        let source = step(pos, dir(e), reach);
+        if let Some(&(allowed, machine)) = locked.get(&source)
+            && allowed != Some(e.entity_number)
+            && !machine
+                .zip(bins.get(&step(pos, dir(e), -reach)))
+                .is_some_and(|(from, to)| {
+                    crate::verify::residue_only(e, Some(from), to, plan, ports)
+                })
         {
             return Err(format!(
                 "dense: inserter #{} bypasses priority return",

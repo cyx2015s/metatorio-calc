@@ -986,6 +986,8 @@ local function finalize_run(run)
     inputs = cfg.diagnose and run.start_tick and run.inputs or {},
     sustain_samples = run.samples,
     intermediate_counts = run.intermediate_counts,
+    storage_samples = run.storage_samples,
+    belt_samples = run.belt_samples,
     proxies_remaining = run.proxies_remaining,
     drain_chests_hooked = #run.drain_chests,
     peak_unexpected_units = run.hatched_units or 0,
@@ -1002,6 +1004,36 @@ local function finalize_run(run)
     passed = (#reasons == 0),
     failure_reasons = reasons,
   }
+end
+
+-- Finite production buffers are neither delivery nor material sinks.
+-- Preserve their positions and contents at each measurement boundary
+-- so a persistent leak can be distinguished from startup residue.
+local function sample_storage(run, elapsed)
+  local surface = game.surfaces[run.surface_name]
+  local chests = surface.find_entities_filtered{type="container"}
+  for _,chest in pairs(chests) do
+    if chest.name ~= "infinity-chest" then
+      local inv = chest.get_inventory(defines.inventory.chest)
+      if inv then
+        local sample = {
+          tick=elapsed, name=chest.name,
+          x=chest.position.x-run.dx, y=chest.position.y-run.dy,
+          slots=#inv, occupied=0, items={},
+        }
+        for i=1,#inv do
+          local item = inv[i]
+          if item.valid_for_read then
+            local key = item.name .. "@" .. (item.quality and item.quality.name or "normal")
+            sample.items[key] = (sample.items[key] or 0) + item.count
+            sample.occupied = sample.occupied + 1
+          end
+        end
+        run.storage_samples = run.storage_samples or {}
+        table.insert(run.storage_samples, sample)
+      end
+    end
+  end
 end
 
 local function check_hatches(run, elapsed, before_start)
@@ -1021,7 +1053,7 @@ local w1_end = w1_start + cfg.window_ticks
 local w2_end = w1_end + cfg.window_ticks
 local finish = w2_end + (cfg.sustain_ticks or 0)
 
-local function measure(run, elapsed)
+local function measure(run, elapsed, case)
   if #run.feeders > 0 and (elapsed % 12 == 0 or elapsed == finish) then
     refill(run, elapsed)
   end
@@ -1040,6 +1072,11 @@ local function measure(run, elapsed)
       if boundary then sample_inputs(run, elapsed, w1_start, w1_end, w2_end) end
       if boundary or (elapsed > w2_end and (elapsed - w2_end) % cfg.window_ticks == 0) then
         sample_intermediates(run, elapsed)
+        sample_storage(run, elapsed)
+        run.belt_samples = run.belt_samples or {}
+        table.insert(run.belt_samples, {
+          tick=elapsed, items=prefill.stock(run, case.sandbox_tiles),
+        })
       end
       if boundary or (elapsed - w1_start) % 180 == 0 then
         sample_machines(run, elapsed, elapsed == w1_start, w1_end, w2_end, finish)
@@ -1107,7 +1144,7 @@ script.on_event(defines.events.on_tick, function(event)
         if ready then
           local surf = game.surfaces[run.surface_name]
           if not run.prefill.timed_out then
-            prefill.stock(run, cfg.cases[i].sandbox_tiles)
+            run.prefill.belt_items = prefill.stock(run, cfg.cases[i].sandbox_tiles)
             if run.pending.deferred then
               revive_ghosts(surf, run, crafter)
               revive_ghosts(surf, run, function(g) return g.ghost_type == "inserter" end)
@@ -1123,7 +1160,7 @@ script.on_event(defines.events.on_tick, function(event)
         end
       else
         local elapsed = event.tick - run.start_tick
-        measure(run, elapsed)
+        measure(run, elapsed, cfg.cases[i])
         if elapsed == finish then storage.results[i] = finalize_run(run) end
       end
       if not storage.results[i] then complete = false end

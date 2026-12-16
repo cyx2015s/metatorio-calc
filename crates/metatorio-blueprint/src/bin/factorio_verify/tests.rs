@@ -46,6 +46,7 @@ fn generate_using(
             .into_iter()
             .chain(throughput::scenarios())
             .chain(recovery::scenarios())
+            .chain(recovery::renewal())
             .find(|s| s.slug.starts_with(prefix))
             .unwrap(),
         scale,
@@ -355,8 +356,187 @@ fn heavily_loaded_shared_belts_reserve_the_minor_ingredient() {
 }
 
 #[test]
-fn gleba_has_finite_startup_stock_and_controlled_recirculation() {
+fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
+    for cfg in recovery::renewal() {
+        let bp = generate_using(cfg.slug, 1., |_| {}, false, Some(5));
+        let layout = &bp.layout_report;
+        assert!(layout.dense && layout.cleanup_chests > 0 && layout.unsorted_exports.is_empty());
+        assert_eq!(layout.bus_item_lanes.len(), 4 + cfg.targets.len());
+        let mut inventory = BTreeMap::new();
+        for seed in bp.plan.cold_start_loops.iter().flat_map(|c| &c.seeds) {
+            assert!(!bp.plan.external_items.iter().any(|(k, _)| k == &seed.item));
+            let installed: usize = bp
+                .plan
+                .branches
+                .iter()
+                .filter(|b| b.recipe == seed.recipe && b.machine == seed.machine)
+                .map(|b| b.machine_count)
+                .sum();
+            assert_eq!(seed.machines, installed);
+            *inventory
+                .entry((seed.item.as_str(), seed.fuel))
+                .or_insert(0usize) += seed.per_machine as usize * installed;
+        }
+        let returns = bp
+            .blueprint
+            .entities
+            .iter()
+            .filter(|e| {
+                e.input_priority.as_deref() == Some("right")
+                    && e.output_priority.as_deref() == Some("right")
+            })
+            .count();
+        assert!(returns > 0);
+        assert_eq!(inventory[&("pentapod-egg", false)], returns);
+        assert!(inventory[&("nutrients", true)] > 0);
+        assert!(
+            layout
+                .metered_inputs
+                .iter()
+                .any(|feed| feed.item == "pentapod-egg" && feed.terminal && feed.limit == 1)
+        );
+        assert_eq!(
+            layout.cleanup_chests,
+            bp.blueprint
+                .entities
+                .iter()
+                .filter(|e| e.name == "steel-chest")
+                .count()
+        );
+        if cfg.targets.len() == 2 {
+            let quota = layout.export_quota.as_ref().unwrap();
+            assert_eq!(quota.gates.len(), 1);
+            let id = quota.gates["nutrients"];
+            let arm = bp
+                .blueprint
+                .entities
+                .iter()
+                .find(|e| e.entity_number == id)
+                .unwrap();
+            assert!(arm.name.ends_with("inserter") && arm.control_behavior.is_some());
+        } else {
+            assert!(layout.export_quota.is_none());
+        }
+        if cfg.slug == "g04_standard" {
+            assert_eq!(inventory[&("nutrients", true)], 30);
+            assert_eq!(inventory[&("pentapod-egg", false)], 4);
+            assert_eq!(
+                layout
+                    .metered_inputs
+                    .iter()
+                    .filter(|m| m.terminal && m.item == "nutrients")
+                    .count(),
+                3
+            );
+            let (x, y, x2, y2) = layout.bounding_box;
+            assert!((x2 - x + 1) * (y2 - y + 1) <= 700);
+        }
+    }
+}
+
+#[test]
+fn fuel_gate_and_egg_priority_are_independently_protected() {
     let bp = generate_case("s07_");
+    assert!(bp.layout_report.dense);
+        if cfg.slug == "g11_full" {
+            let quota = layout
+                .bank_quotas
+                .iter()
+                .find(|q| q.counter.supplies.contains("nutrients"))
+                .unwrap();
+            let branch = &bp.plan.branches[quota.branch];
+            assert_eq!(branch.recipe, "pentapod-egg");
+            assert!((branch.exact_machines - 2. / 3.).abs() < 1e-6);
+            let id = quota.counter.gates["nutrients"];
+            let mut changed = bp.blueprint.clone();
+            changed
+                .entities
+                .iter_mut()
+                .find(|e| e.entity_number == id)
+                .unwrap()
+                .control_behavior = None;
+            let (store, ports) = data();
+            let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
+            let checked = metatorio_blueprint::verify_generated(
+                &changed, &options, &bp.plan, layout, store, ports,
+            );
+            assert!(!checked.invalid_wires.is_empty());
+        }
+    let (store, ports) = data();
+    let cfg = recovery::renewal().remove(3);
+    let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
+    let rejects = |blueprint: &metatorio_blueprint::schema::Blueprint| {
+        let v = metatorio_blueprint::verify_generated(
+            blueprint,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
+        );
+        assert!(!v.passed);
+    };
+    let mut damaged = bp.blueprint.clone();
+    let relay = damaged
+        .entities
+        .iter()
+        .position(|e| {
+            e.name == options.long_inserter_name
+                && e.direction == Some(12)
+                && [-2., 2.].into_iter().all(|dx| {
+                    damaged.entities.iter().any(|belt| {
+                        belt.name == options.effective_belt_spec().belt_name
+                            && belt.position.x == e.position.x + dx
+                            && belt.position.y == e.position.y
+                    })
+                })
+        })
+        .expect("two belts joined across the bins");
+    damaged.entities.remove(relay);
+    rejects(&damaged);
+    let gate = bp.layout_report.export_quota.as_ref().unwrap().gates["nutrients"];
+    let mut damaged = bp.blueprint.clone();
+    damaged
+        .entities
+        .iter_mut()
+        .find(|e| e.entity_number == gate)
+        .unwrap()
+        .control_behavior = None;
+    rejects(&damaged);
+    let mut damaged = bp.blueprint.clone();
+    damaged
+        .entities
+        .iter_mut()
+        .find(|e| e.output_priority.is_some())
+        .unwrap()
+        .output_priority = None;
+    rejects(&damaged);
+    let mut damaged = bp.blueprint.clone();
+    let terminal = bp
+        .layout_report
+        .metered_inputs
+        .iter()
+        .find(|m| m.item == "pentapod-egg")
+        .unwrap();
+    damaged
+        .entities
+        .iter_mut()
+        .find(|e| e.entity_number == terminal.readers[0])
+        .unwrap()
+        .control_behavior = None;
+    rejects(&damaged);
+    for (i, e) in bp.blueprint.entities.iter().enumerate() {
+        if e.filters.iter().any(|f| f.name == "spoilage") {
+            let mut damaged = bp.blueprint.clone();
+            damaged.entities[i].filters[0].name = "pentapod-egg".into();
+            rejects(&damaged);
+        }
+    }
+}
+
+#[test]
+fn bus_gleba_has_finite_startup_stock_and_controlled_recirculation() {
+    let bp = generate_with("s07_", 1., |_| {}, true);
     let mut inventory = BTreeMap::new();
     for component in &bp.plan.cold_start_loops {
         assert!(!component.seeds.is_empty());
@@ -402,9 +582,9 @@ fn gleba_has_finite_startup_stock_and_controlled_recirculation() {
 }
 
 #[test]
-fn renewable_lines_share_only_the_solved_boundary() {
+fn bus_renewable_lines_share_only_the_solved_boundary() {
     for (scale, copies) in [(0.5, 1), (0.9, 1), (0.925, 1), (1.5, 2), (1.85, 2)] {
-        let bp = generate_scaled("s07_", scale);
+        let bp = generate_with("s07_", scale, |_| {}, true);
         let plan = &bp.plan;
         let layout = &bp.layout_report;
         assert_eq!(plan.bus_opt.lines.len().max(1), copies);

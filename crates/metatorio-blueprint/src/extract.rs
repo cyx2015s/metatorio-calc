@@ -223,7 +223,7 @@ fn mechanic_kind_label(m: &Mechanic) -> &'static str {
 // Keep the LP and every port on the same scale. For a non-divisible
 // machine count use integer-sized groups where the largest still fits
 // its belts. Equal fractional cuts can otherwise round up every column.
-fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) -> BranchSpec {
+pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) -> BranchSpec {
     let mut part = b.clone();
     part.machine_count = machine_count;
     part.exact_machines *= share;

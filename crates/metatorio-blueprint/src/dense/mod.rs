@@ -202,7 +202,8 @@ impl Assembly {
         // One physical connector, not a path through a branched network.
         let path = vec![(x, y)];
         plan.bus_items.push((item.to_owned(), rate));
-        let end = plan.branches.len();
+        // The final output cut is resolved in complete() after all groups.
+        let end = plan.branches.len().max(1);
         plan.bus_opt.item_tracks.push(BusTrack {
             track_id: i,
             resource: item.to_owned(),
@@ -257,6 +258,14 @@ impl Assembly {
             mut plan,
             machines,
         } = self;
+        // A side outlet can be placed before the last producer. Close
+        // every output at the final cut, independent of insertion order.
+        for track in &mut plan.bus_opt.item_tracks {
+            if track.end_cut > 0 {
+                track.end_cut = plan.branches.len();
+                track.start_cut = track.end_cut.checked_sub(1).ok_or("没有机器连接输出口")?;
+            }
+        }
         plan.bus_opt.total_item_tracks = plan.bus_opt.item_tracks.len();
         plan.bus_opt.packed_item_rows = plan.bus_opt.total_item_tracks;
         let mut blueprint = Blueprint::new(&report.label, None, target_icons(&plan));

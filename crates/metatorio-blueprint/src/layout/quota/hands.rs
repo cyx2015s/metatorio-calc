@@ -44,6 +44,36 @@ pub(super) fn select<'a>(
         let id = found.next()?;
         found.next().is_none().then_some(id)
     };
+    // A tap on the fuel that bootstraps the factory can consume the
+    // entire return before the upstream burners refill. Meter that tap
+    // at its only intake. Leave the other target free to drain its live
+    // catalyst, which cannot safely be stored on a stopped output belt.
+    if plan.target_outputs.len() == 2 && q.diversions.is_empty() && q.supplies.is_empty() {
+        for b in &plan.branches {
+            if b.is_direct_drop
+                && b.machine_count == 1
+                && let ([(key, load)], [(product, _)]) =
+                    (b.item_inputs.as_slice(), b.item_outputs.as_slice())
+                && plan.target_outputs.iter().any(|(p, _)| p == product)
+                && !plan
+                    .branches
+                    .iter()
+                    .any(|v| v.item_inputs.iter().any(|(p, _)| p == product))
+                && plan
+                    .cold_start_loops
+                    .iter()
+                    .flat_map(|v| &v.seeds)
+                    .any(|s| s.fuel && &s.item == key)
+                && let Some(id) = hand(b.index, true)
+            {
+                q.rates.clear();
+                q.rates.insert(key, *load);
+                q.supplies.insert(key.clone());
+                hands.insert(key.as_str(), id);
+                return hands;
+            }
+        }
+    }
     let makes = |k: &str| {
         plan.branches
             .iter()

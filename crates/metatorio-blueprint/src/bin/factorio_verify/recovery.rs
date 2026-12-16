@@ -2,6 +2,48 @@
 //! so a problem can be reproduced without the rest of the science factory.
 use super::{BeltTier, ColdStartSeed, ScenarioConfig};
 
+/// Rounding boundaries, an optional outlet and more than a lane of
+/// perishable fuel. Each demand is independently auto-planned.
+pub(super) fn renewal() -> Vec<ScenarioConfig<'static>> {
+    [
+        ("g01_small", 0.5, 1.0),
+        ("g02_partial", 0.9, 1.8),
+        ("g03_margin", 0.925, 1.85),
+        ("g04_standard", 1., 2.),
+        ("g05_twin", 1.5, 3.),
+        ("g06_busy", 1.85, 3.7),
+        ("g07_single", 1., 0.),
+        ("g08_small_drain", 1.5, 0.5),
+        ("g09_yellow", 0.5, 1.),
+        ("g10_blue", 1.5, 3.),
+        ("g11_full", 2., 4.),
+        ("g12_turbo", 2.5, 5.),
+        ("g13_pressure", 1.91, 3.82),
+        ("g14_limit", 2.03, 4.06),
+        ("g15_new_bank", 2.055, 4.11),
+        ("g16_yellow_limit", 0.99, 1.98),
+        ("g17_no_drain", 2., 0.),
+        ("g18_blue_limit", 3., 6.),
+    ]
+    .into_iter()
+    .map(|(slug, rate, drain)| {
+        let mut c = ScenarioConfig::default_nauvis(slug, "Renewable fuel and catalyst");
+        c.planet = "gleba";
+        c.targets.push(("agricultural-science-pack", rate));
+        if drain > 0. {
+            c.targets.push(("spoilage", drain));
+        }
+        c.belt_tier = match slug {
+            "g09_yellow" | "g16_yellow_limit" => BeltTier::Yellow,
+            "g10_blue" | "g18_blue_limit" => BeltTier::Blue,
+            "g12_turbo" => BeltTier::Turbo,
+            _ => BeltTier::Red,
+        };
+        c
+    })
+    .collect()
+}
+
 pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
     let mut cases = Vec::new();
     for (slug, item, recipe, target, rate) in [

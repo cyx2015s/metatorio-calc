@@ -21,6 +21,7 @@ mod cluster;
 mod floor;
 mod local;
 mod network;
+mod renewal;
 mod share;
 mod towers;
 
@@ -384,8 +385,9 @@ fn run(
     end: i32,
     dir: Direction,
 ) -> Result<()> {
-    let start = if dir == East { x } else { y };
-    let pos = |v| if dir == East { (v, y) } else { (x, v) };
+    let horizontal = matches!(dir, East | West);
+    let start = if horizontal { x } else { y };
+    let pos = |v| if horizontal { (v, y) } else { (x, v) };
     let mut i = start;
     while i <= end {
         let (a, b) = pos(i);
@@ -406,7 +408,7 @@ fn run(
                 return Err(format!("无法跨过 ({a},{b}) {dir:?} {start}..{end}"));
             }
             let (c, d) = pos(j);
-            let (first, last) = if dir == North {
+            let (first, last) = if matches!(dir, North | West) {
                 ("output", "input")
             } else {
                 ("input", "output")
@@ -1581,10 +1583,17 @@ pub(super) fn search(
             return consider(Err(format!("生产净流量不足以满足目标 {key}")));
         }
     }
-    if !data.plan.cold_start_loops.is_empty()
-        || !data.plan.overflow_fluids.is_empty()
-        || data.plan.branches.len() > 64
-    {
+    if !data.plan.cold_start_loops.is_empty() && data.plan.branches.len() <= 64 {
+        let minimum = data.raw.iter().map(|b| b.machine_count).sum();
+        return renewal::search(&data.plan, parts, minimum, &mut |r| {
+            let result = r.map(|mut c: Candidate| {
+                crate::extract::renewal::refresh_seeds(&mut c.plan, store);
+                c
+            });
+            consider(result);
+        });
+    }
+    if !data.plan.overflow_fluids.is_empty() || data.plan.branches.len() > 64 {
         return consider(Err("多产物拼接暂不支持跨工序循环或溢流流体".into()));
     }
     if data.raw.iter().any(|b| b.machine_count > 1024) {

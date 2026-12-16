@@ -15,6 +15,7 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
     Use --skip-factorio for offline checks, optionally with a custom --dump.
     Use --mod-directory to copy enabled mods and settings, export prototypes
     and run the modded game. See docs/blueprint-verification.md.
+  [--renewal] Whole factories with fuel, spoilage and material feedback.
   [--recovery] Isolated recycling, coproduct and feedback experiments.
   [--bus-only] Run the original bus synthesis, including partitioning.
   [--dense-only] Require compact assembly synthesis without fallback to the bus.
@@ -68,6 +69,7 @@ impl Default for SuiteOptions {
             free_output: false,
             high_throughput: false,
             recovery: false,
+            renewal: false,
             rate_scale: unit_scale(),
             input_scale: None,
         }
@@ -135,18 +137,31 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--placement-trials" => options.placement_trials = Some(value(&mut args, &arg)?),
             "--free-output" => options.free_output = true,
             "--recovery" => options.recovery = true,
+            "--renewal" => options.renewal = true,
             "--high-throughput" => options.high_throughput = true,
             "--diagnose" => options.diagnose = true,
             "--trace-inserters" => options.trace_inserters = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if options.recovery && (options.high_throughput || cmd.matrix.is_some()) {
-        return Err("--recovery conflicts with --matrix or --high-throughput".into());
+    if [
+        options.renewal,
+        options.recovery,
+        options.high_throughput,
+        cmd.matrix.is_some(),
+    ]
+    .into_iter()
+    .filter(|&yes| yes)
+    .count()
+        > 1
+    {
+        return Err(
+            "choose at most one of --renewal, --recovery, --high-throughput or --matrix".into(),
+        );
     }
     if cmd.matrix.is_some() {
-        if options.high_throughput || (cmd.dump.is_some() && cmd.mod_directory.is_some()) {
-            return Err("--matrix conflicts with --high-throughput. Choose at most one of --dump or --mod-directory".into());
+        if cmd.dump.is_some() && cmd.mod_directory.is_some() {
+            return Err("choose at most one of --dump or --mod-directory".into());
         }
         if (cmd.dump.is_some() && !options.skip_factorio)
             || (cmd.mod_directory.is_some() && options.skip_factorio)
@@ -203,6 +218,7 @@ pub(super) fn baseline(
     let old = report.options.as_ref();
     if old.is_some_and(|o| o.high_throughput) != options.high_throughput
         || old.is_some_and(|o| o.recovery) != options.recovery
+        || old.is_some_and(|o| o.renewal) != options.renewal
     {
         return Err("cannot compare different scenario suites".into());
     }
@@ -285,6 +301,9 @@ mod tests {
             "--input-scale 1 --skip-factorio",
             "--lab-surface --skip-factorio",
             "--rate-scale 0",
+            "--renewal --matrix cases.json",
+            "--renewal --recovery",
+            "--renewal --high-throughput",
             "--sustain-ticks inf",
         ] {
             assert!(cli(s).is_err(), "{s}");

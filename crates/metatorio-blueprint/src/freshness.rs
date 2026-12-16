@@ -756,7 +756,7 @@ pub(crate) fn verify(
                         && (!m.terminal || {
                             let (dx, dy) = dir(g).delta();
                             m.readers.len() == 1
-                                && m.limit == 1
+                                && (m.limit == 1 || (m.limit == 2 && m.output_arm.is_none()))
                                 && (m.output_arm.is_some()
                                     || (dir(g) == dir(b)
                                         && b.position.x - g.position.x == dx as f64

@@ -804,6 +804,49 @@ pub(crate) fn place_banks(
     }
 }
 
+/// Count items at the intake of a single, partially loaded machine.
+/// It may share its source with a downstream consumer, but must never
+/// share a counter signal with a separate outlet of that material.
+pub(crate) fn pace_intake(
+    grid: &mut GridBuilder,
+    layout: &mut LayoutReport,
+    plan: &BusPlan,
+    size: (i32, i32),
+    branch: usize,
+    item: &str,
+    id: u32,
+) -> Result<(), String> {
+    let rate = intake_rate(plan, branch, item).ok_or("调速臂没有对应的部分负荷")?;
+    let e = &grid.entities[id as usize - 1];
+    if e.control_behavior.is_some() {
+        return Err("调速臂已有控制信号".into());
+    }
+    let xy = (e.position.x.floor() as i32, e.position.y.floor() as i32);
+    let rates = BTreeMap::from([(item, rate)]);
+    let [multiply, balance, constant] = components(grid, &rates, &[xy], size, false)?;
+    grid.entities[id as usize - 1].control_behavior = Some(hands::gate(item, rate, true));
+    layout.bank_quotas.push(BankQuota {
+        branch,
+        splitter: None,
+        counter: ExportQuota {
+            multiply,
+            balance,
+            rates: constant,
+            gates: BTreeMap::from([(item.to_owned(), id)]),
+            diversions: BTreeSet::new(),
+            supplies: BTreeSet::from([item.to_owned()]),
+        },
+    });
+    Ok(())
+}
+
+fn intake_rate(plan: &BusPlan, branch: usize, item: &str) -> Option<f64> {
+    let b = plan.branches.get(branch)?;
+    let rate = b.item_inputs.iter().find(|(k, _)| k == item)?.1;
+    (b.machine_count == 1 && b.exact_machines < 1. && (0.0001..=120.).contains(&rate))
+        .then_some(rate)
+}
+
 impl BankQuota {
     pub(crate) fn wire(&self, bp: &mut Blueprint) {
         for pins in self.counter.groups() {
@@ -822,6 +865,39 @@ impl BankQuota {
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {
+        let q = &self.counter;
+        if !q.supplies.is_empty() {
+            let Some(row) = layout.branch_layouts.get(self.branch) else {
+                return false;
+            };
+            let Some((_, bottom)) = row.machine_rows else {
+                return false;
+            };
+            let Some((key, &id)) = q.gates.first_key_value() else {
+                return false;
+            };
+            let Some(rate) = intake_rate(plan, self.branch, key) else {
+                return false;
+            };
+            return self.splitter.is_none()
+                && q.gates.len() == 1
+                && q.diversions.is_empty()
+                && q.supplies.len() == 1
+                && q.supplies.contains(key)
+                && q.verify_circuit(
+                    bp,
+                    indices,
+                    options,
+                    &BTreeMap::from([(key.as_str(), rate)]),
+                    &BTreeMap::from([(key.as_str(), id)]),
+                    |_, e| {
+                        e.name == options.inserter_name
+                            && e.direction == Some(Direction::South.as_u8())
+                            && (row.x_start..=row.x_end).contains(&(e.position.x.floor() as i32))
+                            && e.position.y.floor() as i32 == bottom + 1
+                    },
+                );
+        }
         let quota =
             if self.splitter.is_some() {
                 self.counter.gates.keys().next().and_then(|key| {

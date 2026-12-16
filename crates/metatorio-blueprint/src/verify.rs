@@ -162,6 +162,35 @@ pub fn verify_generated(
     )
 }
 
+/// A bin may collect a spoiled input, never a normal product or a
+/// catalyst. The same condition protects private returns and the
+/// physical inserter-contact check.
+pub(crate) fn residue_only(
+    arm: &BlueprintEntity,
+    machine: Option<&BlueprintEntity>,
+    to: &BlueprintEntity,
+    plan: &BusPlan,
+    ports: &crate::FluidPortRegistry,
+) -> bool {
+    let [filter] = arm.filters.as_slice() else {
+        return false;
+    };
+    to.name == "steel-chest"
+        && arm.use_filters == Some(true)
+        && ports.can_filter(&arm.name)
+        && plan.branches.iter().any(|b| {
+            machine.is_none_or(|from| {
+                b.machine == from.name && from.recipe.as_ref() == Some(&b.recipe)
+            }) && b
+                .item_inputs
+                .iter()
+                .any(|(k, _)| ports.spoil_result(k) == Some(filter.name.as_str()))
+                && b.item_outputs
+                    .iter()
+                    .all(|(k, _)| k.split('@').next() != Some(filter.name.as_str()))
+        })
+}
+
 pub(crate) fn verify_layout(
     bp: &Blueprint,
     options: &LayoutOptions,
@@ -387,6 +416,7 @@ pub(crate) fn verify_layout(
     };
     // Inserter pickup/drop reach check.
     let mut invalid_inserters = Vec::new();
+    let mut cleanup_bins = HashSet::new();
     for e in &bp.entities {
         let Some(reach) = arm_reach(&e.name) else {
             continue;
@@ -404,8 +434,22 @@ pub(crate) fn verify_layout(
         let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
         let is_endpoint = |n: &str| is_machine(n) || matches!(n, "steel-chest" | "infinity-chest");
         let valid = match (p_ent, d_ent) {
+            (Some(p), Some("steel-chest")) if generated.is_some_and(|(_, layout)| layout.dense) => {
+                let i = tile_map[&drop];
+                cleanup_bins.insert(i);
+                let machine = is_machine(p).then(|| &bp.entities[tile_map[&pickup]]);
+                (machine.is_some() || is_belt_like(p))
+                    && generated.zip(prototypes).is_some_and(|((plan, _), meta)| {
+                        residue_only(e, machine, &bp.entities[i], plan, meta)
+                    })
+            }
             (Some(p), Some(d)) => {
                 (is_belt_like(p) && is_endpoint(d)) || (is_endpoint(p) && is_belt_like(d))
+                    // A belt relay is also a capacity-constrained vertex in
+                    // the dense flow audit, just like a transfer arm.
+                    || (generated.is_none_or(|(_, layout)| layout.dense)
+                        && p == spec.belt_name && d == spec.belt_name
+                        && tile_map.get(&pickup) != tile_map.get(&drop))
                     // A direct handoff joins distinct machines. The plan-aware
                     // check also verifies recipe compatibility and flow.
                     || (generated.is_none_or(|(_, layout)| layout.dense)
@@ -422,9 +466,20 @@ pub(crate) fn verify_layout(
         }
     }
 
+    if let Some((_, layout)) = generated
+        && layout.dense
+        && cleanup_bins.len() != layout.cleanup_chests
+    {
+        invalid_inserters.push(format!(
+            "cleanup bins with filtered inputs: {} / {}",
+            cleanup_bins.len(),
+            layout.cleanup_chests
+        ));
+    }
     // Underground belt pairing check.
     let mut unpaired_undergrounds = Vec::new();
-    let is_underground = |name: &str| name == spec.underground_name || name.ends_with("underground-belt");
+    let is_underground =
+        |name: &str| name == spec.underground_name || name.ends_with("underground-belt");
     let mut paired_outputs = HashSet::new();
     for e in &bp.entities {
         if !is_underground(&e.name) || e.io_type.as_deref() != Some("input") {

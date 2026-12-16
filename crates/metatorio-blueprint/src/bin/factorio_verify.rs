@@ -1086,6 +1086,18 @@ struct FactorioCaseResult {
         skip_serializing_if = "Vec::is_empty"
     )]
     intermediate_counts: Vec<intermediates::Sample>,
+    #[serde(
+        default,
+        deserialize_with = "de_lua_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    storage_samples: Vec<StorageSample>,
+    #[serde(
+        default,
+        deserialize_with = "de_lua_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    belt_samples: Vec<BeltSample>,
     #[serde(default, deserialize_with = "de_lua_map")]
     perishables: BTreeMap<String, PerishableSample>,
     peak_unexpected_units: usize,
@@ -1106,6 +1118,25 @@ struct FactorioCaseResult {
     passed: bool,
     #[serde(deserialize_with = "de_lua_vec")]
     failure_reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BeltSample {
+    tick: u32,
+    #[serde(deserialize_with = "de_lua_map")]
+    items: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StorageSample {
+    tick: u32,
+    name: String,
+    x: f64,
+    y: f64,
+    slots: usize,
+    occupied: usize,
+    #[serde(deserialize_with = "de_lua_map")]
+    items: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1430,6 +1461,8 @@ struct SuiteOptions {
     high_throughput: bool,
     #[serde(default)]
     recovery: bool,
+    #[serde(default)]
+    renewal: bool,
     #[serde(default = "unit_scale")]
     rate_scale: f64,
     #[serde(default)]
@@ -2229,6 +2262,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         overrides = None;
         if suite_options.high_throughput {
             throughput::scenarios()
+        } else if suite_options.renewal {
+            recovery::renewal()
         } else if suite_options.recovery {
             recovery::scenarios()
         } else {

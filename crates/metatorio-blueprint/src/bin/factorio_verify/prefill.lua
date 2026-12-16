@@ -83,7 +83,7 @@ function prefill.finished(run, elapsed, cfg)
   return true
 end
 
--- Count real items on the belts just before release. Stacked test
+-- Count real items on the production belts at a checkpoint. Stacked test
 -- feeders have long belts of their own, outside the production design.
 -- Chest, loader, inserter and machine inventories do not count here.
 function prefill.stock(run, sandbox)
@@ -100,7 +100,7 @@ function prefill.stock(run, sandbox)
       end
     end
   end
-  run.prefill.belt_items = counts
+  return counts
 end
 
 -- Clear only our script flag. A machine can still be disabled by its
