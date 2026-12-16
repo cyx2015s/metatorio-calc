@@ -327,6 +327,9 @@ pub struct LayoutReport {
     /// Separate controls for competing branches of a dense network.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branch_clocks: Vec<PacedOutput>,
+    /// Shared pulse counter for competing item exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_quota: Option<ExportQuota>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fluid_controls: Vec<FluidControl>,
     /// At least one required gate or reader could not be placed for this item.
@@ -444,8 +447,10 @@ pub(crate) mod many_inputs;
 pub(crate) mod pace;
 #[path = "perishables.rs"]
 mod perishables;
+pub(crate) mod quota;
 mod recirculation;
 pub use pace::PacedOutput;
+pub use quota::ExportQuota;
 
 #[derive(Debug)]
 pub enum LayoutError {
@@ -2996,6 +3001,7 @@ fn layout_with_channels(
         metered_inputs,
         paced_output:None,
         branch_clocks:Vec::new(),
+        export_quota:None,
         fluid_controls:Vec::new(),
         unmetered_inputs,
         unsorted_exports,

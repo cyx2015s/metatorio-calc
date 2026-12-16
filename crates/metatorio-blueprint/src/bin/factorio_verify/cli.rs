@@ -18,6 +18,7 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--recovery] Isolated recycling, coproduct and feedback experiments.
   [--bus-only] Run the original bus synthesis, including partitioning.
   [--dense-only] Require compact assembly synthesis without fallback to the bus.
+    [--placement-trials N] Floorplan proposal budget. Zero tests the structured packers alone.
 By default, hold production until both sides of every external input belt are
 blocked for 120 consecutive ticks. Fail after 10800 ticks (32400 with
 --high-throughput). The warmup starts
@@ -62,6 +63,7 @@ impl Default for SuiteOptions {
             cluster_layout: false,
             single_bus: false,
             dense_only: false,
+            placement_trials: None,
             bus_only: false,
             free_output: false,
             high_throughput: false,
@@ -130,6 +132,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--single-bus" => options.single_bus = true,
             "--bus-only" => options.bus_only = true,
             "--dense-only" => options.dense_only = true,
+            "--placement-trials" => options.placement_trials = Some(value(&mut args, &arg)?),
             "--free-output" => options.free_output = true,
             "--recovery" => options.recovery = true,
             "--high-throughput" => options.high_throughput = true,
@@ -152,6 +155,9 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
         }
     } else if cmd.mod_directory.is_some() || cmd.dump.is_some() {
         return Err("--mod-directory and --dump require --matrix".into());
+    }
+    if options.placement_trials.is_some() && !options.dense_only {
+        return Err("--placement-trials requires --dense-only".into());
     }
     if options.bus_only && (options.dense_only || options.cluster_layout) {
         return Err("--bus-only conflicts with --dense-only and --cluster-layout".into());
@@ -254,6 +260,8 @@ mod tests {
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
+            "--placement-trials 10",
+            "--dense-only --placement-trials -1",
             "--matrix",
             "--mod-directory mods",
             "--matrix m --dump d",

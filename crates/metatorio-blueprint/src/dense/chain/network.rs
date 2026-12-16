@@ -128,7 +128,7 @@ pub(super) fn tap(
     Ok(())
 }
 
-fn port(a: &mut Assembly, key: &str, rate: f64, x: i32, y: i32, dir: Direction) {
+pub(super) fn port(a: &mut Assembly, key: &str, rate: f64, x: i32, y: i32, dir: Direction) {
     a.terminal(key, rate, true, x + 1, y);
     let lane = a.report.bus_item_lanes.last_mut().unwrap();
     lane.direction = dir.as_u8();

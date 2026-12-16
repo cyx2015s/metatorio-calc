@@ -17,6 +17,7 @@ use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cluster;
+mod floor;
 mod local;
 mod network;
 mod share;
@@ -252,7 +253,11 @@ fn splitter(
     priority: Option<&str>,
     filter: Option<&str>,
 ) -> Result<()> {
-    let (w, h) = if dir == East { (1, 2) } else { (2, 1) };
+    let (w, h) = if matches!(dir, East | West) {
+        (1, 2)
+    } else {
+        (2, 1)
+    };
     g.place_rect(&s.splitter_name, x, y, w, h, Some(dir), |e| {
         e.output_priority = priority.map(str::to_owned);
         e.filter = filter.map(parse_item_signal);
@@ -790,6 +795,38 @@ fn record(a: &mut Assembly, b: &BranchSpec, x: i32, top: i32, bottom: i32) {
         used_free_routing: false,
     });
 }
+fn empty_assembly(base: &BusPlan) -> Assembly {
+    let mut plan = base.clone();
+    plan.branches.clear();
+    plan.bus_items.clear();
+    plan.bus_fluids = plan.external_fluids.clone();
+    for (i, (fluid, rate)) in plan.external_fluids.iter().enumerate() {
+        plan.bus_opt.fluid_tracks.push(crate::BusTrack {
+            track_id: i,
+            resource: fluid.clone(),
+            is_fluid: true,
+            direction: East.as_u8(),
+            rate_per_sec: *rate,
+            physical_row: i,
+            start_cut: 0,
+            end_cut: 0,
+            is_overflow: false,
+        });
+    }
+    plan.bus_opt.total_fluid_tracks = plan.external_fluids.len();
+    plan.bus_opt.packed_fluid_rows = plan.external_fluids.len();
+    Assembly {
+        grid: GridBuilder::new(),
+        report: LayoutReport {
+            dense: true,
+            label: plan.name.clone(),
+            ..Default::default()
+        },
+        plan,
+        machines: vec![],
+    }
+}
+
 fn layout(
     base: &BusPlan,
     parts: &Parts<'_>,
@@ -929,35 +966,7 @@ fn layout(
             links.get(item, 0).y = links.bottom - 1;
         }
     }
-    let mut plan = base.clone();
-    plan.branches.clear();
-    plan.bus_items.clear();
-    plan.bus_fluids = plan.external_fluids.clone();
-    for (i, (fluid, rate)) in plan.external_fluids.iter().enumerate() {
-        plan.bus_opt.fluid_tracks.push(crate::BusTrack {
-            track_id: i,
-            resource: fluid.clone(),
-            is_fluid: true,
-            direction: East.as_u8(),
-            rate_per_sec: *rate,
-            physical_row: i,
-            start_cut: 0,
-            end_cut: 0,
-            is_overflow: false,
-        });
-    }
-    plan.bus_opt.total_fluid_tracks = plan.external_fluids.len();
-    plan.bus_opt.packed_fluid_rows = plan.external_fluids.len();
-    let mut a = Assembly {
-        grid: GridBuilder::new(),
-        report: LayoutReport {
-            dense: true,
-            label: plan.name.clone(),
-            ..Default::default()
-        },
-        plan,
-        machines: vec![],
-    };
+    let mut a = empty_assembly(base);
     let s = parts.options.effective_belt_spec();
     let local = LayoutOptions {
         belt_stack_size: 1,
@@ -1183,13 +1192,19 @@ pub(super) fn accepts(
     multi && count > 1
 }
 
+pub(super) struct Search<'a> {
+    pub bound: &'a std::cell::Cell<i64>,
+    pub placement_trials: usize,
+    pub structured: bool,
+}
+
 pub(super) fn search(
     factory: &metatorio_runtime::document::FactoryDocument,
     status: &metatorio_runtime::solve::SolveStatus,
     store: &PrototypeStore,
     parts: &Parts<'_>,
     game: &metatorio_core::GameState,
-    bound: &std::cell::Cell<i64>,
+    search: Search<'_>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     // Reuse material accounting (including terrain conversion, stochastic
@@ -1225,6 +1240,24 @@ pub(super) fn search(
         return consider(Err("超过机器组搜索预算".into()));
     }
     let minimum = data.raw.iter().map(|b| b.machine_count).sum();
+    let Search {
+        bound,
+        placement_trials,
+        structured,
+    } = search;
+    if placement_trials > 0 {
+        floor::search(
+            &data.plan,
+            parts,
+            minimum,
+            bound,
+            placement_trials,
+            consider,
+        );
+    }
+    if !structured {
+        return;
+    }
     if cluster::eligible(&data.plan) {
         let wet = data
             .plan

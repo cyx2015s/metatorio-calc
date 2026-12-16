@@ -57,7 +57,11 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
             Direction::East | Direction::West => (1, 2),
         };
     }
-    if name == "pump" || name == "arithmetic-combinator" || name.ends_with("loader") {
+    if matches!(
+        name,
+        "pump" | "arithmetic-combinator" | "decider-combinator"
+    ) || name.ends_with("loader")
+    {
         let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
         return match dir {
             Direction::North | Direction::South => (1, 2),
@@ -99,6 +103,7 @@ pub(crate) fn is_electric_consumer(name: &str) -> bool {
         || name == "beacon"
         || name == "pump"
         || name == "arithmetic-combinator"
+        || name == "decider-combinator"
         || name == "electric-energy-interface"
         || name.ends_with("inserter")
 }
@@ -293,6 +298,10 @@ pub(crate) fn verify_layout(
     // Power wire length & connectivity check.
     let mut invalid_wires = Vec::new();
     if let Some((plan, layout)) = generated {
+        if let Some(counter)=&layout.export_quota
+            && !counter.verify(bp, &id_to_idx, plan, layout, options) {
+            invalid_wires.push("共享出口计数电路设置或连线异常".into());
+        }
         for clock in layout.paced_output.iter().chain(&layout.branch_clocks) {
             if !clock.verify(bp, &id_to_idx, plan, layout, options) {
                 invalid_wires.push(format!("{} 出口定速电路设置或连线异常", clock.item));

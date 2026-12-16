@@ -111,6 +111,26 @@ Factorio 2.1.25，SE 0.7.64 推荐包，种子 42。预填最多 3 分钟，启�
 
 另用种子 137 单独测试 S21 限供。在增加中间品库存控制前，紧排首轮只有 1.723 包/秒，钬板的累计生产量减消费量从 313 增加到 630。对钬板、超导体和超级电容的出料臂加入库存控制后，首轮该差值从 549 变为 537。紧排实收 1.907、1.943 包/秒，总线两轮均为 2.000 包/秒。紧排首轮只比 95% 门槛多收了 4 包。两个种子的结果不能保证长期满产。
 
+### 逐台布线与多目标实收
+
+[原版逐台布局](blueprint-vanilla-floorplan-matrix.json)和 [SE 逐台布局](blueprint-se-floorplan-matrix.json)各有 32 个从空白工厂求解的自动规划需求。运行下列命令时将 `$mods` 设为本地启用的太空探索模组目录。测试使用独立配置和存档。
+
+```powershell
+cargo build --locked --release -p metatorio-blueprint --bin factorio_verify
+$exe = 'target/release/factorio_verify.exe'
+$timing = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000')
+$matrix = 'docs/blueprint-vanilla-floorplan-matrix.json'
+& $exe @timing --matrix $matrix --bus-only --out-dir target/floor-bus
+& $exe @timing --matrix $matrix --dense-only --placement-trials 0 --out-dir target/floor-structured
+& $exe @timing --matrix $matrix --dense-only --out-dir target/floor-free
+python -B scripts/compare_blueprints.py -o target/floor.html --triple "原版" target/floor-bus target/floor-structured target/floor-free
+& $exe @timing --matrix docs/blueprint-se-floorplan-matrix.json --mod-directory $mods --dense-only --out-dir target/floor-se
+```
+
+`--placement-trials N` 只用于 `--dense-only`。零次保留结构化紧排，正数调整逐台搜索的候选预算。两者都检查最少接口、实际机械臂接触、带侧容量、分流优先级、地下配对、管道、供电和控制电路。对比时将预算视为布局策略的一部分，其他测量条件仍须相同。
+
+SE 会按表面身份替换部分实体，测试地格本身不能保留太空配方。需要真实轨道的自动规划需求可声明 `"se_orbit": true`。验证模组通过 SE 公开的远程接口给每个这样的需求创建独占轨道，仍铺设矩阵指定的测试地格。该设置只影响实机验证，不能据此断言所有机器都能放在玩家的普通太空地板上。SN21 至 SN24 现使用这一设置，与历史地面记录分开比较。
+
 ### 局部运输与延迟分拣
 
 以 `154e684f` 为上版紧排基线。新增 [24 个原版多目标需求](blueprint-vanilla-network-matrix.json) 和 [24 个太空探索需求](blueprint-se-network-matrix.json)，均从空工厂自动规划。覆盖同一种物品在多处取用、厂内用料与交付目标重合、余料回收和太空制造。三种布局都按同一组需求和物流设置生成，分别强制总线和紧排，关闭内核回退。

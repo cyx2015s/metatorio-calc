@@ -121,6 +121,7 @@ pub struct FluidPortRegistry {
     cleanup_chest: bool,
     /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
     pub(crate) clock_lane_rates: HashMap<String, f64>,
+    pub(crate) pulse_counter: bool,
     recipe_catalysts: HashMap<String, Vec<String>>,
     recipe_fluid_catalysts: HashMap<String, Vec<String>>,
     recipe_fluid_in_indices: HashMap<String, Vec<RecipeFluid>>,
@@ -443,6 +444,13 @@ impl FluidPortRegistry {
         }
         Self {
             clock_lane_rates,
+            pulse_counter: dump.pointer("/decider-combinator/decider-combinator").is_some_and(|p| {
+                CraftingEntity::from_raw(p, "decider-combinator").size == Some((1,2))
+                    && p["energy_source"]["type"] == "electric" && p["circuit_wire_max_distance"].as_f64().is_some_and(|r|r>=9.)
+            }) && dump.pointer("/constant-combinator/constant-combinator").is_some_and(|p| {
+                CraftingEntity::from_raw(p,"constant-combinator").size==Some((1,1))
+                    && p["circuit_wire_max_distance"].as_f64().is_some_and(|r|r>=9.)
+            }) && dump.pointer("/virtual-signal/signal-each").is_some(),
             inserters: Some(inserters.unwrap_or_default()),
             pipe_sensor:dump.pointer("/pipe/pipe").and_then(|pipe|{
                 let volume=pipe["fluid_box"]["volume"].as_f64().filter(|v| v.is_finite() && *v>1.)?;
@@ -537,6 +545,10 @@ impl FluidPortRegistry {
                 .map(|item| item.place_result.as_str())
                 .collect();
             let clock="arithmetic-combinator";
+            self.pulse_counter &= ["constant-combinator","decider-combinator"].into_iter().all(|name| {
+                placeable.contains(name) && (store.entity(name).is_none() || access.is_accessible(
+                    &metatorio_core::accessibility::Accessible::Entity(name.to_owned())))
+            });
             if !placeable.contains("pump") {
                 self.pump_wire_reach = None;
             }

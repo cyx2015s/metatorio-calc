@@ -20,10 +20,16 @@ pub(super) struct Suite {
 #[serde(deny_unknown_fields)]
 struct Demand {
     id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    se_orbit: bool,
     targets: BTreeMap<String, f64>,
 }
 
 impl Suite {
+    pub fn se_orbit(&self, id: &str) -> bool {
+        self.demands.iter().any(|d| d.id == id && d.se_orbit)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let mut ids = BTreeSet::new();
         let free: BTreeSet<_> = self.free_items.iter().collect();
@@ -221,6 +227,20 @@ mod tests {
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
             .unwrap();
         let bp = crate::build_factory_blueprint(
+            &project.factories[0],
+            &solve.status,
+            &store,
+            &ports,
+            &game,
+            &options,
+        )
+        .unwrap();
+        assert!(bp.verification.passed);
+        let counter = bp.layout_report.export_quota.as_ref().unwrap();
+        assert!(counter.gates.contains_key("small-electric-pole"));
+        // The original regression was a bus layout. Exercise its clock
+        // explicitly even when a smaller dense layout wins by default.
+        let bp = metatorio_blueprint::build_bus_blueprint(
             &project.factories[0],
             &solve.status,
             &store,

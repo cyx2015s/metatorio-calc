@@ -2,6 +2,8 @@
 //! physical contacts. Only the export adapter knows about legacy bus reports.
 const MAX_CELL: usize = 12;
 const MAX_AREA: i64 = 200_000;
+const MAX_FLOOR_MACHINES: usize = 20;
+pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 
 mod bins;
 mod bridge;
@@ -341,6 +343,29 @@ pub fn build(
     game: &GameState,
     options: &LayoutOptions,
 ) -> Result<GeneratedBlueprint, String> {
+    build_with_budget(
+        factory,
+        status,
+        store,
+        ports,
+        game,
+        options,
+        DEFAULT_PLACEMENT_TRIALS,
+    )
+}
+
+/// Limit the number of independent floorplans proposed before route
+/// refinement. Zero runs the structured packers alone, useful as a fast
+/// baseline and for testing the fallback on small factories.
+pub fn build_with_budget(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    ports: &FluidPortRegistry,
+    game: &GameState,
+    options: &LayoutOptions,
+    placement_trials: usize,
+) -> Result<GeneratedBlueprint, String> {
     if options.single_bus || options.keep_bus_straight {
         return Err("已指定总线布局".into());
     }
@@ -472,13 +497,25 @@ pub fn build(
             repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
         }
     }
-    if cross
+    let structured = cross
         || (bound.get() == MAX_AREA
             && demand.is_some_and(|d| {
                 d.nodes.len() >= 2 && !feedback && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
+            }));
+    if structured
+        || (placement_trials > 0
+            && demand.is_some_and(|d| {
+                d.nodes.len() >= 2
+                    && !feedback
+                    && d.nodes.iter().map(|n| n.machine_count).sum::<usize>() <= MAX_FLOOR_MACHINES
             }))
     {
-        chain::search(factory, status, store, &parts, game, &bound, &mut consider);
+        let search = chain::Search {
+            bound: &bound,
+            placement_trials,
+            structured,
+        };
+        chain::search(factory, status, store, &parts, game, search, &mut consider);
     }
     let (c, v) = best.ok_or(reason)?;
     export(c, v, store, ports, options)

@@ -34,6 +34,8 @@ def suite(path, mode):
     data = read(path)
     options = data["options"].copy()
     flags = (options.pop("bus_only", False), options.pop("dense_only", False))
+    # This affects synthesis alone, like the choice of layout kernel.
+    options.pop("placement_trials", None)
     check(flags == (mode == "bus", mode == "dense"), f"{path} 必须使用 --{mode}-only")
     check(options.get("diagnose"), f"{path} 缺少 --diagnose")
     rows = data["scenarios"]

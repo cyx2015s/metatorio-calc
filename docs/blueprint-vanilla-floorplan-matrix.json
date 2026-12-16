@@ -1,0 +1,79 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "iron-plate",
+      "copper-plate",
+      "steel-plate",
+      "stone",
+      "stone-brick",
+      "wood",
+      "coal",
+      "plastic-bar",
+      "sulfur",
+      "iron-ore",
+      "battery"
+    ],
+    "free_fluids": {
+      "water": [
+        15,
+        15
+      ],
+      "petroleum-gas": [
+        25,
+        25
+      ],
+      "lubricant": [
+        25,
+        25
+      ],
+      "sulfuric-acid": [
+        25,
+        25
+      ]
+    },
+    "machine_preferences": [
+      "assembling-machine-2",
+      "chemical-plant",
+      "electric-furnace"
+    ],
+    "demands": [
+      {"id": "fp01_belts", "targets": {"transport-belt": 15}},
+      {"id": "fp02_junctions", "targets": {"splitter": 0.3, "underground-belt": 0.7}},
+      {"id": "fp03_arms", "targets": {"fast-inserter": 0.25, "long-handed-inserter": 0.25}},
+      {"id": "fp04_outpost", "targets": {"electric-mining-drill": 0.15, "small-electric-pole": 0.3}},
+      {"id": "fp05_lab", "targets": {"lab": 0.08}},
+      {"id": "fp06_science", "targets": {"automation-science-pack": 0.3, "logistic-science-pack": 0.3}},
+      {"id": "fp07_assembly", "targets": {"assembling-machine-2": 0.12}},
+      {"id": "fp08_power", "targets": {"solar-panel": 0.15, "medium-electric-pole": 0.25}},
+      {"id": "fp09_circuits", "targets": {"electronic-circuit": 4.5}},
+      {"id": "fp10_signals", "targets": {"rail-signal": 0.2, "rail-chain-signal": 0.15}},
+      {"id": "fp11_radar", "targets": {"radar": 0.15, "repair-pack": 0.25}},
+      {"id": "fp12_engines", "targets": {"engine-unit": 0.45}},
+      {"id": "fp13_drills", "targets": {"electric-mining-drill": 0.25, "assembling-machine-1": 0.25}},
+      {"id": "fp14_stations", "targets": {"train-stop": 0.08, "rail-signal": 0.15}},
+      {"id": "fp15_pumps", "targets": {"offshore-pump": 0.25, "pipe-to-ground": 0.4}},
+      {"id": "fp16_automation", "targets": {"arithmetic-combinator": 0.2, "constant-combinator": 0.1, "decider-combinator": 0.2}},
+      {"id": "fp17_bricks", "targets": {"steel-furnace": 0.15, "stone-furnace": 0.25}},
+      {"id": "fp18_motors", "targets": {"steam-engine": 0.15, "boiler": 0.075}},
+      {"id": "fp19_controls", "targets": {"power-switch": 0.04, "small-lamp": 0.2, "programmable-speaker": 0.05}},
+      {"id": "fp20_redchip", "targets": {"advanced-circuit": 0.3}},
+      {"id": "fp21_green", "targets": {"logistic-science-pack": 1}},
+      {"id": "fp22_trains", "targets": {"locomotive": 0.025, "cargo-wagon": 0.05}},
+      {"id": "fp23_logistics", "targets": {"fast-transport-belt": 0.9, "fast-underground-belt": 0.15, "fast-splitter": 0.08}},
+      {"id": "fp24_railway", "targets": {"train-stop": 0.05, "rail": 0.9, "rail-chain-signal": 0.1}},
+      {"id": "fp25_direct", "targets": {"inserter": 1.5}},
+      {"id": "fp26_blocks", "targets": {"electric-furnace": 0.05, "advanced-circuit": 0.2}},
+      {"id": "fp27_powergrid", "targets": {"substation": 0.15}},
+      {"id": "fp28_drive", "targets": {"electric-engine-unit": 0.2}},
+      {"id": "fp29_stone", "targets": {"hazard-concrete": 1.5}},
+      {"id": "fp30_refinery", "targets": {"oil-refinery": 0.05, "chemical-plant": 0.1}},
+      {"id": "fp31_fluid", "targets": {"pump": 0.15, "fluid-wagon": 0.05}},
+      {"id": "fp32_space", "targets": {"flying-robot-frame": 0.08}}
+    ]
+  }
+}

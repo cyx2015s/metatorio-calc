@@ -38,10 +38,10 @@
       { "id": "sn18_rail", "targets": { "rail": 0.3, "rail-chain-signal": 0.06, "rail-signal": 0.09, "se-core-fragment-omni": 0.11 } },
       { "id": "sn19_electrics", "targets": { "electric-engine-unit": 0.05, "battery": 0.12, "se-core-fragment-omni": 0.06 } },
       { "id": "sn20_data", "targets": { "se-data-storage-substrate": 0.08, "se-material-testing-pack": 0.12, "se-heat-shielding": 0.02, "se-core-fragment-omni": 0.12 } },
-      { "id": "sn21_platform", "targets": { "se-space-platform-scaffold": 0.025, "se-space-pipe": 0.09, "se-core-fragment-omni": 0.101 } },
-      { "id": "sn22_orbital", "targets": { "se-space-platform-plating": 0.012, "se-space-pipe-to-ground": 0.012, "se-core-fragment-omni": 0.06 } },
-      { "id": "sn23_vacuum", "targets": { "se-space-transport-belt": 0.09, "se-space-pipe": 0.1, "se-core-fragment-omni": 0.11 } },
-      { "id": "sn24_vacuum_split", "targets": { "se-space-underground-belt": 0.006, "se-space-splitter": 0.004, "se-core-fragment-omni": 0.062 } }
+      { "id": "sn21_platform", "se_orbit": true, "targets": { "se-space-platform-scaffold": 0.025, "se-space-pipe": 0.09, "se-core-fragment-omni": 0.101 } },
+      { "id": "sn22_orbital", "se_orbit": true, "targets": { "se-space-platform-plating": 0.012, "se-space-pipe-to-ground": 0.012, "se-core-fragment-omni": 0.06 } },
+      { "id": "sn23_vacuum", "se_orbit": true, "targets": { "se-space-transport-belt": 0.09, "se-space-pipe": 0.1, "se-core-fragment-omni": 0.11 } },
+      { "id": "sn24_vacuum_split", "se_orbit": true, "targets": { "se-space-underground-belt": 0.006, "se-space-splitter": 0.004, "se-core-fragment-omni": 0.062 } }
     ]
   }
 }

@@ -1617,6 +1617,16 @@ fn dense_demand(
     matrix: &str,
     slug: &str,
 ) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
+    // These regressions exercise the structured fallback, including its
+    // individual feedback clocks and the shape of the sorter diamonds.
+    demand_with_trials(matrix, slug, 0)
+}
+
+fn demand_with_trials(
+    matrix: &str,
+    slug: &str,
+    trials: usize,
+) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
     let (store, ports) = data();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../docs/blueprint-vanilla-{matrix}-matrix.json"));
@@ -1631,17 +1641,218 @@ fn dense_demand(
     let solve = solve_case(&mut rt, cfg).unwrap();
     let project = &rt.state.document.projects[0];
     let game = metatorio_runtime::solve::make_game_state(store, project);
-    let bp = metatorio_blueprint::dense::build(
+    let bp = metatorio_blueprint::dense::build_with_budget(
         &project.factories[0],
         &solve.status,
         store,
         ports,
         &game,
         &options,
+        trials,
     )
     .unwrap();
     assert!(bp.layout_report.dense && bp.verification.passed, "{slug}");
     (bp, options)
+}
+
+#[test]
+fn free_floorplans_pack_dry_wet_and_larger_chains_reproducibly() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    // Absolute envelopes include every contact, counter and pole. For
+    // comparison the old dry layouts used 1045, 2340 and 3312 tiles.
+    for (slug, ceiling, machines) in [
+        ("fp02_junctions", 260, 7),
+        ("fp22_trains", 640, 13),
+        ("fp23_logistics", 620, 16),
+        ("fp28_drive", 470, 10),
+    ] {
+        let (bp, options) = demand_with_trials("floorplan", slug, TRIALS);
+        let r = &bp.layout_report;
+        let (l, t, x, y) = r.bounding_box;
+        assert!(
+            (x - l + 1) * (y - t + 1) <= ceiling,
+            "{slug}: {:?}",
+            r.bounding_box
+        );
+        assert_eq!(
+            bp.plan
+                .branches
+                .iter()
+                .map(|b| b.machine_count)
+                .sum::<usize>(),
+            machines
+        );
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        if slug == "fp02_junctions" {
+            let (again, _) = demand_with_trials("floorplan", slug, TRIALS);
+            assert_eq!(bp.blueprint_string, again.blueprint_string);
+        }
+    }
+}
+
+#[test]
+fn one_shared_counter_requires_each_pulse_path_and_isolated_feedback() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "floorplan",
+        "fp02_junctions",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    let report = &bp.layout_report;
+    let counter = report.export_quota.as_ref().unwrap();
+    assert_eq!(counter.gates.len(), 2);
+    assert!(counter.diversions.is_empty());
+    let verify = |test: &metatorio_blueprint::Blueprint| {
+        metatorio_blueprint::verify_generated(test, &options, &bp.plan, report, store, ports)
+    };
+    let original = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
+    assert!(verify(&original).passed);
+    let a = counter.gates["splitter"];
+    for id in [
+        counter.balance,
+        counter.multiply,
+        counter.rates,
+        a,
+        counter.gates["underground-belt"],
+    ] {
+        let mut missing = original.clone();
+        missing.wires.retain(|w| w[0] != id && w[2] != id);
+        assert!(!verify(&missing).invalid_wires.is_empty());
+        let mut stale = original.clone();
+        stale
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == id)
+            .unwrap()
+            .control_behavior = None;
+        assert!(!verify(&stale).invalid_wires.is_empty());
+    }
+    let mut crossed = original.clone();
+    crossed
+        .wires
+        .push([counter.balance, 4, counter.multiply, 2]);
+    assert!(!verify(&crossed).invalid_wires.is_empty());
+    let mut altered = original.clone();
+    let c = altered
+        .entities
+        .iter_mut()
+        .find(|e| e.entity_number == counter.rates)
+        .unwrap()
+        .control_behavior
+        .as_mut()
+        .unwrap();
+    c["sections"]["sections"][0]["filters"][0]["count"] = serde_json::json!(-1);
+    assert!(!verify(&altered).invalid_wires.is_empty());
+}
+
+#[test]
+fn mixed_target_rations_its_consumer_without_stopping_the_collector() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "cluster",
+        "vk30_recycle",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    let report = &bp.layout_report;
+    let q = report.export_quota.as_ref().unwrap();
+    let key = "low-density-structure";
+    assert!(q.diversions.contains(key));
+    let gate = q.gates[key];
+    let e = bp
+        .blueprint
+        .entities
+        .iter()
+        .find(|e| e.entity_number == gate)
+        .unwrap();
+    let lane = report
+        .bus_item_lanes
+        .iter()
+        .find(|l| l.item == key)
+        .unwrap();
+    assert!((lane.rate_per_sec - 0.06).abs() < 1e-8);
+    assert_ne!(
+        (e.position.x.floor() as i32, e.position.y.floor() as i32),
+        lane.path[0]
+    );
+    let mut flipped = bp.blueprint.clone();
+    let priority = flipped
+        .entities
+        .iter_mut()
+        .find(|e| {
+            e.name == options.effective_belt_spec().splitter_name
+                && e.filter.is_none()
+                && e.output_priority.is_some()
+        })
+        .unwrap();
+    priority.output_priority = None;
+    let check =
+        metatorio_blueprint::verify_generated(&flipped, &options, &bp.plan, report, store, ports);
+    assert!(
+        !check.passed
+            && check
+                .item_transport_errors
+                .iter()
+                .any(|err| err.contains(key))
+    );
+}
+
+#[test]
+fn a_shortfall_inlet_must_yield_to_local_production() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "network",
+        "vn14_landfill",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    assert!(bp.plan.external_items.iter().any(|p| p.0 == "stone"));
+    assert!(
+        metatorio_blueprint::boundary::measure(&bp.plan, &bp.layout_report, &options).is_minimal()
+    );
+    let mut broken = bp.blueprint.clone();
+    let merger = broken
+        .entities
+        .iter_mut()
+        .find(|e| e.input_priority.is_some())
+        .unwrap();
+    merger.input_priority = None;
+    let check = metatorio_blueprint::verify_generated(
+        &broken,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
+    );
+    assert!(
+        !check.passed
+            && check
+                .item_transport_errors
+                .iter()
+                .any(|s| s.contains("stone"))
+    );
+}
+
+#[test]
+fn direct_drops_can_share_a_belt_but_still_need_filtered_pickups() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "local",
+        "vl06_four_feeds",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    let report = &bp.layout_report;
+    let (l, t, r, b) = report.bounding_box;
+    assert!((r - l + 1) * (b - t + 1) < 600);
+    let mut broken = bp.blueprint.clone();
+    let arm = broken
+        .entities
+        .iter_mut()
+        .find(|e| !e.filters.is_empty())
+        .unwrap();
+    arm.filters[0].name = "scrap".into();
+    let check =
+        metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, report, store, ports);
+    assert!(!check.passed && !check.item_transport_errors.is_empty());
 }
 
 #[test]

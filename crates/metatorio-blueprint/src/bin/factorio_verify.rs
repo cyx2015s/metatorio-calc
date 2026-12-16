@@ -1416,6 +1416,8 @@ struct SuiteOptions {
     single_bus: bool,
     #[serde(default)]
     dense_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement_trials: Option<usize>,
     #[serde(default)]
     bus_only: bool,
     #[serde(default)]
@@ -1666,6 +1668,9 @@ fn write_factorio_mod(
         data_lua.push_str("    {\n");
         data_lua.push_str(&format!("      slug = {:?},\n", c.slug));
         data_lua.push_str(&format!("      ignore_productivity = {},\n", c.ignore_productivity));
+        if matrix.and_then(|m| m.auto_plan.as_ref()).is_some_and(|s| s.se_orbit(&c.slug)) {
+            data_lua.push_str("      se_orbit = true,\n");
+        }
         data_lua.push_str(&format!("      planet = {:?},\n", c.planet));
         data_lua.push_str(&format!("      expected_entities = {},\n", c.expected_entities));
         data_lua.push_str(&format!("      bp_width = {},\n", c.bp_width));
@@ -2282,8 +2287,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         let t0 = Instant::now();
         let mut layout_comparison = None;
         let build_res = if suite_options.dense_only {
-            metatorio_blueprint::dense::build(
+            metatorio_blueprint::dense::build_with_budget(
                 factory, &solve_res.status, &store, &fluid_ports, &game, &options,
+                suite_options.placement_trials.unwrap_or(metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS),
             )
         } else if suite_options.bus_only {
             metatorio_blueprint::build_bus_blueprint(

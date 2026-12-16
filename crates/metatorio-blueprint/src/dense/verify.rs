@@ -52,6 +52,7 @@ fn check_relief(
     lanes: &Lanes,
     by_id: &HashMap<u32, &BlueprintEntity>,
     splitter: &str,
+    feed: Option<u32>,
 ) -> bool {
     lanes.points(exit).all(|mut cursor| {
         let mut seen = std::collections::HashSet::new();
@@ -62,12 +63,80 @@ fn check_relief(
             let e = by_id[&prev.0];
             if e.name == splitter {
                 return e.filter.is_none()
+                    && feed.is_none_or(|gate|lanes.outgoing.get(prev).into_iter().flatten()
+                        .any(|(dest,(other,_))|dest.0==gate && other.1!=from.1))
                     && matches!(
                         (from.1, e.output_priority.as_deref()),
                         (0, Some("right")) | (1, Some("left"))
                     );
             }
             cursor = *prev;
+        }
+        false
+    })
+}
+
+// Both lanes of the export must pass the metering gate. No loading or
+// unloading is allowed between a pulse counter and the external drain.
+fn on_export(exit: u32, gate: u32, lanes: &Lanes) -> bool {
+    lanes.points(exit).all(|mut cursor| {
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(cursor) {
+            if lanes
+                .outgoing
+                .get(&cursor)
+                .into_iter()
+                .flatten()
+                .any(|(to, edge)| to.1.is_none() && edge.0.1 >= super::INSERTER_CONTACT)
+            {
+                return false;
+            }
+            if cursor.0 == gate {
+                return true;
+            }
+            let mut back = lanes.incoming.get(&cursor).into_iter().flatten();
+            let Some(&(prev, _)) = back.next() else {
+                return false;
+            };
+            if back.next().is_some() || prev.1.is_none() {
+                return false;
+            }
+            cursor = prev;
+        }
+        false
+    })
+}
+
+// A single-output merge cannot protect the local producer if the
+// external belt has equal or higher priority. Inspect both physical lanes
+// before multi-commodity flow discards splitter priorities.
+fn local_first(
+    inlet: u32,
+    lanes: &Lanes,
+    by_id: &HashMap<u32, &BlueprintEntity>,
+    splitter: &str,
+) -> bool {
+    lanes.points(inlet).all(|mut cursor| {
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(cursor) {
+            let Some([(next, (_, to))]) = lanes.outgoing.get(&cursor).map(Vec::as_slice) else {
+                return true;
+            };
+            if next.1.is_none() {
+                return true;
+            }
+            let e = by_id[&next.0];
+            if e.name == splitter {
+                let merge = lanes.incoming.get(next).is_some_and(|v| v.len() == 2)
+                    && lanes.outgoing.get(next).is_some_and(|v| v.len() == 1);
+                return !merge
+                    || (e.filter.is_none()
+                        && matches!(
+                            ((to.1 >> 2) & 1, e.input_priority.as_deref()),
+                            (0, Some("right")) | (1, Some("left"))
+                        ));
+            }
+            cursor = *next;
         }
         false
     })
@@ -233,15 +302,29 @@ pub(super) fn audit(
             ));
         }
         if !inlet
+            && let Some(q)=&layout.export_quota
+            && let Some(&gate)=q.gates.get(item)
+            && !(if q.diversions.contains(item) {
+                check_relief(id,lanes,by_id,&spec.splitter_name,Some(gate))
+            }else{
+                on_export(id,gate,lanes)
+            }) {
+            return Err(format!("dense: {item} bypasses quota gate #{gate}"));
+        }
+        if !inlet
             && rate == 0.
             && lane.is_overflow
-            && !check_relief(id, lanes, by_id, &spec.splitter_name)
+            && !check_relief(id, lanes, by_id, &spec.splitter_name,None)
         {
             return Err(format!(
                 "dense: {item} relief outlet #{id} lacks internal priority"
             ));
         }
         if inlet {
+            if plan.branches.iter().any(|b|b.item_outputs.iter().any(|(k,_)|k==item))
+                && !local_first(id,lanes,by_id,&spec.splitter_name) {
+                return Err(format!("dense: {item} import #{id} must yield to local production"));
+            }
             let source = flow.node(rate, item);
             for point in lanes.points(id) {
                 let ch = Channel::new(&mut flow, item, cap, false);

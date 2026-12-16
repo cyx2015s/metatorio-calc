@@ -286,6 +286,28 @@ local function start_factory(run, case)
   run.seeds = seed_machines(surf, case, run.failure_reasons, run.bootstrap)
 end
 
+-- Lab tiles only relax collision checks. Mods can still select a
+-- different machine or recipe set from the surface's runtime identity.
+-- Use a fresh, real SE orbit per case so inventories and statistics
+-- remain independent, even when several cases use the same force.
+local function new_orbit(slug)
+  local se = "space-exploration"
+  assert(remote.interfaces[se], "se_orbit requires Space Exploration")
+  local zones = remote.call(se, "get_zone_index", {})
+  table.sort(zones, function(a, b) return a.index < b.index end)
+  for _, zone in ipairs(zones) do
+    if zone.type == "orbit" and not zone.surface_index then
+      local key = {zone_index = zone.index}
+      if not remote.call(se, "zone_get_surface", key) and remote.call(se, "get_zone_is_space", key) then
+        local surf = remote.call(se, "zone_get_make_surface", key)
+        log("Metatorio " .. slug .. " on SE orbit " .. zone.index .. " (" .. surf.name .. ")")
+        return surf
+      end
+    end
+  end
+  error("no unused orbit for " .. slug)
+end
+
 local function init_all()
   -- Fixed recipes were solved without recipe productivity research.
   -- Keep the researched inserter bonuses and isolate them from the
@@ -338,12 +360,12 @@ local function init_all()
       cliff_settings = { name = "", richness = 0 },
       property_expression_names = {},
     }
-    local surf = game.create_surface(sname, mgs)
+    local surf = case.se_orbit and new_orbit(case.slug) or game.create_surface(sname, mgs)
     -- Setting existing tiles alone does not mark a surface as a lab.
-    if cfg.lab_surface then surf.generate_with_lab_tiles = true end
+    if cfg.lab_surface and not case.se_orbit then surf.generate_with_lab_tiles = true end
     surf.always_day = true
 
-    local planet = game.planets and game.planets[case.planet]
+    local planet = not case.se_orbit and game.planets and game.planets[case.planet]
     if planet and planet.prototype and planet.prototype.surface_properties then
       for prop, val in pairs(planet.prototype.surface_properties) do
         pcall(function() surf.set_property(prop, val) end)
@@ -353,6 +375,15 @@ local function init_all()
     local chunk_r = math.ceil(math.max(half_w, half_h) / 32) + 1
     surf.request_to_generate_chunks({0, 0}, chunk_r)
     surf.force_generate_chunk_requests()
+    if case.se_orbit then
+      -- An orbit may contain neutral asteroids and ore. Replacing the
+      -- floor alone leaves the rocks intact, blocking the entire stamp.
+      -- Only clear the test pad of this newly allocated, unoccupied orbit.
+      local pad = {{-half_w, -half_h}, {half_w + 1, half_h + 1}}
+      for _, object in pairs(surf.find_entities_filtered{area=pad, force="neutral", type={"simple-entity","resource","cliff","tree"}}) do
+        if object.valid then object.destroy{raise_destroy=true} end
+      end
+    end
 
     local tiles = {}
     local n = 0
@@ -388,7 +419,7 @@ local function init_all()
     storage.runs[idx] = {
       force = force,
       slug = case.slug,
-      surface_name = sname,
+      surface_name = surf.name,
       import_code = import_code,
       expected_entities = case.expected_entities,
       ghosts_created = ghosts_created,

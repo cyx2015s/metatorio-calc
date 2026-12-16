@@ -224,10 +224,11 @@ pub(super) fn power(
     for e in &bp.entities {
         first = first.max(e.entity_number + 1);
         let size = sizes.get(&e.entity_number);
-        let shape = if e.name == "pump" {
+        let control = matches!(e.name.as_str(), "pump" | "arithmetic-combinator" | "decider-combinator");
+        let shape = if control {
             crate::verify::entity_size(e)
         } else if e.name == splitter {
-            if e.direction == Some(crate::schema::Direction::East.as_u8()) {
+            if matches!(e.direction,Some(4|12)) {
                 (1, 2)
             } else {
                 (2, 1)
@@ -238,7 +239,7 @@ pub(super) fn power(
         let rect = top_left(e, shape);
         obstacles.push(rect);
         if size.is_some()
-            || e.name == "pump"
+            || control
             || e.name == options.inserter_name
             || e.name == options.long_inserter_name
             || options.output_inserter_name.as_ref() == Some(&e.name)
