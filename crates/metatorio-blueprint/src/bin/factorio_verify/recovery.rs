@@ -24,6 +24,14 @@ pub(super) fn renewal() -> Vec<ScenarioConfig<'static>> {
         ("g16_yellow_limit", 0.99, 1.98),
         ("g17_no_drain", 2., 0.),
         ("g18_blue_limit", 3., 6.),
+        ("g19_blue_threshold", 2.055, 4.11),
+        ("g20_blue_third", 2.2, 4.4),
+        ("g21_blue_twin", 2.5, 5.),
+        ("g22_blue_four", 2.75, 5.5),
+        ("g23_blue_busy", 2.9, 5.8),
+        ("g24_red_edge", 2.04, 4.08),
+        ("g25_red_twin", 1.3, 2.6),
+        ("g26_turbo_edge", 3., 6.),
     ]
     .into_iter()
     .map(|(slug, rate, drain)| {
@@ -35,8 +43,9 @@ pub(super) fn renewal() -> Vec<ScenarioConfig<'static>> {
         }
         c.belt_tier = match slug {
             "g09_yellow" | "g16_yellow_limit" => BeltTier::Yellow,
-            "g10_blue" | "g18_blue_limit" => BeltTier::Blue,
-            "g12_turbo" => BeltTier::Turbo,
+            "g10_blue" | "g18_blue_limit" | "g19_blue_threshold" | "g20_blue_third"
+            | "g21_blue_twin" | "g22_blue_four" | "g23_blue_busy" => BeltTier::Blue,
+            "g12_turbo" | "g26_turbo_edge" => BeltTier::Turbo,
             _ => BeltTier::Red,
         };
         c

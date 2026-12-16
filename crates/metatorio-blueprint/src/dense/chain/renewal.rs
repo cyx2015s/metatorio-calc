@@ -5,6 +5,7 @@
 //! Recognize roles by material incidence, including the startup fuel.
 use super::super::feedback;
 use super::*;
+use crate::layout::freshness::OutletLimit;
 
 type Flow = (String, f64);
 fn rate(items: &[Flow], key: &str) -> f64 {
@@ -283,6 +284,18 @@ fn terminal_feed(
     dir: Direction,
     limit: u32,
 ) -> Result<()> {
+    terminal_buffer(a, parts, key, (x, y), dir, limit, None)
+}
+
+fn terminal_buffer(
+    a: &mut Assembly,
+    parts: &Parts<'_>,
+    key: &str,
+    (x, y): (i32, i32),
+    dir: Direction,
+    limit: u32,
+    outlet: Option<OutletLimit>,
+) -> Result<()> {
     if parts.ports.spoil_ticks(key).is_none() {
         return Ok(());
     }
@@ -302,7 +315,7 @@ fn terminal_feed(
             readers: vec![id(x, y)?],
             limit,
             output_arm: None,
-            outlet: None,
+            outlet,
         });
     Ok(())
 }
@@ -451,9 +464,9 @@ fn direct(
     let (key, load) = &b.item_inputs[0];
     machine(a, b, parts, x, y, East)?;
     record(a, b, x, y, y + h - 1);
-    // The counter measures items, not swings. Keep a one-item hand
-    // when possible and let a larger intake collect a full batch.
-    hand(a, parts, (x, y - 1), North, 1, key, false, *load)?;
+    let exit = if floor == 0 { North } else { South };
+    let intake = if exit == North { y + h } else { y - 1 };
+    hand(a, parts, (x, intake), exit.opposite(), 1, key, false, *load)?;
     let (col, v) = parts
         .ports
         .direct_drop_tile(
@@ -462,13 +475,13 @@ fn direct(
             East,
         )
         .ok_or("缺少泄料落点")?;
-    if col < x + w || v < y || v >= floor {
+    if col < x + w || v < y || v >= y + h {
         return Err(format!("{key} 回收落点越界"));
     }
     let s = parts.options.effective_belt_spec();
-    run(&mut a.grid, &s, (col, v), floor, South)?;
+    run(&mut a.grid, &s, (col, v.min(floor)), floor.max(v), exit)?;
     let (product, r) = &b.item_outputs[0];
-    a.connector(product, *r, true, (col, floor), South);
+    a.connector(product, *r, true, (col, floor), exit);
     Ok(col + 1)
 }
 
@@ -479,10 +492,38 @@ struct ReturnPorts {
     first: i32,
     export: i32,
     x: i32,
+    tail: bool,
 }
 struct Supply {
     feed: i32,
     turn: i32,
+    discharge: Option<((i32, i32), Vec<u32>)>,
+}
+
+// Size the working inventory for one transit of a fully loaded belt.
+// A hand can start its last swing before the sensor sees the batch.
+// Don't throttle an almost saturated line that needs this headroom.
+fn inventory(
+    a: &Assembly,
+    parts: &Parts<'_>,
+    reader: (i32, i32),
+    ids: Vec<u32>,
+    tiles: i32,
+    rate: f64,
+) -> Option<OutletLimit> {
+    let positions = 8 * tiles as u32;
+    let limit = (f64::from(positions) * rate / parts.speed).ceil() as u32;
+    if limit + 4 * ids.len() as u32 >= positions {
+        return None;
+    }
+    Some(OutletLimit {
+        reader: a.grid.entity_at(reader.0, reader.1)?.entity_number,
+        limit,
+        arms: ids
+            .into_iter()
+            .map(|id| (id, a.grid.entities[id as usize - 1].name.clone()))
+            .collect(),
+    })
 }
 
 struct Arrangement<'a> {
@@ -555,7 +596,8 @@ impl<'a> Arrangement<'a> {
     // If rounding leaves almost all of a machine idle, the first
     // pickups can fill the entire output buffer before the last machine
     // uses even one ingredient batch. Let a single-item swing pace the
-    // first machine when the remaining contacts can cover the difference.
+    // penultimate machine when the remaining contacts can cover the
+    // difference. Leave the first one busy so both input lanes keep moving.
     fn conversion_shares(&self, count: usize) -> Vec<f64> {
         let Self { m, parts, .. } = *self;
         let b = m.convert;
@@ -582,21 +624,44 @@ impl<'a> Arrangement<'a> {
                     .then_some(share)
             })
             .max_by(f64::total_cmp);
-        let Some(first) = limit else {
+        let Some(limited) = limit else {
             return equal();
         };
-        let rest = (1. - first) / (count - 1) as f64;
-        if rest * b.exact_machines > 1. + EPS
-            || !feeds().all(|(reach, key, rate)| {
-                parts
-                    .hands(reach, false, key, rate * rest)
-                    .is_some_and(|(_, n)| n == 1)
-            })
-        {
+        let rest = (1. - limited) / (count - 1) as f64;
+        let can_feed = |share: f64| {
+            share * b.exact_machines <= 1. + EPS
+                && feeds().all(|(reach, key, rate)| {
+                    parts
+                        .hands(reach, false, key, rate * share)
+                        .is_some_and(|(_, n)| n == 1)
+                })
+        };
+        if !can_feed(rest) {
             return equal();
         }
         let mut shares = vec![rest; count];
-        shares[0] = first;
+        shares[count - 2] = limited;
+        // Keep one of the four item positions available on each lane
+        // upstream. Transfer only the resulting deficit to the last
+        // contact, and only when both the machine and its arms have room.
+        if count > 2 {
+            let upstream = feeds()
+                .filter_map(|(reach, key, rate)| {
+                    let (arm, _) = parts.hands(reach, false, key, rate * rest)?;
+                    Some(
+                        parts
+                            .ports
+                            .arm_rate_with_limit(arm, parts.options.tech_bonuses, Some(3))
+                            / rate,
+                    )
+                })
+                .fold(rest, f64::min);
+            let last = rest + (count - 2) as f64 * (rest - upstream);
+            if upstream > limited && can_feed(last) {
+                shares[..count - 2].fill(upstream);
+                shares[count - 1] = last;
+            }
+        }
         shares
     }
 
@@ -652,7 +717,8 @@ impl<'a> Arrangement<'a> {
         let tail = *shares.last().unwrap();
         for (src, (col, v, reach)) in m.sources.iter().zip(origin) {
             for (&site, &share) in inputs.iter().zip(&shares) {
-                hand(
+                let rate = src.product.1 * share;
+                let id = hand(
                     a,
                     parts,
                     (site + reach - 1, bottom),
@@ -660,8 +726,31 @@ impl<'a> Arrangement<'a> {
                     reach,
                     &src.product.0,
                     false,
-                    src.product.1 * share,
+                    rate,
                 )?;
+                // Three consecutive short hands can empty the same
+                // four-position belt tile before the final hand swings.
+                // Long hands have a longer cycle and need full batches
+                // when the entire conversion row is near capacity.
+                let competing = reach == 1 && count >= 3;
+                if site != *inputs.last().unwrap()
+                    && (competing || shares.iter().any(|q| *q + EPS < tail))
+                {
+                    // A swing that clears the last four positions of one
+                    // lane can leave the other pickup idle until a full
+                    // reload. Leave at least one position on this feed.
+                    let arm = &mut a.grid.entities[id as usize - 1];
+                    if arm.override_stack_size.is_none()
+                        && parts.ports.arm_rate_with_limit(
+                            &arm.name,
+                            parts.options.tech_bonuses,
+                            Some(3),
+                        ) + EPS
+                            >= rate
+                    {
+                        arm.override_stack_size = Some(3);
+                    }
+                }
             }
             run(
                 &mut a.grid,
@@ -715,16 +804,35 @@ impl<'a> Arrangement<'a> {
             )?;
         }
         x = after(&inputs, b, upper);
+        // Route a compatible sink to the free face of the last fuel
+        // pickup. Every batch it consumes must pass all local users.
+        let mut tail = false;
         if let Some(d) = m.drain {
-            x = direct(a, parts, d, x, y, floor)?;
+            let top = y - 3 - d.footprint.1;
+            if top >= 1 {
+                direct(a, parts, d, first + i32::from(upper), top, 0)?;
+                tail = true;
+            } else {
+                x = direct(a, parts, d, x, y, floor)?;
+            }
         }
-        Ok(ReturnPorts { first, export, x })
+        Ok(ReturnPorts {
+            first,
+            export,
+            x,
+            tail,
+        })
     }
 
     fn replenish(
         &self,
         a: &mut Assembly,
-        ReturnPorts { first, export, x }: ReturnPorts,
+        ReturnPorts {
+            first,
+            export,
+            x,
+            tail,
+        }: ReturnPorts,
     ) -> Result<Supply> {
         let Self {
             parts,
@@ -779,6 +887,7 @@ impl<'a> Arrangement<'a> {
         };
         let both = count == 1 && peak(m.propagate) + peak(m.finish) > parts.speed * 0.5 + EPS;
         let group = if twin { count / 2 } else { count };
+        let mut feeds = Vec::new();
         for (i, &site) in suppliers.iter().enumerate() {
             hand(
                 a,
@@ -801,9 +910,9 @@ impl<'a> Arrangement<'a> {
                 false,
                 intake,
             )?;
-            // The last source feeding a belt side may have to cover
-            // that side on its own while earlier outlets are blocked.
-            // Do not cap this hand at the mean over all producers.
+            // The final supplier may have to fill its side alone. Earlier
+            // suppliers keep their nominal swing so the final one still
+            // receives enough fresh input to cycle its fuel.
             if group > 1 && (i + 1) % group == 0 {
                 let arm = &parts.options.long_inserter_name;
                 let e = &mut a.grid.entities[id as usize - 1];
@@ -838,7 +947,7 @@ impl<'a> Arrangement<'a> {
                 } else {
                     dx
                 };
-                hand(
+                feeds.push(hand(
                     a,
                     parts,
                     (site + dx, bottom),
@@ -847,7 +956,7 @@ impl<'a> Arrangement<'a> {
                     m.fuel,
                     true,
                     process / n / f64::from(arms),
-                )?;
+                )?);
             }
         }
         let end = first + i32::from(self.upper);
@@ -858,7 +967,12 @@ impl<'a> Arrangement<'a> {
             suppliers.last().unwrap() + 2,
             West,
         )?;
-        terminal_feed(a, parts, m.fuel, (end, y - 2), West, 1)?;
+        let joint = twin && group > 1 && m.drain.is_some();
+        // A sink sharing the last tile must be free to draw a batch
+        // without delaying the adjacent machine's next fuel pickup.
+        if !tail {
+            terminal_feed(a, parts, m.fuel, (end, y - 2), West, 1)?;
+        }
         if m.drain.is_none() {
             for &site in &suppliers {
                 let gate = a.grid.entity_at(site + 2, y - 1).ok_or("缺少燃料卸料臂")?;
@@ -909,7 +1023,11 @@ impl<'a> Arrangement<'a> {
         };
         run(&mut a.grid, &s, (first + export, y - 3), turn - 1, East)?;
         run(&mut a.grid, &s, (turn, y - 3), bottom + 1, South)?;
-        Ok(Supply { feed, turn })
+        Ok(Supply {
+            feed,
+            turn,
+            discharge: joint.then(|| ((suppliers[group] - 1, bottom + 2), feeds)),
+        })
     }
 
     fn propagate(
@@ -1010,7 +1128,11 @@ impl<'a> Arrangement<'a> {
     fn finish(
         &self,
         a: &mut Assembly,
-        Supply { feed, turn }: Supply,
+        Supply {
+            feed,
+            turn,
+            discharge,
+        }: Supply,
         growth: &[i32],
     ) -> Result<i32> {
         let Self {
@@ -1154,14 +1276,13 @@ impl<'a> Arrangement<'a> {
             last + i32::from(!outlet),
             East,
         )?;
-        terminal_feed(
-            a,
-            parts,
-            m.fuel,
-            (last + fuel_offset(last), bottom + 1),
-            East,
-            1,
-        )?;
+        let terminal = last + fuel_offset(last);
+        let inventory = discharge.and_then(|(reader, ids)| {
+            let end = if relay { x - 3 } else { terminal };
+            let process = rate(&m.propagate.item_inputs, m.fuel) + tail_load;
+            inventory(a, parts, reader, ids, end - reader.0 + 2, process)
+        });
+        terminal_buffer(a, parts, m.fuel, (terminal, bottom + 1), East, 1, inventory)?;
 
         Ok(width)
     }
