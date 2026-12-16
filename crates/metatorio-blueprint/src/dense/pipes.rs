@@ -319,6 +319,32 @@ impl Board {
             return Some(());
         }
         let reach = limit.checked_sub(8)?;
+        // A pump on a side branch can leave a second, still overlong
+        // path intact. Only use cross sections whose sole horizontal
+        // connection is the span being split.
+        let mut crossings = vec![0i32; self.width];
+        for &(f, from, to) in &self.underground {
+            if f == fluid {
+                crossings[from % self.width] += 1;
+                crossings[to % self.width] -= 1;
+            }
+        }
+        let mut active = 0;
+        for v in &mut crossings {
+            active += *v;
+            *v = active;
+        }
+        for line in self.cells.chunks_exact(self.width) {
+            for x in left..right {
+                if line[x].owner == fluid
+                    && line[x].openings & 2 != 0
+                    && line[x + 1].owner == fluid
+                    && line[x + 1].openings & 8 != 0
+                {
+                    crossings[x] += 1;
+                }
+            }
+        }
         while right - left + 1 > reach {
             let mut best = None;
             for &(owner, from, to) in &self.underground {
@@ -327,7 +353,11 @@ impl Board {
                 }
                 for start in from + 1..=to - 4 {
                     let x = start % self.width;
-                    if x <= left || x > left + reach || best.is_some_and(|(prev, _, _)| prev >= x) {
+                    if crossings[x + 1] != 1
+                        || x <= left
+                        || x > left + reach
+                        || best.is_some_and(|(prev, _, _)| prev >= x)
+                    {
                         continue;
                     }
                     if self.cells[start..start + 4]
@@ -396,6 +426,7 @@ impl Board {
 struct Search {
     queue: BinaryHeap<Reverse<(u32, u32, usize)>>,
     goal: Option<(usize, usize, usize, u32, u32)>,
+    root_span: Option<(usize, usize)>,
     cost: Vec<u32>,
     previous: Vec<(usize, usize)>,
     touched: Vec<usize>,
@@ -407,6 +438,7 @@ impl Search {
         Self {
             queue: BinaryHeap::new(),
             goal: None,
+            root_span: None,
             cost: vec![u32::MAX; 4 * area + 1],
             previous: vec![(0, 0); 4 * area + 1],
             touched: Vec::new(),
@@ -442,6 +474,70 @@ impl Search {
         compact: bool,
         needs_branch: bool,
     ) -> Option<()> {
+        let mut excluded = Vec::new();
+        for _ in 0..8 {
+            let end = self.connect(board, fluid, ports, compact, needs_branch, &excluded)?;
+            let mut steps = Vec::new();
+            let mut at = end;
+            while self.previous[at].0 != usize::MAX {
+                let step = self.previous[at];
+                steps.push(step);
+                at = step.0;
+            }
+            if let Some(edge) = Self::conflict(&steps, board.width) {
+                excluded.push(edge);
+                continue;
+            }
+            if end == 4 * board.cells.len()
+                && let Some(inlet) = board.inlets.get_mut(fluid - 1)
+            {
+                *inlet = Some(self.previous[end].1);
+            }
+            for (state, exit) in steps {
+                board.apply(state, exit, fluid)?;
+            }
+            return Some(());
+        }
+        None
+    }
+
+    // The last face alone doesn't encode where a pipe-to-ground began.
+    // A short turn can double back onto its hood, or a second tunnel can
+    // overlap the first along the same axis. Reject the offending span
+    // before changing the board and try a different length or direction.
+    fn conflict(steps: &[(usize, usize)], width: usize) -> Option<(usize, usize)> {
+        let mut endpoints = std::collections::BTreeMap::new();
+        let mut tunnels = std::collections::BTreeSet::new();
+        for &step @ (state, exit) in steps {
+            let pos = state / 4;
+            if let Some(other) = endpoints.insert(pos, step) {
+                return Some(if pos != exit { step } else { other });
+            }
+            if pos == exit {
+                continue;
+            }
+            if endpoints.insert(exit, step).is_some() {
+                return Some(step);
+            }
+            let stride = if state % 2 == 0 { width } else { 1 };
+            for tile in (pos.min(exit)..=pos.max(exit)).step_by(stride) {
+                if !tunnels.insert((tile, stride)) {
+                    return Some(step);
+                }
+            }
+        }
+        None
+    }
+
+    fn connect(
+        &mut self,
+        board: &Board,
+        fluid: usize,
+        ports: &[usize],
+        compact: bool,
+        needs_branch: bool,
+        excluded: &[(usize, usize)],
+    ) -> Option<usize> {
         self.queue.clear();
         for i in self.touched.drain(..) {
             self.cost[i] = u32::MAX;
@@ -453,15 +549,30 @@ impl Search {
             let target = if board.inlets.get(fluid - 1).is_some_and(Option::is_none) {
                 (!board.vertical).then_some((0, 0))
             } else {
-                board.extent.get(fluid).copied().filter(|(x, y)| x <= y)
+                board
+                    .extent
+                    .get(fluid)
+                    .copied()
+                    .filter(|(x, y)| x <= y)
+                    .or(self.root_span)
             };
             if let Some((lo, hi)) = target {
                 let den = board.span.max(0) as u32 + 1;
+                let distant = ports.iter().all(|&p| {
+                    let x = p / 4 % board.width;
+                    lo.saturating_sub(x) + x.saturating_sub(hi) > 128
+                });
                 self.goal = Some((
                     lo,
                     hi,
                     board.width,
-                    if compact { 5.min(2 * den) } else { 2 * den },
+                    if distant {
+                        if compact { 9.min(3 * den) } else { 3 * den }
+                    } else if compact {
+                        5.min(2 * den)
+                    } else {
+                        2 * den
+                    },
                     den,
                 ));
             }
@@ -470,24 +581,21 @@ impl Search {
             self.relax(start, 0, usize::MAX, 0);
         }
         let root = board.cells.len() * 4;
-        let mut end = loop {
+        loop {
             let Reverse((_, cost, state)) = self.queue.pop()?;
             if self.cost[state] != cost {
                 continue;
             }
             self.remaining = self.remaining.checked_sub(1)?;
             if state == root {
-                if let Some(inlet) = board.inlets.get_mut(fluid - 1) {
-                    *inlet = Some(self.previous[state].1);
-                }
-                break state;
+                return Some(state);
             }
             let (p, face) = (state / 4, state % 4);
             let cell = &board.cells[p];
             if cell.owner == fluid && cell.openings & (1 << face) != 0 {
-                break state;
+                return Some(state);
             }
-            if cell.accepts(fluid, ALL) {
+            if cell.accepts(fluid, ALL) && !excluded.contains(&(state, p)) {
                 for d in 0..4 {
                     if d != face
                         && let Some(next) = board.next(p, d, fluid)
@@ -511,6 +619,7 @@ impl Search {
                     break;
                 }
                 if board.cells[q].accepts(fluid, 1 << travel)
+                    && !excluded.contains(&(state, q))
                     && let Some(next) = board.next(q, travel, fluid)
                 {
                     // A single direct tunnel from a machine to the root
@@ -524,13 +633,7 @@ impl Search {
                     self.relax(next, cost + extra, state, q);
                 }
             }
-        };
-        while self.previous[end].0 != usize::MAX {
-            let (state, exit) = self.previous[end];
-            board.apply(state, exit, fluid)?;
-            end = state;
         }
-        Some(())
     }
 }
 
@@ -625,8 +728,15 @@ fn tree(
 ) -> Result<(), usize> {
     let at = |n| if reverse { taps.len() - n - 1 } else { n };
     let internal = fluid > board.inlets.len();
+    search.root_span = None;
     if internal {
         for &s in &taps[at(0)] {
+            let x = s / 4 % board.width;
+            search.root_span = Some(
+                search
+                    .root_span
+                    .map_or((x, x), |(lo, hi)| (lo.min(x), hi.max(x))),
+            );
             board.cells[s / 4].root |= 1 << (s % 4);
         }
     }
@@ -853,6 +963,18 @@ pub(super) fn route_network(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tentative_tunnel_may_cross_but_not_reuse_an_axis_or_hood() {
+        let east = (20 * 4 + 3, 26);
+        let south = (3 * 4, 43);
+        let west = (28 * 4 + 1, 24);
+        let hood = (26 * 4, 26);
+        assert_eq!(Search::conflict(&[east, south], 10), None);
+        assert_eq!(Search::conflict(&[east, west], 10), Some(west));
+        assert_eq!(Search::conflict(&[east, hood], 10), Some(east));
+        assert_eq!(Search::conflict(&[hood, east], 10), Some(east));
+    }
     use crate::{
         Blueprint,
         dense::{

@@ -1,0 +1,429 @@
+//! Finite tower strips for rate-partitioned banks. A pair of ingredients
+//! uses opposite lanes. A third can reach a short hand through a one-tile
+//! gap in the paired belt: the two adjacent underground mouths remain
+//! valid pickup sites for the first pair. No shared material leaves the
+//! footprint to be returned through a second external interface.
+use super::*;
+use crate::schema::INVENTORY_BEACON_MODULES;
+
+// A fully occupied face relies on power from the two ends.
+fn needs_gap(parts: &Parts<'_>, count: usize, height: i32) -> bool {
+    let reach = parts.options.supply_distance().floor().max(0.) as usize;
+    count * height as usize > 2 * reach
+}
+
+fn arms<'a>(parts: &Parts<'a>, output: bool, item: &str, load: f64) -> Option<(&'a str, i32)> {
+    let o = parts.options;
+    let hand = parts.ports.hand_limit_for_item(item, None);
+    let choice = |name: &'a str| -> Option<(&'a str, i32)> {
+        if parts.ports.inserter_reach(name) != Some(1)
+            || output
+                && parts.ports.arm_delivery_stack(name, o.tech_bonuses, hand) < o.belt_stack_size
+        {
+            return None;
+        }
+        let cap = parts.ports.stacked_arm_rate(
+            name,
+            o.tech_bonuses,
+            hand,
+            o.belt_stack_size,
+            parts.speed,
+        );
+        (cap > 0.).then_some((name, ((load - EPS) / (cap * 0.94)).ceil().max(1.) as i32))
+    };
+    // Prefer the configured pickup for small batches. The fastest
+    // stacking hand may also be the only way to fit a busy input.
+    [
+        Some(o.inserter_name.as_str()),
+        o.output_inserter_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(choice)
+    .min_by_key(|(_, n)| *n)
+}
+
+/// A nominal fraction of an accelerated machine can exceed every arm
+/// on its available face. Add whole receivers before distributing rates.
+pub(super) fn installed(
+    b: &BranchSpec,
+    parts: &Parts<'_>,
+    fraction: f64,
+    minimum: usize,
+) -> Result<usize> {
+    let Some(bc) = &b.beacon else {
+        return Ok(minimum);
+    };
+    let g = bc.geometry.ok_or("缺少信标几何")?;
+    let h = b.footprint.1;
+    if g.radius < 3
+        || h < 3
+        || g.machine_pitch < h
+        || g.count != bc.count_per_machine
+        || b.is_direct_drop
+        || b.item_outputs.len() > 1
+        || b.item_inputs.len() > 4
+        || g.dual_sided && b.item_inputs.len() > 2
+    {
+        return Err(format!("{} 暂无可用的带塔供料面", b.recipe));
+    }
+    for n in minimum..=256 {
+        let mut main = 0;
+        let mut valid = true;
+        for (i, (k, r)) in b.item_inputs.iter().enumerate() {
+            let (_, count) =
+                arms(parts, false, k, *r * fraction / n as f64).ok_or("信标机组缺少进料臂")?;
+            if i < 2 {
+                main += count;
+            } else if count > 1 {
+                valid = false;
+            }
+        }
+        let limit = h - i32::from(
+            b.item_inputs.len() >= 3
+                || (needs_gap(parts, n, h) && g.machine_pitch == h && g.dual_sided),
+        );
+        if !valid || main > limit {
+            continue;
+        }
+        if let Some((item, r)) = b.item_outputs.first() {
+            let (_, count) =
+                arms(parts, true, item, *r * fraction / n as f64).ok_or("信标机组缺少卸料臂")?;
+            if count > h - i32::from(needs_gap(parts, n, h) && g.machine_pitch == h) {
+                continue;
+            }
+        }
+        return Ok(n);
+    }
+    Err(format!("{} 的机械臂运量不足", b.recipe))
+}
+
+fn intake(
+    grid: &mut GridBuilder,
+    parts: &Parts<'_>,
+    b: &BranchSpec,
+    k: usize,
+    at: (i32, i32),
+    d: Direction,
+) -> Result<i32> {
+    let (item, rate) = &b.item_inputs[k];
+    let (name, count) =
+        arms(parts, false, item, *rate / b.machine_count as f64).ok_or("缺少进料臂")?;
+    let paired = k < 2 && b.item_inputs.len() >= 2;
+    if paired && !parts.ports.can_filter(name) {
+        return Err("混带需要可筛选的进料臂".into());
+    }
+    for v in 0..count {
+        grid.place_rect(name, at.0, at.1 + v, 1, 1, Some(d), |e| {
+            if paired {
+                let signal = parse_item_signal(item);
+                e.use_filters = Some(true);
+                e.filters = vec![ItemFilter {
+                    index: 1,
+                    name: signal.name,
+                    quality: signal.quality,
+                }];
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(count)
+}
+
+// Sharing is safe only for identical hardware and aligned rows. The
+// final receiver audit also counts towers placed by adjacent operations.
+fn shares_edge(a: &Assembly, block: &Block, start: i32, level: i32) -> bool {
+    let Some(b) = &block.branch.beacon else {
+        return false;
+    };
+    let Some(g) = b.geometry else {
+        return false;
+    };
+    let Some(previous) = a.plan.branches.last().and_then(|p| p.beacon.as_ref()) else {
+        return false;
+    };
+    block.branch.item_inputs.len() <= 2
+        && previous.beacon == b.beacon
+        && previous.quality == b.quality
+        && previous.modules_per_beacon == b.modules_per_beacon
+        && previous.geometry.is_some_and(|other| {
+            other.beacon_size == g.beacon_size
+                && other.beacon_pitch == g.beacon_pitch
+                && other.radius == g.radius
+        })
+        && a.report
+            .branch_layouts
+            .last()
+            .is_some_and(|prev| prev.x_end + 3 == start - g.beacon_size.0)
+        && a.grid
+            .entity_at(start - g.beacon_size.0, level + 2)
+            .is_some_and(|e| e.name == b.beacon)
+}
+
+pub(super) fn place(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts<'_>,
+    block: &Block,
+    start: i32,
+    level: i32,
+    pad: i32,
+) -> Result<(i32, i32)> {
+    // A preceding fork may occupy the next corner. Try the narrow
+    // alignment first and only move this bank if its own edge is blocked.
+    if pad == 0 {
+        for (dx, shared) in [(0, true), (0, false), (1, false)] {
+            if shared && !shares_edge(a, block, start, level) {
+                continue;
+            }
+            let mark = a.grid.placement_mark();
+            let machines = a.machines.len();
+            let count = a.report.total_beacons;
+            let mut trial = links.clone();
+            if let Ok(bounds) = strip(a, &mut trial, parts, block, start + dx, level, pad, shared) {
+                *links = trial;
+                return Ok(bounds);
+            }
+            a.grid.undo_placement(mark);
+            a.machines.truncate(machines);
+            a.report.total_beacons = count;
+        }
+    }
+    strip(
+        a,
+        links,
+        parts,
+        block,
+        start + if pad == 0 { 2 } else { 0 },
+        level,
+        pad,
+        false,
+    )
+}
+
+fn strip(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts<'_>,
+    block: &Block,
+    start: i32,
+    level: i32,
+    pad: i32,
+    shared: bool,
+) -> Result<(i32, i32)> {
+    let b = &block.branch;
+    let bc = b.beacon.as_ref().ok_or("缺少信标")?;
+    let mut g = bc.geometry.ok_or("缺少信标几何")?;
+    let (w, h) = b.footprint;
+    let n = b.machine_count;
+    let m = b.item_inputs.len();
+    let s = &parts.options.effective_belt_spec();
+    let wet = !(b.fluid_inputs.is_empty() && b.fluid_outputs.is_empty());
+    if wet && pad >= 3 {
+        g.machine_pitch += g.beacon_pitch;
+    }
+    let (tw, th) = g.beacon_size;
+    let ys = g.tower_rows(h, n);
+    let rise = ys.first().ok_or("无有效塔位")?.min(&0);
+    let top = level + 2 - *rise;
+    let bottom = top + (n as i32 - 1) * g.machine_pitch + h - 1;
+    // Put the deeper turn at the left of a pair. The second track
+    // can then arrive above the first splitter with no crossing.
+    let track = |i: usize| {
+        let key = &b.item_inputs[i].0;
+        links.index(key, block.lane(key))
+    };
+    let packed = pad == 0;
+    let (first, second) = if packed && m >= 2 && track(0).y < track(1).y {
+        (1, 0)
+    } else {
+        (0, 1)
+    };
+    let lane = if packed { 3 } else { 4 };
+    let far = if m < 3 {
+        lane
+    } else if !packed {
+        7
+    } else if track(first).y < track(2).y {
+        4
+    } else if track(first).taps <= 1 && track(first).exports.is_none() {
+        5
+    } else {
+        6
+    };
+    let x = start
+        + if shared {
+            2
+        } else if g.dual_sided {
+            tw + 2
+        } else if packed {
+            (far - 1).max(g.radius)
+        } else {
+            far
+        };
+    let output = x + w + 1;
+    let right = g.dual_sided || !shared;
+    let mut end = if right {
+        x + w + 2 + tw
+    } else {
+        x + w + g.radius.max(4)
+    };
+    let mut towers = 0;
+    let left = x - tw - 2;
+    for col in [
+        right.then_some(x + w + 2),
+        (shared || g.dual_sided).then_some(left),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for &v in &ys {
+            if shared
+                && col == left
+                && let Some(e) = a.grid.entity_at(col, top + v)
+            {
+                if e.name != bc.beacon
+                    || e.position.x != f64::from(col) + 0.5 * f64::from(tw)
+                    || e.position.y != f64::from(top + v) + 0.5 * f64::from(th)
+                {
+                    return Err("塔位没有对齐".into());
+                }
+                continue;
+            }
+            towers += 1;
+            let id = a
+                .grid
+                .place_rect(&bc.beacon, col, top + v, tw, th, None, |e| {
+                    e.quality = super::super::quality(&bc.quality);
+                    e.items =
+                        build_module_insert_plans(&bc.modules_per_beacon, INVENTORY_BEACON_MODULES);
+                })
+                .map_err(|e| e.to_string())?;
+            a.machines.push((id, tw, th));
+        }
+    }
+    a.report.total_beacons += towers;
+
+    let dir = if wet
+        && parts
+            .ports
+            .ports_for(&b.machine)
+            .first()
+            .is_some_and(|port| matches!(port.direction, East | West))
+    {
+        East
+    } else {
+        North
+    };
+    if dir == East && w != h {
+        return Err("不旋转非方形设备".into());
+    }
+    for i in 0..n {
+        let y = top + i as i32 * g.machine_pitch;
+        machine(a, b, parts, x, y, dir)?;
+        let mut next = y;
+        for k in 0..m.min(2) {
+            next += intake(&mut a.grid, parts, b, k, (x - 1, next), West)?;
+        }
+        if shared
+            && (g.machine_pitch == h || wet && g.machine_pitch == h + 1)
+            && needs_gap(parts, n, h)
+            && next >= y + h
+        {
+            return Err("整面机械臂没有供电间隙".into());
+        }
+        if m >= 3 {
+            intake(&mut a.grid, parts, b, 2, (x - 1, y + h - 1), West)?;
+        }
+        if m >= 4 {
+            if n != 1 {
+                return Err("第四进料口需要独立机器".into());
+            }
+            intake(&mut a.grid, parts, b, 3, (x + 1, y - 1), North)?;
+        }
+        if let Some((key, r)) = b.item_outputs.first() {
+            let rate = *r / n as f64;
+            let (name, count) = arms(parts, true, key, rate).ok_or("缺少卸料臂")?;
+            let hand = parts.hand_limit(name, true, count, rate);
+            for row in 0..count {
+                a.grid
+                    .place_rect(name, output - 1, y + row, 1, 1, Some(West), |e| {
+                        e.override_stack_size = hand
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let feed = |links: &mut Links, a: &mut Assembly, k: usize, col: i32, last: i32| {
+        let (key, _) = &b.item_inputs[k];
+        links.supply(a, s, block, key, col, last)
+    };
+    if m >= 3 {
+        feed(links, a, 2, x - far, level + 1)?;
+        run(&mut a.grid, s, (x - far, level + 2), x - 5, East)?;
+        run(&mut a.grid, s, (x - 4, level + 2), top + h - 3, South)?;
+        let mut row = top + h - 2;
+        for i in 0..n {
+            let y = top + i as i32 * g.machine_pitch + h - 1;
+            if i + 1 == n {
+                run(&mut a.grid, s, (x - 4, row), y - 1, South)?;
+                belt(&mut a.grid, s, x - 4, y, East)?;
+            } else {
+                run(&mut a.grid, s, (x - 4, row), y - 2, South)?;
+                a.grid
+                    .place_rect(&s.splitter_name, x - 4, y - 1, 2, 1, Some(South), |_| {})
+                    .map_err(|e| e.to_string())?;
+                row = y;
+            }
+            for col in x - 3..=x - 2 {
+                belt(&mut a.grid, s, col, y, East)?;
+            }
+        }
+    }
+    if m >= 2 {
+        let join = level + 1;
+        for (i, col, d) in [(first, x - lane, East), (second, x - 1, West)] {
+            if b.item_inputs[i].1 > parts.speed * 0.5 + EPS {
+                return Err("混带输入超过单侧带速".into());
+            }
+            feed(links, a, i, col, join - 1)?;
+            belt(&mut a.grid, s, col, join, d)?;
+        }
+        if lane == 4 {
+            belt(&mut a.grid, s, x - 3, join, East)?;
+        }
+        // The opposed side loads must meet an ordinary straight belt.
+        belt(&mut a.grid, s, x - 2, join, South)?;
+        if m >= 3 {
+            run(&mut a.grid, s, (x - 2, join + 1), bottom - 2, South)?;
+            belt(&mut a.grid, s, x - 2, bottom - 1, East)?;
+        } else {
+            run(&mut a.grid, s, (x - 2, join + 1), bottom, South)?;
+        }
+    } else if m == 1 {
+        feed(links, a, 0, x - 2, bottom)?;
+    }
+    if m >= 4 {
+        feed(links, a, 3, x + 2, top - 3)?;
+        belt(&mut a.grid, s, x + 2, top - 2, West)?;
+        belt(&mut a.grid, s, x + 1, top - 2, South)?;
+    }
+    if let Some((key, _)) = b.item_outputs.first() {
+        let edge = links.get(key, block.lane(key));
+        emit(&mut a.grid, s, edge, output, bottom)?;
+        end = end.max(edge.from.unwrap_or(output) + 1);
+    }
+    // The first belt of each open track still has to be placed.
+    // A nearby turn may otherwise consume that tile, only to surface
+    // as a routing failure several machine banks further downstream.
+    if links
+        .edges
+        .values()
+        .any(|e| e.from.is_some_and(|p| !a.grid.belt_tile_is_free(p, e.y)))
+    {
+        return Err("相邻机组占用了未接续的带头".into());
+    }
+    record(a, b, x, top, bottom);
+    a.report.branch_layouts.last_mut().unwrap().beacon_count = towers;
+    Ok((end, bottom.max(top + ys.last().unwrap() + th - 1)))
+}

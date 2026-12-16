@@ -1,7 +1,7 @@
 //! Compact assembly synthesis. The search works on production rates and
 //! physical contacts. Only the export adapter knows about legacy bus reports.
 const MAX_CELL: usize = 12;
-const MAX_AREA: i64 = 200_000;
+const MAX_AREA: i64 = 750_000;
 const MAX_FLOOR_MACHINES: usize = 96;
 pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 

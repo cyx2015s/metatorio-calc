@@ -602,6 +602,31 @@ impl FluidPortRegistry {
         )
     }
 
+    /// With a full stack on every position a hand follows stack positions,
+    /// not individual items. Use the physical one-lane spacing to budget
+    /// the extra time, even on a blocked belt. Restrict this estimate to
+    /// short stacking arms that can themselves form complete stacks.
+    pub(crate) fn stacked_arm_rate(
+        &self,
+        name: &str,
+        tech: crate::TechBonuses,
+        limit: Option<u32>,
+        stack: u32,
+        belt_rate: f64,
+    ) -> f64 {
+        let ordinary = self.arm_rate_with_limit(name, tech, limit);
+        if stack <= 1 || self.arm_delivery_stack(name, tech, limit) < stack {
+            return ordinary;
+        }
+        let arm = &self.inserters.as_ref().unwrap()[name];
+        let hand = arm.hand(tech, limit);
+        let spacing = (120. * f64::from(stack) / belt_rate.max(1e-6)).max(1.5);
+        let travel = (1. / arm.extension.max(1e-6)).ceil();
+        let turns = 2. * (0.5 / arm.rotation.max(1e-6)).ceil();
+        let ticks = turns.max(travel) + 4. + spacing * f64::from(hand.div_ceil(stack) - 1);
+        ordinary.max(60. * f64::from(hand) / ticks)
+    }
+
     /// A belt stack cannot be taller than one actual delivery.
     pub(crate) fn arm_delivery_stack(
         &self,

@@ -257,7 +257,7 @@ pub fn attach_with_sources(
     let stacked_banks_x_right = rightmost_route_x - 1 - total_stacked_feeds * 2;
     let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
     let mut stacked_feeder_idx = 0i32;
-    let local = if total_stacked_feeds > 0 {
+    let mut local = if total_stacked_feeds > 0 {
         banks::banks(plan, report, pole_footprint.1)
     } else {
         Default::default()
@@ -265,9 +265,18 @@ pub fn attach_with_sources(
     let mut feeder_poles = Vec::new();
     let mut lanes: Vec<_> = report.bus_item_lanes.iter().zip(ends.items).collect();
     if total_stacked_feeds > 0 {
+        if report.dense {
+            let north = lanes.iter().filter_map(|(lane, t)| {
+                (t.input.is_some() && lane.direction == Direction::South.as_u8())
+                    .then(|| lane.path.first().copied().unwrap_or((lane.x_start, lane.y)))
+            });
+            local.extend(banks::north(north, next_stacked_y, pole_footprint.1));
+        }
         // With deeper terminals first, each Eastbound tail passes below later
         // feeders instead of crossing their Southbound belts.
-        lanes.sort_by_key(|(lane, _)| std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1)));
+        lanes.sort_by_key(|(lane, _)| {
+            std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1))
+        });
     }
 
     // 2. Item Bus Inputs (West) & Drains (East / folded terminal).
@@ -277,7 +286,7 @@ pub fn attach_with_sources(
         let start_tile = lane.path.first().copied().unwrap_or((lane.x_start, lane.y));
         let end_tile = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
 
-        // 2A. External item feed. Only stacked fixtures require west entry.
+        // 2A. External item feed. Stacked fixtures can use west or north entries.
         if let Some(rate) = terminal.input {
             let (sx, sy) = start_tile;
             let travel = if report.dense {

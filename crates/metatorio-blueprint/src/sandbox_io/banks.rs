@@ -107,6 +107,31 @@ pub(super) fn banks(plan: &BusPlan, r: &LayoutReport, ph: i32) -> BTreeMap<Tile,
     result
 }
 
+/// North-facing supplies turn directly into their columns. Sweep from
+/// west to east, shifting an overlapping bank one row further north.
+/// A later turn can then never cross an earlier horizontal run.
+pub(super) fn north(ports: impl Iterator<Item = Tile>, top: i32, ph: i32) -> BTreeMap<Tile, Bank> {
+    let mut ordered: Vec<_> = ports.collect();
+    ordered.sort_unstable();
+    let mut previous = None;
+    let mut y = top;
+    ordered
+        .into_iter()
+        .map(|port| {
+            let turn = port.0;
+            let right = turn - 2;
+            let left = right - MAX_HANDS - 2;
+            y = if previous.is_some_and(|x| x >= left) {
+                y - pitch(ph)
+            } else {
+                top
+            };
+            previous = Some(turn);
+            (port, Bank { right, y, turn })
+        })
+        .collect()
+}
+
 pub(crate) fn reserve(plan: &BusPlan, r: &LayoutReport, ph: i32, mut mark: impl FnMut(Tile)) {
     for (port, b) in banks(plan, r, ph) {
         b.path(MAX_HANDS, port, |tile, _| mark(tile));
@@ -122,6 +147,29 @@ pub(crate) fn reserve(plan: &BusPlan, r: &LayoutReport, ph: i32, mut mark: impl 
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn stacked_north_feeds_can_share_a_row_outside_each_others_turns() {
+        for ph in [1, 2] {
+            let ports = [(3, 0), (4, 0), (12, 0), (23, 0), (25, 0), (80, 0)];
+            let banks = north(ports.into_iter().rev(), -11, ph);
+            assert_eq!(banks[&ports[0]].y, banks[&ports[3]].y);
+            let mut used = BTreeSet::new();
+            for (port, b) in banks {
+                let mut tiles = BTreeSet::new();
+                b.path(MAX_HANDS, port, |p, _| {
+                    assert!(tiles.insert(p));
+                });
+                for x in b.start(MAX_HANDS) - 1..=b.right {
+                    for y in b.y - 2 - ph..=b.y + 2 + ph {
+                        tiles.insert((x, y));
+                    }
+                }
+                assert!(tiles.is_disjoint(&used));
+                used.extend(tiles);
+            }
+        }
+    }
 
     #[test]
     fn tightly_spaced_ports_do_not_cross_even_when_feeds_reverse_direction() {

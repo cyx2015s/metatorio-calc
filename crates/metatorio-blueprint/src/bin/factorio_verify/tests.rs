@@ -969,7 +969,7 @@ fn heavily_loaded_fluid_machines_have_enough_independent_pickups() {
 }
 
 #[test]
-fn slow_final_ingredients_share_at_most_one_optional_split() {
+fn bus_slow_final_ingredients_share_at_most_one_optional_split() {
     // Rails already require two columns at 2.25x. Splitting each half
     // again left the last assemblers without modules for 19 minutes.
     // At 2x the frames can still be divided once, saving floor space.
@@ -977,7 +977,7 @@ fn slow_final_ingredients_share_at_most_one_optional_split() {
         ("s10_", 2.25, "production-science-pack", 19),
         ("s19_", 2., "flying-robot-frame", 32),
     ] {
-        let bp = generate_scaled(slug, scale);
+        let bp = generate_with(slug, scale, |_| {}, true);
         let counts: Vec<_> = bp
             .plan
             .branches
@@ -989,6 +989,27 @@ fn slow_final_ingredients_share_at_most_one_optional_split() {
         assert_eq!(counts.iter().sum::<usize>(), machines);
         assert!(counts[0].abs_diff(counts[1]) <= 1);
     }
+}
+
+#[test]
+fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
+    let mut options = LayoutOptions::default();
+    let bp = generate_configured("s19_", 2., |o| options = o.clone());
+    let r = &bp.layout_report;
+    let (x, y, right, bottom) = r.bounding_box;
+    assert!(r.dense && (right - x + 1) * (bottom - y + 1) < 20880);
+    let check = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+    assert!(check.is_minimal() && check.actual_belts == 5);
+    let banks: Vec<_> = bp
+        .plan
+        .branches
+        .iter()
+        .filter(|b| b.recipe == "flying-robot-frame")
+        .map(|b| b.machine_count)
+        .collect();
+    assert_eq!(banks.iter().sum::<usize>(), 32);
+    assert!(banks.len() <= 3);
+    assert!(banks.iter().max().unwrap() - banks.iter().min().unwrap() <= 1);
 }
 
 #[test]
@@ -3417,10 +3438,89 @@ fn invalid_measurement_parameters_cannot_bypass_the_threshold() {
 }
 
 #[test]
+fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
+    use metatorio_blueprint::schema::Direction;
+    let (store, ports) = data();
+    for (slug, belts, area) in [
+        ("h01_", 4, 3115),
+        ("h02_", 4, 8640),
+        ("h03_", 11, 23016),
+        ("h04_", 5, 29315),
+        ("h05_", 12, 87780),
+        ("h06_", 7, 71040),
+        ("h07_", 27, 260678),
+    ] {
+        let mut options = LayoutOptions::default();
+        let mut bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(1));
+        let r = &bp.layout_report;
+        let check = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
+        assert!(r.dense && check.is_minimal(), "{slug}: {check:?}");
+        assert_eq!(check.actual_belts, belts);
+        let (x, y, w, h) = r.bounding_box;
+        assert!(
+            (w - x + 1) * (h - y + 1) < area,
+            "{slug}: {:?}",
+            r.bounding_box
+        );
+        assert!(
+            bp.verification.arm_rate_gaps.is_empty(),
+            "{slug}: {:?}",
+            bp.verification.arm_rate_gaps
+        );
+        assert!(r.total_beacons > 0);
+        if slug != "h07_" {
+            continue;
+        }
+        assert_eq!(check.items.iter().filter(|i| i.output).count(), 6);
+        assert_eq!(check.input_ports, 23);
+        assert_eq!(check.output_ports, 6);
+        assert!(r.total_machines < 550);
+        let &(x, y) = r
+            .bus_item_lanes
+            .iter()
+            .find(|l| l.direction == Direction::South.as_u8())
+            .unwrap()
+            .path
+            .first()
+            .unwrap();
+        let catalog = LogisticsCatalog::from_store(store, ports, None);
+        options.include_sandbox_io = true;
+        options.include_port_labels = true;
+        let drains = metatorio_blueprint::sandbox_io::attach_port_helpers(
+            &mut bp.blueprint,
+            &mut bp.layout_report,
+            &bp.plan,
+            store,
+            Some(&catalog),
+            &options,
+        );
+        assert_eq!(drains.iter().filter(|d| d.target).count(), 6);
+        let verify = |blueprint: &metatorio_blueprint::Blueprint| {
+            metatorio_blueprint::verify_generated(
+                blueprint,
+                &options,
+                &bp.plan,
+                &bp.layout_report,
+                store,
+                ports,
+            )
+        };
+        let check = verify(&bp.blueprint);
+        assert!(check.passed, "{check:?}");
+        let count = bp.blueprint.entities.len();
+        bp.blueprint
+            .entities
+            .retain(|e| e.position.x != f64::from(x) + 0.5 || e.position.y != f64::from(y) - 0.5);
+        assert_eq!(bp.blueprint.entities.len() + 1, count);
+        assert!(!verify(&bp.blueprint).passed);
+    }
+}
+
+#[test]
 fn stacked_science_uses_one_physical_exit_and_exposes_missing_arm_capacity() {
     let (store, ports) = data();
     let mut options = LayoutOptions::default();
-    let mut bp = generate_configured("h01_", 1., |o| options = o.clone());
+    let mut bp = generate_with("h01_", 1., |o| options = o.clone(), true);
     let r = &bp.layout_report;
     let exits: Vec<_> = r
         .production_ports(&bp.plan, 0)
@@ -3440,11 +3540,11 @@ fn stacked_science_uses_one_physical_exit_and_exposes_missing_arm_capacity() {
         .map(|e| (e.position.x, e.position.y))
         .collect();
     assert!(!machines.is_empty());
-    // Keep one unloading hand per machine. Every producer still reaches
+    // Keep one stack per swing from one hand. Every producer still reaches
     // the output, but the original pickup budget cannot be recovered.
     let mut kept = std::collections::BTreeSet::new();
     let mut removed = 0;
-    bp.blueprint.entities.retain(|e| {
+    bp.blueprint.entities.retain_mut(|e| {
         if e.name != "stack-inserter" {
             return true;
         }
@@ -3455,6 +3555,7 @@ fn stacked_science_uses_one_physical_exit_and_exposes_missing_arm_capacity() {
             return true;
         };
         if kept.insert(machine) {
+            e.override_stack_size = Some(4);
             return true;
         }
         removed += 1;
@@ -3476,7 +3577,7 @@ fn stacked_science_uses_one_physical_exit_and_exposes_missing_arm_capacity() {
 
 #[test]
 fn stacked_third_feed_reaches_its_machine_across_the_output_tunnel() {
-    let mut bp = generate_case("h02_");
+    let mut bp = generate_with("h02_", 1., |_| {}, true);
     assert!(bp.verification.arm_rate_gaps.is_empty());
     let m = bp
         .blueprint
@@ -3528,7 +3629,7 @@ fn stacked_third_feed_reaches_its_machine_across_the_output_tunnel() {
 #[ignore = "full high-throughput six-product routing with the real dump"]
 fn stacked_factory_verifies_the_real_feeders_on_each_panel() {
     let mut options = LayoutOptions::default();
-    let mut bp = generate_configured("h07_", 1., |o| options = o.clone());
+    let mut bp = generate_with("h07_", 1., |o| options = o.clone(), true);
     assert_eq!(bp.plan.bus_opt.lines.len(), 6);
     assert_eq!(bp.layout_report.line_bounds.len(), 6);
     assert!(bp.verification.arm_rate_gaps.is_empty());

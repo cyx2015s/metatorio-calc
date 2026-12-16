@@ -198,7 +198,11 @@ fn rule<'a>(
         // cannot identify which of them is using up the shared input.
         // Leave a fraction of ONE pipe for the priority consumer so
         // even a short inlet can reach the opening threshold.
-        return Some((key, (volume * 0.8).floor() as u32, true));
+        // A fast converter can take several batches before a low
+        // reading propagates back. At 80% fill a long network lets
+        // it starve its sibling even if both have spare capacity.
+        let threshold = if dense { 0.95 } else { 0.8 };
+        return Some((key, (volume * threshold).floor() as u32, true));
     }
     // Small draw on an import also needed by another recipe, e.g.
     // the fraction converted to light oil in a recovery chain. Do

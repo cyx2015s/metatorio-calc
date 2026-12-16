@@ -195,3 +195,120 @@ pub(in super::super) fn order(blocks: &mut [Block], links: &Links, remote: bool)
         *b = backup[i].clone();
     }
 }
+
+/// Optional mode for liquid producers with dedicated external inputs.
+/// Treat supplies and uses as intervals along the same flow axis. Insert
+/// each producer immediately beside the consumer of its median unit.
+pub(in super::super) fn refill(blocks: &mut [Block], links: &Links, limit: f64) -> bool {
+    let mut sources = BTreeMap::<String, Vec<(usize, f64)>>::new();
+    for (i, block) in blocks.iter().enumerate() {
+        let b = &block.branch;
+        let [(key, flow)] = b.fluid_outputs.as_slice() else {
+            continue;
+        };
+        if b.item_outputs.is_empty()
+            && b.fluid_inputs.is_empty()
+            && b.item_inputs
+                .iter()
+                .all(|(k, _)| links.index(k, block.lane(k)).imports > 0.)
+        {
+            sources.entry(key.clone()).or_default().push((i, *flow));
+        }
+    }
+    let mut keys: Vec<_> = (0..blocks.len()).map(|i| (i, 1)).collect();
+    let mut changed = false;
+    for (key, prod) in sources {
+        let total = prod.iter().map(|v| v.1).sum::<f64>();
+        if total <= limit + EPS {
+            continue;
+        }
+        let users: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                b.branch
+                    .fluid_inputs
+                    .iter()
+                    .find(|p| p.0 == key)
+                    .map(|(_, flow)| (i, *flow))
+            })
+            .collect();
+        if (users.iter().map(|v| v.1).sum::<f64>() - total).abs() > EPS || users.is_empty() {
+            continue;
+        }
+        let mut j = 0;
+        let mut consumed = 0.;
+        let mut supplied = 0.;
+        for (id, flow) in prod {
+            let mid = supplied + flow * 0.5;
+            while consumed + users[j].1 < mid && j + 1 < users.len() {
+                consumed += users[j].1;
+                j += 1;
+            }
+            let (at, amount) = users[j];
+            keys[id] = (at, if consumed + amount * 0.5 >= mid { 0 } else { 2 });
+            supplied += flow;
+            changed = true;
+        }
+    }
+    if changed {
+        let mut order: Vec<_> = (0..blocks.len()).collect();
+        order.sort_by_key(|&i| keys[i]);
+        let backup = blocks.to_vec();
+        for (b, i) in blocks.iter_mut().zip(order) {
+            *b = backup[i].clone();
+        }
+    }
+    changed
+}
+
+/// Keep high-volume fluid conversions at the same end, including the
+/// item suppliers that would otherwise force their consumers to wait.
+/// Single-fluid bulk conversions can move independently in refill().
+pub(in super::super) fn front(blocks: &mut [Block], links: &Links, limit: f64, depth: usize) {
+    let graph = Problem::new(blocks, links, false);
+    let mut sum = BTreeMap::<&str, f64>::new();
+    let mut bulk = BTreeSet::<&str>::new();
+    for b in blocks.iter() {
+        for (name, v) in &b.branch.fluid_inputs {
+            *sum.entry(name).or_default() += v;
+        }
+        if b.branch.fluid_inputs.is_empty()
+            && b.branch.item_outputs.is_empty()
+            && let [(key, _)] = b.branch.fluid_outputs.as_slice()
+        {
+            bulk.insert(key);
+        }
+    }
+    let mut rank = vec![usize::MAX; blocks.len()];
+    for (i, b) in blocks.iter().enumerate() {
+        for (key, _) in b.branch.fluid_inputs.iter().chain(&b.branch.fluid_outputs) {
+            if bulk.contains(key.as_str()) {
+                continue;
+            }
+            let score = if graph.before[i].is_empty() && b.branch.item_inputs.is_empty() {
+                0
+            } else if sum.get(key.as_str()).is_some_and(|&f| f > limit) {
+                1
+            } else if !b.branch.fluid_outputs.is_empty() {
+                2
+            } else {
+                3
+            };
+            if score <= depth {
+                rank[i] = rank[i].min(score);
+            }
+        }
+    }
+    for i in (0..blocks.len()).rev() {
+        for &p in &graph.before[i] {
+            rank[p] = rank[p].min(rank[i]);
+        }
+    }
+    let mut order: Vec<_> = (0..blocks.len()).collect();
+    order.sort_by_key(|&i| rank[i]);
+    let copy = blocks.to_vec();
+    for (b, i) in blocks.iter_mut().zip(order) {
+        *b = copy[i].clone();
+    }
+}

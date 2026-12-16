@@ -22,6 +22,7 @@ mod floor;
 mod local;
 mod network;
 mod share;
+mod towers;
 
 type Result<T> = std::result::Result<T, String>;
 const EPS: f64 = 1e-7;
@@ -32,6 +33,7 @@ struct Edge {
     from: Option<i32>,
     imports: f64,
     near: bool,
+    buried: bool,
     inlet_x: Option<i32>,
     exports: Option<f64>,
     taps: usize,
@@ -40,6 +42,62 @@ struct Edge {
     mixed: bool,
     interleaved: bool,
     supplements: Vec<i32>,
+}
+
+impl Edge {
+    /// A through connection has no pickups between its junctions.
+    /// Find a least-entity sequence of straight tiles and buried spans.
+    /// This leaves room for logic, power and pipes between adjacent
+    /// tracks. The external tile remains a normal belt.
+    fn carry(&self, g: &mut GridBuilder, s: &BeltSpec, from: i32, to: i32) -> Result<()> {
+        let y = self.y;
+        if !self.buried || to - from < 2 {
+            return run(g, s, (from, y), to, East);
+        }
+        let len = (to - from + 1) as usize;
+        let free: Vec<_> = (from..=to).map(|x| g.belt_tile_is_free(x, y)).collect();
+        let mut cost = vec![usize::MAX; len + 1];
+        cost[len] = 0;
+        let mut next = vec![0; len];
+        for i in (0..len).rev() {
+            if !free[i] {
+                continue;
+            }
+            cost[i] = cost[i + 1].saturating_add(1);
+            next[i] = i + 1;
+            if i == 0 && from == 0 {
+                continue;
+            }
+            let max = (i + 1 + s.max_underground_gap.max(0) as usize).min(len - 1);
+            for j in i + 2..=max {
+                if !free[j] {
+                    continue;
+                }
+                let value = cost[j + 1].saturating_add(2);
+                if value < cost[i] {
+                    cost[i] = value;
+                    next[i] = j + 1;
+                }
+            }
+        }
+        if cost[0] == usize::MAX {
+            return Err(format!("无法跨过第 {y} 行 {from}..{to}"));
+        }
+        let mut i = 0;
+        while i < len {
+            let x = from + i as i32;
+            if next[i] == i + 1 {
+                belt(g, s, x, y, East)?;
+            } else {
+                g.place_underground_spec(s, x, y, East, "input")
+                    .map_err(|e| e.to_string())?;
+                g.place_underground_spec(s, from + next[i] as i32 - 1, y, East, "output")
+                    .map_err(|e| e.to_string())?;
+            }
+            i = next[i];
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, Clone)]
@@ -73,7 +131,11 @@ impl Links {
     ) -> Result<()> {
         let edge = self.get(key, block.lane(key));
         take(&mut a.grid, s, edge, x, end, key)?;
-        if !block.channels.is_empty() && edge.taps > 0 && edge.imports == 0. {
+        if !block.channels.is_empty()
+            && edge.taps > 0
+            && (edge.imports == 0.
+                || (block.branch.beacon.is_some() && edge.imports > 0.5 * s.items_per_sec))
+        {
             let y = edge.y + 1;
             if let Some(e) = a.grid.entity_at(x - 1, y)
                 && e.name == s.splitter_name
@@ -98,6 +160,7 @@ impl Links {
                 from: (import > 0.).then_some(0),
                 imports: import,
                 near: false,
+                buried: false,
                 inlet_x: None,
                 exports: None,
                 taps: 0,
@@ -187,13 +250,12 @@ fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
         };
         let b = grouped.remove(i);
         if b.is_spoil_buffer
-            || b.beacon.is_some()
             || b.item_inputs.iter().chain(&b.item_outputs).any(|p| {
                 parts.ports.spoil_ticks(&p.0).is_some()
                     && !plan.external_items.iter().any(|(k, _)| k == &p.0)
             })
         {
-            return Err("暂不拼接易腐或带信标的工序".into());
+            return Err("暂不拼接易腐中间产物".into());
         }
         ordered.push(b);
     }
@@ -430,11 +492,11 @@ fn take_segment(
         return Err(format!("{key} 的转角不能从侧面进入地下带"));
     }
     if last {
-        run(g, s, (from, y), x - 1, East)?;
+        edge.carry(g, s, from, x - 1)?;
         edge.from = None;
         run(g, s, (x, y), end, South)?;
     } else {
-        run(g, s, (from, y), x - 2, East)?;
+        edge.carry(g, s, from, x - 2)?;
         // A low-priority overflow must not steal the first scarce
         // co-products before the last internal consumer has filled.
         let priority = (edge.taps == 0).then_some("right");
@@ -468,7 +530,7 @@ fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32)
         run(g, s, (x, y + 2), bottom, North)?;
         belt(g, s, x, y + 1, East)?;
         belt(g, s, x + 1, y + 1, East)?;
-        run(g, s, (from, y), x + 1, East)?;
+        edge.carry(g, s, from, x + 1)?;
         merge(g, s, x + 2, y, edge)?;
     } else {
         run(g, s, (x, y + 1), bottom, North)?;
@@ -675,6 +737,9 @@ fn place(
     let b = &block.branch;
     let (w, h) = b.footprint;
     let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+    if b.beacon.is_some() {
+        return towers::place(a, links, parts, block, start, level, clearance);
+    }
     if let Some(bank) = &block.local {
         return bank.place(a, links, parts, block, start, level);
     }
@@ -987,8 +1052,12 @@ fn layout(
     if multiple && strategy.is_some() {
         return Err("独立带道需要按工序布置".into());
     }
-    if blocks.len() > 256 || links.edges.len() > 256 {
-        return Err("超过拼接搜索预算".into());
+    if blocks.len() > 512 || links.edges.len() > 256 {
+        return Err(format!(
+            "超过拼接搜索预算 ({} 组，{} 条带)",
+            blocks.len(),
+            links.edges.len()
+        ));
     }
     let network = matches!(strategy, Some(cluster::Strategy::Network(_)));
     let blocks = if let Some(style) = strategy {
@@ -1018,7 +1087,7 @@ fn layout(
     }
     if compact && multiple {
         banks::compact(&blocks, &mut links, pad % 2 == 1);
-        if parts.options.belt_stack_size <= 1 {
+        if links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1 {
             for e in links.edges.values_mut() {
                 e.near = e.imports > 0.;
                 e.y += 2;
@@ -1134,7 +1203,11 @@ fn layout(
         ..parts.options.clone()
     };
     let cell = Parts {
-        options: &local,
+        options: if base.branches.iter().any(|b| b.beacon.is_some()) {
+            parts.options
+        } else {
+            &local
+        },
         ports: parts.ports,
         speed: parts.speed,
     };
@@ -1150,7 +1223,7 @@ fn layout(
         !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty()
     });
     let top = links.bottom + 1;
-    if top > 256 {
+    if top > 512 {
         return Err("超过拼接搜索预算".into());
     }
     if let Some(style) = strategy {
@@ -1316,7 +1389,9 @@ fn layout(
             }
         }
     }
-    if multiple && base.target_outputs.len() > 1 {
+    if multiple
+        && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
+    {
         crate::layout::quota::place_banks(
             &links.taps,
             &mut a.grid,
@@ -1415,6 +1490,59 @@ pub(super) fn accepts(
     multi && count > 1
 }
 
+/// Extra work for very long tower strips. A west inlet crosses the
+/// prefix of the whole layout. A north inlet can start at its first
+/// consumer and share the unused part of that row with another net.
+/// Compare the two geometries after routing, including pipes and poles.
+fn tower_routes(
+    plan: &BusPlan,
+    parts: &Parts<'_>,
+    minimum: usize,
+    skeleton: &(Vec<Block>, Links),
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) -> bool {
+    let stacked = parts.options.belt_stack_size > 1;
+    let capacity = parts.ports.pump_capacity();
+    let mut routed = false;
+    for remote in [true, false] {
+        if !remote && !stacked {
+            continue;
+        }
+        let mut local = skeleton.clone();
+        banks::order(&mut local.0, &local.1, remote);
+        for e in local.1.edges.values_mut() {
+            e.near = remote && e.imports > 0.;
+        }
+        // A long pipe may need relay pumps. Try local production beside
+        // the loads, with decreasing priority for fluid consumers.
+        for depth in [3, 1, 2, 0] {
+            let mut wet = local.clone();
+            if depth > 0 {
+                banks::front(&mut wet.0, &wet.1, capacity, depth);
+            }
+            if !banks::refill(&mut wet.0, &wet.1, capacity) {
+                if !stacked || depth != 3 {
+                    break;
+                }
+                wet = local.clone();
+            }
+            let r = layout(plan, parts, 0, minimum, true, None, &wet);
+            let old = bound.get();
+            let done = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
+            consider(r);
+            if done || bound.get() < old {
+                routed = true;
+                break;
+            }
+            if remote && stacked {
+                break;
+            }
+        }
+    }
+    routed
+}
+
 pub(super) struct Search<'a> {
     pub bound: &'a std::cell::Cell<i64>,
     pub placement_trials: usize,
@@ -1486,6 +1614,12 @@ pub(super) fn search(
         Err(e) => return consider(Err(e)),
     };
     if banks::needed(&data.plan, parts) {
+        if skeleton.0.len() >= 32
+            && data.plan.branches.iter().any(|b| b.beacon.is_some())
+            && tower_routes(&data.plan, parts, minimum, &skeleton, bound, consider)
+        {
+            return;
+        }
         let mut local = skeleton.clone();
         let remote = parts.options.belt_stack_size <= 1;
         banks::order(&mut local.0, &local.1, remote);

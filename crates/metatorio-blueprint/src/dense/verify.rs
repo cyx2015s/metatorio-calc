@@ -288,14 +288,33 @@ pub(super) fn audit(
                 // A vertical port must still be the outermost belt in its
                 // column and point away from the production network.
                 lane.path.len() == 1
-                    && !tiles.keys().any(|&(tx, ty)| {
-                        tx == x
-                            && if dir == Direction::North {
-                                ty < y
-                            } else {
-                                ty > y
-                            }
-                    })
+                    && if inlet
+                        && dir == Direction::North
+                        && options.include_sandbox_io
+                        && options.belt_stack_size > 1
+                    {
+                        // A stacked fixture turns south above this inlet.
+                        // Require the entire run, including its corner.
+                        let aligned = |x, y, dir| {
+                            tiles
+                                .get(&(x, y))
+                                .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == dir)
+                        };
+                        let mut start = y;
+                        while aligned(x, start - 1, Direction::South) {
+                            start -= 1;
+                        }
+                        start < y && aligned(x - 1, start, Direction::East)
+                    } else {
+                        !tiles.keys().any(|&(tx, ty)| {
+                            tx == x
+                                && if dir == Direction::North {
+                                    ty < y
+                                } else {
+                                    ty > y
+                                }
+                        })
+                    }
             }
             Some(Direction::West) if inlet => {
                 lane.path.len() == 1 && !tiles.keys().any(|&(tx, ty)| ty == y && tx > x)
@@ -440,10 +459,16 @@ pub(super) fn audit(
             } else {
                 let (limit, split) = if to.1.is_none() {
                     (
-                        ports.arm_rate_with_limit(
+                        ports.stacked_arm_rate(
                             &e.name,
                             options.tech_bonuses,
                             ports.hand_limit_for_item(item, e.override_stack_size),
+                            if unstacked || chute_items.contains(item) {
+                                1
+                            } else {
+                                options.belt_stack_size
+                            },
+                            spec.items_per_sec,
                         ),
                         false,
                     )

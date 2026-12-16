@@ -8,7 +8,7 @@
 use super::*;
 mod cuts;
 mod order;
-pub(super) use order::order;
+pub(super) use order::{front, order, refill};
 
 #[derive(Default)]
 struct Material {
@@ -28,7 +28,7 @@ pub(super) fn needed(base: &BusPlan, parts: &Parts<'_>) -> bool {
     }
     let mut produced = BTreeMap::new();
     for b in &base.branches {
-        if b.machine_count > 48 {
+        if b.beacon.is_some() || b.machine_count > 48 {
             return true;
         }
         for (key, rate) in &b.item_outputs {
@@ -170,20 +170,38 @@ pub(super) fn split(
             }
             contacts.push((key, pos, &m.boundaries));
         }
+        // Side-loading a common pickup belt can use only half of an
+        // imported belt per ingredient. Split at the contact, keeping
+        // the physical boundary at full belt capacity.
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        if b.beacon.is_some() && b.item_inputs.len() >= 2 {
+            let rate = b.item_inputs[0].1.max(b.item_inputs[1].1);
+            let mut capped = vec![0.];
+            for pair in cuts.windows(2) {
+                if (pair[1] - pair[0]) * rate > parts.speed * 0.5 + EPS {
+                    capped.push(0.5 * (pair[1] + pair[0]));
+                }
+                capped.push(pair[1]);
+            }
+            cuts = capped;
+        }
         for pair in cuts.windows(2) {
             let mid = (pair[0] + pair[1]) * 0.5;
             let fraction = pair[1] - pair[0];
             let count = (b.exact_machines * fraction - 1e-8).ceil().max(1.) as usize;
+            let count = towers::installed(b, parts, fraction, count)?;
             let fresh = b
                 .item_inputs
                 .iter()
                 .any(|(k, _)| parts.ports.spoil_ticks(k).is_some());
-            let pieces = count.div_ceil(if fresh {
+            let pieces = count.div_ceil(if b.beacon.is_some() && b.item_inputs.len() >= 4 {
+                1
+            } else if fresh {
                 32
             } else {
-                (36 / b.footprint.1 as usize).max(1)
+                let height = if b.beacon.is_some() { 21 } else { 36 };
+                (height / b.footprint.1 as usize).max(1)
             });
             let mut channels = BTreeMap::new();
             for &(key, pos, ends) in &contacts {
@@ -227,6 +245,7 @@ pub(super) fn split(
 /// spans are disjoint. A splitter or merger needs a second tile only at
 /// its tap. Reserve headroom at shared contacts, not along the whole row.
 pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
+    let packed = !sparse && blocks.iter().any(|b| b.branch.beacon.is_some());
     let mut intervals = Vec::new();
     for (k, e) in &links.edges {
         let mut touches = vec![];
@@ -274,7 +293,7 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
                 if sparse || contact.iter().any(|j| touch.contains(j)) {
                     used.insert(base + 1);
                     used.insert(base - 1);
-                } else {
+                } else if !packed {
                     if *split {
                         used.insert(base + 1);
                     }
@@ -283,11 +302,15 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
                     }
                 }
             }
-            y = (row..).find(|pos| !used.contains(pos)).unwrap();
+            y = (if packed { 0 } else { row }..)
+                .find(|pos| !used.contains(pos))
+                .unwrap();
         } else {
             row += 2;
         }
-        links.edges.get_mut(&k).unwrap().y = y;
+        let edge = links.edges.get_mut(&k).unwrap();
+        edge.y = y;
+        edge.buried = packed;
         done.push((from, to, y, contact, fork));
     }
     links.bottom = done.iter().map(|i| i.2).max().unwrap_or_default() + 2;
@@ -313,7 +336,7 @@ pub(super) fn collect_pairs(
         for (e, d) in [(upper, South), (lower, North)] {
             let start = e.from.ok_or("缺少成品")?;
             rate += e.exports.ok_or("缺少成品流量")?;
-            run(&mut a.grid, s, (start, e.y), x - 1, East)?;
+            e.carry(&mut a.grid, s, start, x - 1)?;
             belt(&mut a.grid, s, x, e.y, d)?;
         }
         run(&mut a.grid, s, (x, y), width - 1, East)?;
@@ -337,6 +360,8 @@ pub(super) fn slot(
     let b = &block.branch;
     let prev = a.plan.branches.last();
     if !links.tight
+        || b.beacon.is_some()
+        || prev.is_some_and(|p| p.beacon.is_some())
         || !b.fluid_outputs.is_empty()
         || !b.fluid_inputs.is_empty()
         || prev.is_none_or(|p| !p.fluid_outputs.is_empty() || !p.fluid_inputs.is_empty())

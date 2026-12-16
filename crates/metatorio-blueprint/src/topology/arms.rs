@@ -57,10 +57,16 @@ impl<'a> Access<'a> {
                 let entity = by_id[&id];
                 if ports.inserter_reach(&entity.name).is_some() {
                     hands.push(Hand {
-                        capacity: ports.arm_rate_with_limit(
+                        capacity: ports.stacked_arm_rate(
                             &entity.name,
                             options.tech_bonuses,
                             entity.override_stack_size,
+                            if branch.beacon.is_some() {
+                                options.belt_stack_size
+                            } else {
+                                1
+                            },
+                            options.effective_belt_spec().items_per_sec,
                         ),
                         items,
                     });
