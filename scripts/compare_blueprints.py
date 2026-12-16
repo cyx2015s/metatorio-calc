@@ -278,7 +278,11 @@ def geometry(directory, row, spec=None):
           f"{stem} 布局与报告的包围盒不符")
     plan = read(directory / (stem + ".plan.json"))
     machines, recipes = {}, defaultdict(set)
+    towers = {}
     for branch in plan["branches"]:
+        tower = branch.get("beacon")
+        if tower and (geometry := tower.get("geometry")):
+            towers[tower["beacon"], tower.get("quality") or "normal"] = geometry
         name = branch["machine"]
         machines[name] = branch["footprint"], branch["is_direct_drop"]
         recipes[name, branch["machine_quality"] or "normal", branch["recipe"]].add(stage(branch))
@@ -301,7 +305,13 @@ def geometry(directory, row, spec=None):
     occupied = 0
     for entity in bp["entities"]:
         pos = entity["position"]
-        glyph = symbol(entity, machines, transport)
+        quality = entity.get("quality") or "normal"
+        tower = towers.get((entity["name"], quality))
+        if tower:
+            label = f"{entity['name']} · {quality} · 覆盖半径 {tower['radius']} 格"
+            glyph = ("tower", label, *tower["beacon_size"], 0, tower["radius"])
+        else:
+            glyph = (*symbol(entity, machines, transport), 0)
         counts[glyph[0]] += 1
         if glyph[0] in ("belt", "split", "tunnel"):
             segments.append((glyph[0], entity))
@@ -322,7 +332,7 @@ def geometry(directory, row, spec=None):
         "counts": counts, **process_links(plan["branches"], sites),
         "taps": mixed_taps(segments, x0, y0) if row["static_verify_passed"] else [],
         "runs": belt_runs(segments, x0, y0) if row["static_verify_passed"] else None,
-        "marks": [[*glyph, points] for glyph, points in marks.items()],
+        "marks": [[*glyph[:5], points, glyph[5]] for glyph, points in marks.items()],
         "machines": row["total_machines"], "entities": row["clean_entities"],
         "poles": row["clean_poles"], "hash": row["layout_hash"], "code": encoded.decode("ascii"),
         "ports": [row.get("input_ports", "—"), row.get("output_ports", "—")],

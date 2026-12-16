@@ -229,7 +229,12 @@ impl BeaconRow {
     }
 
     pub fn automatic(&self, strategy: BeaconLayoutStrategy) -> Option<ResolvedBeaconGeometry> {
-        if self.radius <= 2 {
+        // A compact tower can occupy an otherwise free side or corner
+        // in a two-dimensional layout. Only the dense strip templates
+        // require space for both an arm and a conveyor along the strip.
+        if self.radius <= 0
+            || self.radius <= 2 && strategy != BeaconLayoutStrategy::SparseBeaconsDenseMachines
+        {
             return None;
         }
         let h = self.beacon_size.1;
@@ -408,6 +413,35 @@ mod tests {
                             .count();
                         assert_eq!(reached * if g.dual_sided { 2 } else { 1 }, g.count);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_tower_has_a_single_receiver_effect_even_at_row_ends() {
+        for height in 2..=9 {
+            let row = BeaconRow::new(height, height, (2, 2), 2, true);
+            let g = row
+                .automatic(BeaconLayoutStrategy::SparseBeaconsDenseMachines)
+                .unwrap();
+            assert_eq!(g.count, 1);
+            assert_eq!(row.for_config(1, g.share), Some(g));
+            assert!(
+                row.automatic(BeaconLayoutStrategy::DualColumnSandwich)
+                    .is_none()
+            );
+            for n in 1..=12 {
+                let towers = g.tower_rows(height, n);
+                for i in 0..n as i32 {
+                    let y = height * i;
+                    assert_eq!(
+                        towers
+                            .iter()
+                            .filter(|&&v| v - 2 < y + height && v + 4 > y)
+                            .count(),
+                        1
+                    );
                 }
             }
         }

@@ -299,7 +299,7 @@ pub(crate) fn verify_layout(
     let mut invalid_wires = Vec::new();
     if let Some((plan, layout)) = generated {
         if let Some(counter) = &layout.export_quota
-            && !counter.verify(bp, &id_to_idx, plan, layout, options)
+            && !counter.verify(bp, &id_to_idx, plan, layout, options, arm_reach)
         {
             invalid_wires.push("共享出口计数电路设置或连线异常".into());
         }

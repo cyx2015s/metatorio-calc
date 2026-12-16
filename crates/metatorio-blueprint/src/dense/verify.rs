@@ -311,16 +311,25 @@ pub(super) fn audit(
                 "dense: {item} {role} exceeds belt capacity at #{id}"
             ));
         }
+        // A single metered transfer arm is bound to its unique machine
+        // contact by ExportQuota::verify. Only belt gates require a
+        // continuous path to the corresponding boundary.
+        let on_arm = |gate: &u32| {
+            by_id
+                .get(gate)
+                .is_some_and(|e| ports.inserter_reach(&e.name).is_some())
+        };
         if inlet
             && let Some(q) = &layout.export_quota
             && q.supplies.contains(item)
-            && q.gates.get(item) != Some(&id)
+            && !q.gates.get(item).is_some_and(|g| *g == id || on_arm(g))
         {
             return Err(format!("dense: {item} input bypasses quota"));
         }
         if !inlet
             && let Some(q) = &layout.export_quota
             && let Some(&gate) = q.gates.get(item)
+            && !on_arm(&gate)
             && !(if q.diversions.contains(item) {
                 check_relief(id, lanes, by_id, &spec.splitter_name, Some(gate))
             } else {

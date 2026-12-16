@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+mod hands;
+
 const SCALE: i32 = 6_000_000;
 const INPUT_RED: u32 = 1;
 const INPUT_GREEN: u32 = 2;
@@ -102,6 +104,34 @@ pub(crate) fn supplemental_recipes(plan: &BusPlan) -> BTreeSet<&str> {
         .collect()
 }
 
+/// A direct drop can block its whole collector when any product has no
+/// relief outlet. Do not send all the surplus of an earlier stage into
+/// such a processor. In particular an imported make-up ingredient can
+/// hide this feedback loop until several buffers have filled.
+pub(crate) fn limited_recovery(plan: &BusPlan) -> BTreeSet<&str> {
+    plan.overflow_items
+        .iter()
+        .filter(|(_, surplus)| *surplus > 1e-7)
+        .filter(|(key, _)| {
+            plan.branches
+                .iter()
+                .any(|b| b.is_direct_drop && b.item_outputs.iter().any(|(k, _)| k == key))
+                && plan.branches.iter().any(|b| {
+                    b.is_direct_drop
+                        && b.item_inputs.iter().any(|(k, _)| k == key)
+                        && b.item_outputs.iter().any(|(p, _)| {
+                            !plan
+                                .overflow_items
+                                .iter()
+                                .chain(&plan.target_outputs)
+                                .any(|(k, _)| k == p)
+                        })
+                })
+        })
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
 // Trace demand backwards. Raw materials fed directly from outside do
 // not by themselves imply a shared production bottleneck.
 #[derive(Default)]
@@ -182,7 +212,12 @@ fn competing(plan: &BusPlan) -> Quotas<'_> {
     };
     let mut rates = BTreeMap::new();
     let mut diversions = BTreeSet::new();
-    for (key, rate) in &plan.target_outputs {
+    let limited = limited_recovery(plan);
+    for (key, rate) in plan.target_outputs.iter().chain(
+        plan.overflow_items
+            .iter()
+            .filter(|(k, _)| limited.contains(k.as_str())),
+    ) {
         if plan
             .branches
             .iter()
@@ -233,7 +268,7 @@ fn competing(plan: &BusPlan) -> Quotas<'_> {
             .branches
             .iter()
             .any(|b| b.item_outputs.iter().any(|(p, _)| p == key));
-        if top_up
+        if top_up && users.clone().count() == 1
             || users.peek().is_some()
                 && users.all(|b| {
                     b.item_outputs.len() > 1
@@ -272,11 +307,15 @@ pub(crate) fn place(
     release: &BTreeMap<&str, (i32, i32)>,
 ) -> Result<(), String> {
     let belt = options.effective_belt_spec();
+    let mut quotas = competing(plan);
+    let hands = hands::select(&mut quotas, plan, layout, &grid.entities, |name| {
+        ports.inserter_reach(name)
+    });
     let Quotas {
         rates,
         diversions,
         supplies,
-    } = competing(plan);
+    } = quotas;
     if rates.is_empty() {
         return Ok(());
     }
@@ -295,6 +334,23 @@ pub(crate) fn place(
     let mut gates = BTreeMap::new();
     let mut centers = vec![];
     for (&key, &rate) in &rates {
+        if let Some(&id) = hands.get(key) {
+            let e = &mut grid.entities[id as usize - 1];
+            if e.control_behavior.is_some() {
+                return Err("配额臂已有控制信号".into());
+            }
+            if !supplies.contains(key)
+                && options.belt_stack_size == 1
+                && rate < 0.2
+                && ports.arm_rate_with_limit(&e.name, options.tech_bonuses, Some(1)) >= 2. * rate
+            {
+                e.override_stack_size = Some(1);
+            }
+            e.control_behavior = Some(hands::gate(key, rate, supplies.contains(key)));
+            gates.insert(key.to_owned(), id);
+            centers.push((e.position.x.floor() as i32, e.position.y.floor() as i32));
+            continue;
+        }
         let lane = layout
             .bus_item_lanes
             .iter()
@@ -402,12 +458,15 @@ impl ExportQuota {
         plan: &BusPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
+        reach: impl Fn(&str) -> Option<i32>,
     ) -> bool {
+        let mut quotas = competing(plan);
+        let hands = hands::select(&mut quotas, plan, layout, &bp.entities, reach);
         let Quotas {
             rates,
             diversions,
             supplies,
-        } = competing(plan);
+        } = quotas;
         if rates.is_empty()
             || rates.len() > 20
             || rates.values().any(|&r| !(0.0001..=120.).contains(&r))
@@ -417,17 +476,22 @@ impl ExportQuota {
         {
             return false;
         }
-        self.verify_circuit(bp, indices, options, &rates, |key, _| {
-            layout.bus_item_lanes.iter().any(|l| {
-                l.item == *key
-                    && (if supplies.contains(key) {
-                        &plan.external_items
-                    } else {
-                        &plan.target_outputs
-                    })
-                    .iter()
-                    .any(|(k, target)| k == key && (l.rate_per_sec - target).abs() < 1e-7)
-            })
+        self.verify_circuit(bp, indices, options, &rates, &hands, |key, _| {
+            hands.contains_key(key.as_str())
+                || layout.bus_item_lanes.iter().any(|l| {
+                    l.item == *key
+                        && (if supplies.contains(key) {
+                            &plan.external_items
+                        } else if diversions.contains(key)
+                            && !plan.target_outputs.iter().any(|(k, _)| k == key)
+                        {
+                            &plan.overflow_items
+                        } else {
+                            &plan.target_outputs
+                        })
+                        .iter()
+                        .any(|(k, target)| k == key && (l.rate_per_sec - target).abs() < 1e-7)
+                })
         })
     }
     fn verify_circuit(
@@ -436,6 +500,7 @@ impl ExportQuota {
         indices: &HashMap<u32, usize>,
         options: &LayoutOptions,
         rates: &BTreeMap<&str, f64>,
+        hands: &BTreeMap<&str, u32>,
         valid: impl Fn(&String, &BlueprintEntity) -> bool,
     ) -> bool {
         let entity = |id: u32| indices.get(&id).and_then(|&i| bp.entities.get(i));
@@ -460,10 +525,18 @@ impl ExportQuota {
             let Some(e) = entity(id) else {
                 return false;
             };
-            if e.name != options.effective_belt_spec().belt_name
-                || e.control_behavior != Some(gate(key, rate))
-                || !valid(key, e)
-            {
+            let expected = if let Some(arm) = hands.get(key.as_str()) {
+                if *arm != id {
+                    return false;
+                }
+                hands::gate(key, rate, self.supplies.contains(key))
+            } else {
+                if e.name != options.effective_belt_spec().belt_name {
+                    return false;
+                }
+                gate(key, rate)
+            };
+            if e.control_behavior != Some(expected) || !valid(key, e) {
                 return false;
             }
         }
@@ -775,6 +848,7 @@ impl BankQuota {
             indices,
             options,
             &BTreeMap::from([(item, rate)]),
+            &BTreeMap::new(),
             |_, e| {
                 if let Some(id) = self.splitter {
                     let x = e.position.x.floor() as i32;

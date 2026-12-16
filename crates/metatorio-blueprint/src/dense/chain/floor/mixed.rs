@@ -97,6 +97,11 @@ impl Stream {
                     || (net.spill && demand > 4.*net.export)
                     || demand > 1.5
                     || net.sinks.len() > 2
+                    // Several consumers cannot share the few pickups
+                    // available during a burst on a moving collector.
+                    || net.sinks.len() > 1 && net.sources.iter().any(|p| {
+                        units[p.machine].item_inputs.iter().any(|(_,v)| p.rate > *v + EPS)
+                    })
                 {
                     stage.peel.push(i);
                 } else {

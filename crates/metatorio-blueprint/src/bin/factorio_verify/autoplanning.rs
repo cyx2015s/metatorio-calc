@@ -24,9 +24,63 @@ pub(super) struct Suite {
 #[serde(deny_unknown_fields)]
 struct Demand {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beacon: Option<Tower>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     se_orbit: bool,
     targets: BTreeMap<String, f64>,
+}
+
+/// Offer the planner a fully populated, normal-quality tower. The
+/// resulting solution records actual coverage, including omitted towers.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Tower {
+    name: String,
+    module: String,
+    strategy: super::BeaconLayoutStrategy,
+}
+
+impl Tower {
+    fn plan(&self, store: &PrototypeStore) -> Result<super::AutoBeaconPlan, String> {
+        use super::{
+            AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleConfig,
+        };
+        use metatorio_runtime::beacon_strategy::effective_beacon_module_slots;
+
+        if self.strategy == BeaconLayoutStrategy::Custom {
+            return Err("matrix towers require an automatic placement strategy".into());
+        }
+        let beacon = IdWithQuality::new(&self.name, "normal");
+        let slots = effective_beacon_module_slots(store, &beacon);
+        if slots == 0
+            || store
+                .entity(&self.name)
+                .and_then(|e| e.component::<metatorio_data::BeaconComponent>())
+                .is_none()
+        {
+            return Err(format!("unknown tower or no slots: {}", self.name));
+        }
+        if store
+            .get(PrototypeGroup::Item, &self.module)
+            .and_then(|e| e.component::<metatorio_data::ModuleComponent>())
+            .is_none()
+        {
+            return Err(format!("unknown tower module: {}", self.module));
+        }
+        Ok(AutoBeaconPlan {
+            strategy: self.strategy,
+            module_config: ModuleConfig {
+                modules: vec![],
+                beacons: vec![BeaconConfig {
+                    beacon,
+                    count: 1,
+                    share: 1.,
+                    modules: vec![(IdWithQuality::new(&self.module, "normal"), slots)],
+                }],
+            },
+        })
+    }
 }
 
 impl Suite {
@@ -87,6 +141,9 @@ impl Suite {
         for demand in &self.demands {
             let mut cfg = ScenarioConfig::default_nauvis(&demand.id, &demand.id);
             cfg.free_imports = true;
+            if let Some(tower) = &demand.beacon {
+                cfg.beacons.push(tower.plan(store)?);
+            }
             cfg.plan_without_planet = self.plan_without_planet && demand.se_orbit;
             cfg.external_items = self.free_items.iter().map(String::as_str).collect();
             cfg.external_fluids = self

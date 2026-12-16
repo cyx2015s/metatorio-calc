@@ -633,7 +633,8 @@ pub fn attach_with_sources(
     // 1. Sandbox Power Interface (`electric-energy-interface` guaranteed powered & wired to grid!).
     if options.include_sandbox_io && !poles.is_empty() {
         let mut eei_placed = false;
-        let reach_i = pole_supply_radius.floor() as i32;
+        let reach = options.supply_distance() + 1.0;
+        let reach_i = reach.ceil() as i32 + pole_footprint.0.max(pole_footprint.1) / 2;
         // First pass: place 2x2 EEI directly inside the supply area of an existing pole.
         'pole_scan: for &(_pid, px, py, ptx, pty) in &poles {
             for dy in -reach_i..=reach_i {
@@ -642,8 +643,8 @@ pub fn attach_with_sources(
                     let ey = pty + dy;
                     let ecx = ex as f64 + 1.0;
                     let ecy = ey as f64 + 1.0;
-                    if (ecx - px).abs() <= pole_supply_radius + 0.4
-                        && (ecy - py).abs() <= pole_supply_radius + 0.4
+                    if (ecx - px).abs() < reach
+                        && (ecy - py).abs() < reach
                         && push_ent(
                             bp,
                             &mut occupied,
@@ -665,8 +666,15 @@ pub fn attach_with_sources(
         }
         // Fallback: place EEI in clear space on the far West edge and bridge a pole chain into the grid.
         if !eei_placed {
-            let ex = report.bounding_box.0 - 5;
-            let ey = poles[0].4 - 1;
+            // Reserve BOTH rectangles beyond the feeders. A source chest
+            // can already occupy the tile immediately beside the interface.
+            let (_, _, _, _, ey) = *poles.iter().min_by_key(|p| p.3).unwrap();
+            let west = occupied
+                .iter()
+                .map(|p| p.0)
+                .min()
+                .unwrap_or(report.bounding_box.0);
+            let ex = west - pole_footprint.0 - 2;
             if push_ent(
                 bp,
                 &mut occupied,

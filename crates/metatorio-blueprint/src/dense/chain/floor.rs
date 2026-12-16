@@ -7,6 +7,7 @@ use super::*;
 use std::cell::Cell;
 
 mod beacon;
+mod cover;
 mod items;
 mod mixed;
 mod paired;
@@ -285,6 +286,7 @@ impl<'a> Problem<'a> {
         }
         let unstacked = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
         let supplementary = crate::layout::quota::supplemental_recipes(base);
+        let limited = crate::layout::quota::limited_recovery(base);
         for (&key, net) in &mut nets {
             net.key = key;
             // A target that lands on a mixed belt can never be throttled
@@ -292,7 +294,7 @@ impl<'a> Problem<'a> {
             net.divert = net.export > EPS
                 && !net.sinks.is_empty()
                 && net.sources.iter().any(|p| units[p.machine].is_direct_drop)
-                && base.target_outputs.iter().any(|(k, _)| k == key);
+                && (limited.contains(key) || base.target_outputs.iter().any(|(k, _)| k == key));
             net.spill |= net.divert;
             // A dedicated chute with no outlet must never back up a
             // common conveyor. In particular its own consumer may be
@@ -435,6 +437,11 @@ pub(super) fn search(
         .iter()
         .any(|u| u.item_inputs.len() + u.item_outputs.len() >= 5);
     let beaconed = problem.units.iter().any(|u| u.beacon.is_some());
+    let sparse = beaconed
+        && problem
+            .units
+            .iter()
+            .all(|u| u.beacon.as_ref().is_none_or(|b| b.count_per_machine == 1));
     let mut rng = placement::Random::new();
     let mut pressure = vec![0i32; problem.nets.len() + 1];
     let mut wins = 0;
@@ -445,7 +452,20 @@ pub(super) fn search(
         // after routing. Keep tight proposals in the mix for handoffs.
         let expand =
             (problem.stream.is_some() || crowded) && wins == 0 && trial > 80 && trial % 4 == 0;
-        let shape = if beaconed {
+        let shape = if sparse && trial % 5 != 4 {
+            let mut shape = if grouped {
+                placement::grouped(&problem, &mut rng, trial, trial % 7 == 0)
+            } else {
+                placement::sample(&problem, &mut rng, trial, trial % 7 == 0)
+            };
+            if shape.area() > bound.get()
+                || shape.area() > 8000
+                || !cover::fit(&problem, &mut shape, &mut rng)
+            {
+                continue;
+            }
+            shape
+        } else if beaconed {
             let Some(shape) = beacon::sample(&problem, &mut rng, trial) else {
                 continue;
             };

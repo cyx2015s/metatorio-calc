@@ -267,7 +267,8 @@ impl Assembly {
                 .unwrap_or((0, 0, width - 1, height - 1));
         blueprint.entities = grid.entities;
         let count = blueprint.entities.len();
-        power::power(&mut blueprint, options, &machines)?;
+        let access = power::approaches(&report, &plan);
+        power::power(&mut blueprint, options, &machines, &access)?;
         report.total_poles = blueprint.entities.len() - count;
         report.total_wires = blueprint.wires.len();
         report.total_machines = machines.len() - report.total_beacons;

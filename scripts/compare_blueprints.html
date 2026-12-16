@@ -105,6 +105,9 @@ code { font-size:12px }
   .stats { padding:8px }
   #cases em { display:none }
 }
+.field { opacity:0; fill:#e2baff; stroke:#d8aaff; stroke-width:.12; stroke-dasharray:.32 .16; pointer-events:none }
+.coverage .field { opacity:1; fill-opacity:.08 }
+.tower:hover .field { opacity:1; stroke:white; fill-opacity:.27 }
 </style>
 </head>
 <body>
@@ -124,6 +127,7 @@ code { font-size:12px }
       <button id="routes" aria-pressed="false" title="高亮连续同向直带，含地下跨距">长直带</button>
       <button id="taps" hidden aria-pressed="false" title="查看混带上优先取料并回并溢流的三个分流器">混带取料</button>
       <button id="focus" hidden>放大二次回收</button>
+      <label id="towerControls" hidden><input type="checkbox" id="coverage">信标覆盖</label>
       <label><input id="lock" type="checkbox" checked>同一比例</label>
       <button id="zout" aria-label="缩小两张图">−</button>
       <button id="zin" aria-label="放大两张图">＋</button>
@@ -191,9 +195,9 @@ const nameOf = key => group.keys.length===2 && key==="dense" ? "紧排" : engine
 const colorOf = key => key==="dense" ? "good" : key;
 const caption = (key,suffix="") => `<span class="${colorOf(key)}">${nameOf(key)}${suffix}</span>`;
 const colors = {machine:"#54cdbb", belt:"#849bb0", tunnel:"#c1d3e2", split:"#ffbd61", arm:"#fa846f",
-  fluid:"#5caeff", pole:"#d9e879", logic:"#c5a2ff", other:"#e2e6ef"};
+  fluid:"#5caeff", pole:"#d9e879", logic:"#80d7ff", tower:"#ce9bff", other:"#e2e6ef"};
 const labels = {machine:"生产机器", belt:"传送带", tunnel:"地下带", split:"分流器", arm:"机械臂", fluid:"流体",
-  pole:"电力", logic:"电路 / 信标"};
+  pole:"电力", logic:"电路", tower:"信标"};
 $("legend").innerHTML = Object.keys(labels).map(k => `<span><i style="background:${colors[k]}"></i>${labels[k]}</span>`).join("")
   + '<span class="small">拖动平移 · 聚焦后滚轮缩放 · 悬停查看设备</span>';
 const live = () => !group.options.skip_factorio;
@@ -247,15 +251,26 @@ function symbol([kind,label,w,h,d]) {
   if(kind==="arm") shape += '<path d="M0 -.34V.13 M-.22 -.12 0 -.34 .22 -.12" stroke="#512527" stroke-width=".13" fill="none"/><circle cy=".18" r=".17" fill="#512527"/>';
   if(kind==="fluid") shape += '<circle r=".27" fill="#205b89"/>';
   if(kind==="pole") shape += '<path d="M-.31 0H.31 M0 -.31V.31" stroke="#414d21" stroke-width=".15"/>';
+  if(kind==="tower") shape=box(.045,.25,colors.tower)+box(.21,.22,"#704488")
+    +`<circle r="${Math.min(w,h)*.25}" stroke="#efdcff" stroke-width=".12" fill="none"/><circle r=".23" fill="#efdcff"/>`;
   if(kind==="machine") shape = box(.045,.2,colors.machine)+box(.18,.12,"#257a75")
     +`<circle r="${Math.min(w,h)*.23}" stroke="#87e3cd" stroke-width=".115" fill="none"/><circle r=".18" fill="#87e3cd"/>`;
   return `<g transform="rotate(${d*22.5})">${shape}</g>`;
 }
 function diagram(key,p) {
-  let defs="",body="";
+  let defs="",body="",fields="";
   p.marks.forEach((glyph,i) => {
     const id=key+"_"+i, points=glyph[5];
     defs+=`<g id="${id}">${symbol(glyph)}</g>`;
+    if (glyph[0]==="tower") {
+      const w=glyph[2]+2*glyph[6], h=glyph[3]+2*glyph[6];
+      for(let j=0;j<points.length;j+=2){
+        const x=points[j]/2,y=points[j+1]/2;
+        fields+=`<g class="tower"><title>${esc(glyph[1])}</title><use href="#${id}" x="${x}" y="${y}"/>
+          <rect class="field" x="${x-w/2}" y="${y-h/2}" width="${w}" height="${h}"/></g>`;
+      }
+      return;
+    }
     body+=`<g><title>${esc(glyph[1])}</title>`;
     for(let j=0;j<points.length;j+=2) body+=`<use href="#${id}" x="${points[j]/2}" y="${points[j+1]/2}"/>`;
     body+="</g>";
@@ -263,7 +278,7 @@ function diagram(key,p) {
   return `<svg tabindex="0" aria-label="生产布局 ${p.w} 乘 ${p.h} 格" viewBox="0 0 ${p.w} ${p.h}" preserveAspectRatio="xMidYMid meet">
     <defs>${defs}<pattern id="grid${key}" width="1" height="1" patternUnits="userSpaceOnUse">
     <rect width="1" height="1" fill="#1a3242"/><path d="M1 0H0V1" fill="none" stroke="#2e4a5c" stroke-width=".04"/></pattern></defs>
-    <rect width="${p.w}" height="${p.h}" fill="url(#grid${key})" stroke="#7a98a8" stroke-width="1" vector-effect="non-scaling-stroke"/>${body}</svg>`;
+    <rect width="${p.w}" height="${p.h}" fill="url(#grid${key})" stroke="#7a98a8" stroke-width="1" vector-effect="non-scaling-stroke"/>${body}${fields}</svg>`;
 }
 // A common viewBox keeps one game tile exactly the same size in both panels.
 const cameras = new Map();
@@ -327,7 +342,7 @@ function panel(slot,key,r) {
   $(slot).innerHTML=`<div class="row"><div><h3>${caption(key)}</h3>${mark(r)}${p?'<button class="copy" title="复制不含沙盒的正式蓝图">复制蓝图</button>':""}</div>
     ${p?`<div><small>${p.w} × ${p.h}</small><span class="area">${p.area.toLocaleString()} 格</span></div>`:""}</div>
     <div class="canvas">${p?diagram(key,p):"本次运行未生成可展示的蓝图"}</div>
-    ${p?'<div class="stats">'+stat("计划带",p.belts.join(" / "))+stat("接口",p.ports.join(" 入 ")+" 出")+stat("机器",p.machines)+stat("机器占地率",pct(p.occupied/p.area))+stat("实体",p.entities)+stat("电杆",p.poles)+'</div>':""}
+    ${p?'<div class="stats">'+stat("计划带",p.belts.join(" / "))+stat("接口",p.ports.join(" 入 ")+" 出")+stat("机器",p.machines)+stat("机器占地率",pct(p.occupied/p.area))+(p.counts.tower?stat("信标",p.counts.tower):"")+stat("实体",p.entities)+stat("电杆",p.poles)+'</div>':""}
     ${r.reason.length?'<div class="error">'+r.reason.map(esc).join("<br>")+'</div>':""}`;
   if(!p)return;
   const copy=$(slot).querySelector(".copy");
@@ -351,7 +366,9 @@ function panel(slot,key,r) {
 }
 let activeFocus="";
 const linkId = ([dest,kind,key])=>JSON.stringify([dest,kind,key]);
+$("coverage").onchange=()=>document.body.classList.toggle("coverage",$("coverage").checked);
 function processOptions(panels, keepFocus) {
+  $("towerControls").hidden=!panels.some(p=>p?.counts.tower);
   const options=new Map();
   for(const link of panels.flatMap(p=>p?.links||[]))options.set(linkId(link),link);
   const select=$("process");

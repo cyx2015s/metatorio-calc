@@ -209,12 +209,60 @@ fn cover(
     }
 }
 
+/// Utility poles must not obstruct a terminal, even when the pole
+/// search extends the production envelope by a strip above or below.
+/// Block the complete approach so external equipment can be attached.
+pub(super) fn approaches(report: &crate::LayoutReport, plan: &crate::BusPlan) -> Vec<Rect> {
+    use crate::schema::Direction;
+    let ports = report.terminals(plan);
+    let mut reserved = Vec::new();
+    let mut protect = |(x, y): (i32, i32), dir: Direction| {
+        let (dx, dy) = dir.delta();
+        reserved.push((
+            x + dx.min(3 * dx),
+            y + dy.min(3 * dy),
+            1 + 2 * dx.abs(),
+            1 + 2 * dy.abs(),
+        ));
+    };
+    for (lane, t) in report.bus_item_lanes.iter().zip(ports.items) {
+        let Some(d) = Direction::from_u8(lane.direction) else {
+            continue;
+        };
+        if t.input.is_some() {
+            protect(
+                lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
+                d.opposite(),
+            );
+        }
+        if t.output.is_some() {
+            protect(lane.path.last().copied().unwrap_or((lane.x_end, lane.y)), d);
+        }
+    }
+    for (lane, t) in report.bus_fluid_lanes.iter().zip(ports.fluids) {
+        if t.input.is_some() {
+            protect(
+                lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
+                lane.inlet_side.unwrap_or(Direction::West),
+            );
+        }
+        if t.output.is_some() {
+            protect(
+                lane.path.last().copied().unwrap_or((lane.x_end, lane.y)),
+                lane.outward(),
+            );
+        }
+    }
+    reserved
+}
+
 /// Machines have explicit footprints. Account for multi-tile logistics
 /// entities before searching for free pole positions.
 pub(super) fn power(
     bp: &mut Blueprint,
     options: &LayoutOptions,
     machines: &[(u32, i32, i32)],
+    access: &[Rect],
 ) -> Result<(), String> {
     let sizes: HashMap<_, _> = machines.iter().map(|&(id, w, h)| (id, (w, h))).collect();
     let mut obstacles = Vec::with_capacity(bp.entities.len());
@@ -224,11 +272,14 @@ pub(super) fn power(
     for e in &bp.entities {
         first = first.max(e.entity_number + 1);
         let size = sizes.get(&e.entity_number);
-        let control = matches!(e.name.as_str(), "pump" | "arithmetic-combinator" | "decider-combinator");
+        let control = matches!(
+            e.name.as_str(),
+            "pump" | "arithmetic-combinator" | "decider-combinator"
+        );
         let shape = if control {
             crate::verify::entity_size(e)
         } else if e.name == splitter {
-            if matches!(e.direction,Some(4|12)) {
+            if matches!(e.direction, Some(4 | 12)) {
                 (1, 2)
             } else {
                 (2, 1)
@@ -255,6 +306,7 @@ pub(super) fn power(
     let width = obstacles.iter().map(|r| r.0 + r.2).max().unwrap() - left;
     let height = obstacles.iter().map(|r| r.1 + r.3).max().unwrap() - top;
     let (pw, ph) = options.pole_size();
+    obstacles.extend_from_slice(access);
     // Only try boundary strips after exhausting the original envelope.
     // Commit no entities until a fully connected solution exists.
     for extra in 0..=2 * ph {
@@ -324,7 +376,7 @@ mod tests {
             }
         }
         let before = bp.entities.len();
-        power(&mut bp, &options, &machines).unwrap();
+        power(&mut bp, &options, &machines, &[]).unwrap();
         let poles = &bp.entities[before..];
         // Each side needs 5 poles. Any reachable free site can serve at
         // most 2 arms on that side and cannot reach the far side.
@@ -352,7 +404,7 @@ mod tests {
         let mut bp = Blueprint::new("power", None, vec![]);
         bp.entities
             .push(BlueprintEntity::new(1, "assembling-machine-3", 1.5, 1.5));
-        power(&mut bp, &options, &[(1, 3, 3)]).unwrap();
+        power(&mut bp, &options, &[(1, 3, 3)], &[]).unwrap();
         assert_eq!(bp.entities.len(), 2);
         let p = bp.entities[1].position;
         assert!(p.x == 1. || p.x == 2.);
@@ -432,7 +484,7 @@ mod tests {
         bp.entities
             .push(BlueprintEntity::new(8, "assembling-machine-3", 1.5, 1.5));
         let saved = bp.clone();
-        assert!(power(&mut bp, &options, &[(8, 3, 3)]).is_err());
+        assert!(power(&mut bp, &options, &[(8, 3, 3)], &[]).is_err());
         assert_eq!(bp, saved);
     }
 }

@@ -2022,6 +2022,93 @@ fn one_shared_counter_requires_each_pulse_path_and_isolated_feedback() {
 }
 
 #[test]
+fn one_sparse_beacon_serves_five_distinct_operations_in_a_powered_sandbox() {
+    let (store, ports) = data();
+    let (mut bp, mut options) = demand_with_trials(
+        "tower",
+        "vt03_lab",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    assert_eq!(bp.layout_report.total_machines, 5);
+    assert_eq!(bp.layout_report.total_beacons, 1);
+    assert!(bp.plan.branches.iter().all(|b| {
+        b.beacon
+            .as_ref()
+            .is_some_and(|bc| bc.count_per_machine == 1)
+    }));
+    let mut broken = bp.blueprint.clone();
+    broken.entities.retain(|e| e.name != "beacon");
+    let result = metatorio_blueprint::verify_generated(
+        &broken,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
+    );
+    assert_eq!(result.beacon_count_mismatches.len(), 5);
+
+    let catalog = LogisticsCatalog::from_store(store, ports, None);
+    options.include_sandbox_io = true;
+    metatorio_blueprint::sandbox_io::attach_port_helpers(
+        &mut bp.blueprint,
+        &mut bp.layout_report,
+        &bp.plan,
+        store,
+        Some(&catalog),
+        &options,
+    );
+    let result = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
+    );
+    assert!(result.unpowered_entities.is_empty());
+    assert!(result.passed);
+}
+
+#[test]
+fn slow_batch_pulses_are_bound_to_the_unique_arm_and_secondary_drop() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    let (store, ports) = data();
+    for (slug, key, arm) in [
+        ("vn04_track", "rail-ramp", true),
+        ("vn23_em", "low-density-structure", false),
+    ] {
+        let (bp, options) = demand_with_trials("network", slug, TRIALS);
+        let q = bp.layout_report.export_quota.as_ref().unwrap();
+        assert_eq!(q.diversions.contains(key), !arm);
+        let mut edited = bp.blueprint.clone();
+        let e = edited
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == q.gates[key])
+            .unwrap();
+        assert_eq!(
+            e.name == options.inserter_name || e.name == options.long_inserter_name,
+            arm
+        );
+        if arm {
+            e.control_behavior.as_mut().unwrap()["circuit_hand_read_mode"] = serde_json::json!(1);
+        } else {
+            e.control_behavior = None;
+        }
+        let check = metatorio_blueprint::verify_generated(
+            &edited,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
+        );
+        assert!(!check.passed && !check.invalid_wires.is_empty(), "{slug}");
+    }
+}
+
+#[test]
 fn mixed_target_rations_its_consumer_without_stopping_the_collector() {
     let (store, ports) = data();
     let (bp, options) = demand_with_trials(
