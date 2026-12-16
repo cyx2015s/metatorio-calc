@@ -216,9 +216,10 @@ impl<'a> Problem<'a> {
     fn new(base: &'a BusPlan, parts: &'a Parts<'a>) -> Option<Self> {
         let mut nets = BTreeMap::<&str, Net>::new();
         let mut units = vec![];
-        if !base.terrain_demand_fluids.is_empty()
-            || !base.overflow_fluids.is_empty()
-            || !base.cold_start_loops.is_empty()
+        if base
+            .cold_start_loops
+            .iter()
+            .any(|c| c.seeds.is_empty() || !c.loop_items.is_empty())
         {
             return None;
         }
@@ -280,6 +281,9 @@ impl<'a> Problem<'a> {
             .chain(&base.overflow_items)
             .chain(&base.terrain_demand_items)
         {
+            if key.starts_with("fluid:") {
+                continue;
+            }
             let net = nets.get_mut(key.as_str())?;
             if *v < 0. || !v.is_finite() {
                 return None;

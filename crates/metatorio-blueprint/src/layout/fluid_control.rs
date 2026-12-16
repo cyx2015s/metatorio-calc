@@ -1,6 +1,6 @@
 //! Protect a shared fluid from a fast conversion with a long output
 //! pipeline. The reader is on the actual recipe port, after compaction.
-//! Each red network contains one pipe and either a converter or an inlet pump.
+//! Each red network contains one pipe and either a converter or a boundary pump.
 use super::intakes::Intakes;
 use crate::{
     Blueprint, BusPlan, FluidPortKind, FluidPortRegistry, LayoutOptions, LayoutReport,
@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FluidControl {
-    /// For a controlled inlet this is the first producer of the same fluid.
+    /// For a controlled pump this is the first producer of the same fluid.
     pub branch: usize,
     pub gate: u32,
     pub reader: u32,
@@ -83,7 +83,22 @@ pub(crate) fn local_source(plan: &BusPlan, fluid: &str) -> Option<usize> {
     })
 }
 
-fn inlet(
+/// Pure exports need a pipe only. For a co-product with local demand,
+/// retain a buffer on the production side before feeding the outlet.
+/// For a local by-product with imports, admit only the missing supply.
+pub(crate) fn terminal_direction(plan: &BusPlan, fluid: &str, rate: f64) -> Option<Direction> {
+    local_source(plan, fluid)?;
+    if rate.is_sign_negative() {
+        plan.branches
+            .iter()
+            .any(|b| b.fluid_inputs.iter().any(|(k, r)| k == fluid && *r > 1e-7))
+            .then_some(Direction::West)
+    } else {
+        Some(Direction::East)
+    }
+}
+
+fn terminal_pump(
     bp: &Blueprint,
     report: &LayoutReport,
     plan: &BusPlan,
@@ -91,47 +106,59 @@ fn inlet(
     fluid: &str,
 ) -> Option<(usize, usize, FluidControl)> {
     let branch = local_source(plan, fluid)?;
-    let (_, rate) = plan.external_fluids.iter().find(|(k, _)| k == fluid)?;
+    let lane = report.bus_fluid_lanes.iter().find(|l| l.fluid == fluid)?;
+    let rate = if lane.is_overflow {
+        -lane.rate_per_sec
+    } else {
+        lane.rate_per_sec
+    };
+    let direction = terminal_direction(plan, fluid, rate)?;
     let (reach, volume) = ports.pipe_sensor?;
-    if reach.min(ports.pump_wire_reach?) < 1.5 || *rate > ports.available_pump_capacity()? {
+    if reach.min(ports.pump_wire_reach?) < 1.5 || rate.abs() > ports.available_pump_capacity()? {
         return None;
     }
-    let lane = report.bus_fluid_lanes.iter().find(|l| l.fluid == fluid)?;
     let &(x, y) = lane.path.first()?;
     let gate = bp.entities.iter().position(|e| {
         e.name == "pump"
-            && dir(e) == Direction::East
+            && dir(e) == direction
             && e.position.x == f64::from(x) + 1.
             && e.position.y == f64::from(y) + 0.5
     })?;
     let reader = bp.entities.iter().position(|e| {
         e.name == "pipe" && e.position.x == f64::from(x) + 2.5 && e.position.y == f64::from(y) + 0.5
     })?;
-    // The reader reports the entire downstream segment. A single pipe of
-    // stock is enough to prime it without filling all storage from outside.
+    // The reader reports the entire segment inside the factory. For an
+    // outlet leave a threshold attainable even with just one pipe.
     let control = FluidControl {
         branch,
         gate: bp.entities[gate].entity_number,
         reader: bp.entities[reader].entity_number,
         fluid: fluid.into(),
-        limit: volume.floor() as u32,
-        reserve_input: false,
+        limit: if rate.is_sign_negative() {
+            (volume * 0.8).floor()
+        } else {
+            volume.floor()
+        } as u32,
+        reserve_input: rate.is_sign_negative(),
     };
     Some((gate, reader, control))
 }
 
-pub(crate) fn attach_imports(
+pub(crate) fn attach_terminals(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
     plan: &BusPlan,
     ports: &FluidPortRegistry,
 ) -> Result<(), String> {
-    for (fluid, _) in &plan.external_fluids {
-        if local_source(plan, fluid).is_none() {
+    for (fluid, rate) in plan.fluid_terminals() {
+        if terminal_direction(plan, &fluid, rate).is_none() {
             continue;
         }
-        let (gate, reader, control) = inlet(bp, report, plan, ports, fluid)
-            .ok_or_else(|| format!("{fluid} 混合供给缺少可控入口泵或出口管道"))?;
+        let (gate, reader, control) = terminal_pump(bp, report, plan, ports, &fluid)
+            .ok_or_else(|| format!("{fluid} 共用管网缺少可控边界泵或读数管道"))?;
+        if bp.entities[reader].control_behavior.is_some() {
+            return Err(format!("{fluid} 边界泵读数管道已占用"));
+        }
         bp.entities[reader].control_behavior = Some(sensor());
         bp.entities[gate].control_behavior = Some(control.condition());
         bp.wires.push([control.gate, RED, control.reader, RED]);
@@ -154,6 +181,12 @@ pub(crate) fn competing<'a>(plan: &'a BusPlan, b: &'a BranchSpec) -> Option<&'a 
     for (input, _) in &b.fluid_inputs {
         if input == output || plan.external_fluids.iter().any(|(k, _)| k == input) {
             continue;
+        }
+        if plan.branches.iter().any(|source| {
+            source.fluid_outputs.iter().any(|(k, _)| k == input)
+                && source.fluid_inputs.iter().any(|(k, _)| k == input)
+        }) {
+            return Some(input);
         }
         let coupled = plan.branches.iter().any(|source| {
             source.fluid_outputs.iter().any(|(k, _)| k == input)
@@ -181,7 +214,12 @@ pub(crate) fn reserve<'a>(
     ports: &FluidPortRegistry,
 ) -> Option<&'a str> {
     ports.pipe_sensor?;
-    if !plan.cold_start_loops.is_empty() || !ports.recipe_fluid_catalysts(&b.recipe).is_empty() {
+    if plan
+        .cold_start_loops
+        .iter()
+        .any(|c| !c.loop_items.is_empty())
+        || !ports.recipe_fluid_catalysts(&b.recipe).is_empty()
+    {
         return None;
     }
     let key = competing(plan, b)?;
@@ -271,7 +309,12 @@ pub(crate) fn attach(
     let Some((_, volume)) = ports.pipe_sensor else {
         return;
     };
-    if !plan.cold_start_loops.is_empty() || (!report.dense && plan.bus_fluids.is_empty()) {
+    if plan
+        .cold_start_loops
+        .iter()
+        .any(|c| !c.loop_items.is_empty())
+        || (!report.dense && plan.bus_fluids.is_empty())
+    {
         return;
     }
     let intakes = Intakes::new(plan, ports.available_pump_capacity());
@@ -348,7 +391,7 @@ pub(crate) fn verify(
     indices: &HashMap<u32, usize>,
     errors: &mut Vec<String>,
 ) {
-    let mut imports = HashMap::new();
+    let mut pumps = HashMap::new();
     if report.dense {
         for branch in &plan.branches {
             let Some(fluid) = reserve(plan, branch, ports) else {
@@ -370,18 +413,18 @@ pub(crate) fn verify(
                 ));
             }
         }
-        for (fluid, _) in &plan.external_fluids {
-            if local_source(plan, fluid).is_none() {
+        for (fluid, rate) in plan.fluid_terminals() {
+            if terminal_direction(plan, &fluid, rate).is_none() {
                 continue;
             }
-            if let Some((_, _, expected)) = inlet(bp, report, plan, ports, fluid) {
-                imports.insert(expected.gate, expected);
+            if let Some((_, _, expected)) = terminal_pump(bp, report, plan, ports, &fluid) {
+                pumps.insert(expected.gate, expected);
             } else {
-                errors.push(format!("{fluid} 混合供给缺少入口泵控制"));
+                errors.push(format!("{fluid} 共用管网缺少边界泵控制"));
             }
         }
     }
-    if report.fluid_controls.is_empty() && imports.is_empty() {
+    if report.fluid_controls.is_empty() && pumps.is_empty() {
         return;
     }
     let geometry = Geometry::new(plan, options);
@@ -391,7 +434,7 @@ pub(crate) fn verify(
             let gate = get(c.gate)?;
             let pipe = get(c.reader)?;
             let located = if gate.name == "pump" {
-                imports.remove(&c.gate).as_ref() == Some(c)
+                pumps.remove(&c.gate).as_ref() == Some(c)
             } else {
                 let b = plan.branches.get(c.branch)?;
                 let row = report.branch_layouts.get(c.branch)?;
@@ -423,7 +466,7 @@ pub(crate) fn verify(
             ));
         }
     }
-    for import in imports.values() {
-        errors.push(format!("{} 混合供给缺少入口泵控制", import.fluid));
+    for pump in pumps.values() {
+        errors.push(format!("{} 共用管网缺少边界泵控制", pump.fluid));
     }
 }

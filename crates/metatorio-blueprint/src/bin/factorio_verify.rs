@@ -49,6 +49,7 @@ struct ScenarioConfig<'a> {
     targets: Vec<(&'a str, f64)>,
     external_items: Vec<&'a str>,
     external_fluids: Vec<(&'a str, [i32; 2])>,
+    target_temperatures: BTreeMap<&'a str, [i32; 2]>,
     external_entities: Vec<&'a str>,
     /// A demand matrix starts from free electricity, heat and declared imports.
     free_imports: bool,
@@ -77,6 +78,7 @@ impl<'a> ScenarioConfig<'a> {
             targets: Vec::new(),
             external_items: Vec::new(),
             external_fluids: Vec::new(),
+            target_temperatures: BTreeMap::new(),
             external_entities: Vec::new(),
             free_imports: false,
             electricity_penalty: 0.,
@@ -818,7 +820,14 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         .enumerate()
         .map(|(i, (item, amount))| FlowTarget {
             id: TargetId((i + 1) as u64),
-            flow: DualVar::Item(IdWithQuality::new(*item, "normal")),
+            flow: if let Some(name) = item.strip_prefix("fluid:") {
+                DualVar::Fluid {
+                    name: name.to_string(),
+                    temperature: cfg.target_temperatures[name],
+                }
+            } else {
+                DualVar::Item(IdWithQuality::new(*item, "normal"))
+            },
             amount: *amount,
         })
         .collect();
@@ -1155,10 +1164,14 @@ struct DrainMeasurement {
     name: String,
     quality: String,
     target: bool,
-    w1: usize,
-    w2: usize,
+    w1: f64,
+    w2: f64,
     #[serde(default)]
-    sustain: usize,
+    sustain: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_temperature: Option<f64>,
     wrong_items: usize,
     #[serde(default)]
     contaminant: Option<String>,
@@ -1278,7 +1291,7 @@ struct InputSample {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DeliverySample {
     ticks: u32,
-    cumulative: BTreeMap<String, u64>,
+    cumulative: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1326,7 +1339,7 @@ struct SustainedWindows {
 struct DeliveryPeriod {
     start_active_tick: u32,
     end_active_tick: u32,
-    delivered: u64,
+    delivered: f64,
     delivered_rate: f64,
     ratio: f64,
     full_windows: u32,
@@ -1337,7 +1350,7 @@ fn sustained_windows(
     key: &str,
     expected_rate: f64,
     samples: &[DeliverySample],
-    total: u64,
+    total: f64,
     opt: &SuiteOptions,
 ) -> Result<Option<SustainedWindows>, &'static str> {
     if opt.sustain_ticks == 0 {
@@ -1351,9 +1364,9 @@ fn sustained_windows(
     }
     const HOUR: u32 = 60 * 60 * 60;
     let active_start = opt.warmup_ticks + 2 * opt.window_ticks;
-    let (mut period_start, mut period_count) = (active_start, 0);
+    let (mut period_start, mut period_count) = (active_start, 0.);
     let (mut prior_windows, mut prior_lows) = (0, 0);
-    let (mut last, mut count) = (0_u32, 0_u64);
+    let (mut last, mut count) = (0_u32, 0.);
     let mut streak = 0;
     let mut stats = SustainedWindows {
         full_windows: 0,
@@ -1371,11 +1384,11 @@ fn sustained_windows(
             .get(key)
             .ok_or("missing sustained sample")?;
         let duration = opt.window_ticks.min(opt.sustain_ticks - last);
-        if new < count || sample.ticks != last + duration {
+        if !new.is_finite() || new < count || sample.ticks != last + duration {
             return Err("invalid sustained sample");
         }
         if duration == opt.window_ticks {
-            let rate = (new - count) as f64 * 60. / f64::from(duration);
+            let rate = (new - count) * 60. / f64::from(duration);
             let ratio = rate / expected_rate;
             if !ratio.is_finite() {
                 return Err("invalid delivery ratio");
@@ -1398,7 +1411,7 @@ fn sustained_windows(
         let now = active_start + sample.ticks;
         if now / HOUR != period_start / HOUR || sample.ticks == opt.sustain_ticks {
             let delivered = new - period_count;
-            let delivered_rate = delivered as f64 * 60. / f64::from(now - period_start);
+            let delivered_rate = delivered * 60. / f64::from(now - period_start);
             let ratio = delivered_rate / expected_rate;
             if !ratio.is_finite() {
                 return Err("invalid delivery ratio");
@@ -1418,7 +1431,7 @@ fn sustained_windows(
         last = sample.ticks;
         count = new;
     }
-    if count != total {
+    if !total.is_finite() || (count - total).abs() > 1e-7 {
         return Err("sustained delivery totals disagree");
     }
     Ok((stats.full_windows > 0).then_some(stats))
@@ -1616,7 +1629,7 @@ struct PreparedCase {
     perishables: std::collections::BTreeSet<String>,
     branches: Vec<metatorio_blueprint::layout::BranchLayoutSummary>,
     crafting_machines: usize,
-    drains: Vec<sandbox_io::ItemDrain>,
+    drains: Vec<sandbox_io::SandboxDrain>,
     requested_modules: u64,
 }
 
@@ -1787,7 +1800,7 @@ fn write_factorio_mod(
         for d in &c.drains {
             data_lua.push_str(&format!(
                 "        {{ x = {}, y = {}, name = {:?}, quality = {:?}, target = {} }},\n",
-                d.x, d.y, d.item, d.quality, d.target
+                d.x, d.y, d.resource, d.quality, d.target
             ));
         }
         data_lua.push_str("      },\n");
@@ -2033,16 +2046,37 @@ fn check_measurements(
                 .filter(|m| {
                     d.x == m.x
                         && d.y == m.y
-                        && d.item == m.name
+                        && d.resource == m.name
                         && d.quality == m.quality
                         && d.target == m.target
                         && m.wrong_items == 0
+                        && match (m.min_temperature, m.max_temperature) {
+                            (Some(lo), Some(hi)) => {
+                                m.name.starts_with("fluid:")
+                                    && lo.is_finite()
+                                    && hi.is_finite()
+                                    && lo <= hi
+                                    && d.temperature.is_none_or(|[min, max]| {
+                                        lo >= f64::from(min) - 1e-3 && hi <= f64::from(max) + 1e-3
+                                    })
+                            }
+                            (None, None) => {
+                                !m.name.starts_with("fluid:") || m.first_delivery_tick.is_none()
+                            }
+                            _ => false,
+                        }
+                        && [m.w1, m.w2, m.sustain].into_iter().all(|n| {
+                            n.is_finite()
+                                && n >= 0.
+                                && (m.name.starts_with("fluid:") || n.fract() == 0.)
+                        })
                 })
                 .count()
                 == 1
         })
     {
-        reasons.push("drain identity, contents or count differs from blueprint".into());
+        reasons
+            .push("drain identity, temperature, contents or count differs from blueprint".into());
     }
     if options.diagnose {
         if case.inputs.len() != result.inputs.len()
@@ -2082,18 +2116,18 @@ fn check_measurements(
     }
     let sustain = options.sustain_ticks;
     for t in &mut result.targets {
-        let mut counts = [0_u64; 3];
+        let mut counts = [0.; 3];
         for d in result
             .drains
             .iter()
             .filter(|d| d.target && d.name == t.name && d.quality == t.quality)
         {
-            counts[0] += d.w1 as u64;
-            counts[1] += d.w2 as u64;
-            counts[2] += d.sustain as u64;
+            counts[0] += d.w1;
+            counts[1] += d.w2;
+            counts[2] += d.sustain;
         }
-        let agrees = |count: u64, ticks: u32, rate: f64, ratio: f64| {
-            let actual = count as f64 * 60.0 / f64::from(ticks);
+        let agrees = |count: f64, ticks: u32, rate: f64, ratio: f64| {
+            let actual = count * 60.0 / f64::from(ticks);
             (actual - rate).abs() <= 1e-6
                 && (ratio - actual / t.expected_rate).abs() <= 1e-6
                 && actual + 1e-9 >= t.expected_rate * options.min_ratio

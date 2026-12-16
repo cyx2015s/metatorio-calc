@@ -1,0 +1,39 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": ["iron-plate", "copper-plate", "sulfur", "se-cryonite-rod", "se-vitamelange-extract", "se-vulcanite-block", "sand", "iron-ore", "copper-ore", "se-holmium-powder", "se-beryllium-powder", "rocket-fuel", "se-methane-ice", "stone", "se-material-testing-pack", "coal", "se-specimen", "se-core-fragment-crude-oil"],
+    "free_fluids": {"water": [15,15], "lubricant": [25,25], "sulfuric-acid": [25,25], "heavy-oil": [25,25], "petroleum-gas": [25,25]},
+    "machine_preferences": ["se-space-manufactory", "se-space-decontamination-facility", "se-space-biochemical-laboratory", "se-space-particle-accelerator", "se-space-particle-collider", "se-space-radiator", "se-space-hypercooler", "se-space-plasma-generator", "se-pulveriser", "se-fuel-refinery", "oil-refinery", "chemical-plant", "electric-furnace"],
+    "plan_without_planet": true,
+    "demands": [
+      { "id": "fs01_cryonite", "targets": { "fluid:se-cryonite-slush": 2 } },
+      { "id": "fs02_vitalic", "targets": { "fluid:se-vitalic-acid": 1 } },
+      { "id": "fs03_pyroflux", "targets": { "fluid:se-pyroflux": 1 } },
+      { "id": "fs04_melt", "targets": { "fluid:se-molten-iron": 90 } },
+      { "id": "fs05_smelters", "targets": { "fluid:se-molten-iron": 140, "fluid:se-molten-copper": 100 } },
+      { "id": "fs06_holmium", "targets": { "fluid:se-molten-holmium": 25, "fluid:se-molten-beryllium": 32 } },
+      { "id": "fs07_fuel", "targets": { "fluid:se-liquid-rocket-fuel": 10 } },
+      { "id": "fs08_core_oil", "targets": { "fluid:crude-oil": 12, "se-core-fragment-omni": 0.16 } },
+      { "id": "fs09_space_water", "targets": { "fluid:se-space-water": 4 }, "se_orbit": true },
+      { "id": "fs10_gel", "targets": { "fluid:se-chemical-gel": 4 }, "se_orbit": true },
+      { "id": "fs11_methane", "targets": { "fluid:se-methane-gas": 10 }, "se_orbit": true },
+      { "id": "fs12_plasma", "targets": { "fluid:se-plasma-stream": 12 }, "se_orbit": true },
+      { "id": "fs13_ions", "targets": { "fluid:se-ion-stream": 2, "fluid:se-proton-stream": 2 }, "se_orbit": true },
+      { "id": "fs14_stream", "targets": { "fluid:se-particle-stream": 4 }, "se_orbit": true },
+      { "id": "fs15_bio", "targets": { "fluid:se-bio-sludge": 1 }, "se_orbit": true },
+      { "id": "fs16_nutrient", "targets": { "fluid:se-nutrient-gel": 1 }, "se_orbit": true },
+      { "id": "fs17_neural", "targets": { "fluid:se-neural-gel": 1 }, "se_orbit": true },
+      { "id": "fs18_hot", "targets": { "fluid:se-space-coolant-hot": 2 }, "se_orbit": true },
+      { "id": "fs19_warm", "targets": { "fluid:se-space-coolant-warm": 2 }, "se_orbit": true },
+      { "id": "fs20_cold", "targets": { "fluid:se-space-coolant-cold": 1 }, "se_orbit": true },
+      { "id": "fs21_supercooled", "targets": { "fluid:se-space-coolant-supercooled": 0.3 }, "se_orbit": true },
+      { "id": "fs22_gel_pair", "targets": { "fluid:se-nutrient-gel": 1, "fluid:se-chemical-gel": 1 }, "se_orbit": true },
+      { "id": "fs23_flux", "targets": { "fluid:se-plasma-stream": 4, "fluid:se-particle-stream": 2, "fluid:se-ion-stream": 3 }, "se_orbit": true },
+      { "id": "fs24_antimatter", "targets": { "fluid:se-antimatter-stream": 0.5 }, "se_orbit": true }
+    ]
+  }
+}

@@ -107,7 +107,13 @@ impl Suite {
                 return Err(format!("{}: missing targets", d.id));
             }
             for (item, &rate) in &d.targets {
-                if free.contains(item) || !rate.is_finite() || rate <= 0. {
+                if free.contains(item)
+                    || item
+                        .strip_prefix("fluid:")
+                        .is_some_and(|key| self.free_fluids.contains_key(key))
+                    || !rate.is_finite()
+                    || rate <= 0.
+                {
                     return Err(format!(
                         "{}: {item} must have a finite positive rate and cannot be a free input",
                         d.id
@@ -120,7 +126,11 @@ impl Suite {
 
     pub fn scenarios(&self, store: &PrototypeStore) -> Result<Vec<ScenarioConfig<'_>>, String> {
         let products = self.demands.iter().flat_map(|d| d.targets.keys());
-        for item in self.free_items.iter().chain(products) {
+        for item in self
+            .free_items
+            .iter()
+            .chain(products.filter(|k| !k.starts_with("fluid:")))
+        {
             if store.item(item).is_none() {
                 return Err(format!("unknown item in auto_plan: {item}"));
             }
@@ -141,6 +151,19 @@ impl Suite {
         for demand in &self.demands {
             let mut cfg = ScenarioConfig::default_nauvis(&demand.id, &demand.id);
             cfg.free_imports = true;
+            for name in demand
+                .targets
+                .keys()
+                .filter_map(|k| k.strip_prefix("fluid:"))
+            {
+                let fluid = store
+                    .get(PrototypeGroup::Fluid, name)
+                    .and_then(|r| r.component::<metatorio_data::FluidComponent>())
+                    .ok_or_else(|| format!("unknown fluid target in auto_plan: {name}"))?;
+                let temperature = fluid.default_temperature.round() as i32;
+                cfg.target_temperatures
+                    .insert(name, [temperature, temperature]);
+            }
             if let Some(tower) = &demand.beacon {
                 cfg.beacons.push(tower.plan(store)?);
             }
@@ -333,6 +356,126 @@ mod tests {
     }
 
     #[test]
+    fn fluid_terminals_meter_coproducts_and_cannot_import_the_target() {
+        let spec = matrix::Matrix::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/blueprint-vanilla-fluids-matrix.json"),
+        )
+        .unwrap();
+        let (store, ports) = load_store_and_ports();
+        let catalog = crate::LogisticsCatalog::from_store(&store, &ports, None);
+        let options = spec.logistics(&catalog).unwrap();
+        let scenarios = spec.auto_plan.as_ref().unwrap().scenarios(&store).unwrap();
+        for id in ["fv04_", "fv05_", "fv07_", "fv10_", "fv12_", "fv13_"] {
+            let cfg = scenarios.iter().find(|s| s.slug.starts_with(id)).unwrap();
+            let mut rt = Runtime::from_document(build_doc(cfg));
+            rt.install_context("demo".into(), store.clone());
+            let solve = solve_case(&mut rt, cfg).unwrap();
+            let project = &rt.state.document.projects[0];
+            let game = metatorio_runtime::solve::make_game_state(&store, project);
+            let mut bp = metatorio_blueprint::dense::build_with_budget(
+                &project.factories[0],
+                &solve.status,
+                &store,
+                &ports,
+                &game,
+                &options,
+                metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+            )
+            .unwrap();
+            assert!(bp.verification.passed, "{id}");
+            let ends = bp.layout_report.production_ports(&bp.plan, 0).unwrap();
+            for (key, demand) in &cfg.targets {
+                let Some(fluid) = key.strip_prefix("fluid:") else {
+                    continue;
+                };
+                let matches: Vec<_> = ends
+                    .iter()
+                    .filter(|p| p.fluid && p.resource == fluid)
+                    .collect();
+                assert_eq!(matches.len(), 1, "{id} {key}");
+                assert!(matches[0].output && matches[0].rate + 1e-6 >= *demand);
+            }
+            if id == "fv04_" {
+                // Charge the input of a self-returning refinery exactly once.
+                let seed = &bp.plan.cold_start_loops[0].seeds[0];
+                assert_eq!(seed.item, "fluid:heavy-oil");
+                assert_eq!((seed.per_machine, seed.machines), (25, 1));
+                assert!(crate::recovery::internal_seed(seed, &bp.plan));
+                assert!(
+                    !bp.plan
+                        .external_fluids
+                        .iter()
+                        .any(|(k, _)| k == "heavy-oil")
+                );
+            }
+            if id == "fv05_" {
+                assert_eq!(ends.len(), 5);
+                assert!(ends.iter().all(|e| e.fluid));
+                assert_eq!(ends.iter().filter(|e| e.output).count(), 3);
+                assert!(bp.layout_report.work_clocks.is_empty());
+            }
+            let mut sandbox = options.clone();
+            sandbox.include_sandbox_io = true;
+            let (drains, sources) = metatorio_blueprint::sandbox_io::attach_with_sources(
+                &mut bp.blueprint.clone(),
+                &mut bp.layout_report.clone(),
+                &bp.plan,
+                &store,
+                Some(&catalog),
+                &sandbox,
+            );
+            for (name, _) in &cfg.targets {
+                assert!(drains.iter().any(|d| d.target && d.resource == *name));
+                assert!(sources.iter().all(|d| d.resource != *name));
+            }
+            if matches!(id, "fv07_" | "fv10_" | "fv12_") {
+                let check =
+                    |blueprint: &metatorio_blueprint::Blueprint,
+                     layout: &metatorio_blueprint::LayoutReport| {
+                        metatorio_blueprint::verify_generated(
+                            blueprint, &options, &bp.plan, layout, &store, &ports,
+                        )
+                        .passed
+                    };
+                assert!(!bp.layout_report.work_clocks.is_empty());
+                let mut missing = bp.layout_report.clone();
+                missing.work_clocks.clear();
+                assert!(!check(&bp.blueprint, &missing));
+                let clock = &bp.layout_report.work_clocks[0];
+                let mut broken = bp.blueprint.clone();
+                broken
+                    .wires
+                    .retain(|w| w[0] != clock.clock || w[2] != clock.clock);
+                assert!(!check(&broken, &bp.layout_report));
+                if id != "fv12_" {
+                    let pump = bp
+                        .layout_report
+                        .fluid_controls
+                        .iter()
+                        .find(|c| {
+                            c.reserve_input
+                                && bp
+                                    .blueprint
+                                    .entities
+                                    .iter()
+                                    .any(|e| e.entity_number == c.gate && e.name == "pump")
+                        })
+                        .unwrap();
+                    let e = bp
+                        .blueprint
+                        .entities
+                        .iter_mut()
+                        .find(|e| e.entity_number == pump.gate)
+                        .unwrap();
+                    e.direction = Some(4);
+                    assert!(!check(&bp.blueprint, &bp.layout_report));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn invalid_demands_cannot_be_skipped_or_satisfied_by_imports() {
         for demands in [
             json!([]),
@@ -341,9 +484,10 @@ mod tests {
             json!([{"id":"a","targets":{}}]),
             json!([{"id":"a","targets":{"x":0}}]),
             json!([{"id":"a","targets":{"plate":1}}]),
+            json!([{"id":"a","targets":{"fluid:water":1}}]),
         ] {
             let suite: Suite = serde_json::from_value(json!({
-                "free_items":["plate"], "demands":demands
+                "free_items":["plate"], "free_fluids":{"water":[15,15]}, "demands":demands
             }))
             .unwrap();
             assert!(suite.validate().is_err());

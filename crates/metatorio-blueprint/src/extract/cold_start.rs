@@ -18,9 +18,14 @@ pub(crate) fn plan_seeds(
     branches: &[BranchSpec],
     store: &PrototypeStore,
 ) {
-    // A fluid loop needs an initial fill at a physical port. Do not model it
-    // by adding continuous external fluid, or promise a partial item seed.
     if !component.loop_fluids.is_empty() {
+        // Charge one working batch of each circulating fluid into each
+        // participating machine's inputs. This remains finite even when
+        // the plant also exports some of the same product.
+        if let Some(seeds) = fluid_seeds(component, branches, store) {
+            component.suggested_seed = seeds[0].item.clone();
+            component.seeds = seeds;
+        }
         return;
     }
     let members: Vec<_> = branches
@@ -127,4 +132,63 @@ pub(crate) fn plan_seeds(
         component.suggested_seed = first.item.clone();
         component.seeds = seeds;
     }
+}
+
+fn fluid_seeds(
+    component: &ColdStartLoop,
+    branches: &[BranchSpec],
+    store: &PrototypeStore,
+) -> Option<Vec<ColdStartSeed>> {
+    if !component.loop_items.is_empty() {
+        return None;
+    }
+    let mut seeds = Vec::<ColdStartSeed>::new();
+    for b in branches
+        .iter()
+        .filter(|b| component.recipes.contains(&b.recipe))
+    {
+        let recipe = store
+            .get(PrototypeGroup::Recipe, &b.recipe)?
+            .component::<RecipeComponent>()?;
+        for (key, _) in &b.fluid_inputs {
+            if !component.loop_fluids.contains(key) {
+                continue;
+            }
+            let amount: f64 = recipe
+                .ingredients
+                .iter()
+                .filter_map(|ingredient| match ingredient {
+                    Ingredient::Fluid(f) if f.name == *key => Some(f.amount),
+                    _ => None,
+                })
+                .sum();
+            // Do not round a fractional fluid charge up and thereby
+            // accidentally supply an extra batch to the outlet.
+            if !(1.0..=f64::from(u32::MAX)).contains(&amount) || amount.fract() != 0. {
+                return None;
+            }
+            let item = format!("fluid:{key}");
+            if let Some(s) = seeds.iter_mut().find(|s| {
+                s.item == item
+                    && s.recipe == b.recipe
+                    && s.recipe_quality == b.recipe_quality
+                    && s.machine == b.machine
+                    && s.machine_quality == b.machine_quality
+            }) {
+                s.machines += b.machine_count;
+            } else {
+                seeds.push(ColdStartSeed {
+                    recipe: b.recipe.clone(),
+                    recipe_quality: b.recipe_quality.clone(),
+                    machine: b.machine.clone(),
+                    machine_quality: b.machine_quality.clone(),
+                    item,
+                    fuel: false,
+                    per_machine: amount as u32,
+                    machines: b.machine_count,
+                });
+            }
+        }
+    }
+    (!seeds.is_empty()).then_some(seeds)
 }

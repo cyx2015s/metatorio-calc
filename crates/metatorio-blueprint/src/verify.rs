@@ -343,6 +343,9 @@ pub(crate) fn verify_layout(
             }
         }
         if let Some(ports) = prototypes {
+            if layout.dense && !crate::layout::duty::verify(bp, layout, plan, ports, &id_to_idx) {
+                invalid_wires.push("流体分配的机器负荷、时钟设置或连线异常".into());
+            }
             crate::layout::fluid_control::verify(
                 bp,
                 layout,

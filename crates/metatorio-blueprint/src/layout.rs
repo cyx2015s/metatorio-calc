@@ -334,6 +334,8 @@ pub struct LayoutReport {
     pub bank_quotas: Vec<quota::BankQuota>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fluid_controls: Vec<FluidControl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_clocks: Vec<duty::WorkClock>,
     /// At least one required gate or reader could not be placed for this item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmetered_inputs: Vec<String>,
@@ -366,7 +368,8 @@ pub struct BusLaneSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FluidLaneSummary {
     pub fluid: String,
-    /// External face of the first pipe. Older reports used west inlets.
+    /// External face of a single-tile terminal, or the first pipe of a run.
+    /// Older reports used west inlets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inlet_side: Option<Direction>,
     /// Centerline in the order of the original branch sequence, including any bends.
@@ -383,6 +386,11 @@ pub struct FluidLaneSummary {
 impl FluidLaneSummary {
     /// A folded outlet may face west. Follow the final non-zero segment.
     pub(crate) fn outward(&self) -> Direction {
+        if self.path.len() == 1
+            && let Some(side) = self.inlet_side
+        {
+            return side;
+        }
         let end = self.path.last().copied().unwrap_or((self.x_end, self.y));
         let from = self
             .path
@@ -432,6 +440,7 @@ impl BranchLayoutSummary {
 }
 
 mod boxes;
+pub(crate) mod duty;
 pub(crate) mod fluid_control;
 mod intakes;
 pub(crate) mod outlets;
@@ -3020,6 +3029,7 @@ fn layout_with_channels(
         export_quota: None,
         bank_quotas: Vec::new(),
         fluid_controls: Vec::new(),
+        work_clocks: Vec::new(),
         unmetered_inputs,
         unsorted_exports,
         bounding_box: (min_x, min_y, max_x, max_y),

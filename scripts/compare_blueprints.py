@@ -339,23 +339,35 @@ def geometry(directory, row, spec=None):
         "ports": [row.get("input_ports", "—"), row.get("output_ports", "—")],
         "belts": [(row.get("port_budget") or {}).get(k, "—")
                   for k in ("actual_belts", "minimum_belts")],
-    }, dict(plan["target_outputs"])
+    }, dict(plan["target_outputs"]), plan
 
 
 def item_key(item):
     return item["name"] + ("@" + item["quality"] if item["quality"] != "normal" else "")
 
 
-def materials(row, game):
+def materials(row, game, plan):
     """Include unscheduled relief drains without inventing planned flows."""
     items = {}
     for budget in (row.get("port_budget") or {}).get("items", []):
         key = ("出" if budget["output"] else "入") + budget["item"]
         items[key] = [budget["rate"], budget["actual_belts"], budget["minimum_belts"]]
+    for name, rate in plan.get("external_fluids", []):
+        items["入fluid:" + name] = [rate, None, None]
+    for field in ("target_outputs", "terrain_demand_fluids", "overflow_fluids"):
+        for name, rate in plan.get(field, []):
+            if field != "target_outputs":
+                name = "fluid:" + name
+            if name.startswith("fluid:"):
+                items.setdefault("出" + name, [0, None, None])[0] += rate
     for drain in game.get("drains", []):
         item = items.setdefault("出" + item_key(drain), [None, None, None])
         if len(item) == 3:
-            item.extend([0, 0, 0])
+            item.extend([0, 0, 0, None, None])
+        if drain.get("min_temperature") is not None:
+            lo, hi = drain["min_temperature"], drain["max_temperature"]
+            item[6] = lo if item[6] is None else min(lo, item[6])
+            item[7] = hi if item[7] is None else max(hi, item[7])
         for i, metric in enumerate(("w1", "w2", "wrong_items"), start=3):
             item[i] += drain[metric]
     return items
@@ -374,22 +386,22 @@ def result(directory, row, live, spec=None):
         reason = game.get("failure_reasons") or ["未通过实机验证或缺少实收结果"]
     if not reason:
         reason = row.get("errors", [])
-    drawing, targets = None, {}
+    drawing, targets, plan = None, {}, {}
     if row.get("layout_hash") and not row.get("skipped_cold_start"):
-        drawing, targets = geometry(directory, row, spec)
+        drawing, targets, plan = geometry(directory, row, spec)
     if not drawing and not reason:
         raise ValueError(f"{row['slug']} 缺少蓝图")
     measured, requested = {}, {}
     for item in game.get("targets", []):
         key = item_key(item)
-        measured[key] = [item["delivered_w1_rate"], item["delivered_w2_rate"]]
+        measured[key] = [item["delivered_w1_rate"], item["delivered_w2_rate"], item.get("delivered_sustain_rate")]
         requested[key] = item["expected_rate"]
     declared = (row.get("auto_plan") or {}).get("targets_per_sec", {})
     if requested and declared:
         check(same_rates(requested, declared), f"{row['slug']} 自动规划与测量目标不同")
     return {
         "plot": drawing, "reason": reason, "measured": measured,
-        "items": materials(row, game),
+        "items": materials(row, game, plan),
         "inputs": {
             entry["resource"]: [entry["expected_rate"], entry["net_use_w1_rate"], entry["net_use_w2_rate"]]
             for entry in game.get("inputs", [])

@@ -278,6 +278,9 @@ impl Assembly {
         let count = blueprint.entities.len();
         let access = power::approaches(&report, &plan);
         power::power(&mut blueprint, options, &machines, &access)?;
+        for control in &report.work_clocks {
+            blueprint.wires.extend(control.wires());
+        }
         report.total_poles = blueprint.entities.len() - count;
         report.total_wires = blueprint.wires.len();
         report.total_machines = machines.len() - report.total_beacons;

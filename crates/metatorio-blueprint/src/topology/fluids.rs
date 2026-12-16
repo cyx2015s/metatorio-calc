@@ -135,21 +135,9 @@ pub(super) fn verify(
     }
     if let Some((plan, layout)) = generated {
         let mut sources = BTreeMap::new();
-        let mut sinks = BTreeMap::new();
+        let sinks = plan.fluid_outlets();
         for (name, rate) in &plan.external_fluids {
             *sources.entry(name.as_str()).or_insert(0.) += rate;
-        }
-        for (name, rate) in plan
-            .overflow_fluids
-            .iter()
-            .chain(&plan.terrain_demand_fluids)
-        {
-            *sinks.entry(name.as_str()).or_insert(0.) += rate;
-        }
-        for (key, rate) in &plan.target_outputs {
-            if let Some(name) = key.strip_prefix("fluid:") {
-                *sinks.entry(name).or_insert(0.) += rate;
-            }
         }
         for (input, names) in [(true, sources), (false, sinks)] {
             for (name, rate) in names {
@@ -193,7 +181,7 @@ pub(super) fn verify(
                             lane.outward(),
                         )
                     };
-                    if input && layout.dense {
+                    if layout.dense {
                         let valid = match face {
                             Direction::West => tile.0 == 0,
                             Direction::North => tile.1 == 0,
@@ -208,7 +196,7 @@ pub(super) fn verify(
                             Direction::East => false,
                         };
                         if !valid || tile != (lane.x_start, lane.y) {
-                            errors.push(format!("{name} 入口 {tile:?} 与登记的接驳边不符"));
+                            errors.push(format!("{name} {label} {tile:?} 与登记的接驳边不符"));
                             continue;
                         }
                     }

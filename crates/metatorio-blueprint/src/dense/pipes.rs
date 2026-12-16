@@ -61,13 +61,12 @@ struct Board {
     width: usize,
     cells: Vec<Cell>,
     span: i32,
-    // Linear tile index. A wide factory can also draw fluid directly
-    // from its north/south edge instead of running a pipe across it.
-    inlets: Vec<Option<usize>>,
+    // Linear tile index, one per external supply or outlet. Either may use
+    // the north/south edge to avoid long detours around the machines.
+    terminals: Vec<Option<usize>>,
     vertical: bool,
-    pumps: Vec<usize>,
     underground: Vec<(usize, usize, usize)>,
-    relays: Vec<(usize, Direction)>,
+    pumps: Vec<(usize, Direction)>,
     inlet_floor: usize,
     // Horizontal bounds of each connected tree. Used as an admissible
     // distance bound for A* on wide factory floors.
@@ -79,7 +78,8 @@ impl Board {
         grid: &GridBuilder,
         width: i32,
         height: i32,
-        inputs: usize,
+        terminals: usize,
+        side_ports: bool,
         meta: &FluidPortRegistry,
     ) -> Option<Self> {
         if width <= 0 || height <= 0 || width.checked_mul(height)? > super::MAX_AREA as i32 {
@@ -89,11 +89,11 @@ impl Board {
             width: width as usize,
             cells: vec![Cell::default(); (width * height) as usize],
             span: meta.underground_pipe_span(),
-            inlets: vec![None; inputs],
-            vertical: meta.pipeline_extent() > 0 && width > meta.pipeline_extent() - 8,
-            pumps: Vec::new(),
+            terminals: vec![None; terminals],
+            vertical: side_ports
+                || (meta.pipeline_extent() > 0 && width > meta.pipeline_extent() - 8),
             underground: Vec::new(),
-            relays: Vec::new(),
+            pumps: Vec::new(),
             inlet_floor: 0,
             extent: vec![],
         };
@@ -113,7 +113,7 @@ impl Board {
             }
             y += 1;
         }
-        if entries < inputs {
+        if entries < terminals && !base.vertical {
             return None;
         }
         Some(base)
@@ -121,8 +121,8 @@ impl Board {
 
     // The west face of the pump is the terminal itself. The root of the
     // shared network is a readable pipe immediately after its east face.
-    // No other path may connect the outside supply to the local producers.
-    fn pump_inlet(&mut self, fluid: usize, reverse: bool) -> Option<()> {
+    // The pump points into a shared supply or out of a shared product line.
+    fn pump_terminal(&mut self, fluid: usize, dir: Direction, reverse: bool) -> Option<()> {
         if self.width < 3 {
             return None;
         }
@@ -135,7 +135,7 @@ impl Board {
             };
             let p = y * self.width;
             if self
-                .inlets
+                .terminals
                 .iter()
                 .flatten()
                 .any(|&other| y.abs_diff(other / self.width) <= 1)
@@ -149,8 +149,8 @@ impl Board {
             self.emit(p + 2, fluid, ALL)?;
             self.cells[p].blocked = true;
             self.cells[p + 1].blocked = true;
-            self.inlets[fluid - 1] = Some(p);
-            self.pumps.push(y);
+            self.terminals[fluid - 1] = Some(p);
+            self.pumps.push((p, dir));
             return Some(());
         }
         None
@@ -196,12 +196,14 @@ impl Board {
             .iter()
             .enumerate()
             .map(|(i, (name, rate))| {
-                let p = board.inlets[i]?;
+                let p = board.terminals[i]?;
                 let x = (p % board.width) as i32;
                 let y = (p / board.width) as i32;
                 Some(FluidLaneSummary {
                     fluid: name.clone(),
-                    inlet_side: (x != 0).then_some(if y == 0 {
+                    inlet_side: (x != 0 || rate.is_sign_negative()).then_some(if x == 0 {
+                        Direction::West
+                    } else if y == 0 {
                         Direction::North
                     } else {
                         Direction::South
@@ -211,16 +213,13 @@ impl Board {
                     y,
                     x_start: x,
                     x_end: x,
-                    rate_per_sec: *rate,
-                    is_overflow: false,
+                    rate_per_sec: rate.abs(),
+                    is_overflow: rate.is_sign_negative(),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
         grid.place_belt_batch(|g| {
-            for &y in &board.pumps {
-                g.place_pump(0, y as i32, Direction::East)?;
-            }
-            for &(at, dir) in &board.relays {
+            for &(at, dir) in &board.pumps {
                 g.place_pump((at % board.width) as i32, (at / board.width) as i32, dir)?;
             }
             for (i, cell) in board.cells.iter().enumerate() {
@@ -387,7 +386,7 @@ impl Board {
             self.emit(at + 3, fluid, 1 << 3)?;
             self.cells[at + 1].blocked = true;
             self.cells[at + 2].blocked = true;
-            self.relays.push((at + 1, dir));
+            self.pumps.push((at + 1, dir));
             left = x + 3;
         }
         Some(())
@@ -411,9 +410,9 @@ impl Board {
             _ => false,
         };
         (open
-            && self.inlets.get(fluid - 1).is_some_and(Option::is_none)
+            && self.terminals.get(fluid - 1).is_some_and(Option::is_none)
             && self
-                .inlets
+                .terminals
                 .iter()
                 .flatten()
                 .all(|&q| x.abs_diff(q % self.width) + y.abs_diff(q / self.width) > 1))
@@ -489,7 +488,7 @@ impl Search {
                 continue;
             }
             if end == 4 * board.cells.len()
-                && let Some(inlet) = board.inlets.get_mut(fluid - 1)
+                && let Some(inlet) = board.terminals.get_mut(fluid - 1)
             {
                 *inlet = Some(self.previous[end].1);
             }
@@ -546,7 +545,7 @@ impl Search {
         // steps in total. For short taps keep the old queue ordering.
         self.goal = None;
         if board.width > 128 {
-            let target = if board.inlets.get(fluid - 1).is_some_and(Option::is_none) {
+            let target = if board.terminals.get(fluid - 1).is_some_and(Option::is_none) {
                 (!board.vertical).then_some((0, 0))
             } else {
                 board
@@ -652,7 +651,7 @@ pub(super) fn route(
             .all(|c| c.node.fluid_inputs.is_empty())
             .then(Vec::new);
     }
-    let mut base = Board::new(grid, width, height, fluids.len(), meta)?;
+    let mut base = Board::new(grid, width, height, fluids.len(), false, meta)?;
     let mut goals = vec![Vec::new(); fluids.len()];
     for c in consumers {
         let node = c.node;
@@ -727,7 +726,7 @@ fn tree(
     compact: bool,
 ) -> Result<(), usize> {
     let at = |n| if reverse { taps.len() - n - 1 } else { n };
-    let internal = fluid > board.inlets.len();
+    let internal = fluid > board.terminals.len();
     search.root_span = None;
     if internal {
         for &s in &taps[at(0)] {
@@ -766,8 +765,8 @@ pub(super) fn route_network(
     meta: &FluidPortRegistry,
 ) -> Result<Vec<FluidLaneSummary>, String> {
     use FluidPortKind::{Input, Output};
-    let inputs = &plan.external_fluids;
-    let mut names: Vec<_> = inputs.iter().map(|(s, _)| s.as_str()).collect();
+    let terminals = plan.fluid_terminals();
+    let mut names: Vec<_> = terminals.iter().map(|(s, _)| s.as_str()).collect();
     for branch in &plan.branches {
         for (key, _) in &branch.fluid_outputs {
             if !names.contains(&key.as_str()) {
@@ -778,8 +777,9 @@ pub(super) fn route_network(
     if names.is_empty() && plan.branches.iter().all(|b| b.fluid_inputs.is_empty()) {
         return Ok(Vec::new());
     }
-    let mut base = Board::new(grid, width, height, inputs.len(), meta)
-        .ok_or("管网范围过大或西侧缺少可用的流体接口")?;
+    let side_ports = terminals.len() > plan.external_fluids.len();
+    let mut base = Board::new(grid, width, height, terminals.len(), side_ports, meta)
+        .ok_or("管网范围过大或缺少可用的流体接口")?;
     let mut taps = vec![Vec::new(); names.len()];
     let mut sensors = Vec::new();
     let mut loads = vec![Vec::new(); names.len()];
@@ -857,7 +857,7 @@ pub(super) fn route_network(
         }
     }
     for (i, group) in taps.iter_mut().enumerate() {
-        if group.len() + usize::from(i < inputs.len()) < 2 {
+        if group.len() + usize::from(i < terminals.len()) < 2 {
             return Err(format!("{} 缺少配对流体口", names[i]));
         }
         group.sort_by_key(|options| {
@@ -867,11 +867,17 @@ pub(super) fn route_network(
     }
     let mut search = Search::new(base.cells.len());
     let mut order: Vec<_> = (0..names.len()).collect();
-    let mixed: Vec<_> = inputs
+    let mixed: Vec<_> = terminals
         .iter()
         .enumerate()
-        .filter(|(_, (name, _))| crate::layout::fluid_control::local_source(plan, name).is_some())
-        .map(|(i, _)| i + 1)
+        .filter_map(|(i, (name, rate))| {
+            crate::layout::fluid_control::terminal_direction(plan, name, *rate)
+                .or_else(|| {
+                    (*rate > 0. && crate::layout::duty::utility_inlet(plan, name, meta))
+                        .then_some(Direction::East)
+                })
+                .map(|dir| (i + 1, dir))
+        })
         .collect();
     let mut failure = String::new();
     for attempt in 0..12 {
@@ -896,15 +902,15 @@ pub(super) fn route_network(
         }
         if mixed
             .iter()
-            .any(|&f| board.pump_inlet(f, attempt % 2 == 0).is_none())
+            .any(|&(f, dir)| board.pump_terminal(f, dir, attempt % 2 == 0).is_none())
         {
-            failure = "混合源管网缺少外供泵及管道传感器空间".into();
+            failure = "共用管网缺少边界泵及管道传感器空间".into();
             continue;
         }
         search.remaining = (board.cells.len() * 20).clamp(32_768, 1_048_576);
         let mut success = true;
         for &i in &order {
-            let reverse = attempt % 4 >= 2 && i >= inputs.len();
+            let reverse = attempt % 4 >= 2 && i >= terminals.len();
             if let Err(tap) = tree(
                 &mut board,
                 &mut search,
@@ -930,8 +936,8 @@ pub(super) fn route_network(
             if limit > 0 && board.width > limit {
                 for (i, takes) in loads.iter().enumerate() {
                     let mut rates = takes.clone();
-                    if let Some((_, rate)) = inputs.get(i)
-                        && let Some(p) = board.inlets[i]
+                    if let Some((_, rate)) = terminals.get(i)
+                        && let Some(p) = board.terminals[i]
                     {
                         rates.push((p % board.width, *rate));
                     }
@@ -954,7 +960,7 @@ pub(super) fn route_network(
                 }
             }
             return board
-                .finish(grid, inputs)
+                .finish(grid, &terminals)
                 .ok_or_else(|| "管道落位冲突".into());
         }
     }
@@ -1100,7 +1106,7 @@ mod tests {
         let mut bp = Blueprint::new("internal water", None, vec![]);
         bp.entities = grid.entities;
         layout.dense = true;
-        crate::layout::fluid_control::attach_imports(&mut bp, &mut layout, &plan, meta).unwrap();
+        crate::layout::fluid_control::attach_terminals(&mut bp, &mut layout, &plan, meta).unwrap();
         (bp, plan, layout)
     }
 

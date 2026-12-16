@@ -218,9 +218,11 @@ fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
                     .iter()
                     .any(|p| p.item_outputs.iter().any(|o| &o.0 == k))
             }) && !b.fluid_inputs.iter().any(|(k, _)| {
-                grouped
-                    .iter()
-                    .any(|p| p.fluid_outputs.iter().any(|o| &o.0 == k))
+                grouped.iter().any(|p| {
+                    p.index != b.index
+                        && p.fluid_outputs.iter().any(|o| &o.0 == k)
+                        && !b.fluid_outputs.iter().any(|o| &o.0 == k)
+                })
             })
         });
         // Start shared fluid supplies early, then finish the cascade of
@@ -339,7 +341,15 @@ fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
             });
         }
     }
-    for (item, rate) in plan.target_outputs.iter().chain(&plan.overflow_items) {
+    for (item, rate) in plan
+        .target_outputs
+        .iter()
+        .chain(&plan.overflow_items)
+        .chain(&plan.terrain_demand_items)
+    {
+        if item.starts_with("fluid:") {
+            continue;
+        }
         let edge = links
             .edges
             .get_mut(&(item.clone(), 0))
@@ -1029,22 +1039,25 @@ fn empty_assembly(base: &BusPlan) -> Assembly {
     let mut plan = base.clone();
     plan.branches.clear();
     plan.bus_items.clear();
-    plan.bus_fluids = plan.external_fluids.clone();
-    for (i, (fluid, rate)) in plan.external_fluids.iter().enumerate() {
+    plan.bus_fluids = plan.fluid_terminals();
+    for (i, (fluid, rate)) in plan.bus_fluids.iter().enumerate() {
         plan.bus_opt.fluid_tracks.push(crate::BusTrack {
             track_id: i,
             resource: fluid.clone(),
             is_fluid: true,
-            direction: East.as_u8(),
-            rate_per_sec: *rate,
+            direction: if rate.is_sign_negative() { West } else { East }.as_u8(),
+            rate_per_sec: rate.abs(),
             physical_row: i,
             start_cut: 0,
             end_cut: 0,
-            is_overflow: false,
+            is_overflow: rate.is_sign_negative(),
         });
     }
-    plan.bus_opt.total_fluid_tracks = plan.external_fluids.len();
-    plan.bus_opt.packed_fluid_rows = plan.external_fluids.len();
+    plan.bus_opt.total_fluid_tracks = plan.bus_fluids.len();
+    plan.bus_opt.packed_fluid_rows = plan.bus_fluids.len();
+    for (_, rate) in &mut plan.bus_fluids {
+        *rate = rate.abs();
+    }
     Assembly {
         grid: GridBuilder::new(),
         report: LayoutReport {
@@ -1426,6 +1439,13 @@ fn layout(
             (width, height),
         );
     }
+    crate::layout::duty::place(
+        &mut a.grid,
+        &a.plan,
+        &mut a.report,
+        parts.ports,
+        (width, height),
+    )?;
     let mut c = a.complete(minimum, parts.options, width, height)?;
     for q in &c.layout.bank_quotas {
         q.wire(&mut c.blueprint);
@@ -1438,7 +1458,7 @@ fn layout(
         parts.ports,
         parts.options,
     );
-    crate::layout::fluid_control::attach_imports(
+    crate::layout::fluid_control::attach_terminals(
         &mut c.blueprint,
         &mut c.layout,
         &c.plan,
@@ -1598,14 +1618,17 @@ pub(super) fn search(
     // An imported target could otherwise travel straight from the source
     // to the receiver, passing a reachability test without being produced.
     for (key, _) in &data.plan.target_outputs {
-        if key.starts_with("fluid:") {
-            return consider(Err("暂不支持跨工序流体出口".into()));
-        }
         if data.plan.external_items.iter().any(|(item, _)| item == key) {
             return consider(Err(format!("生产净流量不足以满足目标 {key}")));
         }
     }
-    if !data.plan.cold_start_loops.is_empty() && data.plan.branches.len() <= 64 {
+    if data
+        .plan
+        .cold_start_loops
+        .iter()
+        .any(|c| c.seeds.is_empty() || !c.loop_items.is_empty())
+        && data.plan.branches.len() <= 64
+    {
         let minimum = data.raw.iter().map(|b| b.machine_count).sum();
         return renewal::search(&data.plan, parts, minimum, &mut |r| {
             let result = r.map(|mut c: Candidate| {
@@ -1615,8 +1638,17 @@ pub(super) fn search(
             consider(result);
         });
     }
-    if !data.plan.overflow_fluids.is_empty() || data.plan.branches.len() > 64 {
-        return consider(Err("多产物拼接暂不支持跨工序循环或溢流流体".into()));
+    if data.plan.branches.len() > 64 {
+        return consider(Err("超过 64 道工序的拼接搜索预算".into()));
+    }
+    let outlets = data.plan.fluid_outlets();
+    if let Some((name, _)) = data
+        .plan
+        .external_fluids
+        .iter()
+        .find(|(k, _)| outlets.contains_key(k.as_str()))
+    {
+        return consider(Err(format!("生产净流量不足以满足流体目标 {name}")));
     }
     if data.raw.iter().any(|b| b.machine_count > 1024) {
         return consider(Err("超过机器组搜索预算".into()));

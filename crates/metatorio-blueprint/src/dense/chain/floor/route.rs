@@ -780,6 +780,13 @@ impl<'a> Board<'a> {
             (self.shape.w, self.shape.h),
             &self.release,
         )?;
+        crate::layout::duty::place(
+            &mut a.grid,
+            &a.plan,
+            &mut a.report,
+            problem.parts.ports,
+            (self.shape.w, self.shape.h),
+        )?;
         let mut c = a.complete(minimum, options, self.shape.w, self.shape.h)?;
         crate::layout::fluid_control::attach(
             &mut c.blueprint,
@@ -788,7 +795,7 @@ impl<'a> Board<'a> {
             problem.parts.ports,
             options,
         );
-        crate::layout::fluid_control::attach_imports(
+        crate::layout::fluid_control::attach_terminals(
             &mut c.blueprint,
             &mut c.layout,
             &c.plan,

@@ -137,14 +137,26 @@ pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
 /// A single startup batch is allowed only in its own producer's input
 /// inventory. The game also requires it to be consumed before measurement.
 pub(super) fn internal_seed(seed: &ColdStartSeed, plan: &metatorio_blueprint::BusPlan) -> bool {
+    let fluid = seed.item.strip_prefix("fluid:");
+    let key = fluid.unwrap_or(&seed.item);
+    let external = if fluid.is_some() {
+        &plan.external_fluids
+    } else {
+        &plan.external_items
+    };
     !seed.fuel
-        && !plan.external_items.iter().any(|(k, _)| k == &seed.item)
+        && !external.iter().any(|(k, _)| k == key)
         && plan.branches.iter().any(|b| {
+            let (inputs, outputs) = if fluid.is_some() {
+                (&b.fluid_inputs, &b.fluid_outputs)
+            } else {
+                (&b.item_inputs, &b.item_outputs)
+            };
             b.recipe == seed.recipe
                 && b.recipe_quality == seed.recipe_quality
                 && b.machine == seed.machine
                 && b.machine_quality == seed.machine_quality
-                && b.item_inputs.iter().any(|(k, _)| k == &seed.item)
-                && b.item_outputs.iter().any(|(k, _)| k == &seed.item)
+                && inputs.iter().any(|(k, _)| k == key)
+                && outputs.iter().any(|(k, _)| k == key)
         })
 }

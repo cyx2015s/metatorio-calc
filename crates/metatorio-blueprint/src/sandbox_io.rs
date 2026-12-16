@@ -75,14 +75,15 @@ fn fluid_default_temperature(store: &PrototypeStore, fluid_name: &str) -> f64 {
 }
 
 /// An intended sandbox drain. Coordinates are relative to the blueprint,
-/// not the world. The verifier must match these to actual chests after import.
+/// not the world. Match each to its actual chest or pipe after import.
 #[derive(Debug, Clone)]
-pub struct ItemDrain {
+pub struct SandboxDrain {
     pub x: i32,
     pub y: i32,
-    pub item: String,
+    pub resource: String,
     pub quality: String,
     pub target: bool,
+    pub temperature: Option<[i32; 2]>,
 }
 
 /// A physical inlet of the test fixture. Stacked feeds divide the
@@ -104,7 +105,7 @@ pub fn attach_port_helpers(
     store: &PrototypeStore,
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
-) -> Vec<ItemDrain> {
+) -> Vec<SandboxDrain> {
     attach_with_sources(bp, report, plan, store, catalog, options).0
 }
 
@@ -117,7 +118,7 @@ pub fn attach_with_sources(
     store: &PrototypeStore,
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
-) -> (Vec<ItemDrain>, Vec<SandboxSource>) {
+) -> (Vec<SandboxDrain>, Vec<SandboxSource>) {
     let mut drains = Vec::new();
     let mut sources = Vec::new();
     if !options.include_port_labels && !options.include_sandbox_io {
@@ -483,9 +484,16 @@ pub fn attach_with_sources(
                 };
                 // Record even an obstructed drain so the test cannot
                 // accidentally credit a different infinity chest instead.
-                drains.push(ItemDrain {
-                    x: cx, y: cy, item: base_item.to_owned(), quality: quality.to_owned(),
-                    target: plan.target_outputs.iter().any(|(k,r)| *k == lane.item && *r > 0.0),
+                drains.push(SandboxDrain {
+                    x: cx,
+                    y: cy,
+                    resource: base_item.to_owned(),
+                    temperature: None,
+                    quality: quality.to_owned(),
+                    target: plan
+                        .target_outputs
+                        .iter()
+                        .any(|(k, r)| *k == lane.item && *r > 0.0),
                 });
                 if push_ent(
                     bp,
@@ -600,6 +608,18 @@ pub fn attach_with_sources(
             let (dx, dy) = fl.outward().delta();
             if options.include_sandbox_io {
                 let fname = fl.fluid.clone();
+                let resource = format!("fluid:{fname}");
+                drains.push(SandboxDrain {
+                    x: ex + dx,
+                    y: ey + dy,
+                    target: plan
+                        .target_outputs
+                        .iter()
+                        .any(|(k, r)| *k == resource && *r > 0.),
+                    resource,
+                    temperature: plan.fluid_temperatures.get(&fname).copied(),
+                    quality: "normal".into(),
+                });
                 let _ = push_ent(
                     bp,
                     &mut occupied,

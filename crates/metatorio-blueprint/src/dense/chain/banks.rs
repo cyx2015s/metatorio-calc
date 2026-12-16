@@ -84,7 +84,9 @@ pub(super) fn split(
         .chain(&base.overflow_items)
         .chain(&base.terrain_demand_items)
     {
-        materials.entry(key).or_default().export += rate;
+        if !key.starts_with("fluid:") {
+            materials.entry(key).or_default().export += rate;
+        }
     }
     let mut links = Links::default();
     let mut channels = 0;

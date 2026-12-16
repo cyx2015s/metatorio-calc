@@ -3521,9 +3521,9 @@ fn a_passing_mean_can_hide_a_stall_and_the_short_tail_is_not_a_full_window() {
     let mut samples =
         [(60, 25), (120, 25), (180, 31), (240, 50), (270, 51)].map(|(ticks, n)| DeliverySample {
             ticks,
-            cumulative: BTreeMap::from([(key.into(), n)]),
+            cumulative: BTreeMap::from([(key.into(), n as f64)]),
         });
-    let w = sustained_windows(key, 10., &samples, 51, &opt)
+    let w = sustained_windows(key, 10., &samples, 51., &opt)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -3541,19 +3541,19 @@ fn a_passing_mean_can_hide_a_stall_and_the_short_tail_is_not_a_full_window() {
     let p = &w.periods[0];
     assert_eq!(
         (p.delivered, p.full_windows, p.windows_below_min),
-        (51, 4, 2)
+        (51., 4, 2)
     );
     assert_eq!(p.end_active_tick - p.start_active_tick, 270);
     assert!((p.delivered_rate - 51. * 60. / 270.).abs() < 1e-8);
-    assert!(sustained_windows(key, 10., &samples, 52, &opt).is_err());
-    assert!(sustained_windows("plate@rare", 10., &samples, 51, &opt).is_err());
-    assert!(sustained_windows(key, 10., &samples[..4], 50, &opt).is_err());
-    samples[2].cumulative.insert(key.into(), 13);
-    assert!(sustained_windows(key, 10., &samples, 51, &opt).is_err());
+    assert!(sustained_windows(key, 10., &samples, 52., &opt).is_err());
+    assert!(sustained_windows("plate@rare", 10., &samples, 51., &opt).is_err());
+    assert!(sustained_windows(key, 10., &samples[..4], 50., &opt).is_err());
+    samples[2].cumulative.insert(key.into(), 13.);
+    assert!(sustained_windows(key, 10., &samples, 51., &opt).is_err());
     samples[0].ticks = 30;
     opt.sustain_ticks = 30;
     assert!(
-        sustained_windows(key, 10., &samples[..1], 25, &opt)
+        sustained_windows(key, 10., &samples[..1], 25., &opt)
             .unwrap()
             .is_none()
     );
@@ -3625,18 +3625,18 @@ fn operating_hours_retain_both_a_long_dip_and_the_recovery() {
             };
             DeliverySample {
                 ticks: (minute - 22) * MINUTE,
-                cumulative: BTreeMap::from([("x".into(), n)]),
+                cumulative: BTreeMap::from([("x".into(), n as f64)]),
             }
         })
         .collect();
-    let w = sustained_windows("x", 2., &samples, n, &opt)
+    let w = sustained_windows("x", 2., &samples, n as f64, &opt)
         .unwrap()
         .unwrap();
     assert!(n as f64 * 60. / f64::from(opt.sustain_ticks) > 2. * opt.min_ratio);
     assert_eq!(w.first_shortfall_end_tick, Some(40 * MINUTE));
     assert_eq!(w.last_shortfall_end_tick, Some(98 * MINUTE));
     assert_eq!(w.periods.len(), 5);
-    assert_eq!(w.periods.iter().map(|p| p.delivered).sum::<u64>(), n);
+    assert_eq!(w.periods.iter().map(|p| p.delivered).sum::<f64>(), n as f64);
     for (i, p) in w.periods.iter().enumerate() {
         assert_eq!(p.start_active_tick, (i as u32 * 60).max(22) * MINUTE);
         assert_eq!(p.end_active_tick, (i as u32 + 1) * 60 * MINUTE);
@@ -3645,9 +3645,9 @@ fn operating_hours_retain_both_a_long_dip_and_the_recovery() {
         assert_eq!(
             p.delivered,
             match i {
-                0 => 4560,
-                1 => 6360,
-                _ => 7200,
+                0 => 4560.,
+                1 => 6360.,
+                _ => 7200.,
             }
         );
         assert_eq!(p.ratio < opt.min_ratio, i == 1);
@@ -3664,9 +3664,9 @@ fn an_unobserved_hour_boundary_never_splits_a_delivery() {
     };
     let samples = [(60, 12), (90, 17)].map(|(ticks, n)| DeliverySample {
         ticks,
-        cumulative: BTreeMap::from([("x".into(), n)]),
+        cumulative: BTreeMap::from([("x".into(), n as f64)]),
     });
-    let w = sustained_windows("x", 10., &samples, 17, &opt)
+    let w = sustained_windows("x", 10., &samples, 17., &opt)
         .unwrap()
         .unwrap();
     assert_eq!(w.periods.len(), 2);
@@ -3678,11 +3678,11 @@ fn an_unobserved_hour_boundary_never_splits_a_delivery() {
     let b = &w.periods[1];
     assert_eq!(
         (a.start_active_tick, a.end_active_tick, a.delivered),
-        (215_970, 216_030, 12)
+        (215_970, 216_030, 12.)
     );
     assert_eq!(
         (b.start_active_tick, b.end_active_tick, b.delivered),
-        (216_030, 216_060, 5)
+        (216_030, 216_060, 5.)
     );
     assert_eq!((b.full_windows, b.windows_below_min), (0, 0));
     // Older reports have neither periods nor shortfall start/end ticks.

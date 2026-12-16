@@ -156,7 +156,7 @@ code { font-size:12px }
     <summary>查看原料净消耗、进出带与副产物收货</summary>
     <p id="usage_note">按两轮的实际净消耗量折算每秒用量。满带供料时，超额产出和副产物外排可能使原料消耗超过计划。</p>
     <div id="usage" class="card scroll"></div>
-    <p>带数仅统计有计划流量的物品带，按实际 / 最少列出。物理接口含流体和泄压口。实收为同名、同品质全部出口每轮的总件数，混料为记录到的错料件数。</p>
+    <p>带数仅统计有计划流量的物品带，按实际 / 最少列出。物理接口含流体和泄压口。实收为同品种、同品质全部出口每轮的总量。流体行还列出收货点的实测温度范围。混料为记录到的错料量。</p>
     <div id="items" class="card scroll"></div>
   </details>
 </section>
@@ -171,7 +171,7 @@ code { font-size:12px }
 <details class="small">
   <summary>统计口径与当前蓝图哈希</summary>
   <p>组内运行使用相同场景顺序、测试参数和原型矩阵。通过率分母包括生成失败、校验未通过和缺少实收记录的场景。切换对照会更新双图、原料消耗和场景列表。汇总只统计当前两套内核都通过的场景，按总格数变化计算，单个大工厂对结果影响更大。</p>
-  <p>实收来自对应物品的收货箱，单位为件/秒。静态组只核对生成与静态校验。占地率是生产机器格数占整张蓝图的比例。每百格实体数包含机器、物流和供电设备。带类合计按实体统计，地下带两端各算一个实体，每台分流器算一个。计划带按实际边界带数 / 理论最少带数列示，流体接口另计。</p>
+  <p>实收来自对应的收货箱或管段，按每秒交付量计算。静态组只核对生成与静态校验。占地率是生产机器格数占整张蓝图的比例。每百格实体数包含机器、物流和供电设备。带类合计按实体统计，地下带两端各算一个实体，每台分流器算一个。计划带按实际边界带数 / 理论最少带数列示，流体接口另计。</p>
   <p>横纵总长按同方向连续直带的格数求和，包含首尾、地下跨越的格子和分流器的两个并行位置。分流器仅沿原行或原列直穿，转弯、换向或换行即断。按静态校验通过的正式蓝图几何计算，不代表物料实际路径或流量。长直带视图两图使用相同跨度门槛，初始为两者较短一方相应尺寸的一半，向上取整。</p>
   <p>图按生产蓝图坐标绘制。箭头表示带的行进方向或机械臂的放料方向。点选场景可切换，鼠标悬停查看实体名称。双击图面可复位。</p>
   <code id="hashes"></code>
@@ -551,12 +551,16 @@ function equipment(row) {
 }
 function rates(row) {
   const columns=["目标物料","需求 / 秒"];
-  if(live()) for(const k of group.keys) columns.push(caption(k," ①"),caption(k," ②"));
+  const sustained = group.options.sustain_ticks > 0;
+  if(live()) for(const k of group.keys) {
+    columns.push(caption(k," ①"),caption(k," ②"));
+    if(sustained) columns.push(caption(k," 持续"));
+  }
   const entries=Object.entries(row.targets);
   $("rates").hidden=!entries.length;
   $("rates").innerHTML=table(columns,entries.map(([key,value])=>{
     const cells=r=>{
-      const samples=r.measured[key] || [null,null];
+      const samples=(r.measured[key] || [null,null,null]).slice(0,sustained?3:2);
       return samples.map(n=>n==null?"<td>—</td>":`<td class="${n<value*group.options.min_ratio-1e-9?"worse":""}">${fmt(n)}</td>`).join("");
     };
     return `<tr><td>${esc(key)}</td><td>${fmt(value)}</td>${live()?group.keys.map(k=>cells(row[k])).join(""):""}</tr>`;
@@ -572,17 +576,18 @@ function materials(row){
     const cells=r=>(r.inputs[key]||[null,null,null]).map(v=>`<td>${v==null?"—":fmt(v)}</td>`).join("");
     return `<tr><td>${esc(key)}</td>${cells(row[left])}${cells(row[right])}</tr>`;
   }));
-  const head=["方向与物品"];
+  const head=["方向与物料"];
   for (const k of [left,right]){
-    head.push(caption(k," 计划 / 秒"),"带数");
+    head.push(caption(k," 计划 / 秒"),"带数或温度");
     if(live())head.push("实收 ①","实收 ②","混料");
   }
   $("items").innerHTML=table(head,keys.map(key=>{
     const cells=r=>{
-      const [rate,n,min,w1,w2,wrong]=r.items[key] || [];
-      const count=n!=null?n+" / "+min:rate===null?"泄压":"—";
+      const [rate,n,min,w1,w2,wrong,lo,hi]=r.items[key] || [];
+      const temp=lo==null?"管道":fmt(lo)+(hi===lo?"":" ~ "+fmt(hi))+" °C";
+      const count=n!=null?n+" / "+min:key.slice(1).startsWith("fluid:")&&rate!=null?temp:rate===null?"泄压":"—";
       return `<td>${rate!=null?fmt(rate):"—"}</td><td>${count}</td>`
-        +(live()?`<td>${w1??"—"}</td><td>${w2??"—"}</td><td class="${wrong?"worse":""}">${wrong??"—"}</td>`:"");
+        +(live()?`<td>${w1==null?"—":fmt(w1)}</td><td>${w2==null?"—":fmt(w2)}</td><td class="${wrong?"worse":""}">${wrong??"—"}</td>`:"");
     };
     return `<tr><td>${key[0]} · ${esc(key.slice(1))}</td>${cells(row[left])}${cells(row[right])}</tr>`;
   }));

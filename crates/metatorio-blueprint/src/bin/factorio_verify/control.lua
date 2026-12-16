@@ -48,8 +48,8 @@ local function fulfill_proxies(surf)
 end
 
 -- Factorio translates a blueprint when building it. Align the set of
--- actual drain chests with the design by translation only (rotation is fixed).
--- Every declared outlet must match one physical chest, including overflows.
+-- physical drains with the design by translation only (rotation is fixed).
+-- Turn off automatic disposal so each delivery is counted exactly once.
 local function hook_drains(surf, case, reasons)
   local actual = {}
   local x0, y0, bx, by = math.huge, math.huge, math.huge, math.huge
@@ -61,6 +61,18 @@ local function hook_drains(surf, case, reasons)
       actual[x .. "," .. y] = chest
     end
   end
+  for _, pipe in pairs(surf.find_entities_filtered{name = "infinity-pipe"}) do
+    local filter = pipe.get_infinity_pipe_filter()
+    if filter and filter.mode == "at-most" then
+      -- Clearing the infinity filter still voids unfiltered fluid. Replace
+      -- only the sandbox receiver, on the same tile, with an ordinary pipe.
+      local pos, force = pipe.position, pipe.force
+      local x, y = math.floor(pos.x), math.floor(pos.y)
+      x0, y0 = math.min(x0,x), math.min(y0,y)
+      pipe.destroy()
+      actual[x .. "," .. y] = surf.create_entity{name="pipe",position=pos,force=force}
+    end
+  end
   for _, d in ipairs(case.drains) do
     bx, by = math.min(bx,d.x), math.min(by,d.y)
   end
@@ -70,10 +82,11 @@ local function hook_drains(surf, case, reasons)
     local pos = (d.x - bx + x0) .. "," .. (d.y - by + y0)
     local chest = actual[pos]
     local key = d.name .. "@" .. d.quality
-    if chest then
+    local fluid = d.name:match("^fluid:(.+)$")
+    if chest and (chest.name == "pipe") == (fluid ~= nil) then
       actual[pos] = nil
       if d.target then target_keys[key] = true end
-      table.insert(drains, {chest=chest, key=key, report={
+      table.insert(drains, {chest=chest, fluid=fluid, key=key, report={
         x=d.x, y=d.y, name=d.name, quality=d.quality, target=d.target,
         w1=0, w2=0, sustain=0, wrong_items=0,
       }})
@@ -81,7 +94,7 @@ local function hook_drains(surf, case, reasons)
       table.insert(reasons, "missing drain " .. key .. " at (" .. d.x .. "," .. d.y .. ")")
     end
   end
-  if next(actual) then table.insert(reasons, "undeclared drain chest") end
+  if next(actual) then table.insert(reasons, "undeclared physical drain") end
   for _, t in ipairs(case.targets) do
     local key = t.name .. "@" .. t.quality
     if not target_keys[key] then table.insert(reasons, "no target drain for " .. key) end
@@ -103,10 +116,39 @@ local function seed_machines(surf, case, reasons, bootstrap)
       if recipe and recipe.name == seed.recipe and (quality and quality.name or "normal") == seed.recipe_quality
           and e.name == seed.machine and (e.quality and e.quality.name or "normal") == seed.machine_quality then
         count = count + 1
-        local inv
-        if seed.fuel then inv = e.get_fuel_inventory()
-        else inv = e.get_inventory(defines.inventory.crafter_input) end
-        local added = inv and inv.insert{name=seed.name, quality=seed.quality, count=seed.per_machine} or 0
+        local fluid = seed.name:match("^fluid:(.+)$")
+        local added = 0
+        if fluid then
+          -- Only prime the input box. Filling the output or a shared pipe
+          -- could let the seed itself reach the receiving terminal.
+          for i=1,e.fluids_count do
+            local filter = e.get_fluid_filter(i)
+            -- 2.1 may group several matching physical ports into one
+            -- storage. In that case the API returns an array of prototypes.
+            local proto = e.get_fluid_box_prototype(i)
+            local input = proto and proto.production_type == "input"
+            if proto and not proto.production_type then
+              input = #proto > 0
+              for _, p in ipairs(proto) do input = input and p.production_type == "input" end
+            end
+            if filter and filter.name == fluid and input then
+              local temp = filter.default_temperature
+              for _, ing in pairs(recipe.ingredients) do
+                if ing.type == "fluid" and ing.name == fluid then
+                  temp = math.max(ing.minimum_temperature or temp, temp)
+                  temp = math.min(ing.maximum_temperature or temp, temp)
+                end
+              end
+              added = e.add_fluid(i, {name=fluid, amount=seed.per_machine, temperature=temp})
+              break
+            end
+          end
+        else
+          local inv
+          if seed.fuel then inv = e.get_fuel_inventory()
+          else inv = e.get_inventory(defines.inventory.crafter_input) end
+          added = inv and inv.insert{name=seed.name, quality=seed.quality, count=seed.per_machine} or 0
+        end
         if added ~= seed.per_machine then
           table.insert(reasons, "incomplete initial stock of " .. seed.item .. " for " .. seed.recipe)
         end
@@ -533,13 +575,15 @@ local function snapshot_crafted(run)
   local out = {}
   for _, t in ipairs(targets) do
     local key = t.name .. "@" .. t.quality
-    local ok, val = pcall(function()
-      return stats.get_input_count({name = t.name, quality = t.quality})
-    end)
-    if ok then
-      out[key] = val
+    local fluid = t.name:match("^fluid:(.+)$")
+    if fluid then
+      local fluids = run.force.get_fluid_production_statistics(game.surfaces[run.surface_name])
+      out[key] = fluids.get_input_count(fluid)
     else
-      out[key] = stats.get_input_count(t.name)
+      local ok, val = pcall(function()
+        return stats.get_input_count({name = t.name, quality = t.quality})
+      end)
+      out[key] = ok and val or stats.get_input_count(t.name)
     end
   end
   local ok_all, all_in = pcall(function() return stats.input_counts end)
@@ -551,28 +595,44 @@ local function snapshot_crafted(run)
   return out
 end
 
+local function record_delivery(run, d, bucket, key, amount)
+  if key ~= d.key then
+    d.report.contaminant = d.report.contaminant or key
+    d.report.wrong_items = d.report.wrong_items + math.ceil(amount)
+    return
+  end
+  if not d.report.first_delivery_tick then
+    d.report.first_delivery_tick = game.tick - run.start_tick
+  end
+  if bucket then
+    local window = bucket == run.w1_delivered and "w1"
+      or bucket == run.w2_delivered and "w2" or "sustain"
+    d.report[window] = d.report[window] + amount
+    if d.report.target then bucket[key] = (bucket[key] or 0) + amount end
+  end
+end
+
 local function drain_and_record(run, bucket)
   for _, d in ipairs(run.drain_chests) do
     local chest = d.chest
     if chest and chest.valid then
-      local inv = chest.get_inventory(defines.inventory.chest)
-      if inv and not inv.is_empty() then
-        for _, item in ipairs(inv.get_contents()) do
-          local key = item.name .. "@" .. (item.quality or "normal")
-          if key == d.key and not d.report.first_delivery_tick then
-            d.report.first_delivery_tick = game.tick - run.start_tick
-          end
-          if key ~= d.key then
-            d.report.contaminant = d.report.contaminant or key
-            d.report.wrong_items = d.report.wrong_items + item.count
-          elseif bucket then
-            local window = bucket == run.w1_delivered and "w1"
-              or bucket == run.w2_delivered and "w2" or "sustain"
-            d.report[window] = d.report[window] + item.count
-            if d.report.target then bucket[key] = (bucket[key] or 0) + item.count end
-          end
+      if d.fluid then
+        -- Remove only from the segment attached to the physical receiver.
+        -- A shared output has a one-way pump upstream of this segment.
+        local f = chest.remove_fluid_segment_fluid(1, 1e9)
+        if f and f.amount > 0 then
+          d.report.min_temperature = math.min(d.report.min_temperature or f.temperature, f.temperature)
+          d.report.max_temperature = math.max(d.report.max_temperature or f.temperature, f.temperature)
+          record_delivery(run, d, bucket, "fluid:" .. f.name .. "@normal", f.amount)
         end
-        inv.clear()
+      else
+        local inv = chest.get_inventory(defines.inventory.chest)
+        if inv and not inv.is_empty() then
+          for _, item in ipairs(inv.get_contents()) do
+            record_delivery(run, d, bucket, item.name .. "@" .. (item.quality or "normal"), item.count)
+          end
+          inv.clear()
+        end
       end
     end
   end
