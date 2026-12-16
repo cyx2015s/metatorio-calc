@@ -32,7 +32,7 @@ fn item_chest(chest: &BlueprintEntity, key: &str, feed: bool) -> bool {
         && f["count"].as_u64().is_some_and(|n| n > 0)
 }
 
-fn fluid_pipe(pipe: &BlueprintEntity, plan: &BusPlan, key: &str, feed: bool) -> bool {
+fn fluid_pipe(pipe: &BlueprintEntity, plan: &FactoryPlan, key: &str, feed: bool) -> bool {
     if pipe.name != "infinity-pipe" {
         return false;
     }
@@ -57,7 +57,7 @@ fn fluid_pipe(pipe: &BlueprintEntity, plan: &BusPlan, key: &str, feed: bool) -> 
 pub(super) fn check(
     bp: &Blueprint,
     tiles: &HashMap<Tile, usize>,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     layout: &LayoutReport,
     store: &PrototypeStore,
     options: &LayoutOptions,
@@ -78,23 +78,20 @@ pub(super) fn check(
                 && at(step(tile, face, 2)).is_some_and(|far| far.entity_number == e.entity_number)
         }) && at(step(tile, face, 3)).is_some_and(|chest| item_chest(chest, key, feed))
     };
-    let ends = layout.terminals(plan);
     let mut rates = BTreeMap::<&str, f64>::new();
-    for (l, terminal) in layout.bus_item_lanes.iter().zip(ends.items) {
-        let key = &l.item;
-        if let Some(rate) = terminal.input {
-            *rates.entry(key).or_default() += rate;
+    for port in &layout.item_ports {
+        let key = port.resource.as_str();
+        let tile = port.tile();
+        if !port.output {
+            *rates.entry(key).or_default() += port.rate;
             // Stacked feeders use inserters and ordinary transport belts.
             // The item graph traces those from the actual filtered chests.
-            let tile = l.path.first().copied().unwrap_or((l.x_start, l.y));
             if options.belt_stack_size <= 1
                 && !at(tile).is_some_and(|e| linked(tile, dir(e).opposite(), key, true))
             {
                 items.push(format!("沙盒 {key} 入口 {tile:?} 的装卸机或供料箱异常"));
             }
-        }
-        if terminal.output.is_some() {
-            let tile = l.path.last().copied().unwrap_or((l.x_end, l.y));
+        } else {
             if !at(tile).is_some_and(|e| linked(tile, dir(e), key, false)) {
                 items.push(format!("沙盒 {key} 出口 {tile:?} 的装卸机或回收箱异常"));
             }
@@ -108,21 +105,12 @@ pub(super) fn check(
             items.push(format!("沙盒 {key} 各入口流量合计与求解值不符"));
         }
     }
-    for (l, terminal) in layout.bus_fluid_lanes.iter().zip(ends.fluids) {
-        let key = &l.fluid;
-        if terminal.input.is_some() {
-            let tile = l.path.first().copied().unwrap_or((l.x_start, l.y));
-            if !at(step(tile, l.inlet_side.unwrap_or(Direction::West), 1))
-                .is_some_and(|e| fluid_pipe(e, plan, key, true))
-            {
-                fluids.push(format!("沙盒 {key} 入口 {tile:?} 缺失或供液设置异常"));
-            }
-        }
-        if terminal.output.is_some() {
-            let tile = l.path.last().copied().unwrap_or((l.x_end, l.y));
-            if !at(step(tile, l.outward(), 1)).is_some_and(|e| fluid_pipe(e, plan, key, false)) {
-                fluids.push(format!("沙盒 {key} 出口 {tile:?} 缺失或排液设置异常"));
-            }
+    for port in &layout.fluid_ports {
+        let key = &port.resource;
+        let tile = port.tile();
+        if !at(step(tile, port.side, 1)).is_some_and(|e| fluid_pipe(e, plan, key, !port.output)) {
+            let end = if port.output { "出口" } else { "入口" };
+            fluids.push(format!("沙盒 {key} {end} {tile:?} 缺失或流体设置异常"));
         }
     }
     (items, fluids)

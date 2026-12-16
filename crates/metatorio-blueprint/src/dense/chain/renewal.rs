@@ -37,7 +37,7 @@ struct Cycle<'a> {
 }
 
 impl<'a> Cycle<'a> {
-    fn find(plan: &'a BusPlan, parts: &Parts<'_>) -> Option<Self> {
+    fn find(plan: &'a FactoryPlan, parts: &Parts<'_>) -> Option<Self> {
         let bs = &plan.branches;
         if parts.options.belt_stack_size != 1
             || !plan.overflow_fluids.is_empty()
@@ -1287,7 +1287,7 @@ impl<'a> Arrangement<'a> {
         Ok(width)
     }
 
-    fn build(self, plan: &BusPlan, minimum: usize) -> Result<Candidate> {
+    fn build(self, plan: &FactoryPlan, minimum: usize) -> Result<Candidate> {
         let mut a = empty_assembly(plan);
         let mut wires = Vec::new();
         let ports = self.convert(&mut a)?;
@@ -1298,7 +1298,7 @@ impl<'a> Arrangement<'a> {
             m, parts, floor, ..
         } = self;
         let height = floor + 1;
-        a.report.bus_fluid_lanes =
+        a.report.fluid_ports =
             pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
         if let Some((branch, id)) = partial {
             crate::layout::quota::pace_intake(
@@ -1345,7 +1345,7 @@ impl<'a> Arrangement<'a> {
     }
 }
 pub(super) fn search(
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     parts: &Parts<'_>,
     minimum: usize,
     consider: &mut impl FnMut(Result<Candidate>),

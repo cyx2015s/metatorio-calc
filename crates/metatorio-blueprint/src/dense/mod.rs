@@ -1,5 +1,5 @@
 //! Compact assembly synthesis. The search works on production rates and
-//! physical contacts. Only the export adapter knows about legacy bus reports.
+//! physical contacts. Export helpers are attached only after selection.
 const MAX_CELL: usize = 12;
 const MAX_AREA: i64 = 750_000;
 const MAX_FLOOR_MACHINES: usize = 96;
@@ -24,9 +24,9 @@ mod repeat;
 mod serial;
 
 use crate::{
-    Blueprint, BusPlan, BusTrack, FluidPortRegistry, GeneratedBlueprint, LayoutOptions,
-    LayoutReport, LogisticsCatalog, encode_blueprint_string,
-    layout::{BranchLayoutSummary, BusLaneSummary, GridBuilder, target_icons},
+    Blueprint, FactoryPlan, FluidPortRegistry, GeneratedBlueprint, LayoutOptions, LayoutReport,
+    LogisticsCatalog, encode_blueprint_string,
+    layout::{BranchLayoutSummary, GridBuilder, ProductionPort, target_icons},
     sandbox_io,
     schema::{
         Direction, INVENTORY_ASSEMBLING_MACHINE_MODULES, INVENTORY_FURNACE_MODULES,
@@ -42,7 +42,7 @@ use pack::{Design, Parts};
 
 struct Candidate {
     blueprint: Blueprint,
-    plan: BusPlan,
+    plan: FactoryPlan,
     layout: LayoutReport,
 }
 
@@ -55,17 +55,15 @@ fn quality(value: &str) -> Option<String> {
 struct Assembly {
     grid: GridBuilder,
     report: LayoutReport,
-    plan: BusPlan,
+    plan: FactoryPlan,
     machines: Vec<(u32, i32, i32)>,
 }
 
 impl Assembly {
     fn new(name: &str, demand: &Demand) -> Self {
-        let mut plan = BusPlan {
+        let plan = FactoryPlan {
             name: name.to_owned(),
             branches: vec![],
-            bus_items: vec![],
-            bus_fluids: demand.fluids.clone(),
             fluid_temperatures: demand.temperatures.clone(),
             external_items: demand.inputs.clone(),
             external_fluids: demand.fluids.clone(),
@@ -86,30 +84,13 @@ impl Assembly {
             terrain_demand_items: vec![],
             terrain_demand_fluids: vec![],
             converted_terrain_mechanics: vec![],
-            bus_opt: Default::default(),
             cold_start_loops: vec![],
         };
         let report = LayoutReport {
             label: name.to_owned(),
-            dense: true,
             ..Default::default()
         };
 
-        for (i, (fluid, rate)) in demand.fluids.iter().enumerate() {
-            plan.bus_opt.fluid_tracks.push(BusTrack {
-                track_id: i,
-                resource: fluid.clone(),
-                is_fluid: true,
-                direction: Direction::East.as_u8(),
-                rate_per_sec: *rate,
-                physical_row: i,
-                start_cut: 0,
-                end_cut: 0,
-                is_overflow: false,
-            });
-        }
-        plan.bus_opt.total_fluid_tracks = demand.fluids.len();
-        plan.bus_opt.packed_fluid_rows = demand.fluids.len();
         Self {
             grid: GridBuilder::new(),
             report,
@@ -196,37 +177,13 @@ impl Assembly {
         (x, y): (i32, i32),
         dir: Direction,
     ) {
-        let Self { report, plan, .. } = self;
-        let i = plan.bus_items.len();
-        let direction = dir.as_u8();
-        // One physical connector, not a path through a branched network.
-        let path = vec![(x, y)];
-        plan.bus_items.push((item.to_owned(), rate));
-        // The final output cut is resolved in complete() after all groups.
-        let end = plan.branches.len().max(1);
-        plan.bus_opt.item_tracks.push(BusTrack {
-            track_id: i,
+        self.report.item_ports.push(ProductionPort {
             resource: item.to_owned(),
-            is_fluid: false,
-            direction,
-            rate_per_sec: rate,
-            physical_row: i,
-            start_cut: if output { end - 1 } else { 0 },
-            end_cut: if output { end } else { 0 },
-            is_overflow: false,
-        });
-        report.bus_item_lanes.push(BusLaneSummary {
-            item: item.to_owned(),
-            lane_index: i,
-            path,
-            physical_row: i,
-            belt_checkpoints: vec![],
-            direction,
+            x,
             y,
-            x_start: x,
-            x_end: x,
-            rate_per_sec: rate,
-            is_overflow: false,
+            side: if output { dir } else { dir.opposite() },
+            output,
+            rate,
         });
     }
 
@@ -255,19 +212,9 @@ impl Assembly {
         let Self {
             grid,
             mut report,
-            mut plan,
+            plan,
             machines,
         } = self;
-        // A side outlet can be placed before the last producer. Close
-        // every output at the final cut, independent of insertion order.
-        for track in &mut plan.bus_opt.item_tracks {
-            if track.end_cut > 0 {
-                track.end_cut = plan.branches.len();
-                track.start_cut = track.end_cut.checked_sub(1).ok_or("没有机器连接输出口")?;
-            }
-        }
-        plan.bus_opt.total_item_tracks = plan.bus_opt.item_tracks.len();
-        plan.bus_opt.packed_item_rows = plan.bus_opt.total_item_tracks;
         let mut blueprint = Blueprint::new(&report.label, None, target_icons(&plan));
         // Include the occupied prototype cells. A search margin or a
         // reserved but empty routing corridor costs no land at the edge.
@@ -276,7 +223,7 @@ impl Assembly {
                 .unwrap_or((0, 0, width - 1, height - 1));
         blueprint.entities = grid.entities;
         let count = blueprint.entities.len();
-        let access = power::approaches(&report, &plan);
+        let access = power::approaches(&report);
         power::power(&mut blueprint, options, &machines, &access)?;
         for control in &report.work_clocks {
             blueprint.wires.extend(control.wires());
@@ -364,8 +311,7 @@ fn emit(
     assembly.finish(demand, options, width, design.height)
 }
 
-/// Request only the compact kernel, with no implicit bus fallback. This is
-/// useful for measuring coverage and for differential tests against the bus.
+/// Construct a compact blueprint subject to the selected site and equipment limits.
 pub fn build(
     factory: &FactoryDocument,
     status: &SolveStatus,
@@ -381,7 +327,7 @@ pub fn build(
         ports,
         game,
         options,
-        DEFAULT_PLACEMENT_TRIALS,
+        options.search.placement_trials,
     )
 }
 
@@ -397,9 +343,6 @@ pub fn build_with_budget(
     options: &LayoutOptions,
     placement_trials: usize,
 ) -> Result<GeneratedBlueprint, String> {
-    if options.single_bus || options.keep_bus_straight {
-        return Err("已指定总线布局".into());
-    }
     let assembly = demand::extract(factory, status, store, ports, game);
     let cross = chain::accepts(factory, status, store);
     let demand = match &assembly {
@@ -437,120 +380,169 @@ pub fn build_with_budget(
     let mut reason = String::from("未找到可行的紧凑布局");
     let spec = clean.effective_belt_spec();
 
-    let bound = std::cell::Cell::new(MAX_AREA);
     let feedback = demand.is_some_and(|d| d.nodes.iter().any(demand::Node::has_return));
 
-    let mut consider = |result: Result<Candidate, String>| {
-        let mut c = match result {
-            Ok(c) => c,
-            Err(e) => {
-                reason = e;
-                return;
-            }
-        };
-        if best
-            .as_ref()
-            .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
-        {
-            return;
-        }
-        if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
-            reason = "进出带未满足最少接口要求".into();
-            return;
-        }
-        if feedback {
-            let plan = &mut c.plan;
-            plan.cold_start_loops = crate::extract::detect_cold_start_loops(
-                &plan.branches,
-                &plan.external_items.iter().cloned().collect(),
-                &plan.external_fluids.iter().cloned().collect(),
-            );
-            for component in &mut plan.cold_start_loops {
-                crate::extract::cold_start::plan_seeds(component, &plan.branches, store);
-                if component.seeds.is_empty() {
-                    reason = "回供环缺少可行启动物料".into();
+    let limits = &options.search;
+    let mut routed = 0;
+    let mut excluded = 0;
+    let mut closest = None;
+    // Preserve the original search trajectory when a player enters the
+    // dimensions of a known layout. Even an oversized, verified route can
+    // guide later compaction. Only a fitting candidate may be exported.
+    // If all viable routes exceeded the limits, try the structured packers
+    // without those area bounds. Spend the placement budget only once.
+    for allow_guides in [true, false] {
+        let bound = std::cell::Cell::new(MAX_AREA);
+        let mut consider = |result: Result<Candidate, String>| {
+            let mut c = match result {
+                Ok(c) => c,
+                Err(e) => {
+                    reason = e;
+                    return;
+                }
+            };
+            routed += 1;
+            let (w, h) = c.layout.dimensions();
+            let extra = c.layout.additional_machines;
+            let dx = w.saturating_sub(limits.max_width.unwrap_or(u32::MAX));
+            let dy = h.saturating_sub(limits.max_height.unwrap_or(u32::MAX));
+            let dm = extra.saturating_sub(limits.max_extra_machines.unwrap_or(usize::MAX));
+            let outside = dx > 0 || dy > 0 || dm > 0;
+            if outside {
+                excluded += 1;
+                let miss = (
+                    u64::from(dx) + u64::from(dy),
+                    dm,
+                    c.layout.area(),
+                    w,
+                    h,
+                    extra,
+                );
+                closest = Some(closest.map_or(miss, |old| miss.min(old)));
+                if !allow_guides || c.layout.area() >= bound.get() {
                     return;
                 }
             }
-        }
-        let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
-        if !v.passed {
-            reason = format!("紧凑布局未通过校验 {v:?}");
-            return;
-        }
-
-        bound.set(c.layout.area());
-        best = Some((c, v));
-    };
-    if let Some(demand) = demand {
-        if demand.nodes.iter().any(|n| n.is_direct_drop) {
-            if !cross {
-                consider(recovery::build(&factory.name, demand, &parts));
+            if best
+                .as_ref()
+                .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
+            {
+                return;
             }
-        } else if feedback {
-            consider(feedback::build(&factory.name, demand, &parts));
-        } else if demand.nodes.iter().any(|n| n.outputs.len() > 1) {
-            faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
-        } else {
-            if demand.fluids.is_empty() {
-                pack::search(demand, &parts, |shape| {
-                    let area = |width| i64::from(width) * i64::from(shape.height);
-                    if area(shape.width) > bound.get() {
-                        return;
-                    }
-                    let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
-                    let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-                        return;
-                    };
-                    if area(inputs.width + outputs.width) > bound.get() {
-                        return;
-                    }
-                    let compact = inset::compact(&shape, &inputs, &outputs, &spec);
-                    let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
-                    for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
-                        if area(fit.width) > bound.get() {
-                            continue;
-                        }
-
-                        consider(emit(
-                            &factory.name,
-                            demand,
-                            &shape,
-                            &clean,
-                            &inputs,
-                            &outputs,
-                            fit,
-                        ));
-                    }
-                });
+            if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
+                reason = "进出带未满足最少接口要求".into();
+                return;
             }
-            faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
-            repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
-        }
-    }
-    let structured = cross
-        || (bound.get() == MAX_AREA
-            && !feedback
-            && (placement_trials > 0
-                || demand.is_some_and(|d| {
-                    d.nodes.len() >= 2 && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
-                })));
-    if structured
-        || (placement_trials > 0
-            && demand.is_some_and(|d| {
-                d.nodes.len() >= 2
-                    && !feedback
-                    && d.nodes.iter().map(|n| n.machine_count).sum::<usize>() <= MAX_FLOOR_MACHINES
-            }))
-    {
-        let search = chain::Search {
-            bound: &bound,
-            placement_trials,
-            structured,
+            if feedback {
+                let plan = &mut c.plan;
+                plan.cold_start_loops = crate::extract::detect_cold_start_loops(
+                    &plan.branches,
+                    &plan.external_items.iter().cloned().collect(),
+                    &plan.external_fluids.iter().cloned().collect(),
+                );
+                for component in &mut plan.cold_start_loops {
+                    crate::extract::cold_start::plan_seeds(component, &plan.branches, store);
+                    if component.seeds.is_empty() {
+                        reason = "回供环缺少可行启动物料".into();
+                        return;
+                    }
+                }
+            }
+            let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
+            if !v.passed {
+                reason = format!("紧凑布局未通过校验 {v:?}");
+                return;
+            }
+
+            bound.set(bound.get().min(c.layout.area()));
+            if !outside {
+                best = Some((c, v));
+            }
         };
-        chain::search(factory, status, store, &parts, game, search, &mut consider);
+        if let Some(demand) = demand {
+            if demand.nodes.iter().any(|n| n.is_direct_drop) {
+                if !cross {
+                    consider(recovery::build(&factory.name, demand, &parts));
+                }
+            } else if feedback {
+                consider(feedback::build(&factory.name, demand, &parts));
+            } else if demand.nodes.iter().any(|n| n.outputs.len() > 1) {
+                faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+            } else {
+                if demand.fluids.is_empty() {
+                    pack::search(demand, &parts, |shape| {
+                        let area = |width| i64::from(width) * i64::from(shape.height);
+                        if area(shape.width) > bound.get() {
+                            return;
+                        }
+                        let side =
+                            |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+                        let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+                            return;
+                        };
+                        if area(inputs.width + outputs.width) > bound.get() {
+                            return;
+                        }
+                        let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+                        let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+                        for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+                            if area(fit.width) > bound.get() {
+                                continue;
+                            }
+
+                            consider(emit(
+                                &factory.name,
+                                demand,
+                                &shape,
+                                &clean,
+                                &inputs,
+                                &outputs,
+                                fit,
+                            ));
+                        }
+                    });
+                }
+                faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+                repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
+            }
+        }
+        let structured = cross
+            || (bound.get() == MAX_AREA
+                && !feedback
+                && (placement_trials > 0
+                    || demand.is_some_and(|d| {
+                        d.nodes.len() >= 2 && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
+                    })));
+        if structured
+            || (placement_trials > 0
+                && demand.is_some_and(|d| {
+                    d.nodes.len() >= 2
+                        && !feedback
+                        && d.nodes.iter().map(|n| n.machine_count).sum::<usize>()
+                            <= MAX_FLOOR_MACHINES
+                }))
+        {
+            let search = chain::Search {
+                bound: &bound,
+                placement_trials: if allow_guides { placement_trials } else { 0 },
+                structured,
+            };
+            chain::search(factory, status, store, &parts, game, search, &mut consider);
+        }
+        if best.is_some() || bound.get() == MAX_AREA {
+            break;
+        }
     }
-    let (c, v) = best.ok_or(reason)?;
+    if best.is_none()
+        && let Some((_, _, _, w, h, extra)) = closest
+    {
+        return Err(format!(
+            "当前搜索未在限制内找到可用布局。最接近限制的布线占 {w} × {h} 格，额外机器 {extra} 台。"
+        ));
+    }
+    let (mut c, v) = best.ok_or(reason)?;
+    c.layout.routed_candidates = routed;
+    c.layout.rejected_by_limits = excluded;
     export(c, v, store, ports, options)
 }
 
@@ -566,6 +558,12 @@ fn export(
         plan,
         mut layout,
     } = c;
+    let production = crate::ProductionFootprint {
+        bounds: layout.bounding_box,
+        entities: layout.total_entities,
+        poles: layout.total_poles,
+        wires: layout.total_wires,
+    };
     if options.include_port_labels || options.include_sandbox_io {
         let catalog = LogisticsCatalog::from_store(store, ports, None);
         sandbox_io::attach_port_helpers(
@@ -583,18 +581,82 @@ fn export(
     }
     let blueprint_string = encode_blueprint_string(&blueprint).map_err(|e| e.to_string())?;
     Ok(GeneratedBlueprint {
+        production,
         blueprint,
         blueprint_string,
         layout_report: layout,
         plan,
         verification,
-        balanced_bands: false,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_the_previous_result_preserves_the_search_path() {
+        let (store, ports) = &*demand::tests::DATA;
+        let game = GameState::default();
+        for recipes in [
+            [("steel-furnace", 0.6), ("stone-furnace", 1. / 6.)],
+            [("concrete", 2.), ("hazard-concrete", 0.05)],
+        ] {
+            let (factory, status) = demand::tests::scenario("assembling-machine-2", &recipes);
+            let mut options = LayoutOptions {
+                belt_tier: crate::BeltTier::Blue,
+                ..Default::default()
+            };
+            let render = |opts: &LayoutOptions| {
+                build(&factory, &status, store, ports, &game, opts)
+                    .unwrap_or_else(|e| panic!("{recipes:?}: {e}"))
+            };
+            let original = render(&options);
+            let (width, height) = original.layout_report.dimensions();
+            options.search.max_width = Some(width);
+            options.search.max_height = Some(height);
+            options.search.max_extra_machines = Some(original.layout_report.additional_machines);
+            let fitted = render(&options);
+            assert_eq!(
+                fitted.blueprint_string, original.blueprint_string,
+                "{recipes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn site_limits_measure_the_factory_with_power_before_export_helpers() {
+        let (store, ports) = &*demand::tests::DATA;
+        let (factory, status) = demand::tests::scenario("electric-furnace", &[("iron-plate", 1.)]);
+        let render = |options: &LayoutOptions| {
+            build(
+                &factory,
+                &status,
+                store,
+                ports,
+                &GameState::default(),
+                options,
+            )
+        };
+        let mut options = LayoutOptions::default();
+        options.search.max_extra_machines = Some(0);
+        options.search.seed = 17;
+        options.search.placement_trials = 0;
+        let result = render(&options).unwrap();
+        let (w, h) = result.layout_report.dimensions();
+        assert_eq!(result.production.bounds, result.layout_report.bounding_box);
+        assert_eq!(result.production.entities, result.blueprint.entities.len());
+        assert!(result.layout_report.routed_candidates > 0);
+        options.search.max_width = Some(w);
+        options.search.max_height = Some(h);
+        options.include_port_labels = true;
+        let labeled = render(&options).unwrap();
+        assert_eq!(labeled.production.bounds, result.production.bounds);
+        assert!(labeled.production.entities < labeled.blueprint.entities.len());
+        options.search.max_width = Some(1);
+        let error = render(&options).unwrap_err();
+        assert!(error.contains("限制"), "{error}");
+    }
 
     #[test]
     fn ordinary_furnaces_accept_only_matching_recipe_annotations() {

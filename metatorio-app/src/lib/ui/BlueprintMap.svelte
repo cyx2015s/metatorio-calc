@@ -1,0 +1,165 @@
+<script lang="ts">
+  import { runtime } from "$lib/runtime/store.svelte";
+  import type { BlueprintExportResult } from "$lib/runtime/types";
+  import { drawFactory, tileAt, type Connection, type Viewport } from "./blueprint-map";
+
+  let { data, focused = $bindable(null) }: {
+    data: BlueprintExportResult;
+    focused: Connection | null;
+  } = $props();
+
+  let canvas: HTMLCanvasElement;
+  let width = $state(0);
+  let height = $state(0);
+  let camera = $state<{ x: number; y: number; scale: number } | null>(null);
+  let drag: { id: number; x: number; y: number; view: Viewport } | null = null;
+  let hover = $state("");
+  const bounds = $derived(data.production_bounds);
+  const fit = $derived(Math.max(0.001, Math.min(
+    (width - 48) / bounds.width, (height - 48) / bounds.height,
+  )));
+  const view = $derived<Viewport>({
+    width, height, scale: Math.max(fit, camera?.scale ?? fit),
+    cx: camera?.x ?? bounds.min_x + bounds.width / 2,
+    cy: camera?.y ?? bounds.min_y + bounds.height / 2,
+  });
+
+  // Only a new selection should move the viewport. Resizing or dragging must
+  // not immediately snap the camera back onto a previously selected port.
+  $effect(() => {
+    if (focused) camera = { x: focused.x + 0.5, y: focused.y + 0.5, scale: 26 };
+    else camera = null;
+    hover = "";
+  });
+  $effect(() => {
+    if (width && height) drawFactory(canvas, data, view, focused);
+  });
+
+  function move(x: number, y: number, scale: number) {
+    camera = {
+      x: Math.min(bounds.max_x + 1, Math.max(bounds.min_x, x)),
+      y: Math.min(bounds.max_y + 1, Math.max(bounds.min_y, y)),
+      scale,
+    };
+    hover = "";
+  }
+
+  function reset() {
+    camera = null;
+    focused = null;
+    hover = "";
+  }
+
+  function zoom(by: number, x = width / 2, y = height / 2) {
+    const at = tileAt(view, x, y);
+    const scale = Math.min(Math.max(fit * 3, 72), view.scale * by);
+    if (scale <= fit) return reset();
+    move(at.x - (x-width/2)/scale, at.y - (y-height/2)/scale, scale);
+  }
+
+  function key(event: KeyboardEvent) {
+    switch (event.key) {
+      case "+":
+      case "=": zoom(1.45); break;
+      case "-": zoom(1/1.45); break;
+      case "0": reset(); break;
+      case "ArrowLeft": move(view.cx - 50/view.scale, view.cy, view.scale); break;
+      case "ArrowRight": move(view.cx + 50/view.scale, view.cy, view.scale); break;
+      case "ArrowUp": move(view.cx, view.cy - 50/view.scale, view.scale); break;
+      case "ArrowDown": move(view.cx, view.cy + 50/view.scale, view.scale); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function movePointer(event: PointerEvent) {
+    if (drag) {
+      if (event.pointerId === drag.id) {
+        const { x, y, view: start } = drag;
+        move(start.cx + (x - event.clientX)/start.scale, start.cy + (y - event.clientY)/start.scale, start.scale);
+      }
+      return;
+    }
+    const p = tileAt(view, event.offsetX, event.offsetY);
+    hover = "";
+    for (const g of data.glyphs) {
+      if (!g.tiles.some(([x,y]) => p.x >= x && p.x < x + g.width && p.y >= y && p.y < y + g.height)) continue;
+      const name = runtime.localizedName("entity", g.name);
+      const recipe = g.recipe ? " · " + runtime.localizedName("recipe", g.recipe) : "";
+      const quality = g.quality ? " · " + runtime.localizedName("quality", g.quality) : "";
+      hover = name + quality + recipe + "　" + g.width + " × " + g.height;
+      break;
+    }
+  }
+
+  // A non-passive listener keeps zooming inside the canvas on WebView2.
+  function wheel(node: HTMLCanvasElement) {
+    function onwheel(e: WheelEvent) {
+      e.preventDefault();
+      zoom(Math.exp(-0.002 * e.deltaY), e.offsetX, e.offsetY);
+    }
+    node.addEventListener("wheel", onwheel, { passive: false });
+    return { destroy: () => node.removeEventListener("wheel", onwheel) };
+  }
+</script>
+
+<div class="map">
+  <div class="surface" bind:clientWidth={width} bind:clientHeight={height}>
+    <canvas
+      use:wheel
+      bind:this={canvas}
+      aria-label="生产区布局，方向键移动，加减号缩放，0 键复位"
+      tabindex="0"
+      onkeydown={key}
+      onpointerdown={(e) => {
+        if (e.button !== 0) return;
+        canvas.focus({ preventScroll: true });
+        canvas.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, view };
+      }}
+      onlostpointercapture={() => (drag = null)}
+      onpointermove={movePointer}
+      onpointerleave={() => (hover = "")}
+      ondblclick={reset}
+    ></canvas>
+  </div>
+  <div class="map-bar">
+    <div class="hint">
+      {#if hover}{hover}
+      {:else}
+        <span style="color:#56ccbc">■ 机器</span>
+        <span style="color:#fa8a78">■ 机械臂</span>
+        <span style="color:#dbde79">■ 电杆</span>
+        <span style="color:#75dcff">▶ 输入</span>
+        <span style="color:#ffc676">▶ 输出</span>
+        <span class="gesture">拖动平移 · 滚轮缩放</span>
+      {/if}
+    </div>
+    <div class="tools">
+      <button type="button" aria-label="缩小布局" onclick={() => zoom(1/1.45)}>−</button>
+      <button type="button" aria-label="放大布局" onclick={() => zoom(1.45)}>＋</button>
+      <button type="button" onclick={reset}>全景</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .map { min-width: 0; min-height: 200px; display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; background: #0f202b; }
+  .surface { flex: 1; position: relative; min-height: 0; }
+  canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  canvas:focus-visible { outline: 2px solid #75dcff; outline-offset: -2px; }
+  .map-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid #314655; padding: 6px 8px 6px 12px; background: #112632; color: #cedce5; container-type: inline-size; }
+  .tools { border: 1px solid #416172; border-radius: 6px; display: flex; flex-shrink: 0; }
+  .tools button { border: 0; border-radius: 4px; background: none; cursor: pointer; padding: 5px 9px; color: inherit; font-size: 12px; }
+  .tools button:hover { background: #244253; }
+  .hint { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; line-height: 1.5; }
+  .hint span { margin-right: 8px; }
+  @container (max-width: 520px) {
+    .hint .gesture { display: none; }
+  }
+  @container (max-width: 353px) {
+    .hint span:nth-child(2), .hint span:nth-child(3) { display: none; }
+  }
+</style>

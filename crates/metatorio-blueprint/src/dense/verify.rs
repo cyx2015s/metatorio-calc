@@ -3,7 +3,7 @@
 use super::machines::Machines;
 use super::transport_lanes::{Lanes, Point};
 use super::{
-    Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, LayoutOptions, Tile,
+    Blueprint, BlueprintEntity, Direction, FactoryPlan, FluidPortRegistry, LayoutOptions, Tile,
 };
 use crate::LayoutReport;
 use crate::belt_lanes::lane_capacity;
@@ -200,7 +200,7 @@ fn check_mixed_taps(
 
 pub(super) fn audit(
     bp: &Blueprint,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     layout: &LayoutReport,
     options: &LayoutOptions,
     ports: &FluidPortRegistry,
@@ -259,23 +259,10 @@ pub(super) fn audit(
 
     // Start AT each production inlet; stop AT each outlet. Sandbox loaders
     // and stacked feeder banks have their own checks beyond these boundaries.
-    for (lane, terminal) in layout
-        .bus_item_lanes
-        .iter()
-        .zip(layout.terminals(plan).items)
-    {
-        let item = lane.item.as_str();
-        let (inlet, rate, tile) = match (terminal.input, terminal.output) {
-            (Some(r), None) => (true, r, lane.path.first()),
-            (None, Some(r)) => (false, r, lane.path.last()),
-            _ => {
-                return Err(format!(
-                    "dense: ambiguous or unused {item} terminal #{}",
-                    lane.lane_index
-                ));
-            }
-        };
-        let Some((&(x, y), belt)) = tile.and_then(|p| tiles.get_key_value(p)) else {
+    for lane in &layout.item_ports {
+        let item = lane.resource.as_str();
+        let (inlet, rate, tile) = (!lane.output, lane.rate, lane.tile());
+        let Some((&(x, y), belt)) = tiles.get_key_value(&tile) else {
             return Err(format!("dense: missing {item} belt at {tile:?}"));
         };
         let id = belt.entity_number;
@@ -287,41 +274,38 @@ pub(super) fn audit(
                 // The sandbox and power poles can enlarge the bounding box.
                 // A vertical port must still be the outermost belt in its
                 // column and point away from the production network.
-                lane.path.len() == 1
-                    && if inlet
-                        && dir == Direction::North
-                        && options.include_sandbox_io
-                        && options.belt_stack_size > 1
-                    {
-                        // A stacked fixture turns south above this inlet.
-                        // Require the entire run, including its corner.
-                        let aligned = |x, y, dir| {
-                            tiles
-                                .get(&(x, y))
-                                .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == dir)
-                        };
-                        let mut start = y;
-                        while aligned(x, start - 1, Direction::South) {
-                            start -= 1;
-                        }
-                        start < y && aligned(x - 1, start, Direction::East)
-                    } else {
-                        !tiles.keys().any(|&(tx, ty)| {
-                            tx == x
-                                && if dir == Direction::North {
-                                    ty < y
-                                } else {
-                                    ty > y
-                                }
-                        })
+                if inlet
+                    && dir == Direction::North
+                    && options.include_sandbox_io
+                    && options.belt_stack_size > 1
+                {
+                    // A stacked fixture turns south above this inlet.
+                    // Require the entire run, including its corner.
+                    let aligned = |x, y, dir| {
+                        tiles
+                            .get(&(x, y))
+                            .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == dir)
+                    };
+                    let mut start = y;
+                    while aligned(x, start - 1, Direction::South) {
+                        start -= 1;
                     }
+                    start < y && aligned(x - 1, start, Direction::East)
+                } else {
+                    !tiles.keys().any(|&(tx, ty)| {
+                        tx == x
+                            && if dir == Direction::North {
+                                ty < y
+                            } else {
+                                ty > y
+                            }
+                    })
+                }
             }
-            Some(Direction::West) if inlet => {
-                lane.path.len() == 1 && !tiles.keys().any(|&(tx, ty)| ty == y && tx > x)
-            }
+            Some(Direction::West) if inlet => !tiles.keys().any(|&(tx, ty)| ty == y && tx > x),
             _ => false,
         };
-        if belt.name != spec.belt_name || !outward || face != Direction::from_u8(lane.direction) {
+        if belt.name != spec.belt_name || !outward || face != Some(lane.travel()) {
             return Err(format!("dense: unexpected {item} terminal belt #{id}"));
         }
         if rate > spec.items_per_sec + EPS {
@@ -359,7 +343,7 @@ pub(super) fn audit(
         }
         if !inlet
             && rate == 0.
-            && lane.is_overflow
+            && lane.relief()
             && !check_relief(id, lanes, by_id, &spec.splitter_name, None)
         {
             return Err(format!(
@@ -632,10 +616,10 @@ impl<'a> Flow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{BranchLayoutSummary, BusLaneSummary, GridBuilder};
+    use crate::layout::{BranchLayoutSummary, GridBuilder, ProductionPort};
 
     struct Fixture {
-        plan: BusPlan,
+        plan: FactoryPlan,
         layout: LayoutReport,
         bp: Blueprint,
         top: u32,
@@ -666,7 +650,6 @@ mod tests {
         let spec = options.effective_belt_spec();
         let end = (count as i32 - 1) * 3;
         let mut layout = LayoutReport {
-            dense: true,
             ..Default::default()
         };
         layout.branch_layouts.push(BranchLayoutSummary {
@@ -722,25 +705,20 @@ mod tests {
             .unwrap();
         grid.place_belt_spec(&spec, end + 7, 6, east).unwrap();
         for (item, x, y) in [("in-00", 0, 0), ("out", end + 7, 6)] {
-            let i = plan
-                .bus_opt
-                .item_tracks
-                .iter()
-                .position(|t| t.resource == item)
-                .unwrap();
-            let track = &plan.bus_opt.item_tracks[i];
-            layout.bus_item_lanes.push(BusLaneSummary {
-                item: item.into(),
-                lane_index: i,
-                path: vec![(x, y)],
-                physical_row: i,
-                belt_checkpoints: vec![],
-                direction: Direction::East.as_u8(),
+            let output = item == "out";
+            let flows = if output {
+                &plan.target_outputs
+            } else {
+                &plan.external_items
+            };
+            let rate = flows.iter().find(|(k, _)| k == item).unwrap().1;
+            layout.item_ports.push(ProductionPort {
+                resource: item.into(),
+                x,
                 y,
-                x_start: x,
-                x_end: x,
-                rate_per_sec: track.rate_per_sec,
-                is_overflow: false,
+                side: if output { east } else { Direction::West },
+                output,
+                rate,
             });
         }
         let mut bp = Blueprint::new("test", None, vec![]);
@@ -756,23 +734,19 @@ mod tests {
     }
 
     #[test]
-    fn only_forward_dense_exports_can_change_their_physical_direction() {
+    fn physical_ports_keep_their_direction_even_at_zero_scheduled_flow() {
         let mut f = fixture(1);
-        let outlet = &mut f.layout.bus_item_lanes[1];
-        outlet.direction = Direction::North.as_u8();
-        outlet.rate_per_sec = 0.;
-        outlet.is_overflow = true;
-        f.plan.bus_opt.item_tracks[outlet.lane_index].is_overflow = true;
-        f.plan.target_outputs.clear();
-        f.plan.overflow_items = vec![("out".into(), 0.)];
-        assert_eq!(f.layout.terminals(&f.plan).items[1].output, Some(0.));
-
-        f.layout.dense = false;
-        assert!(f.layout.terminals(&f.plan).items[1].output.is_none());
-        f.layout.dense = true;
-        f.layout.bus_item_lanes[0].direction = Direction::South.as_u8();
-        assert!(f.layout.terminals(&f.plan).items[0].input.is_none());
-        assert!(f.check(2.).iter().any(|e| e.contains("unused in-00")));
+        let outlet = &mut f.layout.item_ports[1];
+        outlet.side = Direction::North;
+        outlet.rate = 0.;
+        assert!(outlet.relief());
+        assert_eq!(outlet.travel(), Direction::North);
+        f.layout.item_ports[0].side = Direction::South;
+        assert!(
+            f.check(2.)
+                .iter()
+                .any(|e| e.contains("unexpected in-00 terminal"))
+        );
     }
 
     #[test]

@@ -79,8 +79,6 @@
   } = $props();
 
   let showResiduals = $state(false);
-  let bpPresetCluster = $state<boolean | null>(null);
-  let bpPresetSeq = $state(0);
   let clusterZoneCount = $state<number | null>(null);
   let groupOpen = $state({
     inputs: true,
@@ -130,14 +128,6 @@
     void solveKey;
     clusterZoneCount = null;
   });
-
-  function openBlueprintModal(presetCluster: boolean | null = null) {
-    if (presetCluster !== null) {
-      bpPresetCluster = presetCluster;
-      bpPresetSeq += 1;
-    }
-    bpOpen = true;
-  }
 
   const bomCount = $derived.by(() => {
     if (!canShowBom || !mechanics) return 0;
@@ -387,7 +377,7 @@
             class="btn bp-trigger-btn"
             disabled={busy}
             title="为当前已求解工厂配置并生成 Factorio 2.1 蓝图"
-            onclick={() => openBlueprintModal(null)}
+            onclick={() => (bpOpen = true)}
           >
             生成蓝图…
           </button>
@@ -464,7 +454,6 @@
           {onRevealMechanic}
           {onRevealInList}
           {onRevealInNetwork}
-          onOpenClusterBlueprint={() => openBlueprintModal(true)}
           onZoneCountChange={(count) => (clusterZoneCount = count)}
         />
       </div>
@@ -583,8 +572,6 @@
   factoryName={runtime.selectedFactory?.name ?? ""}
   {timeScale}
   {solveKey}
-  presetClusterLayout={bpPresetCluster}
-  presetSeq={bpPresetSeq}
 />
 
 <style>

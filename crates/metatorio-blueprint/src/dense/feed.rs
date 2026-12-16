@@ -447,8 +447,8 @@ mod tests {
             }
             place(&mut a, &d.nodes, &taps, edge, edge + 1, 15, &parts).unwrap();
             assert_eq!(a.machines.len(), 3);
-            assert_eq!(a.report.bus_item_lanes.len(), 1);
-            assert_eq!(a.report.bus_item_lanes[0].item, "iron-plate");
+            assert_eq!(a.report.item_ports.len(), 1);
+            assert_eq!(a.report.item_ports[0].resource, "iron-plate");
             // Simulate a downstream consumer exactly at each tap by
             // treating the original east-facing belt as the sink.
             for &(name, amount, y) in &taps {

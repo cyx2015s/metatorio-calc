@@ -30,7 +30,7 @@ impl Stream {
 // A dedicated exclusive material cannot overflow and could stop the mix.
 pub(super) fn bundle(
     blocks: &[Block],
-    base: &BusPlan,
+    base: &FactoryPlan,
     links: &mut Links,
     parts: &Parts<'_>,
 ) -> Result<()> {
@@ -130,11 +130,6 @@ pub(super) fn tap(
 
 pub(super) fn port(a: &mut Assembly, key: &str, rate: f64, x: i32, y: i32, dir: Direction) {
     a.connector(key, rate, true, (x, y), dir);
-    let lane = a.report.bus_item_lanes.last_mut().unwrap();
-    if rate <= EPS {
-        lane.is_overflow = true;
-        a.plan.bus_opt.item_tracks.last_mut().unwrap().is_overflow = true;
-    }
 }
 
 // Split off one item per two columns. The last one needs only a turn.

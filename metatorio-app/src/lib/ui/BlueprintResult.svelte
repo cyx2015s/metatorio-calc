@@ -1,0 +1,233 @@
+<script lang="ts">
+  import { compactNumber } from "$lib/format";
+  import { runtime } from "$lib/runtime/store.svelte";
+  import type { BlueprintExportResult, BlueprintPortFlow, BlueprintResourceRef, TimeScale } from "$lib/runtime/types";
+  import BlueprintMap from "./BlueprintMap.svelte";
+  import { cardinal, type Connection } from "./blueprint-map";
+  import Icon from "./Icon.svelte";
+
+  let { data, timeScale }: { data: BlueprintExportResult; timeScale: TimeScale } = $props();
+  let section = $state<"map" | "report">("map");
+  let focused = $state.raw<Connection | null>(null);
+  let query = $state("");
+  const box = $derived(data.production_bounds);
+  const options = $derived(data.effective_options);
+  const ports = $derived(data.ports);
+  const verification = $derived(data.verification);
+  const inbound = $derived(data.connections.filter(p => !p.output).length);
+  const unit = $derived(timeScale === "hours" ? "h" : timeScale === "minutes" ? "min" : "s");
+  const factor = $derived(unit === "h" ? 3600 : unit === "min" ? 60 : 1);
+  const rows = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return data.connections.filter(({ flow }) =>
+      !q || resourceName(flow.resource).toLowerCase().includes(q) || flow.resource.name.toLowerCase().includes(q),
+    ).sort((a, b) => Number(a.output) - Number(b.output) || a.y - b.y || a.x - b.x);
+  });
+
+  function resourceName(resource: BlueprintResourceRef) {
+    const label = runtime.localizedName(resource.kind === "fluid" ? "fluid" : "item", resource.name);
+    return resource.quality && resource.quality !== "normal"
+      ? label + " · " + runtime.localizedName("quality", resource.quality) : label;
+  }
+  function rate(flow: BlueprintPortFlow) {
+    if (flow.rate === 0) return "按需溢流";
+    if (flow.rate === null) return "未知";
+    const amount = Math.abs(flow.rate) * factor;
+    return amount.toLocaleString("zh-CN", { maximumSignificantDigits: 6 }) + "/" + unit;
+  }
+  function temperature([lo, hi]: [number, number]) {
+    return (lo === hi ? lo : lo + "–" + hi) + " °C";
+  }
+  function location(port: Connection) {
+    return cardinal[port.side] + "侧　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
+  }
+  const entity = (key: string) => runtime.localizedName("entity", key);
+</script>
+
+{#snippet material(flow: BlueprintPortFlow)}
+  <Icon type={flow.resource.kind} name={flow.resource.name} size={20} />
+  <span class="resource">
+    <strong>{resourceName(flow.resource)}</strong>
+    {#if flow.temperature}<small>{temperature(flow.temperature)}</small>{/if}
+  </span>
+  <span class="rate">{rate(flow)}</span>
+{/snippet}
+
+{#snippet totals(name: string, entries: BlueprintPortFlow[])}
+  {#if entries.length}
+    <div class="totals">
+      <h4>{name}</h4>
+      {#each entries as entry}
+        <div class="flow">{@render material(entry)}</div>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+<div class="results">
+  <div class="metrics">
+    <div><span>生产区</span><strong>{box.width} × {box.height}</strong></div>
+    <div><span>占地</span><strong>{box.area.toLocaleString()} 格</strong></div>
+    <div><span>机器占地率</span><strong>{(100 * data.machine_area / box.area).toFixed(1)}%</strong></div>
+    <div><span>机器 / 信标</span><strong>{data.total_machines} / {data.total_beacons}</strong></div>
+    <div title="按物料、品质和进出方向分别向上取整，不含流体管和零流量溢流口">
+      <span>计划带数 / 下限</span><strong>{data.actual_belts} / {data.minimum_belts}</strong>
+    </div>
+  </div>
+  <nav aria-label="查看生成结果">
+    <button type="button" aria-pressed={section === "map"} onclick={() => (section = "map")}>
+      布局与接驳　{inbound} 入 {data.connections.length - inbound} 出
+    </button>
+    <button type="button" aria-pressed={section === "report"} onclick={() => (section = "report")}>
+      启动与校验{#if data.warnings.length}<span class="warn">　{data.warnings.length} 条提醒</span>{/if}
+    </button>
+  </nav>
+  {#if section === "map"}
+    {#if data.cold_start_loops.length}
+      <button type="button" class="seed" onclick={() => (section = "report")}>
+        检测到 {data.cold_start_loops.length} 组回供环，启动前需投放物料　查看用量 →
+      </button>
+    {/if}
+    <div class="map-body">
+      <BlueprintMap {data} bind:focused />
+      <div class="ports">
+        <div class="port-head">
+          <strong>物理接口</strong>
+          <small>选中定位 · 生产区左上角为 (0, 0)</small>
+          {#if data.connections.length > 6}
+            <input type="search" aria-label="筛选接口" placeholder="按物料筛选" bind:value={query} />
+          {/if}
+        </div>
+        <div class="port-list">
+          {#each rows as port}
+            <button type="button" class="port" aria-pressed={port === focused}
+              onclick={() => (focused = port === focused ? null : port)}>
+              <span class="flow">{@render material(port.flow)}</span>
+              <small>
+                <span class:out={port.output}>{port.output ? "输出" : "输入"} · {port.flow.resource.kind === "fluid" ? "管" : "带"}</span>
+                {location(port)}
+              </small>
+            </button>
+          {:else}<p>没有匹配的接口。</p>{/each}
+        </div>
+      </div>
+    </div>
+    <div class="footnote">
+      <span>生产区 {data.production_entities.toLocaleString()} 实体 · {data.production_poles} 电杆 · {data.production_wires} 接线</span>
+      {#if options.include_port_labels || options.include_sandbox_io}
+        <span>含附加设施导出 {data.bounding_box.width} × {data.bounding_box.height} 格</span>
+      {/if}
+    </div>
+  {:else}
+    <div class="report">
+      {#each data.cold_start_loops as loop}
+        <section>
+          <h3>启动投料</h3>
+          {#each loop.seeds as item}
+            <div class="supply">
+              <Icon type={item.resource.kind} name={item.resource.name} size={24} />
+              <div><strong>{resourceName(item.resource)} × {item.machines * item.per_machine}</strong>
+                <p>{runtime.localizedName("recipe", item.recipe)} · {item.machines} 台 {entity(item.machine)}，每台{item.fuel ? "燃料槽" : "原料槽"}放 {item.per_machine} 个</p>
+              </div>
+            </div>
+          {:else}<p>首先放入 {resourceName(loop.suggested_seed)}。</p>{/each}
+        </section>
+      {/each}
+      {#if data.warnings.length}
+        <section class="warnings">
+          <h3>接入提醒</h3>
+          {#each data.warnings as note}<p>{note}</p>{/each}
+        </section>
+      {/if}
+      <section>
+        <h3>生成记录</h3>
+        <dl>
+          <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
+          <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
+          <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
+          <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)} · {entity(options.pole_name)}</dd>
+          <dt>机械臂</dt><dd>{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
+            {#if options.output_inserter_name} · 出料 {entity(options.output_inserter_name)}{/if}</dd>
+          <dt>导出</dt><dd>{data.bounding_box.width} × {data.bounding_box.height} 格 · {data.total_entities} 实体 · {data.total_poles} 电杆 · {data.total_wires} 接线</dd>
+          <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，最长管网 {verification.max_pipe_extent} / {verification.pipeline_limit} 格，蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>
+        </dl>
+        <p>{data.verification_summary}</p>
+        {#if verification.pipeline_extent_exceeded}<p class="warn">{verification.pipeline_extent_exceeded}</p>{/if}
+        {#each [verification.tile_collisions, verification.unpowered_entities, verification.invalid_wires,
+          verification.invalid_inserters, verification.unpaired_undergrounds, verification.item_transport_errors,
+          verification.fluid_transport_errors, verification.uncovered_beacons, verification.beacon_count_mismatches].flat() as warning}
+          <p class="warn">{warning}</p>
+        {/each}
+      </section>
+      <section>
+        <h3>计划流量</h3>
+        <div class="flows">
+          {@render totals("外部供应", [...ports.external_items, ...ports.external_fluids])}
+          {@render totals("目标", ports.target_outputs)}
+          {@render totals("溢流", [...ports.overflow_items, ...ports.overflow_fluids])}
+          {@render totals("地形需求", [...ports.terrain_demand_items, ...ports.terrain_demand_fluids])}
+        </div>
+        {#each data.converted_terrain_mechanics as entry}
+          <p>{entry.description} × {compactNumber(entry.amount)}</p>
+          <div class="flows">
+            {@render totals("转换为输入", entry.converted_outputs)}
+            {@render totals("转换为输出", entry.converted_inputs)}
+          </div>
+        {/each}
+      </section>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .results { padding: 16px 18px; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .metrics { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .metrics span { color: var(--muted); font-size: 11px; }
+  .metrics strong { display: block; margin-top: 3px; font: 600 clamp(15px, 1.5vw, 22px)/1.3 var(--mono); }
+  .metrics div:first-child strong { color: var(--ok); }
+  button { cursor: pointer; border: none; background: none; }
+  nav { display: flex; gap: 18px; border-bottom: 1px solid var(--line); }
+  nav button { border-bottom: 2px solid transparent; padding: 5px 0 9px; color: var(--muted); }
+  nav button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); font-weight: 600; }
+  .warn, .warnings h3 { color: var(--warn); }
+  .seed { text-align: left; background: var(--warn-dim); border: 1px solid var(--warn-line); border-radius: 6px; padding: 7px 10px; color: var(--warn); }
+  .map-body { display: grid; flex: 1; min-height: 210px; grid-template-columns: minmax(0,1fr) minmax(215px,26%); gap: 12px; }
+  .ports { overflow: hidden; display: flex; flex-direction: column; border-radius: 8px; border: 1px solid var(--line); }
+  .port-head { display: grid; gap: 5px; padding: 10px; background: var(--panel-elev); }
+  .port-head small, p { color: var(--muted); font-size: 11px; }
+  .port-head input { background: var(--input-bg); border: 1px solid var(--line-strong); border-radius: 5px; width: 100%; padding: 5px; }
+  .port-list { overflow: auto; min-height: 0; }
+  .port-list p { margin: 12px; }
+  .port { padding: 9px 10px; display: grid; gap: 5px; width: 100%; text-align: left; border-top: 1px solid var(--line); }
+  .port:hover, .port[aria-pressed="true"] { background: var(--card-hover); }
+  .port[aria-pressed="true"] { box-shadow: inset 3px 0 var(--ok); }
+  .port > small { color: var(--muted); display: flex; justify-content: space-between; gap: 6px; font-size: 11px; }
+  .port > small span { color: var(--ok); }
+  .port > small span.out { color: var(--warn); }
+  .flow, .supply { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .resource { display: grid; gap: 2px; flex: 1; overflow-wrap: anywhere; }
+  .resource small { color: var(--muted); }
+  .rate { font-family: var(--mono); font-size: 11px; }
+  .footnote { color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .report { overflow-y: auto; min-height: 0; padding-right: 6px; display: grid; gap: 12px; align-content: start; }
+  section { padding: 13px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+  .warnings { background: var(--warn-dim); border-color: var(--warn-line); }
+  .warnings p { font-size: 12px; color: var(--text); }
+  h3, h4 { margin: 0 0 8px; font-size: 13px; }
+  h4 { color: var(--muted); font-size: 12px; }
+  p { margin: 5px 0; line-height: 1.65; }
+  .supply + .supply { margin-top: 8px; }
+  dl { display: grid; grid-template-columns: 65px 1fr; gap: 7px; margin: 10px 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .flows { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(205px,100%),1fr)); gap: 15px; }
+  .totals .flow { padding: 5px 0; }
+  @media (max-width: 940px) {
+    .results { padding: 10px; }
+    .metrics strong { font-size: 14px; }
+    .map-body { grid-template-columns: 1fr; grid-template-rows: minmax(200px,1fr) minmax(145px,36%); min-height: 365px; }
+    .port-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(202px,100%),1fr)); align-content: start; }
+    .port-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px; }
+    .port-head input { width: 110px; margin-left: auto; }
+  }
+</style>

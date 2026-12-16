@@ -239,40 +239,45 @@ fn contradictory_expression_is_never_exported_as_surplus() {
         &LayoutOptions::default(),
     )
     .unwrap_err();
+    assert!(!err.is_empty());
     assert!(matches!(
-        err,
-        crate::BlueprintPipelineError::Extract(crate::ExtractError::TargetBalance(_))
+        crate::extract::unsplit_plan(
+            &doc,
+            &status,
+            store,
+            ports,
+            &GameState::default(),
+            &LayoutOptions::default()
+        ),
+        Err(crate::ExtractError::TargetBalance(_))
     ));
 }
 
 #[test]
 fn fluid_routes_reject_reversed_pumps_or_mixed_pipelines() {
     use super::{Direction, GridBuilder};
-    use crate::layout::FluidLaneSummary;
+    use crate::ProductionPort;
     let (_, ports) = data();
     let options = LayoutOptions::default();
-    let mut plan = super::many_plan(1, 1);
-    let (_, mut layout) = crate::generate_main_bus_blueprint(&plan, ports, &options).unwrap();
-    // Two independent labelled pipelines with a single pump in the water line.
-    layout.branch_layouts.clear();
-    layout.bus_item_lanes.clear();
-    plan.branches.clear();
-    plan.external_items.clear();
-    plan.target_outputs.clear();
+    let mut plan = crate::FactoryPlan::default();
+    let mut layout = crate::LayoutReport::default();
     for (fluid, y) in [("water", 0), ("crude-oil", 2)] {
         plan.external_fluids.push((fluid.into(), 1.0));
         plan.target_outputs.push((format!("fluid:{fluid}"), 1.0));
-        layout.bus_fluid_lanes.push(FluidLaneSummary {
-            inlet_side: None,
-            fluid: fluid.into(),
-            path: vec![(0, y), (4, y)],
-            physical_row: y as usize,
-            y,
-            x_start: 0,
-            x_end: 4,
-            rate_per_sec: 1.,
-            is_overflow: false,
-        });
+        for output in [false, true] {
+            layout.fluid_ports.push(ProductionPort {
+                resource: fluid.into(),
+                x: if output { 4 } else { 0 },
+                y,
+                side: if output {
+                    Direction::East
+                } else {
+                    Direction::West
+                },
+                output,
+                rate: 1.,
+            });
+        }
     }
     let mut grid = GridBuilder::new();
     for x in [0, 3, 4] {
@@ -411,11 +416,10 @@ fn sandbox_respects_solved_water_temperature_and_rejects_disjoint_inputs() {
         amount: 1.0,
         ..Default::default()
     });
+    assert!(build(&doc).is_err());
     assert!(matches!(
-        build(&doc),
-        Err(crate::BlueprintPipelineError::Extract(
-            crate::ExtractError::Temperature(_)
-        ))
+        crate::extract::unsplit_plan(&doc, &status, store, ports, &GameState::default(), &opts),
+        Err(crate::ExtractError::Temperature(_))
     ));
 }
 
@@ -470,7 +474,8 @@ fn a_fluid_target_has_a_physical_drain_and_cannot_be_relabelled() {
         unreachable!()
     };
     *temperature = [150, 150];
-    let result = crate::extract_bus_plan(&doc, &status, store, ports, &GameState::default(), 30.);
+    let result =
+        crate::extract::unsplit_plan(&doc, &status, store, ports, &GameState::default(), &options);
     assert!(matches!(result, Err(crate::ExtractError::Temperature(_))));
 }
 
@@ -516,12 +521,7 @@ fn catalog_and_layout_agree_about_hand_and_belt_capacity() {
     let (doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
     let result =
         build_factory_blueprint(&doc, &status, store, ports, &GameState::default(), &options);
-    assert!(matches!(
-        result,
-        Err(crate::BlueprintPipelineError::Layout(
-            crate::LayoutError::UnsupportedStack(4)
-        ))
-    ));
+    assert!(result.is_err());
 }
 
 #[test]
@@ -578,7 +578,8 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
     let (mut doc, mut status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
     let game = GameState::default();
     let get = |doc: &FactoryDocument, status: &SolveStatus| {
-        crate::extract_bus_plan(doc, status, store, ports, &game, 15.)
+        crate::extract::unsplit_plan(doc, status, store, ports, &game, &LayoutOptions::default())
+            .map(|e| e.plan)
     };
     assert!(matches!(
         get(&doc, &status),
@@ -613,318 +614,6 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
 }
 
 #[test]
-fn high_rate_pair_reserves_a_second_short_arm_without_weaving() {
-    let (store, ports) = data();
-    let (doc, status) = solved(&[("rocket-silo", "assembling-machine-3", 4.8)]);
-    let opt = LayoutOptions {
-        belt_tier: crate::BeltTier::Blue,
-        tech_bonuses: crate::catalog::TechBonuses {
-            inserter_stack_size_bonus: 3,
-            bulk_inserter_capacity_bonus: 11,
-            belt_stack_size_bonus: 3,
-        },
-        ..Default::default()
-    };
-    // Exercise the shared-belt fallback itself. The normal planner first
-    // tries individual belts for this particular all-imported recipe.
-    let plan = crate::extract::extract_with_options(
-        &doc,
-        &status,
-        store,
-        ports,
-        &GameState::default(),
-        opt.effective_belt_spec().items_per_sec,
-        &opt,
-    )
-    .unwrap()
-    .plan;
-    let out = crate::ordinary_bus(plan, store, ports, &opt, crate::BusScope::Factory).unwrap();
-    assert!(out.verification.passed, "{:?}", out.verification);
-    let count = out.layout_report.total_machines;
-    assert!((18..=24).contains(&count), "{count}");
-    assert!(
-        out.blueprint
-            .entities
-            .iter()
-            .filter(|e| e.name == "bulk-inserter")
-            .count()
-            >= 3 * count
-    );
-    assert!(out.plan.branches.iter().all(|b| b.item_inputs[0].1 < 22.5));
-    for key in ["concrete", "steel-plate"] {
-        let arms = out.blueprint.entities.iter().filter(|e| {
-            e.name == "bulk-inserter"
-                && e.use_filters == Some(true)
-                && e.filters.len() == 1
-                && e.filters[0].name == key
-        });
-        assert_eq!(arms.count(), count, "{key}");
-        let row_rate = out.plan.branches[0]
-            .item_inputs
-            .iter()
-            .find(|(k, _)| k == key)
-            .unwrap()
-            .1;
-        let lanes = out
-            .layout_report
-            .bus_item_lanes
-            .iter()
-            .filter(|l| l.item == key);
-        for lane in lanes {
-            let rows = lane.rate_per_sec / row_rate;
-            assert!((rows - rows.round()).abs() < 1e-7);
-        }
-    }
-    for b in &out.plan.branches {
-        let r = |i: usize| b.item_inputs[i].1;
-        assert!((r(2) + r(3)).max(r(4)) < r(2) + r(4));
-    }
-    let total = out
-        .plan
-        .branches
-        .iter()
-        .map(|b| b.item_inputs[0].1)
-        .sum::<f64>();
-    assert!((total - 200.).abs() < 1e-8, "{total}");
-}
-
-#[test]
-fn pump_banks_handle_actual_flow_and_detect_loss_of_parallel_capacity() {
-    use super::{BeltSpec, BeltTier, BusFabric, BusTrack, Direction, GridBuilder};
-    // The stock pump moves 20/tick. Use a smaller prototype so treating
-    // pumping_speed as a per-second rate or hardcoding 1200 both fail.
-    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
-        "pump":{"pump":{"pumping_speed":10.0}}
-    }));
-    let options = LayoutOptions::default();
-    let mut plan = super::many_plan(1, 1);
-    let (_, mut layout) = crate::generate_main_bus_blueprint(&plan, &data().1, &options).unwrap();
-    layout.branch_layouts.clear();
-    layout.bus_item_lanes.clear();
-    plan.branches.clear();
-    plan.external_items.clear();
-    for (rate, count) in [(600., 1), (600.1, 2), (1200., 2), (1250., 3)] {
-        let tracks = [BusTrack {
-            track_id: 0,
-            resource: "water".into(),
-            is_fluid: true,
-            direction: Direction::East.as_u8(),
-            rate_per_sec: rate,
-            physical_row: 0,
-            start_cut: 0,
-            end_cut: 1,
-            is_overflow: false,
-        }];
-        let spec = BeltSpec::from_tier(BeltTier::Turbo);
-        let bus = BusFabric::with_fluid_prototypes(spec, &[], &tracks, 0, 1, &ports);
-        let mut grid = GridBuilder::new();
-        // The usual slot is just two empty tiles between routed partitions.
-        // Two stations in series must *each* carry the full rate.
-        for x in [179, 182, 359, 362] {
-            grid.place_pipe(x, 0).unwrap();
-        }
-        plan.external_fluids = vec![("water".into(), rate)];
-        plan.target_outputs = vec![("fluid:water".into(), rate)];
-        let (_, lanes) = bus
-            .finalize(
-                &mut grid,
-                &[],
-                &tracks,
-                1,
-                480,
-                484,
-                &Default::default(),
-                &plan.external_fluids,
-                "medium-electric-pole",
-            )
-            .unwrap();
-        layout.bus_fluid_lanes = lanes;
-        let mut bp = super::grid_to_bp("parallel pumps", grid);
-        let check = |bp: &crate::Blueprint| {
-            crate::topology::verify_transport(bp, Some((&plan, &layout)), &ports, &options).fluids
-        };
-        assert_eq!(
-            bp.entities.iter().filter(|e| e.name == "pump").count(),
-            count * 2
-        );
-        assert_eq!(check(&bp), Vec::<String>::new());
-        if count >= 2 {
-            let i = bp.entities.iter().rposition(|e| e.name == "pump").unwrap();
-            bp.entities.remove(i);
-            let errors = check(&bp);
-            assert!(
-                errors
-                    .iter()
-                    .any(|s| s.contains("water") && s.contains("泵送能力不足")),
-                "{errors:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn unequal_columns_respect_each_lane_and_preserve_all_flows() {
-    let (store, ports) = data();
-    let options = LayoutOptions::default();
-    let (doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
-    let mut branch =
-        crate::extract_bus_plan(&doc, &status, store, ports, &GameState::default(), 1000.)
-            .unwrap()
-            .branches
-            .remove(0);
-    branch.exact_machines = 5.;
-    branch.machine_count = 5;
-    branch.item_inputs = vec![("iron-plate".into(), 10.)];
-    branch.fluid_inputs = vec![("water".into(), 42.)];
-    branch.fluid_outputs = vec![("steam".into(), 42.)];
-    // A 3:2 split fits a 7.5/s lane at 12/s total, but not at 14/s.
-    // The latter needs 3+3 machines at equal rates.
-    for (rate, counts) in [(12., [3, 2]), (14., [3, 3])] {
-        branch.item_outputs = vec![("iron-gear-wheel".into(), rate)];
-        let groups = crate::extract::split_high_throughput_branches(
-            vec![branch.clone()],
-            &["iron-plate".into()],
-            ports,
-            15.,
-            &options,
-        );
-        assert_eq!(
-            groups.iter().map(|b| b.machine_count).collect::<Vec<_>>(),
-            counts
-        );
-        assert!((groups.iter().map(|b| b.exact_machines).sum::<f64>() - 5.).abs() < 1e-8);
-        for part in groups {
-            let share = part.exact_machines / 5.;
-            assert!(part.item_outputs[0].1 <= 7.5);
-            assert!((part.item_outputs[0].1 - share * rate).abs() < 1e-8);
-            assert!((part.item_inputs[0].1 - share * 10.).abs() < 1e-8);
-            assert!((part.fluid_inputs[0].1 - share * 42.).abs() < 1e-8);
-            assert!((part.fluid_outputs[0].1 - share * 42.).abs() < 1e-8);
-        }
-    }
-}
-
-#[test]
-fn a_two_tile_substation_does_not_break_the_neighboring_pipe() {
-    use super::{BeltSpec, BeltTier, BusFabric, BusTrack, Direction, GridBuilder};
-
-    // A 480-tile bus forces two booster stations on each row, even
-    // when a complete factory could avoid them by shortening the bus.
-    let supply = [
-        ("petroleum-gas".to_owned(), 120.),
-        ("water".to_owned(), 90.),
-    ];
-    let tracks: Vec<_> = supply
-        .iter()
-        .enumerate()
-        .map(|(row, (name, rate))| BusTrack {
-            track_id: row,
-            resource: name.clone(),
-            is_fluid: true,
-            direction: Direction::East.as_u8(),
-            rate_per_sec: *rate,
-            physical_row: row,
-            start_cut: 0,
-            end_cut: 1,
-            is_overflow: false,
-        })
-        .collect();
-    let bus = BusFabric::new(BeltSpec::from_tier(BeltTier::Red), &[], &tracks, 0, 2);
-    let mut grid = GridBuilder::new();
-    bus.finalize(
-        &mut grid,
-        &[],
-        &tracks,
-        1,
-        480,
-        484,
-        &Default::default(),
-        &supply,
-        "substation",
-    )
-    .unwrap();
-    assert!(grid.entities.iter().any(|e| e.name == "substation"));
-    for y in [0, 2] {
-        let mut boosted = std::collections::BTreeSet::new();
-        for x in 0..=480 {
-            let tile = grid.entity_at(x, y).unwrap();
-            match tile.name.as_str() {
-                "pump" => {
-                    boosted.insert(tile.entity_number);
-                }
-                "pipe" => {}
-                other => panic!("unexpected {other} at ({x}, {y})"),
-            }
-        }
-        assert_eq!(boosted.len(), 2);
-    }
-}
-
-#[test]
-fn internal_pump_direction_includes_taps_before_the_first_straight_segment() {
-    use super::{BeltSpec, BeltTier, BusFabric, BusTrack, Direction, GridBuilder};
-    let track = BusTrack {
-        track_id: 0,
-        resource: "lubricant".into(),
-        is_fluid: true,
-        direction: Direction::East.as_u8(),
-        rate_per_sec: 90.,
-        physical_row: 0,
-        start_cut: 1,
-        end_cut: 5,
-        is_overflow: false,
-    };
-    let tracks = [track];
-    let mut bus = BusFabric::new(BeltSpec::from_tier(BeltTier::Red), &[], &tracks, 0, 1);
-    let mut grid = GridBuilder::new();
-    bus.mark_fluid_partition_routed(&tracks[0], 10, 25, false, true, &[(15, -90.)]);
-    bus.mark_fluid_partition_routed(&tracks[0], 450, 470, true, false, &[(462, 90.)]);
-    bus.finalize(
-        &mut grid,
-        &[],
-        &tracks,
-        6,
-        500,
-        504,
-        &Default::default(),
-        &[],
-        "medium-electric-pole",
-    )
-    .unwrap();
-    let pumps: Vec<_> = grid.entities.iter().filter(|e| e.name == "pump").collect();
-    assert_eq!(pumps.len(), 2);
-    assert!(
-        pumps
-            .iter()
-            .all(|p| p.direction == Some(Direction::West.as_u8()))
-    );
-
-    let tracks = [BusTrack {
-        rate_per_sec: 1e20,
-        start_cut: 0,
-        end_cut: 6,
-        ..tracks[0].clone()
-    }];
-    let bus = BusFabric::new(BeltSpec::from_tier(BeltTier::Red), &[], &tracks, 0, 1);
-    assert_eq!(bus.y_bus_end(), 1);
-    let result = bus.finalize(
-        &mut GridBuilder::new(),
-        &[],
-        &tracks,
-        6,
-        500,
-        504,
-        &Default::default(),
-        &[("lubricant".into(), 1e20)],
-        "medium-electric-pole",
-    );
-    assert!(matches!(
-        result,
-        Err(crate::LayoutError::PumpBankTooTall { .. })
-    ));
-}
-
-#[test]
 fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
     use crate::schema::{BlueprintEntity, Direction};
 
@@ -950,9 +639,9 @@ fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
         let mut layout = factory.layout_report.clone();
         let mut bp = factory.blueprint.clone();
         let lane = layout
-            .bus_item_lanes
+            .item_ports
             .iter_mut()
-            .find(|l| l.item == "iron-gear-wheel")
+            .find(|l| l.resource == "iron-gear-wheel")
             .unwrap();
         // Leave a column between the turn and the unused end of the
         // iron feed. Turning flush here would actually side-load iron.
@@ -964,7 +653,7 @@ fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
             layout.bounding_box.3 + 1
         };
         let mut id = bp.entities.iter().map(|e| e.entity_number).max().unwrap();
-        for col in lane.x_end + 1..x {
+        for col in lane.x + 1..x {
             id += 1;
             let mut approach =
                 BlueprintEntity::new(id, &spec.belt_name, col as f64 + 0.5, y as f64 + 0.5);
@@ -983,20 +672,17 @@ fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
             }
             y += step;
         }
-        lane.direction = dir.as_u8();
-        lane.path = vec![(x, y)];
-        lane.x_start = x;
-        lane.x_end = x;
+        lane.side = dir;
+        lane.x = x;
         lane.y = y;
         layout.bounding_box.2 = x;
         layout.bounding_box.1 = layout.bounding_box.1.min(y);
         layout.bounding_box.3 = layout.bounding_box.3.max(y);
         let exits: Vec<_> = layout
-            .production_ports(plan, 0)
-            .unwrap()
-            .into_iter()
+            .item_ports
+            .iter()
             .filter(|p| p.output)
-            .map(|p| (p.resource, p.x, p.y))
+            .map(|p| (p.resource.as_str(), p.x, p.y))
             .collect();
         assert_eq!(exits, [("iron-gear-wheel", x, y)]);
         let options = LayoutOptions {
@@ -1045,38 +731,6 @@ fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
 }
 
 #[test]
-fn an_import_can_have_a_smaller_rate_than_its_busiest_segment() {
-    let (store, registry) = data();
-    let mut plan = super::many_plan(1, 1);
-    let options = LayoutOptions {
-        include_sandbox_io: true,
-        ..LayoutOptions::default()
-    };
-    let (mut bp, mut layout) =
-        crate::generate_main_bus_blueprint(&plan, registry, &options).unwrap();
-    let lane = layout
-        .bus_item_lanes
-        .iter_mut()
-        .find(|l| l.item == "in-00")
-        .unwrap();
-    // The remainder of this band and all of the next are supplied locally
-    // at cut 0. Neither should receive a second external source.
-    lane.rate_per_sec = 4.;
-    let mut local = lane.clone();
-    local.lane_index = plan.bus_opt.item_tracks.len();
-    local.path.iter_mut().for_each(|(_, y)| *y += 24);
-    layout.bus_item_lanes.insert(0, local);
-    plan.external_items[0].1 = 2.;
-    let ports = layout.production_ports(&plan, 0).unwrap();
-    let inputs: Vec<_> = ports.iter().filter(|p| !p.output).map(|p| p.rate).collect();
-    assert_eq!(inputs, [2.]);
-    let (_, sources) =
-        crate::sandbox_io::attach_with_sources(&mut bp, &mut layout, &plan, store, None, &options);
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].rate, 2.);
-}
-
-#[test]
 fn meter_wires_follow_belt_ids_quality_and_reader_reach() {
     use super::{Direction, GridBuilder};
     use crate::layout::freshness;
@@ -1084,18 +738,17 @@ fn meter_wires_follow_belt_ids_quality_and_reader_reach() {
     let options = LayoutOptions::default();
     let spec = options.effective_belt_spec();
     let mut plan = super::many_plan(1, 1);
-    let (_, mut layout) = crate::generate_main_bus_blueprint(&plan, ports, &options).unwrap();
+    let mut layout = crate::LayoutReport::default();
     let key = "biter-egg@rare";
     plan.external_items = vec![(key.into(), 0.25)];
-    layout.bus_item_lanes.truncate(1);
-    layout.mixed_belt_inputs.clear();
-    let lane = &mut layout.bus_item_lanes[0];
-    lane.item = key.into();
-    lane.rate_per_sec = 0.25;
-    lane.direction = Direction::East.as_u8();
-    lane.x_start = 0;
-    lane.y = 1;
-    lane.path = vec![(0, 1), (10, 1)];
+    layout.item_ports.push(crate::ProductionPort {
+        resource: key.into(),
+        x: 0,
+        y: 1,
+        side: Direction::West,
+        output: false,
+        rate: 0.25,
+    });
     let mut grid = GridBuilder::new();
     for x in 0..=2 {
         grid.place_belt_spec(&spec, x, 1, Direction::East).unwrap();
@@ -1153,7 +806,7 @@ fn surplus_reader_relays_to_distant_arms_without_joining_the_return() {
     let options = LayoutOptions::default();
     let spec = options.effective_belt_spec();
     let plan = super::many_plan(1, 1);
-    let (_, mut layout) = crate::generate_main_bus_blueprint(&plan, ports, &options).unwrap();
+    let mut layout = crate::LayoutReport::default();
     let mut grid = GridBuilder::new();
     let mut add = |x, y| grid.place_belt_spec(&spec, x, y, Direction::West).unwrap();
     let gate = add(3, 0);
@@ -1255,104 +908,6 @@ fn cryogenic_plant_groups_automatic_inlets_for_two_fluid_recipes() {
 }
 
 #[test]
-fn three_input_rows_share_a_center_feed_without_crossing_the_product_belt() {
-    use crate::layout::{center_packing, generate_rows};
-    use crate::schema::Direction;
-    let (store, ports) = data();
-    let options = LayoutOptions::default();
-    let (doc, status) = solved(&[("chemical-science-pack", "assembling-machine-3", 17.)]);
-    let mut plan = crate::extract_bus_plan(
-        &doc,
-        &status,
-        store,
-        ports,
-        &GameState::default(),
-        options.effective_belt_spec().items_per_sec,
-    )
-    .unwrap();
-    let mode = center_packing(&plan, ports, &options).unwrap();
-    let (bp, report) = generate_rows(&plan, ports, &options, mode).unwrap();
-    let v = crate::verify::verify_layout(
-        &bp,
-        &options,
-        Some((&plan, &report)),
-        Some(ports),
-        Some(store),
-    );
-    assert!(v.passed, "{v:?}");
-    assert_eq!(report.total_machines, 17);
-    assert!(report.branch_layouts[0].is_double_row);
-    let xs: std::collections::BTreeSet<i32> = bp
-        .entities
-        .iter()
-        .filter(|e| e.name == "assembling-machine-3")
-        .map(|e| e.position.x.floor() as i32)
-        .collect();
-    assert_eq!(xs.len(), 2);
-    let (first, last) = report.branch_layouts[0].machine_rows.unwrap();
-    let belts: Vec<_> = bp
-        .entities
-        .iter()
-        .filter(|e| {
-            let x = e.position.x.floor() as i32;
-            let y = e.position.y.floor() as i32;
-            e.name == options.belt_tier.belt_name()
-                && x > *xs.first().unwrap()
-                && x < *xs.last().unwrap()
-                && (first..=last).contains(&y)
-        })
-        .collect();
-    let mut columns = std::collections::BTreeSet::new();
-    for d in [Direction::South, Direction::North] {
-        let lane: Vec<_> = belts
-            .iter()
-            .filter(|e| crate::topology::dir(e) == d)
-            .collect();
-        let x = lane[0].position.x.floor() as i32;
-        assert!(columns.insert(x));
-        assert!(lane.iter().all(|e| e.position.x.floor() as i32 == x));
-        let mut rows: Vec<_> = lane.iter().map(|e| e.position.y.floor() as i32).collect();
-        rows.sort_unstable();
-        // The physical endpoint is the last arm that reaches this belt.
-        // A three-tile machine can have different pickup and drop rows.
-        let contacts: Vec<_> = bp
-            .entities
-            .iter()
-            .filter_map(|e| {
-                let reach = ports.inserter_reach(&e.name)?;
-                let dx = crate::topology::dir(e).delta().0;
-                let step = if d == Direction::South { reach } else { -reach };
-                let y = e.position.y.floor() as i32;
-                (dx != 0
-                    && (first..=last).contains(&y)
-                    && e.position.x.floor() as i32 + dx * step == x)
-                    .then_some(y)
-            })
-            .collect();
-        assert!(contacts.len() >= 17);
-        assert_eq!(
-            rows,
-            (first..=*contacts.iter().max().unwrap()).collect::<Vec<_>>()
-        );
-    }
-    let stacked = LayoutOptions {
-        belt_stack_size: 2,
-        ..options.clone()
-    };
-    assert!(center_packing(&plan, ports, &stacked).is_none());
-    let mut slow = plan.clone();
-    slow.branches[0].item_inputs[1].1 = 0.49;
-    assert!(center_packing(&slow, ports, &options).is_none());
-    slow.branches[0].item_inputs[1].1 = 0.50;
-    assert!(center_packing(&slow, ports, &options).is_some());
-    plan.branches[0].item_inputs[2].1 = 1e6;
-    assert!(
-        center_packing(&plan, ports, &options).is_none(),
-        "long arms cannot keep up"
-    );
-}
-
-#[test]
 fn imported_factory_uses_rotated_crafting_prototype_even_without_fluid_ports() {
     use super::{Direction, GridBuilder};
     let raw = serde_json::json!({
@@ -1384,7 +939,8 @@ fn imported_factory_uses_rotated_crafting_prototype_even_without_fluid_ports() {
         .unwrap();
     grid.place_belt_spec(&options.effective_belt_spec(), 0, 0, Direction::South)
         .unwrap();
-    grid.place_pole_if_free(&options.pole_name, 1, 2).unwrap();
+    grid.place_rect(&options.pole_name, 1, 2, 1, 1, None, |_| {})
+        .unwrap();
     let mut bp = super::grid_to_bp("custom processor", grid);
     let check =
         |bp: &crate::Blueprint| crate::verify_blueprint_with_prototypes(bp, &options, &ports);
@@ -1399,4 +955,27 @@ fn imported_factory_uses_rotated_crafting_prototype_even_without_fluid_ports() {
             .iter()
             .any(|e| e.contains("test-custom-processor"))
     );
+}
+#[test]
+fn bounds_cover_the_power_grid_and_apply_before_the_search_selects_a_winner() {
+    let (store, ports) = data();
+    let (doc, status) = solved(&[("iron-gear-wheel", "assembling-machine-3", 1.0)]);
+    let mut opts = LayoutOptions::default();
+    let build = |opt: &LayoutOptions| {
+        build_factory_blueprint(&doc, &status, store, ports, &GameState::default(), opt)
+    };
+    let base = build(&opts).unwrap();
+    let l = &base.layout_report;
+    assert!(l.routed_candidates > 0 && l.rejected_by_limits == 0);
+    let (w, h) = l.dimensions();
+    opts.search.max_width = Some(w);
+    opts.search.max_height = Some(h);
+    opts.search.max_extra_machines = Some(0);
+    let exact = build(&opts).unwrap();
+    assert_eq!(base.blueprint_string, exact.blueprint_string);
+    opts.search.max_width = Some(1);
+    assert!(build(&opts).unwrap_err().contains("限制"));
+    opts.search.max_width = None;
+    opts.search.max_height = Some(1);
+    assert!(build(&opts).unwrap_err().contains("限制"));
 }

@@ -1595,13 +1595,13 @@ class RuntimeStore {
     });
   }
 
-  async getSelectedFactoryBlueprintCatalog(): Promise<BlueprintLogisticsCatalog> {
+  async getSelectedFactoryBlueprintCatalog(manual = false): Promise<BlueprintLogisticsCatalog> {
     const project = this.selectedProjectId;
     const factory = this.selectedFactoryId;
     if (project === null || factory === null) {
       throw new Error("请先选择一个普通工厂后再配置蓝图。");
     }
-    return getBlueprintLogisticsCatalog(project, factory);
+    return getBlueprintLogisticsCatalog(project, factory, manual);
   }
 
   async generateSelectedFactoryBlueprint(

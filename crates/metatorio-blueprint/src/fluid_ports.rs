@@ -29,7 +29,6 @@ pub struct FluidPortDef {
     pub direction: Direction,
 }
 
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RecipeOutputStats {
     /// Expected solid item outputs per single craft.
@@ -53,11 +52,13 @@ struct InserterSpec {
 impl InserterSpec {
     fn hand(&self, tech: crate::TechBonuses, limit: Option<u32>) -> u32 {
         let capacity = tech.hand(self.bonus, self.bulk, self.use_tech);
-        limit.filter(|&n| n > 0).map_or(capacity, |n| capacity.min(n))
+        limit
+            .filter(|&n| n > 0)
+            .map_or(capacity, |n| capacity.min(n))
     }
 }
 
-/// For imports there is no BusPlan or typed PrototypeStore. Keep the
+/// For imports there is no FactoryPlan or typed PrototypeStore. Keep the
 /// crafting-machine facts required to check pickup tiles and power even
 /// for machines without fluid boxes and machines with mod-defined names.
 #[derive(Debug, Clone, Copy)]
@@ -216,11 +217,13 @@ impl FluidPortRegistry {
                         continue;
                     };
                     for conn in conns {
-                        let dir_num = conn.get("direction").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+                        let dir_num =
+                            conn.get("direction").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
                         let Some(direction) = Direction::from_u8(dir_num) else {
                             continue;
                         };
-                        let pos = if let Some(arr) = conn.get("position").and_then(|v| v.as_array()) {
+                        let pos = if let Some(arr) = conn.get("position").and_then(|v| v.as_array())
+                        {
                             if arr.len() >= 2 {
                                 Some((
                                     arr[0].as_f64().unwrap_or(0.0),
@@ -286,7 +289,9 @@ impl FluidPortRegistry {
                         && ticks > 0
                     {
                         spoil_ticks.insert(iname.clone(), ticks);
-                        if let Some(result) = iproto["spoil_result"].as_str().filter(|s| !s.is_empty()) {
+                        if let Some(result) =
+                            iproto["spoil_result"].as_str().filter(|s| !s.is_empty())
+                        {
                             spoil_results.insert(iname.clone(), result.to_owned());
                         }
                     }
@@ -413,7 +418,9 @@ impl FluidPortRegistry {
                                 rotation: speed,
                                 extension: p["extension_speed"].as_f64().unwrap_or(0.035),
                                 bulk: p["bulk"].as_bool().unwrap_or(false),
-                                use_tech: p["uses_inserter_stack_size_bonus"].as_bool().unwrap_or(true),
+                                use_tech: p["uses_inserter_stack_size_bonus"]
+                                    .as_bool()
+                                    .unwrap_or(true),
                                 bonus: p["stack_size_bonus"].as_u64().unwrap_or(0) as u32,
                                 filters: p["filter_count"].as_u64().unwrap_or(0) as usize,
                                 max_stack: p["max_belt_stack_size"].as_u64().unwrap_or(1) as u32,
@@ -444,17 +451,30 @@ impl FluidPortRegistry {
         }
         Self {
             clock_lane_rates,
-            pulse_counter: dump.pointer("/decider-combinator/decider-combinator").is_some_and(|p| {
-                CraftingEntity::from_raw(p, "decider-combinator").size == Some((1,2))
-                    && p["energy_source"]["type"] == "electric" && p["circuit_wire_max_distance"].as_f64().is_some_and(|r|r>=9.)
-            }) && dump.pointer("/constant-combinator/constant-combinator").is_some_and(|p| {
-                CraftingEntity::from_raw(p,"constant-combinator").size==Some((1,1))
-                    && p["circuit_wire_max_distance"].as_f64().is_some_and(|r|r>=9.)
-            }) && dump.pointer("/virtual-signal/signal-each").is_some(),
+            pulse_counter: dump
+                .pointer("/decider-combinator/decider-combinator")
+                .is_some_and(|p| {
+                    CraftingEntity::from_raw(p, "decider-combinator").size == Some((1, 2))
+                        && p["energy_source"]["type"] == "electric"
+                        && p["circuit_wire_max_distance"]
+                            .as_f64()
+                            .is_some_and(|r| r >= 9.)
+                })
+                && dump
+                    .pointer("/constant-combinator/constant-combinator")
+                    .is_some_and(|p| {
+                        CraftingEntity::from_raw(p, "constant-combinator").size == Some((1, 1))
+                            && p["circuit_wire_max_distance"]
+                                .as_f64()
+                                .is_some_and(|r| r >= 9.)
+                    })
+                && dump.pointer("/virtual-signal/signal-each").is_some(),
             inserters: Some(inserters.unwrap_or_default()),
-            pipe_sensor:dump.pointer("/pipe/pipe").and_then(|pipe|{
-                let volume=pipe["fluid_box"]["volume"].as_f64().filter(|v| v.is_finite() && *v>1.)?;
-                Some((wire_reach(pipe)?,volume))
+            pipe_sensor: dump.pointer("/pipe/pipe").and_then(|pipe| {
+                let volume = pipe["fluid_box"]["volume"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 1.)?;
+                Some((wire_reach(pipe)?, volume))
             }),
             pump_wire_reach: dump.pointer("/pump/pump").and_then(|p| {
                 (CraftingEntity::from_raw(p, "pump").size == Some((1, 2))
@@ -514,22 +534,6 @@ impl FluidPortRegistry {
         }
     }
 
-    pub(crate) fn arm<'a>(&'a self, reach: i32, preferred: &'a str) -> Option<&'a str> {
-        if self.inserter_reach(preferred) == Some(reach) {
-            return Some(preferred);
-        }
-        self.inserters
-            .as_ref()?
-            .iter()
-            .filter(|(_, v)| v.reach == reach)
-            .max_by(|a, b| {
-                a.1.rotation
-                    .total_cmp(&b.1.rotation)
-                    .then_with(|| b.0.cmp(a.0))
-            })
-            .map(|(name, _)| name.as_str())
-    }
-
     /// Restrict the selection to entities reachable in the exporting project.
     pub fn retain_available_inserters(
         &mut self,
@@ -544,16 +548,25 @@ impl FluidPortRegistry {
                 .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
                 .map(|item| item.place_result.as_str())
                 .collect();
-            let clock="arithmetic-combinator";
-            self.pulse_counter &= ["constant-combinator","decider-combinator"].into_iter().all(|name| {
-                placeable.contains(name) && (store.entity(name).is_none() || access.is_accessible(
-                    &metatorio_core::accessibility::Accessible::Entity(name.to_owned())))
-            });
+            let clock = "arithmetic-combinator";
+            self.pulse_counter &= ["constant-combinator", "decider-combinator"]
+                .into_iter()
+                .all(|name| {
+                    placeable.contains(name)
+                        && (store.entity(name).is_none()
+                            || access.is_accessible(
+                                &metatorio_core::accessibility::Accessible::Entity(name.to_owned()),
+                            ))
+                });
             if !placeable.contains("pump") {
                 self.pump_wire_reach = None;
             }
-            if !placeable.contains(clock) || (store.entity(clock).is_some() && !access.is_accessible(
-                &metatorio_core::accessibility::Accessible::Entity(clock.to_owned()))) {
+            if !placeable.contains(clock)
+                || (store.entity(clock).is_some()
+                    && !access.is_accessible(&metatorio_core::accessibility::Accessible::Entity(
+                        clock.to_owned(),
+                    )))
+            {
                 self.clock_lane_rates.clear();
             }
             catalog.retain(|name, _| {
@@ -564,15 +577,6 @@ impl FluidPortRegistry {
                         ))
             });
         }
-    }
-
-    pub(crate) fn row_arm<'a>(&'a self, width: i32, preferred: &'a str) -> Option<(&'a str, i32)> {
-        if let Some(reach) = self.inserter_reach(preferred)
-            && (2..=width).contains(&reach)
-        {
-            return Some((preferred, reach));
-        }
-        (2..=width).find_map(|n| self.arm(n, preferred).map(|name| (name, n)))
     }
 
     pub(crate) fn hand_limit_for_item(&self, item: &str, requested: Option<u32>) -> Option<u32> {
@@ -695,7 +699,10 @@ impl FluidPortRegistry {
     }
 
     pub fn ports_for(&self, entity_name: &str) -> &[FluidPortDef] {
-        self.ports.get(entity_name).map(Vec::as_slice).unwrap_or(&[])
+        self.ports
+            .get(entity_name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub(crate) fn box_for_port(&self, entity: &str, index: usize) -> usize {
@@ -712,7 +719,6 @@ impl FluidPortRegistry {
             .filter(|p| matches!(p.kind, FluidPortKind::Input | FluidPortKind::InputOutput))
             .collect()
     }
-
 
     pub fn recipe_output_stats(&self, recipe: &str) -> Option<RecipeOutputStats> {
         self.recipe_stats.get(recipe).copied()
@@ -737,24 +743,6 @@ impl FluidPortRegistry {
             .map(|(name, _)| name.as_str())
     }
 
-    /// For a small discretionary draw, choose the slowest single-item arm
-    /// able to cycle at the requested rate. Avoids filling a side process
-    /// at the expense of a biological loop sharing its input.
-    pub(crate) fn metering_arm(&self, rate: f64) -> Option<&str> {
-        self.inserters
-            .as_ref()?
-            .iter()
-            .filter(|(_, a)| a.reach == 1 && !a.bulk && a.max_stack == 1)
-            .filter_map(|(name, a)| {
-                let turns = 2.0 * (0.5 / a.rotation).ceil();
-                let cycle = turns.max((1.0 / a.extension).ceil());
-                let per_sec = 60.0 / cycle;
-                (per_sec + 1e-9 >= rate).then_some((name, per_sec))
-            })
-            .min_by(|(n, a), (m, b)| a.total_cmp(b).then(n.cmp(m)))
-            .map(|(name, _)| name.as_str())
-    }
-
     pub(crate) fn spoil_result(&self, item: &str) -> Option<&str> {
         self.spoil_results
             .get(item.split('@').next()?)
@@ -770,11 +758,17 @@ impl FluidPortRegistry {
     }
 
     pub fn recipe_catalysts(&self, recipe: &str) -> &[String] {
-        self.recipe_catalysts.get(recipe).map(Vec::as_slice).unwrap_or(&[])
+        self.recipe_catalysts
+            .get(recipe)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn recipe_fluid_catalysts(&self, recipe: &str) -> &[String] {
-        self.recipe_fluid_catalysts.get(recipe).map(Vec::as_slice).unwrap_or(&[])
+        self.recipe_fluid_catalysts
+            .get(recipe)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Resolve exact input `FluidPortDef` honoring Factorio 2.0/2.1 `fluidbox_index`
@@ -883,8 +877,16 @@ pub fn external_pipe_tile_mirrored(
     mirrored: bool,
     port: &FluidPortDef,
 ) -> ((i32, i32), Direction) {
-    let base_pos = if mirrored { mirror_offset(port.position) } else { port.position };
-    let base_dir = if mirrored { mirror_direction(port.direction) } else { port.direction };
+    let base_pos = if mirrored {
+        mirror_offset(port.position)
+    } else {
+        port.position
+    };
+    let base_dir = if mirrored {
+        mirror_direction(port.direction)
+    } else {
+        port.direction
+    };
     let cx = mx as f64 + mw as f64 / 2.0;
     let cy = my as f64 + mh as f64 / 2.0;
     let (rx, ry) = rotate_offset(base_pos, entity_dir);

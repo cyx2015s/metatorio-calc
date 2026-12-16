@@ -2,6 +2,31 @@
 
 用 **静态校验** 定位几何冲突、管网断开和设备配置错误。用 **游戏实测** 判断建造、冷启动和目标出货。报告按每个产物及其品质分别计数，任意一项失败都会影响退出码。下列命令在仓库根目录的 PowerShell 中执行。
 
+## 移除旧总线后的复核
+
+按工况 ID、生产蓝图哈希和目标速率匹配实机记录。默认布局种子 0，摆位预算 440。工况包括常规 88 组、回收 11 组、营养素和易腐品 26 组、高吞吐 7 组，以及原版和太空探索的 `chain`、`network`、`local`、`cluster`、`floorplan`、`fluids`、`tower` 矩阵和太空探索的 `machines`、`remote` 矩阵。按工况去重后共 480 组。
+
+- **静态校验 480/480**。各组有计划流量的物品带数均达到理论下限，合计 3,376 条。流体口和按需泄压口另计。
+- **实机达标 468/480**。417 张沿用匹配的实机记录，其中 409 张通过。另有 63 张废料相关蓝图的分流器过滤物品和出口位置对应关系发生改变，已用 Factorio 2.1.25 分四组重新测量，59 张通过。各套件的持续段设置有所区别。标准窗口内有目标欠产的工况是 SK27、SL20、SN07、SN08、SN24、VL07、VL20、VL21、VN04、VN10、VN19 和 VN22。低速批次与随机产物会受观察窗口和地图内工况顺序影响，长测还需单独看 G18。
+- **场地限制复现 32/32**。将原版摆位矩阵每张蓝图的 `clean_width`、`clean_height`、`additional_machines` 作为上限，保持种子和预算不变，逐项重跑，生产蓝图哈希不变。中间布局可暂时超出场地，导出的生产区必须满足限制。
+
+## 历史实机对照
+
+下表汇总移除旧总线前的分阶段实机对照。每组先接通全部出口，预热 18 分钟，再看连续两个 10 分钟窗口。**每个目标在每个窗口都要收到计划量的 95%**，另有建造、供电、混料等检查。部分套件还测持续运行。面积只合计双方都通过的同一批任务，单位为格，包含厂内分流、汇流与供电，排除外接测试设施。各行存在重复场景，不合计通过率。
+
+| 测试内容 | 旧总线通过 | 紧排通过 | 共同通过 | 旧总线面积 | 紧排面积 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 常规套件，含大厂 | 88/88 | 88/88 | 88 | 345,246 | 208,758 |
+| 原版与太空探索的自动规划、物料网络、回收和摆位 | 202/282 | 271/282 | 199 | 267,447 | 67,994 |
+| 流体 | 30/40 | 40/40 | 30 | 41,479 | 7,071 |
+| 信标和太空探索异地生产 | 17/40 | 40/40 | 17 | 16,681 | 8,081 |
+| 营养素、回供与易腐品 | 21/26 | 26/26 | 21 | 104,552 | 19,781 |
+| 高吞吐科研 | 7/7 | 7/7 | 7 | 483,584 | 386,232 |
+
+- **短窗口和长期运行要分开看。** 第二行欠产的 11 组改用地图种子 137 和两个 1 小时窗口后有 7 组通过。VN04、VL20、VL21、SL20 仍未达标。易腐品 G18 通过标准测试，在 7 小时持续段出现孵化。下文保留测试条件和实收数据。
+- **跨项目只比较相同任务。** 在[原版摆位矩阵](blueprint-vanilla-floorplan-matrix.json)中，[FCC 加大搜索预算](blueprint-fcc-study.md)和 [Factorithm](blueprint-factorithm-study.md) 与本项目有 11 组逐配方机器数相同，三方共同通过 9 组。对应面积合计分别为 2,268、3,016 和 1,295 格。单题各有优劣，例如 FP11 分别为 240、324、117 格，FP22 则是 FCC 的 468 格小于紧排的 476 格。链接中的独立研究保留当时的内核和样本口径。
+- **复测时先核对生产蓝图。** 表中为不同开发阶段的游戏结果，不能用新版本的静态通过数替换。若 `layout_hash` 改变，需要重新实测才能沿用吞吐结论。
+
 ## 跑一次有意义的回归
 
 ```powershell
@@ -14,40 +39,41 @@ $root = Join-Path $PWD ('target\blueprints-' + (Get-Date -Format yyyyMMdd-HHmmss
 # 不启动游戏，先检查求解、生成和静态校验
 & $verify --skip-factorio --out-dir "$root\static"
 
-# 同一组纯固体工厂，分别强制总线和无总线紧排。后者不允许回退。
-$cases = @('--filter', 'dense_,s01_red_science_folded,s15_,s17_', '--diagnose', '--map-gen-seed', '137')
-& $verify @cases --bus-only --out-dir "$root\bus"
-& $verify @cases --dense-only --out-dir "$root\dense" --compare "$root\bus\suite_report.json"
+# 在同一测量条件下比较规则布局与加入逐台摆放的搜索
+$cases = @('--matrix', 'docs/blueprint-vanilla-floorplan-matrix.json', '--diagnose', '--map-gen-seed', '137')
+& $verify @cases --placement-trials 0 --out-dir "$root\structured"
+& $verify @cases --placement-trials 440 --layout-seed 0 --out-dir "$root\layout" --compare "$root\structured\suite_report.json"
+python -B scripts/compare_blueprints.py -o "$root\layout.html" --pair '逐台摆放' "$root\structured" "$root\layout"
 
-# 同一地图种子和观测时间，比较默认布局与允许聚类的布局
-$run = @('--diagnose', '--map-gen-seed', '137', '--sustain-ticks', '136800')
-& $verify @run --out-dir "$root\default"
-& $verify @run --cluster-layout --out-dir "$root\cluster" --compare "$root\default\suite_report.json"
+# 生产区硬限制和空带启动可单独运行
+$run = @('--diagnose', '--filter', 'd06_', '--map-gen-seed', '137', '--sustain-ticks', '136800')
+& $verify @run --max-width 32 --max-height 32 --out-dir "$root\bounded"
 
 # 同一张蓝图持续补货，改为空带直接开机，以隔离启动条件的影响
 & $verify @run --prefill-timeout-ticks 0 --out-dir "$root\empty"
 ```
 
+上面的 `--placement-trials 0` 是对照实验。当前原版摆位矩阵的 32 组里，仅用结构化布局时 FP28、FP30、FP32 生成失败，验证器会返回非零，仍可使用输出的报告对比。默认 440 次尝试时 32 组均通过静态校验。自动化回归请单独检查默认配置的退出码。
+
 - 默认游戏测试使用本仓库的原型数据和 Factorio 2.1 的太空时代内容。把路径换成本机程序，可用 `--factorio-exe PATH` 覆盖环境变量。验证器会在输出目录下创建隔离环境，生成测试模组、空白地图和基准存档。无需打开玩家存档。
 - 每个待测版本使用单独的目录。复用目录会覆盖同名报告和蓝图。实机环境按 `factorio-env`、`factorio-env-1` 等另建。`--compare` 拒绝覆盖传入的基准报告，也拒绝需求倍率或限供条件不同的报告。总面积只比较两边都有有效尺寸的同名场景。记录游戏版本、原型数据、筛选范围和报告中的 `options`。
 - 不加 `--filter` 运行全套。加 `--filter s06b_,s12_,s20_` 会按场景 ID 子串取并集，逗号两边不要加空格。未匹配的片段、没有活动场景、生成失败、静态校验失败、必测结果缺失或实测失败均返回非零。脚本可在每次调用后检查 `$LASTEXITCODE`。
-- `--cluster-layout` 增加候选。是否采用看 `layout_comparison`。`--single-bus` 关闭按目标分区，保留可折返的总线。界面选项见[蓝图导出](blueprint-options-backlog.md)。
-
+- 当前只有紧排后端。`--placement-trials` 和 `--layout-seed` 控制自由摆位。`--max-width`、`--max-height` 和 `--max-extra-machines` 是生产区硬限制。报告记录布线候选和超限淘汰数，生成失败不能视作需求无解。界面选项见[蓝图导出](blueprint-options-backlog.md)。
 - 控制台的 `belts` 给出实际带数、理论下限和额外带数。报告里 `port_budget.items` 按物品、品质和进出方向列出需求、接驳量、最少带数和实际带数。应同时检查 `complete` 为真且 `extra_belts` 为零。流体和零流量泄压口只计入物理端口总数。详见[紧排实测](dense-blueprints.md)。
 - `--free-output` 关闭随机回收或双目标竞争时的成品定速。需要查看不受定速电路限制的余量时，用相同场景、种子、需求和输入条件另跑一组。定速电路在正式蓝图内，启用状态和周期见 `*.layout.json` 的 `paced_output`。报告按实际送达数量判定。
 
 ## 回收、自循环和自动规划
 
-`--recovery` 单独测试 11 组工厂。X01–X02 按废料回收分别测试单机和 12 台并排，X03–X06 测普通物品回收，X07–X10 测五足虫卵自循环和下游农业科技包，X11 测离心机的两种过滤出料。原套件 S06、S06b、S07、S21 保留整座工厂，用默认自适应模式对照。通过整厂测试时也要检查报告里的 `dense`，它说明最终采用了哪个内核。
+用 `--recovery` 单独测试 11 组工厂。X01–X02 按废料回收分别测试单机和 12 台并排，X03–X06 测普通物品回收，X07–X10 测五足虫卵自循环和下游农业科技包，X11 测离心机的两种过滤出料。常规套件 S06、S06b、S07、S21 保留整座工厂。
 
 ```powershell
 $long = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000')
-& $verify --recovery --dense-only @long --out-dir "$root\recovery"
+& $verify --recovery @long --out-dir "$root\recovery"
 & $verify --filter s06_,s06b_,s07_,s21_ --diagnose --out-dir "$root\original"
 $mods = 'D:\异星工厂\Factorio_2.1\mods'
 & $verify --matrix docs/blueprint-vanilla-auto-matrix.json @long --out-dir "$root\auto"
 & $verify --matrix docs/blueprint-se-auto-matrix.json --mod-directory $mods @long --out-dir "$root\se-auto"
-& $verify --matrix docs/blueprint-se-recovery-matrix.json --mod-directory $mods --dense-only @long --out-dir "$root\se-recovery"
+& $verify --matrix docs/blueprint-se-recovery-matrix.json --mod-directory $mods @long --out-dir "$root\se-recovery"
 ```
 
 - 查看 `factorio.drains` 中每种物品两轮的收货量和 `wrong_items`。主目标按两轮实收比例验收，副产物需要接驳且不能混料。稀有副产物在有限窗口内可能为零。对五足虫卵还要看 `seeds`、`peak_unexpected_units` 和 `perishables`，持续出货的同时也可能有旧卵滞留。
@@ -55,34 +81,20 @@ $mods = 'D:\异星工厂\Factorio_2.1\mods'
 - [SE 粉碎机需求](blueprint-se-recovery-matrix.json) 覆盖 7×7 粉碎机的两到三种产出。前三组同时要求矿物和通用地核碎片，避免规划器只选采矿。其余组检查随机副产物能否独立排出。测试地格仅供实机验证物流。
 - 两个成品共享自产中间品时，东向总线靠前的分支可能因机器数向上取整而持续抢料。两条链路的共享分流点都指向同一优先分支、该成品可用单侧带精确定速且有安装空间时，在成品带起点用电路控制通过量。该电路包含在正式蓝图中。可用 `--free-output` 关闭后复测。
 
-### 双内核逐场对比
+### 版本间逐场对比
 
-本节记录 `79db75f2` 的基线，最新结果见[二维交错与二次回收](#二维交错与二次回收)。
+以下对照保留了开发阶段的实测数据。原总线、自适应和以往紧排版本仅用于历史对比。旧总线基线可使用 `194e835a` 的验证器和当时的参数生成。当前验证器不再接受后端开关。比较正式蓝图时要使用相同的游戏版本、原型、场景、种子、供料、测量窗口和成功阈值。
+
+在版本切换前后分别保存结果。下面以原版和 SE 跨工序矩阵为例，沿用开头的参数，`$mods` 指向本机 SE 模组目录。
 
 [原版跨工序需求](blueprint-vanilla-chain-matrix.json) 增加 18 组自动规划，免费原料包括废料、铁板、铜板、木材和水。部分早期成品附带电池需求，以使废料分类与下游合成同时出现。末三组是普通工厂对照。[SE 跨工序需求](blueprint-se-chain-matrix.json) 增加 14 组，覆盖地核碎片粉碎、冶炼、石材、线材和多链并行。两组都使用测试地格，规划器决定实际配方和用量。
 
-沿用上文的 `$verify`、`$root` 和 `$mods`。对同一场景分别强制两个内核，保留所有结果，包括未通过的场景。限供组额外指定预填时间上限，避免同时改变启动条件。
-
 ```powershell
-$duration = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000', '--map-gen-seed', '42')
-$scrap = @('--filter', 's06_fulgora_em_science_folded,s06b_fulgora_stacked4_folded,s21_fulgora_em_science_2ps')
-foreach ($engine in 'bus', 'dense') {
-    $mode = "--$engine-only"
-    & $verify @duration $mode @scrap --out-dir "$root/scrap-$engine"
-    & $verify @duration $mode --matrix docs/blueprint-vanilla-chain-matrix.json --out-dir "$root/vanilla-$engine"
-    & $verify @duration $mode --matrix docs/blueprint-se-chain-matrix.json --mod-directory $mods --out-dir "$root/se-$engine"
-    & $verify @duration $mode --recovery --out-dir "$root/recovery-$engine"
-    & $verify @duration $mode @scrap --input-scale 1 --prefill-timeout-ticks 10800 --out-dir "$root/limited-$engine"
-    & $verify $mode --diagnose --warmup-ticks 64800 --window-ticks 36000 --filter s21_fulgora_em_science_2ps `
-        --input-scale 1 --prefill-timeout-ticks 10800 --map-gen-seed 137 --out-dir "$root/seed137-$engine"
-}
-python -X utf8 scripts/compare_blueprints.py -o "$root/compare.html" `
-    --pair '废料整厂' "$root/scrap-bus" "$root/scrap-dense" `
-    --pair '原版自动规划' "$root/vanilla-bus" "$root/vanilla-dense" `
-    --pair 'SE 自动规划' "$root/se-bus" "$root/se-dense" `
-    --pair '回收与自循环' "$root/recovery-bus" "$root/recovery-dense" `
-    --pair '废料整厂 · 限供' "$root/limited-bus" "$root/limited-dense" `
-    --pair 'S21 · 限供 · 种子 137' "$root/seed137-bus" "$root/seed137-dense"
+$timing = @('--diagnose', '--warmup-ticks','64800','--window-ticks','36000')
+& $verify @timing --matrix docs/blueprint-vanilla-chain-matrix.json --out-dir "$root\chain"
+& $verify @timing --matrix docs/blueprint-se-chain-matrix.json --mod-directory $mods --out-dir "$root\se-chain"
+# $before 指向保留的上版输出根目录
+python -B scripts/compare_blueprints.py -o "$root\chain.html" --pair "原版" "$before\chain" "$root\chain" --pair "SE" "$before\se-chain" "$root\se-chain"
 ```
 
 [对比脚本](../scripts/compare_blueprints.py) 只依赖 Python 标准库。它检查场景顺序、需求、矩阵、测量参数和正式蓝图哈希，用 `*.clean.bp.txt`、`*.plan.json`、`*.layout.json` 与 `suite_report.json` 生成独立 HTML。可以同尺度缩放、复制正式蓝图、查看设备名称、展开输入净消耗和各出口实收。面积用正式蓝图包围盒，包含分类、分流、汇流、供电、控制和厂内管道，排除沙盒。图形按设备类型示意。
@@ -120,14 +132,13 @@ cargo build --locked --release -p metatorio-blueprint --bin factorio_verify
 $exe = 'target/release/factorio_verify.exe'
 $timing = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000')
 $matrix = 'docs/blueprint-vanilla-floorplan-matrix.json'
-& $exe @timing --matrix $matrix --bus-only --out-dir target/floor-bus
-& $exe @timing --matrix $matrix --dense-only --placement-trials 0 --out-dir target/floor-structured
-& $exe @timing --matrix $matrix --dense-only --out-dir target/floor-free
-python -B scripts/compare_blueprints.py -o target/floor.html --triple "原版" target/floor-bus target/floor-structured target/floor-free
-& $exe @timing --matrix docs/blueprint-se-floorplan-matrix.json --mod-directory $mods --dense-only --out-dir target/floor-se
+& $exe @timing --matrix $matrix --placement-trials 0 --out-dir target/floor-structured
+& $exe @timing --matrix $matrix --out-dir target/floor-free
+python -B scripts/compare_blueprints.py -o target/floor.html --pair "原版" target/floor-structured target/floor-free
+& $exe @timing --matrix docs/blueprint-se-floorplan-matrix.json --mod-directory $mods --out-dir target/floor-se
 ```
 
-`--placement-trials N` 只用于 `--dense-only`。零次保留结构化紧排，正数调整逐台搜索的候选预算。两者都检查最少接口、实际机械臂接触、带侧容量、分流优先级、地下配对、管道、供电和控制电路。对比时将预算视为布局策略的一部分，其他测量条件仍须相同。
+`--placement-trials N` 控制逐台搜索。零次保留结构化紧排，正数调整逐台搜索的候选预算。两者都检查最少接口、实际机械臂接触、带侧容量、分流优先级、地下配对、管道、供电和控制电路。对比时将预算视为布局策略的一部分，其他测量条件仍须相同。
 
 SE 会按表面身份替换部分实体，测试地格本身不能保留太空配方。需要真实轨道的自动规划需求可声明 `"se_orbit": true`。验证模组通过 SE 公开的远程接口给每个这样的需求创建独占轨道，仍铺设矩阵指定的测试地格。该设置只影响实机验证，不能据此断言所有机器都能放在玩家的普通太空地板上。SN21 至 SN24 现使用这一设置，与历史地面记录分开比较。
 
@@ -173,26 +184,18 @@ S06 的[七种物料混带](dense-blueprints.md#在消费点分拣)有五个优�
 
 SE 在普通表面即使铺设测试地格，也会替换太空组装机。四个太空制造场景在上表中保留普通表面的结果。额外用 `--lab-surface` 创建实验室测试环境，设置 50×50 的默认地图参数并启用实验室地格生成。SN21、SN22、SN23 通过，SN24 的太空地下带第二轮仅实收 3 件，低于 3.6 件的目标。专项复测不并入主表，也不能据此推断真实轨道上的建造条件。
 
-复现新增两组时，先在上版和本版分别编译验证器。下例假定 `$prev` 指向上版可执行文件，`$verify` 和 `$root` 沿用本文开头的设置，`$seMods` 指向 SE 模组目录。进程返回失败时仍需查看报告中的逐项数据。
+可用下列命令复测这两组。请把 `$mods` 设为测试用的 SE 模组目录。
 
 ```powershell
-$duration = @('--diagnose', '--warmup-ticks', '64800', '--window-ticks', '36000')
-foreach ($kind in 'vanilla','se') {
-    $spec = @('--matrix', "docs/blueprint-$kind-network-matrix.json")
-    if ($kind -eq 'se') { $spec += @('--mod-directory', $seMods) }
-    & $prev @duration @spec --bus-only --out-dir "$root/$kind-bus"
-    & $prev @duration @spec --dense-only --out-dir "$root/$kind-prev"
-    & $verify @duration @spec --dense-only --out-dir "$root/$kind-now"
-}
-& $verify @duration --matrix docs/blueprint-se-network-matrix.json --mod-directory $seMods --dense-only --lab-surface --filter sn21,sn22,sn23,sn24 --out-dir "$root/se-lab"
-python scripts/compare_blueprints.py -o "$root/network.html" --triple vanilla "$root/vanilla-bus" "$root/vanilla-prev" "$root/vanilla-now" --triple SE "$root/se-bus" "$root/se-prev" "$root/se-now"
+& $verify @timing --matrix docs/blueprint-vanilla-network-matrix.json --out-dir "$root\network"
+& $verify @timing --matrix docs/blueprint-se-network-matrix.json --mod-directory $mods --out-dir "$root\se-network"
 ```
 
 ### 就地分拣与多组共带
 
 这轮在 `098dd9c0` 的 106 个场景上追加 [24 个原版需求](blueprint-vanilla-local-matrix.json) 和 [24 个 SE 需求](blueprint-se-local-matrix.json)。新增组都从空工厂开始自动规划，每个需求指定多个目标。原版覆盖多种二次回收组合、成品分流和后续合成，SE 0.7.64 覆盖回收设施、粉碎机、地核碎片、混合供水以及内外两种来源的石头。统一使用测试地格。
 
-实机使用 Factorio 2.1.25，默认地图种子 42，满带供料，预填上限 3 分钟，预热 18 分钟，两轮各 10 分钟，每个目标每轮实收至少 95%。用 `--bus-only` 或 `--dense-only` 禁止内核回退。按最终导出文件核对蓝图，沿用未变蓝图对应的实测报告。表中保留生成失败和实收不足的场景，面积仅对三方都达标的场景求和。另有 4 个限供和换种子工况，单列且不重复计数。
+实机使用 Factorio 2.1.25，默认地图种子 42，满带供料，预填上限 3 分钟，预热 18 分钟，两轮各 10 分钟，每个目标每轮实收至少 95%。此轮测试在旧版分别运行两种内核。按最终导出文件核对蓝图，沿用未变蓝图对应的实测报告。表中保留生成失败和实收不足的场景，面积仅对三方都达标的场景求和。另有 4 个限供和换种子工况，单列且不重复计数。
 
 | 样例 | 总线通过 | 上版紧排通过 | 本版紧排通过 | 三方通过 | 总线格数 | 上版格数 | 本版格数 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -261,20 +264,11 @@ python scripts/compare_blueprints.py -o "$root/network.html" --triple vanilla "$
 
 VK06 与上版紧排的正式蓝图完全相同，整组实测却跨过了通过线。VK10 和 VK11 在长测首窗仍不足。曾尝试在共享原料分流后的第一格带上按库存停带，静态检查通过，但多条生产链在游戏里停产，已撤去该候选。
 
-用上节的命令在两个版本保存同一批结果，使用独立目录和可执行文件。新增组可按下例复现，`$previous` 指向上版验证器，`$verify` 指向当前验证器。旧验证器同样读取本版提供的矩阵。原版使用验证器默认的太空时代模组集。SE 从 `$mods` 复制快照。
+复测新增组时分别保存同一批结果，用独立目录和可执行文件。原版默认使用太空时代，SE 从 `$mods` 复制快照。
 
 ```powershell
-foreach ($spec in 'vanilla', 'se') {
-    $matrix = "docs/blueprint-$spec-cluster-matrix.json"
-    $modArgs = @()
-    if ($spec -eq 'se') { $modArgs = @('--mod-directory', $mods) }
-    & $verify @duration --bus-only --matrix $matrix @modArgs --out-dir "$root/$spec-bus-new"
-    & $previous @duration --dense-only --matrix $matrix @modArgs --out-dir "$root/$spec-before"
-    & $verify @duration --dense-only --matrix $matrix @modArgs --out-dir "$root/$spec-after"
-}
-python -X utf8 scripts/compare_blueprints.py -o "$root/cluster.html" `
-    --triple '原版新增' "$root/vanilla-bus-new" "$root/vanilla-before" "$root/vanilla-after" `
-    --triple 'SE 新增' "$root/se-bus-new" "$root/se-before" "$root/se-after"
+& $verify @timing --matrix docs/blueprint-vanilla-cluster-matrix.json --out-dir "$root\cluster"
+& $verify @timing --matrix docs/blueprint-se-cluster-matrix.json --mod-directory $mods --out-dir "$root\se-cluster"
 ```
 
 对比页默认展示两版紧排。可切换总线、上版紧排和新版紧排的任意组合。页面面积汇总随所选双方的共同通过集合变化。点击「放大二次回收」可在两张图上按配方高亮厂内供料的直落机器。炉类蓝图本身不带配方时，仅当实体坐标唯一匹配布局中的配方时标注。
@@ -303,7 +297,7 @@ AP15 同时要求雷达 0.25 台/秒和小型电线杆 0.5 根/秒。原版电�
 
 ```powershell
 $mods = 'D:\异星工厂\Factorio_2.1\mods'
-$matrix = @('--matrix', 'docs/blueprint-se-matrix.json', '--dense-only')
+$matrix = @('--matrix', 'docs/blueprint-se-matrix.json')
 $ids = '=small_se-big-turbine,=equal_se-thruster-suit-4,=full_se-iron-ingot-to-plate,=full_se-copper-ingot-to-plate'
 & $verify @matrix --mod-directory $mods --filter $ids --diagnose --warmup-ticks 7200 --window-ticks 14400 --out-dir "$root\se"
 $dump = "$root\se\factorio-env\write-data\script-output\data-raw-dump.json"
@@ -332,17 +326,15 @@ $dump = "$root\se\factorio-env\write-data\script-output\data-raw-dump.json"
 
 - 每色目标 240 件/秒，等于四层堆叠绿带两侧的总容量。实测按每个指定品质的成品出口计数。95% 的验收线相当于每色 13,680 瓶/分。判断严格满带需另查 `factorio.targets` 中的实收与延长观察的每个采样窗口。实测结果仅覆盖已观察的游戏时间。
 - 以铁矿、铜矿、煤、石矿、方解石、原油和水为外部供给。物品和科研包为普通品质。生产设备、插件和插件效果分享塔采用传说品质，机械臂、运输和供电设施采用普通品质。开启物流研究，工程不另填无限产能研究等级。默认按满速条件供货。更换物料边界、科技、品质或模组后应重新求解并实测。
-- `*.clean.bp.txt` 保留实际生产设施。`*.sandbox.bp.txt` 额外提供满载输入、供电和回收成品的测试设施。分区布局要接入**每条**物理入口，同名物料可能分散在不同生产区。`*.plan.json` 的 `bus_opt.lines` 对应 `*.layout.json` 中的 `line_bounds`，按顺序列出分区目标与各自的外部需求。
+- `*.clean.bp.txt` 保留实际生产设施。`*.sandbox.bp.txt` 额外提供满载输入、供电和回收成品的测试设施。应接入**每条**物理入口。同名物料可能有多条带。`*.layout.json` 的 `item_ports` 和 `fluid_ports` 分别列出固体口和流体口的坐标、外侧方向、进出标记和需求速率。
 - 常规 S25 使用另一套生产设备和运输条件。将 S25 的 `--rate-scale` 设为 120 不会改用高吞吐设备。跨方案比较时同时报告实际吞吐、外部供给、占地、机器数、实体数和实机校验结果。
 
 ### 高吞吐整厂复核
 
 ```powershell
 $runHigh = @('--high-throughput','--diagnose','--prefill-timeout-ticks','108000','--warmup-ticks','64800','--window-ticks','36000')
-& $verify @runHigh --bus-only --out-dir "$root\high-bus"
-& $verify @runHigh --dense-only --out-dir "$root\high-dense"
-python scripts/compare_blueprints.py -o "$root\high.html" --pair "六色压力测试" "$root\high-bus" "$root\high-dense"
-& $verify --high-throughput --dense-only --filter h07_ --map-gen-seed 137 --prefill-timeout-ticks 64800 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 108000 --diagnose --out-dir "$root\high-soak"
+& $verify @runHigh --out-dir "$root\high-dense"
+& $verify --high-throughput --filter h07_ --map-gen-seed 137 --prefill-timeout-ticks 64800 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 108000 --diagnose --out-dir "$root\high-soak"
 ```
 
 以下是同一组求解条件下的生产面积。每行的实收取两个 600 秒窗口中最差的成品，使用出口实收件数除以目标件数。H07 是另一轮独立求解，不能将 H01 至 H06 的结果相加来代替。
@@ -366,7 +358,7 @@ H07 的总线方案分为六个独立区，外框 697×374，636 台机器、1,6
 `--renewal` 单独选择 G01–G26。每组重新自动规划。改变农业科技包的目标速率、变质物的出口量和传送带等级，覆盖单侧满载、一个配方刚好多出一台机器、两路营养素汇成整带、取消余料出口等情况。
 
 ```sh
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --renewal --dense-only --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/renewal
+cargo run --release -p metatorio-blueprint --bin factorio_verify -- --renewal --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/renewal
 ```
 
 Factorio 2.1.25 太空时代，地图种子 42。预填最多 9 分钟。启动后预热 18 分钟，连续计收 10、10、20 分钟。物料充足，所有出口同时放行。每个指定目标在每段的实收率均须达到 95%。副产物有计划的外排、现场意外变质和清理箱中的存货分开看。
@@ -406,8 +398,8 @@ S19 的 3.5 倍实测中，保留读数后机器人构架在三个窗口的交�
 自动规划测试矩阵的 `targets` 可以混写 `"fluid:light-oil": 15` 和 `"battery": 2`。前缀标记流体，需求温度取该模组的原型默认值，适用于负温冷却液和高温熔体。拒绝把同一种成品列成免费进口。测试矩阵只约定原料、设备偏好和需求，不写死工艺路线。
 
 ```sh
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-vanilla-fluids-matrix.json --dense-only --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/vanilla-fluids
-cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-se-fluids-matrix.json --mod-directory "<SE mods>" --dense-only --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/se-fluids
+cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-vanilla-fluids-matrix.json --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/vanilla-fluids
+cargo run --release -p metatorio-blueprint --bin factorio_verify -- --matrix docs/blueprint-se-fluids-matrix.json --mod-directory "<SE mods>" --diagnose --prefill-timeout-ticks 32400 --warmup-ticks 64800 --window-ticks 36000 --sustain-ticks 72000 --out-dir target/se-fluids
 ```
 
 - 测试沙盒把所有外排的无限管道原位换成普通管道，进口保持不变。只从收货点所在管段抽取液体。泵会隔开两个管段，泵前的库存不计为交货。每笔记录保留小数，按坐标、品种和目标属性对照设计。在 Rust 侧从独立收货记录重新计算各窗口的实际速率。游戏生产统计仅供定位原因。
@@ -493,7 +485,7 @@ $cases = @('--filter', 's07_,s12_,s20_,s24_,s25_')
 | 设置 | 改变了什么 | 适合查什么 |
 | --- | --- | --- |
 | 默认 | 入口积压后开机，沙盒持续补货，仍受实际装卸、传送带与管道能力约束 | 能否建成、启动、持续送到指定出口 |
-| `--rate-scale 1.5` | 先把每项需求乘以 1.5，再求解和生成，门槛随需求调整 | 跨越分列、分带、折返与分区边界时的表现 |
+| `--rate-scale 1.5` | 先把每项需求乘以 1.5，再求解和生成，门槛随需求调整 | 跨越分列、分带和分组边界时的表现 |
 | `--trace-inserters` | 在两个测量窗口逐刻记录机械臂流量，自动开启诊断。直插臂取货时记入上游出料，放货时记入下游进料，可跨窗口 | 区分原料抢占、取料能力与卸货堵塞。建议单场景运行 |
 
 默认包含循环启动案例。只有同时消耗并生产同一种物品的配方能把被测目标作为启动物料。该物品不能是外部供料或启动燃料。每台机器在启动时只向原料槽投放一批用量，预热结束时必须已完成第一批生产，清空收货箱后再计数。`--skip-cold-start` 只用于有意缩小范围的对照。
@@ -512,15 +504,15 @@ $cases = @('--filter', 's07_,s12_,s20_,s24_,s25_')
 1. 打开 `suite_report.json`，先看顶层 `errors`，再查对应场景的 `build_error`、`static_verify_errors` 和 `factorio.failure_reasons`。如果游戏未启动，先检查可执行文件和隔离目录内的日志。
 2. 看 `factorio.targets` 的 `ratio_w1`、`ratio_w2` 和 `ratio_sustain`。用 `drains` 定位实际出口。`sustain_samples` 保存持续段累计件数，连续两次的差就是该段送达量。
 3. 使用 `--diagnose` 重跑。按 `diagnostics[].branch_index` 对应 `*.plan.json` 中的配方和 `*.layout.json` 中的坐标。查看机器首次完成配方的采样时刻、缺料与堵塞采样，结合 `inputs`、限供时的 `sources` 以及可选的 `arm_flow` 判断供料去向。缺料是症状，仍须沿带向上游确认原因。
-4. `*.clean.bp.txt` 是诊断时保存的生产蓝图。`*.sandbox.bp.txt` 额外带有测试设施。比较 `layout_hash`、`clean_area`、`total_machines`、`production_lines` 和 `build_time_ms` 时，先确认目标和原料边界一致。布局哈希覆盖未添加沙盒设施的蓝图字符串，仅用于快速比对。
+4. `*.clean.bp.txt` 是诊断时保存的生产蓝图。`*.sandbox.bp.txt` 额外带有测试设施。比较 `layout_hash`、`clean_area`、`total_machines`、`routed_candidates` 和 `build_time_ms` 时，先确认目标和原料边界一致。布局哈希覆盖未添加沙盒设施的蓝图字符串，仅用于快速比对。
 5. 实机在空白场地和已研究科技下运行。实际建设前核对解锁、供电、入口速率、启动投料与副产物清理。易腐配方检查 `peak_unexpected_units` 和首次孵化时间。长期库存增长、模组配方和其他需求倍率需要单独验证。
 
-生成器尝试折返时会比较每条管网的实际跨度。即使连接关系没有变化，折返也可能把同一管网的机器移到相距过远的两端。超过原型限制的折点会被跳过，继续尝试其他折点或直线。最终蓝图仍单独校验管网跨度和泵送能力。
+流体工厂需检查管网跨度和泵送能力。同种流体的进出可能共用一段受控管路，改动管路时要一起核对泵的方向、存量信号和流体温度。
 
 ## 复核修改过的蓝图
 
-`factorio_verify` 分别验证生产蓝图和接入沙盒后的副本。沙盒的检查包含普通装卸机的位置、方向、品质过滤、供液温度与出口设置。堆叠入口从无限箱经机械臂和皮带追踪到总线。接入时出现的问题在 `static_verify_errors` 里带有 `sandbox:` 前缀。两次检查都通过才算静态合格。
+`factorio_verify` 分别验证生产蓝图和接入沙盒后的副本。沙盒的检查包含普通装卸机的位置、方向、品质过滤、供液温度与出口设置。堆叠入口从无限箱经机械臂和皮带追踪到生产区的实际接驳点。接入时出现的问题在 `static_verify_errors` 里带有 `sandbox:` 前缀。两次检查都通过才算静态合格。
 
-在 Rust 中，修改实体或连线后用 [`verify_generated`](../crates/metatorio-blueprint/src/verify.rs) 重新检查。传入修改后的蓝图、对应布局选项、生成时的 `BusPlan` 和 `LayoutReport`、相同的原型库与流体接口注册表。保留报告引用的实体编号。只传蓝图的校验接口可检查几何和部分连接，无法得知计划要求的配方数量、出口、分区流量和限流信号。
+在 Rust 中，修改实体或连线后用 [`verify_generated`](../crates/metatorio-blueprint/src/verify.rs) 重新检查。传入修改后的蓝图、对应布局选项、生成时的 `FactoryPlan` 和 `LayoutReport`、相同的原型库与流体接口注册表。保留报告引用的实体编号。只传蓝图的校验接口可检查几何和部分连接，无法得知计划要求的配方数量、出口、分区流量和限流信号。
 
 实现见[场景和报告](../crates/metatorio-blueprint/src/bin/factorio_verify.rs)、[命令行参数](../crates/metatorio-blueprint/src/bin/factorio_verify/cli.rs)及[游戏内测量脚本](../crates/metatorio-blueprint/src/bin/factorio_verify/control.lua)。

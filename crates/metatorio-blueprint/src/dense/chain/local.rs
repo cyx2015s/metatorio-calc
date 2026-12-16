@@ -70,7 +70,7 @@ pub(super) fn group(
     mut blocks: Vec<Block>,
     links: &Links,
     parts: &Parts<'_>,
-    base: &BusPlan,
+    base: &FactoryPlan,
     mode: Mode,
 ) -> Result<Vec<Block>> {
     let speed = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
@@ -159,7 +159,7 @@ fn pickups(
     i: usize,
     parts: &Parts<'_>,
     links: &Links,
-    base: &BusPlan,
+    base: &FactoryPlan,
     speed: f64,
 ) {
     let source = &blocks[i].branch;

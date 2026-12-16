@@ -8,7 +8,7 @@ use super::demand::Node;
 use crate::{
     FluidPortKind, FluidPortRegistry, LayoutOptions,
     fluid_ports::external_pipe_tile_mirrored,
-    layout::{FluidLaneSummary, GridBuilder},
+    layout::{GridBuilder, ProductionPort},
     schema::Direction,
 };
 
@@ -189,7 +189,7 @@ impl Board {
         &self,
         grid: &mut GridBuilder,
         fluids: &[(String, f64)],
-    ) -> Option<Vec<FluidLaneSummary>> {
+    ) -> Option<Vec<ProductionPort>> {
         let board = self;
         let width = self.width as i32;
         let lanes = fluids
@@ -199,22 +199,19 @@ impl Board {
                 let p = board.terminals[i]?;
                 let x = (p % board.width) as i32;
                 let y = (p / board.width) as i32;
-                Some(FluidLaneSummary {
-                    fluid: name.clone(),
-                    inlet_side: (x != 0 || rate.is_sign_negative()).then_some(if x == 0 {
+                Some(ProductionPort {
+                    resource: name.clone(),
+                    x,
+                    y,
+                    side: if x == 0 {
                         Direction::West
                     } else if y == 0 {
                         Direction::North
                     } else {
                         Direction::South
-                    }),
-                    path: vec![(x, y)],
-                    physical_row: i,
-                    y,
-                    x_start: x,
-                    x_end: x,
-                    rate_per_sec: rate.abs(),
-                    is_overflow: rate.is_sign_negative(),
+                    },
+                    rate: rate.abs(),
+                    output: rate.is_sign_negative(),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -644,7 +641,7 @@ pub(super) fn route(
     fluids: &[(String, f64)],
     meta: &FluidPortRegistry,
     _options: &LayoutOptions,
-) -> Option<Vec<FluidLaneSummary>> {
+) -> Option<Vec<ProductionPort>> {
     if fluids.is_empty() {
         return consumers
             .iter()
@@ -758,12 +755,12 @@ fn tree(
 /// until all trees have succeeded together.
 pub(super) fn route_network(
     grid: &mut GridBuilder,
-    plan: &crate::BusPlan,
+    plan: &crate::FactoryPlan,
     report: &crate::LayoutReport,
     width: i32,
     height: i32,
     meta: &FluidPortRegistry,
-) -> Result<Vec<FluidLaneSummary>, String> {
+) -> Result<Vec<ProductionPort>, String> {
     use FluidPortKind::{Input, Output};
     let terminals = plan.fluid_terminals();
     let mut names: Vec<_> = terminals.iter().map(|(s, _)| s.as_str()).collect();
@@ -1046,7 +1043,7 @@ mod tests {
             return None;
         };
         assert_eq!(lanes.len(), 2);
-        a.report.bus_fluid_lanes = lanes;
+        a.report.fluid_ports = lanes;
         let mut bp = Blueprint::new("sulfur", None, vec![]);
         bp.entities = std::mem::take(&mut a.grid.entities);
         let check = verify_transport(&bp, Some((&a.plan, &a.report)), meta, &options);
@@ -1054,21 +1051,22 @@ mod tests {
         Some((a, bp))
     }
 
-    fn ice_and_sulfur(ice: f64) -> (Blueprint, crate::BusPlan, crate::LayoutReport) {
+    fn ice_and_sulfur(ice: f64) -> (Blueprint, crate::FactoryPlan, crate::LayoutReport) {
         let (store, meta) = &*DATA;
         let (factory, status) = scenario(
             "chemical-plant",
             &[("ice-melting", ice), ("sulfur", 2. / 3.)],
         );
-        let plan = crate::extract::extract_bus_plan(
+        let plan = crate::extract::unsplit_plan(
             &factory,
             &status,
             store,
             meta,
             &Default::default(),
-            15.,
+            &LayoutOptions::default(),
         )
-        .unwrap();
+        .unwrap()
+        .plan;
         let options = LayoutOptions::default();
         let mut grid = GridBuilder::new();
         let mut layout = crate::LayoutReport::default();
@@ -1101,11 +1099,9 @@ mod tests {
                     used_free_routing: false,
                 });
         }
-        layout.bus_fluid_lanes =
-            route_network(&mut grid, &plan, &layout, width, height, meta).unwrap();
+        layout.fluid_ports = route_network(&mut grid, &plan, &layout, width, height, meta).unwrap();
         let mut bp = Blueprint::new("internal water", None, vec![]);
         bp.entities = grid.entities;
-        layout.dense = true;
         crate::layout::fluid_control::attach_terminals(&mut bp, &mut layout, &plan, meta).unwrap();
         (bp, plan, layout)
     }
@@ -1117,9 +1113,9 @@ mod tests {
         let options = LayoutOptions::default();
         assert!(layout.fluid_controls.is_empty());
         assert!(bp.entities.iter().all(|e| e.name != "pump"));
-        assert_eq!(layout.bus_fluid_lanes.len(), 1);
-        assert_eq!(layout.bus_fluid_lanes[0].fluid, "petroleum-gas");
-        assert!(layout.bus_fluid_lanes[0].y >= 2);
+        assert_eq!(layout.fluid_ports.len(), 1);
+        assert_eq!(layout.fluid_ports[0].resource, "petroleum-gas");
+        assert!(layout.fluid_ports[0].y >= 2);
         let verify =
             |bp: &Blueprint| verify_transport(bp, Some((&plan, &layout)), meta, &options).fluids;
         assert_eq!(verify(&bp), Vec::<String>::new());
@@ -1180,7 +1176,7 @@ mod tests {
     #[test]
     fn mirrored_plant_inputs_stay_separate_until_bridged_with_a_pipe() {
         let (a, mut bp) = sulfur(4, 2, None).unwrap();
-        let [lo, hi] = std::array::from_fn(|i| a.report.bus_fluid_lanes[i].y);
+        let [lo, hi] = std::array::from_fn(|i| a.report.fluid_ports[i].y);
         assert!(lo.abs_diff(hi) >= 2);
         // A real bridge immediately outside the two inlets must be detected.
         for y in lo.min(hi)..=lo.max(hi) {
@@ -1210,8 +1206,9 @@ mod tests {
                 .count(),
             4
         );
-        for lane in a.report.bus_fluid_lanes {
-            assert_eq!(lane.path, [(0, lane.y)]);
+        for lane in a.report.fluid_ports {
+            assert_eq!(lane.x, 0);
+            assert_eq!(lane.side, Direction::West);
         }
     }
 

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::BranchSpec;
-use crate::{FluidPortRegistry, LayoutOptions};
+use crate::FluidPortRegistry;
 
 /// Consumption of an imported item fed exclusively to random recyclers.
 /// Installed capacity assumes continuous work and ignores transport limits.
@@ -24,7 +24,7 @@ fn variable_recycler(b: &BranchSpec, ports: &FluidPortRegistry) -> bool {
             .is_some_and(|s| s.var_per_craft > 1e-9)
 }
 
-impl super::BusPlan {
+impl super::FactoryPlan {
     /// Report the cost of using the spare recovery capacity. A nominal
     /// external flow may be a net figure when some of the same item
     /// is made locally. Do not label it as an independent import.
@@ -78,8 +78,6 @@ pub(super) fn reserve(
     variable: &BTreeSet<String>,
     external: &[String],
     belt_speed: f64,
-    options: &LayoutOptions,
-    unsplit: bool,
 ) {
     if variable.is_empty() {
         return;
@@ -112,18 +110,11 @@ pub(super) fn reserve(
         }
         let scale = wanted as f64 / b.exact_machines;
         let output = b.item_outputs.iter().map(|(_, r)| r).sum::<f64>();
-        let out_cap = crate::belt_lanes::lane_capacity(if drop {
-            belt_speed / options.belt_stack_size.max(1) as f64
-        } else {
-            belt_speed
-        });
-        // For an unsplit producer the dense kernel sizes the parallel
-        // lanes after this reserve. Its complete flow need not fit one belt.
-        if (unsplit && drop)
-            || output * scale <= out_cap + 1e-6
+        if drop
+            || output * scale <= crate::belt_lanes::lane_capacity(belt_speed) + 1e-6
                 && b.item_inputs.iter().all(|(k, r)| {
                     r * scale
-                        <= crate::belt_lanes::bus_band_capacity(belt_speed, external.contains(k))
+                        <= crate::belt_lanes::transport_capacity(belt_speed, external.contains(k))
                             + 1e-6
                 })
         {
@@ -178,50 +169,6 @@ pub(super) fn upstream_first(branches: &[BranchSpec], ranking: Vec<usize>) -> Ve
         }
     }
     order
-}
-
-/// In a recovery line, the first stage can fill a long output belt or
-/// an entire pipe with stock before the next user of the same input gets
-/// any. Move single-output producers up to their first consumer. Do this
-/// in reverse order so chains move together. Only move right, never past
-/// an output dependency. Multi-output and feedback rows stay in place.
-pub(super) fn shorten_buffers(branches: &[BranchSpec], order: &mut [usize]) {
-    if !branches
-        .iter()
-        .any(|b| b.is_direct_drop && b.item_outputs.len() > 1)
-        || branches.iter().any(|b| !b.catalyst_items.is_empty())
-    {
-        return;
-    }
-    // Rotations below change the current indices. Visit the original
-    // producer order once, including producers moved by an earlier pass.
-    let ranking = order.to_vec();
-    for i in ranking.into_iter().rev() {
-        let b = &branches[i];
-        if b.is_direct_drop {
-            continue;
-        }
-        let (key, fluid) = match (b.item_outputs.as_slice(), b.fluid_outputs.as_slice()) {
-            ([(k, _)], []) => (k, false),
-            ([], [(k, _)]) if !b.fluid_inputs.is_empty() => (k, true),
-            _ => continue,
-        };
-        let after = order.iter().position(|&j| {
-            let inputs = if fluid {
-                &branches[j].fluid_inputs
-            } else {
-                &branches[j].item_inputs
-            };
-            inputs.iter().any(|(k, _)| k == key)
-        });
-        let Some(after) = after else {
-            continue;
-        };
-        let before = order.iter().position(|&j| i == j).unwrap();
-        if after > before + 1 {
-            order[before..after].rotate_left(1);
-        }
-    }
 }
 
 /// A zero rate marks a contingent overflow with *no* scheduled loss.

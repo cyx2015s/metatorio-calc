@@ -5,48 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 mod coverage;
-mod prune;
-pub(crate) use coverage::missing;
-pub(crate) use prune::optimize;
-
-/// Reserve the next pole before optional inserters fill both sides of
-/// a tightly packed row. Picking the last tile of every other machine
-/// leaves a one-tile blind spot with four-tile machines and 7x7 supply.
-/// Keep the first two rows available for unloading and long pickup.
-pub(super) fn packed_pole_rows(
-    n: usize,
-    height: i32,
-    options: &crate::LayoutOptions,
-) -> Vec<Option<i32>> {
-    let mut rows = vec![None; n];
-    if n < 2 || height < 1 {
-        return rows;
-    }
-    // A consumer one tile high must overlap the supply square strictly.
-    // At 3.5 tiles' reach, offsets 0..=3 fit but offset 4 only touches.
-    let radius = (options.supply_distance() + 0.5).ceil() as i32 - 1;
-    let span = radius.saturating_mul(2).saturating_add(1);
-    if options.pole_size() != (1, 1) || height < 3 || span < height || span >= 2 * height {
-        for slot in rows.iter_mut().step_by(2) {
-            *slot = Some(height - 1);
-        }
-        return rows;
-    }
-    let mut position = radius.min(height - 1).max(2);
-    while let Some(slot) = rows.get_mut((position / height) as usize) {
-        *slot = Some(position % height);
-        let next = position + span;
-        // For the next candidate, retreat to the preceding machine's
-        // last row if the first two rows would be needed for a pole.
-        position = if next % height < 2 {
-            next - next % height - 1
-        } else {
-            next
-        };
-    }
-    rows
-}
-
+pub(crate) use coverage::Coverage;
 type Tile = (i32, i32);
 type Point = (u32, i32, i32);
 
@@ -233,7 +192,7 @@ pub(crate) fn bridge(
                 }
                 if let std::collections::hash_map::Entry::Vacant(entry) = from.entry(q) {
                     // Also remember blocked tiles. A saturated section
-                    // of bus should be checked only once, not per edge.
+                    // of the grid should only be checked once.
                     entry.insert(p);
                     if clear(q) {
                         queue.push_back(q);
@@ -273,31 +232,5 @@ mod tests {
             forest(&points, 4., 5),
             [[1, 5, 2, 5], [1, 5, 3, 5], [2, 5, 4, 5], [5, 5, 6, 5]]
         );
-    }
-}
-
-#[cfg(test)]
-mod packed_pole_tests {
-    use super::packed_pole_rows;
-
-    #[test]
-    fn leave_transfer_slots_and_cover_the_gap_between_beaconed_machines() {
-        let options = crate::LayoutOptions::default();
-        assert_eq!(packed_pole_rows(1, 4, &options), [None]);
-        assert_eq!(packed_pole_rows(3, 3, &options), [Some(2), None, Some(2)]);
-        assert_eq!(packed_pole_rows(3, 4, &options), [Some(3), None, Some(2)]);
-        for height in 3..=5 {
-            let sites = packed_pole_rows(16, height, &options)
-                .into_iter()
-                .enumerate()
-                .filter_map(|(m, row)| {
-                    row.map(|y| {
-                        assert!((2..height).contains(&y));
-                        m as i32 * height + y
-                    })
-                })
-                .collect::<Vec<_>>();
-            assert!(sites.windows(2).all(|p| p[1] - p[0] <= 7));
-        }
     }
 }

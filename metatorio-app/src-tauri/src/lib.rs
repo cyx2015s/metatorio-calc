@@ -227,15 +227,16 @@ async fn auto_plan_universe(
     metatorio_shell::app::auto_plan_universe_offlock(&host, state, project, universe).await
 }
 
-
 #[tauri::command]
 #[specta::specta]
 async fn get_blueprint_logistics_catalog(
     host: HostState<'_>,
     project: ProjectId,
     factory: FactoryId,
+    manual: Option<bool>,
 ) -> Result<metatorio_shell::app::BlueprintLogisticsCatalog, String> {
-    metatorio_shell::app::get_blueprint_logistics_catalog(&host_of(&host), project, factory).await
+    metatorio_shell::app::get_blueprint_logistics_catalog(&host_of(&host), project, factory, manual)
+        .await
 }
 
 #[tauri::command]

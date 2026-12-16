@@ -28,7 +28,7 @@ pub(super) fn strategies(wet: bool) -> impl Iterator<Item = (Strategy, i32)> {
     .flat_map(move |s| (2..=if wet { 5 } else { 2 }).map(move |pad| (s, pad)))
 }
 
-pub(super) fn eligible(plan: &BusPlan) -> bool {
+pub(super) fn eligible(plan: &FactoryPlan) -> bool {
     plan.branches.iter().any(|b| b.item_outputs.len() >= 2) && plan.branches.len() > 1
 }
 

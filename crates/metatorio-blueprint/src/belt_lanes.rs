@@ -27,21 +27,6 @@ impl BeltSide {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct BeltLanes<T> {
-    pub left: T,
-    pub right: T,
-}
-
-impl<T> BeltLanes<T> {
-    pub fn get(&self, side: BeltSide) -> &T {
-        match side {
-            BeltSide::Left => &self.left,
-            BeltSide::Right => &self.right,
-        }
-    }
-}
-
 /// Transfer between the physical item lanes of successive belt tiles. A bend,
 /// tunnel or splitter output preserves handedness. A side-loaded underground
 /// mouth exposes only the half not covered by its hood.
@@ -65,34 +50,17 @@ impl LaneConnection {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct LaneFlow<'a> {
-    pub item: &'a str,
-    pub rate: f64,
-}
-
 /// Physical item throughput on one side, including the chosen stack size.
 pub fn lane_capacity(belt_rate: f64) -> f64 {
     belt_rate * 0.5
 }
 
-/// External bus feeds can fill both sides. Machine output tracks reserve a
+/// External feeds can fill both sides. Machine output tracks reserve a
 /// single side because all inserters in a column can unload onto that side.
-pub(crate) fn bus_band_capacity(belt_rate: f64, external: bool) -> f64 {
+pub(crate) fn transport_capacity(belt_rate: f64, external: bool) -> f64 {
     if external {
         belt_rate
     } else {
         lane_capacity(belt_rate)
-    }
-}
-
-impl BeltLanes<LaneFlow<'_>> {
-    pub fn fits(&self, belt_rate: f64) -> bool {
-        let capacity = lane_capacity(belt_rate);
-        capacity.is_finite()
-            && capacity > 0.0
-            && [self.left, self.right].iter().all(|flow| {
-                flow.rate.is_finite() && flow.rate >= 0.0 && flow.rate <= capacity + 1e-9
-            })
     }
 }

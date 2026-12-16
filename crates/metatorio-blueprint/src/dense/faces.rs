@@ -857,7 +857,7 @@ impl<'a> Scene<'a> {
                 }
             }
         }
-        a.report.bus_fluid_lanes = pipes::route(
+        a.report.fluid_ports = pipes::route(
             &mut a.grid,
             &consumers,
             width,

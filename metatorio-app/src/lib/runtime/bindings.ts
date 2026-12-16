@@ -25,7 +25,7 @@ export const commands = {
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
-	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory }),
+	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
 	autoPlanUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("auto_plan_universe", { project, universe }),
@@ -357,10 +357,6 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
-/**
- *  GUI 与消息共用的工程文件打开入口：绝不覆盖无关未保存项目的保存路径，
- *  重复打开同一文件时也不丢弃内存中的未保存编辑。
- */
 export type BlueprintBeltOption = {
 	belt_name: string,
 	underground_name: string,
@@ -421,17 +417,12 @@ export type BlueprintColdStartSeed_Serialize = {
 	machines: number,
 };
 
-export type BlueprintCompactionSummary = {
-	folded: boolean,
-	straight_width: number,
-	baseline_bounds: BlueprintBounds,
-};
-
 export type BlueprintConnection = BlueprintConnection_Serialize | BlueprintConnection_Deserialize;
 
 export type BlueprintConnection_Deserialize = {
 	x: number,
 	y: number,
+	side: BlueprintSide,
 	output: boolean,
 	flow: BlueprintPortFlow_Deserialize,
 };
@@ -439,6 +430,7 @@ export type BlueprintConnection_Deserialize = {
 export type BlueprintConnection_Serialize = {
 	x: number,
 	y: number,
+	side: BlueprintSide,
 	output: boolean,
 	flow: BlueprintPortFlow_Serialize,
 };
@@ -473,11 +465,12 @@ export type BlueprintEffectiveOptions_Deserialize = {
 	inserter_name: string,
 	long_inserter_name: string,
 	output_inserter_name?: string | null,
-	double_row_threshold: number,
-	max_bundle_lanes: number,
-	keep_bus_straight: boolean,
-	single_bus: boolean,
-	/**  True only when the production blueprint contains the pacing circuit. */
+	manual_logistics: boolean,
+	placement_trials: number,
+	layout_seed: number,
+	max_width?: number | null,
+	max_height?: number | null,
+	max_extra_machines?: number | null,
 	pace_recovery: boolean,
 	include_port_labels: boolean,
 	include_sandbox_io: boolean,
@@ -493,26 +486,35 @@ export type BlueprintEffectiveOptions_Serialize = {
 	inserter_name: string,
 	long_inserter_name: string,
 	output_inserter_name: string | null,
-	double_row_threshold: number,
-	max_bundle_lanes: number,
-	keep_bus_straight: boolean,
-	single_bus: boolean,
-	/**  True only when the production blueprint contains the pacing circuit. */
+	manual_logistics: boolean,
+	placement_trials: number,
+	layout_seed: number,
+	max_width: number | null,
+	max_height: number | null,
+	max_extra_machines: number | null,
 	pace_recovery: boolean,
 	include_port_labels: boolean,
 	include_sandbox_io: boolean,
 };
 
+export type BlueprintEntityKind = "machine" | "beacon" | "belt" | "tunnel" | "splitter" | "inserter" | "pipe" | "pump" | "pole" | "circuit" | "storage" | "other";
+
 export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
 
 export type BlueprintExportResult_Deserialize = {
-	dense: boolean,
 	/**  Occupied tiles of installed production machines, excluding logistics. */
 	machine_area: number,
-	balanced_bands: boolean,
-	production_lines: BlueprintProductionLine_Deserialize[],
+	production_bounds: BlueprintBounds,
+	production_entities: number,
+	production_poles: number,
+	production_wires: number,
+	glyphs: BlueprintGlyph_Deserialize[],
+	connections: BlueprintConnection_Deserialize[],
+	minimum_belts: number,
+	actual_belts: number,
+	routed_candidates: number,
+	rejected_by_limits: number,
 	additional_machines: number,
-	layout_comparison?: BlueprintLayoutComparison_Deserialize | null,
 	blueprint_string: string,
 	label: string,
 	total_entities: number,
@@ -520,10 +522,7 @@ export type BlueprintExportResult_Deserialize = {
 	total_beacons: number,
 	total_poles: number,
 	total_wires: number,
-	bus_item_rows: number,
-	bus_fluid_rows: number,
 	bounding_box: BlueprintBounds,
-	compaction?: BlueprintCompactionSummary | null,
 	cold_start_loops: BlueprintColdStartLoop_Deserialize[],
 	converted_terrain_mechanics: BlueprintConvertedTerrain_Deserialize[],
 	ports: BlueprintPortSummary_Deserialize,
@@ -535,13 +534,19 @@ export type BlueprintExportResult_Deserialize = {
 };
 
 export type BlueprintExportResult_Serialize = {
-	dense: boolean,
 	/**  Occupied tiles of installed production machines, excluding logistics. */
 	machine_area: number,
-	balanced_bands: boolean,
-	production_lines: BlueprintProductionLine_Serialize[],
+	production_bounds: BlueprintBounds,
+	production_entities: number,
+	production_poles: number,
+	production_wires: number,
+	glyphs: BlueprintGlyph_Serialize[],
+	connections: BlueprintConnection_Serialize[],
+	minimum_belts: number,
+	actual_belts: number,
+	routed_candidates: number,
+	rejected_by_limits: number,
 	additional_machines: number,
-	layout_comparison: BlueprintLayoutComparison_Serialize | null,
 	blueprint_string: string,
 	label: string,
 	total_entities: number,
@@ -549,10 +554,7 @@ export type BlueprintExportResult_Serialize = {
 	total_beacons: number,
 	total_poles: number,
 	total_wires: number,
-	bus_item_rows: number,
-	bus_fluid_rows: number,
 	bounding_box: BlueprintBounds,
-	compaction: BlueprintCompactionSummary | null,
 	cold_start_loops: BlueprintColdStartLoop_Serialize[],
 	converted_terrain_mechanics: BlueprintConvertedTerrain_Serialize[],
 	ports: BlueprintPortSummary_Serialize,
@@ -566,7 +568,7 @@ export type BlueprintExportResult_Serialize = {
 export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | BlueprintGenerateOptions_Deserialize;
 
 export type BlueprintGenerateOptions_Deserialize = {
-	cluster_layout?: boolean | null,
+	manual_logistics?: boolean | null,
 	belt_name?: string | null,
 	underground_name?: string | null,
 	splitter_name?: string | null,
@@ -575,10 +577,11 @@ export type BlueprintGenerateOptions_Deserialize = {
 	inserter_name?: string | null,
 	long_inserter_name?: string | null,
 	output_inserter_name?: string | null,
-	double_row_threshold?: number | null,
-	max_bundle_lanes?: number | null,
-	keep_bus_straight?: boolean | null,
-	single_bus?: boolean | null,
+	placement_trials?: number | null,
+	layout_seed?: number | null,
+	max_width?: number | null,
+	max_height?: number | null,
+	max_extra_machines?: number | null,
 	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
 	pace_recovery?: boolean | null,
 	include_port_labels?: boolean | null,
@@ -586,7 +589,7 @@ export type BlueprintGenerateOptions_Deserialize = {
 };
 
 export type BlueprintGenerateOptions_Serialize = {
-	cluster_layout: boolean | null,
+	manual_logistics: boolean | null,
 	belt_name: string | null,
 	underground_name: string | null,
 	splitter_name: string | null,
@@ -595,14 +598,53 @@ export type BlueprintGenerateOptions_Serialize = {
 	inserter_name: string | null,
 	long_inserter_name: string | null,
 	output_inserter_name: string | null,
-	double_row_threshold: number | null,
-	max_bundle_lanes: number | null,
-	keep_bus_straight: boolean | null,
-	single_bus: boolean | null,
+	placement_trials: number | null,
+	layout_seed: number | null,
+	max_width: number | null,
+	max_height: number | null,
+	max_extra_machines: number | null,
 	/**  Smooth a compatible terminal belt when random recycling feeds the factory. */
 	pace_recovery: boolean | null,
 	include_port_labels: boolean | null,
 	include_sandbox_io: boolean | null,
+};
+
+/**
+ *  Group identical entities. Large factories repeat the same belt tens of
+ *  thousands of times, so the only per-instance cost is a tile coordinate.
+ */
+export type BlueprintGlyph = BlueprintGlyph_Serialize | BlueprintGlyph_Deserialize;
+
+/**
+ *  Group identical entities. Large factories repeat the same belt tens of
+ *  thousands of times, so the only per-instance cost is a tile coordinate.
+ */
+export type BlueprintGlyph_Deserialize = {
+	kind: BlueprintEntityKind,
+	name: string,
+	quality?: string | null,
+	recipe?: string | null,
+	width: number,
+	height: number,
+	direction: BlueprintSide,
+	/**  Top left corner, in the same coordinates as the physical port list. */
+	tiles: ([number, number])[],
+};
+
+/**
+ *  Group identical entities. Large factories repeat the same belt tens of
+ *  thousands of times, so the only per-instance cost is a tile coordinate.
+ */
+export type BlueprintGlyph_Serialize = {
+	kind: BlueprintEntityKind,
+	name: string,
+	quality: string | null,
+	recipe: string | null,
+	width: number,
+	height: number,
+	direction: BlueprintSide,
+	/**  Top left corner, in the same coordinates as the physical port list. */
+	tiles: ([number, number])[],
 };
 
 export type BlueprintInserterOption = {
@@ -612,36 +654,6 @@ export type BlueprintInserterOption = {
 	max_belt_stack_size: number,
 	hand_capacity: number,
 	estimated_items_per_sec: number | null,
-};
-
-export type BlueprintLayoutComparison = BlueprintLayoutComparison_Serialize | BlueprintLayoutComparison_Deserialize;
-
-export type BlueprintLayoutComparison_Deserialize = {
-	decision: string,
-	baseline_reverse_tracks?: number | null,
-	candidate_reverse_tracks?: number | null,
-	baseline_split_transfers?: number | null,
-	candidate_split_transfers?: number | null,
-	baseline_area?: number | null,
-	candidate_area?: number | null,
-	baseline_pipe_extent?: number | null,
-	candidate_pipe_extent?: number | null,
-	candidate_verified: boolean,
-	used_candidate: boolean,
-};
-
-export type BlueprintLayoutComparison_Serialize = {
-	decision: string,
-	baseline_reverse_tracks: number | null,
-	candidate_reverse_tracks: number | null,
-	baseline_split_transfers: number | null,
-	candidate_split_transfers: number | null,
-	baseline_area: number | null,
-	candidate_area: number | null,
-	baseline_pipe_extent: number | null,
-	candidate_pipe_extent: number | null,
-	candidate_verified: boolean,
-	used_candidate: boolean,
 };
 
 export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
@@ -659,8 +671,8 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 	default_inserter_name: string,
 	default_long_inserter_name: string,
 	default_output_inserter_name?: string | null,
-	default_double_row_threshold: number,
-	default_max_bundle_lanes: number,
+	default_placement_trials: number,
+	default_layout_seed: number,
 };
 
 export type BlueprintLogisticsCatalog_Serialize = {
@@ -676,8 +688,8 @@ export type BlueprintLogisticsCatalog_Serialize = {
 	default_inserter_name: string,
 	default_long_inserter_name: string,
 	default_output_inserter_name: string | null,
-	default_double_row_threshold: number,
-	default_max_bundle_lanes: number,
+	default_placement_trials: number,
+	default_layout_seed: number,
 };
 
 export type BlueprintPoleOption = {
@@ -686,7 +698,6 @@ export type BlueprintPoleOption = {
 	footprint_h: number,
 	wire_reach: number | null,
 	supply_radius: number | null,
-	wire_bundle_cap: number,
 };
 
 export type BlueprintPortFlow = BlueprintPortFlow_Serialize | BlueprintPortFlow_Deserialize;
@@ -725,20 +736,6 @@ export type BlueprintPortSummary_Serialize = {
 	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
 };
 
-export type BlueprintProductionLine = BlueprintProductionLine_Serialize | BlueprintProductionLine_Deserialize;
-
-export type BlueprintProductionLine_Deserialize = {
-	bounds: BlueprintBounds,
-	machines: number,
-	connections: BlueprintConnection_Deserialize[],
-};
-
-export type BlueprintProductionLine_Serialize = {
-	bounds: BlueprintBounds,
-	machines: number,
-	connections: BlueprintConnection_Serialize[],
-};
-
 export type BlueprintResourceRef = BlueprintResourceRef_Serialize | BlueprintResourceRef_Deserialize;
 
 export type BlueprintResourceRef_Deserialize = {
@@ -752,6 +749,8 @@ export type BlueprintResourceRef_Serialize = {
 	name: string,
 	quality: string | null,
 };
+
+export type BlueprintSide = "north" | "east" | "south" | "west";
 
 export type BlueprintSplitterOption = {
 	name: string,

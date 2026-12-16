@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use metatorio_data::store::PrototypeStore;
 use serde::{Deserialize, Serialize};
 
-use crate::extract::BusPlan;
+use crate::extract::FactoryPlan;
 use crate::layout::{LayoutOptions, LayoutReport};
 use crate::schema::{
     Blueprint, BlueprintEntity, Direction, WIRE_CONNECTOR_POLE_COPPER, decode_blueprint_string,
@@ -44,14 +44,20 @@ pub struct VerificationReport {
 pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
     let name = e.name.as_str();
     if name == "recycler" {
-        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        let dir = e
+            .direction
+            .and_then(Direction::from_u8)
+            .unwrap_or(Direction::North);
         return match dir {
             Direction::North | Direction::South => (2, 4),
             Direction::East | Direction::West => (4, 2),
         };
     }
     if name.ends_with("splitter") {
-        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        let dir = e
+            .direction
+            .and_then(Direction::from_u8)
+            .unwrap_or(Direction::North);
         return match dir {
             Direction::North | Direction::South => (2, 1),
             Direction::East | Direction::West => (1, 2),
@@ -62,7 +68,10 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
         "pump" | "arithmetic-combinator" | "decider-combinator"
     ) || name.ends_with("loader")
     {
-        let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
+        let dir = e
+            .direction
+            .and_then(Direction::from_u8)
+            .unwrap_or(Direction::North);
         return match dir {
             Direction::North | Direction::South => (1, 2),
             Direction::East | Direction::West => (2, 1),
@@ -79,7 +88,11 @@ pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
         | "centrifuge"
         | "biochamber"
         | "beacon" => (3, 3),
-        "stone-furnace" | "steel-furnace" | "substation" | "big-electric-pole" | "electric-energy-interface" => (2, 2),
+        "stone-furnace"
+        | "steel-furnace"
+        | "substation"
+        | "big-electric-pole"
+        | "electric-energy-interface" => (2, 2),
         _ => (1, 1),
     }
 }
@@ -148,7 +161,7 @@ pub fn verify_blueprint_with_prototypes(
 pub fn verify_generated(
     bp: &Blueprint,
     options: &LayoutOptions,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     layout: &LayoutReport,
     store: &PrototypeStore,
     prototypes: &crate::FluidPortRegistry,
@@ -169,7 +182,7 @@ pub(crate) fn residue_only(
     arm: &BlueprintEntity,
     machine: Option<&BlueprintEntity>,
     to: &BlueprintEntity,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &crate::FluidPortRegistry,
 ) -> bool {
     let [filter] = arm.filters.as_slice() else {
@@ -194,7 +207,7 @@ pub(crate) fn residue_only(
 pub(crate) fn verify_layout(
     bp: &Blueprint,
     options: &LayoutOptions,
-    generated: Option<(&BusPlan, &LayoutReport)>,
+    generated: Option<(&FactoryPlan, &LayoutReport)>,
     prototypes: Option<&crate::FluidPortRegistry>,
     store: Option<&PrototypeStore>,
 ) -> VerificationReport {
@@ -222,7 +235,9 @@ pub(crate) fn verify_layout(
             sizes.insert(branch.machine.as_str(), branch.footprint);
             machines.insert(branch.machine.as_str());
             if let Some(b) = &branch.beacon {
-                let (size, radius) = b.geometry.map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
+                let (size, radius) = b
+                    .geometry
+                    .map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
                 sizes.insert(b.beacon.as_str(), size);
                 radii.insert((b.beacon.as_str(), b.quality.as_str()), radius);
             }
@@ -234,14 +249,19 @@ pub(crate) fn verify_layout(
             .get(e.name.as_str())
             .copied()
             .or_else(|| {
-                store.and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name))
-                    .or_else(|| crafting(&e.name)?.size).map(|(w, h)| {
-                    let dir = e.direction.and_then(Direction::from_u8).unwrap_or(Direction::North);
-                    match dir {
-                        Direction::East | Direction::West => (h, w),
-                        _ => (w, h),
-                    }
-                })
+                store
+                    .and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name))
+                    .or_else(|| crafting(&e.name)?.size)
+                    .map(|(w, h)| {
+                        let dir = e
+                            .direction
+                            .and_then(Direction::from_u8)
+                            .unwrap_or(Direction::North);
+                        match dir {
+                            Direction::East | Direction::West => (h, w),
+                            _ => (w, h),
+                        }
+                    })
             })
             .unwrap_or_else(|| entity_size(e));
         top_left(e, sz)
@@ -264,7 +284,10 @@ pub(crate) fn verify_layout(
 
     for (idx, e) in bp.entities.iter().enumerate() {
         if e.entity_number == 0 || id_to_idx.insert(e.entity_number, idx).is_some() {
-            tile_collisions.push(format!("invalid or duplicate entity id #{}", e.entity_number));
+            tile_collisions.push(format!(
+                "invalid or duplicate entity id #{}",
+                e.entity_number
+            ));
         }
         let (tx, ty, w, h) = entity_top_left(e);
         for dx in 0..w {
@@ -300,23 +323,12 @@ pub(crate) fn verify_layout(
         .collect();
 
     let mut unpowered_entities = Vec::new();
-    let r = options.supply_distance();
+    let coverage = crate::layout::power::Coverage::new(&poles, options);
     for e in &bp.entities {
         if !is_electric(&e.name) && arm_reach(&e.name).is_none() {
             continue;
         }
-        let (tx, ty, w, h) = entity_top_left(e);
-        let ex0 = tx as f64;
-        let ey0 = ty as f64;
-        let ex1 = (tx + w) as f64;
-        let ey1 = (ty + h) as f64;
-        let covered = poles.iter().any(|&(pidx, _, _)| {
-            let pcx = bp.entities[pidx].position.x;
-            let pcy = bp.entities[pidx].position.y;
-            // Supply box [pcx - r, pcx + r] x [pcy - r, pcy + r] strictly overlaps entity box.
-            (pcx - r) < ex1 && (pcx + r) > ex0 && (pcy - r) < ey1 && (pcy + r) > ey0
-        });
-        if !covered {
+        if coverage.suppliers(entity_top_left(e)).next().is_none() {
             unpowered_entities.push(format!(
                 "#{} ({}) at ({:.1}, {:.1})",
                 e.entity_number, e.name, e.position.x, e.position.y
@@ -343,7 +355,7 @@ pub(crate) fn verify_layout(
             }
         }
         if let Some(ports) = prototypes {
-            if layout.dense && !crate::layout::duty::verify(bp, layout, plan, ports, &id_to_idx) {
+            if !crate::layout::duty::verify(bp, layout, plan, ports, &id_to_idx) {
                 invalid_wires.push("流体分配的机器负荷、时钟设置或连线异常".into());
             }
             crate::layout::fluid_control::verify(
@@ -437,7 +449,7 @@ pub(crate) fn verify_layout(
         let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
         let is_endpoint = |n: &str| is_machine(n) || matches!(n, "steel-chest" | "infinity-chest");
         let valid = match (p_ent, d_ent) {
-            (Some(p), Some("steel-chest")) if generated.is_some_and(|(_, layout)| layout.dense) => {
+            (Some(p), Some("steel-chest")) if generated.is_some() => {
                 let i = tile_map[&drop];
                 cleanup_bins.insert(i);
                 let machine = is_machine(p).then(|| &bp.entities[tile_map[&pickup]]);
@@ -450,13 +462,11 @@ pub(crate) fn verify_layout(
                 (is_belt_like(p) && is_endpoint(d)) || (is_endpoint(p) && is_belt_like(d))
                     // A belt relay is also a capacity-constrained vertex in
                     // the dense flow audit, just like a transfer arm.
-                    || (generated.is_none_or(|(_, layout)| layout.dense)
-                        && p == spec.belt_name && d == spec.belt_name
+                    || (p == spec.belt_name && d == spec.belt_name
                         && tile_map.get(&pickup) != tile_map.get(&drop))
                     // A direct handoff joins distinct machines. The plan-aware
                     // check also verifies recipe compatibility and flow.
-                    || (generated.is_none_or(|(_, layout)| layout.dense)
-                        && is_machine(p) && is_machine(d)
+                    || (is_machine(p) && is_machine(d)
                         && tile_map.get(&pickup) != tile_map.get(&drop))
             }
             _ => false,
@@ -470,7 +480,6 @@ pub(crate) fn verify_layout(
     }
 
     if let Some((_, layout)) = generated
-        && layout.dense
         && cleanup_bins.len() != layout.cleanup_chests
     {
         invalid_inserters.push(format!(
@@ -490,9 +499,12 @@ pub(crate) fn verify_layout(
         }
         let dir = crate::topology::dir(e);
         let (tx, ty, _, _) = entity_top_left(e);
-        let partner = crate::topology::underground_partner(e, (tx, ty), spec.max_underground_span(), |tile| {
-            tile_map.get(&tile).map(|&idx| &bp.entities[idx])
-        });
+        let partner = crate::topology::underground_partner(
+            e,
+            (tx, ty),
+            spec.max_underground_span(),
+            |tile| tile_map.get(&tile).map(|&idx| &bp.entities[idx]),
+        );
         if let Some(output) = partner {
             paired_outputs.insert(output.entity_number);
         } else {
@@ -504,12 +516,14 @@ pub(crate) fn verify_layout(
     }
 
     for e in &bp.entities {
-        if is_underground(&e.name) && e.io_type.as_deref() == Some("output")
+        if is_underground(&e.name)
+            && e.io_type.as_deref() == Some("output")
             && !paired_outputs.contains(&e.entity_number)
         {
             let (x, y, _, _) = entity_top_left(e);
             unpaired_undergrounds.push(format!(
-                "#{} ({}) output at ({x},{y}) has no matching input", e.entity_number, e.name
+                "#{} ({}) output at ({x},{y}) has no matching input",
+                e.entity_number, e.name
             ));
         }
     }
@@ -535,7 +549,10 @@ pub(crate) fn verify_layout(
             }
         }
         if !reaches_machine {
-            uncovered_beacons.push(format!("#{} {} at ({bx},{by}) reaches no machine", e.entity_number, e.name));
+            uncovered_beacons.push(format!(
+                "#{} {} at ({bx},{by}) reaches no machine",
+                e.entity_number, e.name
+            ));
         }
     }
     if let Some((plan, layout)) = generated {
@@ -551,7 +568,8 @@ pub(crate) fn verify_layout(
                 continue;
             };
             if let Some(b) = plan.branches.get(i)
-                && b.machine == m.name && !b.is_spoil_buffer
+                && b.machine == m.name
+                && !b.is_spoil_buffer
             {
                 let expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if actual != expected {

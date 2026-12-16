@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use super::{Assembly, Candidate, Demand, Parts, pack::Row, pipes};
 use crate::{
-    Blueprint, BusPlan, FluidPortRegistry, LayoutOptions,
+    Blueprint, FactoryPlan, FluidPortRegistry, LayoutOptions,
     schema::{
         BlueprintEntity,
         Direction::{self, East, North, South},
@@ -296,7 +296,7 @@ fn layout(
         }
         feed(&mut a, parts, key, *rate, reach, &rows, &taps, width)?;
     }
-    a.report.bus_fluid_lanes = pipes::route(
+    a.report.fluid_ports = pipes::route(
         &mut a.grid,
         &wet,
         width,
@@ -375,7 +375,7 @@ pub(super) fn build(name: &str, demand: &Demand, parts: &Parts<'_>) -> Result<Ca
 /// that every producer has exclusive access to its seed before any export.
 pub(crate) fn verify(
     bp: &Blueprint,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     options: &LayoutOptions,
     ports: &FluidPortRegistry,
     tiles: &HashMap<Tile, &BlueprintEntity>,
@@ -588,8 +588,8 @@ mod tests {
         let spec = o.effective_belt_spec();
         assert_eq!(c.layout.total_machines, 4);
         assert_eq!(c.layout.bounding_box.2, 11);
-        assert_eq!(c.layout.bus_fluid_lanes.len(), 1);
-        assert_eq!(c.plan.bus_items.len(), 2);
+        assert_eq!(c.layout.fluid_ports.len(), 1);
+        assert_eq!(c.layout.item_ports.len(), 2);
         assert!((b.item_outputs[0].1 - 4. / 3.).abs() < EPS);
         assert!((c.plan.external_items[0].1 - 17.).abs() < EPS);
         assert!((c.plan.target_outputs[0].1 - 0.8).abs() < EPS);
@@ -622,8 +622,13 @@ mod tests {
     fn downstream_consumes_the_excess_and_shares_the_fuel_inlet() {
         let (_, c) = checked(&eggs(4., true), 2);
         assert_eq!(c.layout.total_machines, 6);
-        assert_eq!(c.plan.bus_items.len(), 3);
-        assert!(!c.plan.bus_items.iter().any(|i| i.0 == "pentapod-egg"));
+        assert_eq!(c.layout.item_ports.len(), 3);
+        assert!(
+            !c.layout
+                .item_ports
+                .iter()
+                .any(|i| i.resource == "pentapod-egg")
+        );
         assert_eq!(c.plan.target_outputs[0].0, "agricultural-science-pack");
         assert!((c.plan.target_outputs[0].1 - 1.2).abs() < EPS);
     }

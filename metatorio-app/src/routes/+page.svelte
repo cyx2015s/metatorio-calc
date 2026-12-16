@@ -873,7 +873,7 @@
         group: "规划与设置",
         label: "生成 Factorio 工厂蓝图…",
         disabled: !solved || !!universe,
-        keywords: "blueprint export main bus dense 蓝图 导出 主总线 紧排",
+        keywords: "blueprint export layout dense 蓝图 导出 紧排 接驳 占地",
         action: () => {
           blueprintOpen = true;
         },

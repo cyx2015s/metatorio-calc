@@ -4,8 +4,8 @@
 //! output drives one belt and feeds back to the increment input.
 //! Each step takes two ticks. No item is created, sampled or discarded here.
 use super::{
-    Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, GridBuilder, LayoutOptions,
-    LayoutReport,
+    Blueprint, BlueprintEntity, Direction, FactoryPlan, FluidPortRegistry, GridBuilder,
+    LayoutOptions, LayoutReport,
 };
 use crate::schema::{WIRE_CONNECTOR_CIRCUIT_RED as INPUT, WIRE_CONNECTOR_POLE_COPPER};
 use serde_json::{Value, json};
@@ -78,7 +78,7 @@ impl PacedOutput {
         &self,
         bp: &Blueprint,
         indices: &HashMap<u32, usize>,
-        plan: &BusPlan,
+        plan: &FactoryPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {
@@ -90,11 +90,12 @@ impl PacedOutput {
         let lane = crate::belt_lanes::lane_capacity(
             belt.items_per_sec / options.belt_stack_size.max(1) as f64,
         );
-        let export = layout.bus_item_lanes.iter().any(|t| {
-            t.item == self.item
-                && !t.is_overflow
-                && (t.rate_per_sec - self.rate_per_sec).abs() < 1e-7
-                && gate_tile(t, plan) == tile(gate)
+        let export = layout.item_ports.iter().any(|t| {
+            t.output
+                && t.resource == self.item
+                && !t.relief()
+                && (t.rate - self.rate_per_sec).abs() < 1e-7
+                && t.tile() == tile(gate)
         });
         let local = gate.direction == Some(Direction::North.as_u8())
             && plan
@@ -270,14 +271,6 @@ fn find_slot(
     None
 }
 
-fn gate_tile(lane: &super::BusLaneSummary, plan: &BusPlan) -> (i32, i32) {
-    if plan.target_outputs.len() == 2 {
-        lane.path.first().copied().unwrap_or((lane.x_start, lane.y))
-    } else {
-        lane.path.last().copied().unwrap_or((lane.x_end, lane.y))
-    }
-}
-
 pub(crate) struct RecoveryTap {
     pub splitter: usize,
     pub gates: Vec<(i32, i32)>,
@@ -292,15 +285,14 @@ pub(crate) struct RecoveryTap {
 pub(crate) fn recovery_tap(
     bp: &Blueprint,
     layout: &LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     options: &LayoutOptions,
     item: &str,
 ) -> Option<RecoveryTap> {
-    if !layout.dense
-        || !plan
-            .target_outputs
-            .iter()
-            .any(|(k, r)| k == item && *r > 1e-7)
+    if !plan
+        .target_outputs
+        .iter()
+        .any(|(k, r)| k == item && *r > 1e-7)
     {
         return None;
     }
@@ -324,9 +316,9 @@ pub(crate) fn recovery_tap(
     }
     let row = layout.branch_layouts.get(consumer.index)?;
     let lane = layout
-        .bus_item_lanes
+        .item_ports
         .iter()
-        .find(|l| l.item == item && !l.is_overflow)?;
+        .find(|l| l.output && l.resource == item && !l.relief())?;
     let belt = options.effective_belt_spec();
     let splitter = bp.entities.iter().position(|e| {
         let (x, y) = tile(e);
@@ -373,7 +365,7 @@ pub(crate) fn recovery_tap(
 // A balanced splitter starves the heavier of two competing consumers
 // until the lighter one's output backs up. Limit the lighter export to
 // its contract. Neither consumer may be a source for the other.
-fn competing_cells(plan: &BusPlan) -> Option<&(String, f64)> {
+fn competing_cells(plan: &FactoryPlan) -> Option<&(String, f64)> {
     let mut choices = Vec::new();
     for t in &plan.target_outputs {
         let mut makers = plan
@@ -421,101 +413,17 @@ fn competing_cells(plan: &BusPlan) -> Option<&(String, f64)> {
         .map(|p| p.1)
 }
 
-/// A rounded-up machine at the first tap can exhaust a shared intermediate
-/// before the second export sees any of it. Trace the two products backwards
-/// to their first common inputs. Pace only if the same export has the first
-/// tap at every such fork. Independent products need no clock.
-fn competing_export(plan: &BusPlan) -> Option<&(String, f64)> {
-    let [a, b] = plan.target_outputs.as_slice() else {
-        return None;
-    };
-    if plan
-        .branches
-        .iter()
-        .any(|b| b.item_outputs.len() != 1 || b.is_direct_drop)
-    {
-        return None;
-    }
-    let mut producers = HashMap::<&str, Vec<_>>::new();
-    for branch in &plan.branches {
-        producers
-            .entry(&branch.item_outputs[0].0)
-            .or_default()
-            .push(branch);
-    }
-    let mut owners = HashMap::<&str, u8>::new();
-    for (target, bit) in [(a, 1), (b, 2)] {
-        let mut todo = vec![target.0.as_str()];
-        while let Some(item) = todo.pop() {
-            let Some(rows) = producers.get(item) else {
-                continue;
-            };
-            let mask = owners.entry(item).or_default();
-            if *mask & bit != 0 {
-                continue;
-            }
-            *mask |= bit;
-            for row in rows {
-                todo.extend(row.item_inputs.iter().map(|p| p.0.as_str()));
-            }
-        }
-    }
-    let mut taps = HashMap::new();
-    for branch in &plan.branches {
-        let Some(&side @ (1 | 2)) = owners.get(branch.item_outputs[0].0.as_str()) else {
-            continue;
-        };
-        for (item, _) in &branch.item_inputs {
-            if owners.get(item.as_str()) == Some(&3) {
-                let first = taps.entry(item.as_str()).or_insert([usize::MAX; 2]);
-                let index = &mut first[usize::from(side - 1)];
-                *index = (*index).min(branch.index);
-            }
-        }
-    }
-    // Only an eastbound bus visits its taps in branch order.
-    let mut east = HashMap::new();
-    for track in &plan.bus_opt.item_tracks {
-        *east.entry(track.resource.as_str()).or_insert(true) &=
-            track.direction == Direction::East.as_u8();
-    }
-    let mut winner = None;
-    for (item, first) in taps {
-        if first.contains(&usize::MAX) {
-            continue;
-        }
-        if east.get(item) != Some(&true) {
-            return None;
-        }
-        let side = first[0] < first[1];
-        if winner
-            .replace(side)
-            .is_some_and(|previous| previous != side)
-        {
-            return None;
-        }
-    }
-    let target = if winner? { a } else { b };
-    let [row] = producers.get(target.0.as_str())?.as_slice() else {
-        return None;
-    };
-    (row.machine_count as f64 > row.exact_machines + 1e-7).then_some(target)
-}
-
 // Only a terminal, single-sided, unstacked output can be timed from
 // its lane speed. Do not throttle mixed belts, direct drops, feedback,
 // fresh products or independent outputs with different contracts.
 pub(crate) fn attach(
     bp: &mut Blueprint,
     layout: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) -> Option<()> {
-    if layout.paced_output.is_some()
-        || !options.pace_recovery
-        || !plan.cold_start_loops.is_empty()
-        || !plan.bus_opt.lines.is_empty()
+    if layout.paced_output.is_some() || !options.pace_recovery || !plan.cold_start_loops.is_empty()
     {
         return None;
     }
@@ -531,9 +439,7 @@ pub(crate) fn attach(
         {
             target
         }
-        _ if layout.dense => competing_cells(plan)?,
-        [_, _] => competing_export(plan)?,
-        _ => return None,
+        _ => competing_cells(plan)?,
     };
     if plan.branches.iter().any(|b| {
         b.item_inputs
@@ -561,15 +467,18 @@ pub(crate) fn attach(
     {
         return None;
     }
-    let mut lanes = layout.bus_item_lanes.iter().filter(|l| l.item == *key);
+    let mut lanes = layout
+        .item_ports
+        .iter()
+        .filter(|l| l.output && l.resource == *key);
     let lane = lanes.next()?;
-    if lanes.next().is_some() || lane.is_overflow || (lane.rate_per_sec - rate).abs() > 1e-7 {
+    if lanes.next().is_some() || lane.relief() || (lane.rate - rate).abs() > 1e-7 {
         return None;
     }
     // At a competing export, avoid filling the entire outgoing track
     // before backpressure reaches the producer. Recovery instead needs
     // that buffer to absorb random variation.
-    let point = gate_tile(lane, plan);
+    let point = lane.tile();
     install(bp, layout, ports, options, key, *rate, point)?;
     bp.description.get_or_insert_default().push_str(&format!(
         "\n{} output paced at {}/s. Keep both arithmetic combinators powered.",
@@ -677,12 +586,15 @@ pub(crate) fn install(
 // An export taken off a single unstacked output face has a straight
 // northbound tile just before it enters the routing field. Stopping it
 // here bounds inventory even if the final port is on the distant edge.
-pub(crate) fn local_gate(plan: &BusPlan, report: &LayoutReport, key: &str) -> Option<(i32, i32)> {
-    if !report.dense
-        || plan
-            .branches
-            .iter()
-            .any(|b| b.item_inputs.iter().any(|p| p.0 == key))
+pub(crate) fn local_gate(
+    plan: &FactoryPlan,
+    report: &LayoutReport,
+    key: &str,
+) -> Option<(i32, i32)> {
+    if plan
+        .branches
+        .iter()
+        .any(|b| b.item_inputs.iter().any(|p| p.0 == key))
     {
         return None;
     }

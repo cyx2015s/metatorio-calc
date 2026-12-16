@@ -173,7 +173,7 @@ impl Bridge<'_> {
         if let Some(item) = self.bottom {
             external(l, item, out + 1, false, &mut bottom)?;
         }
-        a.report.bus_fluid_lanes = pipes::route(
+        a.report.fluid_ports = pipes::route(
             &mut a.grid,
             &consumers,
             width,
@@ -324,8 +324,13 @@ mod tests {
         search("bridge", &demand, &parts, |c| {
             assert_eq!(c.layout.bounding_box, (0, 0, 2, 16));
             assert_eq!(c.layout.total_machines, 2);
-            assert_eq!(c.layout.bus_item_lanes.len(), 5);
-            assert!(c.plan.bus_items.iter().all(|(k, _)| k != "engine-unit"));
+            assert_eq!(c.layout.item_ports.len(), 5);
+            assert!(
+                c.layout
+                    .item_ports
+                    .iter()
+                    .all(|p| p.resource != "engine-unit")
+            );
             let report = verify_generated(&c.blueprint, &options, &c.plan, &c.layout, store, ports);
             assert!(report.passed, "{report:?}");
             found = true;
@@ -353,9 +358,9 @@ mod tests {
         let mut found = false;
         search("bridge", &demand, &parts, |c| {
             assert_eq!(c.layout.total_machines, 7);
-            assert_eq!(c.layout.bus_fluid_lanes.len(), 1);
-            assert_eq!(c.layout.bus_item_lanes.len(), 5);
-            assert!(c.plan.bus_items.iter().all(|(k, _)| k != "concrete"));
+            assert_eq!(c.layout.fluid_ports.len(), 1);
+            assert_eq!(c.layout.item_ports.len(), 5);
+            assert!(c.layout.item_ports.iter().all(|p| p.resource != "concrete"));
             if !found && c.layout.area() <= 13 * 18 {
                 found = verify_generated(&c.blueprint, &options, &c.plan, &c.layout, store, ports)
                     .passed;

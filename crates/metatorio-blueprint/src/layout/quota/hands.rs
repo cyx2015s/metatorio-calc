@@ -2,7 +2,7 @@
 //! A stopped belt beside a machine still has several free item slots. For
 //! expensive batches those slots can represent hours of upstream work.
 use super::{
-    BlueprintEntity, BusPlan, Direction, LayoutReport, Quotas, SCALE, allowance, json,
+    BlueprintEntity, Direction, FactoryPlan, LayoutReport, Quotas, SCALE, allowance, json,
     parse_item_signal,
 };
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ pub(super) fn gate(key: &str, rate: f64, intake: bool) -> serde_json::Value {
 
 pub(super) fn select<'a>(
     q: &mut Quotas<'a>,
-    plan: &'a BusPlan,
+    plan: &'a FactoryPlan,
     layout: &LayoutReport,
     entities: &[BlueprintEntity],
     reach: impl Fn(&str) -> Option<i32>,

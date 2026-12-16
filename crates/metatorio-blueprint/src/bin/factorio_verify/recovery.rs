@@ -145,7 +145,7 @@ pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
 
 /// A single startup batch is allowed only in its own producer's input
 /// inventory. The game also requires it to be consumed before measurement.
-pub(super) fn internal_seed(seed: &ColdStartSeed, plan: &metatorio_blueprint::BusPlan) -> bool {
+pub(super) fn internal_seed(seed: &ColdStartSeed, plan: &metatorio_blueprint::FactoryPlan) -> bool {
     let fluid = seed.item.strip_prefix("fluid:");
     let key = fluid.unwrap_or(&seed.item);
     let external = if fluid.is_some() {

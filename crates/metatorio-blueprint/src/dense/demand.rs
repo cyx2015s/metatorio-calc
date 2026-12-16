@@ -11,7 +11,7 @@ use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
 
 use crate::{
     FluidPortRegistry, catalog,
-    extract::{BranchSpec, item_bus_key, targets, temperatures::Temperatures},
+    extract::{BranchSpec, item_key, targets, temperatures::Temperatures},
 };
 
 type Ports = Vec<(String, f64)>;
@@ -97,7 +97,7 @@ fn ports(
                 if !amount.is_finite() || amount <= 0.0 {
                     return Err(format!("物料 {} 速率无效", id.id));
                 }
-                items.push((item_bus_key(&id), amount));
+                items.push((item_key(&id), amount));
             }
             DualVar::Fluid { name, temperature } if factor < 0. => {
                 let amount = rate * factor;
@@ -325,7 +325,7 @@ pub(super) fn extract(
     let mut surplus = Vec::new();
     if !factory.targets.is_empty() || !factory.target_expressions.is_empty() {
         let expected = targets::exports(factory, flows, &mut temperatures, |var| match var {
-            DualVar::Item(id) => balances.get(&item_bus_key(id)).map(Balance::net),
+            DualVar::Item(id) => balances.get(&item_key(id)).map(Balance::net),
             DualVar::Fluid { name, .. } => fluids.get(name).map(|rate| -rate),
             _ => None,
         })

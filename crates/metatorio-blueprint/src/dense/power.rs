@@ -214,9 +214,8 @@ fn cover(
 /// Utility poles must not obstruct a terminal, even when the pole
 /// search extends the production envelope by a strip above or below.
 /// Block the complete approach so external equipment can be attached.
-pub(super) fn approaches(report: &crate::LayoutReport, plan: &crate::BusPlan) -> Vec<Rect> {
+pub(super) fn approaches(report: &crate::LayoutReport) -> Vec<Rect> {
     use crate::schema::Direction;
-    let ports = report.terminals(plan);
     let mut reserved = Vec::new();
     let mut protect = |(x, y): (i32, i32), dir: Direction| {
         let (dx, dy) = dir.delta();
@@ -227,33 +226,8 @@ pub(super) fn approaches(report: &crate::LayoutReport, plan: &crate::BusPlan) ->
             1 + 2 * dy.abs(),
         ));
     };
-    for (lane, t) in report.bus_item_lanes.iter().zip(ports.items) {
-        let Some(d) = Direction::from_u8(lane.direction) else {
-            continue;
-        };
-        if t.input.is_some() {
-            protect(
-                lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
-                d.opposite(),
-            );
-        }
-        if t.output.is_some() {
-            protect(lane.path.last().copied().unwrap_or((lane.x_end, lane.y)), d);
-        }
-    }
-    for (lane, t) in report.bus_fluid_lanes.iter().zip(ports.fluids) {
-        if t.input.is_some() {
-            protect(
-                lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
-                lane.inlet_side.unwrap_or(Direction::West),
-            );
-        }
-        if t.output.is_some() {
-            protect(
-                lane.path.last().copied().unwrap_or((lane.x_end, lane.y)),
-                lane.outward(),
-            );
-        }
+    for port in report.item_ports.iter().chain(&report.fluid_ports) {
+        protect(port.tile(), port.side);
     }
     reserved
 }

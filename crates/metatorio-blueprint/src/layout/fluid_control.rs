@@ -3,7 +3,7 @@
 //! Each red network contains one pipe and either a converter or a boundary pump.
 use super::intakes::Intakes;
 use crate::{
-    Blueprint, BusPlan, FluidPortKind, FluidPortRegistry, LayoutOptions, LayoutReport,
+    Blueprint, FactoryPlan, FluidPortKind, FluidPortRegistry, LayoutOptions, LayoutReport,
     extract::BranchSpec,
     fluid_ports::external_pipe_tile_mirrored,
     schema::{BlueprintEntity, Direction, WIRE_CONNECTOR_CIRCUIT_RED as RED},
@@ -75,7 +75,7 @@ impl FluidControl {
 
 /// The first local producer identifies the protected network. The external
 /// supply must only make up the shortfall after recycling its by-products.
-pub(crate) fn local_source(plan: &BusPlan, fluid: &str) -> Option<usize> {
+pub(crate) fn local_source(plan: &FactoryPlan, fluid: &str) -> Option<usize> {
     plan.branches.iter().position(|b| {
         b.fluid_outputs
             .iter()
@@ -86,7 +86,7 @@ pub(crate) fn local_source(plan: &BusPlan, fluid: &str) -> Option<usize> {
 /// Pure exports need a pipe only. For a co-product with local demand,
 /// retain a buffer on the production side before feeding the outlet.
 /// For a local by-product with imports, admit only the missing supply.
-pub(crate) fn terminal_direction(plan: &BusPlan, fluid: &str, rate: f64) -> Option<Direction> {
+pub(crate) fn terminal_direction(plan: &FactoryPlan, fluid: &str, rate: f64) -> Option<Direction> {
     local_source(plan, fluid)?;
     if rate.is_sign_negative() {
         plan.branches
@@ -101,23 +101,19 @@ pub(crate) fn terminal_direction(plan: &BusPlan, fluid: &str, rate: f64) -> Opti
 fn terminal_pump(
     bp: &Blueprint,
     report: &LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     fluid: &str,
 ) -> Option<(usize, usize, FluidControl)> {
     let branch = local_source(plan, fluid)?;
-    let lane = report.bus_fluid_lanes.iter().find(|l| l.fluid == fluid)?;
-    let rate = if lane.is_overflow {
-        -lane.rate_per_sec
-    } else {
-        lane.rate_per_sec
-    };
+    let lane = report.fluid_ports.iter().find(|l| l.resource == fluid)?;
+    let rate = if lane.output { -lane.rate } else { lane.rate };
     let direction = terminal_direction(plan, fluid, rate)?;
     let (reach, volume) = ports.pipe_sensor?;
     if reach.min(ports.pump_wire_reach?) < 1.5 || rate.abs() > ports.available_pump_capacity()? {
         return None;
     }
-    let &(x, y) = lane.path.first()?;
+    let (x, y) = lane.tile();
     let gate = bp.entities.iter().position(|e| {
         e.name == "pump"
             && dir(e) == direction
@@ -147,7 +143,7 @@ fn terminal_pump(
 pub(crate) fn attach_terminals(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
 ) -> Result<(), String> {
     for (fluid, rate) in plan.fluid_terminals() {
@@ -171,7 +167,7 @@ pub(crate) fn attach_terminals(
 /// A converter competes with a downstream process when it consumes
 /// one co-product to make another co-product from that same source.
 /// This is a material dependency, independent of the pipe routing.
-pub(crate) fn competing<'a>(plan: &'a BusPlan, b: &'a BranchSpec) -> Option<&'a str> {
+pub(crate) fn competing<'a>(plan: &'a FactoryPlan, b: &'a BranchSpec) -> Option<&'a str> {
     let [(output, _)] = b.fluid_outputs.as_slice() else {
         return None;
     };
@@ -209,7 +205,7 @@ pub(crate) fn competing<'a>(plan: &'a BusPlan, b: &'a BranchSpec) -> Option<&'a 
 /// remaining machines drain the producer. Machines with no compatible
 /// circuit connection are not eligible for this construction.
 pub(crate) fn reserve<'a>(
-    plan: &'a BusPlan,
+    plan: &'a FactoryPlan,
     b: &'a BranchSpec,
     ports: &FluidPortRegistry,
 ) -> Option<&'a str> {
@@ -233,10 +229,9 @@ pub(crate) fn reserve<'a>(
 }
 
 fn rule<'a>(
-    plan: &'a BusPlan,
+    plan: &'a FactoryPlan,
     b: &'a BranchSpec,
     intakes: &Intakes,
-    dense: bool,
     volume: f64,
 ) -> Option<(&'a str, u32, bool)> {
     let [(output, rate)] = b.fluid_outputs.as_slice() else {
@@ -253,7 +248,7 @@ fn rule<'a>(
     }
     if let Some(key) = intakes
         .competing_input(plan, b.index)
-        .or_else(|| dense.then(|| competing(plan, b)).flatten())
+        .or_else(|| competing(plan, b))
     {
         // The output of cracking also comes from the refinery. It
         // cannot identify which of them is using up the shared input.
@@ -262,7 +257,7 @@ fn rule<'a>(
         // A fast converter can take several batches before a low
         // reading propagates back. At 80% fill a long network lets
         // it starve its sibling even if both have spare capacity.
-        let threshold = if dense { 0.95 } else { 0.8 };
+        let threshold = 0.95;
         return Some((key, (volume * threshold).floor() as u32, true));
     }
     // Small draw on an import also needed by another recipe, e.g.
@@ -302,7 +297,7 @@ fn rule<'a>(
 pub(crate) fn attach(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
 ) {
@@ -313,7 +308,6 @@ pub(crate) fn attach(
         .cold_start_loops
         .iter()
         .any(|c| !c.loop_items.is_empty())
-        || (!report.dense && plan.bus_fluids.is_empty())
     {
         return;
     }
@@ -332,8 +326,7 @@ pub(crate) fn attach(
         })
         .collect();
     for (b, row) in plan.branches.iter().zip(&report.branch_layouts) {
-        let Some((fluid, limit, reserve_input)) = rule(plan, b, &intakes, report.dense, volume)
-        else {
+        let Some((fluid, limit, reserve_input)) = rule(plan, b, &intakes, volume) else {
             continue;
         };
         if !ports.recipe_fluid_catalysts(&b.recipe).is_empty() {
@@ -385,43 +378,41 @@ pub(crate) fn attach(
 pub(crate) fn verify(
     bp: &Blueprint,
     report: &LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     options: &LayoutOptions,
     indices: &HashMap<u32, usize>,
     errors: &mut Vec<String>,
 ) {
     let mut pumps = HashMap::new();
-    if report.dense {
-        for branch in &plan.branches {
-            let Some(fluid) = reserve(plan, branch, ports) else {
-                continue;
-            };
-            let controls: HashSet<_> = report
-                .fluid_controls
-                .iter()
-                .filter(|c| c.branch == branch.index && c.fluid == fluid && c.reserve_input)
-                .map(|c| c.gate)
-                .collect();
-            if controls.len() != branch.machine_count {
-                errors.push(format!(
-                    "{} 缺少 {} 余量控制，只有 {}/{} 台受控",
-                    branch.recipe,
-                    fluid,
-                    controls.len(),
-                    branch.machine_count
-                ));
-            }
+    for branch in &plan.branches {
+        let Some(fluid) = reserve(plan, branch, ports) else {
+            continue;
+        };
+        let controls: HashSet<_> = report
+            .fluid_controls
+            .iter()
+            .filter(|c| c.branch == branch.index && c.fluid == fluid && c.reserve_input)
+            .map(|c| c.gate)
+            .collect();
+        if controls.len() != branch.machine_count {
+            errors.push(format!(
+                "{} 缺少 {} 余量控制，只有 {}/{} 台受控",
+                branch.recipe,
+                fluid,
+                controls.len(),
+                branch.machine_count
+            ));
         }
-        for (fluid, rate) in plan.fluid_terminals() {
-            if terminal_direction(plan, &fluid, rate).is_none() {
-                continue;
-            }
-            if let Some((_, _, expected)) = terminal_pump(bp, report, plan, ports, &fluid) {
-                pumps.insert(expected.gate, expected);
-            } else {
-                errors.push(format!("{fluid} 共用管网缺少边界泵控制"));
-            }
+    }
+    for (fluid, rate) in plan.fluid_terminals() {
+        if terminal_direction(plan, &fluid, rate).is_none() {
+            continue;
+        }
+        if let Some((_, _, expected)) = terminal_pump(bp, report, plan, ports, &fluid) {
+            pumps.insert(expected.gate, expected);
+        } else {
+            errors.push(format!("{fluid} 共用管网缺少边界泵控制"));
         }
     }
     if report.fluid_controls.is_empty() && pumps.is_empty() {

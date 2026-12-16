@@ -2,7 +2,8 @@
 //! pump can preserve local stock but cannot distinguish a fast fractional
 //! consumer from one that really needs an entire machine.
 use super::{
-    Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, GridBuilder, LayoutReport,
+    Blueprint, BlueprintEntity, Direction, FactoryPlan, FluidPortRegistry, GridBuilder,
+    LayoutReport,
 };
 use crate::extract::BranchSpec;
 use serde::{Deserialize, Serialize};
@@ -45,7 +46,7 @@ fn threshold(duty: f64) -> i32 {
 /// Withdrawals from an exported product compete with delivery. Also
 /// pace a pair of refiners that can block one another on a co-product
 /// with no outlet. Their *ratio* matters as much as the total capacity.
-fn metered(plan: &BusPlan, b: &BranchSpec, ports: &FluidPortRegistry) -> bool {
+fn metered(plan: &FactoryPlan, b: &BranchSpec, ports: &FluidPortRegistry) -> bool {
     if b.exact_machines >= b.machine_count as f64 - 1e-8
         || super::fluid_control::reserve(plan, b, ports).is_some()
     {
@@ -82,7 +83,7 @@ fn metered(plan: &BusPlan, b: &BranchSpec, ports: &FluidPortRegistry) -> bool {
 // utility inlet when possible. This remains effective on surfaces where
 // a mod replaces the placed machine (and thereby its circuit network).
 fn utility<'a>(
-    plan: &'a BusPlan,
+    plan: &'a FactoryPlan,
     b: &BranchSpec,
     ports: &FluidPortRegistry,
 ) -> Option<(&'a str, f64)> {
@@ -120,7 +121,7 @@ fn utility<'a>(
         .map(|(k, r)| (k.as_str(), *r / cap))
 }
 
-pub(crate) fn utility_inlet(plan: &BusPlan, fluid: &str, ports: &FluidPortRegistry) -> bool {
+pub(crate) fn utility_inlet(plan: &FactoryPlan, fluid: &str, ports: &FluidPortRegistry) -> bool {
     plan.target_outputs
         .iter()
         .any(|(k, _)| k.starts_with("fluid:"))
@@ -141,7 +142,7 @@ struct Load {
 
 fn loads(
     entities: &[BlueprintEntity],
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     report: &LayoutReport,
     ports: &FluidPortRegistry,
 ) -> Result<Vec<Load>, String> {
@@ -158,11 +159,11 @@ fn loads(
             continue;
         }
         if let Some((fluid, fraction)) = utility(plan, b, ports) {
-            let &(x, y) = report
-                .bus_fluid_lanes
+            let (x, y) = report
+                .fluid_ports
                 .iter()
-                .find(|l| l.fluid == fluid)
-                .and_then(|l| l.path.first())
+                .find(|l| l.resource == fluid && !l.output)
+                .map(|l| l.tile())
                 .ok_or("调速入口未接入厂界")?;
             let (index, e) = entities
                 .iter()
@@ -229,7 +230,7 @@ struct Slot {
 
 pub(crate) fn place(
     grid: &mut GridBuilder,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     report: &mut LayoutReport,
     ports: &FluidPortRegistry,
     bounds: (i32, i32),
@@ -314,7 +315,7 @@ pub(crate) fn place(
 pub(crate) fn verify(
     bp: &Blueprint,
     report: &LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     indices: &HashMap<u32, usize>,
 ) -> bool {

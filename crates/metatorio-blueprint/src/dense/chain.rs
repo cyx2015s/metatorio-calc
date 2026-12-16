@@ -4,7 +4,7 @@
 //! Crossing horizontal connections go underground only across occupied spans.
 use super::{Assembly, Candidate, Parts, pipes};
 use crate::{
-    BeltSpec, BusPlan, LayoutOptions, LayoutReport,
+    BeltSpec, FactoryPlan, LayoutOptions, LayoutReport,
     extract::BranchSpec,
     layout::{BranchLayoutSummary, GridBuilder, parse_item_signal},
     schema::{
@@ -194,7 +194,7 @@ impl Block {
 
 // Size independent banks for direct drops. Two half-width chutes may
 // share an inlet. Preserve solved material totals even with spare capacity.
-fn split(plan: &BusPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
+fn split(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
     let mut links = Links::default();
     let mut blocks = Vec::new();
     // Every row is an unsplit solved production column. Do not merge
@@ -642,6 +642,23 @@ impl Face<'_> {
             self.legs.len() as i32 + 1
         }
     }
+    /// The work of one LP column can require more arms than fit along
+    /// the face of its rounded-up machine count. Check the actual belt
+    /// order here, once short/long reaches are known.
+    fn fits(&self, parts: &Parts<'_>, machines: usize, height: i32) -> bool {
+        let mut free = height;
+        for (i, &(key, rate, out)) in self.legs.iter().enumerate() {
+            let reach = if i == 0 { 1 } else { 2 };
+            let Some((_, count)) = parts.hands(reach, out, key, rate / machines as f64) else {
+                return false;
+            };
+            free -= count;
+            if free < 0 || (i == 2 && count > height - 2) {
+                return false;
+            }
+        }
+        true
+    }
     fn arms(
         &self,
         a: &mut Assembly,
@@ -834,6 +851,26 @@ fn place(
     if left.legs.len() > 3 || right.legs.len() > 3 {
         return Err("物料端口超过工序面容量".into());
     }
+    // Only isolated banks can grow without changing the endpoint of a
+    // direct handoff. Keep exact_machines and all solved rates unchanged.
+    let expanded;
+    let b = if !block.channels.is_empty()
+        && block.rows.is_empty()
+        && !b.is_direct_drop
+        && !wet
+        && (!left.fits(parts, b.machine_count, h) || !right.fits(parts, b.machine_count, h))
+    {
+        let count = (b.machine_count + 1..=48)
+            .find(|&n| left.fits(parts, n, h) && right.fits(parts, n, h))
+            .ok_or_else(|| format!("{} 的机械臂无法在可用边长内完成供料和卸货", b.recipe))?;
+        expanded = BranchSpec {
+            machine_count: count,
+            ..b.clone()
+        };
+        &expanded
+    } else {
+        b
+    };
     let x = start + left.depth();
     let folded = fold
         && b.is_direct_drop
@@ -1035,33 +1072,12 @@ fn record(a: &mut Assembly, b: &BranchSpec, x: i32, top: i32, bottom: i32) {
         used_free_routing: false,
     });
 }
-fn empty_assembly(base: &BusPlan) -> Assembly {
+fn empty_assembly(base: &FactoryPlan) -> Assembly {
     let mut plan = base.clone();
     plan.branches.clear();
-    plan.bus_items.clear();
-    plan.bus_fluids = plan.fluid_terminals();
-    for (i, (fluid, rate)) in plan.bus_fluids.iter().enumerate() {
-        plan.bus_opt.fluid_tracks.push(crate::BusTrack {
-            track_id: i,
-            resource: fluid.clone(),
-            is_fluid: true,
-            direction: if rate.is_sign_negative() { West } else { East }.as_u8(),
-            rate_per_sec: rate.abs(),
-            physical_row: i,
-            start_cut: 0,
-            end_cut: 0,
-            is_overflow: rate.is_sign_negative(),
-        });
-    }
-    plan.bus_opt.total_fluid_tracks = plan.bus_fluids.len();
-    plan.bus_opt.packed_fluid_rows = plan.bus_fluids.len();
-    for (_, rate) in &mut plan.bus_fluids {
-        *rate = rate.abs();
-    }
     Assembly {
         grid: GridBuilder::new(),
         report: LayoutReport {
-            dense: true,
             label: plan.name.clone(),
             ..Default::default()
         },
@@ -1071,7 +1087,7 @@ fn empty_assembly(base: &BusPlan) -> Assembly {
 }
 
 fn layout(
-    base: &BusPlan,
+    base: &FactoryPlan,
     parts: &Parts<'_>,
     pad: i32,
     minimum: usize,
@@ -1380,7 +1396,7 @@ fn layout(
         }
     }
     if wet {
-        a.report.bus_fluid_lanes =
+        a.report.fluid_ports =
             pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
     }
     // A shared, stochastically replenished fluid can disappear into a
@@ -1539,7 +1555,7 @@ pub(super) fn accepts(
 /// consumer and share the unused part of that row with another net.
 /// Compare the two geometries after routing, including pipes and poles.
 fn tower_routes(
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     parts: &Parts<'_>,
     minimum: usize,
     skeleton: &(Vec<Block>, Links),
@@ -1603,7 +1619,7 @@ pub(super) fn search(
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     // Reuse material accounting (including terrain conversion, stochastic
-    // reserves and relief ports); no track assignment or bus geometry survives.
+    // reserves and relief ports) before choosing the physical routes.
     let data = match crate::extract::unsplit_plan(
         factory,
         status,

@@ -3,7 +3,7 @@
 //! node connecting all ingredients to all products.
 use super::{Geometry, Graph, Port, Tile, fluid_face};
 use crate::{
-    Blueprint, BusPlan, FluidPortKind, FluidPortRegistry, LayoutReport, schema::Direction,
+    Blueprint, FactoryPlan, FluidPortKind, FluidPortRegistry, LayoutReport, schema::Direction,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -30,7 +30,7 @@ pub(super) fn verify(
     bp: &Blueprint,
     geometry: &Geometry,
     pipes: &Graph,
-    generated: Option<(&BusPlan, &LayoutReport)>,
+    generated: Option<(&FactoryPlan, &LayoutReport)>,
     ports: &FluidPortRegistry,
     machines: &super::machines::Machines<'_>,
 ) -> Vec<String> {
@@ -145,60 +145,42 @@ pub(super) fn verify(
                     continue;
                 }
                 let label = if input {
-                    "总线入口"
+                    "流体入口"
                 } else {
-                    "总线出口"
+                    "流体出口"
                 };
                 let lanes: Vec<_> = layout
-                    .bus_fluid_lanes
+                    .fluid_ports
                     .iter()
-                    .filter(|l| l.fluid == name)
+                    .filter(|l| l.resource == name && l.output != input)
                     .collect();
                 if lanes.is_empty() {
                     errors.push(format!("缺少 {name} {label}"));
                     continue;
                 }
-                // A composed plan only splits wholly external fluids.
-                // Each physically isolated supply must cover its own line,
-                // and the sum must match the original solved boundary.
-                let separate = input && !plan.bus_opt.lines.is_empty();
-                if separate
-                    && (lanes.iter().map(|l| l.rate_per_sec).sum::<f64>() - rate).abs()
-                        > 1e-6 * rate.max(1.)
-                {
-                    errors.push(format!("{name} 各分区的入口流量合计与求解值不符"));
+                if lanes.len() != 1 || (lanes[0].rate - rate).abs() > 1e-6 * rate.max(1.) {
+                    errors.push(format!("{name} {label} 的数量或流量与求解值不符"));
                 }
                 for lane in lanes {
-                    let rate = if separate { lane.rate_per_sec } else { rate };
-                    let (tile, face) = if input {
-                        (
-                            lane.path.first().copied().unwrap_or((lane.x_start, lane.y)),
-                            lane.inlet_side.unwrap_or(Direction::West),
-                        )
-                    } else {
-                        (
-                            lane.path.last().copied().unwrap_or((lane.x_end, lane.y)),
-                            lane.outward(),
-                        )
-                    };
-                    if layout.dense {
-                        let valid = match face {
-                            Direction::West => tile.0 == 0,
-                            Direction::North => tile.1 == 0,
-                            Direction::South => {
-                                tile.1 > 0
-                                    && !layout
-                                        .branch_layouts
-                                        .iter()
-                                        .filter_map(|r| r.machine_rows)
-                                        .any(|(_, end)| end > tile.1)
-                            }
-                            Direction::East => false,
-                        };
-                        if !valid || tile != (lane.x_start, lane.y) {
-                            errors.push(format!("{name} {label} {tile:?} 与登记的接驳边不符"));
-                            continue;
+                    let (tile, face) = (lane.tile(), lane.side);
+                    let valid = match face {
+                        Direction::West => tile.0 == 0,
+                        Direction::North => tile.1 == 0,
+                        Direction::South => {
+                            tile.1 > 0
+                                && !layout
+                                    .branch_layouts
+                                    .iter()
+                                    .filter_map(|r| r.machine_rows)
+                                    .any(|(_, end)| end > tile.1)
                         }
+                        Direction::East => {
+                            tile.0 > 0 && !layout.branch_layouts.iter().any(|r| r.x_end > tile.0)
+                        }
+                    };
+                    if !valid {
+                        errors.push(format!("{name} {label} {tile:?} 与登记的接驳边不符"));
+                        continue;
                     }
                     let port = at
                         .get(&tile)

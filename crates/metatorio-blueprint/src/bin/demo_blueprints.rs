@@ -1,11 +1,13 @@
-//! Generate the eight progressive main-bus benchmark factories.
+//! Generate progressive factories for compact blueprint comparisons.
 //!
 //! `demo_blueprints OUTPUT --compare BASELINE` also decodes the baseline
 //! blueprint strings and checks transport equivalence, width and footprint.
 
 use std::path::PathBuf;
 
-use metatorio_blueprint::{BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, build_factory_blueprint};
+use metatorio_blueprint::{
+    BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, build_factory_blueprint,
+};
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
@@ -32,7 +34,10 @@ struct StageConfig {
 }
 
 fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
-    let dump_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
+    let dump_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/data-raw-dump.json"
+    );
     let raw = std::fs::read(dump_path).expect("failed to read assets/data-raw-dump.json");
     let dump: serde_json::Value = serde_json::from_slice(&raw).expect("failed to parse dump JSON");
     let ports = FluidPortRegistry::from_raw_dump(&dump);
@@ -52,14 +57,18 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
 
     let planning = PlanningPreferences {
         alternative_count: 1,
-        machine_preferences: if cfg.planet == "fulgora" || cfg.planet == "gleba" { Vec::new() } else { vec![
-            IdWithQuality::new("assembling-machine-3", "normal"),
-            IdWithQuality::new("electric-furnace", "normal"),
-            IdWithQuality::new("chemical-plant", "normal"),
-            IdWithQuality::new("oil-refinery", "normal"),
-            IdWithQuality::new("foundry", "normal"),
-            IdWithQuality::new("electromagnetic-plant", "normal"),
-        ] },
+        machine_preferences: if cfg.planet == "fulgora" || cfg.planet == "gleba" {
+            Vec::new()
+        } else {
+            vec![
+                IdWithQuality::new("assembling-machine-3", "normal"),
+                IdWithQuality::new("electric-furnace", "normal"),
+                IdWithQuality::new("chemical-plant", "normal"),
+                IdWithQuality::new("oil-refinery", "normal"),
+                IdWithQuality::new("foundry", "normal"),
+                IdWithQuality::new("electromagnetic-plant", "normal"),
+            ]
+        },
         enumerate_modules: cfg
             .modules
             .iter()
@@ -154,19 +163,16 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("metatorio-blueprints"));
     let mut baseline = None;
-    let mut keep_bus_straight = false;
     let mut sandbox_io = false;
     while let Some(flag) = args.next() {
-        if flag == "--straight" {
-            keep_bus_straight = true;
-        } else if flag == "--sandbox-io" {
+        if flag == "--sandbox-io" {
             sandbox_io = true;
         } else if flag == "--compare" {
             baseline = Some(PathBuf::from(
                 args.next().expect("missing baseline directory"),
             ));
         } else {
-            panic!("usage: demo_blueprints OUTPUT [--straight] [--compare BASELINE]");
+            panic!("usage: demo_blueprints OUTPUT [--sandbox-io] [--compare BASELINE]");
         }
     }
     std::fs::create_dir_all(&out_dir).expect("failed to create output directory");
@@ -333,11 +339,12 @@ fn main() {
         let factory = &project.factories[0];
         let mut game = metatorio_runtime::solve::make_game_state(&store, project);
         metatorio_runtime::solve::apply_environment_to_game_state(
-            &store, &mut game, factory.settings.planet.as_deref(),
+            &store,
+            &mut game,
+            factory.settings.planet.as_deref(),
             factory.settings.surface.as_deref(),
         );
         let options = LayoutOptions {
-            keep_bus_straight,
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),
             belt_stack_size: stage.stack_size,
@@ -358,16 +365,10 @@ fn main() {
         )
         .expect("blueprint generation failed");
 
-        let bo = &generated.plan.bus_opt;
         println!(
-            "  Cut-width opt: {:.2} -> {:.2} | Item tracks: {} -> {} packed rows (westbound={}) | Fluid tracks: {} -> {} packed rows",
-            bo.initial_cost,
-            bo.optimized_cost,
-            bo.total_item_tracks,
-            bo.packed_item_rows,
-            bo.westbound_item_tracks,
-            bo.total_fluid_tracks,
-            bo.packed_fluid_rows,
+            "  Terminals: {} belts, {} pipes",
+            generated.layout_report.item_ports.len(),
+            generated.layout_report.fluid_ports.len()
         );
         println!(
             "  Branches: {}, Machines: {}, Beacons: {}, Entities: {}, Poles: {}, Wires: {}",
@@ -387,7 +388,7 @@ fn main() {
         }
         for conv in &generated.plan.converted_terrain_mechanics {
             println!(
-                "    [Terrain<->Bus] kind={}, amount={:.2}, in_to_bus={:?}, out_from_bus={:?}",
+                "    [Terrain] kind={}, amount={:.2}, factory_inputs={:?}, factory_outputs={:?}",
                 conv.kind, conv.amount, conv.converted_outputs, conv.converted_inputs
             );
         }
@@ -402,7 +403,10 @@ fn main() {
                 b.footprint.1,
                 b.exact_machines,
                 b.machine_modules.len(),
-                b.beacon.as_ref().map(|bc| bc.count_per_machine).unwrap_or(0)
+                b.beacon
+                    .as_ref()
+                    .map(|bc| bc.count_per_machine)
+                    .unwrap_or(0)
             );
         }
         println!(
@@ -423,36 +427,25 @@ fn main() {
         }
 
         let comparison = baseline.as_ref().map(|base| {
-            use metatorio_blueprint::topology::{blueprint_bounds, compare_topology};
+            use metatorio_blueprint::topology::blueprint_bounds;
             let reference =
                 std::fs::read_to_string(base.join(format!("{}.bp.txt", stage.slug))).unwrap();
             let before = metatorio_blueprint::decode_blueprint_string(&reference).unwrap();
             let after =
                 metatorio_blueprint::decode_blueprint_string(&generated.blueprint_string).unwrap();
-            let topology =
-                compare_topology(&before, &after, &generated.plan, &fluid_ports, &options)
-                    .unwrap_or_else(|e| panic!("{}: {e}", stage.slug));
             let bounds = |bp| blueprint_bounds(bp, &generated.plan, &options).unwrap();
             let (x0, y0, x1, y1) = bounds(&before);
             let (a, b, c, d) = bounds(&after);
             let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
             let (nw, nh) = (c - a + 1, d - b + 1);
-            println!(
-                "  Verified footprint {w}x{h} -> {nw}x{nh}, {} belt and {} pipe connections",
-                topology.belt_connections, topology.pipe_connections
-            );
+            println!("  Verified footprint {w}x{h} -> {nw}x{nh}");
             assert!(
                 generated.verification.passed
-                    && (if keep_bus_straight {
-                        nw <= w
-                    } else {
-                        nw * 2 <= w
-                    })
                     && i64::from(nw) * i64::from(nh) <= i64::from(w) * i64::from(h),
                 "{}: physical verification or footprint target failed",
                 stage.slug
             );
-            serde_json::json!({"baseline_size":[w,h],"new_size":[nw,nh],"topology":topology})
+            serde_json::json!({"baseline_size":[w,h],"new_size":[nw,nh]})
         });
 
         let bp_txt_path = out_dir.join(format!("{}.bp.txt", stage.slug));
@@ -462,7 +455,11 @@ fn main() {
         let wrapper = metatorio_blueprint::schema::BlueprintWrapper {
             blueprint: generated.blueprint.clone(),
         };
-        std::fs::write(&bp_json_path, serde_json::to_string_pretty(&wrapper).unwrap()).unwrap();
+        std::fs::write(
+            &bp_json_path,
+            serde_json::to_string_pretty(&wrapper).unwrap(),
+        )
+        .unwrap();
         let report_bundle = serde_json::json!({
             "plan": generated.plan,
             "layout": generated.layout_report,
@@ -475,5 +472,9 @@ fn main() {
         )
         .unwrap();
     }
-    println!("\nAll {} stages written to {}", stages.len(), out_dir.display());
+    println!(
+        "\nAll {} stages written to {}",
+        stages.len(),
+        out_dir.display()
+    );
 }

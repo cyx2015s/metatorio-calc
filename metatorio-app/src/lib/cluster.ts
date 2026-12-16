@@ -1,5 +1,4 @@
 import type {
-  BlueprintLayoutComparison,
   CatalogKind,
   FactoryClusterMember,
   MechanicEntry,
@@ -27,20 +26,6 @@ export interface ClusterZoneStats {
   totalMachines: number;
   splitCount: number;
   mechanicIds: number[];
-}
-
-export interface LayoutComparisonView {
-  tone: "ok" | "warn" | "muted";
-  headline: string;
-  badge: string;
-  reason: string | null;
-  baselineArea: number | null;
-  candidateArea: number | null;
-  areaDeltaPct: number | null;
-  showPipeExtent: boolean;
-  baselinePipeExtent: number | null;
-  candidatePipeExtent: number | null;
-  pipeDelta: number | null;
 }
 
 /**
@@ -210,96 +195,4 @@ export function clusterMemberUnit(entry: MechanicEntry | undefined): string {
     return "台";
   }
   return "系数";
-}
-
-/** 将后端返回的蓝图布局对比结构整理为清晰的展示视图。 */
-export function describeLayoutComparison(
-  comparison: BlueprintLayoutComparison,
-): LayoutComparisonView {
-  const baselineArea = comparison.baseline_area ?? null;
-  const candidateArea = comparison.candidate_area ?? null;
-  const areaDeltaPct =
-    baselineArea != null && baselineArea > 0 && candidateArea != null
-      ? ((candidateArea - baselineArea) / baselineArea) * 100
-      : null;
-
-  const baselinePipeExtent = comparison.baseline_pipe_extent ?? null;
-  const candidatePipeExtent = comparison.candidate_pipe_extent ?? null;
-  const showPipeExtent =
-    baselinePipeExtent != null &&
-    candidatePipeExtent != null &&
-    (baselinePipeExtent > 0 || candidatePipeExtent > 0);
-  const pipeDelta =
-    showPipeExtent && baselinePipeExtent != null && candidatePipeExtent != null
-      ? candidatePipeExtent - baselinePipeExtent
-      : null;
-
-  const decision = comparison.decision;
-  const reasons: Record<string, string> = {
-    SamePlan: "两种策略生成了相同的布局。",
-    NoAlternative: "当前分区没有提供新的分支顺序。",
-    BuildFailed: "聚类方案未能完成布局或布线。",
-    UnmeteredInputs: "聚类方案有更多易腐物品入口无法自动限流。",
-    UnsortedExports: "聚类方案有更多易腐物品出口缺少分流器。",
-    MoreReverseTracks: "聚类后，并行输送中间品的反向带从 " +
-      comparison.baseline_reverse_tracks + " 条增加到 " + comparison.candidate_reverse_tracks + " 条。",
-    MoreSplitTransfers: "聚类后，跨带取料或卸料的次数从 " +
-      comparison.baseline_split_transfers + " 次增加到 " + comparison.candidate_split_transfers + " 次。",
-    NoAreaSaving: "聚类方案没有减少占地。",
-    PipePenalty: "聚类方案占地较小，但面积与最大管网跨度的乘积没有降低。",
-  };
-
-  if (comparison.used_candidate) {
-    return {
-      tone: "ok",
-      headline: "已采用聚类布局",
-      badge: "更优采用",
-      reason:
-        decision === "OnlyValid"
-          ? "聚类方案是本次唯一通过静态校验的布局。"
-          : areaDeltaPct != null && areaDeltaPct < 0
-          ? `相较自适应布局节省 ${Math.abs(areaDeltaPct).toFixed(1)}% 占地且通过静态校验。`
-          : "聚类候选通过静态校验并优于自适应布局。",
-      baselineArea,
-      candidateArea,
-      areaDeltaPct,
-      showPipeExtent,
-      baselinePipeExtent,
-      candidatePipeExtent,
-      pipeDelta,
-    };
-  }
-
-  if (candidateArea != null && !comparison.candidate_verified) {
-    return {
-      tone: "warn",
-      headline: "已保留自适应布局",
-      badge: "候选未通过校核",
-      reason: "聚类候选未能通过静态校验，已自动回退至自适应布局。",
-      baselineArea,
-      candidateArea,
-      areaDeltaPct,
-      showPipeExtent,
-      baselinePipeExtent,
-      candidatePipeExtent,
-      pipeDelta,
-    };
-  }
-
-  return {
-    tone: "muted",
-    headline: "已保留自适应布局",
-    badge: decision === "SamePlan" ? "布局相同" : "保留原方案",
-    reason:
-      reasons[decision] ?? (candidateArea == null
-        ? "未生成有效的聚类方案。"
-        : "聚类方案未同时改善占地与管网综合指标。"),
-    baselineArea,
-    candidateArea,
-    areaDeltaPct,
-    showPipeExtent,
-    baselinePipeExtent,
-    candidatePipeExtent,
-    pipeDelta,
-  };
 }

@@ -2,7 +2,7 @@
 name = "metatorio-blueprint"
 version = "0.1.0"
 edition = "2024"
-description = "Factorio 2.1 main-bus blueprint generator from Metatorio auto-plan solutions"
+description = "Compact Factorio 2.1 production blueprints from solved Metatorio factories"
 license = "MIT"
 
 [features]

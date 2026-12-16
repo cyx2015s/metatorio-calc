@@ -20,22 +20,21 @@ pub(super) fn inlets(generated: &GeneratedBlueprint) -> Result<Vec<Inlet>, &'sta
     let mut tiles = BTreeSet::new();
     let mut ports = Vec::new();
     let mut rates = BTreeMap::new();
-    for index in 0..plan.bus_opt.lines.len().max(1) {
-        let line = generated
-            .layout_report
-            .production_ports(plan, index)
-            .ok_or("missing production line bounds for prefill")?;
-        for port in line.into_iter().filter(|p| !p.output && !p.fluid) {
-            if !tiles.insert((port.x, port.y)) {
-                return Err("overlapping item input tiles for prefill");
-            }
-            *rates.entry(port.resource).or_insert(0.) += port.rate;
-            ports.push(Inlet {
-                x: port.x,
-                y: port.y,
-                item: port.resource.to_owned(),
-            });
+    for port in generated
+        .layout_report
+        .item_ports
+        .iter()
+        .filter(|p| !p.output)
+    {
+        if !tiles.insert((port.x, port.y)) {
+            return Err("overlapping item input tiles for prefill");
         }
+        *rates.entry(port.resource.as_str()).or_insert(0.) += port.rate;
+        ports.push(Inlet {
+            x: port.x,
+            y: port.y,
+            item: port.resource.to_owned(),
+        });
     }
     for (item, rate) in &plan.external_items {
         let actual = rates.remove(item.as_str()).unwrap_or(0.);

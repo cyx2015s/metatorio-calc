@@ -1,0 +1,125 @@
+import type { BlueprintExportResult } from "$lib/runtime/types";
+
+export type Connection = BlueprintExportResult["connections"][number];
+type Glyph = BlueprintExportResult["glyphs"][number];
+type Side = Connection["side"];
+
+export const cardinal = { north: "北", east: "东", south: "南", west: "西" } satisfies Record<Side, string>;
+const rotation = { north: 0, east: 1, south: 2, west: 3 } satisfies Record<Side, number>;
+const colors: Record<Glyph["kind"], string> = {
+  machine: "#56ccbc", beacon: "#c997ef", belt: "#849bb0", tunnel: "#d4e1f0",
+  splitter: "#ffbc5f", inserter: "#fa8a78", pipe: "#63b6ff", pump: "#348fef",
+  pole: "#dbde79", circuit: "#78d7e1", storage: "#cdaa8b", other: "#d0d6d8",
+};
+
+export interface Viewport {
+  width: number;
+  height: number;
+  scale: number;
+  cx: number;
+  cy: number;
+}
+
+/** Coordinates stay in the physical blueprint's tile system, including negative origins. */
+export function tileAt(view: Viewport, x: number, y: number) {
+  return {
+    x: view.cx + (x - view.width / 2) / view.scale,
+    y: view.cy + (y - view.height / 2) / view.scale,
+  };
+}
+
+function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, direction: number, length: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(direction * Math.PI / 2);
+  ctx.beginPath();
+  ctx.moveTo(0, -length);
+  ctx.lineTo(length * 0.85, length * 0.6);
+  ctx.lineTo(-length * 0.85, length * 0.6);
+  ctx.fill();
+  ctx.restore();
+}
+
+function paint(ctx: CanvasRenderingContext2D, g: Glyph, view: Viewport) {
+  const { scale, width, height, cx, cy } = view;
+  const w = g.width * scale, h = g.height * scale;
+  const gap = scale > 5 ? 0.55 : 0;
+  const machine = g.kind === "machine" || g.kind === "beacon";
+  const directed = ["belt", "splitter", "tunnel", "inserter", "pump"].includes(g.kind);
+  const dx = width / 2 - cx * scale, dy = height / 2 - cy * scale;
+  for (const [x, y] of g.tiles) {
+    const left = dx + x * scale, top = dy + y * scale;
+    if (left > width || top > height || left + w < 0 || top + h < 0) continue;
+    ctx.fillStyle = colors[g.kind];
+    ctx.fillRect(left + gap, top + gap, Math.max(0.8, w - 2 * gap), Math.max(0.8, h - 2 * gap));
+    if (machine && Math.min(w,h) >= 9) {
+      ctx.fillStyle = g.kind === "machine" ? "#1e6969" : "#684486";
+      const inset = Math.max(1.5, scale * 0.12);
+      ctx.fillRect(left + inset, top + inset, w - inset * 2, h - inset * 2);
+      ctx.strokeStyle = colors[g.kind];
+      ctx.lineWidth = Math.max(1, scale * 0.085);
+      ctx.beginPath();
+      ctx.arc(left + w / 2, top + h / 2, 0.22 * Math.min(w,h), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = colors[g.kind];
+      ctx.fillRect(left+w/2-scale*0.13, top+h/2-scale*0.13, scale*0.26, scale*0.26);
+    } else if (directed && scale >= 7) {
+      ctx.fillStyle = "#112432";
+      // Factorio stores the pickup side of an inserter, unlike belt travel.
+      const dir = rotation[g.direction] + (g.kind === "inserter" ? 2 : 0);
+      arrow(ctx, left + w / 2, top + h / 2, dir, scale * 0.31);
+    }
+  }
+}
+
+export function drawFactory(
+  canvas: HTMLCanvasElement, data: BlueprintExportResult, view: Viewport, selected: Connection | null,
+) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { width, height, cx, cy, scale } = view;
+  const px = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(width * px)) canvas.width = Math.round(width * px);
+  if (canvas.height !== Math.round(height * px)) canvas.height = Math.round(height * px);
+  ctx.setTransform(px, 0, 0, px, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const box = data.production_bounds;
+  const left = width / 2 + (box.min_x - cx) * scale;
+  const top = height / 2 + (box.min_y - cy) * scale;
+  const w = box.width * scale, h = box.height * scale;
+  ctx.fillStyle = "#1b3343";
+  ctx.fillRect(left, top, w, h);
+  if (scale >= 6) {
+    ctx.strokeStyle = "#2d4859";
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    for (let x = left; x <= Math.min(width, left+w); x += scale) {
+      if (x < 0) continue;
+      ctx.moveTo(x, top); ctx.lineTo(x, top+h);
+    }
+    for (let y = top; y <= Math.min(height, top+h); y += scale) {
+      if (y < 0) continue;
+      ctx.moveTo(left, y); ctx.lineTo(left+w, y);
+    }
+    ctx.stroke();
+  }
+  for (const glyph of data.glyphs) paint(ctx, glyph, view);
+  ctx.strokeStyle = "#90a8b999";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(left, top, w, h);
+  for (const port of data.connections) {
+    const x = width / 2 + (port.x + 0.5 - cx) * scale;
+    const y = height / 2 + (port.y + 0.5 - cy) * scale;
+    const dir = rotation[port.side];
+    const distance = scale/2 + 8;
+    const color = port.output ? "#ffc676" : "#75dcff";
+    ctx.fillStyle = color;
+    arrow(ctx, x + [0,1,0,-1][dir]*distance, y + [-1,0,1,0][dir]*distance, dir + (port.output ? 0 : 2), 6);
+    if (selected === port) {
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(scale*0.8, 9), 0, 2*Math.PI);
+      ctx.strokeStyle = "#0b1624"; ctx.lineWidth = 5; ctx.stroke();
+      ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.stroke();
+    }
+  }
+}

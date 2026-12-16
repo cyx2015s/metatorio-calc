@@ -3,6 +3,58 @@ const {installNetworkPngMock}=require('./network-png-mock.cjs');
 const {seed, waitFor} = require('./mechanic-layout.cjs');
 const assert = require('node:assert/strict');
 
+async function verifyBlueprintEditor(page) {
+  const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 工厂蓝图', exact: true});
+  const ready = blueprint.getByText('静态校验通过', {exact: true});
+  await ready.waitFor();
+  await blueprint.getByText('18.0%', {exact: true}).waitFor();
+  await blueprint.getByText('含附加设施导出 12 × 10 格', {exact: true}).waitFor();
+  await blueprint.getByText('按需溢流', {exact: true}).waitFor();
+  const bpCanvas = blueprint.locator('canvas');
+  await bpCanvas.waitFor();
+  const pixels = () => bpCanvas.evaluate(c => c.toDataURL().slice(-5000));
+  const beforePort = await pixels();
+  const water = blueprint.getByRole('button', {name: /15 °C/});
+  assert.match(await water.innerText(), /0, 7/);
+  await water.click();
+  assert.equal(await water.getAttribute('aria-pressed'), 'true');
+  assert.notEqual(await pixels(), beforePort);
+  await blueprint.getByRole('button', {name: '全景', exact: true}).click();
+  assert.equal(await water.getAttribute('aria-pressed'), 'false');
+  await blueprint.getByRole('button', {name: /查看用量/}).click();
+  await blueprint.getByText(/每台燃料槽放 10 个/).waitFor();
+  await blueprint.getByText(/× 20$/).waitFor();
+  await blueprint.getByRole('button', {name: /布局与接驳/}).click();
+  const copy = blueprint.getByRole('button', {name: '复制蓝图字符串', exact: true});
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.__copied), '0test');
+  await blueprint.getByLabel('最大宽度').fill('1');
+  assert.equal(await copy.isDisabled(), true);
+  await blueprint.getByRole('button', {name: '重新生成', exact: true}).click();
+  await blueprint.getByText(/未在限制内/).waitFor();
+  assert.equal(await copy.isDisabled(), true);
+  await blueprint.getByLabel('最大宽度').fill('12');
+  await blueprint.getByLabel('最大高度').fill('10');
+  await blueprint.getByLabel('额外机器上限').fill('0');
+  await blueprint.getByLabel('摆位尝试次数').fill('0');
+  await blueprint.getByLabel('布局种子').fill('123');
+  await blueprint.getByLabel('手动指定可用物流设备').check();
+  await blueprint.locator('select option[value="modded-belt"]').waitFor({state: 'attached'});
+  await blueprint.getByRole('combobox', {name:'传送带', exact:true}).selectOption('modded-belt');
+  await blueprint.getByLabel('回收产线定速').uncheck();
+  await blueprint.getByRole('button', {name: '生成蓝图', exact: true}).click();
+  await ready.waitFor();
+  const opts = await page.evaluate(() => window.__layoutRequests.at(-1));
+  assert.deepEqual([opts.max_width,opts.max_height,opts.max_extra_machines,opts.placement_trials,opts.layout_seed], [12,10,0,0,123]);
+  assert.deepEqual([opts.belt_name,opts.manual_logistics,opts.pace_recovery], ['modded-belt',true,false]);
+  assert.deepEqual(await page.evaluate(() => window.__logisticsCatalogs), [false,true]);
+  await blueprint.getByRole('button', {name: '恢复默认'}).click();
+  await waitFor(async () => (await page.evaluate(() => window.__logisticsCatalogs.length)) === 3);
+  assert.equal(await copy.isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await blueprint.waitFor({state: 'detached'});
+}
+
 withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process.env.NETWORK_PREVIEW }, async (browser, url) => {
     const page = await browser.newPage({viewport: {width: 1600, height: 1100}, deviceScaleFactor: 2, acceptDownloads: true});
     page.setDefaultTimeout(30000);
@@ -15,78 +67,77 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
       localStorage.setItem('metatorio-mono-font', 'Consolas');
       const raw = window.__TAURI_INTERNALS__.invoke;
       window.__pngExports = [];
-      window.__blueprintModes = [];
-      window.__singleBus = [];
-      window.__pacing = [];
+      window.__layoutRequests = [];
+      window.__logisticsCatalogs = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: {writeText: async text => { window.__copied = text; }},
+      });
       let failed = false;
       window.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === 'get_blueprint_logistics_catalog') {
-          return {belts: [], poles: [], inserters: [], max_achievable_belt_stack_size: 1,
-            tech_max_belt_stack_size: 1, default_belt_name: null, default_pole_name: 'small-electric-pole',
+          window.__logisticsCatalogs.push(args.manual);
+          const belts = ['transport-belt'];
+          if (args.manual) belts.push('modded-belt');
+          return {
+            belts: belts.map(belt_name => ({belt_name, underground_name: 'underground-belt', splitter_name: 'splitter',
+              base_items_per_sec: 15, max_underground_gap: 4})),
+            undergrounds: [{name: 'underground-belt', base_items_per_sec: 15, max_underground_gap: 4}],
+            splitters: [{name: 'splitter', base_items_per_sec: 15}],
+            poles: [{name: 'small-electric-pole', footprint_w: 1, footprint_h: 1, wire_reach: 7.5, supply_radius: 2.5}],
+            inserters: [{name: 'inserter', reach: 1, hand_capacity: 1, estimated_items_per_sec: 1}],
+            max_achievable_belt_stack_size: 1, tech_max_belt_stack_size: 1,
+            default_belt_name: 'transport-belt', default_pole_name: 'small-electric-pole',
             default_inserter_name: 'inserter', default_long_inserter_name: 'long-handed-inserter',
-            default_output_inserter_name: null,
-            default_double_row_threshold: 2, default_max_bundle_lanes: 6};
+            default_output_inserter_name: null, default_placement_trials: 440, default_layout_seed: 0,
+          };
         }
         if (command === 'generate_factory_blueprint') {
-          const clustered = args.options.cluster_layout;
-          window.__blueprintModes.push(clustered);
-          window.__singleBus.push(args.options.single_bus);
-          window.__pacing.push(args.options.pace_recovery);
-          const dense = !clustered && !args.options.single_bus && window.__denseFixture === true;
-          const divided = !dense && !clustered && !args.options.single_bus;
+          window.__layoutRequests.push(args.options);
+          if (args.options.max_width === 1) throw Error('当前搜索未在限制内找到可用布局。');
           const iron = {resource: {kind: 'item', name: 'iron-plate', quality: 'normal'}, rate: 3};
           const water = {resource: {kind: 'fluid', name: 'water'}, rate: 60, temperature: [15, 15]};
           const product = {resource: {kind: 'item', name: 'iron-gear-wheel'}, rate: 1.5};
-          const second = {resource: {kind: 'item', name: 'sulfur'}, rate: 4};
+          const relief = {resource: {kind: 'item', name: 'ice'}, rate: 0};
+          const bounds = {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100};
           return {
-            label: '测试蓝图', dense, machine_area: divided ? 27 : 18, balanced_bands: false, blueprint_string: '0test', layout_comparison: clustered
-              ? {baseline_area: 120, candidate_area: 100, baseline_pipe_extent: 0,
-                candidate_pipe_extent: 0, candidate_verified: true, used_candidate: true, decision: 'Adopted'}
-              : null,
-            additional_machines: divided ? 1 : 0,
-            production_lines: dense ? [
-              {bounds: {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100},
-                machines: 2, connections: [
-                  {x: -5, y: -3, output: false, flow: iron}, {x: 4, y: 1, output: true, flow: product}]},
-            ] : divided ? [
-              {bounds: {min_x: -5, min_y: -4, max_x: 4, max_y: -1, width: 10, height: 4, area: 40},
-                machines: 1, connections: [
-                  {x: -5, y: -3, output: false, flow: iron}, {x: 4, y: -2, output: true, flow: product}]},
-              {bounds: {min_x: -5, min_y: 2, max_x: 4, max_y: 5, width: 10, height: 4, area: 40},
-                machines: 2, connections: [
-                  {x: -5, y: 3, output: false, flow: water}, {x: -5, y: 4, output: true, flow: second}]},
-            ] : [
-              {bounds: {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100},
-                machines: 2, connections: [
-                  {x: -5, y: -3, output: false, flow: {...iron, rate: 2}},
-                  {x: -5, y: -2, output: false, flow: {...iron, rate: 1}},
-                  {x: -5, y: -1, output: false, flow: water},
-                  {x: 4, y: 0, output: true, flow: product}, {x: 4, y: 1, output: true, flow: second},
-                  {x: -5, y: 5, output: true, flow: {resource: {kind: 'item', name: 'ice'}, rate: 0}},
-                ]},
+            label: '测试蓝图', machine_area: 18, blueprint_string: '0test',
+            additional_machines: 0, routed_candidates: 5, rejected_by_limits: 1,
+            production_bounds: bounds, bounding_box: {...bounds, max_x: 6, width: 12, area: 120},
+            production_entities: 6, production_poles: 0, production_wires: 0, minimum_belts: 2, actual_belts: 2,
+            total_entities: 8, total_machines: 2, total_beacons: 0, total_poles: 0, total_wires: 0,
+            glyphs: [
+              {name: 'assembling-machine-2', width: 3, height: 3, kind: 'machine', direction: 'north',
+                tiles: [[-3, -3], [1, 0]]},
+              {name: 'transport-belt', width: 1, height: 1, kind: 'belt', direction: 'east',
+                tiles: [[-5, -3], [4, 1], [-5, 4]]},
+              {name: 'pipe', width: 1, height: 1, kind: 'pipe', direction: 'west', tiles: [[-5, 3]]},
             ],
-            total_entities: 12, total_machines: divided ? 3 : 2, total_beacons: 0, total_poles: 1, total_wires: 0,
-            bus_item_rows: dense ? 0 : 1, bus_fluid_rows: 0, compaction: null,
-            bounding_box: {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100},
-            cold_start_loops: dense ? [] : [{
+            connections: [
+              {x: -5, y: -3, side: 'west', output: false, flow: iron},
+              {x: -5, y: 3, side: 'west', output: false, flow: water},
+              {x: 4, y: 1, side: 'east', output: true, flow: product},
+              {x: -5, y: 4, side: 'west', output: true, flow: relief},
+            ],
+            cold_start_loops: [{
               recipes: ['bioflux'], loop_items: [{kind: 'item', name: 'nutrients', quality: 'normal'}],
               loop_fluids: [], suggested_seed: {kind: 'item', name: 'nutrients', quality: 'normal'},
               seeds: [{recipe: 'bioflux', recipe_quality: 'normal', machine: 'biochamber',
                 machine_quality: 'normal', resource: {kind: 'item', name: 'nutrients', quality: 'normal'},
                 fuel: true, per_machine: 10, machines: 2}],
             }], converted_terrain_mechanics: [],
-            ports: {external_items: [iron], external_fluids: dense ? [] : [water], target_outputs: dense ? [product] : [product, second],
-              overflow_items: [], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
+            ports: {external_items: [iron], external_fluids: [water], target_outputs: [product],
+              overflow_items: [relief], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
             verification_passed: true, verification_summary: '', warnings: [],
             verification: {passed: true, power_grid_components: 1, max_pipe_extent: 0,
               pipeline_limit: 320, pipeline_extent_exceeded: null, roundtrip_ok: true,
               tile_collisions: [], unpowered_entities: [], invalid_wires: [],
               invalid_inserters: [], unpaired_undergrounds: [], item_transport_errors: [], fluid_transport_errors: [],
               uncovered_beacons: [], beacon_count_mismatches: []},
-            effective_options: {pace_recovery: false, single_bus: args.options.single_bus, belt_name: 'transport-belt', belt_items_per_sec: 15, stack_size: 1,
+            effective_options: {pace_recovery: args.options.pace_recovery, belt_name: 'transport-belt',
+              belt_items_per_sec: 15, stack_size: 1, underground_name: 'underground-belt', splitter_name: 'splitter',
               pole_name: 'small-electric-pole', inserter_name: 'inserter',
               long_inserter_name: 'long-handed-inserter', output_inserter_name: null,
-              max_bundle_lanes: 6, double_row_threshold: 2, keep_bus_straight: false,
+              layout_seed: args.options.layout_seed ?? 0, placement_trials: args.options.placement_trials ?? 440,
               include_port_labels: true, include_sandbox_io: false},
           };
         }
@@ -202,78 +253,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await clusterHud.waitFor({state: 'detached'});
     await waitFor(async () => await graph.locator('.network-canvas').evaluate(node => node._cyreg.cy.elements('.cluster-highlight').length === 0));
     await page.getByRole('button', {name: '生成蓝图…', exact: true}).click();
-    const blueprint = page.getByRole('dialog', {name: 'Factorio 2.1 工厂蓝图', exact: true});
-    const strategyGroup = blueprint.getByRole('radiogroup', {name: '布局策略', exact: true});
-    const adaptiveRadio = strategyGroup.getByRole('radio', {name: /自适应布局/});
-    const clusterRadio = strategyGroup.getByRole('radio', {name: /聚类优化主总线/});
-    await blueprint.getByText('静态校验通过', {exact: true}).waitFor();
-    await blueprint.getByText('每台燃料槽放 10 个', {exact: true}).waitFor();
-    await blueprint.getByText(/× 20$/).waitFor();
-    assert.equal(await adaptiveRadio.getAttribute('aria-checked'), 'true');
-    const showLines = blueprint.getByRole('button', {name: /查看分区接驳图/});
-    await showLines.click();
-    const map = blueprint.getByRole('group', {name: '分区接驳图', exact: true});
-    assert.equal(await map.getByRole('button', {name: /^1 区/}).getAttribute('aria-pressed'), 'true');
-    await blueprint.getByText('(0, 1)', {exact: true}).waitFor();
-    await map.getByRole('button', {name: /^2 区/}).click();
-    await blueprint.getByText('(0, 8)', {exact: true}).waitFor();
-    assert.equal(await blueprint.getByText('(0, 1)', {exact: true}).count(), 0);
-    assert.equal(await blueprint.getByText('15 °C', {exact: true}).count(), 2);
-    const singleBus = blueprint.getByRole('checkbox', {name: '仅用单条总线'});
-    const straight = blueprint.getByRole('checkbox', {name: '保持主总线笔直'});
-    await straight.check();
-    assert.ok(await singleBus.isChecked() && await singleBus.isDisabled());
-    await straight.uncheck();
-    assert.ok(!(await singleBus.isChecked()) && await singleBus.isEnabled());
-    const pacing = blueprint.getByRole('checkbox', {name: '回收产线按目标定速'});
-    assert.ok(await pacing.isChecked());
-    await pacing.uncheck();
-    await singleBus.check();
-    await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
-    await map.waitFor({state: 'detached'});
-    await blueprint.getByRole('tab', {name: /接驳端口/}).click();
-    const busMap = blueprint.getByRole('group', {name: '总线接驳图', exact: true});
-    await busMap.waitFor();
-    assert.equal(await showLines.count(), 0);
-    assert.equal(await busMap.getByRole('button').count(), 0);
-    assert.equal(await busMap.locator('.pin').count(), 6);
-    await blueprint.getByText('按需溢流', {exact: true}).waitFor();
-    const west = blueprint.getByRole('button', {name: '(0, 9)', exact: true});
-    await west.click();
-    assert.equal(await west.getAttribute('aria-pressed'), 'true');
-    assert.equal(await busMap.locator('.pin.highlighted.output').count(), 1);
-    await blueprint.getByRole('button', {name: '(0, 2)', exact: true}).focus();
-    assert.equal(await west.getAttribute('aria-pressed'), 'false');
-    assert.equal(await busMap.locator('.pin.highlighted:not(.output)').count(), 1);
-    await singleBus.uncheck();
-    await pacing.check();
-    await clusterRadio.click();
-    await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
-    const comparisonCard = blueprint.getByRole('region', {name: '聚类布局对比结果', exact: true});
-    await comparisonCard.waitFor();
-    await comparisonCard.getByText('已采用聚类布局', {exact: true}).waitFor();
-    await comparisonCard.getByText('-16.7%', {exact: true}).waitFor();
-    await page.evaluate(() => { window.__denseFixture = true; });
-    await adaptiveRadio.click();
-    await blueprint.getByRole('button', {name: '立即更新', exact: true}).click();
-    await comparisonCard.waitFor({state: 'detached'});
-    await blueprint.getByText('无总线紧排', {exact: true}).waitFor();
-    await blueprint.getByText('18.0%', {exact: true}).waitFor();
-    assert.equal(await blueprint.getByText('总线轨道', {exact: true}).count(), 0);
-    await blueprint.getByRole('tab', {name: /接驳端口/}).click();
-    const denseMap = blueprint.getByRole('group', {name: '紧排接驳图', exact: true});
-    await denseMap.waitFor();
-    assert.equal(await denseMap.locator('.pin').count(), 2);
-    await blueprint.getByRole('button', {name: '关闭', exact: true}).click();
-    // 从功能分区面板一键进入聚类优化蓝图生成。
-    await clusters.getByRole('button', {name: '用聚类优化生成蓝图…', exact: true}).click();
-    await blueprint.waitFor();
-    assert.equal(await clusterRadio.getAttribute('aria-checked'), 'true');
-    await comparisonCard.waitFor();
-    assert.deepEqual(await page.evaluate(() => window.__blueprintModes), [false, false, true, false, true]);
-    assert.deepEqual(await page.evaluate(() => window.__singleBus), [false, true, false, false, false]);
-    assert.deepEqual(await page.evaluate(() => window.__pacing), [true, false, true, true, true]);
-    await blueprint.getByRole('button', {name: '关闭', exact: true}).click();
+    await verifyBlueprintEditor(page);
     assert.equal(await graph.locator('.node-directory').count(), 0, 'search results do not take a separate row');
     const search = graph.getByRole('combobox', {name: '搜索网络节点'});
     const canvasBounds = await graph.locator('.network-canvas').boundingBox();

@@ -636,7 +636,7 @@ impl<'a> Board<'a> {
     }
     pub fn pipes(&mut self, rotation: usize) -> Result<()> {
         let mut a = self.machines(rotation)?;
-        a.report.bus_fluid_lanes = pipes::route_network(
+        a.report.fluid_ports = pipes::route_network(
             &mut a.grid,
             &a.plan,
             &a.report,

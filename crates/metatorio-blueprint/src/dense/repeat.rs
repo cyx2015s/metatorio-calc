@@ -210,8 +210,8 @@ impl Stamp {
         }
         let mut taps = vec![];
         let mut rows = BTreeSet::new();
-        for l in &c.layout.bus_item_lanes {
-            let output = sub.outputs.iter().any(|(k, _)| k == &l.item);
+        for l in &c.layout.item_ports {
+            let output = l.output;
             let y = l.y - top;
             through &= rows.insert(y);
             let mut tip = if output { width - 1 } else { 0 };
@@ -231,17 +231,17 @@ impl Stamp {
             if output {
                 for s in &sites {
                     let n = &sub.nodes[s.node];
-                    if n.outputs[0].0 == l.item && s.y < y {
+                    if n.outputs[0].0 == l.resource && s.y < y {
                         upper += n.outputs[0].1 / n.machine_count as f64
                     }
                 }
             }
             taps.push(Tap {
-                item: l.item.clone(),
+                item: l.resource.clone(),
                 output,
                 y,
-                rate: l.rate_per_sec,
-                upper: upper.min(l.rate_per_sec),
+                rate: l.rate,
+                upper: upper.min(l.rate),
                 tip,
             });
         }
@@ -540,7 +540,7 @@ impl Plant<'_> {
                 for (p, y) in outputs.terminals() {
                     a.terminal(p.item, p.rate, true, total, y);
                 }
-                a.report.bus_fluid_lanes = pipes::route(
+                a.report.fluid_ports = pipes::route(
                     &mut a.grid,
                     &consumers,
                     total,

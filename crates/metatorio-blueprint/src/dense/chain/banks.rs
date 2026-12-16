@@ -22,7 +22,7 @@ struct Material {
     channels: usize,
 }
 
-pub(super) fn needed(base: &BusPlan, parts: &Parts<'_>) -> bool {
+pub(super) fn needed(base: &FactoryPlan, parts: &Parts<'_>) -> bool {
     if base.branches.iter().any(|b| b.is_direct_drop) {
         return false;
     }
@@ -45,7 +45,7 @@ pub(super) fn needed(base: &BusPlan, parts: &Parts<'_>) -> bool {
 }
 
 pub(super) fn split(
-    base: &BusPlan,
+    base: &FactoryPlan,
     steps: &[BranchSpec],
     parts: &Parts<'_>,
 ) -> Result<(Vec<Block>, Links)> {
@@ -127,7 +127,7 @@ pub(super) fn split(
     for key in keys {
         let m = &materials[key];
         let mut start = 0.;
-        let paired = m.export > EPS && m.consumed <= EPS && m.channels >= 2;
+        let mut exporting = 0;
         for (lane, end) in m
             .boundaries
             .iter()
@@ -144,9 +144,19 @@ pub(super) fn split(
             start = end;
             if excess > EPS {
                 links.get(key, lane).exports = Some(excess);
+                exporting += 1;
             }
-            if paired && lane % 2 == 0 {
-                links.paired.insert((key.to_owned(), lane));
+        }
+        // Downstream taps leave a suffix of partial, single-sided channels.
+        // Pair from the end, even when the first export shares its upstream
+        // belt with a consumer. The suffix can start on an odd channel.
+        let ports = crate::boundary::minimum(m.export, parts.speed);
+        if m.import <= EPS && exporting > ports {
+            if exporting > 2 * ports {
+                return Err(format!("{key} 的剩余带道超过可汇流容量"));
+            }
+            for j in 1..=exporting - ports {
+                links.paired.insert((key.to_owned(), m.channels - 2 * j));
             }
         }
     }
@@ -302,7 +312,8 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
             touches.last().copied().unwrap_or(blocks.len() + 1)
         };
         let fork = sources > 1 || e.taps > 1 || (e.taps > 0 && e.exports.is_some());
-        let pair = links.paired.contains(&(k.0.clone(), k.1 & !1));
+        let pair =
+            links.paired.contains(k) || (k.1 > 0 && links.paired.contains(&(k.0.clone(), k.1 - 1)));
         intervals.push((!pair, e.y, k.clone(), from, to, touches, fork));
     }
     let heights = blocks
@@ -449,7 +460,7 @@ fn pieces(b: &BranchSpec, limit: usize, parts: &Parts) -> usize {
 }
 
 pub(super) fn contours(
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     parts: &Parts<'_>,
     minimum: usize,
     skeleton: &(Vec<Block>, Links),

@@ -323,36 +323,6 @@ mod tests {
         assert!(bp.verification.passed);
         let counter = bp.layout_report.export_quota.as_ref().unwrap();
         assert!(counter.gates.contains_key("small-electric-pole"));
-        // The original regression was a bus layout. Exercise its clock
-        // explicitly even when a smaller dense layout wins by default.
-        let bp = metatorio_blueprint::build_bus_blueprint(
-            &project.factories[0],
-            &solve.status,
-            &store,
-            &ports,
-            &game,
-            &options,
-        )
-        .unwrap();
-        assert!(bp.verification.passed);
-        let report = &bp.layout_report;
-        let gate = report.paced_output.as_ref().unwrap();
-        assert_eq!(gate.item, "small-electric-pole");
-        assert_eq!((gate.open_ticks, gate.cycle_ticks), (2, 30));
-        let start = report
-            .bus_item_lanes
-            .iter()
-            .find(|l| l.item == gate.item)
-            .unwrap()
-            .path[0];
-        let pos = &bp
-            .blueprint
-            .entities
-            .iter()
-            .find(|e| e.entity_number == gate.gate)
-            .unwrap()
-            .position;
-        assert_eq!((pos.x.floor() as i32, pos.y.floor() as i32), start);
     }
 
     #[test]
@@ -384,15 +354,12 @@ mod tests {
             )
             .unwrap();
             assert!(bp.verification.passed, "{id}");
-            let ends = bp.layout_report.production_ports(&bp.plan, 0).unwrap();
+            let ends = &bp.layout_report.fluid_ports;
             for (key, demand) in &cfg.targets {
                 let Some(fluid) = key.strip_prefix("fluid:") else {
                     continue;
                 };
-                let matches: Vec<_> = ends
-                    .iter()
-                    .filter(|p| p.fluid && p.resource == fluid)
-                    .collect();
+                let matches: Vec<_> = ends.iter().filter(|p| p.resource == fluid).collect();
                 assert_eq!(matches.len(), 1, "{id} {key}");
                 assert!(matches[0].output && matches[0].rate + 1e-6 >= *demand);
             }
@@ -411,7 +378,7 @@ mod tests {
             }
             if id == "fv05_" {
                 assert_eq!(ends.len(), 5);
-                assert!(ends.iter().all(|e| e.fluid));
+                assert!(bp.layout_report.item_ports.is_empty());
                 assert_eq!(ends.iter().filter(|e| e.output).count(), 3);
                 assert!(bp.layout_report.work_clocks.is_empty());
             }

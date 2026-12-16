@@ -32,7 +32,6 @@
     onRevealMechanic,
     onRevealInList,
     onRevealInNetwork,
-    onOpenClusterBlueprint,
     onZoneCountChange,
   }: {
     projectId: number | null;
@@ -45,7 +44,6 @@
     onRevealMechanic?: (mechanicId: number) => void;
     onRevealInList?: (mechanicId: number) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
-    onOpenClusterBlueprint?: () => void;
     onZoneCountChange?: (count: number | null) => void;
   } = $props();
 
@@ -299,18 +297,7 @@
       </div>
     </div>
 
-    <!-- ── 操作条：联动蓝图优化 / 清除聚焦 ── -->
     <div class="cluster-actions">
-      {#if onOpenClusterBlueprint}
-        <button
-          type="button"
-          class="btn block cluster-bp-btn"
-          title="以当前功能区物流为权重进行二维块级摆位，优化主总线蓝图布局"
-          onclick={onOpenClusterBlueprint}
-        >
-          用聚类优化生成蓝图…
-        </button>
-      {/if}
       {#if activeZone && onSelectZone}
         <div class="active-zone-strip">
           <span class="active-zone-label">
@@ -514,11 +501,6 @@
   .cluster-actions {
     display: grid;
     gap: 6px;
-  }
-
-  .cluster-bp-btn {
-    min-height: 28px;
-    font-size: 11px;
   }
 
   .active-zone-strip {

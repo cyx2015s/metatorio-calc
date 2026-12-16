@@ -5,7 +5,7 @@ python scripts/compare_blueprints.py -o target/comparison.html \
     --pair "废料回收" target/scrap-bus target/scrap-dense \
     --triple "SE" target/se-bus target/se-dense-before target/se-dense-after
 
-Use --diagnose on all runs. Apart from --bus-only vs --dense-only, keep
+Use --diagnose on all runs. Archived bus baselines remain readable. Keep
 the CLI options, prototype dump, matrix and selection identical within a group.
 """
 
@@ -34,10 +34,18 @@ def suite(path, mode):
     data = read(path)
     options = data["options"].copy()
     flags = (options.pop("bus_only", False), options.pop("dense_only", False))
-    # This affects synthesis alone, like the choice of layout kernel.
+    # Search limits affect synthesis. Delivery conditions, temperatures
+    # and requested rates must still match between archived and current runs.
+    current = "search" in options
+    options.pop("search", None)
     options.pop("placement_trials", None)
     options.setdefault("renewal", False)
-    check(flags == (mode == "bus", mode == "dense"), f"{path} 必须使用 --{mode}-only")
+    check(not options.pop("single_bus", False) and not options.pop("cluster_layout", False),
+          f"{path} 请使用同一系列工况")
+    check(flags == (False, False) if current else sum(flags) == 1, f"{path} 无法识别布局内核")
+    compact = current or flags[1]
+    if mode != "baseline":
+        check(compact == (mode == "dense"), f"{path} 内核类型与对照组不符")
     check(options.get("diagnose"), f"{path} 缺少 --diagnose")
     rows = data["scenarios"]
     ids = [r["slug"] for r in rows]
@@ -48,7 +56,7 @@ def suite(path, mode):
         if row.get("factorio"):
             check(row["factorio"]["slug"] == name, f"{path} 测量场景不符 · {name}")
         if row.get("layout_hash"):
-            check(row["dense"] == (mode == "dense"), f"{path} 内核与报告选项不一致 · {name}")
+            check(row.get("dense", current) == compact, f"{path} 内核与报告选项不一致 · {name}")
     by_id = {row["slug"]: row for row in rows}
     for message in data.get("errors", []):
         slug, _, detail = message.partition(": ")
@@ -415,7 +423,8 @@ def same_rates(a, b):
 
 def comparison(name, bus, *dense):
     keys = ["bus", "previous", "dense"] if len(dense) == 2 else ["bus", "dense"]
-    directory, opts, base = suite(bus, "bus")
+    directory, opts, base = suite(bus, "baseline")
+    compact_base = not base["options"].get("bus_only", False)
     runs = [(directory, base)]
     ids = [r["slug"] for r in base["scenarios"]]
     for path in dense:
@@ -442,16 +451,16 @@ def comparison(name, bus, *dense):
                       f"{directory} · {slug} 目标物料或速率不同")
                 row["targets"] = rates
         rows.append(row)
-    return {"name": name, "options": opts, "keys": keys, "rows": rows}
+    return {"name": name, "options": opts, "keys": keys, "rows": rows, "compactBase": compact_base}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--pair", nargs=3, action="append", dest="groups",
-                        metavar=("GROUP", "BUS", "DENSE"))
+                        metavar=("GROUP", "BASELINE", "DENSE"))
     parser.add_argument("--triple", nargs=4, action="append", dest="groups",
-                        metavar=("GROUP", "BUS", "OLD_DENSE", "NEW_DENSE"))
+                        metavar=("GROUP", "BASELINE", "OLD_DENSE", "NEW_DENSE"))
     args = parser.parse_args()
     try:
         check(args.groups, "至少提供一组 --pair 或 --triple")

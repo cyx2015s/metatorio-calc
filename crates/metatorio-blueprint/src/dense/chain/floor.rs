@@ -285,7 +285,7 @@ fn split_loads(n: usize, average: f64, full: f64, side: f64) -> Option<Vec<f64>>
 }
 
 struct Problem<'a> {
-    base: &'a BusPlan,
+    base: &'a FactoryPlan,
     units: Vec<BranchSpec>,
     nets: Vec<Net<'a>>,
     parts: &'a Parts<'a>,
@@ -295,7 +295,7 @@ struct Problem<'a> {
 }
 
 impl<'a> Problem<'a> {
-    fn new(base: &'a BusPlan, parts: &'a Parts<'a>) -> Option<Self> {
+    fn new(base: &'a FactoryPlan, parts: &'a Parts<'a>) -> Option<Self> {
         let mut nets = BTreeMap::<&str, Net>::new();
         let mut units = vec![];
         if base
@@ -496,7 +496,7 @@ impl Floor {
 }
 
 pub(super) fn search(
-    base: &BusPlan,
+    base: &FactoryPlan,
     parts: &Parts<'_>,
     minimum: usize,
     bound: &Cell<i64>,
@@ -553,7 +553,7 @@ pub(super) fn search(
             .units
             .iter()
             .all(|u| u.beacon.as_ref().is_none_or(|b| b.count_per_machine == 1));
-    let mut rng = placement::Random::new();
+    let mut rng = placement::Random::new(parts.options.search.seed);
     let mut pressure = vec![0i32; problem.nets.len() + 1];
     let mut wins = 0;
     let mut attempts = 0;

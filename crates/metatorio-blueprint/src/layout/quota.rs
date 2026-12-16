@@ -4,8 +4,8 @@
 //! decider feeds back only positive balances. Red carries those balances
 //! back to the gates. A blocked output accumulates no future credit.
 use super::{
-    Blueprint, BlueprintEntity, BusPlan, Direction, FluidPortRegistry, GridBuilder, LayoutOptions,
-    LayoutReport, parse_item_signal,
+    Blueprint, BlueprintEntity, Direction, FactoryPlan, FluidPortRegistry, GridBuilder,
+    LayoutOptions, LayoutReport, parse_item_signal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ fn gate(key: &str, rate: f64) -> Value {
 /// Only a producer whose entire useful output can be made by its
 /// sibling is replaceable. Counting products alone may mistakenly stop
 /// the sole source of an ingredient needed by the sibling itself.
-pub(crate) fn supplemental_recipes(plan: &BusPlan) -> BTreeSet<&str> {
+pub(crate) fn supplemental_recipes(plan: &FactoryPlan) -> BTreeSet<&str> {
     let wanted: BTreeSet<_> = plan
         .branches
         .iter()
@@ -108,7 +108,7 @@ pub(crate) fn supplemental_recipes(plan: &BusPlan) -> BTreeSet<&str> {
 /// relief outlet. Do not send all the surplus of an earlier stage into
 /// such a processor. In particular an imported make-up ingredient can
 /// hide this feedback loop until several buffers have filled.
-pub(crate) fn limited_recovery(plan: &BusPlan) -> BTreeSet<&str> {
+pub(crate) fn limited_recovery(plan: &FactoryPlan) -> BTreeSet<&str> {
     plan.overflow_items
         .iter()
         .filter(|(_, surplus)| *surplus > 1e-7)
@@ -141,7 +141,7 @@ struct Quotas<'a> {
     supplies: BTreeSet<String>,
 }
 
-fn competing(plan: &BusPlan) -> Quotas<'_> {
+fn competing(plan: &FactoryPlan) -> Quotas<'_> {
     let mut reach = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (key, _) in &plan.target_outputs {
         reach.entry(key).or_default().insert(key);
@@ -300,7 +300,7 @@ fn competing(plan: &BusPlan) -> Quotas<'_> {
 pub(crate) fn place(
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     options: &LayoutOptions,
     ports: &FluidPortRegistry,
     (w, h): (i32, i32),
@@ -352,14 +352,14 @@ pub(crate) fn place(
             continue;
         }
         let lane = layout
-            .bus_item_lanes
+            .item_ports
             .iter()
-            .find(|l| l.item == key && l.rate_per_sec > 0.)
+            .find(|l| l.output != supplies.contains(key) && l.resource == key && l.rate > 0.)
             .ok_or("出口缺少独立计数带")?;
         let (x, y) = if supplies.contains(key) {
-            (lane.x_start, lane.y)
+            lane.tile()
         } else {
-            release.get(key).copied().unwrap_or((lane.x_end, lane.y))
+            release.get(key).copied().unwrap_or(lane.tile())
         };
         let id = grid
             .entity_at(x, y)
@@ -455,7 +455,7 @@ impl ExportQuota {
         &self,
         bp: &Blueprint,
         indices: &HashMap<u32, usize>,
-        plan: &BusPlan,
+        plan: &FactoryPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
         reach: impl Fn(&str) -> Option<i32>,
@@ -478,8 +478,9 @@ impl ExportQuota {
         }
         self.verify_circuit(bp, indices, options, &rates, &hands, |key, _| {
             hands.contains_key(key.as_str())
-                || layout.bus_item_lanes.iter().any(|l| {
-                    l.item == *key
+                || layout.item_ports.iter().any(|l| {
+                    l.output != supplies.contains(key)
+                        && l.resource == *key
                         && (if supplies.contains(key) {
                             &plan.external_items
                         } else if diversions.contains(key)
@@ -490,7 +491,7 @@ impl ExportQuota {
                             &plan.target_outputs
                         })
                         .iter()
-                        .any(|(k, target)| k == key && (l.rate_per_sec - target).abs() < 1e-7)
+                        .any(|(k, target)| k == key && (l.rate - target).abs() < 1e-7)
                 })
         })
     }
@@ -663,7 +664,7 @@ pub struct BankQuota {
     pub splitter: Option<u32>,
     pub counter: ExportQuota,
 }
-fn bank_rate(plan: &BusPlan, index: usize) -> Option<(&str, f64)> {
+fn bank_rate(plan: &FactoryPlan, index: usize) -> Option<(&str, f64)> {
     let b = plan.branches.get(index)?;
     let [(item, rate)] = b.item_outputs.as_slice() else {
         return None;
@@ -703,7 +704,7 @@ pub(crate) struct Tap {
     pub y: i32,
     pub splitter: u32,
 }
-fn tap_rate(plan: &BusPlan, index: usize, item: &str) -> Option<f64> {
+fn tap_rate(plan: &FactoryPlan, index: usize, item: &str) -> Option<f64> {
     let b = plan.branches.get(index)?;
     let (_, value) = b.item_inputs.iter().find(|(k, _)| k == item)?;
     let pace = value * 1.002;
@@ -714,7 +715,7 @@ pub(crate) fn place_banks(
     taps: &[Tap],
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     options: &LayoutOptions,
     ports: &FluidPortRegistry,
     size: (i32, i32),
@@ -810,7 +811,7 @@ pub(crate) fn place_banks(
 pub(crate) fn pace_intake(
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     size: (i32, i32),
     branch: usize,
     item: &str,
@@ -840,7 +841,7 @@ pub(crate) fn pace_intake(
     Ok(())
 }
 
-fn intake_rate(plan: &BusPlan, branch: usize, item: &str) -> Option<f64> {
+fn intake_rate(plan: &FactoryPlan, branch: usize, item: &str) -> Option<f64> {
     let b = plan.branches.get(branch)?;
     let rate = b.item_inputs.iter().find(|(k, _)| k == item)?.1;
     (b.machine_count == 1 && b.exact_machines < 1. && (0.0001..=120.).contains(&rate))
@@ -861,7 +862,7 @@ impl BankQuota {
         &self,
         bp: &Blueprint,
         indices: &HashMap<u32, usize>,
-        plan: &BusPlan,
+        plan: &FactoryPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
     ) -> bool {

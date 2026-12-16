@@ -2,7 +2,7 @@
 //! Counts are for the whole test surface. A positive net balance at one
 //! branch says nothing about stock another branch is able to reach.
 use super::SuiteOptions;
-use metatorio_blueprint::{BusPlan, FluidPortRegistry};
+use metatorio_blueprint::{FactoryPlan, FluidPortRegistry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +19,7 @@ fn signal(k: &str) -> (&str, &str) {
 
 /// Observe only items made and used in the factory. Imports, drains,
 /// startup material and spoilage are not covered by a two-counter balance.
-pub(super) fn watched(plan: &BusPlan, ports: &FluidPortRegistry) -> Vec<String> {
+pub(super) fn watched(plan: &FactoryPlan, ports: &FluidPortRegistry) -> Vec<String> {
     let mut exclude: BTreeSet<_> = plan
         .external_items
         .iter()

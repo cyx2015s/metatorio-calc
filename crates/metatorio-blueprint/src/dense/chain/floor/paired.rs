@@ -5,7 +5,7 @@ use super::*;
 use route::{Arm, Board};
 
 pub(super) fn proposal(
-    base: &BusPlan,
+    base: &FactoryPlan,
     parts: &Parts<'_>,
     minimum: usize,
 ) -> Option<Result<Candidate>> {

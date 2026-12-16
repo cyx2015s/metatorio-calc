@@ -191,7 +191,9 @@ let group, index, left, right;
 const both = row => ok(row[left]) && ok(row[right]);
 const diff = row => row[right].plot.area / row[left].plot.area - 1;
 const engines = {bus:"总线", previous:"上版紧排", dense:"新版紧排"};
-const nameOf = key => group.keys.length===2 && key==="dense" ? "紧排" : engines[key];
+const nameOf = key => group.compactBase
+  ? ({bus:"基准",previous:"上版",dense:"当前"})[key]
+  : group.keys.length===2 && key==="dense" ? "紧排" : engines[key];
 const colorOf = key => key==="dense" ? "good" : key;
 const caption = (key,suffix="") => `<span class="${colorOf(key)}">${nameOf(key)}${suffix}</span>`;
 const colors = {machine:"#54cdbb", belt:"#849bb0", tunnel:"#c1d3e2", split:"#ffbd61", arm:"#fa846f",
@@ -205,6 +207,7 @@ const total = suites.reduce((n,g) => n+g.rows.length,0);
 $("scope").textContent = `METATORIO   /   ${suites.length} 组   ·   ${total} 个工况   ·   不允许内核回退`;
 function choose(i) {
   group = suites[i];
+  if(suites.some(g=>g.compactBase))document.querySelector("h1").textContent="生产布局 · 蓝图对比";
   $("groups").innerHTML = suites.map((g,k) => `<button data-i="${k}" aria-pressed="${i===k}">${esc(g.name)}<span>${g.rows.length}</span></button>`).join("");
   $("search").value = "";
   $("onlyFail").checked = false;
@@ -521,7 +524,7 @@ function table(head, rows){
   return '<table><thead><tr>'+head.map(s=>"<th>"+s+"</th>").join("")+'</tr></thead><tbody>'+rows.join("")+"</tbody></table>";
 }
 function equipment(row) {
-  const columns=["内核","校验","面积","相对总线"];
+  const columns=["内核","校验","面积","相对"+nameOf("bus")];
   if(row.previous)columns.push("相对上版");
   columns.push("机器占地率","实体 / 百格","实体总数","横 / 纵总长","最长横 / 纵","带类合计","传送带","地下带","分流器","机械臂","电杆");
   $("equipment").innerHTML=table(columns,group.keys.map(key=>{

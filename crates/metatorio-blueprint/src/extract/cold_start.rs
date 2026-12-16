@@ -10,7 +10,7 @@ use metatorio_data::{
 use super::{BranchSpec, ColdStartLoop, ColdStartSeed};
 
 /// Time for upstream deliveries to arrive. This is a starting allowance,
-/// not a claim of minimality for an arbitrary modded or very long bus.
+/// not a claim of minimality for arbitrary modded factories.
 const IGNITION_SECONDS: f64 = 40.0;
 
 pub(crate) fn plan_seeds(

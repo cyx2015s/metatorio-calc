@@ -1,5 +1,5 @@
-//! One bus pipe per fluid name requires a common temperature. Intersect the
-//! actual machine and export requirements before projecting onto that bus.
+//! One connected network per fluid name requires a common temperature. Intersect the
+//! actual machine and export requirements before assigning pipes.
 //! In particular, never implement an LP cooling conversion by silently
 //! connecting two incompatible pipe networks.
 use super::ExtractError;

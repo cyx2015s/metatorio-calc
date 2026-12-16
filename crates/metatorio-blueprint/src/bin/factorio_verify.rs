@@ -22,15 +22,15 @@ use std::time::Instant;
 
 use metatorio_blueprint::{
     BeltSpec, BeltTier, ColdStartSeed, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
-    build_clustered_factory_blueprint, build_factory_blueprint, encode_blueprint_string,
-    sandbox_io,
+    build_factory_blueprint, encode_blueprint_string, sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic};
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, ExternalInput, FactoryDocument,
-    FactorySettings, FlowTarget, MechanicEntry, PlanningPreferences, ProjectDocument, ProjectSettings,
+    FactorySettings, FlowTarget, MechanicEntry, PlanningPreferences, ProjectDocument,
+    ProjectSettings,
 };
 use metatorio_runtime::id::{ExternalInputId, FactoryId, MechanicId, ProjectId, TargetId};
 use metatorio_runtime::solve::Runtime;
@@ -62,7 +62,6 @@ struct ScenarioConfig<'a> {
     fixed_recipes: Vec<(&'a str, &'a str)>,
     belt_tier: BeltTier,
     stack_size: u32,
-    keep_bus_straight: bool,
     pole_override: Option<&'a str>,
     fuel: Option<&'a str>,
     probe: Option<&'a matrix::Case>,
@@ -89,7 +88,6 @@ impl<'a> ScenarioConfig<'a> {
             fixed_recipes: Vec::new(),
             belt_tier: BeltTier::Red,
             stack_size: 1,
-            keep_bus_straight: false,
             pole_override: None,
             fuel: None,
             probe: None,
@@ -115,53 +113,46 @@ fn two_speed3_beacons() -> Vec<AutoBeaconPlan> {
 fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     let mut s = Vec::new();
 
-    // 1-2: Red science (Yellow, folded + straight)
-    for straight in [false, true] {
-        let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s01_red_science_straight" } else { "s01_red_science_folded" },
-            "Red Science 1/s (Yellow)",
-        );
+    // Red science (Yellow)
+    {
+        let mut c =
+            ScenarioConfig::default_nauvis("s01_red_science_folded", "Red Science 1/s (Yellow)");
         c.targets = vec![("automation-science-pack", 1.0)];
         c.external_items = vec!["iron-plate", "copper-plate"];
         c.belt_tier = BeltTier::Yellow;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 3-4: Red + Green science (Red, folded + straight)
-    for straight in [false, true] {
-        let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s02_red_green_straight" } else { "s02_red_green_folded" },
-            "Red + Green Science 1/s (Red)",
-        );
+    // Red + Green science (Red)
+    {
+        let mut c =
+            ScenarioConfig::default_nauvis("s02_red_green_folded", "Red + Green Science 1/s (Red)");
         c.targets = vec![
             ("automation-science-pack", 1.0),
             ("logistic-science-pack", 1.0),
         ];
         c.external_items = vec!["iron-plate", "copper-plate"];
         c.belt_tier = BeltTier::Red;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 5-6: Blue science + fluids (Red, folded + straight)
-    for straight in [false, true] {
+    // Blue science + fluids (Red)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s03_blue_science_fluids_straight" } else { "s03_blue_science_fluids_folded" },
+            "s03_blue_science_fluids_folded",
             "Blue Science + Fluids 1/s (Red)",
         );
         c.targets = vec![("chemical-science-pack", 1.0)];
         c.external_items = vec!["iron-plate", "copper-plate", "steel-plate", "coal"];
         c.external_fluids = vec![("petroleum-gas", [25, 25])];
         c.belt_tier = BeltTier::Red;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 7-8: Beaconed Processing Units 3/s (Blue, folded + straight)
-    for straight in [false, true] {
+    // Beaconed Processing Units 3/s (Blue)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s04_blue_circuits_beaconed_straight" } else { "s04_blue_circuits_beaconed_folded" },
+            "s04_blue_circuits_beaconed_folded",
             "Processing Units 3/s Beaconed (Blue)",
         );
         c.targets = vec![("processing-unit", 3.0)];
@@ -170,41 +161,38 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.modules = vec!["productivity-module-3", "speed-module-3"];
         c.beacons = two_speed3_beacons();
         c.belt_tier = BeltTier::Blue;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 9-10: Oil Refinery + Cracking + Rocket Fuel + Sulfur (Red, folded + straight)
-    for straight in [false, true] {
+    // Oil Refinery + Cracking + Rocket Fuel + Sulfur (Red)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s05_oil_rocket_fuel_straight" } else { "s05_oil_rocket_fuel_folded" },
+            "s05_oil_rocket_fuel_folded",
             "Oil Refinery + Cracking + Rocket Fuel 2/s (Red)",
         );
         c.targets = vec![("rocket-fuel", 2.0), ("sulfur", 2.0)];
         c.external_fluids = vec![("crude-oil", [25, 25])];
         c.belt_tier = BeltTier::Red;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 11-12: Fulgora EM Science 1/s (Turbo, folded + straight)
-    for straight in [false, true] {
+    // Fulgora EM Science 1/s (Turbo)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s06_fulgora_em_science_straight" } else { "s06_fulgora_em_science_folded" },
+            "s06_fulgora_em_science_folded",
             "Fulgora EM Science 1/s (Turbo)",
         );
         c.planet = "fulgora";
         c.targets = vec![("electromagnetic-science-pack", 1.0)];
         c.external_entities = vec!["scrap"];
         c.belt_tier = BeltTier::Turbo;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 13-14: Fulgora EM Science 1/s Stacked x4 (Turbo, folded + straight)
-    for straight in [false, true] {
+    // Fulgora EM Science 1/s Stacked x4 (Turbo)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s06b_fulgora_stacked4_straight" } else { "s06b_fulgora_stacked4_folded" },
+            "s06b_fulgora_stacked4_folded",
             "Fulgora EM Science 1/s Stacked x4 (Turbo)",
         );
         c.planet = "fulgora";
@@ -212,26 +200,22 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.external_entities = vec!["scrap"];
         c.belt_tier = BeltTier::Turbo;
         c.stack_size = 4;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 15: Gleba Ag Science (finite startup stock)
+    // Gleba Ag Science (finite startup stock)
     {
-        let mut c = ScenarioConfig::default_nauvis(
-            "s07_gleba_ag_science",
-            "Gleba Ag Science",
-        );
+        let mut c = ScenarioConfig::default_nauvis("s07_gleba_ag_science", "Gleba Ag Science");
         c.planet = "gleba";
         c.targets = vec![("agricultural-science-pack", 1.0), ("spoilage", 2.0)];
         c.belt_tier = BeltTier::Red;
         s.push(c);
     }
 
-    // 16-17: Vulcanus Metallurgic Science 1/s (Turbo, folded + straight)
-    for straight in [false, true] {
+    // Vulcanus Metallurgic Science 1/s (Turbo)
+    {
         let mut c = ScenarioConfig::default_nauvis(
-            if straight { "s08_vulcanus_metallurgic_straight" } else { "s08_vulcanus_metallurgic_folded" },
+            "s08_vulcanus_metallurgic_folded",
             "Vulcanus Metallurgic Science 1/s (Turbo)",
         );
         c.planet = "vulcanus";
@@ -239,11 +223,10 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.external_items = vec!["tungsten-ore", "calcite", "coal"];
         c.external_fluids = vec![("lava", [1500, 1500]), ("sulfuric-acid", [25, 25])];
         c.belt_tier = BeltTier::Turbo;
-        c.keep_bus_straight = straight;
         s.push(c);
     }
 
-    // 18: Military Science 2/s (Red)
+    // Military Science 2/s (Red)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s09_military_science_2ps",
@@ -255,7 +238,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 19: Production Science 1.5/s (Blue)
+    // Production Science 1.5/s (Blue)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s10_production_science",
@@ -273,7 +256,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 20: Utility Science 1.5/s (Blue, lubricant + sulfuric acid)
+    // Utility Science 1.5/s (Blue, lubricant + sulfuric acid)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s11_utility_science",
@@ -286,7 +269,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 21: Many-input 5-item recipe (Rocket Silo 0.2/s -> paired feeds)
+    // Many-input 5-item recipe (Rocket Silo 0.2/s -> paired feeds)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s12_rocket_silo_5in",
@@ -304,7 +287,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 22: Many-input 6-item recipe (Fusion Reactor Equipment 0.2/s -> paired feeds)
+    // Many-input 6-item recipe (Fusion Reactor Equipment 0.2/s -> paired feeds)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s13_fusion_equip_6in",
@@ -323,7 +306,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 23: Many-input 4-item + fluid (Foundry on Vulcanus, 0.5/s)
+    // Many-input 4-item + fluid (Foundry on Vulcanus, 0.5/s)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s14_foundry_5in_fluid",
@@ -342,7 +325,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 24: Multi-lane high-throughput Yellow belts (Green Circuits 35/s -> multiple lanes on gap=4!)
+    // Multi-lane high-throughput Yellow belts (Green Circuits 35/s -> multiple lanes on gap=4!)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s15_green_circuits_multilane_yellow",
@@ -355,7 +338,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 25: High-rate Red Circuits 15/s (Blue, double-row + multi-lane)
+    // High-rate Red Circuits 15/s (Blue, double-row + multi-lane)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s16_red_circuits_15ps_blue",
@@ -367,7 +350,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 26: Stacked x4 Turbo high throughput (Gears 120/s + Steel 25/s)
+    // Stacked x4 Turbo high throughput (Gears 120/s + Steel 25/s)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s17_gears_steel_stacked4",
@@ -380,7 +363,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 27: Beaconed LDS 6/s (Blue + lane sharing + beacons)
+    // Beaconed LDS 6/s (Blue + lane sharing + beacons)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s18_lds_beaconed_blue",
@@ -394,7 +377,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 28: Multi-fluid refinery + lubricant + sulfuric acid + batteries + flying robot frame
+    // Multi-fluid refinery + lubricant + sulfuric acid + batteries + flying robot frame
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s19_multifluid_robot_frames",
@@ -407,7 +390,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 29: Vulcanus molten-metal Processing Units 8/s (lava + calcite + coal + sulfuric acid)
+    // Vulcanus molten-metal Processing Units 8/s (lava + calcite + coal + sulfuric acid)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s20_vulcanus_molten_blue_circuits",
@@ -425,7 +408,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 30: Fulgora higher-rate EM science 2/s (multi-lane scrap + 12-output recycler)
+    // Fulgora higher-rate EM science 2/s (multi-lane scrap + 12-output recycler)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s21_fulgora_em_science_2ps",
@@ -438,7 +421,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 31: 4 Nauvis Sciences Combined (large bus ~15+ branches, items + fluids)
+    // 4 Nauvis Sciences Combined (15+ branches, items + fluids)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s22_four_nauvis_sciences",
@@ -456,7 +439,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 32: Substation poles (2x2 pole geometry) on Blue Science 2/s
+    // Substation poles (2x2 pole geometry) on Blue Science 2/s
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s23_substation_blue_science",
@@ -470,7 +453,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
 
-    // 33: High-tier Modules 3 (Speed + Prod 3, multi-tier EM-plant chain)
+    // High-tier Modules 3 (Speed + Prod 3, multi-tier EM-plant chain)
     {
         let mut c = ScenarioConfig::default_nauvis(
             "s24_modules3_em_chain",
@@ -490,7 +473,7 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     }
 
     // Same raw-resource boundary and LP settings as floorplan_2d_exp.
-    // This long bus requires both eastbound and westbound pump stations.
+    // A long multi-fluid chain can require relay pumps in both directions.
     {
         let mut c = ScenarioConfig::default_nauvis("s25_six_sciences", "Nauvis 六瓶科研包各 2/s");
         c.targets = vec![
@@ -508,10 +491,34 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         s.push(c);
     }
     for (slug, target, rate, inputs, tier) in [
-        ("d01_dense_gears", "iron-gear-wheel", 25., vec!["iron-plate"], BeltTier::Blue),
-        ("d02_dense_cable", "copper-cable", 30., vec!["copper-plate"], BeltTier::Blue),
-        ("d03_dense_circuits", "electronic-circuit", 5., vec!["copper-plate", "iron-plate"], BeltTier::Red),
-        ("d04_dense_science", "automation-science-pack", 2.5, vec!["iron-gear-wheel", "copper-plate"], BeltTier::Red),
+        (
+            "d01_dense_gears",
+            "iron-gear-wheel",
+            25.,
+            vec!["iron-plate"],
+            BeltTier::Blue,
+        ),
+        (
+            "d02_dense_cable",
+            "copper-cable",
+            30.,
+            vec!["copper-plate"],
+            BeltTier::Blue,
+        ),
+        (
+            "d03_dense_circuits",
+            "electronic-circuit",
+            5.,
+            vec!["copper-plate", "iron-plate"],
+            BeltTier::Red,
+        ),
+        (
+            "d04_dense_science",
+            "automation-science-pack",
+            2.5,
+            vec!["iron-gear-wheel", "copper-plate"],
+            BeltTier::Red,
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(target, rate)];
@@ -554,8 +561,13 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
         c.belt_tier = tier;
         s.push(c);
     }
-    let mut steel = ScenarioConfig::default_nauvis("d11_dense_shared_steel", "Gears, sticks and steel");
-    steel.targets = vec![("iron-gear-wheel", 2.5), ("iron-stick", 5.), ("steel-plate", 1.25)];
+    let mut steel =
+        ScenarioConfig::default_nauvis("d11_dense_shared_steel", "Gears, sticks and steel");
+    steel.targets = vec![
+        ("iron-gear-wheel", 2.5),
+        ("iron-stick", 5.),
+        ("steel-plate", 1.25),
+    ];
     steel.external_items = vec!["iron-plate"];
     steel.machine_prefs_override = Some(vec!["assembling-machine-3", "electric-furnace"]);
     steel.belt_tier = BeltTier::Yellow;
@@ -564,11 +576,41 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     // Three independent feeds, 1:1 and 1:10 direct transfers, and the same
     // one-ingredient recipe at a half yellow belt and a full turbo belt.
     for (slug, target, rate, inputs, tier) in [
-        ("d12_dense_inserters", "inserter", 10., vec!["iron-plate", "iron-gear-wheel", "electronic-circuit"], BeltTier::Yellow),
-        ("d13_dense_belts", "transport-belt", 20., vec!["iron-plate"], BeltTier::Red),
-        ("d14_dense_science_gears", "automation-science-pack", 2.5, vec!["iron-plate", "copper-plate"], BeltTier::Yellow),
-        ("d15_dense_cable_half_yellow", "copper-cable", 7.5, vec!["copper-plate"], BeltTier::Yellow),
-        ("d16_dense_cable_full_turbo", "copper-cable", 60., vec!["copper-plate"], BeltTier::Turbo),
+        (
+            "d12_dense_inserters",
+            "inserter",
+            10.,
+            vec!["iron-plate", "iron-gear-wheel", "electronic-circuit"],
+            BeltTier::Yellow,
+        ),
+        (
+            "d13_dense_belts",
+            "transport-belt",
+            20.,
+            vec!["iron-plate"],
+            BeltTier::Red,
+        ),
+        (
+            "d14_dense_science_gears",
+            "automation-science-pack",
+            2.5,
+            vec!["iron-plate", "copper-plate"],
+            BeltTier::Yellow,
+        ),
+        (
+            "d15_dense_cable_half_yellow",
+            "copper-cable",
+            7.5,
+            vec!["copper-plate"],
+            BeltTier::Yellow,
+        ),
+        (
+            "d16_dense_cable_full_turbo",
+            "copper-cable",
+            60.,
+            vec!["copper-plate"],
+            BeltTier::Turbo,
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(target, rate)];
@@ -580,9 +622,21 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     // Local intermediates. These exercise an ingredient at several stages,
     // a three-stage chain, and one gear source shared by two final products.
     for (slug, targets, inputs) in [
-        ("d17_dense_inserter_gears", vec![("inserter", 5.)], vec!["iron-plate", "electronic-circuit"]),
-        ("d18_dense_undergrounds", vec![("underground-belt", 2.)], vec!["iron-plate"]),
-        ("d19_dense_logistics", vec![("inserter", 2.5), ("transport-belt", 5.)], vec!["iron-plate", "electronic-circuit"]),
+        (
+            "d17_dense_inserter_gears",
+            vec![("inserter", 5.)],
+            vec!["iron-plate", "electronic-circuit"],
+        ),
+        (
+            "d18_dense_undergrounds",
+            vec![("underground-belt", 2.)],
+            vec!["iron-plate"],
+        ),
+        (
+            "d19_dense_logistics",
+            vec![("inserter", 2.5), ("transport-belt", 5.)],
+            vec!["iron-plate", "electronic-circuit"],
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = targets;
@@ -601,85 +655,257 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     let gas = ("petroleum-gas", [25, 25]);
     let water = ("water", [15, 15]);
     for (slug, machine, product, rate, intermediate, items, fluids) in [
-        ("f01_faces_processor_one", ASSEMBLER, "processing-unit", 0.125, None,
-            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
-        ("f02_faces_processor_two", ASSEMBLER, "processing-unit", 0.25, None,
-            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
-        ("f03_faces_processor_six", ASSEMBLER, "processing-unit", 0.75, None,
-            vec!["electronic-circuit", "advanced-circuit"], vec![acid]),
-        ("f04_faces_electric_engines", ASSEMBLER, "electric-engine-unit", 0.375, None,
-            vec!["engine-unit", "electronic-circuit"], vec![oil]),
-        ("f05_faces_battery_one", CHEMICAL, "battery", 0.25, None,
-            vec!["iron-plate", "copper-plate"], vec![acid]),
-        ("f06_faces_battery_four", CHEMICAL, "battery", 1., None,
-            vec!["iron-plate", "copper-plate"], vec![acid]),
-        ("f07_faces_sulfur_two", CHEMICAL, "sulfur", 4., None, vec![], vec![water, gas]),
-        ("f08_faces_sulfur_five", CHEMICAL, "sulfur", 10., None, vec![], vec![water, gas]),
-        ("f09_faces_plastic_three", CHEMICAL, "plastic-bar", 6., None, vec!["coal"], vec![gas]),
-        ("f10_faces_concrete", ASSEMBLER, "concrete", 5., None,
-            vec!["stone-brick", "iron-ore"], vec![water]),
-        ("f11_faces_refined", ASSEMBLER, "refined-concrete", 2.5, None,
-            vec!["concrete", "iron-stick", "steel-plate"], vec![water]),
+        (
+            "f01_faces_processor_one",
+            ASSEMBLER,
+            "processing-unit",
+            0.125,
+            None,
+            vec!["electronic-circuit", "advanced-circuit"],
+            vec![acid],
+        ),
+        (
+            "f02_faces_processor_two",
+            ASSEMBLER,
+            "processing-unit",
+            0.25,
+            None,
+            vec!["electronic-circuit", "advanced-circuit"],
+            vec![acid],
+        ),
+        (
+            "f03_faces_processor_six",
+            ASSEMBLER,
+            "processing-unit",
+            0.75,
+            None,
+            vec!["electronic-circuit", "advanced-circuit"],
+            vec![acid],
+        ),
+        (
+            "f04_faces_electric_engines",
+            ASSEMBLER,
+            "electric-engine-unit",
+            0.375,
+            None,
+            vec!["engine-unit", "electronic-circuit"],
+            vec![oil],
+        ),
+        (
+            "f05_faces_battery_one",
+            CHEMICAL,
+            "battery",
+            0.25,
+            None,
+            vec!["iron-plate", "copper-plate"],
+            vec![acid],
+        ),
+        (
+            "f06_faces_battery_four",
+            CHEMICAL,
+            "battery",
+            1.,
+            None,
+            vec!["iron-plate", "copper-plate"],
+            vec![acid],
+        ),
+        (
+            "f07_faces_sulfur_two",
+            CHEMICAL,
+            "sulfur",
+            4.,
+            None,
+            vec![],
+            vec![water, gas],
+        ),
+        (
+            "f08_faces_sulfur_five",
+            CHEMICAL,
+            "sulfur",
+            10.,
+            None,
+            vec![],
+            vec![water, gas],
+        ),
+        (
+            "f09_faces_plastic_three",
+            CHEMICAL,
+            "plastic-bar",
+            6.,
+            None,
+            vec!["coal"],
+            vec![gas],
+        ),
+        (
+            "f10_faces_concrete",
+            ASSEMBLER,
+            "concrete",
+            5.,
+            None,
+            vec!["stone-brick", "iron-ore"],
+            vec![water],
+        ),
+        (
+            "f11_faces_refined",
+            ASSEMBLER,
+            "refined-concrete",
+            2.5,
+            None,
+            vec!["concrete", "iron-stick", "steel-plate"],
+            vec![water],
+        ),
         // Two stages, with water on both stages or lubricant on just the last.
-        ("f12_faces_concrete_chain", ASSEMBLER, "refined-concrete", 1.25, Some("concrete"),
-            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water]),
-        ("f13_faces_engine_chain", ASSEMBLER, "electric-engine-unit", 0.25, Some("engine-unit"),
-            vec!["steel-plate", "iron-gear-wheel", "pipe", "electronic-circuit"], vec![oil]),
+        (
+            "f12_faces_concrete_chain",
+            ASSEMBLER,
+            "refined-concrete",
+            1.25,
+            Some("concrete"),
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"],
+            vec![water],
+        ),
+        (
+            "f13_faces_engine_chain",
+            ASSEMBLER,
+            "electric-engine-unit",
+            0.25,
+            Some("engine-unit"),
+            vec![
+                "steel-plate",
+                "iron-gear-wheel",
+                "pipe",
+                "electronic-circuit",
+            ],
+            vec![oil],
+        ),
         // Small direct-transfer controls and a shared circuit feed.
-        ("f14_faces_green_pair", ASSEMBLER, "electronic-circuit", 1.25, Some("copper-cable"),
-            vec!["copper-plate", "iron-plate"], vec![]),
-        ("f15_faces_red_pair", ASSEMBLER, "advanced-circuit", 0.2, Some("copper-cable"),
-            vec!["electronic-circuit", "plastic-bar", "copper-plate"], vec![]),
-        ("f16_faces_processor_chain", ASSEMBLER, "processing-unit", 0.25, Some("advanced-circuit"),
-            vec!["electronic-circuit", "plastic-bar", "copper-cable"], vec![acid]),
-        ("f17_faces_green_three_to_two", ASSEMBLER, "electronic-circuit", 5., Some("copper-cable"),
-            vec!["copper-plate", "iron-plate"], vec![]),
-        ("f18_faces_green_five_to_three", ASSEMBLER, "electronic-circuit", 7.5, Some("copper-cable"),
-            vec!["copper-plate", "iron-plate"], vec![]),
-        ("f19_faces_inserter_pair", ASSEMBLER, "inserter", 2.5, Some("iron-gear-wheel"),
-            vec!["iron-plate", "electronic-circuit"], vec![]),
-        ("f20_faces_engine_single", ASSEMBLER, "engine-unit", 0.125, None,
-            vec!["steel-plate", "iron-gear-wheel", "pipe"], vec![]),
+        (
+            "f14_faces_green_pair",
+            ASSEMBLER,
+            "electronic-circuit",
+            1.25,
+            Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"],
+            vec![],
+        ),
+        (
+            "f15_faces_red_pair",
+            ASSEMBLER,
+            "advanced-circuit",
+            0.2,
+            Some("copper-cable"),
+            vec!["electronic-circuit", "plastic-bar", "copper-plate"],
+            vec![],
+        ),
+        (
+            "f16_faces_processor_chain",
+            ASSEMBLER,
+            "processing-unit",
+            0.25,
+            Some("advanced-circuit"),
+            vec!["electronic-circuit", "plastic-bar", "copper-cable"],
+            vec![acid],
+        ),
+        (
+            "f17_faces_green_three_to_two",
+            ASSEMBLER,
+            "electronic-circuit",
+            5.,
+            Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"],
+            vec![],
+        ),
+        (
+            "f18_faces_green_five_to_three",
+            ASSEMBLER,
+            "electronic-circuit",
+            7.5,
+            Some("copper-cable"),
+            vec!["copper-plate", "iron-plate"],
+            vec![],
+        ),
+        (
+            "f19_faces_inserter_pair",
+            ASSEMBLER,
+            "inserter",
+            2.5,
+            Some("iron-gear-wheel"),
+            vec!["iron-plate", "electronic-circuit"],
+            vec![],
+        ),
+        (
+            "f20_faces_engine_single",
+            ASSEMBLER,
+            "engine-unit",
+            0.125,
+            None,
+            vec!["steel-plate", "iron-gear-wheel", "pipe"],
+            vec![],
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(product, rate)];
         c.external_items = items;
         c.external_fluids = fluids;
-        c.fixed_recipes = intermediate.into_iter().chain([product])
-            .map(|recipe| (recipe, machine)).collect();
+        c.fixed_recipes = intermediate
+            .into_iter()
+            .chain([product])
+            .map(|recipe| (recipe, machine))
+            .collect();
         s.push(c);
     }
 
     // A chain and two converging dependency trees. The fourth stage in
     // f22 consumes the output of a machine already served on two faces.
     for (slug, product, rate, upstream, items, fluid) in [
-        ("f21_faces_geared_engine", "electric-engine-unit", 0.125,
-            vec!["iron-gear-wheel", "engine-unit"], vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"], oil),
-        ("f22_faces_engine_tree", "electric-engine-unit", 0.125,
-            vec!["iron-gear-wheel", "pipe", "engine-unit"], vec!["iron-plate", "steel-plate", "electronic-circuit"], oil),
+        (
+            "f21_faces_geared_engine",
+            "electric-engine-unit",
+            0.125,
+            vec!["iron-gear-wheel", "engine-unit"],
+            vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"],
+            oil,
+        ),
+        (
+            "f22_faces_engine_tree",
+            "electric-engine-unit",
+            0.125,
+            vec!["iron-gear-wheel", "pipe", "engine-unit"],
+            vec!["iron-plate", "steel-plate", "electronic-circuit"],
+            oil,
+        ),
         // Six 10-item batches per default 120 s window. Scale by 1.25
         // with 240 s windows to exercise a fully loaded concrete plant.
-        ("f23_faces_refined_tree", "refined-concrete", 0.5,
-            vec!["iron-stick", "concrete"], vec!["iron-plate", "steel-plate", "stone-brick", "iron-ore"], water),
+        (
+            "f23_faces_refined_tree",
+            "refined-concrete",
+            0.5,
+            vec!["iron-stick", "concrete"],
+            vec!["iron-plate", "steel-plate", "stone-brick", "iron-ore"],
+            water,
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(product, rate)];
         c.external_items = items;
         c.external_fluids = vec![fluid];
-        c.fixed_recipes = upstream.into_iter().chain([product])
-            .map(|recipe| (recipe, ASSEMBLER)).collect();
+        c.fixed_recipes = upstream
+            .into_iter()
+            .chain([product])
+            .map(|recipe| (recipe, ASSEMBLER))
+            .collect();
         s.push(c);
     }
 
     // Repetition benchmarks. One plain assembler makes 1/8 processor/s,
     // consuming 2.5 green circuits/s. Include both exact and overfull belts.
     for (slug, machines, tier) in [
-        ("r01_repeat_processor_13", 13, BeltTier::Red),   // 32.5 > 30
+        ("r01_repeat_processor_13", 13, BeltTier::Red), // 32.5 > 30
         ("r02_repeat_processor_14", 14, BeltTier::Blue),
         ("r03_repeat_processor_16", 16, BeltTier::Blue),
-        ("r04_repeat_processor_18", 18, BeltTier::Blue),  // 45
+        ("r04_repeat_processor_18", 18, BeltTier::Blue), // 45
         ("r05_repeat_processor_24", 24, BeltTier::Turbo), // 60
-        ("r06_repeat_processor_32", 32, BeltTier::Blue),  // 80
+        ("r06_repeat_processor_32", 32, BeltTier::Blue), // 80
         ("r07_repeat_processor_48", 48, BeltTier::Turbo), // 120
         ("r08_repeat_processor_64", 64, BeltTier::Turbo), // 160
         ("r19_repeat_processor_96", 96, BeltTier::Turbo), // 240
@@ -697,12 +923,38 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     // Red belts: below, above and exactly at one output belt. The battery
     // case instead stresses a prime number of slow, three-ingredient cells.
     for (slug, machine, product, rate, items, fluids) in [
-        ("r09_repeat_sulfur_13", CHEMICAL, "sulfur", 26., vec![], vec![water, gas]),
-        ("r10_repeat_plastic_16", CHEMICAL, "plastic-bar", 32., vec!["coal"], vec![gas]),
-        ("r11_repeat_battery_17", CHEMICAL, "battery", 4.25,
-            vec!["iron-plate", "copper-plate"], vec![acid]),
-        ("r12_repeat_concrete_24", ASSEMBLER, "concrete", 30.,
-            vec!["stone-brick", "iron-ore"], vec![water]),
+        (
+            "r09_repeat_sulfur_13",
+            CHEMICAL,
+            "sulfur",
+            26.,
+            vec![],
+            vec![water, gas],
+        ),
+        (
+            "r10_repeat_plastic_16",
+            CHEMICAL,
+            "plastic-bar",
+            32.,
+            vec!["coal"],
+            vec![gas],
+        ),
+        (
+            "r11_repeat_battery_17",
+            CHEMICAL,
+            "battery",
+            4.25,
+            vec!["iron-plate", "copper-plate"],
+            vec![acid],
+        ),
+        (
+            "r12_repeat_concrete_24",
+            ASSEMBLER,
+            "concrete",
+            30.,
+            vec!["stone-brick", "iron-ore"],
+            vec![water],
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(product, rate)];
@@ -716,34 +968,80 @@ fn build_scenarios() -> Vec<ScenarioConfig<'static>> {
     // Compare supplying pipes and building them locally, then repeat the
     // 4:3 concrete and 3:2 wire chains. The last chain has fractional rows.
     for (slug, product, rate, upstream, items, fluids, tier) in [
-        ("r13_repeat_engine_chain", "electric-engine-unit", 2.5,
+        (
+            "r13_repeat_engine_chain",
+            "electric-engine-unit",
+            2.5,
             vec!["iron-gear-wheel", "engine-unit"],
-            vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"], vec![oil], BeltTier::Red),
-        ("r14_repeat_engine_tree", "electric-engine-unit", 2.5,
+            vec!["iron-plate", "steel-plate", "pipe", "electronic-circuit"],
+            vec![oil],
+            BeltTier::Red,
+        ),
+        (
+            "r14_repeat_engine_tree",
+            "electric-engine-unit",
+            2.5,
             vec!["iron-gear-wheel", "pipe", "engine-unit"],
-            vec!["iron-plate", "steel-plate", "electronic-circuit"], vec![oil], BeltTier::Red),
-        ("r15_repeat_refined_28", "refined-concrete", 10., vec!["concrete"],
-            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water], BeltTier::Red),
-        ("r16_repeat_refined_49", "refined-concrete", 17.5, vec!["concrete"],
-            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"], vec![water], BeltTier::Red),
-        ("r17_repeat_green_30", "electronic-circuit", 30., vec!["copper-cable"],
-            vec!["copper-plate", "iron-plate"], vec![], BeltTier::Blue),
-        ("r18_repeat_green_fractional", "electronic-circuit", 16.25, vec!["copper-cable"],
-            vec!["copper-plate", "iron-plate"], vec![], BeltTier::Red),
+            vec!["iron-plate", "steel-plate", "electronic-circuit"],
+            vec![oil],
+            BeltTier::Red,
+        ),
+        (
+            "r15_repeat_refined_28",
+            "refined-concrete",
+            10.,
+            vec!["concrete"],
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"],
+            vec![water],
+            BeltTier::Red,
+        ),
+        (
+            "r16_repeat_refined_49",
+            "refined-concrete",
+            17.5,
+            vec!["concrete"],
+            vec!["stone-brick", "iron-ore", "iron-stick", "steel-plate"],
+            vec![water],
+            BeltTier::Red,
+        ),
+        (
+            "r17_repeat_green_30",
+            "electronic-circuit",
+            30.,
+            vec!["copper-cable"],
+            vec!["copper-plate", "iron-plate"],
+            vec![],
+            BeltTier::Blue,
+        ),
+        (
+            "r18_repeat_green_fractional",
+            "electronic-circuit",
+            16.25,
+            vec!["copper-cable"],
+            vec!["copper-plate", "iron-plate"],
+            vec![],
+            BeltTier::Red,
+        ),
     ] {
         let mut c = ScenarioConfig::default_nauvis(slug, slug);
         c.targets = vec![(product, rate)];
         c.external_items = items;
         c.external_fluids = fluids;
-        c.fixed_recipes = upstream.into_iter().chain([product])
-            .map(|recipe| (recipe, ASSEMBLER)).collect();
+        c.fixed_recipes = upstream
+            .into_iter()
+            .chain([product])
+            .map(|recipe| (recipe, ASSEMBLER))
+            .collect();
         c.belt_tier = tier;
         s.push(c);
     }
     s
 }
 
-const DEFAULT_DUMP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
+const DEFAULT_DUMP: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/data-raw-dump.json"
+);
 
 #[cfg(test)]
 fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
@@ -756,7 +1054,6 @@ fn load_store_and_ports() -> (PrototypeStore, FluidPortRegistry) {
 
 fn layout_options(cfg: &ScenarioConfig, catalog: &LogisticsCatalog) -> LayoutOptions {
     let mut options = LayoutOptions {
-        keep_bus_straight: cfg.keep_bus_straight,
         belt_tier: cfg.belt_tier,
         belt_spec: Some(BeltSpec::from_tier(cfg.belt_tier).with_stack_size(cfg.stack_size)),
         belt_stack_size: cfg.stack_size,
@@ -788,7 +1085,9 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     };
 
     let machine_preferences = if let Some(ref ov) = cfg.machine_prefs_override {
-        ov.iter().map(|m| IdWithQuality::new(*m, cfg.equipment_quality)).collect()
+        ov.iter()
+            .map(|m| IdWithQuality::new(*m, cfg.equipment_quality))
+            .collect()
     } else if cfg.planet == "fulgora" || cfg.planet == "gleba" {
         Vec::new()
     } else {
@@ -891,8 +1190,11 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         targets,
         target_expressions: Vec::new(),
         external_inputs,
-        mechanics: cfg.fixed_recipes.iter().enumerate().map(|(i, &(recipe, machine))| {
-            MechanicEntry {
+        mechanics: cfg
+            .fixed_recipes
+            .iter()
+            .enumerate()
+            .map(|(i, &(recipe, machine))| MechanicEntry {
                 id: MechanicId(i as u64 + 1),
                 enabled: true,
                 mechanic: Mechanic::Recipe(RecipeMechanic {
@@ -900,8 +1202,8 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
                     machine: IdWithQuality::new(machine, cfg.equipment_quality),
                     ..Default::default()
                 }),
-            }
-        }).collect(),
+            })
+            .collect(),
     };
 
     if let Some(fuel) = cfg.fuel {
@@ -959,33 +1261,19 @@ struct ScenarioMetrics {
     skipped_cold_start: bool,
     cold_start_loops: usize,
     #[serde(default)]
-    balanced_bands: bool,
+    routed_candidates: usize,
     #[serde(default)]
-    dense: bool,
+    rejected_by_limits: usize,
     #[serde(default)]
     input_ports: usize,
     #[serde(default)]
     output_ports: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port_budget: Option<metatorio_blueprint::boundary::Budget>,
-    #[serde(default)]
-    band_pressure: metatorio_blueprint::BandPressure,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recovery_inputs: Vec<metatorio_blueprint::extract::RecoveryInput>,
     #[serde(default)]
     layout_hash: Option<String>,
-    #[serde(default)]
-    layout_comparison: Option<metatorio_blueprint::ClusteredLayoutComparison>,
-    #[serde(default)]
-    routing_probes: usize,
-    #[serde(default)]
-    reused_routing_probes: usize,
-    #[serde(default)]
-    height_splits: usize,
-    #[serde(default)]
-    narrowed_branches: usize,
-    #[serde(default)]
-    production_lines: usize,
     #[serde(default)]
     total_machines: usize,
     #[serde(default)]
@@ -1002,7 +1290,6 @@ struct ScenarioMetrics {
     clean_poles: usize,
     #[serde(default)]
     clean_wires: usize,
-    folded: bool,
     branches_total: usize,
     branches_free_routed: usize,
     static_verify_passed: bool,
@@ -1039,7 +1326,12 @@ where
     match v {
         serde_json::Value::Object(map) => map
             .into_iter()
-            .map(|(k, v)| Ok((k, serde_json::from_value(v).map_err(serde::de::Error::custom)?)))
+            .map(|(k, v)| {
+                Ok((
+                    k,
+                    serde_json::from_value(v).map_err(serde::de::Error::custom)?,
+                ))
+            })
             .collect(),
         serde_json::Value::Array(arr) if arr.is_empty() => Ok(BTreeMap::new()),
         other => Err(serde::de::Error::custom(format!(
@@ -1439,7 +1731,7 @@ fn sustained_windows(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SuiteReport {
-    #[serde(default,skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     matrix: Option<matrix::Provenance>,
     scenarios: Vec<ScenarioMetrics>,
     #[serde(default)]
@@ -1459,15 +1751,8 @@ struct SuiteOptions {
     skip_factorio: bool,
     #[serde(default)]
     skip_cold_start: bool,
-    cluster_layout: bool,
     #[serde(default)]
-    single_bus: bool,
-    #[serde(default)]
-    dense_only: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    placement_trials: Option<usize>,
-    #[serde(default)]
-    bus_only: bool,
+    search: metatorio_blueprint::SearchLimits,
     #[serde(default)]
     free_output: bool,
     #[serde(default)]
@@ -1665,7 +1950,9 @@ fn write_factorio_mod(
             {"name": "space-age", "enabled": true}
         ]})
     };
-    list["mods"].as_array_mut().ok_or("invalid mod list")?
+    list["mods"]
+        .as_array_mut()
+        .ok_or("invalid mod list")?
         .push(serde_json::json!({"name": "metatorio-verify", "enabled": true}));
     std::fs::write(path, serde_json::to_vec_pretty(&list)?)?;
     let dependencies = if modded {
@@ -1717,31 +2004,47 @@ fn write_factorio_mod(
     for c in cases {
         data_lua.push_str("    {\n");
         data_lua.push_str(&format!("      slug = {:?},\n", c.slug));
-        data_lua.push_str(&format!("      ignore_productivity = {},\n", c.ignore_productivity));
-        if matrix.and_then(|m| m.auto_plan.as_ref()).is_some_and(|s| s.se_orbit(&c.slug)) {
+        data_lua.push_str(&format!(
+            "      ignore_productivity = {},\n",
+            c.ignore_productivity
+        ));
+        if matrix
+            .and_then(|m| m.auto_plan.as_ref())
+            .is_some_and(|s| s.se_orbit(&c.slug))
+        {
             data_lua.push_str("      se_orbit = true,\n");
         }
         data_lua.push_str(&format!("      planet = {:?},\n", c.planet));
-        data_lua.push_str(&format!("      expected_entities = {},\n", c.expected_entities));
+        data_lua.push_str(&format!(
+            "      expected_entities = {},\n",
+            c.expected_entities
+        ));
         data_lua.push_str(&format!("      bp_width = {},\n", c.bp_width));
         data_lua.push_str(&format!("      bp_height = {},\n", c.bp_height));
         data_lua.push_str(&format!(
             "      blueprint_string = {},\n",
             lua_escape_long_string(&c.blueprint_string)
         ));
-        data_lua.push_str(&format!("      requested_modules = {},\n", c.requested_modules));
+        data_lua.push_str(&format!(
+            "      requested_modules = {},\n",
+            c.requested_modules
+        ));
         if (options.diagnose || options.prefill_timeout_ticks > 0) && !c.perishables.is_empty() {
             data_lua.push_str("      watch_items = {\n");
-            for name in &c.perishables{
+            for name in &c.perishables {
                 data_lua.push_str(&format!("        [{name:?}] = true,\n"));
             }
             data_lua.push_str("      },\n");
         }
         data_lua.push_str("      inputs = {\n");
-        for (resource,rate) in &c.inputs {
-            let fluid=resource.starts_with("fluid:");
-            let key=resource.split_once(':').unwrap().1;
-            let (name,quality)=if fluid {(key,"normal")}else{key.split_once('@').unwrap_or((key,"normal"))};
+        for (resource, rate) in &c.inputs {
+            let fluid = resource.starts_with("fluid:");
+            let key = resource.split_once(':').unwrap().1;
+            let (name, quality) = if fluid {
+                (key, "normal")
+            } else {
+                key.split_once('@').unwrap_or((key, "normal"))
+            };
             data_lua.push_str(&format!(
                 "        {{ resource = {resource:?}, fluid = {fluid}, name = {name:?}, quality = {quality:?}, rate = {rate:?} }},\n"
             ));
@@ -1766,7 +2069,10 @@ fn write_factorio_mod(
         data_lua.push_str("      },\n");
         data_lua.push_str("      inlets = {\n");
         for inlet in &c.inlets {
-            let (name, quality) = inlet.item.split_once('@').unwrap_or((&inlet.item, "normal"));
+            let (name, quality) = inlet
+                .item
+                .split_once('@')
+                .unwrap_or((&inlet.item, "normal"));
             data_lua.push_str(&format!(
                 "        {{ x = {}, y = {}, name = {name:?}, quality = {quality:?} }},\n",
                 inlet.x, inlet.y
@@ -1774,11 +2080,17 @@ fn write_factorio_mod(
         }
         data_lua.push_str("      },\n");
         data_lua.push_str("      sources = {\n");
-        if let Some(scale)=options.input_scale {
+        if let Some(scale) = options.input_scale {
             for src in &c.sources {
-                let temperature=src.temperature.map_or_else(||"nil".into(), |t|format!("{t:?}"));
-                let key=src.resource.split_once(':').unwrap().1;
-                let (name,quality)=if src.temperature.is_some(){(key,"normal")}else{key.split_once('@').unwrap_or((key,"normal"))};
+                let temperature = src
+                    .temperature
+                    .map_or_else(|| "nil".into(), |t| format!("{t:?}"));
+                let key = src.resource.split_once(':').unwrap().1;
+                let (name, quality) = if src.temperature.is_some() {
+                    (key, "normal")
+                } else {
+                    key.split_once('@').unwrap_or((key, "normal"))
+                };
                 data_lua.push_str(&format!(
                     "        {{ x = {}, y = {}, resource = {:?}, rate_limit = {:?}, temperature = {temperature}, name = {name:?}, quality = {quality:?} }},\n",
                     src.x, src.y, src.resource, src.rate*scale
@@ -1879,7 +2191,7 @@ fn run_factorio_batch(
     }
     let create_out = create
         .output()
-        .map_err(|e|format!("could not start factorio --create: {e}"))?;
+        .map_err(|e| format!("could not start factorio --create: {e}"))?;
     if !create_out.status.success() {
         eprintln!(
             "factorio --create failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
@@ -1900,7 +2212,8 @@ fn run_factorio_batch(
     println!(
         "[Factorio] Running --benchmark ({total_ticks} ticks: prefill limit={prefill_timeout_ticks}, warmup={warmup_ticks}, 2x window={window_ticks}, sustain={sustain_ticks})..."
     );
-    let bench_out = env.command()
+    let bench_out = env
+        .command()
         .arg("--benchmark")
         .arg(&save_path)
         .arg("--benchmark-ticks")
@@ -1908,7 +2221,7 @@ fn run_factorio_batch(
         .arg("--benchmark-runs")
         .arg("1")
         .output()
-        .map_err(|e|format!("could not start factorio --benchmark: {e}"))?;
+        .map_err(|e| format!("could not start factorio --benchmark: {e}"))?;
     println!(
         "[Factorio] Finished in {:.2}s (exit={})",
         t0.elapsed().as_secs_f64(),
@@ -2181,24 +2494,24 @@ fn layout_hash(blueprint: &str) -> String {
     format!("fnv1a64-{hash:016x}")
 }
 
-#[path = "factorio_verify/cli.rs"]
-mod cli;
-#[path = "factorio_verify/environment.rs"]
-mod environment;
-#[path = "factorio_verify/matrix.rs"]
-mod matrix;
 #[path = "factorio_verify/autoplanning.rs"]
 mod autoplanning;
+#[path = "factorio_verify/cli.rs"]
+mod cli;
 #[path = "factorio_verify/comparison.rs"]
 mod comparison;
+#[path = "factorio_verify/environment.rs"]
+mod environment;
 #[path = "factorio_verify/intermediates.rs"]
 mod intermediates;
+#[path = "factorio_verify/matrix.rs"]
+mod matrix;
 #[path = "factorio_verify/prefill.rs"]
 mod prefill;
-#[path = "factorio_verify/throughput.rs"]
-mod throughput;
 #[path = "factorio_verify/recovery.rs"]
 mod recovery;
+#[path = "factorio_verify/throughput.rs"]
+mod throughput;
 
 impl ScenarioMetrics {
     fn failed(cfg: &ScenarioConfig, duration: u128, reason: String) -> Self {
@@ -2250,8 +2563,6 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     } = cmd;
     let SuiteOptions {
         rate_scale,
-        cluster_layout,
-        single_bus,
         skip_cold_start,
         skip_factorio,
         diagnose,
@@ -2268,16 +2579,20 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         environment::check_output(source, &out_dir)?;
     }
     std::fs::create_dir_all(&out_dir)?;
-    let env = mod_directory.as_ref().map(|mods| {
-        environment::Environment::new(&factorio_exe, &out_dir, Some(mods))
-    }).transpose()?;
+    let env = mod_directory
+        .as_ref()
+        .map(|mods| environment::Environment::new(&factorio_exe, &out_dir, Some(mods)))
+        .transpose()?;
     let path = match &env {
         Some(env) => env.dump()?,
         None => dump.unwrap_or_else(|| DEFAULT_DUMP.into()),
     };
     println!("Loading Factorio 2.1 PrototypeStore + FluidPortRegistry...");
     let raw = std::fs::read_to_string(path)?;
-    let matrix = spec.map(|spec| matrix::Provenance { spec, dump_hash: layout_hash(&raw) });
+    let matrix = spec.map(|spec| matrix::Provenance {
+        spec,
+        dump_hash: layout_hash(&raw),
+    });
     if baseline.as_ref().is_some_and(|b| b.matrix != matrix) {
         return Err("cannot compare different matrices or prototype dumps".into());
     }
@@ -2305,11 +2620,12 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         }
     };
     drop(dump);
-    let scenarios: Vec<ScenarioConfig> = suite.into_iter()
+    let scenarios: Vec<ScenarioConfig> = suite
+        .into_iter()
         .filter(|s| {
-            filter.as_deref().is_none_or(|f| {
-                f.split(',').any(|tok| cli::matches_filter(s.slug, tok))
-            })
+            filter
+                .as_deref()
+                .is_none_or(|f| f.split(',').any(|tok| cli::matches_filter(s.slug, tok)))
         })
         .map(|cfg| scale_scenario(cfg, rate_scale))
         .collect();
@@ -2317,7 +2633,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     let mut errors = Vec::new();
     if let Some(filter) = &filter {
         for token in filter.split(',') {
-            if !scenarios.iter().any(|cfg| cli::matches_filter(cfg.slug, token)) {
+            if !scenarios
+                .iter()
+                .any(|cfg| cli::matches_filter(cfg.slug, token))
+            {
                 errors.push(format!("unmatched scenario filter: {token:?}"));
             }
         }
@@ -2336,10 +2655,14 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         let doc = build_doc(cfg);
         let mut rt = Runtime::from_document(doc);
         rt.install_context("demo".to_string(), store.clone());
-        let solve_res=match solve_case(&mut rt, cfg){
-            Ok(result)=>result,
-            Err(e)=>{
-                metrics.push(ScenarioMetrics::failed(cfg,0,format!("solve failed: {e:?}")));
+        let solve_res = match solve_case(&mut rt, cfg) {
+            Ok(result) => result,
+            Err(e) => {
+                metrics.push(ScenarioMetrics::failed(
+                    cfg,
+                    0,
+                    format!("solve failed: {e:?}"),
+                ));
                 continue;
             }
         };
@@ -2354,40 +2677,26 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             factory.settings.surface.as_deref(),
         );
 
-        let mut options = overrides.clone().unwrap_or_else(|| layout_options(cfg, &catalog));
-        options.single_bus = single_bus || options.keep_bus_straight;
+        let mut options = overrides
+            .clone()
+            .unwrap_or_else(|| layout_options(cfg, &catalog));
+        options.search = suite_options.search.clone();
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
-        let mut layout_comparison = None;
-        let build_res = if suite_options.dense_only {
-            metatorio_blueprint::dense::build_with_budget(
-                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
-                suite_options.placement_trials.unwrap_or(metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS),
-            )
-        } else if suite_options.bus_only {
-            metatorio_blueprint::build_bus_blueprint(
-                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
-            ).map_err(|e| e.to_string())
-        } else if cluster_layout {
-            build_clustered_factory_blueprint(
-                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
-            ).map(|(blueprint, comparison)| {
-                layout_comparison = Some(comparison);
-                println!("  [LAYOUT] {:38} | area={:?}->{:?} pipe={:?}->{:?} decision={:?}",
-                    cfg.slug, comparison.baseline_area, comparison.candidate_area,
-                    comparison.baseline_pipe_extent, comparison.candidate_pipe_extent,
-                    comparison.decision);
-                blueprint
-            }).map_err(|e| e.to_string())
-        } else {
-            build_factory_blueprint(
-                factory, &solve_res.status, &store, &fluid_ports, &game, &options,
-            ).map_err(|e| e.to_string())
-        };
+        let build_res = build_factory_blueprint(
+            factory,
+            &solve_res.status,
+            &store,
+            &fluid_ports,
+            &game,
+            &options,
+        );
         let build_time_ms = t0.elapsed().as_millis();
 
         // Preserve what the planner chose even if synthesis failed.
-        let auto_plan = cfg.free_imports.then(|| autoplanning::Report::new(cfg, factory, &solve_res));
+        let auto_plan = cfg
+            .free_imports
+            .then(|| autoplanning::Report::new(cfg, factory, &solve_res));
         match build_res {
             Err(e) => metrics.push(ScenarioMetrics {
                 auto_plan,
@@ -2400,13 +2709,13 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 let clean_h = bb.3 - bb.1 + 1;
                 let clean_area = i64::from(clean_w) * i64::from(clean_h);
                 let port_budget = metatorio_blueprint::boundary::measure(
-                    &generated.plan, &generated.layout_report, &options,
+                    &generated.plan,
+                    &generated.layout_report,
+                    &options,
                 );
                 let clean_entities = generated.blueprint.entities.len();
-                let clean_poles=generated.layout_report.total_poles;
-                let clean_wires=generated.blueprint.wires.len();
-                let folded = generated.layout_report.compaction.as_ref().is_some_and(|c| c.folded)
-                    || generated.layout_report.branch_layouts.iter().any(|b| b.rotated);
+                let clean_poles = generated.layout_report.total_poles;
+                let clean_wires = generated.blueprint.wires.len();
                 let branches_total = generated.layout_report.branch_layouts.len();
                 let branches_free_routed = generated
                     .layout_report
@@ -2421,16 +2730,28 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 if let Some(g) = arm_rate_gaps.first() {
                     eprintln!(
                         "  [ARM EST] {} | {} rate warnings, first at branch {} {} {} {:?}: {:.2}/s estimated vs {:.2}/s planned across {} arms",
-                        cfg.slug, arm_rate_gaps.len(), g.branch_index, g.recipe,
+                        cfg.slug,
+                        arm_rate_gaps.len(),
+                        g.branch_index,
+                        g.recipe,
                         if g.output { "output" } else { "input" },
-                        g.items, g.estimated_per_sec, g.required_per_sec, g.arms,
+                        g.items,
+                        g.estimated_per_sec,
+                        g.required_per_sec,
+                        g.arms,
                     );
                 }
 
                 let skipped_cold_start = skip_cold_start && cold_loops > 0;
                 println!(
                     "  [{}] {:38} | {:3}x{:<3} ({:6}) | {:5}ms | free {}/{} | belts {}/{} min (+{}){} | static={}{}",
-                    if skipped_cold_start { "SKIP-CS" } else if generated.verification.passed { "GEN OK " } else { "GEN ERR" },
+                    if skipped_cold_start {
+                        "SKIP-CS"
+                    } else if generated.verification.passed {
+                        "GEN OK "
+                    } else {
+                        "GEN ERR"
+                    },
                     cfg.slug,
                     clean_w,
                     clean_h,
@@ -2441,7 +2762,11 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     port_budget.actual_belts,
                     port_budget.minimum_belts,
                     port_budget.extra_belts,
-                    if port_budget.complete { "" } else { " incomplete" },
+                    if port_budget.complete {
+                        ""
+                    } else {
+                        " incomplete"
+                    },
                     generated.verification.passed,
                     if skipped_cold_start {
                         format!(" (cold_start_loops={cold_loops})")
@@ -2454,21 +2779,35 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
 
                 if !skipped_cold_start {
                     if diagnose {
-                        std::fs::write(out_dir.join(format!("{}.clean.bp.txt", cfg.slug)), &generated.blueprint_string)?;
-                        std::fs::write(out_dir.join(format!("{}.plan.json", cfg.slug)),
-                            serde_json::to_vec_pretty(&generated.plan)?)?;
-                        std::fs::write(out_dir.join(format!("{}.layout.json", cfg.slug)),
-                            serde_json::to_vec_pretty(&generated.layout_report)?)?;
+                        std::fs::write(
+                            out_dir.join(format!("{}.clean.bp.txt", cfg.slug)),
+                            &generated.blueprint_string,
+                        )?;
+                        std::fs::write(
+                            out_dir.join(format!("{}.plan.json", cfg.slug)),
+                            serde_json::to_vec_pretty(&generated.plan)?,
+                        )?;
+                        std::fs::write(
+                            out_dir.join(format!("{}.layout.json", cfg.slug)),
+                            serde_json::to_vec_pretty(&generated.layout_report)?,
+                        )?;
                     }
                     let mut seeds = Vec::new();
                     for component in &generated.plan.cold_start_loops {
                         if component.seeds.is_empty() {
-                            errors.push(format!("{}: no automatic startup for {:?}", cfg.slug, component.recipes));
+                            errors.push(format!(
+                                "{}: no automatic startup for {:?}",
+                                cfg.slug, component.recipes
+                            ));
                         }
                         for seed in &component.seeds {
                             if cfg.targets.iter().any(|&(name, _)| seed.item == name)
-                                && !recovery::internal_seed(seed, &generated.plan) {
-                                errors.push(format!("{}: refusing to seed a measured product {}", cfg.slug, seed.item));
+                                && !recovery::internal_seed(seed, &generated.plan)
+                            {
+                                errors.push(format!(
+                                    "{}: refusing to seed a measured product {}",
+                                    cfg.slug, seed.item
+                                ));
                                 continue;
                             }
                             seeds.push(seed.clone());
@@ -2477,7 +2816,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     let mut io_opts = options.clone();
                     io_opts.include_sandbox_io = true;
                     io_opts.include_port_labels = false;
-                    let (drains,sources) = sandbox_io::attach_with_sources(
+                    let (drains, sources) = sandbox_io::attach_with_sources(
                         &mut generated.blueprint,
                         &mut generated.layout_report,
                         &generated.plan,
@@ -2489,8 +2828,12 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     // design. In particular, a feeder can be severed by a fold
                     // even if the clean input belt is perfectly reachable.
                     let attached = metatorio_blueprint::verify_generated(
-                        &generated.blueprint, &io_opts, &generated.plan,
-                        &generated.layout_report, &store, &fluid_ports,
+                        &generated.blueprint,
+                        &io_opts,
+                        &generated.plan,
+                        &generated.layout_report,
+                        &store,
+                        &fluid_ports,
                     );
                     if !attached.passed {
                         static_ok = false;
@@ -2500,7 +2843,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     }
                     let io_bp_str = encode_blueprint_string(&generated.blueprint)?;
                     let io_bb = generated.layout_report.bounding_box;
-                    std::fs::write(out_dir.join(format!("{}.sandbox.bp.txt", cfg.slug)), &io_bp_str)?;
+                    std::fs::write(
+                        out_dir.join(format!("{}.sandbox.bp.txt", cfg.slug)),
+                        &io_bp_str,
+                    )?;
                     let targets = cfg
                         .targets
                         .iter()
@@ -2524,22 +2870,45 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             Vec::new()
                         },
                         // attach_with_sources appends the sandbox to the production entities.
-                        sandbox_tiles: generated.blueprint.entities[clean_entities..].iter()
+                        sandbox_tiles: generated.blueprint.entities[clean_entities..]
+                            .iter()
                             .map(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32))
                             .collect(),
-                        perishables:generated.plan.branches.iter()
+                        perishables: generated
+                            .plan
+                            .branches
+                            .iter()
                             .flat_map(|b| b.item_inputs.iter().chain(&b.item_outputs))
-                            .filter(|(item,_)|fluid_ports.spoil_ticks(item).is_some())
-                            .map(|(item,_)|item.split('@').next().unwrap_or(item).to_owned()).collect(),
-                        inputs: generated.plan.external_items.iter().map(|(k,r)|(format!("item:{k}"),*r))
-                            .chain(generated.plan.external_fluids.iter().map(|(k,r)|(format!("fluid:{k}"),*r)))
+                            .filter(|(item, _)| fluid_ports.spoil_ticks(item).is_some())
+                            .map(|(item, _)| item.split('@').next().unwrap_or(item).to_owned())
+                            .collect(),
+                        inputs: generated
+                            .plan
+                            .external_items
+                            .iter()
+                            .map(|(k, r)| (format!("item:{k}"), *r))
+                            .chain(
+                                generated
+                                    .plan
+                                    .external_fluids
+                                    .iter()
+                                    .map(|(k, r)| (format!("fluid:{k}"), *r)),
+                            )
                             .collect(),
                         branches: generated.layout_report.branch_layouts.clone(),
-                        crafting_machines: generated.plan.branches.iter().filter(|b|!b.is_spoil_buffer)
-                            .map(|b|b.machine_count).sum(),
+                        crafting_machines: generated
+                            .plan
+                            .branches
+                            .iter()
+                            .filter(|b| !b.is_spoil_buffer)
+                            .map(|b| b.machine_count)
+                            .sum(),
                         expected_entities: generated.blueprint.entities.len(),
                         drains,
-                        requested_modules: generated.blueprint.entities.iter()
+                        requested_modules: generated
+                            .blueprint
+                            .entities
+                            .iter()
                             .flat_map(|e| &e.items)
                             .flat_map(|p| &p.items.in_inventory)
                             .map(|slot| u64::from(slot.count.unwrap_or(1)))
@@ -2558,20 +2927,13 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     planet: cfg.planet.to_string(),
                     skipped_cold_start,
                     cold_start_loops: cold_loops,
-                    balanced_bands: generated.balanced_bands,
-                    dense: generated.layout_report.dense,
+                    routed_candidates: generated.layout_report.routed_candidates,
+                    rejected_by_limits: generated.layout_report.rejected_by_limits,
                     input_ports: port_budget.input_ports,
                     output_ports: port_budget.output_ports,
                     port_budget: Some(port_budget),
-                    band_pressure: metatorio_blueprint::band_pressure(&generated.plan),
-                    recovery_inputs:generated.plan.recovery_inputs(&fluid_ports),
+                    recovery_inputs: generated.plan.recovery_inputs(&fluid_ports),
                     layout_hash: Some(layout_hash(&generated.blueprint_string)),
-                    layout_comparison,
-                    routing_probes: generated.layout_report.routing_probes,
-                    reused_routing_probes: generated.layout_report.reused_routing_probes,
-                    height_splits: generated.layout_report.height_splits,
-                    narrowed_branches: generated.layout_report.narrowed_branches,
-                    production_lines: generated.plan.bus_opt.lines.len().max(1),
                     total_machines: generated.layout_report.total_machines,
                     additional_machines: generated.layout_report.additional_machines,
                     build_error: None,
@@ -2581,8 +2943,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     clean_area,
                     clean_entities,
                     arm_rate_gaps,
-                    clean_poles,clean_wires,
-                    folded,
+                    clean_poles,
+                    clean_wires,
                     branches_total,
                     branches_free_routed,
                     static_verify_passed: static_ok,
@@ -2597,7 +2959,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         let speed = options.effective_belt_spec().items_per_sec;
         for (cfg, m) in scenarios.iter().zip(&mut metrics) {
             debug_assert_eq!(cfg.slug, m.slug);
-            m.topology = cfg.probe.map(|case| case.topology(&store, rate_scale, speed));
+            m.topology = cfg
+                .probe
+                .map(|case| case.topology(&store, rate_scale, speed));
         }
     }
 
@@ -2611,7 +2975,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             matrix.as_ref().map(|m| &m.spec),
             &prepared,
             &suite_options,
-        ).unwrap_or_else(|e| {
+        )
+        .unwrap_or_else(|e| {
             errors.push(format!("Factorio failed: {e}"));
             Vec::new()
         });
@@ -2627,18 +2992,25 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             if let Some(mut res) = by_slug.remove(&m.slug) {
                 if let Some(case) = prepared.iter().find(|c| c.slug == m.slug) {
                     let timed_out = res.prefill.as_ref().is_some_and(|f| f.timed_out);
-                    if !timed_out && (res.targets.len() != case.targets.len() || !case.targets.iter().all(|expected| {
-                        res.targets.iter().any(|got| got.name == expected.name
-                            && got.quality == expected.quality
-                            && (got.expected_rate - expected.rate).abs() < 1e-6)
-                    })) {
-                        res.failure_reasons.push("measurement targets differ from requested targets".into());
+                    if !timed_out
+                        && (res.targets.len() != case.targets.len()
+                            || !case.targets.iter().all(|expected| {
+                                res.targets.iter().any(|got| {
+                                    got.name == expected.name
+                                        && got.quality == expected.quality
+                                        && (got.expected_rate - expected.rate).abs() < 1e-6
+                                })
+                            }))
+                    {
+                        res.failure_reasons
+                            .push("measurement targets differ from requested targets".into());
                     }
                     if res.revived_entities != case.expected_entities
                         || res.proxies_fulfilled as u64 != case.requested_modules
                         || res.drains.len() != case.drains.len()
                     {
-                        res.failure_reasons.push("physical setup differs from blueprint".into());
+                        res.failure_reasons
+                            .push("physical setup differs from blueprint".into());
                     }
                     check_measurements(case, &suite_options, &mut res);
                     res.passed &= res.failure_reasons.is_empty();
@@ -2654,10 +3026,19 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             t.name,
                             t.ratio_w1 * 100.0,
                             t.ratio_w2 * 100.0,
-                            t.ratio_sustain.map(|r|format!("/sustained {:.1}%",r*100.)).unwrap_or_default(),
-                            t.sustained_windows.as_ref().filter(|w|w.windows_below_min>0)
-                                .map(|w|format!(" (min {:.1}%, {}/{} low)",w.worst_ratio*100.,
-                                    w.windows_below_min,w.full_windows)).unwrap_or_default()
+                            t.ratio_sustain
+                                .map(|r| format!("/sustained {:.1}%", r * 100.))
+                                .unwrap_or_default(),
+                            t.sustained_windows
+                                .as_ref()
+                                .filter(|w| w.windows_below_min > 0)
+                                .map(|w| format!(
+                                    " (min {:.1}%, {}/{} low)",
+                                    w.worst_ratio * 100.,
+                                    w.windows_below_min,
+                                    w.full_windows
+                                ))
+                                .unwrap_or_default()
                         )
                     })
                     .collect();
@@ -2674,24 +3055,43 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                 if let Some(f) = &res.prefill {
                     println!(
                         "      prefill {:.2}s | {}/{} belts blocked | {} items on production belts | {}/{} machines resumed | {} early crafts",
-                        f.ticks as f64 / 60., f.blocked, f.inlets, f.stock(), f.resumed, f.machines, f.completed,
+                        f.ticks as f64 / 60.,
+                        f.blocked,
+                        f.inlets,
+                        f.stock(),
+                        f.resumed,
+                        f.machines,
+                        f.completed,
                     );
                 }
                 if suite_options.diagnose {
                     for t in &res.targets {
-                        let Some(w) = &t.sustained_windows else { continue };
+                        let Some(w) = &t.sustained_windows else {
+                            continue;
+                        };
                         if w.periods.len() < 2 || w.windows_below_min == 0 {
                             continue;
                         }
-                        let periods = w.periods.iter().map(|p| format!(
-                            "{:.1}-{:.1}m {:.2}/min ({}/{} low)",
-                            f64::from(p.start_active_tick)/3600.,
-                            f64::from(p.end_active_tick)/3600.,
-                            p.delivered_rate*60.,
-                            p.windows_below_min,
-                            p.full_windows
-                        )).collect::<Vec<_>>();
-                        println!("      {}@{} after release | {}", t.name, t.quality, periods.join(" | "));
+                        let periods = w
+                            .periods
+                            .iter()
+                            .map(|p| {
+                                format!(
+                                    "{:.1}-{:.1}m {:.2}/min ({}/{} low)",
+                                    f64::from(p.start_active_tick) / 3600.,
+                                    f64::from(p.end_active_tick) / 3600.,
+                                    p.delivered_rate * 60.,
+                                    p.windows_below_min,
+                                    p.full_windows
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        println!(
+                            "      {}@{} after release | {}",
+                            t.name,
+                            t.quality,
+                            periods.join(" | ")
+                        );
                     }
                 }
                 if !res.passed {

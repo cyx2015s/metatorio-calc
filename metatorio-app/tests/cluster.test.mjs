@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  describeLayoutComparison,
   parseClusterKey,
   summarizeClusterMembers,
 } from '../src/lib/cluster.ts';
@@ -93,57 +92,4 @@ test('summarizeClusterMembers aggregates machine totals, split count, and unique
   assert.equal(stats.totalMachines, 7.5);
   assert.equal(stats.splitCount, 2);
   assert.deepEqual(stats.mechanicIds, [1, 2]);
-});
-
-test('describeLayoutComparison computes adopted, unverified fallback, and baseline-better states', () => {
-  const adopted = describeLayoutComparison({
-    baseline_area: 120,
-    candidate_area: 100,
-    baseline_pipe_extent: 40,
-    candidate_pipe_extent: 28,
-    candidate_verified: true,
-    used_candidate: true,
-  });
-  assert.equal(adopted.tone, 'ok');
-  assert.equal(adopted.headline, '已采用聚类布局');
-  assert.ok(adopted.areaDeltaPct !== null && Math.abs(adopted.areaDeltaPct - (-16.6667)) < 0.01);
-  assert.equal(adopted.showPipeExtent, true);
-  assert.equal(adopted.pipeDelta, -12);
-
-  const failed = describeLayoutComparison({
-    baseline_area: 120,
-    candidate_area: 90,
-    baseline_pipe_extent: 0,
-    candidate_pipe_extent: 0,
-    candidate_verified: false,
-    used_candidate: false,
-  });
-  assert.equal(failed.tone, 'warn');
-  assert.equal(failed.badge, '候选未通过校核');
-  assert.equal(failed.showPipeExtent, false);
-
-  const kept = describeLayoutComparison({
-    baseline_area: 100,
-    candidate_area: 110,
-    baseline_pipe_extent: 12,
-    candidate_pipe_extent: 15,
-    candidate_verified: true,
-    used_candidate: false,
-  });
-  assert.equal(kept.tone, 'muted');
-  assert.equal(kept.badge, '保留原方案');
-  assert.equal(kept.pipeDelta, 3);
-});
-
-test('a smaller but riskier layout explains why it was rejected', () => {
-  const data = {baseline_area: 240, candidate_area: 200, baseline_pipe_extent: 10,
-    candidate_pipe_extent: 9, candidate_verified: true, used_candidate: false};
-  const view = describeLayoutComparison({...data, decision: 'MoreReverseTracks',
-    baseline_reverse_tracks: 0, candidate_reverse_tracks: 2});
-  assert.ok(view.areaDeltaPct < 0);
-  assert.match(view.reason, /反向带从 0 条增加到 2 条/);
-  const taps = describeLayoutComparison({...data, decision: 'MoreSplitTransfers',
-    baseline_split_transfers: 2, candidate_split_transfers: 5});
-  assert.match(taps.reason, /从 2 次增加到 5 次/);
-  assert.equal(describeLayoutComparison({...data, decision: 'SamePlan'}).badge, '布局相同');
 });

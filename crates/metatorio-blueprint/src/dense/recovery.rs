@@ -4,7 +4,6 @@ use super::{Assembly, Candidate, Demand, Parts, pack::Row};
 use crate::{
     BeltSpec, LayoutError,
     layout::parse_item_signal,
-    pathfinder::{ChannelSplitter, emit_channel_splitters},
     schema::Direction::{self, *},
 };
 
@@ -26,18 +25,16 @@ fn separate(
     sort: Sort,
 ) -> Result<(i32, i32), LayoutError> {
     let mut filter = |x, y, dir: Direction, key: &str| {
-        emit_channel_splitters(
-            &mut a.grid,
-            spec,
-            &[ChannelSplitter {
-                x,
-                y,
-                dir,
-                input_priority: None,
-                output_priority: Some("left".into()),
-                filter: Some(parse_item_signal(key)),
-            }],
-        )
+        let (w, h) = if matches!(dir, East | West) {
+            (1, 2)
+        } else {
+            (2, 1)
+        };
+        a.grid
+            .place_rect(&spec.splitter_name, x, y, w, h, Some(dir), |e| {
+                e.output_priority = Some("left".into());
+                e.filter = Some(parse_item_signal(key));
+            })
     };
     let n = products.len() as i32;
     let filters = &products[..products.len() - 1];

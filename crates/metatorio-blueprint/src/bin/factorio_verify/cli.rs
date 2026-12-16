@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir DIR] [--filter SUBSTR,...]
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
-  [--map-gen-seed N] [--diagnose] [--trace-inserters] [--cluster-layout] [--single-bus] [--free-output] [--compare REPORT]
+  [--map-gen-seed N] [--diagnose] [--trace-inserters] [--free-output] [--compare REPORT]
   [--lab-surface] Create a 50x50 main map and lab-generated test surfaces.
     Use for mods that explicitly support lab environments, such as SE.
     The platform tile and the dimensions of each factory are unchanged.
@@ -17,9 +17,9 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
     and run the modded game. See docs/blueprint-verification.md.
   [--renewal] Whole factories with fuel, spoilage and material feedback.
   [--recovery] Isolated recycling, coproduct and feedback experiments.
-  [--bus-only] Run the original bus synthesis, including partitioning.
-  [--dense-only] Require compact assembly synthesis without fallback to the bus.
-    [--placement-trials N] Floorplan proposal budget. Zero tests the structured packers alone.
+  [--placement-trials N] Number of placement trials. Zero runs structured packers alone.
+  [--layout-seed N] Vary individual-machine placement without changing the map seed.
+  [--max-width N] [--max-height N] [--max-extra-machines N] Hard bounds for the clean installation.
 By default, hold production until both sides of every external input belt are
 blocked for 120 consecutive ticks. Fail after 10800 ticks (32400 with
 --high-throughput). The warmup starts
@@ -61,11 +61,7 @@ impl Default for SuiteOptions {
             lab_surface: false,
             skip_factorio: false,
             skip_cold_start: false,
-            cluster_layout: false,
-            single_bus: false,
-            dense_only: false,
-            placement_trials: None,
-            bus_only: false,
+            search: Default::default(),
             free_output: false,
             high_throughput: false,
             recovery: false,
@@ -130,11 +126,13 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--input-scale" => options.input_scale = Some(value(&mut args, &arg)?),
             "--skip-cold-start" => options.skip_cold_start = true,
             "--skip-factorio" => options.skip_factorio = true,
-            "--cluster-layout" => options.cluster_layout = true,
-            "--single-bus" => options.single_bus = true,
-            "--bus-only" => options.bus_only = true,
-            "--dense-only" => options.dense_only = true,
-            "--placement-trials" => options.placement_trials = Some(value(&mut args, &arg)?),
+            "--placement-trials" => options.search.placement_trials = value(&mut args, &arg)?,
+            "--layout-seed" => options.search.seed = value(&mut args, &arg)?,
+            "--max-width" => options.search.max_width = Some(value(&mut args, &arg)?),
+            "--max-height" => options.search.max_height = Some(value(&mut args, &arg)?),
+            "--max-extra-machines" => {
+                options.search.max_extra_machines = Some(value(&mut args, &arg)?)
+            }
             "--free-output" => options.free_output = true,
             "--recovery" => options.recovery = true,
             "--renewal" => options.renewal = true,
@@ -171,14 +169,8 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
     } else if cmd.mod_directory.is_some() || cmd.dump.is_some() {
         return Err("--mod-directory and --dump require --matrix".into());
     }
-    if options.placement_trials.is_some() && !options.dense_only {
-        return Err("--placement-trials requires --dense-only".into());
-    }
-    if options.bus_only && (options.dense_only || options.cluster_layout) {
-        return Err("--bus-only conflicts with --dense-only and --cluster-layout".into());
-    }
-    if options.dense_only && (options.single_bus || options.cluster_layout) {
-        return Err("--dense-only conflicts with --single-bus and --cluster-layout".into());
+    if options.search.max_width == Some(0) || options.search.max_height == Some(0) {
+        return Err("site dimensions must be positive".into());
     }
     if let Some(timeout) = prefill {
         options.prefill_timeout_ticks = timeout;
@@ -276,8 +268,9 @@ mod tests {
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
-            "--placement-trials 10",
-            "--dense-only --placement-trials -1",
+            "--placement-trials -1",
+            "--max-height 0",
+            "--max-width 0",
             "--matrix",
             "--mod-directory mods",
             "--matrix m --dump d",
@@ -286,10 +279,6 @@ mod tests {
             "--matrix m --high-throughput --dump d --skip-factorio",
             "--recovery --high-throughput",
             "--recovery --matrix m",
-            "--dense-only --bus-only",
-            "--single-bus --dense-only",
-            "--cluster-layout --dense-only",
-            "--cluster-layout --bus-only",
             "--compare",
             "--out-dir --filter s01",
             "--window-ticks -1",
@@ -376,14 +365,30 @@ mod tests {
     }
 
     #[test]
+    fn site_constraints_do_not_change_the_map_seed() {
+        let opts=cli("--placement-trials 0 --layout-seed 7 --max-width 45 --max-height 23 --max-extra-machines 0").unwrap().unwrap().options;
+        assert_eq!(opts.map_gen_seed, default_seed());
+        let s = opts.search;
+        assert_eq!(
+            (
+                s.placement_trials,
+                s.seed,
+                s.max_width,
+                s.max_height,
+                s.max_extra_machines
+            ),
+            (0, 7, Some(45), Some(23), Some(0))
+        );
+    }
+    #[test]
     fn scaling_and_tracing_are_independent_of_argument_order() {
-        let opt = cli("--input-scale 1 --rate-scale 1.5 --single-bus")
+        let opt = cli("--input-scale 1 --rate-scale 1.5")
             .unwrap()
             .unwrap()
             .options;
         assert_eq!(opt.input_scale, Some(1.));
         assert_eq!(opt.rate_scale, 1.5);
-        assert!(opt.single_bus && opt.diagnose && !opt.trace_inserters);
+        assert!(opt.diagnose && !opt.trace_inserters);
         let opt = cli("--trace-inserters --map-gen-seed 13")
             .unwrap()
             .unwrap()

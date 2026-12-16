@@ -21,23 +21,12 @@ fn generate_configured(
     scale: f64,
     settings: impl FnOnce(&mut LayoutOptions),
 ) -> metatorio_blueprint::GeneratedBlueprint {
-    generate_with(prefix, scale, settings, false)
+    generate_using(prefix, scale, settings, None)
 }
-
-fn generate_with(
-    prefix: &str,
-    scale: f64,
-    settings: impl FnOnce(&mut LayoutOptions),
-    bus_only: bool,
-) -> metatorio_blueprint::GeneratedBlueprint {
-    generate_using(prefix, scale, settings, bus_only, None)
-}
-
 fn generate_using(
     prefix: &str,
     scale: f64,
     settings: impl FnOnce(&mut LayoutOptions),
-    bus_only: bool,
     dense_trials: Option<usize>,
 ) -> metatorio_blueprint::GeneratedBlueprint {
     let (store, ports) = data();
@@ -65,25 +54,11 @@ fn generate_using(
     );
     let mut options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
     settings(&mut options);
-    let build = if bus_only {
-        metatorio_blueprint::build_bus_blueprint
-    } else {
-        build_factory_blueprint
-    };
-    let out = if let Some(trials) = dense_trials {
-        metatorio_blueprint::dense::build_with_budget(
-            factory,
-            &solve.status,
-            store,
-            ports,
-            &game,
-            &options,
-            trials,
-        )
-        .unwrap()
-    } else {
-        build(factory, &solve.status, store, ports, &game, &options).unwrap()
-    };
+    if let Some(n) = dense_trials {
+        options.search.placement_trials = n;
+    }
+    let out =
+        build_factory_blueprint(factory, &solve.status, store, ports, &game, &options).unwrap();
     assert!(out.verification.passed, "{:?}", out.verification);
     assert_eq!(out.plan.target_outputs.len(), cfg.targets.len());
     for (target, rate) in &cfg.targets {
@@ -100,7 +75,7 @@ fn generate_using(
 #[test]
 fn only_real_catalyst_inputs_can_seed_a_measured_product() {
     let mut bp = generate_case("x08_");
-    assert!(bp.layout_report.dense);
+
     let mut seed = bp.plan.cold_start_loops[0].seeds[0].clone();
     assert_eq!((seed.machines, seed.per_machine), (4, 1));
     assert!(recovery::internal_seed(&seed, &bp.plan));
@@ -114,15 +89,28 @@ fn only_real_catalyst_inputs_can_seed_a_measured_product() {
 #[test]
 fn scrap_needs_a_physical_route_for_every_byproduct() {
     let mut bp = generate_case("x02_");
-    assert!(bp.layout_report.dense);
+
     assert_eq!(bp.plan.overflow_items.len(), 11);
     let (store, ports) = data();
-    let spec = recovery::scenarios().into_iter().find(|c| c.slug.starts_with("x02_")).unwrap();
+    let spec = recovery::scenarios()
+        .into_iter()
+        .find(|c| c.slug.starts_with("x02_"))
+        .unwrap();
     let options = layout_options(&spec, &LogisticsCatalog::from_store(store, ports, None));
-    let splitter = bp.blueprint.entities.iter_mut().find(|e| e.filter.is_some()).unwrap();
+    let splitter = bp
+        .blueprint
+        .entities
+        .iter_mut()
+        .find(|e| e.filter.is_some())
+        .unwrap();
     splitter.filter = None;
     let check = metatorio_blueprint::verify_generated(
-        &bp.blueprint, &options, &bp.plan, &bp.layout_report, store, ports,
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
     );
     assert!(!check.passed);
 }
@@ -142,17 +130,27 @@ fn repeated_groups_have_one_global_boundary_and_preserve_installed_counts() {
         let mut options = LayoutOptions::default();
         let bp = generate_configured(slug, 1., |o| options = o.clone());
         let r = &bp.layout_report;
-        assert!(r.dense, "{slug}");
+
         let (x, y, right, bottom) = r.bounding_box;
         assert!((right - x + 1) * (bottom - y + 1) <= max_area, "{slug}");
-        assert_eq!((r.total_machines, r.additional_machines), (machines, 0), "{slug}");
-        assert_eq!(r.bus_fluid_lanes.len(), fluid_count, "{slug}");
+        assert_eq!(
+            (r.total_machines, r.additional_machines),
+            (machines, 0),
+            "{slug}"
+        );
+        assert_eq!(r.fluid_ports.len(), fluid_count, "{slug}");
         let ports = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
         assert!(ports.is_minimal(), "{slug}: {ports:?}");
         assert_eq!(ports.actual_belts, belts, "{slug}");
         for (fluid, total) in &bp.plan.external_fluids {
-            let sum: f64 = bp.plan.branches.iter().flat_map(|b| &b.fluid_inputs)
-                .filter(|(k, _)| k == fluid).map(|(_, r)| *r).sum();
+            let sum: f64 = bp
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.fluid_inputs)
+                .filter(|(k, _)| k == fluid)
+                .map(|(_, r)| *r)
+                .sum();
             assert!((sum - total).abs() < 1e-8, "{slug} {fluid}");
         }
         if slug == "r14_" {
@@ -162,12 +160,19 @@ fn repeated_groups_have_one_global_boundary_and_preserve_installed_counts() {
                 ("engine-unit", 20),
                 ("electric-engine-unit", 20),
             ] {
-                let installed: usize = bp.plan.branches.iter().filter(|b| b.recipe == recipe)
-                    .map(|b| b.machine_count).sum();
+                let installed: usize = bp
+                    .plan
+                    .branches
+                    .iter()
+                    .filter(|b| b.recipe == recipe)
+                    .map(|b| b.machine_count)
+                    .sum();
                 assert_eq!(installed, count, "{recipe}");
             }
-            assert!(bp.plan.external_items.iter().all(|(k, _)|
-                matches!(k.as_str(), "iron-plate" | "steel-plate" | "electronic-circuit")));
+            assert!(bp.plan.external_items.iter().all(|(k, _)| matches!(
+                k.as_str(),
+                "iron-plate" | "steel-plate" | "electronic-circuit"
+            )));
         }
     }
 }
@@ -217,7 +222,7 @@ fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
         let mut options = LayoutOptions::default();
         let bp = generate_configured(slug, 1., |o| options = o.clone());
         let r = &bp.layout_report;
-        assert!(r.dense, "{slug}");
+
         let (x, y, right, bottom) = r.bounding_box;
         assert!(
             (right - x + 1) * (bottom - y + 1) <= upper_bound,
@@ -241,7 +246,7 @@ fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
             assert!(!ports.items.iter().any(|b| b.item == "iron-gear-wheel"));
             assert_eq!(ports.actual_belts, if slug == "d17_" { 3 } else { 2 });
         }
-        assert_eq!(r.bus_fluid_lanes.len(), fluid_count, "{slug}");
+        assert_eq!(r.fluid_ports.len(), fluid_count, "{slug}");
         for (fluid, rate) in &bp.plan.external_fluids {
             let sum: f64 = bp
                 .plan
@@ -252,12 +257,8 @@ fn compact_face_search_preserves_rate_and_minimal_ports_with_external_fluids() {
                 .map(|(_, r)| r)
                 .sum();
             assert!((rate - sum).abs() < 1e-8, "{slug} {fluid}");
-            let lane = r
-                .bus_fluid_lanes
-                .iter()
-                .find(|l| &l.fluid == fluid)
-                .unwrap();
-            assert!((lane.rate_per_sec - rate).abs() < 1e-8);
+            let lane = r.fluid_ports.iter().find(|l| &l.resource == fluid).unwrap();
+            assert!((lane.rate - rate).abs() < 1e-8);
         }
     }
 }
@@ -291,7 +292,10 @@ fn orthogonal_engine_transfers_are_physical_and_individually_necessary() {
         let (Some(from), Some(to)) = (machine(1.), machine(-1.)) else {
             continue;
         };
-        transfers.insert((from.recipe.as_deref().unwrap(), to.recipe.as_deref().unwrap()));
+        transfers.insert((
+            from.recipe.as_deref().unwrap(),
+            to.recipe.as_deref().unwrap(),
+        ));
         let dx = (arm.position.x - center.x) as i32;
         let dy = (arm.position.y - center.y) as i32;
         directions.insert(if dx.abs() == 2 { (dx, 0) } else { (0, dy) });
@@ -308,11 +312,14 @@ fn orthogonal_engine_transfers_are_physical_and_individually_necessary() {
         );
         assert!(!v.passed && !v.item_transport_errors.is_empty());
     }
-    assert_eq!(transfers, std::collections::BTreeSet::from([
-        ("pipe", "engine-unit"),
-        ("iron-gear-wheel", "engine-unit"),
-        ("engine-unit", "electric-engine-unit"),
-    ]));
+    assert_eq!(
+        transfers,
+        std::collections::BTreeSet::from([
+            ("pipe", "engine-unit"),
+            ("iron-gear-wheel", "engine-unit"),
+            ("engine-unit", "electric-engine-unit"),
+        ])
+    );
     assert!(directions.iter().any(|p| p.0 != 0) && directions.iter().any(|p| p.1 != 0));
     assert_eq!(bp.blueprint_string, generate_case("f22_").blueprint_string);
 }
@@ -324,35 +331,11 @@ fn dual_fluid_labels_and_sandbox_keep_the_same_machine_ports() {
         o.include_sandbox_io = true;
         o.include_port_labels = true;
     });
-    assert!(bp.layout_report.dense && bp.verification.passed);
+    assert!(bp.verification.passed);
     assert_eq!(clean.plan.external_fluids, bp.plan.external_fluids);
-    assert_eq!(bp.layout_report.bus_fluid_lanes.len(), 2);
+    assert_eq!(bp.layout_report.fluid_ports.len(), 2);
     assert_eq!(clean.plan.fluid_temperatures, bp.plan.fluid_temperatures);
     assert!(bp.blueprint.entities.len() > clean.blueprint.entities.len());
-}
-
-#[test]
-fn heavily_loaded_shared_belts_reserve_the_minor_ingredient() {
-    let bp = generate_with("s04_", 1., |_| {}, true);
-    assert!(bp.layout_report.paced_output.is_none());
-    let arms = bp
-        .blueprint
-        .entities
-        .iter()
-        .filter(|e| {
-            e.name.ends_with("inserter")
-                && e.use_filters == Some(true)
-                && e.filters.iter().any(|f| f.name == "iron-plate")
-        })
-        .count();
-    let branches = bp
-        .plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "electronic-circuit")
-        .count();
-    assert!(branches > 0);
-    assert_eq!(arms, branches);
 }
 
 #[test]
@@ -360,11 +343,10 @@ fn distributed_wet_columns_preserve_one_global_delivery_and_pipeline_extent() {
     let (store, ports) = data();
     for (prefix, scale) in [("s05_", 2.5), ("s19_", 1.5), ("s24_", 1.5), ("s24_", 1.75)] {
         let mut options = LayoutOptions::default();
-        let bp = generate_using(prefix, scale, |o| options = o.clone(), false, Some(1));
+        let bp = generate_using(prefix, scale, |o| options = o.clone(), Some(1));
         let layout = &bp.layout_report;
         assert!(
-            layout.dense
-                && bp.verification.max_pipe_extent > 0
+            bp.verification.max_pipe_extent > 0
                 && bp.verification.max_pipe_extent <= ports.pipeline_extent()
         );
         assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &options).is_minimal());
@@ -404,8 +386,8 @@ fn tall_wet_banks_can_use_the_space_above_shorter_neighbours() {
         ("s24_", 43500),
         ("s25_", 55000),
     ] {
-        let out = generate_using(prefix, 1., |_| {}, false, Some(1));
-        assert!(out.layout_report.dense);
+        let out = generate_using(prefix, 1., |_| {}, Some(1));
+
         let (l, t, r, b) = out.layout_report.bounding_box;
         assert!(
             (r - l + 1) * (b - t + 1) <= max,
@@ -419,10 +401,10 @@ fn tall_wet_banks_can_use_the_space_above_shorter_neighbours() {
 #[test]
 fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
     for cfg in recovery::renewal() {
-        let bp = generate_using(cfg.slug, 1., |_| {}, false, Some(5));
+        let bp = generate_using(cfg.slug, 1., |_| {}, Some(5));
         let layout = &bp.layout_report;
-        assert!(layout.dense && layout.cleanup_chests > 0 && layout.unsorted_exports.is_empty());
-        assert_eq!(layout.bus_item_lanes.len(), 4 + cfg.targets.len());
+        assert!(layout.cleanup_chests > 0);
+        assert_eq!(layout.item_ports.len(), 4 + cfg.targets.len());
         let mut inventory = BTreeMap::new();
         for seed in bp.plan.cold_start_loops.iter().flat_map(|c| &c.seeds) {
             assert!(!bp.plan.external_items.iter().any(|(k, _)| k == &seed.item));
@@ -522,7 +504,7 @@ fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
 #[test]
 fn fuel_gate_and_egg_priority_are_independently_protected() {
     let bp = generate_case("s07_");
-    assert!(bp.layout_report.dense);
+
     let (store, ports) = data();
     let cfg = recovery::renewal().remove(3);
     let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
@@ -596,324 +578,6 @@ fn fuel_gate_and_egg_priority_are_independently_protected() {
 }
 
 #[test]
-fn bus_gleba_has_finite_startup_stock_and_controlled_recirculation() {
-    let bp = generate_with("s07_", 1., |_| {}, true);
-    let mut inventory = BTreeMap::new();
-    for component in &bp.plan.cold_start_loops {
-        assert!(!component.seeds.is_empty());
-        for seed in &component.seeds {
-            assert!(
-                !bp.plan
-                    .external_items
-                    .iter()
-                    .chain(&bp.plan.target_outputs)
-                    .any(|(k, _)| k == &seed.item)
-            );
-            *inventory
-                .entry((seed.item.as_str(), seed.fuel))
-                .or_insert(0) += seed.per_machine as usize * seed.machines;
-        }
-    }
-    assert_eq!(
-        inventory,
-        BTreeMap::from([(("nutrients", true), 50), (("pentapod-egg", false), 4)])
-    );
-    let layout = &bp.layout_report;
-    assert!(layout.cleanup_chests > 0 && layout.unsorted_exports.is_empty());
-    assert!(layout.unmetered_inputs.is_empty());
-    let gate = layout
-        .metered_inputs
-        .iter()
-        .find(|m| m.item == "pentapod-egg")
-        .unwrap();
-    assert_eq!(
-        gate.readers.len(),
-        2,
-        "both sides of the split feed need monitoring"
-    );
-    let outlet = gate.outlet.as_ref().unwrap();
-    assert_eq!(outlet.arms.len(), 4);
-    assert!(!gate.readers.contains(&outlet.reader));
-    assert!(
-        layout
-            .metered_inputs
-            .iter()
-            .any(|m| m.item == "nutrients" && m.outlet.is_none())
-    );
-}
-
-#[test]
-fn bus_renewable_lines_share_only_the_solved_boundary() {
-    for (scale, copies) in [(0.5, 1), (0.9, 1), (0.925, 1), (1.5, 2), (1.85, 2)] {
-        let bp = generate_with("s07_", scale, |_| {}, true);
-        let plan = &bp.plan;
-        let layout = &bp.layout_report;
-        assert_eq!(plan.bus_opt.lines.len().max(1), copies);
-        if (scale / copies as f64 - 0.925).abs() < 1e-7 {
-            let flows = plan
-                .bus_opt
-                .segment_flows
-                .iter()
-                .filter(|f| f.resource == "nutrients");
-            assert_eq!(flows.filter(|f| f.east_lanes >= 2).count(), copies);
-        }
-        assert!(layout.unmetered_inputs.is_empty() && layout.unsorted_exports.is_empty());
-        let eggs: Vec<_> = layout
-            .metered_inputs
-            .iter()
-            .filter(|m| m.item == "pentapod-egg")
-            .collect();
-        assert_eq!(eggs.len(), copies);
-        assert!(eggs.iter().all(|m| m.limit >= 16 && m.output_arm.is_none()));
-        let mut circuits = std::collections::BTreeSet::new();
-        for m in eggs {
-            let outlet = m.outlet.as_ref().unwrap();
-            assert!(!outlet.arms.is_empty());
-            assert!(circuits.insert(m.gate) && circuits.insert(outlet.reader));
-            assert!(m.readers.iter().all(|id| circuits.insert(*id)));
-            assert!(outlet.arms.iter().all(|(id, _)| circuits.insert(*id)));
-        }
-        for seed in plan.cold_start_loops.iter().flat_map(|c| &c.seeds) {
-            let installed = plan
-                .branches
-                .iter()
-                .filter(|b| {
-                    b.recipe == seed.recipe
-                        && b.recipe_quality == seed.recipe_quality
-                        && b.machine == seed.machine
-                        && b.machine_quality == seed.machine_quality
-                })
-                .map(|b| b.machine_count)
-                .sum::<usize>();
-            assert_eq!(seed.machines, installed);
-        }
-        for (item, demand) in &plan.terrain_demand_items {
-            let returns: Vec<_> = layout
-                .bus_item_lanes
-                .iter()
-                .filter(|l| &l.item == item)
-                .collect();
-            assert_eq!(returns.len(), copies);
-            assert!((returns.iter().map(|l| l.rate_per_sec).sum::<f64>() - demand).abs() < 1e-8);
-        }
-        let egg_rate = plan
-            .branches
-            .iter()
-            .filter(|b| b.recipe == "pentapod-egg")
-            .flat_map(|b| &b.item_inputs)
-            .filter(|(k, _)| k == "nutrients")
-            .map(|(_, rate)| *rate)
-            .sum::<f64>();
-        assert!((egg_rate - (85. / 6.) * scale).abs() < 1e-7);
-        for (i, line) in plan.bus_opt.lines.iter().enumerate() {
-            let ports = layout.production_ports(plan, i).unwrap();
-            for (item, amount) in &line.terrain_demand_items {
-                assert!(
-                    ports
-                        .iter()
-                        .any(|p| p.output && p.resource == item && (p.rate - amount).abs() < 1e-7)
-                );
-            }
-            for (local, global) in [
-                (&line.targets, &plan.target_outputs),
-                (&line.terrain_demand_items, &plan.terrain_demand_items),
-                (&line.external_items, &plan.external_items),
-                (&line.external_fluids, &plan.external_fluids),
-            ] {
-                assert_eq!(local.len(), global.len());
-                for (k, rate) in global {
-                    assert!(
-                        local
-                            .iter()
-                            .any(|(x, r)| x == k && (r * copies as f64 - rate).abs() < 1e-8)
-                    );
-                }
-            }
-            let returning = plan.branches[line.branches.clone()]
-                .iter()
-                .find(|b| b.recipe == "pentapod-egg")
-                .unwrap();
-            assert!(returning.item_inputs.iter().all(|(_, r)| *r <= 15.));
-        }
-    }
-}
-
-#[test]
-fn fast_intermediate_unloading_is_parallel_even_at_half_factory_rate() {
-    use metatorio_blueprint::schema::Direction;
-    let bp = generate_with("s04_", 0.5, |_| {}, true);
-    let cables: Vec<_> = bp
-        .blueprint
-        .entities
-        .iter()
-        .filter(|e| e.recipe.as_deref() == Some("copper-cable"))
-        .collect();
-    assert!(!cables.is_empty());
-    for machine in cables {
-        let arms = bp
-            .blueprint
-            .entities
-            .iter()
-            .filter(|e| {
-                e.name.ends_with("inserter")
-                    && e.position.x == machine.position.x + 2.5
-                    && (e.position.y - machine.position.y).abs() < 2.
-                    && e.direction == Some(Direction::West.as_u8())
-            })
-            .count();
-        assert!(arms >= 2);
-    }
-}
-
-#[test]
-fn bus_co_product_intake_precedes_cracking() {
-    use metatorio_blueprint::schema::Direction;
-    let bp = generate_with("s19_", 1.5, |_| {}, true);
-    let branch = bp
-        .layout_report
-        .branch_layouts
-        .iter()
-        .find(|a| a.recipe == "lubricant")
-        .unwrap();
-    assert!(bp.blueprint.entities.iter().any(|e| {
-        e.name == "pump"
-            && (branch.x_start..=branch.x_end).contains(&(e.position.x.floor() as i32))
-            && e.direction
-                == Some(
-                    if branch.rotated {
-                        Direction::North
-                    } else {
-                        Direction::South
-                    }
-                    .as_u8(),
-                )
-    }));
-}
-
-#[test]
-fn shared_raw_materials_do_not_prime_the_entire_first_output_belt() {
-    // This topology meters the output arms, unlike the dense bank counters.
-    let bp = generate_with("s22_", 1., |_| {}, true);
-    let plan = &bp.plan;
-    let limits: Vec<_> = bp
-        .layout_report
-        .metered_inputs
-        .iter()
-        .filter(|m| m.item == "grenade" && m.output_arm.is_some())
-        .collect();
-    let machines = plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "grenade")
-        .map(|b| b.machine_count)
-        .sum::<usize>();
-    assert!(machines > 0);
-    assert_eq!(limits.len(), machines);
-    let rate = plan
-        .branches
-        .iter()
-        .flat_map(|b| &b.item_outputs)
-        .find(|(k, _)| k == "grenade")
-        .unwrap()
-        .1;
-    assert!(
-        limits
-            .iter()
-            .all(|m| m.limit as f64 <= 45. * rate && m.limit as f64 > rate)
-    );
-    for (k, total) in &plan.external_items {
-        let input = plan
-            .branches
-            .iter()
-            .flat_map(|b| &b.item_inputs)
-            .filter(|(name, _)| name == k)
-            .map(|(_, r)| r)
-            .sum::<f64>();
-        assert!((total - input).abs() < 1e-7, "{k}");
-    }
-    for m in &bp.layout_report.metered_inputs {
-        assert!(!plan.target_outputs.iter().any(|(k, _)| k == &m.item));
-    }
-}
-
-#[test]
-fn rare_parts_do_not_have_to_fill_a_chain_of_priority_splitters() {
-    let bp = generate_with("s13_", 1., |_| {}, true);
-    let key = "fission-reactor-equipment";
-    let ports: Vec<_> = bp
-        .layout_report
-        .bus_item_lanes
-        .iter()
-        .filter(|l| l.item == key)
-        .collect();
-    assert!(ports.len() >= 2);
-    let mut total = 0.;
-    for p in ports {
-        assert!(p.rate_per_sec <= 0.2 * 2. / 3. + 1e-8);
-        total += p.rate_per_sec;
-    }
-    assert!((total - 0.2).abs() < 1e-8);
-}
-
-#[test]
-fn port_labels_and_map_use_boundary_flow_even_after_folding() {
-    for (prefix, key, expected) in [("s19_", "battery", 2.), ("s21_", "holmium-ore", 0.)] {
-        let bp = generate_with(prefix, 1., |o| o.include_port_labels = true, true);
-        let layout = &bp.layout_report;
-        assert!(bp.plan.bus_opt.lines.is_empty());
-        assert!(layout.production_ports(&bp.plan, 1).is_none());
-        let ports = layout.production_ports(&bp.plan, 0).unwrap();
-        let get = |name: &str| {
-            ports
-                .iter()
-                .filter(|p| p.output && p.resource == name)
-                .map(|p| p.rate)
-                .sum::<f64>()
-        };
-        assert!(ports.iter().any(|p| p.output && p.resource == key));
-        assert!((get(key) - expected).abs() < 1e-6);
-        assert!(
-            layout
-                .bus_item_lanes
-                .iter()
-                .any(|l| l.item == key && l.rate_per_sec > expected + 0.1)
-        );
-        let counts: Vec<_> = bp
-            .blueprint
-            .entities
-            .iter()
-            .filter(|e| e.name == "constant-combinator")
-            .filter_map(|e| {
-                e.control_behavior
-                    .as_ref()?
-                    .pointer("/sections/sections/0/filters/0")
-            })
-            .filter(|filter| filter["name"] == key)
-            .map(|filter| filter["count"].as_i64().unwrap())
-            .collect();
-        assert_eq!(counts, [(expected * 60.).round() as i64]);
-        for (name, rate) in &bp.plan.overflow_items {
-            let target = bp
-                .plan
-                .target_outputs
-                .iter()
-                .filter(|(k, _)| k == name)
-                .map(|(_, r)| r)
-                .sum::<f64>();
-            assert!((get(name) - rate - target).abs() < 1e-6, "{name}");
-        }
-        for (name, rate) in &bp.plan.external_fluids {
-            let input = ports
-                .iter()
-                .filter(|p| !p.output && p.fluid && p.resource == name)
-                .map(|p| p.rate)
-                .sum::<f64>();
-            assert!((input - rate).abs() < 1e-6, "{name}");
-        }
-    }
-}
-
-#[test]
 fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
     for (slug, ports, ceiling) in [
         ("s12_", 14, 900),
@@ -926,7 +590,7 @@ fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
         let r = &bp.layout_report;
         let (l, t, x, y) = r.bounding_box;
         assert!(
-            r.dense && (x - l + 1) * (y - t + 1) <= ceiling,
+            (x - l + 1) * (y - t + 1) <= ceiling,
             "{slug} {:?}",
             r.bounding_box
         );
@@ -962,11 +626,9 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
     let (store, ports) = data();
     for slug in ["s19_", "s20_", "s24_", "s25_"] {
         let mut options = LayoutOptions::default();
-        let bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(1));
+        let bp = generate_using(slug, 1., |o| options = o.clone(), Some(1));
         let r = &bp.layout_report;
-        assert!(
-            r.dense && metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal()
-        );
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
         assert!((1..=ports.pipeline_extent()).contains(&bp.verification.max_pipe_extent));
         let mut broken = bp.blueprint.clone();
         let check = |test: &metatorio_blueprint::Blueprint| {
@@ -986,18 +648,18 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
             }
             "s20_" => {
                 let lane = r
-                    .bus_fluid_lanes
+                    .fluid_ports
                     .iter()
-                    .find(|l| l.inlet_side.is_some())
+                    .find(|l| l.side != Direction::West)
                     .unwrap();
                 {
                     let mut moved = r.clone();
                     let inlet = moved
-                        .bus_fluid_lanes
+                        .fluid_ports
                         .iter_mut()
-                        .find(|l| l.fluid == lane.fluid)
+                        .find(|l| l.resource == lane.resource)
                         .unwrap();
-                    inlet.inlet_side = None;
+                    inlet.side = Direction::West;
                     assert!(
                         !metatorio_blueprint::verify_generated(
                             &broken, &options, &bp.plan, &moved, store, ports
@@ -1008,11 +670,11 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
             }
             "s24_" => {
                 let inlet = r
-                    .bus_item_lanes
+                    .item_ports
                     .iter()
-                    .find(|l| l.item == "biter-egg")
+                    .find(|l| l.resource == "biter-egg")
                     .unwrap();
-                assert_eq!(inlet.direction, Direction::South.as_u8());
+                assert_eq!(inlet.side, Direction::North);
                 let meter = r
                     .metered_inputs
                     .iter()
@@ -1095,7 +757,7 @@ fn dense_beacons_keep_the_full_receiver_loadout() {
         let bp = generate_configured(slug, 1., |o| options = o.clone());
         let r = &bp.layout_report;
         let (l, t, x, y) = r.bounding_box;
-        assert!(r.dense && (x - l + 1) * (y - t + 1) <= ceiling, "{slug}");
+        assert!((x - l + 1) * (y - t + 1) <= ceiling, "{slug}");
         let towers = bp
             .blueprint
             .entities
@@ -1138,107 +800,12 @@ fn dense_beacons_keep_the_full_receiver_loadout() {
 }
 
 #[test]
-fn terminating_belts_can_feed_large_batches_without_rounding_each_pair_up() {
-    use metatorio_blueprint::bus_opt::Allocation;
-    for (slug, machines, max_area) in [("s12_", 8, 4000), ("s13_", 5, 2200)] {
-        // Exercise the original terminating bulk pickup explicitly.
-        let bp = generate_with(slug, 1., |_| {}, true);
-        let layout = &bp.layout_report;
-        let plan = &bp.plan;
-        assert_eq!(plan.bus_opt.allocation, Allocation::Individual);
-        assert_eq!(layout.total_machines, machines);
-        assert_eq!(plan.branches.len(), machines);
-        assert!(layout.mixed_belt_inputs.is_empty());
-        let (x0, y0, x1, y1) = layout.bounding_box;
-        assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= max_area);
-        let work: f64 = plan.branches.iter().map(|b| b.exact_machines).sum();
-        assert!((work - 4.8).abs() < 1e-7);
-        let ports = layout.production_ports(plan, 0).unwrap();
-        for (key, rate) in &plan.external_items {
-            let input: f64 = ports
-                .iter()
-                .filter(|p| !p.output && p.resource == key)
-                .map(|p| p.rate)
-                .sum();
-            let consumed: f64 = plan
-                .branches
-                .iter()
-                .flat_map(|b| &b.item_inputs)
-                .filter(|(k, _)| k == key)
-                .map(|(_, r)| r)
-                .sum();
-            assert!(
-                (input - rate).abs() < 1e-7 && (consumed - rate).abs() < 1e-7,
-                "{key}"
-            );
-        }
-        for (i, b) in plan.branches.iter().enumerate() {
-            assert_eq!(b.index, i);
-            assert_eq!(b.machine_count, 1);
-        }
-        let north = bp
-            .blueprint
-            .entities
-            .iter()
-            .filter(|e| e.name == "bulk-inserter" && e.direction.unwrap_or(0) == 0)
-            .count();
-        assert_eq!(north, 3 * machines);
-    }
-}
-
-#[test]
-fn heavily_loaded_fluid_machines_have_enough_independent_pickups() {
-    // In a shared column the near pickup needed two slots, and four
-    // long arms occupied the other edge positions. It capped output
-    // at 0.9/s even though two foundries can produce 1.2/s.
-    for (scale, machines) in [(1., 1), (2., 2), (3., 3)] {
-        // Preserve the shared-column regression on the bus backend.
-        let bp = generate_with("s14_", scale, |_| {}, true);
-        assert_eq!(bp.layout_report.total_machines, machines);
-        assert_eq!(bp.plan.branches.len(), machines);
-        assert!(bp.layout_report.mixed_belt_inputs.is_empty());
-        let pickups = bp
-            .blueprint
-            .entities
-            .iter()
-            .filter(|e| e.name == "bulk-inserter")
-            .count();
-        assert!(pickups >= 6 * machines, "only {pickups} fast pickups");
-        let (x0, y0, x1, y1) = bp.layout_report.bounding_box;
-        assert!(i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1) < 500 * machines as i64);
-    }
-}
-
-#[test]
-fn bus_slow_final_ingredients_share_at_most_one_optional_split() {
-    // Rails already require two columns at 2.25x. Splitting each half
-    // again left the last assemblers without modules for 19 minutes.
-    // At 2x the frames can still be divided once, saving floor space.
-    for (slug, scale, recipe, machines) in [
-        ("s10_", 2.25, "production-science-pack", 19),
-        ("s19_", 2., "flying-robot-frame", 32),
-    ] {
-        let bp = generate_with(slug, scale, |_| {}, true);
-        let counts: Vec<_> = bp
-            .plan
-            .branches
-            .iter()
-            .filter(|b| b.recipe == recipe)
-            .map(|b| b.machine_count)
-            .collect();
-        assert_eq!(counts.len(), 2, "{slug} {counts:?}");
-        assert_eq!(counts.iter().sum::<usize>(), machines);
-        assert!(counts[0].abs_diff(counts[1]) <= 1);
-    }
-}
-
-#[test]
 fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
     let mut options = LayoutOptions::default();
     let bp = generate_configured("s19_", 2., |o| options = o.clone());
     let r = &bp.layout_report;
     let (x, y, right, bottom) = r.bounding_box;
-    assert!(r.dense && (right - x + 1) * (bottom - y + 1) < 20880);
+    assert!((right - x + 1) * (bottom - y + 1) < 20880);
     let check = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
     assert!(check.is_minimal() && check.actual_belts == 5);
     let banks: Vec<_> = bp
@@ -1254,81 +821,15 @@ fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
 }
 
 #[test]
-fn bus_folding_must_not_join_overlong_pipeline_extents() {
-    // The smallest original fold reached 336 tiles through the tall
-    // refinery column. A valid alternative lets height splitting run.
-    // At 2.5x even the unfurled baseline exceeded the limit (346).
-    let limit = data().1.pipeline_extent();
-    for scale in [2., 2.5, 3., 4.] {
-        let bp = generate_with("s05_", scale, |_| {}, true);
-        assert!(bp.verification.max_pipe_extent > 0 && bp.verification.max_pipe_extent <= limit);
-        assert!(bp.layout_report.height_splits > 0);
-        assert!(
-            bp.layout_report
-                .compaction
-                .as_ref()
-                .is_some_and(|c| c.topology.max_pipe_extent <= limit)
-        );
-
-        // Each local delivery must balance independently. In particular
-        // the two liquid conversion recipes may not compete for a single
-        // outgoing belt even when their combined rate fits on the bus.
-        let mut routes = std::collections::BTreeSet::new();
-        let mut delivered = 0.;
-        for lane in bp
-            .plan
-            .bus_opt
-            .item_tracks
-            .iter()
-            .filter(|t| t.resource == "solid-fuel")
-        {
-            let rows = &bp.plan.branches[lane.start_cut..lane.end_cut];
-            let rate = |items: &[(String, f64)]| {
-                items
-                    .iter()
-                    .filter(|(k, _)| k == "solid-fuel")
-                    .map(|(_, r)| r)
-                    .sum::<f64>()
-            };
-            let made = rows.iter().map(|b| rate(&b.item_outputs)).sum::<f64>();
-            let used = rows.iter().map(|b| rate(&b.item_inputs)).sum::<f64>();
-            assert!((made - used).abs() < 1e-7 && (made - lane.rate_per_sec).abs() < 1e-7);
-            let processes = rows
-                .iter()
-                .filter(|b| rate(&b.item_outputs) > 0.)
-                .map(|b| b.recipe.as_str())
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(processes.len(), 1, "mixed fuel supply on {lane:?}");
-            routes.extend(processes);
-            delivered += used;
-        }
-        assert_eq!(routes.len(), 2);
-        let total = bp
-            .plan
-            .branches
-            .iter()
-            .flat_map(|b| &b.item_inputs)
-            .filter(|(k, _)| k == "solid-fuel")
-            .map(|(_, r)| r)
-            .sum::<f64>();
-        assert!((delivered - total).abs() < 1e-7);
-        assert_eq!(
-            metatorio_blueprint::band_pressure(&bp.plan).split_transfers,
-            0
-        );
-    }
-}
-
-#[test]
 fn dense_export_uses_both_sides_and_powers_flush_rows() {
     let mut options = LayoutOptions::default();
     let bp = generate_configured("d02_", 1., |o| options = o.clone());
     let r = &bp.layout_report;
-    assert!(r.dense);
+
     assert_eq!((r.total_machines, r.additional_machines), (6, 0));
     let (x, y, right, bottom) = r.bounding_box;
     assert!((right - x + 1) * (bottom - y + 1) <= 99);
-    let ports = r.production_ports(&bp.plan, 0).unwrap();
+    let ports = &r.item_ports;
     assert_eq!(ports.len(), 2);
     let exit = ports.iter().find(|p| p.output).unwrap();
     assert_eq!(exit.resource, "copper-cable");
@@ -1339,16 +840,11 @@ fn dense_export_uses_both_sides_and_powers_flush_rows() {
     }
     let (store, meta) = data();
     let mut broken = bp.blueprint.clone();
-    broken.entities.retain(|e| e.name != options.long_inserter_name);
+    broken
+        .entities
+        .retain(|e| e.name != options.long_inserter_name);
     let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
     assert!(!v.passed && !v.item_transport_errors.is_empty());
-    for o in [false, true] {
-        let forced = generate_configured("d02_", 1., |options| {
-            options.keep_bus_straight = o;
-            options.single_bus = !o;
-        });
-        assert!(!forced.layout_report.dense);
-    }
 }
 
 #[test]
@@ -1358,7 +854,7 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
     let bp = generate_configured("s17_", 1., |o| options = o.clone());
     let r = &bp.layout_report;
     let spec = options.effective_belt_spec();
-    assert!(r.dense);
+
     assert_eq!(spec.items_per_sec, 240.);
     let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
     assert!(budget.is_minimal(), "{budget:?}");
@@ -1366,23 +862,25 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
     assert_eq!(r.total_machines, 230);
     let (x0, y0, x1, y1) = r.bounding_box;
     assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= 4400);
-    let ports = r.production_ports(&bp.plan, 0).unwrap();
+    let ports = &r.item_ports;
     for port in ports {
         assert_eq!(port.x, if port.output { x1 } else { x0 });
         assert!(port.rate > 0. && port.rate <= spec.items_per_sec);
     }
     for e in &bp.blueprint.entities {
-        assert!(e.position.x >= x0 as f64 && e.position.x < (x1+1) as f64);
-        assert!(e.position.y >= y0 as f64 && e.position.y < (y1+1) as f64);
+        assert!(e.position.x >= x0 as f64 && e.position.x < (x1 + 1) as f64);
+        assert!(e.position.y >= y0 as f64 && e.position.y < (y1 + 1) as f64);
     }
     // Leave the declared ports and production rows intact. The verifier
     // must still detect a cut to either side of the production rectangle.
     let middle = f64::from(x0 + x1 + 1) / 2.;
     for inlet in [true, false] {
         let mut broken = bp.blueprint.clone();
-        let i = broken.entities.iter().position(|e|
-            e.name == spec.splitter_name && (e.position.x < middle) == inlet
-        ).unwrap();
+        let i = broken
+            .entities
+            .iter()
+            .position(|e| e.name == spec.splitter_name && (e.position.x < middle) == inlet)
+            .unwrap();
         broken.entities.remove(i);
         let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
         assert!(!v.passed && !v.item_transport_errors.is_empty());
@@ -1394,7 +892,7 @@ fn interleaved_strips_preserve_disjoint_recipe_regions_at_an_odd_lane_split() {
     let (store, meta) = data();
     for (key, machines, belts, area) in [("d06_", 15, 4, 450), ("d13_", 8, 2, 154)] {
         let mut opts = LayoutOptions::default();
-        let bp = generate_using(key, 1., |o| opts = o.clone(), false, Some(0));
+        let bp = generate_using(key, 1., |o| opts = o.clone(), Some(0));
         let r = &bp.layout_report;
         let (x, y, right, bottom) = r.bounding_box;
         assert!((right - x + 1) * (bottom - y + 1) <= area);
@@ -1429,26 +927,49 @@ fn dense_direct_cable_survives_labels_and_rejects_missing_handoffs() {
         options = o.clone();
     });
     let r = &bp.layout_report;
-    assert!(r.dense);
+
     assert_eq!(r.total_machines, 35);
     let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
     assert!(budget.is_minimal(), "{budget:?}");
     assert_eq!((budget.input_ports, budget.output_ports), (7, 3));
-    assert!(!r.bus_item_lanes.iter().any(|l| l.item == "copper-cable"));
-    let connections = r.production_ports(&bp.plan, 0).unwrap();
-    assert_eq!(connections.len(), bp.blueprint.entities.iter()
-        .filter(|e| e.name == "constant-combinator").count());
-    for (key, rate) in [("iron-plate", 35.), ("copper-plate", 52.5), ("electronic-circuit", 35.)] {
-        let sum: f64 = connections.iter().filter(|p| p.resource == key).map(|p| p.rate).sum();
+    assert!(!r.item_ports.iter().any(|l| l.resource == "copper-cable"));
+    let connections = &r.item_ports;
+    assert_eq!(
+        connections.len(),
+        bp.blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == "constant-combinator")
+            .count()
+    );
+    for (key, rate) in [
+        ("iron-plate", 35.),
+        ("copper-plate", 52.5),
+        ("electronic-circuit", 35.),
+    ] {
+        let sum: f64 = connections
+            .iter()
+            .filter(|p| p.resource == key)
+            .map(|p| p.rate)
+            .sum();
         assert!((sum - rate).abs() < 1e-8);
     }
     let mut broken = bp.blueprint.clone();
-    let arms: Vec<_> = broken.entities.iter().filter(|e| {
-        let y = e.position.y.floor() as i32;
-        e.name == options.inserter_name
-            && r.branch_layouts.iter().any(|b| b.machine_rows.unwrap().1 == y - 1)
-            && r.branch_layouts.iter().any(|b| b.machine_rows.unwrap().0 == y + 1)
-    }).map(|e| e.entity_number).collect();
+    let arms: Vec<_> = broken
+        .entities
+        .iter()
+        .filter(|e| {
+            let y = e.position.y.floor() as i32;
+            e.name == options.inserter_name
+                && r.branch_layouts
+                    .iter()
+                    .any(|b| b.machine_rows.unwrap().1 == y - 1)
+                && r.branch_layouts
+                    .iter()
+                    .any(|b| b.machine_rows.unwrap().0 == y + 1)
+        })
+        .map(|e| e.entity_number)
+        .collect();
     assert!(arms.len() >= 28);
     broken.entities.retain(|e| e.entity_number != arms[0]);
     let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
@@ -1461,17 +982,26 @@ fn dense_offsets_keep_direct_transfers_together_and_tunnel_below_machines() {
     let bp = generate_configured("s15_", 1., |o| options = o.clone());
     let r = &bp.layout_report;
     let (x, y, right, bottom) = r.bounding_box;
-    assert!(r.dense && (right - x + 1) * (bottom - y + 1) <= 900);
-    let cables: Vec<_> = r.branch_layouts.iter().filter(|b| b.recipe == "copper-cable").collect();
+    assert!((right - x + 1) * (bottom - y + 1) <= 900);
+    let cables: Vec<_> = r
+        .branch_layouts
+        .iter()
+        .filter(|b| b.recipe == "copper-cable")
+        .collect();
     assert!(cables.iter().any(|b| b.x_start != cables[0].x_start));
     let spec = options.effective_belt_spec();
     // The two mouths of a vertical tunnel bracket an occupied machine span.
-    let mouths: Vec<_> = bp.blueprint.entities.iter().filter(|e| e.name == spec.underground_name)
-        .map(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32)).collect();
+    let mouths: Vec<_> = bp
+        .blueprint
+        .entities
+        .iter()
+        .filter(|e| e.name == spec.underground_name)
+        .map(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32))
+        .collect();
     assert!(cables.iter().any(|b| {
         let (top, bottom) = b.machine_rows.unwrap();
-        (b.x_start..=b.x_end).any(|x|
-            mouths.contains(&(x, top - 1)) && mouths.contains(&(x, bottom + 1)))
+        (b.x_start..=b.x_end)
+            .any(|x| mouths.contains(&(x, top - 1)) && mouths.contains(&(x, bottom + 1)))
     }));
     assert_eq!(bp.blueprint_string, generate_case("s15_").blueprint_string);
 }
@@ -1482,34 +1012,47 @@ fn dense_serial_routes_keep_intermediates_internal_and_share_only_disjoint_track
     for (slug, machines, ports, max_area) in [("d14_", 11, 3, 264), ("d19_", 4, 4, 108)] {
         let mut options = LayoutOptions::default();
         // Exercise the serial packer even if a free placement is smaller.
-        let bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(0));
+        let bp = generate_using(slug, 1., |o| options = o.clone(), Some(0));
         let r = &bp.layout_report;
         let (x, y, right, bottom) = r.bounding_box;
-        assert!(
-            r.dense && (right - x + 1) * (bottom - y + 1) <= max_area,
-            "{slug}"
-        );
+        assert!((right - x + 1) * (bottom - y + 1) <= max_area, "{slug}");
         assert_eq!(r.total_machines, machines, "{slug}");
         let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
-        assert!(budget.is_minimal() && budget.actual_belts == ports, "{slug} {budget:?}");
+        assert!(
+            budget.is_minimal() && budget.actual_belts == ports,
+            "{slug} {budget:?}"
+        );
         assert!(!budget.items.iter().any(|b| b.item == "iron-gear-wheel"));
         for pair in r.branch_layouts.windows(2) {
             assert_eq!(pair[0].machine_rows, pair[1].machine_rows);
             assert_eq!(pair[0].x_end + 1, pair[1].x_start);
         }
         if slug == "d14_" {
-            let lanes = r.production_ports(&bp.plan, 0).unwrap();
-            assert!(lanes.iter().any(|p| p.output && lanes.iter().any(|q| !q.output && p.y == q.y)));
+            let lanes = &r.item_ports;
+            assert!(
+                lanes
+                    .iter()
+                    .any(|p| p.output && lanes.iter().any(|q| !q.output && p.y == q.y))
+            );
             let mut broken = bp.blueprint.clone();
             let belt = options.effective_belt_spec().belt_name;
             // Cut only the local gear belt, leaving every external tile intact.
-            let local_y = broken.entities.iter().filter(|e| e.name == belt)
+            let local_y = broken
+                .entities
+                .iter()
+                .filter(|e| e.name == belt)
                 .map(|e| e.position.y.floor() as i32)
-                .find(|&v| !lanes.iter().any(|p| p.y == v)).unwrap();
+                .find(|&v| !lanes.iter().any(|p| p.y == v))
+                .unwrap();
             let before = broken.entities.len();
-            broken.entities.retain(|e| e.name != belt || e.position.y.floor() as i32 != local_y);
+            broken
+                .entities
+                .retain(|e| e.name != belt || e.position.y.floor() as i32 != local_y);
             assert!(broken.entities.len() < before);
-            assert!(!metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta).passed);
+            assert!(
+                !metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta)
+                    .passed
+            );
         }
     }
 }
@@ -1519,7 +1062,7 @@ fn dense_rounded_furnaces_do_not_take_the_last_assembler_share() {
     let bp = generate_case("d11_");
     let r = &bp.layout_report;
     let rows = &r.branch_layouts;
-    assert!(r.dense && rows.len() == 3);
+    assert!(rows.len() == 3);
     let furnace = rows.iter().find(|b| b.recipe == "steel-plate").unwrap();
     assert!(furnace.exact_machines < furnace.machine_count as f64);
     for b in rows.iter().filter(|b| b.recipe != "steel-plate") {
@@ -1534,13 +1077,17 @@ fn dense_full_side_uses_a_spare_drop_site_at_the_end_of_the_row() {
     let bp = generate_case("d16_");
     let r = &bp.layout_report;
     let (left, top, right, bottom) = r.bounding_box;
-    assert!(r.dense && (right - left + 1) * (bottom - top + 1) <= 198);
+    assert!((right - left + 1) * (bottom - top + 1) <= 198);
     let mut drops = 0;
-    let output = r.production_ports(&bp.plan, 0).unwrap().into_iter().find(|p| p.output).unwrap();
+    let output = r.item_ports.iter().find(|p| p.output).unwrap();
     assert!((output.rate - 60.).abs() < 1e-8);
     for e in &bp.blueprint.entities {
         if e.name.ends_with("inserter") && e.position.x >= (right - 2) as f64 {
-            let dy = if e.name == "long-handed-inserter" { 2 } else { 1 };
+            let dy = if e.name == "long-handed-inserter" {
+                2
+            } else {
+                1
+            };
             let y = e.position.y.floor() as i32;
             if e.direction == Some(Direction::North.as_u8()) && y + dy == output.y
                 || e.direction == Some(Direction::South.as_u8()) && y - dy == output.y
@@ -1556,157 +1103,9 @@ fn dense_full_side_uses_a_spare_drop_site_at_the_end_of_the_row() {
 fn dense_results_are_repeatable_and_respect_area_ordering() {
     for slug in ["d01_", "d03_", "d04_", "d05_"] {
         let bp = generate_case(slug);
-        assert!(bp.layout_report.dense, "{slug}");
-        let area = |bp: &metatorio_blueprint::GeneratedBlueprint| {
-            let (x,y,r,b) = bp.layout_report.bounding_box;
-            (r-x+1)*(b-y+1)
-        };
-        assert!(area(&bp) < area(&generate_with(slug, 1., |_| {}, true)));
+        let structured = generate_configured(slug, 1., |o| o.search.placement_trials = 0);
+        assert!(bp.layout_report.area() <= structured.layout_report.area());
         assert_eq!(bp.blueprint_string, generate_case(slug).blueprint_string);
-    }
-}
-
-#[test]
-fn full_belts_allow_local_transfers_and_repeated_lines_without_extra_machines() {
-    for (single, straight, lines, max_area) in [
-        (false, false, 2, 5500),
-        (true, false, 1, 6500),
-        (false, true, 1, 6500),
-    ] {
-        let bp = generate_with("s15_", 1., |o| {
-            o.single_bus = single;
-            o.keep_bus_straight = straight;
-        }, true);
-        let r = &bp.layout_report;
-        assert_eq!(bp.plan.bus_opt.lines.len().max(1), lines);
-        assert_eq!((r.total_machines, r.additional_machines), (42, 0));
-        let (x0, y0, x1, y1) = r.bounding_box;
-        assert!((x1 - x0 + 1) * (y1 - y0 + 1) <= max_area);
-        assert_eq!(
-            metatorio_blueprint::band_pressure(&bp.plan).split_transfers,
-            0
-        );
-        for index in 0..lines {
-            let ports = r.production_ports(&bp.plan, index).unwrap();
-            let rate = ports
-                .iter()
-                .filter(|p| p.output && p.resource == "electronic-circuit")
-                .map(|p| p.rate)
-                .sum::<f64>();
-            assert!((rate - 35. / lines as f64).abs() < 1e-7);
-        }
-    }
-    assert!(generate_case("s01_").plan.bus_opt.lines.is_empty());
-}
-
-#[test]
-fn large_regular_factories_reuse_the_template_beyond_the_subset_search_limit() {
-    let bp = generate_with("s15_", 10., |_| {}, true);
-    let layout = &bp.layout_report;
-    let (left, top, right, bottom) = layout.bounding_box;
-    let width = right - left + 1;
-    let height = bottom - top + 1;
-    assert_eq!(
-        (layout.total_machines, layout.additional_machines),
-        (420, 0)
-    );
-    assert!(layout.line_bounds.len() > 8);
-    assert!(width.max(height) < 520 && width * height < 56_000);
-    assert_eq!(
-        metatorio_blueprint::band_pressure(&bp.plan).split_transfers,
-        0
-    );
-    let mut ports = 0;
-    let mut circuits = 0.;
-    for i in 0..layout.line_bounds.len() {
-        for p in layout.production_ports(&bp.plan, i).unwrap() {
-            ports += 1;
-            if p.output {
-                assert_eq!(p.resource, "electronic-circuit");
-                circuits += p.rate;
-            }
-        }
-    }
-    // At most one additional connection per three unavoidable ports.
-    // 35 copper belts + 24 iron belts + 47 single-lane exports.
-    assert!(ports * 3 <= (35 + 24 + 47) * 4);
-    assert!((circuits - 350.).abs() < 1e-7);
-}
-
-#[test]
-fn repeated_lines_balance_each_physical_port_including_partial_exports() {
-    for (slug, count) in [("s19_", 2), ("s10_", 3)] {
-        let bp = generate_with(slug, 4., |_| {}, true);
-        let plan = &bp.plan;
-        let r = &bp.layout_report;
-        assert_eq!(plan.bus_opt.lines.len(), count, "{slug}");
-        let inlets = prefill::inlets(&bp).unwrap();
-        let mut expected = Vec::new();
-        for i in 0..count {
-            expected.extend(
-                r.production_ports(plan, i)
-                    .unwrap()
-                    .into_iter()
-                    .filter(|port| !port.fluid && !port.output)
-                    .map(|port| (port.x, port.y, port.resource)),
-            );
-        }
-        assert!(expected.len() >= count);
-        assert_eq!(
-            inlets
-                .iter()
-                .map(|p| (p.x, p.y, p.item.as_str()))
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert!(r.additional_machines * 9 <= r.total_machines);
-        for (index, line) in plan.bus_opt.lines.iter().enumerate() {
-            let ports = r.production_ports(plan, index).unwrap();
-            for (totals, output, fluid) in [
-                (&plan.external_items, false, false),
-                (&plan.external_fluids, false, true),
-                (&plan.target_outputs, true, false),
-            ] {
-                for (item, rate) in totals {
-                    let delivered = ports
-                        .iter()
-                        .filter(|p| p.resource == item && p.output == output && p.fluid == fluid)
-                        .map(|p| p.rate)
-                        .sum::<f64>();
-                    assert!(
-                        (delivered * count as f64 - rate).abs() < 1e-7,
-                        "{slug} {index} {item}"
-                    );
-                }
-            }
-            if slug == "s19_" {
-                let controls: Vec<_> = r
-                    .fluid_controls
-                    .iter()
-                    .filter(|c| line.branches.contains(&c.branch))
-                    .collect();
-                assert!(!controls.is_empty());
-                assert!(
-                    controls
-                        .iter()
-                        .all(|c| c.reserve_input && c.fluid == "heavy-oil")
-                );
-                // The internal row carries 8/s. Four go into frames,
-                // leaving only 4/s for this particular outlet.
-                let produced = plan.branches[line.branches.clone()]
-                    .iter()
-                    .flat_map(|b| &b.item_outputs)
-                    .filter(|(key, _)| key == "battery")
-                    .map(|(_, v)| v)
-                    .sum::<f64>();
-                assert!((produced - 8.).abs() < 1e-7);
-                assert!(
-                    ports
-                        .iter()
-                        .any(|p| p.output && p.resource == "battery" && (p.rate - 4.).abs() < 1e-7)
-                );
-            }
-        }
     }
 }
 
@@ -1715,7 +1114,7 @@ fn blue_science_keeps_both_fluid_feeds_with_substations() {
     // An early substation between the gas and water rows used to
     // displace two water pipes at each booster. Every sulfur plant
     // was unreachable, even after the compactor moved the substation.
-    let bp = generate_configured("s23_", 6., |o| o.single_bus = true);
+    let bp = generate_scaled("s23_", 6.);
     assert!(bp.blueprint.entities.iter().any(|e| e.name == "substation"));
     assert!(bp.plan.branches.iter().any(|b| b.recipe == "sulfur"));
     assert!(
@@ -1764,33 +1163,14 @@ fn export_uses_the_reduced_grid_and_checks_the_last_connection() {
 }
 
 #[test]
-fn substations_fit_inside_the_blue_science_equipment_bounds() {
-    let mut options = LayoutOptions::default();
-    let bp = generate_with("s23_", 1., |opt| options = opt.clone(), true);
-    assert_eq!(options.pole_name, "substation");
-    let (x, y, right, bottom) = bp.layout_report.bounding_box;
-    // The assembly rows and pipe spurs fit in 29 rows. An overhanging
-    // substation used to make an extra row across the whole panel.
-    assert!(
-        right - x < 159 && bottom - y < 29,
-        "{:?}",
-        bp.layout_report.bounding_box
-    );
-    assert_eq!(bp.verification.power_grid_components, 1);
-    assert!(bp.verification.unpowered_entities.is_empty());
-    let decoded = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
-    assert_eq!(decoded, bp.blueprint);
-}
-
-#[test]
 fn dense_equipment_includes_the_substations_and_output_control() {
     for slug in ["s22_", "s23_"] {
         let mut options = LayoutOptions::default();
-        let bp = generate_using(slug, 1., |opt| options = opt.clone(), false, Some(440));
+        let bp = generate_using(slug, 1., |opt| options = opt.clone(), Some(440));
         let r = &bp.layout_report;
         let (left, top, right, bottom) = r.bounding_box;
         assert!(
-            r.dense && (right - left + 1) * (bottom - top + 1) <= 159 * 29,
+            (right - left + 1) * (bottom - top + 1) <= 159 * 29,
             "{slug} {:?}",
             r.bounding_box
         );
@@ -1872,78 +1252,6 @@ fn sandbox_loaders_and_filters_are_part_of_the_verified_path() {
         .unwrap();
     filter["filters"][0]["quality"] = serde_json::json!("rare");
     rejected(&bad);
-}
-
-#[test]
-fn stacked_inlet_clears_the_fold_and_is_verified_after_attachment() {
-    let (store, ports) = data();
-    let mut options = LayoutOptions::default();
-    let mut bp = generate_with(
-        "s06b_",
-        2.,
-        |o| {
-            o.include_sandbox_io = true;
-            o.include_port_labels = true;
-            options = o.clone();
-        },
-        true,
-    );
-    let start = bp
-        .layout_report
-        .bus_item_lanes
-        .iter()
-        .find(|lane| lane.item == "scrap" && lane.x_start == 0)
-        .unwrap()
-        .path[0];
-    let inlets = prefill::inlets(&bp).unwrap();
-    // Several stack inserters supply each belt. Only the actual production
-    // tile on each belt should be probed when the machine hold is active.
-    assert_eq!(
-        inlets
-            .iter()
-            .filter(|p| p.item == "scrap" && (p.x, p.y) == start)
-            .count(),
-        1
-    );
-    let scrap = bp
-        .plan
-        .external_items
-        .iter_mut()
-        .find(|(k, _)| k == "scrap")
-        .unwrap();
-    let flow = scrap.1;
-    scrap.1 *= 2.;
-    assert!(prefill::inlets(&bp).is_err());
-    bp.plan
-        .external_items
-        .iter_mut()
-        .find(|(k, _)| k == "scrap")
-        .unwrap()
-        .1 = flow;
-    // Break just the feeder. A clean-only check would still see a valid input.
-    let tile = (start.0 - 1, start.1);
-    let before = bp.blueprint.entities.len();
-    bp.blueprint
-        .entities
-        .retain(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32) != tile);
-    assert_eq!(before, bp.blueprint.entities.len() + 1);
-    let broken = metatorio_blueprint::verify_generated(
-        &bp.blueprint,
-        &options,
-        &bp.plan,
-        &bp.layout_report,
-        store,
-        ports,
-    );
-    assert!(!broken.passed);
-    assert!(
-        broken
-            .item_transport_errors
-            .iter()
-            .any(|error| error.contains("sandbox feed for scrap")),
-        "{:?}",
-        broken.item_transport_errors
-    );
 }
 
 #[test]
@@ -2104,10 +1412,7 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
         let bp = generate_case(prefix);
         let report = &bp.layout_report;
         let (l, t, r, b) = report.bounding_box;
-        assert!(
-            report.dense && (r - l + 1) * (b - t + 1) < limit,
-            "{prefix}"
-        );
+        assert!((r - l + 1) * (b - t + 1) < limit, "{prefix}");
         let (_, taps) = recycler_collectors(&bp, true);
         assert_eq!(
             taps.into_keys().collect::<Vec<_>>(),
@@ -2119,7 +1424,7 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
             ],
             "{prefix}"
         );
-        let ports = report.production_ports(&bp.plan, 0).unwrap();
+        let ports = &report.item_ports;
         assert_eq!(
             ports
                 .iter()
@@ -2128,10 +1433,10 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
             feeds
         );
         assert_eq!(
-            ports
+            report
+                .fluid_ports
                 .iter()
-                .filter(|p| p.fluid)
-                .map(|p| p.resource)
+                .map(|p| p.resource.as_str())
                 .collect::<Vec<_>>(),
             ["heavy-oil"]
         );
@@ -2158,7 +1463,6 @@ fn dense_scrap_factories_route_the_full_chain_including_relief_and_internal_flui
                 .count(),
             1
         );
-        assert!(bp.plan.bus_opt.segment_flows.is_empty());
         assert!(report.unmetered_inputs.is_empty());
         for item in ["holmium-plate", "superconductor", "supercapacitor"] {
             let meter = report
@@ -2220,7 +1524,7 @@ fn demand_with_trials(
         trials,
     )
     .unwrap();
-    assert!(bp.layout_report.dense && bp.verification.passed, "{slug}");
+    assert!(bp.verification.passed, "{slug}");
     (bp, options)
 }
 
@@ -2421,14 +1725,14 @@ fn mixed_target_rations_its_consumer_without_stopping_the_collector() {
         .find(|e| e.entity_number == gate)
         .unwrap();
     let lane = report
-        .bus_item_lanes
+        .item_ports
         .iter()
-        .find(|l| l.item == key)
+        .find(|l| l.resource == key)
         .unwrap();
-    assert!((lane.rate_per_sec - 0.06).abs() < 1e-8);
+    assert!((lane.rate - 0.06).abs() < 1e-8);
     assert_ne!(
         (e.position.x.floor() as i32, e.position.y.floor() as i32),
-        lane.path[0]
+        lane.tile()
     );
     let mut flipped = bp.blueprint.clone();
     let priority = flipped
@@ -2584,9 +1888,9 @@ fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
         assert!(!verify(&broken).invalid_wires.is_empty(), "{slug}");
 
         let lane = report
-            .bus_item_lanes
+            .item_ports
             .iter()
-            .find(|l| l.item == item && !l.is_overflow)
+            .find(|l| l.resource == item && !l.relief())
             .unwrap();
         let gate = original
             .entities
@@ -2599,20 +1903,18 @@ fn dense_shared_supplies_pace_the_export_or_the_recovery_feed() {
         );
         if slug == "vk26_water" {
             // Both products need pipe. Pace the lighter consumer at its outlet.
-            assert_eq!(tile, lane.path[0]);
-            assert!((clock.rate_per_sec - lane.rate_per_sec).abs() < 1e-8);
+            assert_eq!(tile, lane.tile());
+            assert!((clock.rate_per_sec - lane.rate).abs() < 1e-8);
         } else {
             // The target itself is also an ingredient. Keep the export open
             // and pace only the internal share after the sorting splitter.
-            assert!((lane.rate_per_sec - 0.06).abs() < 1e-8);
+            assert!((lane.rate - 0.06).abs() < 1e-8);
             assert_eq!(gate.direction, Some(Direction::South.as_u8()));
             assert_eq!(tile.1, lane.y + 2);
             let outlet = original
                 .entities
                 .iter()
-                .find(|e| {
-                    (e.position.x.floor() as i32, e.position.y.floor() as i32) == lane.path[0]
-                })
+                .find(|e| (e.position.x.floor() as i32, e.position.y.floor() as i32) == lane.tile())
                 .unwrap();
             assert!(outlet.control_behavior.is_none());
             let mut reversed = original.clone();
@@ -2688,15 +1990,15 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
     let (store, ports) = data();
     let mut options = LayoutOptions::default();
     let mut bp = generate_configured("s06_", 1., |o| options = o.clone());
-    assert!(bp.layout_report.dense);
+
     let lane = bp
         .layout_report
-        .bus_item_lanes
+        .item_ports
         .iter()
-        .find(|lane| lane.item == "copper-plate" && lane.is_overflow)
+        .find(|lane| lane.resource == "copper-plate" && lane.relief())
         .unwrap();
     use metatorio_blueprint::schema::Direction;
-    assert_eq!(Direction::from_u8(lane.direction), Some(Direction::North));
+    assert_eq!(Some(lane.travel()), Some(Direction::North));
     let tap = bp
         .blueprint
         .entities
@@ -2705,7 +2007,7 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
             e.filter.is_none()
                 && e.output_priority.as_deref() == Some("right")
                 && e.direction == Some(Direction::East.as_u8())
-                && e.position.x.floor() as i32 == lane.x_start - 2
+                && e.position.x.floor() as i32 == lane.x - 2
         })
         .unwrap();
     tap.output_priority = Some("left".into());
@@ -2718,26 +2020,6 @@ fn dense_relief_cannot_steal_copper_from_the_last_internal_consumer() {
         ports,
     );
     assert!(!check.passed);
-}
-
-#[test]
-fn recovery_does_not_prime_a_factory_length_light_oil_pipe() {
-    let bp = generate_with("s06_", 1., |_| {}, true);
-    let pos = |name: &str| {
-        bp.plan
-            .branches
-            .iter()
-            .position(|b| b.recipe == name)
-            .unwrap()
-    };
-    assert_eq!(pos("heavy-oil-cracking") + 1, pos("superconductor"));
-    let lane = bp
-        .layout_report
-        .bus_fluid_lanes
-        .iter()
-        .find(|l| l.fluid == "light-oil")
-        .unwrap();
-    assert!(lane.x_start.abs_diff(lane.x_end) <= 2);
 }
 
 #[test]
@@ -2767,19 +2049,17 @@ fn cracking_uses_the_right_pipe_and_rejects_a_damaged_control() {
     };
     let original = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
     assert!(verify(&original).passed);
-    if bp.layout_report.dense {
-        let mut incomplete = bp.layout_report.clone();
-        incomplete.fluid_controls.pop();
-        let result = metatorio_blueprint::verify_generated(
-            &original,
-            &options,
-            &bp.plan,
-            &incomplete,
-            store,
-            ports,
-        );
-        assert!(!result.invalid_wires.is_empty());
-    }
+    let mut incomplete = bp.layout_report.clone();
+    incomplete.fluid_controls.pop();
+    let result = metatorio_blueprint::verify_generated(
+        &original,
+        &options,
+        &bp.plan,
+        &incomplete,
+        store,
+        ports,
+    );
+    assert!(!result.invalid_wires.is_empty());
     let c = &controls[0];
     assert!(c.reserve_input && c.fluid == "heavy-oil" && c.limit > 0 && c.limit < 100);
     let mut broken = original.clone();
@@ -2805,617 +2085,6 @@ fn cracking_uses_the_right_pipe_and_rejects_a_damaged_control() {
 }
 
 #[test]
-fn terminal_clock_uses_the_actual_lane_and_requires_both_feedback_wires() {
-    let (store, ports) = data();
-    let cfg = build_scenarios()
-        .into_iter()
-        .find(|s| s.slug.starts_with("s06b_"))
-        .unwrap();
-    let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
-    let bp = generate_with("s06b_", 1., |_| {}, true);
-    let clock = bp.layout_report.paced_output.as_ref().unwrap();
-    let recovery = bp.plan.recovery_inputs(ports);
-    assert_eq!(recovery.len(), 1);
-    let cost = &recovery[0];
-    assert_eq!(cost.item, "scrap");
-    assert_eq!(cost.planned_per_sec, bp.plan.external_items[0].1);
-    assert!(cost.planned_per_sec < cost.installed_per_sec);
-    // Installed recyclers handle 2.5 scrap/s each. Output pacing
-    // neither grants free scrap nor changes the planned input budget.
-    let machines: usize = bp
-        .plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "scrap-recycling")
-        .map(|b| b.machine_count)
-        .sum();
-    assert!((cost.installed_per_sec - 2.5 * machines as f64).abs() < 1e-7);
-    let mut mixed = bp.plan.clone();
-    mixed
-        .branches
-        .last_mut()
-        .unwrap()
-        .item_outputs
-        .push((cost.item.clone(), 1.));
-    assert!(mixed.recovery_inputs(ports).is_empty());
-    // Four layers are allowed on the bus. Low-rate output still
-    // comes off ordinary, unstacked inserters on one side.
-    assert_eq!(options.belt_stack_size, 4);
-    assert_eq!((clock.open_ticks, clock.cycle_ticks), (2, 60));
-    assert_eq!(clock.rate_per_sec, 1.);
-    let verify = |test: &metatorio_blueprint::Blueprint| {
-        metatorio_blueprint::verify_generated(
-            test,
-            &options,
-            &bp.plan,
-            &bp.layout_report,
-            store,
-            ports,
-        )
-    };
-    let original = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
-    assert!(verify(&original).passed);
-    let mut damaged = original.clone();
-    damaged
-        .wires
-        .retain(|w| w[0] != clock.increment || w[2] != clock.remainder);
-    assert!(!verify(&damaged).invalid_wires.is_empty());
-    let mut short = original.clone();
-    short.wires.push([clock.increment, 1, clock.remainder, 1]);
-    assert!(!verify(&short).invalid_wires.is_empty());
-    let mut wrong = original;
-    let modulus = wrong
-        .entities
-        .iter_mut()
-        .find(|e| e.entity_number == clock.remainder)
-        .unwrap();
-    modulus.control_behavior.as_mut().unwrap()["arithmetic_conditions"]["second_constant"] =
-        serde_json::json!(31);
-    assert!(!verify(&wrong).invalid_wires.is_empty());
-    // The pipe signal network must remain independent of the clock.
-    let limit = bp.layout_report.fluid_controls.first().unwrap();
-    assert!(!limit.reserve_input && limit.fluid == "light-oil");
-    let mut crossed = bp.blueprint.clone();
-    crossed.wires.push([limit.gate, 1, clock.increment, 1]);
-    assert!(!verify(&crossed).invalid_wires.is_empty());
-    let unrestricted = generate_with("s06b_", 1., |o| o.pace_recovery = false, true);
-    assert!(unrestricted.layout_report.paced_output.is_none());
-    assert_eq!(unrestricted.plan.recovery_inputs(ports), recovery);
-    assert_eq!(bp.plan.target_outputs, unrestricted.plan.target_outputs);
-    assert_eq!(bp.plan.external_items, unrestricted.plan.external_items);
-    assert_eq!(
-        bp.layout_report.bounding_box,
-        unrestricted.layout_report.bounding_box
-    );
-    assert_eq!(
-        bp.layout_report.total_machines,
-        unrestricted.layout_report.total_machines
-    );
-    assert!(
-        !unrestricted
-            .blueprint
-            .entities
-            .iter()
-            .any(|e| e.name == "arithmetic-combinator")
-    );
-}
-
-#[test]
-fn intermediate_buffer_controls_the_hand_so_the_belt_can_empty() {
-    let bp = generate_with("s06_", 0.5, |_| {}, true);
-    let layout = &bp.layout_report;
-    assert!(layout.unmetered_inputs.is_empty());
-    for item in ["holmium-plate", "superconductor", "supercapacitor"] {
-        assert!(
-            layout
-                .metered_inputs
-                .iter()
-                .any(|m| m.item == item && m.output_arm.is_some()),
-            "{item}"
-        );
-    }
-    let meters: Vec<_> = layout
-        .metered_inputs
-        .iter()
-        .filter(|m| m.item == "supercapacitor")
-        .collect();
-    let installed = bp
-        .plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "supercapacitor")
-        .map(|b| b.machine_count)
-        .sum::<usize>();
-    assert!(installed > 0 && meters.len() >= installed);
-    let entity = |id| {
-        bp.blueprint
-            .entities
-            .iter()
-            .find(|e| e.entity_number == id)
-            .unwrap()
-    };
-    for m in meters {
-        let arm = entity(m.gate);
-        assert_eq!(m.output_arm.as_ref(), Some(&arm.name));
-        assert!(arm.name.ends_with("inserter") && m.readers.len() == 1);
-        let reader = entity(m.readers[0]);
-        assert_ne!(
-            reader.control_behavior.as_ref().unwrap()["circuit_enabled"],
-            true
-        );
-        assert_eq!(
-            reader.control_behavior.as_ref().unwrap()["circuit_contents_read_mode"],
-            2
-        );
-        assert!(bp.blueprint.wires.contains(&[m.gate, 1, m.readers[0], 1]));
-    }
-}
-
-#[test]
-fn parallel_processing_units_preserve_the_solved_demand() {
-    let bp = generate_with("s20_", 1., |_| {}, true);
-    assert_eq!(
-        metatorio_blueprint::band_pressure(&bp.plan).reverse_tracks,
-        0
-    );
-    // Filling a molten metal line can monopolize calcite for minutes.
-    let calcite = bp
-        .layout_report
-        .bus_item_lanes
-        .iter()
-        .find(|l| l.item == "calcite")
-        .unwrap();
-    // Checkpoints mark belt spans. A fork takes two adjacent rows
-    // and is not necessarily one of the checkpoint entities.
-    let forks = bp
-        .blueprint
-        .entities
-        .iter()
-        .filter(|e| {
-            e.name.ends_with("splitter")
-                && e.direction == Some(4)
-                && (calcite.x_start..calcite.x_end).contains(&(e.position.x.floor() as i32))
-                && (e.position.y - f64::from(calcite.y) - 0.5).abs() <= 0.5
-        })
-        .collect::<Vec<_>>();
-    assert!(!forks.is_empty() && forks.iter().all(|e| e.output_priority.is_none()));
-    let units = bp
-        .plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "processing-unit")
-        .collect::<Vec<_>>();
-    assert_eq!(units.iter().map(|b| b.machine_count).sum::<usize>(), 25);
-    assert!((units.iter().map(|b| b.exact_machines).sum::<f64>() - 25.).abs() < 1e-7);
-    assert!(
-        units
-            .iter()
-            .all(|b| b.exact_machines <= b.machine_count as f64 + 1e-7)
-    );
-    assert!(
-        (units
-            .iter()
-            .flat_map(|b| &b.item_outputs)
-            .filter(|(k, _)| k == "processing-unit")
-            .map(|(_, rate)| *rate)
-            .sum::<f64>()
-            - 8.)
-            .abs()
-            < 1e-7
-    );
-    let r = &bp.layout_report;
-    let (x, y, xx, yy) = r.bounding_box;
-    // Double rows were unsafe on the shared cable trunk. They are
-    // valid when the whole cable segment is dedicated to these rows.
-    let mut shared = false;
-    for (branch, layout) in bp.plan.branches.iter().zip(&r.branch_layouts) {
-        if branch.recipe != "advanced-circuit" || !layout.is_double_row {
-            continue;
-        }
-        shared = true;
-        let tracks: Vec<_> = bp
-            .plan
-            .bus_opt
-            .item_tracks
-            .iter()
-            .filter(|t| {
-                t.resource == "copper-cable" && (t.start_cut..t.end_cut).contains(&branch.index)
-            })
-            .collect();
-        assert_eq!(tracks.len(), 1);
-        let t = tracks[0];
-        let mut demand = 0.;
-        for consumer in &bp.plan.branches[t.start_cut..t.end_cut] {
-            for (key, rate) in &consumer.item_inputs {
-                if key == "copper-cable" {
-                    assert_eq!(consumer.recipe, "advanced-circuit");
-                    demand += rate;
-                }
-            }
-        }
-        assert!((t.rate_per_sec - demand).abs() < 1e-7);
-    }
-    if shared {
-        assert_eq!(
-            metatorio_blueprint::band_pressure(&bp.plan).split_transfers,
-            0
-        );
-    }
-    assert!(r.height_splits > 0);
-    assert!((xx - x + 1) * (yy - y + 1) < 30_000);
-}
-
-#[test]
-fn saturated_parallel_rows_do_not_round_each_tap_up_independently() {
-    let bp = generate_with("s20_", 2., |_| {}, true);
-    let units: Vec<_> = bp
-        .plan
-        .branches
-        .iter()
-        .filter(|b| b.recipe == "processing-unit")
-        .collect();
-    assert_eq!(units.iter().map(|b| b.machine_count).sum::<usize>(), 50);
-    assert!((units.iter().map(|b| b.exact_machines).sum::<f64>() - 50.).abs() < 1e-7);
-    assert!(
-        units
-            .iter()
-            .all(|b| b.machine_count as f64 + 1e-7 >= b.exact_machines)
-    );
-    assert!(
-        (units
-            .iter()
-            .flat_map(|b| &b.item_outputs)
-            .filter(|(k, _)| k == "processing-unit")
-            .map(|(_, r)| *r)
-            .sum::<f64>()
-            - 16.)
-            .abs()
-            < 1e-7
-    );
-    assert_eq!(
-        metatorio_blueprint::band_pressure(&bp.plan).split_transfers,
-        0
-    );
-    assert!(bp.layout_report.unmetered_inputs.is_empty());
-}
-
-#[test]
-fn distributed_intermediates_stop_exactly_at_their_last_user() {
-    let bp = generate_with("s20_", 1.5, |_| {}, true);
-    let plan = &bp.plan;
-    let pressure = metatorio_blueprint::band_pressure(plan);
-    assert_eq!((pressure.reverse_tracks, pressure.split_transfers), (0, 0));
-    let bus = &plan.bus_opt;
-    assert_eq!(
-        bus.allocation,
-        metatorio_blueprint::bus_opt::Allocation::Local
-    );
-    for key in ["copper-cable", "electronic-circuit", "iron-plate"] {
-        let cuts = &bus
-            .segment_flows
-            .iter()
-            .find(|f| f.resource == key)
-            .unwrap()
-            .cut_net_flows;
-        let tracks: Vec<_> = bus
-            .item_tracks
-            .iter()
-            .filter(|t| t.resource == key)
-            .collect();
-        assert!(tracks.len() >= 2, "{key}");
-        for t in &tracks {
-            assert!(t.start_cut < t.end_cut);
-            assert!(cuts[t.start_cut].abs() < 1e-7 && cuts[t.end_cut].abs() < 1e-7);
-            assert!(
-                cuts[t.start_cut + 1..t.end_cut]
-                    .iter()
-                    .all(|&r| r > 0. && r <= t.rate_per_sec + 1e-7)
-            );
-        }
-        for (i, &rate) in cuts.iter().enumerate() {
-            let live = tracks
-                .iter()
-                .filter(|t| t.start_cut < i && i < t.end_cut)
-                .count();
-            assert_eq!(live, usize::from(rate > 1e-7), "{key} at {i}");
-        }
-    }
-    let (x, y, xx, yy) = bp.layout_report.bounding_box;
-    assert!((xx - x + 1) * (yy - y + 1) < 44_200);
-}
-
-#[test]
-fn bus_copies_have_separate_ports_and_meters_and_conserve_the_global_budget() {
-    use std::collections::BTreeSet;
-    let bp = generate_with("s24_", 1.5, |_| {}, true);
-    let plan = &bp.plan;
-    let layout = &bp.layout_report;
-    let lines = &plan.bus_opt.lines;
-    assert_eq!(lines.len(), 4);
-    assert_eq!(layout.line_bounds.len(), lines.len());
-    let mut due = BTreeMap::new();
-    for (output, fluid, flows) in [
-        (false, false, &plan.external_items),
-        (false, true, &plan.external_fluids),
-        (true, false, &plan.target_outputs),
-    ] {
-        for (name, r) in flows {
-            due.insert((output, fluid, name.as_str()), *r);
-        }
-    }
-    let mut positions = BTreeSet::new();
-    let mut start = 0;
-    let mut with_eggs = 0;
-    for (index, line) in lines.iter().enumerate() {
-        assert_eq!(line.branches.start, start);
-        start = line.branches.end;
-        assert_eq!(line.targets.len(), 1);
-        assert!((line.targets[0].1 - 0.375).abs() < 1e-7);
-        let ports = layout.production_ports(plan, index).unwrap();
-        assert!(!ports.is_empty());
-        for p in ports {
-            assert!(p.rate > 0. && positions.insert((p.x, p.y)));
-            *due.get_mut(&(p.output, p.fluid, p.resource)).unwrap() -= p.rate;
-        }
-        let (left, top, right, bottom) = layout.line_bounds[index];
-        let has_eggs = line
-            .external_items
-            .iter()
-            .any(|(name, _)| name == "biter-egg");
-        with_eggs += usize::from(has_eggs);
-        let mut gates = 0;
-        for m in &layout.metered_inputs {
-            let inside = |id| {
-                let e = bp
-                    .blueprint
-                    .entities
-                    .iter()
-                    .find(|e| e.entity_number == id)
-                    .unwrap();
-                (left..=right).contains(&(e.position.x.floor() as i32))
-                    && (top..=bottom).contains(&(e.position.y.floor() as i32))
-            };
-            if m.item == "biter-egg" && inside(m.gate) {
-                gates += 1;
-                assert!(!m.readers.is_empty() && m.readers.iter().all(|&id| inside(id)));
-                for reader in &m.readers {
-                    if let Some(&owner) = layout.mixed_input_branches.get(reader) {
-                        assert!(line.branches.contains(&owner));
-                        assert_eq!(plan.branches[owner].recipe, "productivity-module-3");
-                        // The eighth machine takes only half a full share.
-                        // The old 34 eggs hatched at the last pickup.
-                        assert!(layout.circulating_inputs.contains(reader));
-                        assert_eq!(m.limit, 16);
-                    }
-                }
-            }
-        }
-        assert_eq!(gates, if has_eggs { 2 } else { 0 });
-    }
-    assert_eq!(with_eggs, 2);
-    assert_eq!(layout.circulating_inputs.len(), with_eggs);
-    assert_eq!(
-        layout
-            .metered_inputs
-            .iter()
-            .filter(|m| m.item == "biter-egg"
-                && m.readers
-                    .iter()
-                    .any(|id| layout.mixed_input_branches.contains_key(id)))
-            .count(),
-        2
-    );
-    assert_eq!(start, plan.branches.len());
-    assert!(due.values().all(|v| v.abs() < 1e-7), "{due:?}");
-    let (x, y, xx, yy) = layout.bounding_box;
-    assert!((xx - x + 1) * (yy - y + 1) < 75_000);
-}
-
-#[test]
-fn imported_eggs_have_an_entry_gate_and_a_mixed_lane_gate() {
-    let bp = generate_with("s24_", 1., |_| {}, true);
-    assert!(bp.layout_report.unmetered_inputs.is_empty());
-    let meters = &bp.layout_report.metered_inputs;
-    assert_eq!(meters.len(), 2);
-    let loops = &bp.layout_report.circulating_inputs;
-    assert_eq!(loops.len(), 1);
-    assert!(meters.iter().any(|m| &m.readers == loops && m.limit == 16));
-    let inlet = meters.iter().find(|m| &m.readers != loops).unwrap();
-    let rate = bp
-        .plan
-        .external_items
-        .iter()
-        .find(|(key, _)| key == "biter-egg")
-        .unwrap()
-        .1;
-    // Two tiles of transit plus at least 30 seconds' replenishment.
-    // Only the mixed lane gets the smaller limit for recirculation.
-    assert!(f64::from(inlet.limit) >= 16. + 30. * rate);
-    assert!(f64::from(inlet.limit) < 450. * rate);
-    assert_ne!(meters[0].gate, meters[1].gate);
-    assert!(
-        meters
-            .iter()
-            .all(|m| m.item == "biter-egg" && m.limit > 0 && m.readers.len() == 1)
-    );
-    assert!(bp.plan.overflow_items.iter().all(|(_, rate)| *rate > 0.));
-    // At 1x the two sets of plate-consuming columns are identical. No tap
-    // may take part of its supply from each of two independent sources.
-    for item in ["iron-plate", "copper-plate"] {
-        let taps: Vec<_> = bp
-            .plan
-            .branches
-            .iter()
-            .flat_map(|b| &b.item_inputs)
-            .filter(|(key, _)| key == item)
-            .map(|(_, rate)| *rate)
-            .collect();
-        assert!(taps.len() > 2 && taps.iter().all(|r| (r - taps[0]).abs() < 1e-8));
-        let lanes: Vec<_> = bp
-            .layout_report
-            .bus_item_lanes
-            .iter()
-            .filter(|lane| lane.item == item)
-            .map(|lane| lane.rate_per_sec)
-            .collect();
-        assert!(
-            lanes.len() > 2
-                && lanes.iter().all(|&r| {
-                    let count = r / taps[0];
-                    count >= 1. - 1e-8 && (count - count.round()).abs() < 1e-8 && r <= 60. + 1e-8
-                }),
-            "{item}: {lanes:?}"
-        );
-        assert!((taps.iter().sum::<f64>() - lanes.iter().sum::<f64>()).abs() < 1e-7);
-    }
-    let smaller = generate_with("s24_", 0.5, |_| {}, true);
-    let mut limits: Vec<_> = smaller
-        .layout_report
-        .metered_inputs
-        .iter()
-        .filter(|m| m.item == "biter-egg")
-        .map(|m| m.limit)
-        .collect();
-    limits.sort_unstable();
-    assert_eq!(limits.len(), 2);
-    assert!(limits[0] == 16 && limits[1] >= 22, "{limits:?}");
-    assert!(
-        limits[1] < 75,
-        "an import should not sit for a quarter of its shelf life"
-    );
-}
-
-#[test]
-fn every_egg_return_needs_both_belt_lanes_even_after_shifting_the_merge() {
-    let (store, ports) = data();
-    // At 0.625x the feed turns directly before the crossing. The merge
-    // and its reader have to move together, before any of the pickups.
-    for scale in [1., 0.625] {
-        let mut opts = LayoutOptions::default();
-        let mut bp = generate_with("s24_", scale, |o| opts = o.clone(), true);
-        let r = &bp.layout_report;
-        assert_eq!(r.circulating_inputs.len(), 1);
-        let id = r.circulating_inputs[0];
-        assert!(
-            r.metered_inputs
-                .iter()
-                .any(|m| m.item == "biter-egg" && m.readers == [id] && m.limit == 16)
-        );
-        let es = &mut bp.blueprint.entities;
-        let merge = es.iter().find(|e| e.entity_number == id).unwrap();
-        let (dx, dy) =
-            metatorio_blueprint::schema::Direction::from_u8(merge.direction.unwrap_or(0))
-                .unwrap()
-                .delta();
-        let x = merge.position.x - f64::from(dx);
-        let y = merge.position.y - f64::from(dy);
-        let back = es
-            .iter()
-            .position(|e| e.position.x == x && e.position.y == y)
-            .unwrap();
-        let removed = es.remove(back);
-        assert_eq!(removed.name, opts.effective_belt_spec().belt_name);
-        let broken =
-            metatorio_blueprint::verify_generated(&bp.blueprint, &opts, &bp.plan, r, store, ports);
-        assert!(!broken.passed);
-        assert!(
-            broken
-                .item_transport_errors
-                .iter()
-                .any(|s| s.contains("回流带未闭合")),
-            "{broken:?}"
-        );
-    }
-}
-
-#[test]
-fn bus_busy_targets_can_use_three_independent_copies_to_avoid_cross_feeds() {
-    let bp = generate_with("s24_", 1.75, |_| {}, true);
-    let r = &bp.layout_report;
-    let lines = &bp.plan.bus_opt.lines;
-    assert_eq!(lines.len(), 6);
-    assert_eq!(r.circulating_inputs.len(), 3);
-    let mut totals = BTreeMap::new();
-    for line in lines {
-        assert_eq!(line.targets.len(), 1);
-        let (name, rate) = &line.targets[0];
-        assert!((*rate - 0.875 / 3.).abs() < 1e-8);
-        *totals.entry(name).or_insert(0.) += *rate;
-    }
-    for (name, rate) in &bp.plan.target_outputs {
-        assert!((totals[name] - rate).abs() < 1e-8);
-    }
-    let p = metatorio_blueprint::band_pressure(&bp.plan);
-    assert_eq!((p.reverse_tracks, p.split_transfers), (0, 0));
-    let (l, t, x, y) = r.bounding_box;
-    assert!((x - l + 1) * (y - t + 1) < 85_000 && r.total_machines < 630);
-}
-
-#[test]
-fn a_full_intermediate_lane_keeps_feeding_the_robot_frame_machines() {
-    // The rounded processing-unit column alone can draw more green
-    // circuits than the single feed has to spare. Unconditional priority
-    // drains the buffer at the far end long after the warm-up.
-    let bp = generate_with("s25_", 1., |_| {}, true);
-    let line = bp
-        .plan
-        .bus_opt
-        .lines
-        .iter()
-        .find(|line| {
-            line.targets
-                .iter()
-                .any(|(item, _)| item == "utility-science-pack")
-        })
-        .unwrap();
-    let column = |recipe: &str| {
-        line.branches
-            .clone()
-            .find(|&j| bp.plan.branches[j].recipe == recipe)
-            .unwrap()
-    };
-    let items = intermediates::watched(&bp.plan, &data().1);
-    for item in [
-        "electronic-circuit",
-        "processing-unit",
-        "flying-robot-frame",
-    ] {
-        assert!(items.contains(&format!("{item}@normal")));
-    }
-    for item in ["copper-ore", "utility-science-pack"] {
-        assert!(!items.contains(&format!("{item}@normal")));
-    }
-    let chips = column("processing-unit");
-    let frames = column("flying-robot-frame");
-    assert!(chips < frames);
-    let layout = &bp.layout_report;
-    let col = &layout.branch_layouts[chips];
-    let taps: Vec<_> = bp
-        .blueprint
-        .entities
-        .iter()
-        .filter(|e| {
-            let x = e.position.x.floor() as i32;
-            e.name.ends_with("splitter")
-                && e.direction == Some(4)
-                && (col.x_start..col.x_end).contains(&x)
-                && layout.bus_item_lanes.iter().any(|lane| {
-                    lane.item == "electronic-circuit"
-                        // The reported path lists bends and endpoints, not every tile.
-                        && lane.path.windows(2).any(|segment| {
-                            let ((start, y), (end, next_y)) = (segment[0], segment[1]);
-                            y == next_y
-                                && (start..=end).contains(&x)
-                                && (e.position.y - f64::from(y) - 0.5).abs() <= 0.5
-                        })
-                })
-        })
-        .collect();
-    assert_eq!(taps.len(), 1, "expected one eastbound green circuit tap");
-    assert!(taps[0].output_priority.is_none());
-}
-
-#[test]
 fn scaling_preserves_the_input_boundary_and_all_target_proportions() {
     for config in build_scenarios() {
         let before = config.targets.clone();
@@ -3435,7 +2104,6 @@ fn test_case() -> ScenarioMetrics {
     ScenarioMetrics {
         slug: "test".into(),
         planet: "nauvis".into(),
-        production_lines: 1,
         static_verify_passed: true,
         ..Default::default()
     }
@@ -3736,10 +2404,10 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
         ("h07_", 27, 260678),
     ] {
         let mut options = LayoutOptions::default();
-        let mut bp = generate_using(slug, 1., |o| options = o.clone(), false, Some(1));
+        let mut bp = generate_using(slug, 1., |o| options = o.clone(), Some(1));
         let r = &bp.layout_report;
         let check = metatorio_blueprint::boundary::measure(&bp.plan, r, &options);
-        assert!(r.dense && check.is_minimal(), "{slug}: {check:?}");
+        assert!(check.is_minimal(), "{slug}: {check:?}");
         assert_eq!(check.actual_belts, belts);
         let (x, y, w, h) = r.bounding_box;
         assert!(
@@ -3760,14 +2428,12 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
         assert_eq!(check.input_ports, 23);
         assert_eq!(check.output_ports, 6);
         assert!(r.total_machines < 550);
-        let &(x, y) = r
-            .bus_item_lanes
+        let (x, y) = r
+            .item_ports
             .iter()
-            .find(|l| l.direction == Direction::South.as_u8())
+            .find(|l| !l.output && l.side == Direction::North)
             .unwrap()
-            .path
-            .first()
-            .unwrap();
+            .tile();
         let catalog = LogisticsCatalog::from_store(store, ports, None);
         options.include_sandbox_io = true;
         options.include_port_labels = true;
@@ -3802,153 +2468,6 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
 }
 
 #[test]
-fn stacked_science_uses_one_physical_exit_and_exposes_missing_arm_capacity() {
-    let (store, ports) = data();
-    let mut options = LayoutOptions::default();
-    let mut bp = generate_with("h01_", 1., |o| options = o.clone(), true);
-    let r = &bp.layout_report;
-    let exits: Vec<_> = r
-        .production_ports(&bp.plan, 0)
-        .unwrap()
-        .into_iter()
-        .filter(|p| p.output)
-        .collect();
-    assert_eq!(exits.len(), 1);
-    assert_eq!(exits[0].resource, "automation-science-pack");
-    assert!((exits[0].rate - 240.).abs() < 1e-6);
-    assert!(bp.verification.arm_rate_gaps.is_empty());
-    let machines: Vec<_> = bp
-        .blueprint
-        .entities
-        .iter()
-        .filter(|e| e.recipe.as_deref() == Some("automation-science-pack"))
-        .map(|e| (e.position.x, e.position.y))
-        .collect();
-    assert!(!machines.is_empty());
-    // Keep one stack per swing from one hand. Every producer still reaches
-    // the output, but the original pickup budget cannot be recovered.
-    let mut kept = std::collections::BTreeSet::new();
-    let mut removed = 0;
-    bp.blueprint.entities.retain_mut(|e| {
-        if e.name != "stack-inserter" {
-            return true;
-        }
-        let Some(machine) = machines
-            .iter()
-            .position(|&(x, y)| (e.position.x - x).abs() == 2. && (e.position.y - y).abs() <= 1.)
-        else {
-            return true;
-        };
-        if kept.insert(machine) {
-            e.override_stack_size = Some(4);
-            return true;
-        }
-        removed += 1;
-        false
-    });
-    assert!(removed > 0);
-    assert_eq!(kept.len(), machines.len());
-    let report =
-        metatorio_blueprint::verify_generated(&bp.blueprint, &options, &bp.plan, r, store, ports);
-    assert!(report.passed, "{:?}", report);
-    let gap = report
-        .arm_rate_gaps
-        .iter()
-        .find(|g| g.recipe == "automation-science-pack" && g.output)
-        .unwrap();
-    assert_eq!(gap.items, ["automation-science-pack"]);
-    assert!(gap.estimated_per_sec < gap.required_per_sec);
-}
-
-#[test]
-fn stacked_third_feed_reaches_its_machine_across_the_output_tunnel() {
-    let mut bp = generate_with("h02_", 1., |_| {}, true);
-    assert!(bp.verification.arm_rate_gaps.is_empty());
-    let m = bp
-        .blueprint
-        .entities
-        .iter()
-        .find(|e| e.recipe.as_deref() == Some("inserter"))
-        .unwrap();
-    let (x, y) = (m.position.x, m.position.y);
-    let split = bp
-        .blueprint
-        .entities
-        .iter()
-        .find(|e| {
-            e.name == "turbo-splitter" && (e.position.x - x).abs() == 3.5 && e.position.y == y
-        })
-        .unwrap();
-    let dx = (split.position.x - x).signum();
-    for step in [-1., 1.] {
-        assert!(
-            bp.blueprint
-                .entities
-                .iter()
-                .any(|e| e.name == "turbo-underground-belt"
-                    && e.position.x == x + dx * 3.
-                    && e.position.y == y + step)
-        );
-    }
-    let n = bp.blueprint.entities.len();
-    bp.blueprint.entities.retain(|e| {
-        !(e.name == "stack-inserter" && e.position.x == x + dx * 2. && e.position.y == y)
-    });
-    assert_eq!(bp.blueprint.entities.len() + 1, n);
-    let (store, ports) = data();
-    let cfg = throughput::scenarios().remove(1);
-    let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
-    let damaged = metatorio_blueprint::verify_generated(
-        &bp.blueprint,
-        &options,
-        &bp.plan,
-        &bp.layout_report,
-        store,
-        ports,
-    );
-    assert!(!damaged.passed);
-    assert!(!damaged.item_transport_errors.is_empty());
-}
-
-#[test]
-#[ignore = "full high-throughput six-product routing with the real dump"]
-fn stacked_factory_verifies_the_real_feeders_on_each_panel() {
-    let mut options = LayoutOptions::default();
-    let mut bp = generate_with("h07_", 1., |o| options = o.clone(), true);
-    assert_eq!(bp.plan.bus_opt.lines.len(), 6);
-    assert_eq!(bp.layout_report.line_bounds.len(), 6);
-    assert!(bp.verification.arm_rate_gaps.is_empty());
-    let (store, ports) = data();
-    let catalog = LogisticsCatalog::from_store(store, ports, None);
-    options.include_sandbox_io = true;
-    options.include_port_labels = true;
-    let drains = metatorio_blueprint::sandbox_io::attach_port_helpers(
-        &mut bp.blueprint,
-        &mut bp.layout_report,
-        &bp.plan,
-        store,
-        Some(&catalog),
-        &options,
-    );
-    assert_eq!(drains.iter().filter(|d| d.target).count(), 6);
-    for i in 0..6 {
-        let body = bp.layout_report.production_ports(&bp.plan, i).unwrap();
-        let out: Vec<_> = body.iter().filter(|p| p.output).collect();
-        assert_eq!(out.len(), 1);
-        assert!((out[0].rate - 240.).abs() < 1e-6);
-    }
-    let report = metatorio_blueprint::verify_generated(
-        &bp.blueprint,
-        &options,
-        &bp.plan,
-        &bp.layout_report,
-        store,
-        ports,
-    );
-    assert!(report.passed, "{report:?}");
-}
-
-#[test]
 fn dense_stack_height_accounts_for_hand_override_and_research() {
     // Even one item per swing is fast enough for a slow science machine.
     // Its output still cannot supply a four-high belt stack in one swing.
@@ -3959,31 +2478,45 @@ fn dense_stack_height_accounts_for_hand_override_and_research() {
         o.belt_spec = Some(BeltSpec::from_tier(o.belt_tier).with_stack_size(4));
         options = o.clone();
     });
-    assert!(bp.layout_report.dense);
+
     let (store, ports) = data();
     let verify = |blueprint: &metatorio_blueprint::Blueprint, options: &LayoutOptions| {
         metatorio_blueprint::verify_generated(
-            blueprint, options, &bp.plan, &bp.layout_report, store, ports,
+            blueprint,
+            options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
         )
     };
     let mut unresearched = options.clone();
     unresearched.tech_bonuses.belt_stack_size_bonus = 0;
     let result = verify(&bp.blueprint, &unresearched);
     assert!(
-        !result.passed && result.item_transport_errors.iter()
-            .any(|e| e.contains("exceeds researched maximum")),
+        !result.passed
+            && result
+                .item_transport_errors
+                .iter()
+                .any(|e| e.contains("exceeds researched maximum")),
         "{result:?}"
     );
 
-    let arm = bp.blueprint.entities.iter_mut()
+    let arm = bp
+        .blueprint
+        .entities
+        .iter_mut()
         .find(|e| e.name == "stack-inserter")
         .unwrap();
     arm.override_stack_size = Some(1);
     let result = verify(&bp.blueprint, &options);
     assert!(result.arm_rate_gaps.is_empty());
     assert!(
-        !result.passed && result.item_transport_errors.iter()
-            .any(|e| e.contains("at most 1 per stack")),
+        !result.passed
+            && result
+                .item_transport_errors
+                .iter()
+                .any(|e| e.contains("at most 1 per stack")),
         "{result:?}"
     );
 }
@@ -4019,7 +2552,11 @@ fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
         assert(src.out_w1["wire@epic"]==4 and next(src.out_w2)==nil)
         assert(dst.in_w2["wire@epic"]==4 and next(dst.in_w1)==nil)
     "#;
-    let mut lua = std::process::Command::new("lua").arg("-").stdin(Stdio::piped()).spawn().unwrap();
+    let mut lua = std::process::Command::new("lua")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut input = lua.stdin.take().unwrap();
     input.write_all(script[start..end].as_bytes()).unwrap();
     input.write_all(fixture.as_bytes()).unwrap();

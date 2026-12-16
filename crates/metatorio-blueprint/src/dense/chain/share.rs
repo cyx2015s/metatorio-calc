@@ -60,7 +60,7 @@ pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) {
 // Control accumulation when a rounded-up intermediate diverts a
 // shared ingredient from a later consumer. Never stop an export.
 pub(super) fn shared_buffer<'a>(
-    plan: &crate::BusPlan,
+    plan: &crate::FactoryPlan,
     b: &'a super::BranchSpec,
 ) -> Option<(&'a str, u32)> {
     let [(key, _)] = b.item_outputs.as_slice() else {

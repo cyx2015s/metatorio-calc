@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use metatorio_core::DualVar;
 use metatorio_runtime::{document::FactoryDocument, solve::FlowBalance};
 
-use super::{ExtractError, item_bus_key};
+use super::{ExtractError, item_key};
 
 /// Ordinary targets add. Expression terms constrain the SAME balance however
 /// many equations mention it. A negative balance is a required input, already
@@ -82,7 +82,7 @@ pub(crate) fn exports(
             continue;
         }
         let key = match flow {
-            DualVar::Item(id) => item_bus_key(id),
+            DualVar::Item(id) => item_key(id),
             DualVar::Fluid { name, .. } => format!("fluid:{name}"),
             // Metrics such as electricity and pollution have no transport port.
             _ => continue,

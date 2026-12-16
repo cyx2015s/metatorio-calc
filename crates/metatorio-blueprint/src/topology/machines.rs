@@ -7,7 +7,7 @@ use crate::extract::BranchSpec;
 use crate::schema::{
     INVENTORY_ASSEMBLING_MACHINE_MODULES, INVENTORY_FURNACE_MODULES, build_module_insert_plans,
 };
-use crate::{Blueprint, BusPlan, FluidPortRegistry, LayoutReport};
+use crate::{Blueprint, FactoryPlan, FluidPortRegistry, LayoutReport};
 
 pub(super) type Machines<'a> = HashMap<u32, &'a BranchSpec>;
 
@@ -17,7 +17,7 @@ fn quality(name: &str) -> &str {
 
 pub(super) fn bind<'a>(
     bp: &Blueprint,
-    plan: &'a BusPlan,
+    plan: &'a FactoryPlan,
     layout: &LayoutReport,
     ports: &FluidPortRegistry,
     errors: &mut Vec<String>,

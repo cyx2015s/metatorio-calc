@@ -2,21 +2,19 @@
 //! (`electric-energy-interface`, `infinity-chest`, `loader` / stacked `stack-inserter` feeders,
 //! void `loader` + `infinity-chest` drains, and `infinity-pipe` fluid sources/sinks).
 //!
-//! Runs AFTER layout & bus compaction (`compact.rs`) so all interfaces attach directly to the
-//! final folded or straight bus endpoints with zero collisions.
+//! Targets the selected factory's physical ports after layout and power routing.
 
 pub(crate) mod banks;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{FluidComponent, LoaderComponent, TransportBeltConnectableComponent};
 
 use crate::catalog::{LogisticsCatalog, entity_footprint_from_store};
-use crate::extract::BusPlan;
+use crate::extract::FactoryPlan;
 use crate::layout::{LayoutOptions, LayoutReport};
 use crate::schema::{Blueprint, BlueprintEntity, Direction, Position};
-
 
 fn rotated_footprint(store: &PrototypeStore, name: &str, dir: Direction) -> (i32, i32) {
     let (w, h) = entity_footprint_from_store(store, name).unwrap_or((1, 1));
@@ -101,7 +99,7 @@ pub struct SandboxSource {
 pub fn attach_port_helpers(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     store: &PrototypeStore,
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
@@ -114,7 +112,7 @@ pub fn attach_port_helpers(
 pub fn attach_with_sources(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
-    plan: &BusPlan,
+    plan: &FactoryPlan,
     store: &PrototypeStore,
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
@@ -135,7 +133,6 @@ pub fn attach_with_sources(
 
     // Build tile occupancy map from current entities using PrototypeStore footprints.
     let mut occupied: HashSet<(i32, i32)> = HashSet::new();
-    let mut belt_dir_at: HashMap<(i32, i32), Direction> = HashMap::new();
     let mut poles: Vec<(u32, f64, f64, i32, i32)> = Vec::new();
     let mut min_x = report.bounding_box.0;
     let mut min_y = report.bounding_box.1;
@@ -160,12 +157,6 @@ pub fn attach_with_sources(
             for dy in 0..h {
                 occupied.insert((tx0 + dx, ty0 + dy));
             }
-        }
-        if e.name == spec.belt_name || e.name == spec.underground_name
-            || e.name.ends_with("transport-belt") || e.name.ends_with("underground-belt")
-        {
-            // An omitted direction is North in blueprint JSON.
-            belt_dir_at.insert((tx0, ty0), d);
         }
         if e.name == options.pole_name {
             poles.push((e.entity_number, e.position.x, e.position.y, tx0, ty0));
@@ -240,14 +231,11 @@ pub fn attach_with_sources(
         .map(|i| i.estimated_items_per_sec)
         .unwrap_or(28.0);
 
-    let ends = report.terminals(plan);
-
     // Pre-count stacked external item feeds so all feeder banks sit strictly West of every
     // vertical `route_x` lane (eliminating cross-item belt collisions) with 7-tile vertical pitch
     // and top+bottom pole rows (100% power coverage on both inserter rows!).
     let total_stacked_feeds = if options.include_sandbox_io && eff_stack > 1 {
-        ends.items.iter().filter(|p| p.input.is_some())
-            .count() as i32
+        report.item_ports.iter().filter(|p| !p.output).count() as i32
     } else {
         0
     };
@@ -258,43 +246,28 @@ pub fn attach_with_sources(
     let stacked_banks_x_right = rightmost_route_x - 1 - total_stacked_feeds * 2;
     let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
     let mut stacked_feeder_idx = 0i32;
-    let mut local = if total_stacked_feeds > 0 {
-        banks::banks(plan, report, pole_footprint.1)
-    } else {
-        Default::default()
-    };
+    let mut local = std::collections::BTreeMap::new();
     let mut feeder_poles = Vec::new();
-    let mut lanes: Vec<_> = report.bus_item_lanes.iter().zip(ends.items).collect();
+    let mut lanes: Vec<_> = report.item_ports.iter().collect();
     if total_stacked_feeds > 0 {
-        if report.dense {
-            let north = lanes.iter().filter_map(|(lane, t)| {
-                (t.input.is_some() && lane.direction == Direction::South.as_u8())
-                    .then(|| lane.path.first().copied().unwrap_or((lane.x_start, lane.y)))
-            });
-            local.extend(banks::north(north, next_stacked_y, pole_footprint.1));
-        }
+        let north = lanes
+            .iter()
+            .filter(|p| !p.output && p.side == Direction::North)
+            .map(|p| p.tile());
+        local.extend(banks::north(north, next_stacked_y, pole_footprint.1));
         // With deeper terminals first, each Eastbound tail passes below later
         // feeders instead of crossing their Southbound belts.
-        lanes.sort_by_key(|(lane, _)| {
-            std::cmp::Reverse(lane.path.first().map_or(lane.y, |tile| tile.1))
-        });
+        lanes.sort_by_key(|p| std::cmp::Reverse(p.y));
     }
 
-    // 2. Item Bus Inputs (West) & Drains (East / folded terminal).
-    for (lane, terminal) in lanes {
-        let base_item = lane.item.split('@').next().unwrap_or(&lane.item);
-        let quality = lane.item.split('@').nth(1).unwrap_or("normal");
-        let start_tile = lane.path.first().copied().unwrap_or((lane.x_start, lane.y));
-        let end_tile = lane.path.last().copied().unwrap_or((lane.x_end, lane.y));
-
+    for lane in lanes {
+        let base_item = lane.resource.split('@').next().unwrap_or(&lane.resource);
+        let quality = lane.resource.split('@').nth(1).unwrap_or("normal");
         // 2A. External item feed. Stacked fixtures can use west or north entries.
-        if let Some(rate) = terminal.input {
-            let (sx, sy) = start_tile;
-            let travel = if report.dense {
-                Direction::from_u8(lane.direction).unwrap_or(Direction::East)
-            } else {
-                Direction::East
-            };
+        let rate = lane.rate;
+        if !lane.output {
+            let (sx, sy) = lane.tile();
+            let travel = lane.travel();
             let (dx, dy) = travel.opposite().delta();
             let mut stacked_label_pos: Option<(i32, i32)> = None;
             if options.include_sandbox_io {
@@ -307,11 +280,15 @@ pub fn attach_with_sources(
                     sources.push(SandboxSource {
                         x: sx + 3 * dx,
                         y: sy + 3 * dy,
-                        resource: format!("item:{}", lane.item),
+                        resource: format!("item:{}", lane.resource),
                         temperature: None,
                         rate,
                     });
-                    let count = if report.metered_inputs.iter().any(|m| m.item == lane.item) {
+                    let count = if report
+                        .metered_inputs
+                        .iter()
+                        .any(|m| m.item == lane.resource)
+                    {
                         1
                     } else {
                         200
@@ -359,18 +336,33 @@ pub fn attach_with_sources(
                     let needed_per_lane = (rate / 2.0).max(base_belt_ips * 0.5);
                     let arms_per_lane =
                         ((needed_per_lane / (stack_arm_rate * 0.65)).ceil() as i32).clamp(2, 6);
-                    let bank = local.get(&(sx,sy)).copied().unwrap_or_else(|| {
-                        let turn = rightmost_route_x - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
-                        let b = banks::Bank{y:next_stacked_y,turn,right:stacked_banks_x_right.min(turn-2)};
-                        next_stacked_y -= 5 + 2*pole_footprint.1;
+                    let bank = local.get(&(sx, sy)).copied().unwrap_or_else(|| {
+                        let turn = rightmost_route_x
+                            - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
+                        let b = banks::Bank {
+                            y: next_stacked_y,
+                            turn,
+                            right: stacked_banks_x_right.min(turn - 2),
+                        };
+                        next_stacked_y -= 5 + 2 * pole_footprint.1;
                         stacked_feeder_idx += 1;
                         b
                     });
                     let bank_x0 = bank.start(arms_per_lane);
                     let bank_y = bank.y;
                     stacked_label_pos = Some((bank_x0 - 1, bank_y));
-                    bank.path(arms_per_lane,(sx,sy),|(x,y),dir|{
-                        let _ = push_ent(bp,&mut occupied,&spec.belt_name,x,y,1,1,Some(dir),Box::new(|_|{}));
+                    bank.path(arms_per_lane, (sx, sy), |(x, y), dir| {
+                        let _ = push_ent(
+                            bp,
+                            &mut occupied,
+                            &spec.belt_name,
+                            x,
+                            y,
+                            1,
+                            1,
+                            Some(dir),
+                            Box::new(|_| {}),
+                        );
                     });
                     // North & South rows of `infinity-chest` + `stack-inserter` dropping onto `bank_y` belt!
                     for i in 0..arms_per_lane {
@@ -380,8 +372,11 @@ pub fn attach_with_sources(
                             (bank_y + 2, bank_y + 1, Direction::South),
                         ] {
                             sources.push(SandboxSource {
-                                x:ax,y:chest_y,resource:format!("item:{}",lane.item),
-                                temperature:None,rate:rate / f64::from(2 * arms_per_lane),
+                                x: ax,
+                                y: chest_y,
+                                resource: format!("item:{}", lane.resource),
+                                temperature: None,
+                                rate: rate / f64::from(2 * arms_per_lane),
                             });
                             let item_s = base_item.to_string();
                             let qual_s = quality.to_string();
@@ -467,13 +462,9 @@ pub fn attach_with_sources(
         }
 
         // 2B. Terminal item drain (targets, overflows, terrain demands) — works for ANY stack size via vanilla loader!
-        if let Some(rate) = terminal.output {
-            let (ex, ey) = end_tile;
-            let term_dir = belt_dir_at
-                .get(&(ex, ey))
-                .copied()
-                .or_else(|| Direction::from_u8(lane.direction))
-                .unwrap_or(Direction::East);
+        if lane.output {
+            let (ex, ey) = lane.tile();
+            let term_dir = lane.side;
             let (dx, dy) = term_dir.delta();
             if options.include_sandbox_io {
                 let (lw, lh, lx, ly, cx, cy) = match term_dir {
@@ -493,7 +484,7 @@ pub fn attach_with_sources(
                     target: plan
                         .target_outputs
                         .iter()
-                        .any(|(k, r)| *k == lane.item && *r > 0.0),
+                        .any(|(k, r)| *k == lane.resource && *r > 0.0),
                 });
                 if push_ent(
                     bp,
@@ -543,16 +534,13 @@ pub fn attach_with_sources(
         }
     }
 
-    // 3. Fluid inputs & Overflow/Demand Drains (East).
-    for (fl, terminal) in report.bus_fluid_lanes.iter().zip(ends.fluids) {
-        let start_tile = fl.path.first().copied().unwrap_or((fl.x_start, fl.y));
-        let end_tile = fl.path.last().copied().unwrap_or((fl.x_end, fl.y));
-
-        if let Some(rate) = terminal.input {
-            let (sx, sy) = start_tile;
-            let (dx, dy) = fl.inlet_side.unwrap_or(Direction::West).delta();
+    for fl in &report.fluid_ports {
+        let rate = fl.rate;
+        let (dx, dy) = fl.side.delta();
+        if !fl.output {
+            let (sx, sy) = fl.tile();
             if options.include_sandbox_io {
-                let fname = fl.fluid.clone();
+                let fname = fl.resource.clone();
                 let default = fluid_default_temperature(store, &fname);
                 let temp = plan
                     .fluid_temperatures
@@ -563,7 +551,7 @@ pub fn attach_with_sources(
                 sources.push(SandboxSource {
                     x: sx + dx,
                     y: sy + dy,
-                    resource: format!("fluid:{}", fl.fluid),
+                    resource: format!("fluid:{}", fl.resource),
                     temperature: Some(temp),
                     rate,
                 });
@@ -588,7 +576,7 @@ pub fn attach_with_sources(
             }
             if options.include_port_labels {
                 let span = if options.include_sandbox_io { 2 } else { 1 };
-                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", rate);
+                let cb = make_combinator_signal("fluid", &fl.resource, "normal", rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
@@ -603,11 +591,10 @@ pub fn attach_with_sources(
             }
         }
 
-        if let Some(rate) = terminal.output {
-            let (ex, ey) = end_tile;
-            let (dx, dy) = fl.outward().delta();
+        if fl.output {
+            let (ex, ey) = fl.tile();
             if options.include_sandbox_io {
-                let fname = fl.fluid.clone();
+                let fname = fl.resource.clone();
                 let resource = format!("fluid:{fname}");
                 drains.push(SandboxDrain {
                     x: ex + dx,
@@ -639,14 +626,14 @@ pub fn attach_with_sources(
                 );
             }
             if options.include_port_labels {
-                let off = if options.include_sandbox_io {2} else {1};
-                let cb = make_combinator_signal("fluid", &fl.fluid, "normal", rate);
+                let off = if options.include_sandbox_io { 2 } else { 1 };
+                let cb = make_combinator_signal("fluid", &fl.resource, "normal", rate);
                 let _ = push_ent(
                     bp,
                     &mut occupied,
                     "constant-combinator",
-                    ex+dx*off,
-                    ey+dy*off,
+                    ex + dx * off,
+                    ey + dy * off,
                     1,
                     1,
                     None,

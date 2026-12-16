@@ -1,8 +1,8 @@
 # 无总线紧排
 
-在普通工厂求解完成后打开「蓝图导出」，保留「自适应布局」。命中紧排方案时，结果会显示「无总线紧排」。物品从左侧接入，成品可从右边、上边或下边送出。分流、汇流、地下跨线和供电都在生产矩形内。接驳图只显示穿过矩形边界的接口，同种物品有多个入口时要按各口流量供料。
+在普通工厂求解后打开「生成蓝图…」。[布局与接驳](blueprint-options-backlog.md)显示已布线的生产区。点选一条接口记录可查看位置、朝向和速率。同种物品有多个入口时应按各口流量供料。
 
-桌面上显示的生产机器占地率是已安装机器的总面积除以导出矩形面积，勾选标注或沙盒时分母会包括这些设施。研究生产布局时建议关掉这两个选项。紧排要求校验通过且每种物品的接口数达到理论下限，再依次最小化矩形面积、机器数、实体数和电线杆数。紧排内核先选定生产布局，再附加所请求的辅助设施。自适应入口比较两套引擎最终导出的矩形。已有满足接口下限的可行紧排时，接口超额的总线或聚类方案不会因占地小而胜出。
+候选必须通过静态校验，且每种物品的计划接口数达到下限。依次比较生产区面积、机器数、实体数和电线杆数。生产区外框包含内部运输、分流、汇流和供电。用户设定的宽高上限在供电完成后检查。标注和沙盒设施最后附加，不影响生产区面积和机器占地率。
 
 ## 黑盒边界
 
@@ -32,7 +32,7 @@
 | [分组](../crates/metatorio-blueprint/src/dense/bins.rs) | 优先合并相邻行，再对两侧负荷做有界回溯。整行无法装下时，尝试把中间行分给两个外部接口。 |
 | [分流与汇流](../crates/metatorio-blueprint/src/dense/manifold.rs) | 按纵向区间复用分流器列，比较接驳所需的实际宽度。优先让纵向带从交叉带下穿过，必要时改用横向地下带。 |
 | [供电](../crates/metatorio-blueprint/src/dense/power.rs) | 按实际占地枚举可用格，优先覆盖选择少的负载，再连接电网。先尝试原矩形，必要时才向上下扩展。 |
-| [导出](../crates/metatorio-blueprint/src/dense/mod.rs) | 从排布生成实体。到此才产生兼容原有端口、蓝图字符串和沙盒工具的 `BusPlan` 报告。紧排报告中的每条轨道只描述一个外部接驳点，不能用来重新运行总线布线。 |
+| [导出](../crates/metatorio-blueprint/src/dense/mod.rs) | 把排布转换为实体，用 `ProductionFootprint` 保留加标注和沙盒之前的生产区。`LayoutReport.item_ports` 和 `fluid_ports` 分别记录物品口和流体口。 |
 | [校验](../crates/metatorio-blueprint/src/dense/verify.rs) | 在公共几何、供电和拓扑检查之上，按照机械臂起落点、传送带两侧、分流器进出口和地下带连接重建容量网络。以残量网络检查各台机器的进出需求能否同时满足，避免一只臂重复计入多条路径。 |
 
 ## 多产物链怎样利用二维空间
@@ -122,7 +122,7 @@ S16 每秒要 80 根线缆，7 台机器各能生产 12 根。4 段各承担 20 
 
 小型工厂先尝试在相邻机器之间放置过滤机械臂。每条直插边记录物品和品质，同一台机器的其他产物可以另走出货带。若部分原料要留给其他工序或出口，显式分流可以避免直插独占产量。
 
-废料整厂还需要二次回收、厂内供液和随机副产物泄压。拼接搜索与总线共用物料核算，直接读取尚未拆分的求解结果，自行决定机器分组与顺序。以 S21 的电磁科技包工厂为例。
+废料整厂还需要二次回收、厂内供液和随机副产物泄压。拼接搜索直接读取尚未拆分的求解结果，自行决定机器分组与顺序。以 S21 的电磁科技包工厂为例。
 
 1. **分组与分拣。** 每秒约 169.25 件废料从三条带进入。根据直落总量和未堆叠单侧带速分成并行回收组。相向的两排共用一条混合带，取走就地回收的部分后，再逐种过滤余料，最后一种省去分流器。堆叠进料不会放大直落能力。
 2. **跨工序运输。** 同一种物品从首次生产处连接到最后一处消费或出口。接入同一组机器的带路要为转弯和分流留出位置，其他带路可以插入空行。交叉处按可用端点和原型距离下穿。齿轮计划出口约 33.68 件/秒，超过单侧带速，相向机组能利用两侧带面，单侧机组也可交替向两侧装货。
@@ -163,7 +163,7 @@ S16 每秒要 80 根线缆，7 台机器各能生产 12 根。4 段各承担 20 
 
 ## 适用范围
 
-紧排按配方展开消耗和产出的毛流量，保留同一物品在两侧的用量。外部接口按净流量计算，物品按品质区分，流体按名称汇总并检查供给温度。燃料分配与总线共用，因此生物室的营养素入口会计入配方和燃料两笔需求。流体出口、跨配方循环、插件塔和下列特例以外的易腐品仍需总线。「仅用单条总线」和「保持主总线笔直」都会跳过紧排。
+紧排按配方展开消耗和产出的毛流量，保留同一物品在两侧的用量。外部接口按净流量计算，物品按品质区分，流体按名称汇总并检查供给温度。生物室的营养素入口同时计入配方和燃料需求。流体、回供、信标和易腐品各有适用条件。不同搜索共用同一份生产计划，下面的台数和形状限制只约束各自的搜索。不支持的组合或无法布线的工厂会返回失败原因。
 
 - **[独立直落回收](../crates/metatorio-blueprint/src/dense/recovery.rs)** 限单工序、单种固体输入、具有直落向量的炉类或组装机类设备。按原型落点旋转后的位置排布机器，比较两种进料排法和三种过滤分流器排列。混合带按未堆叠单侧带速限制总量。静态校验按物品追踪每条过滤路径，再把共同经过的带侧和分流器端口负载相加。12 台废料回收机用蓝带时可排成 10×24，1 入 12 出，分类和供电都计入面积。
 - **[独立回供](../crates/metatorio-blueprint/src/dense/feedback.rs)** 支持一类机器消耗并生产同一种物品，可直出余量或接一道下游。每台生产机各自留一条优先回供支路，单格读数控制补料，防止机械臂不断拿走新卵、旧卵留在带尾变质。启动时每台生物室需要一枚卵，生产期间只需外部营养素和水。接农业科技包时另供 `bioflux`。当前要求非堆叠带。
@@ -173,7 +173,9 @@ S16 每秒要 80 根线缆，7 台机器各能生产 12 根。4 段各承担 20 
 - **重复布局搜索**面向合计 13 到 256 台机器的单成品工厂，最多 8 道工序、2 种外部流体。每个小块最多 12 台，跨块物品通过带路连接。共享上游目前只尝试一组共用单条原料带的设备，每种中间品须能由半带运走。整厂可以有多个同料入口或出口。256 是搜索预算，具体能否排出还取决于局部接驳、管线跨度和供电。
 - **机排搜索**保留多带分流、汇流及大规模纯固体候选。多种成品可分别由独立配方生产并共享原料带。同排串联支持多级合成、共用中间品和在多道工序中使用同一原料。它要求机器等高，内部物品各有唯一生产工序，供料从左向右，单排卸货不超过半带。
 
-各项搜索均有预算，不能保证全局最小面积。没有找到满足接口下限的方案时，自适应模式仍可回退到总线。静态校验检查容量和可达性，机械臂吞吐使用原型和科技估算，实际的分配和启动过程仍要在游戏中核对。
+搜索受预算限制，不能保证全局最小面积。未找到满足接口下限的方案时报告原因。静态校验检查容量和可达性，机械臂吞吐使用原型和科技估算，实际分配和启动过程仍需在游戏中核对。
+
+> 下文各组记录来自不同开发阶段。旧总线和自适应选择仅作为历史对照。当前版本只有紧排内核。重新运行时可使用相同的需求矩阵和测量条件，不能用当前版本重新生成旧总线。
 
 ## SE 单机实测
 
@@ -240,10 +242,9 @@ cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'repeat_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '14400', '--window-ticks', '7200', '--sustain-ticks', '36000')
-& $verify @cases --bus-only --out-dir target/repeat-final-bus
-& $verify @cases --dense-only --out-dir target/repeat-final-fed
-& $verify @cases --dense-only --input-scale 1 --out-dir target/repeat-final-low
-& $verify --dense-only --filter r16_,r19_,r20_ --input-scale 1 --map-gen-seed 137 --diagnose `
+& $verify @cases --out-dir target/repeat-final-fed
+& $verify @cases --input-scale 1 --out-dir target/repeat-final-low
+& $verify --filter r16_,r19_,r20_ --input-scale 1 --map-gen-seed 137 --diagnose `
     --warmup-ticks 64800 --window-ticks 14400 --sustain-ticks 43200 --out-dir target/repeat-final-long
 ```
 
@@ -270,10 +271,9 @@ cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'faces_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '64800', '--window-ticks', '14400', '--sustain-ticks', '43200')
-& $verify @cases --bus-only --out-dir target/faces-base
-& $verify @cases --dense-only --out-dir target/faces-final --compare target/faces-base/suite_report.json
-& $verify @cases --dense-only --input-scale 1 --out-dir target/faces-limit
-& $verify --filter f23_ --dense-only --input-scale 1 --rate-scale 1.25 --map-gen-seed 137 --window-ticks 14400 --sustain-ticks 43200 --out-dir target/faces-625
+& $verify @cases --out-dir target/faces-final
+& $verify @cases --input-scale 1 --out-dir target/faces-limit
+& $verify --filter f23_ --input-scale 1 --rate-scale 1.25 --map-gen-seed 137 --window-ticks 14400 --sustain-ticks 43200 --out-dir target/faces-625
 ```
 
 ## 机排与分流实测（`b793529e`）
@@ -309,9 +309,8 @@ cargo build --release --locked -p metatorio-blueprint --bin factorio_verify
 $verify = '.\target\release\factorio_verify.exe'
 $cases = @('--filter', 'dense_,s01_red_science_folded,s15_,s17_', '--diagnose', '--map-gen-seed', '137',
            '--warmup-ticks', '14400', '--window-ticks', '7200', '--sustain-ticks', '36000')
-& $verify @cases --bus-only --out-dir target/dense-baseline
-& $verify @cases --dense-only --out-dir target/dense-check --compare target/dense-baseline/suite_report.json
-& $verify @cases --dense-only --input-scale 1 --out-dir target/dense-limited-check
+& $verify @cases --out-dir target/dense-check
+& $verify @cases --input-scale 1 --out-dir target/dense-limited-check
 ```
 
-比较不同版本时，在每个版本分别生成报告，再使用 `--compare` 指向相同供料条件的旧报告。两个强制选项都仅用于对照。省略它们可测自适应选择。报告会记录 `dense`、`input_ports`、`output_ports`、逐物品的 `port_budget` 和生产布局哈希。只看静态结果可加 `--skip-factorio`。有关游戏路径、限供和失败诊断，见[实机验证说明](blueprint-verification.md)。
+比较不同版本时，分别保存报告，再用 `--compare` 指向相同测试条件的报告。报告含 `routed_candidates`、`rejected_by_limits`、`input_ports`、`output_ports`、逐物品的 `port_budget` 和生产布局哈希。只看静态结果可加 `--skip-factorio`。有关游戏路径、限供和失败诊断，见[实机验证说明](blueprint-verification.md)。
