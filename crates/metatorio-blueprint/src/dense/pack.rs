@@ -4,6 +4,8 @@
 use super::demand::{Demand, Node};
 use crate::{FluidPortRegistry, LayoutOptions, schema::Direction};
 
+mod interleave;
+
 const EPS: f64 = 1e-8;
 
 #[derive(Clone, Copy)]
@@ -95,9 +97,39 @@ impl<'a> Parts<'a> {
     }
 }
 
+/// Machines using the same set of hands along one face. Disjoint
+/// groups may draw different amounts of each material from a shared tap.
+struct Contacts {
+    footprint: (i32, i32),
+    x: Vec<i32>,
+    per_machine: [f64; 2],
+}
+
 struct Face<'a> {
-    row: Row<'a>,
+    groups: Vec<Contacts>,
     ports: Vec<Port<'a>>,
+}
+impl<'a> Face<'a> {
+    fn uniform(row: Row<'a>, source: &[Port<'a>]) -> Self {
+        let mut per_machine = [0.; 2];
+        let ports = source
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let rate = p.rate * row.share;
+                per_machine[i] = rate / row.x.len() as f64;
+                Port { rate, ..*p }
+            })
+            .collect();
+        Self {
+            groups: vec![Contacts {
+                footprint: row.node.footprint,
+                x: row.x,
+                per_machine,
+            }],
+            ports,
+        }
+    }
 }
 
 struct Seam<'a> {
@@ -118,66 +150,72 @@ fn load<'a>(
     hands: &mut Vec<Arm<'a>>,
     belts: &mut [Port<'a>],
 ) -> Option<()> {
-    let (w, h) = face.row.node.footprint;
-    let mut used = 0;
-    let mut saturated = None;
-    for i in 0..face.ports.len() {
-        let port = face.ports[if order { face.ports.len() - 1 - i } else { i }];
-        let reach = i as i32 + 1;
-        if reach > h {
-            return None;
-        }
-        let rate = port.rate / face.row.x.len() as f64;
-        let (name, n) = parts.hands(reach, port.output, port.item, rate)?;
-        let hand_limit = parts.hand_limit(name, port.output, n, rate);
-        if n > w - used {
-            return None;
-        }
-        let pickup = if above == port.output {
-            Direction::North
-        } else {
-            Direction::South
-        };
-        let j = if above { i } else { belts.len() - 1 - i };
-        let tap = &mut belts[j];
-        if port.output && port.rate * 2. + EPS >= parts.speed {
-            saturated = Some((name, hand_limit, pickup, j));
-        }
-        for &x in &face.row.x {
-            for k in used..used + n {
-                let x = x + (k + offset) % w;
-                tap.tip = if tap.output {
-                    tap.tip.min(x)
-                } else {
-                    tap.tip.max(x)
-                };
-                hands.push(Arm {
-                    tap: Some(j),
-                    name,
-                    hand_limit,
-                    pickup,
-                    x,
-                    y,
-                });
+    for group in &face.groups {
+        let (w, h) = group.footprint;
+        let mut used = 0;
+        let mut saturated = None;
+        for i in 0..face.ports.len() {
+            let index = if order { face.ports.len() - 1 - i } else { i };
+            let port = face.ports[index];
+            let rate = group.per_machine[index];
+            if rate <= 0. {
+                continue;
             }
+            let reach = i as i32 + 1;
+            if reach > h {
+                return None;
+            }
+            let (name, n) = parts.hands(reach, port.output, port.item, rate)?;
+            let hand_limit = parts.hand_limit(name, port.output, n, rate);
+            if n > w - used {
+                return None;
+            }
+            let pickup = if above == port.output {
+                Direction::North
+            } else {
+                Direction::South
+            };
+            let j = if above { i } else { belts.len() - 1 - i };
+            let tap = &mut belts[j];
+            if port.output && rate * group.x.len() as f64 * 2. + EPS >= parts.speed {
+                saturated = Some((name, hand_limit, pickup, j));
+            }
+            for &x in &group.x {
+                for k in used..used + n {
+                    let x = x + (k + offset) % w;
+                    tap.tip = if tap.output {
+                        tap.tip.min(x)
+                    } else {
+                        tap.tip.max(x)
+                    };
+                    hands.push(Arm {
+                        tap: Some(j),
+                        name,
+                        hand_limit,
+                        pickup,
+                        x,
+                        y,
+                    });
+                }
+            }
+            used += n;
         }
-        used += n;
-    }
-    // At a saturated belt side, the last machine must fill the gaps
-    // between upstream batches. Use a spare drop site if one exists.
-    if used < w
-        && let Some((name, hand_limit, pickup, j)) = saturated
-    {
-        let x = *face.row.x.iter().max()? + (used + offset) % w;
-        belts[j].tip = belts[j].tip.min(x);
-        hands.push(Arm {
-            tap: Some(j),
-            name,
-            hand_limit,
-            pickup,
-            x,
-            y,
-        });
+        // At a saturated belt side, the last machine must fill the gaps
+        // between upstream batches. Use a spare drop site if one exists.
+        if used < w
+            && let Some((name, hand_limit, pickup, j)) = saturated
+        {
+            let x = *group.x.iter().max()? + (used + offset) % w;
+            belts[j].tip = belts[j].tip.min(x);
+            hands.push(Arm {
+                tap: Some(j),
+                name,
+                hand_limit,
+                pickup,
+                x,
+                y,
+            });
+        }
     }
     Some(())
 }
@@ -477,18 +515,8 @@ fn append<'a>(
                 }
             }
         }
-        let face = |row: Row<'a>, ports: &[Port<'a>]| Face {
-            row,
-            ports: ports
-                .iter()
-                .map(|p| Port {
-                    rate: p.rate * share,
-                    ..*p
-                })
-                .collect(),
-        };
-        let mut first = face(rows[0].clone(), &chain.first);
-        let mut last = face(rows.last()?.clone(), &chain.last);
+        let mut first = Face::uniform(rows[0].clone(), &chain.first);
+        let mut last = Face::uniform(rows.last()?.clone(), &chain.last);
         if reverse {
             std::mem::swap(&mut first, &mut last);
         }
@@ -637,16 +665,7 @@ fn independent<'a>(
                     };
                     let ports = if flip_first { &c.last } else { &c.first };
                     let row = block.rows[0].clone();
-                    let first = Face {
-                        ports: ports
-                            .iter()
-                            .map(|p| Port {
-                                rate: p.rate * row.share,
-                                ..*p
-                            })
-                            .collect(),
-                        row,
-                    };
+                    let first = Face::uniform(row, ports);
                     let Some(initial) = seam(None, Some(&first), parts, 0) else {
                         continue;
                     };
@@ -725,6 +744,7 @@ pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut
         independent(d, parts, true, &mut visit);
         return;
     }
+    interleave::search(d, parts, &mut visit);
     for chain in chains(d, &d.nodes) {
         let total = chain.units;
         let Some(min) = chain.minimum_copies(parts) else {

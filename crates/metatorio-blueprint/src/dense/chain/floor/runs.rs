@@ -59,6 +59,10 @@ impl<'a> Board<'a> {
             let Some(pin) = pins.iter().find(|p| p.machine == id) else {
                 return false;
             };
+            // Shared contacts need an independent place in the visit order.
+            if pin.shared {
+                return false;
+            }
             let Some((name, count)) = parts.hands(reach, out, net.key, pin.rate) else {
                 return false;
             };

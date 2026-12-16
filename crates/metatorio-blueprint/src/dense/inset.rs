@@ -168,7 +168,12 @@ pub(super) fn compact(
     for arm in &d.arms {
         let y = arm.y as usize;
         let next = arm.tap.is_some_and(|i| d.belts[i].1 < arm.y);
-        let id = owner[if next { y + 1 } else { y - 1 }];
+        // A horizontal handoff is inside the height of the rigid block.
+        let id = if arm.tap.is_none() && owner[y] != usize::MAX {
+            owner[y]
+        } else {
+            owner[if next { y + 1 } else { y.checked_sub(1)? }]
+        };
         arm_ids.push(id);
         let (lo, hi) = bounds.get_mut(id)?;
         *lo = (*lo).max(left.depth[y] - arm.x);

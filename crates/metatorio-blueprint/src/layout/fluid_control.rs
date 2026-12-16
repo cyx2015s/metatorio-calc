@@ -171,6 +171,29 @@ pub(crate) fn competing<'a>(plan: &'a BusPlan, b: &'a BranchSpec) -> Option<&'a 
     None
 }
 
+/// A shared liquid with an independent consumer must keep a readable
+/// reserve on every competing converter. A partial set still lets the
+/// remaining machines drain the producer. Machines with no compatible
+/// circuit connection are not eligible for this construction.
+pub(crate) fn reserve<'a>(
+    plan: &'a BusPlan,
+    b: &'a BranchSpec,
+    ports: &FluidPortRegistry,
+) -> Option<&'a str> {
+    ports.pipe_sensor?;
+    if !plan.cold_start_loops.is_empty() || !ports.recipe_fluid_catalysts(&b.recipe).is_empty() {
+        return None;
+    }
+    let key = competing(plan, b)?;
+    ports.crafting_entity(&b.machine)?.wire_reach?;
+    let slot = b.fluid_inputs.iter().position(|(k, _)| k == key)?;
+    (ports
+        .recipe_ports(&b.machine, &b.recipe, key, FluidPortKind::Input, slot)
+        .len()
+        == 1)
+        .then_some(key)
+}
+
 fn rule<'a>(
     plan: &'a BusPlan,
     b: &'a BranchSpec,
@@ -248,7 +271,7 @@ pub(crate) fn attach(
     let Some((_, volume)) = ports.pipe_sensor else {
         return;
     };
-    if !plan.cold_start_loops.is_empty() || plan.bus_fluids.is_empty() {
+    if !plan.cold_start_loops.is_empty() || (!report.dense && plan.bus_fluids.is_empty()) {
         return;
     }
     let intakes = Intakes::new(plan, ports.available_pump_capacity());
@@ -327,6 +350,26 @@ pub(crate) fn verify(
 ) {
     let mut imports = HashMap::new();
     if report.dense {
+        for branch in &plan.branches {
+            let Some(fluid) = reserve(plan, branch, ports) else {
+                continue;
+            };
+            let controls: HashSet<_> = report
+                .fluid_controls
+                .iter()
+                .filter(|c| c.branch == branch.index && c.fluid == fluid && c.reserve_input)
+                .map(|c| c.gate)
+                .collect();
+            if controls.len() != branch.machine_count {
+                errors.push(format!(
+                    "{} 缺少 {} 余量控制，只有 {}/{} 台受控",
+                    branch.recipe,
+                    fluid,
+                    controls.len(),
+                    branch.machine_count
+                ));
+            }
+        }
         for (fluid, _) in &plan.external_fluids {
             if local_source(plan, fluid).is_none() {
                 continue;

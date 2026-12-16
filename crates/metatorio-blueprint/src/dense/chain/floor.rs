@@ -61,6 +61,8 @@ impl Rect {
 struct Pin {
     machine: usize,
     rate: f64,
+    /// This same machine has another contact for this item on another lane.
+    shared: bool,
 }
 
 #[derive(Default)]
@@ -123,6 +125,7 @@ impl<'a> Net<'a> {
                 net.sinks.push(Pin {
                     rate,
                     machine: pin.machine,
+                    shared: rate + EPS < pin.rate,
                 });
                 net.supply += rate;
             }
@@ -175,6 +178,7 @@ impl<'a> Net<'a> {
                         pins.push(Pin {
                             machine: p.machine,
                             rate,
+                            shared: rate + EPS < p.rate,
                         });
                     }
                 }
@@ -260,6 +264,7 @@ impl<'a> Problem<'a> {
                         pins.push(Pin {
                             machine: units.len(),
                             rate: rate / n,
+                            shared: false,
                         });
                     }
                 }

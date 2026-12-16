@@ -198,6 +198,11 @@ impl<'a> Board<'a> {
                 }
             }
         }
+        // The first drop on a saturated lane can fill it before a
+        // downstream machine gets a chance. Give the machines with only
+        // one outlet priority. A shared producer can send the remainder
+        // to its other belt. Use the same order for competing pickups.
+        todo.sort_by_key(|t| (!t.out, t.pin.shared));
         let mut start = vec![];
         let mut spill = None;
         let mut merge = net.supply > EPS && !net.sources.is_empty();
@@ -210,7 +215,10 @@ impl<'a> Board<'a> {
         } else if net.supply > EPS && !merge {
             start = self.inlets();
         } else {
-            let sources = todo.iter().take_while(|v| v.out).count();
+            let sources = todo
+                .iter()
+                .take_while(|v| v.out && v.pin.shared == todo[0].pin.shared)
+                .count();
             let start_id = (0..sources).max_by_key(|&j| {
                 let p = f.rects[todo[j].pin.machine].center();
                 if net.sinks.is_empty() {
@@ -233,6 +241,7 @@ impl<'a> Board<'a> {
         }
         let mut goals = vec![];
         let align = self.runs.is_empty()
+            && !net.sinks.iter().any(|pin| pin.shared)
             && net.sinks.len() > 1
             && net.supply <= EPS
             && net.sinks.iter().all(|p| {
@@ -275,7 +284,7 @@ impl<'a> Board<'a> {
             for (j, &need) in todo
                 .iter()
                 .enumerate()
-                .take_while(|(_, v)| v.out == first.out)
+                .take_while(|(_, v)| v.out == first.out && v.pin.shared == first.pin.shared)
             {
                 if align
                     && !first.out

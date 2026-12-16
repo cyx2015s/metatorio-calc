@@ -832,9 +832,9 @@ pub(super) fn route_network(
                             tiles.collect::<Vec<_>>()
                         )
                     })?;
-                    if meta.pipe_sensor.is_some()
-                        && matches!(kind, Input)
-                        && crate::layout::fluid_control::competing(plan, b) == Some(name.as_str())
+                    if matches!(kind, Input)
+                        && crate::layout::fluid_control::reserve(plan, b, meta)
+                            == Some(name.as_str())
                         && let [port] = candidates.as_slice()
                     {
                         sensors.push(port / 4);
@@ -885,12 +885,13 @@ pub(super) fn route_network(
             order.reverse();
         }
         let mut board = base.clone();
+        // A hood directly on a competing inlet leaves no pipe to
+        // measure. Preserve all probes even when relaxing the height
+        // of the external manifold on the last routing attempts.
+        for &tile in &sensors {
+            board.cells[tile].required = ALL;
+        }
         if attempt < 8 {
-            // A sensor reads the continuous segment from a regular
-            // pipe only. Leave a fallback for obstructed port faces.
-            for &tile in &sensors {
-                board.cells[tile].required = ALL;
-            }
             board.inlet_floor = floor.max(0) as usize;
         }
         if mixed

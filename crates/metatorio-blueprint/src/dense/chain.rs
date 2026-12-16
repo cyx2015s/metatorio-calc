@@ -105,6 +105,7 @@ impl Edge {
 struct Links {
     stream: network::Stream,
     tight: bool,
+    contour: Option<banks::TrackOrder>,
     paired: BTreeSet<(String, usize)>,
     taps: Vec<crate::layout::quota::Tap>,
     edges: BTreeMap<(String, usize), Edge>,
@@ -490,7 +491,7 @@ fn take_segment(
     // A splitter feeds both lanes into an ordinary corner. Feeding the
     // side of a perpendicular underground entrance instead loses a lane.
     // Leave the second tile free so run() cannot start with a tunnel.
-    if edge.imports > 0. && turn < end && !g.belt_tile_is_free(x, turn + 1) {
+    if (edge.imports > 0. || edge.buried) && turn < end && !g.belt_tile_is_free(x, turn + 1) {
         return Err(format!("{key} 的转角不能从侧面进入地下带"));
     }
     if last {
@@ -880,6 +881,22 @@ fn place(
         }
         let col = x - 2 - i as i32;
         links.supply(a, s, block, key, col, bottom)?;
+        // A valid tunnel may still pass under the short arm of a
+        // neighbouring machine. Require surface contact at each pickup
+        // before accepting this particular horizontal position.
+        if links.tight
+            && (top..=bottom).any(|row| {
+                a.grid.entity_at(x - 1, row).is_some_and(|arm| {
+                    arm.direction == Some(West.as_u8())
+                        && parts.ports.inserter_reach(&arm.name) == Some(x - 1 - col)
+                }) && a.grid.entity_at(col, row).is_none_or(|tile| {
+                    tile.direction != Some(South.as_u8())
+                        || (tile.name != s.belt_name && tile.name != s.underground_name)
+                })
+            })
+        {
+            return Err(format!("{key} 的取料点被跨过"));
+        }
         // Whole-belt stock alone does not prevent the end inserter from
         // repeatedly taking newer arrivals while the front stack ages.
         if parts.ports.spoil_ticks(key).is_some()
@@ -1050,7 +1067,7 @@ fn layout(
     skeleton: &(Vec<Block>, Links),
 ) -> Result<Candidate> {
     let (blocks, mut links) = skeleton.clone();
-    let multiple = banks::needed(base, parts);
+    let multiple = banks::needed(base, parts) || links.contour.is_some();
     if multiple && strategy.is_some() {
         return Err("独立带道需要按工序布置".into());
     }
@@ -1087,14 +1104,18 @@ fn layout(
     if let Some(cluster::Strategy::Network(network::Mode::Deferred)) = strategy {
         network::bundle(&blocks, base, &mut links, parts)?;
     }
+    let mut levels = Vec::new();
     if compact && multiple {
-        banks::compact(&blocks, &mut links, pad % 2 == 1);
+        levels = banks::compact(&blocks, &mut links, pad % 2 == 1);
         if links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1 {
             for e in links.edges.values_mut() {
                 e.near = e.imports > 0.;
                 e.y += 2;
             }
             links.bottom += 2;
+            for y in &mut levels {
+                *y += 2;
+            }
         }
     } else if compact && links.paired.is_empty() {
         // Only adjacent ports of a common cell need a spare row.
@@ -1231,7 +1252,8 @@ fn layout(
     if let Some(style) = strategy {
         (x, height) = cluster::pack(&mut a, &mut links, &cell, &blocks, x, top, pad, style)?;
     } else {
-        for block in &blocks {
+        for (i, block) in blocks.iter().enumerate() {
+            let top = levels.get(i).copied().unwrap_or(top);
             let pipes =
                 !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty();
             if pipes && pad >= 3 {
@@ -1622,6 +1644,8 @@ pub(super) fn search(
         Ok(v) => v,
         Err(e) => return consider(Err(e)),
     };
+
+    banks::contours(&data.plan, parts, minimum, &skeleton, consider);
     if banks::needed(&data.plan, parts) {
         if skeleton.0.len() >= 32
             && data.plan.branches.iter().any(|b| b.beacon.is_some())

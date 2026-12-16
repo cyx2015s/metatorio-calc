@@ -356,6 +356,67 @@ fn heavily_loaded_shared_belts_reserve_the_minor_ingredient() {
 }
 
 #[test]
+fn distributed_wet_columns_preserve_one_global_delivery_and_pipeline_extent() {
+    let (store, ports) = data();
+    for (prefix, scale) in [("s05_", 2.5), ("s19_", 1.5), ("s24_", 1.5), ("s24_", 1.75)] {
+        let mut options = LayoutOptions::default();
+        let bp = generate_using(prefix, scale, |o| options = o.clone(), false, Some(1));
+        let layout = &bp.layout_report;
+        assert!(
+            layout.dense
+                && bp.verification.max_pipe_extent > 0
+                && bp.verification.max_pipe_extent <= ports.pipeline_extent()
+        );
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &options).is_minimal());
+        let exported = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
+        let checked = metatorio_blueprint::verify_generated(
+            &exported, &options, &bp.plan, layout, store, ports,
+        );
+        assert!(checked.passed, "{prefix} x {scale} {checked:?}");
+        if prefix == "s24_" {
+            let mut contacts = std::collections::BTreeSet::new();
+            let meters: Vec<_> = layout
+                .metered_inputs
+                .iter()
+                .filter(|m| m.item == "biter-egg")
+                .collect();
+            assert!(meters.iter().any(|m| m.terminal));
+            assert!(meters.iter().any(|m| !m.terminal));
+            assert!(meters.iter().all(|m| contacts.insert(m.gate)));
+        }
+        if prefix == "s19_" {
+            assert!(
+                layout
+                    .fluid_controls
+                    .iter()
+                    .any(|c| c.reserve_input && c.fluid == "heavy-oil")
+            );
+        }
+    }
+}
+
+#[test]
+fn tall_wet_banks_can_use_the_space_above_shorter_neighbours() {
+    for (prefix, max) in [
+        ("s11_", 6400),
+        ("s19_", 9100),
+        ("s20_", 15800),
+        ("s24_", 43500),
+        ("s25_", 55000),
+    ] {
+        let out = generate_using(prefix, 1., |_| {}, false, Some(1));
+        assert!(out.layout_report.dense);
+        let (l, t, r, b) = out.layout_report.bounding_box;
+        assert!(
+            (r - l + 1) * (b - t + 1) <= max,
+            "{prefix} {:?}",
+            out.layout_report.bounding_box
+        );
+        assert!(out.layout_report.unmetered_inputs.is_empty());
+    }
+}
+
+#[test]
 fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
     for cfg in recovery::renewal() {
         let bp = generate_using(cfg.slug, 1., |_| {}, false, Some(5));
@@ -417,27 +478,6 @@ fn fuel_recirculation_keeps_its_own_burners_and_private_seed_returns() {
         } else {
             assert!(layout.export_quota.is_none());
         }
-        if cfg.slug == "g04_standard" {
-            assert_eq!(inventory[&("nutrients", true)], 30);
-            assert_eq!(inventory[&("pentapod-egg", false)], 4);
-            assert_eq!(
-                layout
-                    .metered_inputs
-                    .iter()
-                    .filter(|m| m.terminal && m.item == "nutrients")
-                    .count(),
-                3
-            );
-            let (x, y, x2, y2) = layout.bounding_box;
-            assert!((x2 - x + 1) * (y2 - y + 1) <= 700);
-        }
-    }
-}
-
-#[test]
-fn fuel_gate_and_egg_priority_are_independently_protected() {
-    let bp = generate_case("s07_");
-    assert!(bp.layout_report.dense);
         if cfg.slug == "g11_full" {
             let quota = layout
                 .bank_quotas
@@ -462,6 +502,27 @@ fn fuel_gate_and_egg_priority_are_independently_protected() {
             );
             assert!(!checked.invalid_wires.is_empty());
         }
+        if cfg.slug == "g04_standard" {
+            assert_eq!(inventory[&("nutrients", true)], 30);
+            assert_eq!(inventory[&("pentapod-egg", false)], 4);
+            assert_eq!(
+                layout
+                    .metered_inputs
+                    .iter()
+                    .filter(|m| m.terminal && m.item == "nutrients")
+                    .count(),
+                3
+            );
+            let (x, y, x2, y2) = layout.bounding_box;
+            assert!((x2 - x + 1) * (y2 - y + 1) <= 700);
+        }
+    }
+}
+
+#[test]
+fn fuel_gate_and_egg_priority_are_independently_protected() {
+    let bp = generate_case("s07_");
+    assert!(bp.layout_report.dense);
     let (store, ports) = data();
     let cfg = recovery::renewal().remove(3);
     let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
@@ -705,9 +766,9 @@ fn fast_intermediate_unloading_is_parallel_even_at_half_factory_rate() {
 }
 
 #[test]
-fn co_product_intake_precedes_cracking() {
+fn bus_co_product_intake_precedes_cracking() {
     use metatorio_blueprint::schema::Direction;
-    let bp = generate_scaled("s19_", 1.5);
+    let bp = generate_with("s19_", 1.5, |_| {}, true);
     let branch = bp
         .layout_report
         .branch_layouts
@@ -1193,13 +1254,13 @@ fn dense_parallel_frame_banks_share_supply_at_twice_the_default_rate() {
 }
 
 #[test]
-fn folding_must_not_join_overlong_pipeline_extents() {
+fn bus_folding_must_not_join_overlong_pipeline_extents() {
     // The smallest original fold reached 336 tiles through the tall
     // refinery column. A valid alternative lets height splitting run.
     // At 2.5x even the unfurled baseline exceeded the limit (346).
     let limit = data().1.pipeline_extent();
     for scale in [2., 2.5, 3., 4.] {
-        let bp = generate_scaled("s05_", scale);
+        let bp = generate_with("s05_", scale, |_| {}, true);
         assert!(bp.verification.max_pipe_extent > 0 && bp.verification.max_pipe_extent <= limit);
         assert!(bp.layout_report.height_splits > 0);
         assert!(
@@ -1325,6 +1386,37 @@ fn dense_stacked_factory_contains_all_distribution_and_collection() {
         broken.entities.remove(i);
         let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, meta);
         assert!(!v.passed && !v.item_transport_errors.is_empty());
+    }
+}
+
+#[test]
+fn interleaved_strips_preserve_disjoint_recipe_regions_at_an_odd_lane_split() {
+    let (store, meta) = data();
+    for (key, machines, belts, area) in [("d06_", 15, 4, 450), ("d13_", 8, 2, 154)] {
+        let mut opts = LayoutOptions::default();
+        let bp = generate_using(key, 1., |o| opts = o.clone(), false, Some(0));
+        let r = &bp.layout_report;
+        let (x, y, right, bottom) = r.bounding_box;
+        assert!((right - x + 1) * (bottom - y + 1) <= area);
+        assert_eq!(r.total_machines, machines);
+        let budget = metatorio_blueprint::boundary::measure(&bp.plan, r, &opts);
+        assert!(budget.is_minimal() && budget.actual_belts == belts);
+        for (i, a) in r.branch_layouts.iter().enumerate() {
+            for b in &r.branch_layouts[..i] {
+                if a.machine_rows == b.machine_rows {
+                    assert!(a.x_end < b.x_start || b.x_end < a.x_start);
+                }
+            }
+        }
+        let mut broken = bp.blueprint.clone();
+        let hand = broken
+            .entities
+            .iter()
+            .position(|e| e.name == opts.inserter_name && matches!(e.direction, Some(4 | 12)))
+            .unwrap();
+        broken.entities.remove(hand);
+        let bad = metatorio_blueprint::verify_generated(&broken, &opts, &bp.plan, r, store, meta);
+        assert!(!bad.passed && !bad.item_transport_errors.is_empty());
     }
 }
 
@@ -2675,6 +2767,19 @@ fn cracking_uses_the_right_pipe_and_rejects_a_damaged_control() {
     };
     let original = metatorio_blueprint::decode_blueprint_string(&bp.blueprint_string).unwrap();
     assert!(verify(&original).passed);
+    if bp.layout_report.dense {
+        let mut incomplete = bp.layout_report.clone();
+        incomplete.fluid_controls.pop();
+        let result = metatorio_blueprint::verify_generated(
+            &original,
+            &options,
+            &bp.plan,
+            &incomplete,
+            store,
+            ports,
+        );
+        assert!(!result.invalid_wires.is_empty());
+    }
     let c = &controls[0];
     assert!(c.reserve_input && c.fluid == "heavy-oil" && c.limit > 0 && c.limit < 100);
     let mut broken = original.clone();
@@ -3020,9 +3125,9 @@ fn distributed_intermediates_stop_exactly_at_their_last_user() {
 }
 
 #[test]
-fn copies_have_separate_ports_and_meters_and_conserve_the_global_budget() {
+fn bus_copies_have_separate_ports_and_meters_and_conserve_the_global_budget() {
     use std::collections::BTreeSet;
-    let bp = generate_scaled("s24_", 1.5);
+    let bp = generate_with("s24_", 1.5, |_| {}, true);
     let plan = &bp.plan;
     let layout = &bp.layout_report;
     let lines = &plan.bus_opt.lines;
@@ -3224,8 +3329,8 @@ fn every_egg_return_needs_both_belt_lanes_even_after_shifting_the_merge() {
 }
 
 #[test]
-fn busy_targets_can_use_three_independent_copies_to_avoid_cross_feeds() {
-    let bp = generate_scaled("s24_", 1.75);
+fn bus_busy_targets_can_use_three_independent_copies_to_avoid_cross_feeds() {
+    let bp = generate_with("s24_", 1.75, |_| {}, true);
     let r = &bp.layout_report;
     let lines = &bp.plan.bus_opt.lines;
     assert_eq!(lines.len(), 6);

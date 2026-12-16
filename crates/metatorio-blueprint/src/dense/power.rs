@@ -81,6 +81,15 @@ fn relay_gaps(sites: &mut Sites, poles: &[Point], reach: f64) -> Vec<(i32, i32)>
     relays
 }
 
+mod passage;
+fn span(p: i32, radius: f64) -> (i32, i32) {
+    let half = f64::from(p) / 2.;
+    (
+        (-radius - half).floor() as i32 + 1,
+        (radius - half).ceil() as i32,
+    )
+}
+
 fn cover(
     bounds: Rect,
     obstacles: &[Rect],
@@ -109,14 +118,7 @@ fn cover(
     // The supply square must *strictly* overlap a consumer. Clip the
     // integer interval of valid pole origins for each axis independently.
     let radius = options.supply_distance();
-    let span = |p: i32| {
-        let half = f64::from(p) / 2.;
-        (
-            (-radius - half).floor() as i32 + 1,
-            (radius - half).ceil() as i32,
-        )
-    };
-    let ((x0, x1), (y0, y1)) = (span(pw), span(ph));
+    let ((x0, x1), (y0, y1)) = (span(pw, radius), span(ph, radius));
     let mut serves = vec![Vec::new(); sites.free.len()];
     let mut choices = Vec::with_capacity(loads.len());
     for (i, &(x, y, w, h)) in loads.iter().enumerate() {
@@ -309,27 +311,46 @@ pub(super) fn power(
     obstacles.extend_from_slice(access);
     // Only try boundary strips after exhausting the original envelope.
     // Commit no entities until a fully connected solution exists.
-    for extra in 0..=2 * ph {
-        let best = (0.max(extra - ph)..=extra.min(ph))
-            .filter_map(|above| {
-                cover(
-                    (left, top - above, width, height + extra),
-                    &obstacles,
-                    &loads,
-                    first,
-                    options,
-                )
-            })
-            .min_by_key(|n| n.poles.len());
-        if let Some(network) = best {
-            for (id, x, y) in network.poles {
-                let cx = f64::from(x) + f64::from(pw) / 2.;
-                let cy = f64::from(y) + f64::from(ph) / 2.;
-                bp.entities
-                    .push(BlueprintEntity::new(id, &options.pole_name, cx, cy));
+    let mut passages = Vec::new();
+    for retry in [false, true] {
+        if retry {
+            passages = passage::openings(bp, &obstacles, &loads, options);
+            if passages.is_empty() {
+                break;
             }
-            bp.wires.extend(network.wires);
-            return Ok(());
+            let holes: std::collections::HashSet<_> = passages.iter().map(|p| p.tile).collect();
+            obstacles.retain(|&(x, y, w, h)| w != 1 || h != 1 || !holes.contains(&(x, y)));
+        }
+        for extra in 0..=2 * ph {
+            let best = (0.max(extra - ph)..=extra.min(ph))
+                .filter_map(|above| {
+                    cover(
+                        (left, top - above, width, height + extra),
+                        &obstacles,
+                        &loads,
+                        first,
+                        options,
+                    )
+                })
+                .min_by_key(|n| n.poles.len());
+            if let Some(network) = best {
+                if retry {
+                    passage::apply(
+                        bp,
+                        &passages,
+                        &options.effective_belt_spec().underground_name,
+                        &network.poles,
+                    );
+                }
+                for (id, x, y) in network.poles {
+                    let cx = f64::from(x) + f64::from(pw) / 2.;
+                    let cy = f64::from(y) + f64::from(ph) / 2.;
+                    bp.entities
+                        .push(BlueprintEntity::new(id, &options.pole_name, cx, cy));
+                }
+                bp.wires.extend(network.wires);
+                return Ok(());
+            }
         }
     }
     Err(format!(
@@ -342,6 +363,61 @@ pub(super) fn power(
 mod tests {
     use super::*;
     use crate::verify::verify_blueprint;
+
+    #[test]
+    fn bury_an_untapped_straight_belt_only_for_an_otherwise_unpowered_load() {
+        let options = LayoutOptions {
+            pole_supply_radius: 1,
+            ..LayoutOptions::default()
+        };
+        let spec = options.effective_belt_spec();
+        let mut bp = Blueprint::new("pole gap", None, vec![]);
+        for y in 0..5 {
+            for x in 0..5 {
+                let name = if y == 2 {
+                    spec.belt_name.as_str()
+                } else if (x, y) == (2, 1) {
+                    &options.inserter_name
+                } else {
+                    "steel-chest"
+                };
+                let mut e =
+                    BlueprintEntity::new(1 + x + 5 * y, name, x as f64 + 0.5, y as f64 + 0.5);
+                e.direction = Some(4);
+                bp.entities.push(e);
+            }
+        }
+
+        for conflict in 0..4 {
+            let mut blocked = bp.clone();
+            match conflict {
+                0 => blocked.entities[7].direction = Some(8),
+                1 => blocked.entities[12].control_behavior = Some(serde_json::json!({})),
+                2 => blocked.wires.push([12, 1, 13, 1]),
+                _ => {
+                    let side = &mut blocked.entities[17];
+                    side.name = spec.belt_name.clone();
+                    side.direction = Some(0);
+                }
+            }
+            let before = blocked.entities.len();
+            assert!(power(&mut blocked, &options, &[], &[]).is_err());
+            assert_eq!(blocked.entities.len(), before);
+            assert!(!blocked.entities.iter().any(|e| e.io_type.is_some()));
+        }
+        power(&mut bp, &options, &[], &[]).unwrap();
+        assert_eq!(bp.entities.len(), 25);
+        assert_eq!(bp.entities.last().unwrap().name, options.pole_name);
+        assert_eq!(bp.entities.last().unwrap().position.x, 2.5);
+        assert_eq!(bp.entities.last().unwrap().position.y, 2.5);
+        let ends: Vec<_> = bp
+            .entities
+            .iter()
+            .filter(|e| e.name == spec.underground_name)
+            .map(|e| (e.entity_number, e.io_type.as_deref()))
+            .collect();
+        assert_eq!(ends, [(12, Some("input")), (14, Some("output"))]);
+    }
 
     #[test]
     fn ten_flush_machines_share_their_arm_rows_with_poles() {

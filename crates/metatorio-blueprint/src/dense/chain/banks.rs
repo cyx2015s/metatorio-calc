@@ -241,11 +241,36 @@ pub(super) fn split(
     Ok((blocks, links))
 }
 
+/// Keep the port count and the sequence of cuts fixed. Only a column's
+/// physical height and the vertical order of the transport paths change.
+/// Tall columns get the first choice of tracks near the north edge.
+#[derive(Clone, Copy)]
+pub(super) enum TrackOrder {
+    Original,
+    Height,
+    HeightThenLength,
+}
+
+fn pitch(b: &BranchSpec) -> usize {
+    let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+    b.footprint.1 as usize + usize::from(wet)
+}
+
+fn load_height(b: &BranchSpec) -> usize {
+    pitch(b) * b.machine_count
+}
+
 /// Two independent deliveries may use the same row if their horizontal
 /// spans are disjoint. A splitter or merger needs a second tile only at
 /// its tap. Reserve headroom at shared contacts, not along the whole row.
-pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
-    let packed = !sparse && blocks.iter().any(|b| b.branch.beacon.is_some());
+pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<i32> {
+    let contour = links.contour;
+    let packed = !sparse && (contour.is_some() || blocks.iter().any(|b| b.branch.beacon.is_some()));
+    let mut levels = if contour.is_some() {
+        vec![3; blocks.len()]
+    } else {
+        vec![]
+    };
     let mut intervals = Vec::new();
     for (k, e) in &links.edges {
         let mut touches = vec![];
@@ -278,7 +303,24 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
         let pair = links.paired.contains(&(k.0.clone(), k.1 & !1));
         intervals.push((!pair, e.y, k.clone(), from, to, touches, fork));
     }
-    intervals.sort_by_key(|i| (i.0, i.1));
+    let heights = blocks
+        .iter()
+        .map(|b| load_height(&b.branch))
+        .collect::<Vec<_>>();
+    intervals.sort_by_key(|i| {
+        let (start, end) = (i.3.saturating_sub(1), i.4.min(heights.len()));
+        let peak = heights[start..end]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or_default();
+        let priority = match contour {
+            Some(TrackOrder::Height) => (peak, 0),
+            Some(TrackOrder::HeightThenLength) => (peak, i.4 - i.3),
+            _ => (0, 0),
+        };
+        (i.0, std::cmp::Reverse(priority), i.1)
+    });
     let mut done: Vec<(usize, usize, i32, Vec<usize>, bool)> = vec![];
     let mut row = 0;
     for (single, _, k, from, to, contact, fork) in intervals {
@@ -310,10 +352,163 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) {
         }
         let edge = links.edges.get_mut(&k).unwrap();
         edge.y = y;
-        edge.buried = packed;
+        edge.buried = packed || contour.is_some();
+        if contour.is_some() {
+            for i in from.max(1)..=to.min(blocks.len()) {
+                levels[i - 1] = levels[i - 1].max(y + 3);
+            }
+        }
         done.push((from, to, y, contact, fork));
     }
     links.bottom = done.iter().map(|i| i.2).max().unwrap_or_default() + 2;
+    levels
+}
+
+/// Keep the same material cuts on each belt, but allow one cut to
+/// serve several shorter rows. Reuse its exact lane even when another
+/// ingredient on the same machine is assigned to a different channel.
+fn shorten(skeleton: &(Vec<Block>, Links), limit: usize, parts: &Parts) -> (Vec<Block>, Links) {
+    let mut links = skeleton.1.clone();
+    let mut blocks = Vec::new();
+    for block in &skeleton.0 {
+        let b = &block.branch;
+        let rows = pieces(b, limit, parts);
+        for (key, _) in &b.item_inputs {
+            links.get(key, block.lane(key)).taps += rows - 1;
+        }
+        for j in 0..rows {
+            let count = b.machine_count / rows + usize::from(j < b.machine_count % rows);
+            let fraction = count as f64 / b.machine_count as f64;
+            blocks.push(Block {
+                branch: crate::extract::scaled_branch(b, fraction, count),
+                ..block.clone()
+            });
+        }
+    }
+    (blocks, links)
+}
+
+/// Look for splits that relieve an unusually tall column. Compare the
+/// resulting rectangles before drawing any belt. Enumerate the machine
+/// counts at which the cut changes, not a fixed list of tile heights.
+fn caps(blocks: &[Block], parts: &Parts) -> Vec<usize> {
+    let max = blocks
+        .iter()
+        .map(|b| load_height(&b.branch))
+        .max()
+        .unwrap_or_default();
+    let mut result = vec![max];
+    if blocks.is_empty() {
+        return result;
+    }
+    let choices = blocks
+        .iter()
+        .flat_map(|b| {
+            let pitch = pitch(&b.branch);
+            (1..b.branch.machine_count).map(move |i| i * pitch)
+        })
+        .collect::<BTreeSet<_>>();
+    let mut ranked = BTreeMap::new();
+    let mut baseline = usize::MAX;
+    for limit in std::iter::once(max).chain(choices.into_iter().rev()) {
+        let mut width = 0;
+        let mut height = 0;
+        let mut count = 0;
+        for block in blocks {
+            let b = &block.branch;
+            let n = pieces(b, limit, parts);
+            count += n;
+            width += n * (b.footprint.0 as usize + 4 + b.item_inputs.len() + b.item_outputs.len());
+            height = height.max(pitch(b) * b.machine_count.div_ceil(n));
+        }
+        // Include the two terminal tiles, turns and working clearances.
+        // This is a ranking heuristic, never a feasibility check.
+        let score = width * (height + 6);
+        if limit == max {
+            baseline = score;
+        }
+        if count <= 160 && score < baseline {
+            ranked.entry((score, height, width)).or_insert(limit);
+        }
+    }
+    result.extend(ranked.into_values().take(2));
+    result
+}
+
+fn pieces(b: &BranchSpec, limit: usize, parts: &Parts) -> usize {
+    if b.item_inputs
+        .iter()
+        .any(|(k, _)| parts.ports.spoil_ticks(k).is_some())
+    {
+        // Keep a single return and its stock sensor on a perishable line.
+        return 1;
+    }
+    b.machine_count.div_ceil((limit / pitch(b)).max(1))
+}
+
+pub(super) fn contours(
+    plan: &BusPlan,
+    parts: &Parts<'_>,
+    minimum: usize,
+    skeleton: &(Vec<Block>, Links),
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    let blocks = &skeleton.0;
+    if minimum < 48
+        || !(6..=140).contains(&blocks.len())
+        || plan
+            .branches
+            .iter()
+            .any(|b| b.is_direct_drop || b.beacon.is_some())
+        || blocks
+            .iter()
+            .any(|b| !b.rows.is_empty() || b.local.is_some())
+    {
+        return;
+    }
+    let wet = plan
+        .branches
+        .iter()
+        .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
+    let pads: &[i32] = if wet { &[2, 4] } else { &[0] };
+    let mut sizes = BTreeSet::new();
+    for limit in caps(blocks, parts) {
+        let mut local = shorten(skeleton, limit, parts);
+        if !sizes.insert(local.0.len()) {
+            continue;
+        }
+        local.1.tight = true;
+        let can_reorder = local.0.iter().any(|b| !b.channels.is_empty());
+        let mut sorted = local.clone();
+        if can_reorder {
+            order(&mut sorted.0, &sorted.1, true);
+        }
+        use TrackOrder::*;
+        for (mode, reorder) in [
+            (Height, false),
+            (Height, true),
+            (HeightThenLength, false),
+            (Original, true),
+            (Original, false),
+        ] {
+            if reorder && !can_reorder {
+                continue;
+            }
+            let view = if reorder { &mut sorted } else { &mut local };
+            view.1.contour = Some(mode);
+            for edge in view.1.edges.values_mut() {
+                edge.near = edge.imports > 0.;
+            }
+            for &pad in pads {
+                let r = layout(plan, parts, pad, minimum, true, None, view);
+                let done = r.is_ok();
+                consider(r);
+                if done {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn collect_pairs(
@@ -372,6 +567,7 @@ pub(super) fn slot(
     let earliest = (frontier - if pad % 2 == 0 { 6 } else { 3 }).max(2);
     let count = a.machines.len();
     let branches = a.plan.branches.len();
+    let meters = a.report.metered_inputs.len();
     for x in earliest..frontier {
         if !a.grid.belt_tile_is_free(x, top) {
             continue;
@@ -391,6 +587,9 @@ pub(super) fn slot(
         a.machines.truncate(count);
         a.plan.branches.truncate(branches);
         a.report.branch_layouts.truncate(branches);
+        // A provisional placement can reserve a freshness gate. Its
+        // entity numbers will be reused after the grid rolls back.
+        a.report.metered_inputs.truncate(meters);
         if ok {
             return x;
         }
