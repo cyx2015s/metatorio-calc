@@ -301,13 +301,15 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
 }
 
 /// Preserve the regular contact faces inside a repeated operation but
-/// move short runs as independent rectangles. Break a run at a change of
-/// belt assignment. The detailed router can still contact any of its sides.
+/// move short runs as independent rectangles. A machine straddling a
+/// cut may also bridge its two neighbours physically, even though they
+/// use different belts. The detailed router still chooses every contact.
 pub(super) fn grouped(
     problem: &Problem<'_>,
     rng: &mut Random,
     trial: usize,
     expand: bool,
+    bridge: bool,
 ) -> Floor {
     let n = problem.units.len();
     let mut masks = vec![0_u64; n];
@@ -316,6 +318,17 @@ pub(super) fn grouped(
             masks[p.machine] |= 1_u64 << i;
         }
     }
+    let links = problem
+        .nets
+        .iter()
+        .enumerate()
+        .fold(0u64, |mask, (i, net)| {
+            if bridge && net.sources.iter().any(|p| p.shared) && !net.sinks.is_empty() {
+                mask | (1u64 << i)
+            } else {
+                mask
+            }
+        });
     let body = problem
         .units
         .iter()
@@ -328,7 +341,10 @@ pub(super) fn grouped(
         let unit = &problem.units[first];
         let size = unit.footprint;
         let mut end = first + 1;
-        while end < n && problem.units[end].index == unit.index && masks[first] == masks[end] {
+        while end < n
+            && problem.units[end].index == unit.index
+            && (masks[first] == masks[end] || masks[end - 1] & masks[end] & links != 0)
+        {
             end += 1;
         }
         let vertical = match trial % 5 {
@@ -345,6 +361,11 @@ pub(super) fn grouped(
             2
         } else {
             (length / step as usize).clamp(2, 32)
+        };
+        let max = if bridge && masks[first] & links != 0 && masks[first] != masks[end - 1] {
+            max.min([2, 3, 4, 8][trial / 4 % 4])
+        } else {
+            max
         };
         let groups = count.div_ceil(max);
         for i in 0..groups {
@@ -382,6 +403,7 @@ pub(super) fn grouped(
     let mut height: i32 = 0;
     for (a, b, vertical, w, h) in runs {
         let mut best = None;
+        let mask = masks[a..b].iter().fold(0, |m, x| m | x);
         let span = w + gap;
         for x in 0..=target - span {
             if x > 0
@@ -398,7 +420,7 @@ pub(super) fn grouped(
             let p = Point(x + w / 2, y + h / 2);
             let distance: i32 = used
                 .iter()
-                .map(|&(prev, mask)| p.dist(prev) * (mask & masks[a]).count_ones() as i32)
+                .map(|&(prev, other)| p.dist(prev) * (other & mask).count_ones() as i32)
                 .sum();
             let score = (height.max(y + h) * target + distance + 2 * y, y, x);
             if best.is_none_or(|v| score < v) {
@@ -409,7 +431,7 @@ pub(super) fn grouped(
         skyline[x as usize..(x + span) as usize].fill(y + h + gap);
         width = width.max(x + w);
         height = height.max(y + h);
-        used.push((Point(x + w / 2, y + h / 2), masks[a]));
+        used.push((Point(x + w / 2, y + h / 2), mask));
         for (j, r) in rects[a..b].iter_mut().enumerate() {
             let (w, h) = problem.units[a].footprint;
             let (dx, dy) = if vertical { (0, h) } else { (w, 0) };

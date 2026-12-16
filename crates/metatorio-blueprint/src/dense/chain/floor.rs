@@ -137,6 +137,59 @@ impl<'a> Net<'a> {
         .then_some(())
     }
 
+    /// A producer serving just one side cannot help a neighbouring side.
+    /// Run those producers first, then divide the residual between the
+    /// ones at a cut. This leaves the latter free to discharge in smaller
+    /// batches without inflating the item or machine budget.
+    fn distribute(
+        &mut self,
+        side: f64,
+        units: &mut [BranchSpec],
+        imports: &BTreeSet<&str>,
+        scales: &mut [f64],
+    ) {
+        let Some(first) = self.sources.first() else {
+            return;
+        };
+        let unit = &units[first.machine];
+        if self.export > EPS
+            || self.supply > EPS
+            || self.isolated
+            || self.spill
+            || !self.supplement.is_empty()
+            || unit.is_direct_drop
+            || unit.item_outputs.len() != 1
+            || !unit.fluid_outputs.is_empty()
+            || !unit.fluid_inputs.is_empty()
+            || unit
+                .item_inputs
+                .iter()
+                .any(|(k, _)| !imports.contains(k.as_str()))
+            || !(EPS..1. - EPS).contains(&unit.exact_machines)
+            || self
+                .sources
+                .iter()
+                .any(|p| units[p.machine].index != unit.index || (p.rate - first.rate).abs() > EPS)
+        {
+            return;
+        }
+        let full = first.rate / unit.exact_machines;
+        let Some(rates) = split_loads(self.sources.len(), first.rate, full, side) else {
+            return;
+        };
+        for (pin, rate) in self.sources.iter_mut().zip(rates) {
+            let b = &mut units[pin.machine];
+            let factor = rate / pin.rate;
+            scales[pin.machine] = factor;
+            b.exact_machines = rate / full;
+            for (_, v) in &mut b.item_inputs {
+                *v *= factor;
+            }
+            b.item_outputs[0].1 = rate;
+            pin.rate = rate;
+        }
+    }
+
     /// The same belt side must carry all discharges from one pass.
     /// Split at equal cumulative rates on both sides of the handoff.
     fn exchanges(self, count: usize, width: f64, out: &mut Vec<Self>) -> Option<()> {
@@ -200,6 +253,35 @@ impl<'a> Net<'a> {
             && self.supplement.is_empty()
             && (self.sources.len() == 1 || self.sinks.len() == 1)
     }
+}
+
+fn split_loads(n: usize, average: f64, full: f64, side: f64) -> Option<Vec<f64>> {
+    let total = n as f64 * average;
+    let count = crate::boundary::minimum(total, side);
+    if count < 2 || count >= n || n % count == 0 || full > side + EPS {
+        return None;
+    }
+    // A boundary exactly between two machines does not split either one.
+    let shared = |i: usize| (i * count) / n != ((i + 1) * count - 1) / n;
+    let crossings = (0..n).filter(|&i| shared(i)).count();
+    let residue = (total - (n - crossings) as f64 * full) / crossings as f64;
+    if residue <= EPS {
+        return None;
+    }
+    let rates: Vec<_> = (0..n)
+        .map(|i| if shared(i) { residue } else { full })
+        .collect();
+    // Don't create more cuts when moving production to a neighbour.
+    let width = total / count as f64;
+    let mut start: f64 = 0.;
+    for (i, &rate) in rates.iter().enumerate() {
+        let end = start + rate;
+        if !shared(i) && (start / width + EPS).floor() != (end / width - EPS).floor() {
+            return None;
+        }
+        start = end;
+    }
+    Some(rates)
 }
 
 struct Problem<'a> {
@@ -329,6 +411,22 @@ impl<'a> Problem<'a> {
                 return None;
             }
         }
+        // Update the corresponding raw material pickups before slicing
+        // the external belts. All other plants keep their original loads.
+        let imports: BTreeSet<_> = nets
+            .values()
+            .filter(|n| n.supply > EPS && n.sources.is_empty())
+            .map(|n| n.key)
+            .collect();
+        let mut scales = vec![1.; units.len()];
+        for net in nets.values_mut() {
+            net.distribute(parts.speed * 0.5, &mut units, &imports, &mut scales);
+        }
+        for net in nets.values_mut().filter(|n| imports.contains(n.key)) {
+            for pin in &mut net.sinks {
+                pin.rate *= scales[pin.machine];
+            }
+        }
         let wet = units
             .iter()
             .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
@@ -441,6 +539,10 @@ pub(super) fn search(
     if grouped && (problem.stream.is_some() || bound.get() <= 3 * area || base.branches.len() < 2) {
         return;
     }
+    let coupled = grouped
+        && problem.nets.iter().any(|net| {
+            net.export <= EPS && !net.sinks.is_empty() && net.sources.iter().any(|p| p.shared)
+        });
     let crowded = problem
         .units
         .iter()
@@ -463,7 +565,7 @@ pub(super) fn search(
             (problem.stream.is_some() || crowded) && wins == 0 && trial > 80 && trial % 4 == 0;
         let shape = if sparse && trial % 5 != 4 {
             let mut shape = if grouped {
-                placement::grouped(&problem, &mut rng, trial, trial % 7 == 0)
+                placement::grouped(&problem, &mut rng, trial, trial % 7 == 0, false)
             } else {
                 placement::sample(&problem, &mut rng, trial, trial % 7 == 0)
             };
@@ -480,7 +582,13 @@ pub(super) fn search(
             };
             shape
         } else if grouped {
-            placement::grouped(&problem, &mut rng, trial, wins == 0 && trial % 4 == 0)
+            placement::grouped(
+                &problem,
+                &mut rng,
+                trial,
+                wins == 0 && trial % 4 == 0,
+                coupled && attempts >= 80 && trial % 4 != 3,
+            )
         } else {
             placement::sample(&problem, &mut rng, trial, expand)
         };
@@ -507,14 +615,23 @@ pub(super) fn search(
                 Err(_) => {}
             }
         }
-        if trials <= super::super::DEFAULT_PLACEMENT_TRIALS
-            && (grouped
-                && (attempts > 150
-                    || wins > 0 && attempts > 80
-                    || n > 64 && problem.wet && attempts > 36)
-                || attempts > 720
-                || (wins > 0 && attempts > 155 && bound.get() <= area * 4))
-        {
+        let limit = if coupled {
+            // Try both sides of the cut before ending a large-board search.
+            320
+        } else if grouped {
+            if n > 64 && problem.wet {
+                36
+            } else if wins > 0 {
+                80
+            } else {
+                150
+            }
+        } else if wins > 0 && bound.get() <= area * 4 {
+            155
+        } else {
+            720
+        };
+        if trials <= super::super::DEFAULT_PLACEMENT_TRIALS && attempts > limit {
             break;
         }
     }
@@ -530,7 +647,7 @@ pub(super) fn search(
                 continue;
             }
             probes += 1;
-            if probes > if grouped { 24 } else { 100 } {
+            if probes > if grouped && !coupled { 24 } else { 100 } {
                 return;
             }
             let mut replay = seed;
@@ -551,5 +668,25 @@ pub(super) fn search(
             }
         }
         break;
+    }
+}
+
+#[test]
+fn single_destination_producers_absorb_spare_duty_before_shared_drops() {
+    let v = split_loads(7, 80. / 7., 12., 22.5).unwrap();
+    for (i, &rate) in v.iter().enumerate() {
+        let expected = if i % 2 == 0 { 12. } else { 32. / 3. };
+        assert!((rate - expected).abs() < EPS);
+    }
+    assert!(split_loads(8, 10., 12., 22.5).is_none());
+    assert!(split_loads(3, 4., 10., 8.).is_none());
+    for n in 2..=48 {
+        for width in 8..=48 {
+            let Some(loads) = split_loads(n, 7.3, 8., width as f64) else {
+                continue;
+            };
+            assert!(loads.iter().all(|&u| u > 0. && u <= 8. + EPS));
+            assert!((loads.iter().sum::<f64>() - n as f64 * 7.3).abs() < EPS);
+        }
     }
 }

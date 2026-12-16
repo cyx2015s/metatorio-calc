@@ -135,6 +135,23 @@ impl<'a> Board<'a> {
                             .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(1))
             {
                 Some(1)
+            } else if need.out
+                && need.pin.shared
+                && net.export <= EPS
+                && net.paired_with.is_none()
+                && parts.options.belt_stack_size == 1
+            {
+                // Independent arms race for the same output inventory.
+                // Take only the smallest swing that meets this cut, so
+                // a side with spare capacity cannot drain its sibling.
+                (1..=3).find(|&n| {
+                    parts
+                        .ports
+                        .arm_rate_with_limit(name, parts.options.tech_bonuses, Some(n))
+                        * f64::from(need.count)
+                        + EPS
+                        >= need.pin.rate
+                })
             } else {
                 parts.hand_limit(name, need.out, need.count, need.pin.rate)
             };
