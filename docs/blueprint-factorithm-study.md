@@ -45,4 +45,3 @@ FP15 的抽水泵第二窗口约 0.502/s，目标 0.25/s，地下管道只有 0.
 - [物料分配](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/docs/production.md#L114)按位置把相邻供料端交给连续的一组用料端。Metatorio 在自己的流量区间上实现动态规划，将其他原料的切点投影进来，同时尝试整台机器对应的边界。每个候选阶段都受物理带宽限制。
 - [塔位和布线](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/docs/architecture.md#L16)会争用同一片空地。对有非线性塔效的 Mod，仅凭平均塔数无法判定等效。优先保留接收者的信标原型、品质、插件和数量。变更这些条件时，至少需要重算每台的有效工序速率、单位产物收支和共用通道负荷。
 - [库存与混合回收](https://github.com/komonad/factorithm/blob/2d8d068ebdc5e810cb15082ebe178ff77bd5182d/docs/production.md#L116)把缓存、入料保护和余料去向一起处理。对本项目，若规划里仍要求余料外送，布局器不能把它擅自销毁来减少端口。允许内部处置需要先把消耗、返料和所需机器列入物料平衡。
-

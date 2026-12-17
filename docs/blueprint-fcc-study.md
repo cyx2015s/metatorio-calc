@@ -43,4 +43,3 @@ SN03 在两种设置下都由 FCC 的[实体网络检查](https://github.com/EZ4
 - [布线失败反馈](https://github.com/EZ4Chen/FCC/blob/3bdd54674c3fff0c044285ee2a8521e22d2fe89c/src/compiler/search/fit.hpp)能追溯到占用线路的端点。位置、机器朝向和运输路径需要联合调整。紧排保留独立的逐台摆放搜索和按吞吐量组合机组的搜索，两者使用同一套边界检查。
 - [双排共享收集带](https://github.com/EZ4Chen/FCC/blob/3bdd54674c3fff0c044285ee2a8521e22d2fe89c/src/compiler/placement/paired_rows.hpp)适合重复工序。给每台机器都保留一圈空地会浪费本可用的接触面。通过一侧或两侧卸料、机器间直插和穿越局部障碍的地下带，也能把接触面留给供电及管口。
 - [逐机加工计数](https://github.com/EZ4Chen/FCC/blob/3bdd54674c3fff0c044285ee2a8521e22d2fe89c/src/compiler/routing/controls.hpp)与实际转移件数有不同的语义。Metatorio 对竞争支路可以直接数经过带格或机械臂的物品，尤其适合单次产量不固定的配方。配额、接收端缓冲和实际收货要分开记录。
-
