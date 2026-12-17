@@ -1,9 +1,7 @@
-//! 使用仓库内置真实游戏数据（assets/data-raw-dump.json）对比
-//! 「全量枚举」与「延迟列生成（Column Generation）」在不同品质生产需求下的
-//! 候选规模、计算耗时与最优成本一致性。
+//! 使用仓库内置的 Space Age 数据验证列生成。常规工厂和电磁科技包保留全量枚举成本对照。
+//! 六地量子处理器只测列生成，按需运行并检查回写后各品质目标的实际供给。
 //!
-//! 运行方式：
-//! `cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench -- --nocapture`
+//! `cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench universe_column_generation_timings -- --exact --ignored --nocapture`
 
 #![cfg(feature = "highs")]
 
@@ -20,11 +18,38 @@ use metatorio_runtime::id::{ExternalInputId, FactoryId, ProjectId, TargetId};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
 use metatorio_solver::LpSolver;
 
-// All three comparisons switch the same process-wide planner setting.
+// Comparisons switch a process-wide planner setting. Timings share the lock.
 static BENCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const FULL_ENUM: &str = "METATORIO_FULL_ENUM_AUTOPLAN";
+
+fn column_generation_session() -> std::sync::MutexGuard<'static, ()> {
+    let guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        std::env::var_os(FULL_ENUM).is_none(),
+        "unset {FULL_ENUM} before benchmarking column generation"
+    );
+    guard
+}
+
+// Call only while holding BENCH_LOCK. A failed comparison must not leave later
+// column-generation timings on the full enumerator.
+fn with_full_enumeration<T>(run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var(FULL_ENUM) };
+        }
+    }
+    unsafe { std::env::set_var(FULL_ENUM, "1") };
+    let _reset = Reset;
+    run()
+}
 
 fn load_real_store() -> PrototypeStore {
-    let dump_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/data-raw-dump.json");
+    let dump_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/data-raw-dump.json"
+    );
     let raw = std::fs::read(dump_path).expect("读取 assets/data-raw-dump.json 失败");
     let dump: serde_json::Value = serde_json::from_slice(&raw).expect("解析 dump JSON 失败");
     PrototypeStore::load(&dump).expect("加载 PrototypeStore 失败")
@@ -123,11 +148,7 @@ fn make_nauvis_project(
     }
 }
 
-fn run_one(
-    label: &str,
-    store: &PrototypeStore,
-    doc: &AppDocument,
-) {
+fn run_one(label: &str, store: &PrototypeStore, doc: &AppDocument) {
     let project_id = doc.projects[0].id;
     let factory_id = doc.projects[0].factories[0].id;
     let ctx_id = doc.projects[0]
@@ -135,20 +156,12 @@ fn run_one(
         .clone()
         .unwrap_or_else(|| "bench".to_string());
 
-    // 1) 全量枚举
-    unsafe {
-        std::env::set_var("METATORIO_FULL_ENUM_AUTOPLAN", "1");
-    }
     let mut rt_full = Runtime::from_document(doc.clone());
     rt_full.install_context(ctx_id.clone(), store.clone());
     let t0 = Instant::now();
-    let full_res = rt_full.auto_plan(project_id, factory_id);
+    let full_res = with_full_enumeration(|| rt_full.auto_plan(project_id, factory_id));
     let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    // 2) 列生成
-    unsafe {
-        std::env::remove_var("METATORIO_FULL_ENUM_AUTOPLAN");
-    }
     let mut rt_cg = Runtime::from_document(doc.clone());
     rt_cg.install_context(ctx_id, store.clone());
     let t1 = Instant::now();
@@ -157,9 +170,11 @@ fn run_one(
 
     let (full_cost, full_cands, full_used) = match &full_res {
         Ok(r) => match &r.status {
-            SolveStatus::Solved { cost, .. } => {
-                (Some(*cost), r.report.candidates_total, r.report.candidates_used)
-            }
+            SolveStatus::Solved { cost, .. } => (
+                Some(*cost),
+                r.report.candidates_total,
+                r.report.candidates_used,
+            ),
             SolveStatus::NotSolved { description, .. } => {
                 eprintln!("[{label}] FULL NotSolved: {description}");
                 (None, r.report.candidates_total, 0)
@@ -173,9 +188,11 @@ fn run_one(
 
     let (cg_cost, cg_cols, cg_used) = match &cg_res {
         Ok(r) => match &r.status {
-            SolveStatus::Solved { cost, .. } => {
-                (Some(*cost), r.report.candidates_total, r.report.candidates_used)
-            }
+            SolveStatus::Solved { cost, .. } => (
+                Some(*cost),
+                r.report.candidates_total,
+                r.report.candidates_used,
+            ),
             SolveStatus::NotSolved { description, .. } => {
                 eprintln!("[{label}] CG NotSolved: {description}");
                 (None, r.report.candidates_total, 0)
@@ -195,9 +212,15 @@ fn run_one(
 
     println!(
         "| {label:<28} | Full: {full_cands:>6} cols, {full_ms:>8.1} ms, cost={:<10} (used={full_used:>2}) | CG: {cg_cols:>5} cols, {cg_ms:>7.1} ms, cost={:<10} (used={cg_used:>2}) | speedup={speedup:>5.2}x | rel_diff={:<9} |",
-        full_cost.map(|c| format!("{c:.4}")).unwrap_or_else(|| "N/A".into()),
-        cg_cost.map(|c| format!("{c:.4}")).unwrap_or_else(|| "N/A".into()),
-        rel_diff.map(|d| format!("{d:.2e}")).unwrap_or_else(|| "N/A".into()),
+        full_cost
+            .map(|c| format!("{c:.4}"))
+            .unwrap_or_else(|| "N/A".into()),
+        cg_cost
+            .map(|c| format!("{c:.4}"))
+            .unwrap_or_else(|| "N/A".into()),
+        rel_diff
+            .map(|d| format!("{d:.2e}"))
+            .unwrap_or_else(|| "N/A".into()),
     );
 
     assert!(full_cost.is_some(), "[{label}] full enumeration must solve");
@@ -213,11 +236,11 @@ fn run_one(
 
 #[test]
 fn benchmark_quality_tiers_real_dump() {
-    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = column_generation_session();
     let store = load_real_store();
 
     let beacon_speed_8 = AutoBeaconPlan {
-            strategy: Default::default(),
+        strategy: Default::default(),
         module_config: ModuleConfig {
             modules: Vec::new(),
             beacons: vec![BeaconConfig {
@@ -229,7 +252,9 @@ fn benchmark_quality_tiers_real_dump() {
         },
     };
 
-    println!("\n=== Real Factorio Space Age Dump Benchmark (Full Enumeration vs Column Generation) ===");
+    println!(
+        "\n=== Real Factorio Space Age Dump Benchmark (Full Enumeration vs Column Generation) ==="
+    );
 
     // 1. 同一目标（processing-unit 1.0/s）在不同品质需求下的对比
     for quality in ["normal", "uncommon", "rare", "epic", "legendary"] {
@@ -261,7 +286,6 @@ fn benchmark_quality_tiers_real_dump() {
     biter_doc.projects[0].settings.solver = LpSolver::Highs;
     run_one("legendary-biter-egg fixture", &store, &biter_doc);
 }
-
 
 fn make_universe_project(
     item_id: &str,
@@ -347,96 +371,45 @@ fn make_universe_project(
     }
 }
 
-fn run_one_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) {
-    let project_id = doc.projects[0].id;
-    let universe_id = doc.projects[0].universes[0].id;
-    let ctx_id = doc.projects[0]
-        .context_id
-        .clone()
-        .unwrap_or_else(|| "bench".to_string());
-
-    // 1) 列生成（先跑并打印）
-    unsafe {
-        std::env::remove_var("METATORIO_FULL_ENUM_AUTOPLAN");
-    }
-    let mut rt_cg = Runtime::from_document(doc.clone());
-    rt_cg.install_context(ctx_id.clone(), store.clone());
-    let t1 = Instant::now();
-    let cg_res = rt_cg.auto_plan_universe(project_id, universe_id);
-    let cg_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("[{label}] CG done in {cg_ms:.1} ms");
-
-    // 2) 全量枚举
-    unsafe {
-        std::env::set_var("METATORIO_FULL_ENUM_AUTOPLAN", "1");
-    }
-    let mut rt_full = Runtime::from_document(doc.clone());
-    rt_full.install_context(ctx_id, store.clone());
-    let t0 = Instant::now();
-    let full_res = rt_full.auto_plan_universe(project_id, universe_id);
-    let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    eprintln!("[{label}] FULL done in {full_ms:.1} ms");
-
-    let (full_cost, full_cands, full_used) = match &full_res {
-        Ok(r) => match &r.status {
-            metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } => {
-                (Some(*cost), r.report.candidates_total, r.report.candidates_used)
-            }
-            metatorio_runtime::universe::UniverseSolveStatus::NotSolved { description, .. } => {
-                eprintln!("[{label}] FULL NotSolved: {description}");
-                (None, r.report.candidates_total, 0)
-            }
-        },
-        Err(e) => {
-            eprintln!("[{label}] FULL Err: {e}");
-            (None, 0, 0)
-        }
+fn measure_universe(label: &str, store: &PrototypeStore, doc: &AppDocument) -> (f64, f64) {
+    let project = &doc.projects[0];
+    let universe = &project.universes[0];
+    let mut rt = Runtime::from_document(doc.clone());
+    rt.install_context(project.context_id.clone().unwrap(), store.clone());
+    let start = Instant::now();
+    let result = rt
+        .auto_plan_universe(project.id, universe.id)
+        .unwrap_or_else(|e| panic!("[{label}] planning failed: {e:?}"));
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
+        result.status
+    else {
+        panic!("[{label}] writeback failed: {:?}", result.status);
     };
-
-    let (cg_cost, cg_cols, cg_used) = match &cg_res {
-        Ok(r) => match &r.status {
-            metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, .. } => {
-                (Some(*cost), r.report.candidates_total, r.report.candidates_used)
-            }
-            metatorio_runtime::universe::UniverseSolveStatus::NotSolved { description, .. } => {
-                eprintln!("[{label}] CG NotSolved: {description}");
-                (None, r.report.candidates_total, 0)
-            }
-        },
-        Err(e) => {
-            eprintln!("[{label}] CG Err: {e}");
-            (None, 0, 0)
-        }
-    };
-
-    let speedup = if cg_ms > 0.0 { full_ms / cg_ms } else { 0.0 };
-    let rel_diff = match (full_cost, cg_cost) {
-        (Some(fc), Some(cc)) => Some((cc - fc).abs() / fc.abs().max(1.0)),
-        _ => None,
-    };
-
-    println!(
-        "| {label:<32} | Full: {full_cands:>6} cols, {full_ms:>8.1} ms, cost={:<11} (used={full_used:>3}) | CG: {cg_cols:>5} cols, {cg_ms:>7.1} ms, cost={:<11} (used={cg_used:>3}) | speedup={speedup:>5.2}x | rel_diff={:<9} |",
-        full_cost.map(|c| format!("{c:.4}")).unwrap_or_else(|| "N/A".into()),
-        cg_cost.map(|c| format!("{c:.4}")).unwrap_or_else(|| "N/A".into()),
-        rel_diff.map(|d| format!("{d:.2e}")).unwrap_or_else(|| "N/A".into()),
-    );
-
-    assert!(full_cost.is_some(), "[{label}] Full enumeration should solve");
-    assert!(cg_cost.is_some(), "[{label}] Column generation should solve");
-    if let (Some(fc), Some(cc)) = (full_cost, cg_cost) {
-        let diff = (cc - fc).abs() / fc.abs().max(1.0);
+    assert!(cost.is_finite(), "[{label}] invalid cost: {cost}");
+    for target in &universe.targets {
+        let actual = flows
+            .iter()
+            .find(|f| f.flow == target.flow)
+            .map_or(0.0, |f| f.amount);
         assert!(
-            diff < 1e-4,
-            "[{label}] 宇宙列生成与全量枚举最优成本偏差过大: full={fc}, cg={cc}, rel_diff={diff}"
+            actual.is_finite() && actual + 1e-7 >= target.amount,
+            "[{label}] {:?}: got {actual}, expected at least {}",
+            target.flow,
+            target.amount
         );
     }
+    eprintln!(
+        "[{label}] {ms:.1} ms, columns={}, used={}, cost={cost:.6}",
+        result.report.candidates_total, result.report.candidates_used
+    );
+    (cost, ms)
 }
 
 #[test]
 fn benchmark_universe_em_science_real_dump() {
     use metatorio_core::Location;
-    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = column_generation_session();
     let store = load_real_store();
     println!("\n=== Real Space Age UNIVERSE Factory Benchmark: EM Science (6 Locations) ===");
     for quality in ["normal", "rare", "legendary"] {
@@ -448,16 +421,28 @@ fn benchmark_universe_em_science_real_dump() {
             1.0,
             Vec::new(),
         );
-        run_one_universe(&format!("em-science@nauvis ({quality})"), &store, &doc);
+        let label = format!("em-science@nauvis ({quality})");
+        let (cg, cg_ms) = measure_universe(&format!("{label} CG"), &store, &doc);
+        let (full, full_ms) =
+            with_full_enumeration(|| measure_universe(&format!("{label} Full"), &store, &doc));
+        let diff = (cg - full).abs() / full.abs().max(1.0);
+        eprintln!(
+            "[{label}] speedup={:.2}x rel_diff={diff:.2e}",
+            full_ms / cg_ms
+        );
+        assert!(
+            diff < 1e-4,
+            "[{label}] full={full}, cg={cg}, rel_diff={diff}"
+        );
     }
 }
 
 #[test]
-fn benchmark_universe_quantum_processor_real_dump() {
+#[ignore = "release timings for six-location column generation"]
+fn universe_column_generation_timings() {
     use metatorio_core::Location;
-    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = column_generation_session();
     let store = load_real_store();
-    println!("\n=== Real Space Age UNIVERSE Factory Benchmark: Quantum Processor (6 Locations) ===");
     for quality in ["normal", "rare", "legendary"] {
         let doc = make_universe_project(
             "quantum-processor",
@@ -467,14 +452,14 @@ fn benchmark_universe_quantum_processor_real_dump() {
             0.5,
             Vec::new(),
         );
-        run_one_universe(&format!("quantum-proc@nauvis ({quality})"), &store, &doc);
+        measure_universe(&format!("quantum-proc@nauvis ({quality}) CG"), &store, &doc);
     }
 }
 
 #[test]
 #[ignore = "release pricing timings with real Space Age data"]
 fn pricing_timings() {
-    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = column_generation_session();
     let store = load_real_store();
     for penalty in [0.0, 0.005] {
         let mut doc = make_nauvis_project("processing-unit", "rare", "rare", 1.0, Vec::new());
@@ -507,8 +492,7 @@ fn pricing_timings() {
 #[test]
 #[ignore = "requires an external universe and its game dump"]
 fn stress_universe_file() {
-    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none());
+    let _guard = column_generation_session();
     let read = |name| std::fs::read(std::env::var_os(name).expect(name)).unwrap();
     let mut doc: AppDocument = serde_json::from_slice(&read("METATORIO_STRESS_DOC")).unwrap();
     let [project] = doc.projects.as_mut_slice() else {

@@ -132,6 +132,16 @@ cargo test --release -p metatorio-runtime --no-default-features --features highs
 Remove-Item Env:METATORIO_PLAN_PROFILE
 ```
 
+### 六地量子处理器基准
+
+用仓库内的太空时代数据，分别按普通、稀有和传说品质规划量子处理器。每次都要求在 Nauvis 交付 0.5 件/秒。计时从列生成自动规划开始，包含写回后重解。按地点、物品和品质检查实际供给，记录耗时、主问题列数、采用的候选数和成本。三档品质只走列生成，全量枚举成本对照仍由常规工厂和电磁科技包用例覆盖。
+
+保持 `METATORIO_FULL_ENUM_AUTOPLAN` 未设置。下面的计时用例需显式运行，可设置 `METATORIO_CG_TRACE=1` 查看每轮的主问题和定价耗时。
+
+```powershell
+cargo test --release -p metatorio-runtime --no-default-features --features highs --test column_gen_bench universe_column_generation_timings -- --exact --ignored --nocapture
+```
+
 ### 使用外部工程测试宇宙自动规划
 
 准备一份包含单个项目和单个宇宙工厂的完整工程，以及它对应的原型数据。测试在内存中选择 HiGHS，按工程设置运行自动规划，计时包含机制回写和重解，排除加载游戏数据的时间。对没有显式外部供给的虚拟科研目标，按地点和科技包合并目标量并逐项核对实际产量。
