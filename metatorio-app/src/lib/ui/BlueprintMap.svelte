@@ -1,7 +1,7 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte";
   import type { BlueprintExportResult } from "$lib/runtime/types";
-  import { drawFactory, tileAt, type Connection, type Viewport } from "./blueprint-map";
+  import { beaconFocus, drawFactory, tileAt, type BeaconFocus, type Connection, type Viewport } from "./blueprint-map";
 
   let { data, focused = $bindable(null) }: {
     data: BlueprintExportResult;
@@ -14,6 +14,13 @@
   let camera = $state<{ x: number; y: number; scale: number } | null>(null);
   let drag: { id: number; x: number; y: number; view: Viewport } | null = null;
   let hover = $state("");
+  let coverage = $state.raw<BeaconFocus | null>(null);
+  let hoveredTile: number[] | null = null;
+  function leave() {
+    hoveredTile = null;
+    hover = "";
+    coverage = null;
+  }
   const bounds = $derived(data.production_bounds);
   const fit = $derived(Math.max(0.001, Math.min(
     (width - 48) / bounds.width, (height - 48) / bounds.height,
@@ -29,10 +36,10 @@
   $effect(() => {
     if (focused) camera = { x: focused.x + 0.5, y: focused.y + 0.5, scale: 26 };
     else camera = null;
-    hover = "";
+    leave();
   });
   $effect(() => {
-    if (width && height) drawFactory(canvas, data, view, focused);
+    if (width && height) drawFactory(canvas, data, view, focused, coverage);
   });
 
   function move(x: number, y: number, scale: number) {
@@ -41,13 +48,13 @@
       y: Math.min(bounds.max_y + 1, Math.max(bounds.min_y, y)),
       scale,
     };
-    hover = "";
+    leave();
   }
 
   function reset() {
     camera = null;
     focused = null;
-    hover = "";
+    leave();
   }
 
   function zoom(by: number, x = width / 2, y = height / 2) {
@@ -82,15 +89,23 @@
       return;
     }
     const p = tileAt(view, event.offsetX, event.offsetY);
-    hover = "";
     for (const g of data.glyphs) {
-      if (!g.tiles.some(([x,y]) => p.x >= x && p.x < x + g.width && p.y >= y && p.y < y + g.height)) continue;
+      const tile = g.tiles.find(([x,y]) => p.x >= x && p.x < x + g.width && p.y >= y && p.y < y + g.height);
+      if (!tile) continue;
+      if (tile === hoveredTile) return;
+      hoveredTile = tile;
+      coverage = data.total_beacons ? beaconFocus(data.glyphs, g, tile) : null;
       const name = runtime.localizedName("entity", g.name);
       const recipe = g.recipe ? " · " + runtime.localizedName("recipe", g.recipe) : "";
       const quality = g.quality ? " · " + runtime.localizedName("quality", g.quality) : "";
       hover = name + quality + recipe + "　" + g.width + " × " + g.height;
-      break;
+      if (coverage) {
+        const count = coverage.targets.length;
+        hover += g.kind === "beacon" ? " · 覆盖 " + count + " 台机器" : " · 受到 " + count + " 座信标影响";
+      }
+      return;
     }
+    leave();
   }
 
   // A non-passive listener keeps zooming inside the canvas on WebView2.
@@ -120,7 +135,7 @@
       }}
       onlostpointercapture={() => (drag = null)}
       onpointermove={movePointer}
-      onpointerleave={() => (hover = "")}
+      onpointerleave={leave}
       ondblclick={reset}
     ></canvas>
   </div>
@@ -129,6 +144,7 @@
       {#if hover}{hover}
       {:else}
         <span style="color:#56ccbc">■ 机器</span>
+        {#if data.total_beacons}<span style="color:#c997ef">■ 信标 · 悬停查看覆盖</span>{/if}
         <span style="color:#fa8a78">■ 机械臂</span>
         <span style="color:#dbde79">■ 电杆</span>
         <span style="color:#75dcff">▶ 输入</span>

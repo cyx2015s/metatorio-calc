@@ -72,8 +72,45 @@ function paint(ctx: CanvasRenderingContext2D, g: Glyph, view: Viewport) {
   }
 }
 
+interface Region {
+  x: number; y: number; w: number; h: number;
+}
+
+export interface BeaconFocus {
+  source: Region;
+  footprint: Region | null;
+  targets: Region[];
+}
+
+function reach(r: Region, radius: number): Region {
+  return { x: r.x - radius, y: r.y - radius, w: r.w + 2 * radius, h: r.h + 2 * radius };
+}
+
+// Top-left tile coordinates allow half-open intersections even when a mod
+// mixes odd and even dimensions. Mere contact with the edge is insufficient.
+export function beaconFocus(glyphs: Glyph[], selected: Glyph, [x,y]: number[]): BeaconFocus | null {
+  if (selected.kind !== "beacon" && selected.kind !== "machine") return null;
+  const source = { x, y, w: selected.width, h: selected.height };
+  const tower = selected.kind === "beacon";
+  if (tower && selected.beacon_radius == null) return null;
+  const footprint = tower ? reach(source, selected.beacon_radius!) : null;
+  const targets: Region[] = [];
+  for (const glyph of glyphs) {
+    if (tower ? glyph.kind !== "machine" : glyph.kind !== "beacon" || glyph.beacon_radius == null) continue;
+    const area = footprint ?? reach(source, glyph.beacon_radius!);
+    for (const [left, top] of glyph.tiles) {
+      if (left < area.x + area.w && top < area.y + area.h &&
+          left + glyph.width > area.x && top + glyph.height > area.y) {
+        targets.push({ x: left, y: top, w: glyph.width, h: glyph.height });
+      }
+    }
+  }
+  return { source, footprint, targets };
+}
+
 export function drawFactory(
   canvas: HTMLCanvasElement, data: BlueprintExportResult, view: Viewport, selected: Connection | null,
+  coverage: BeaconFocus | null = null,
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -107,6 +144,29 @@ export function drawFactory(
   ctx.strokeStyle = "#90a8b999";
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, w, h);
+  if (coverage) {
+    ctx.save();
+    ctx.translate(width / 2 - cx * scale, height / 2 - cy * scale);
+    ctx.fillStyle = "#08131da8";
+    ctx.fillRect(box.min_x * scale, box.min_y * scale, w, h);
+    if (coverage.footprint) {
+      const r = coverage.footprint;
+      ctx.strokeStyle = "#deb9ff";
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+      ctx.setLineDash([]);
+    }
+    for (const r of [coverage.source, ...coverage.targets]) {
+      const main = r === coverage.source;
+      const color = main === !!coverage.footprint ? colors.beacon : colors.machine;
+      ctx.fillStyle = color + "65";
+      ctx.fillRect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+      ctx.strokeStyle = main ? "#ffffff" : color;
+      ctx.lineWidth = main ? 3 : 2;
+      ctx.strokeRect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+    }
+    ctx.restore();
+  }
   for (const port of data.connections) {
     const x = width / 2 + (port.x + 0.5 - cx) * scale;
     const y = height / 2 + (port.y + 0.5 - cy) * scale;

@@ -641,6 +641,8 @@ export type BlueprintGlyph_Deserialize = {
 	width: number,
 	height: number,
 	direction: BlueprintSide,
+	/**  Effective reach in tiles, including any quality bonus. */
+	beacon_radius?: number | null,
 	/**  Top left corner, in the same coordinates as the physical port list. */
 	tiles: ([number, number])[],
 };
@@ -657,6 +659,8 @@ export type BlueprintGlyph_Serialize = {
 	width: number,
 	height: number,
 	direction: BlueprintSide,
+	/**  Effective reach in tiles, including any quality bonus. */
+	beacon_radius: number | null,
 	/**  Top left corner, in the same coordinates as the physical port list. */
 	tiles: ([number, number])[],
 };

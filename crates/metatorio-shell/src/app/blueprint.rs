@@ -170,6 +170,8 @@ pub struct BlueprintGlyph {
     pub width: i32,
     pub height: i32,
     pub direction: BlueprintSide,
+    /// Effective reach in tiles, including any quality bonus.
+    pub beacon_radius: Option<i32>,
     /// Top left corner, in the same coordinates as the physical port list.
     pub tiles: Vec<[i32; 2]>,
 }
@@ -184,10 +186,14 @@ fn preview(
     let spec = options.effective_belt_spec();
     let pipes = &catalog.pipes;
     let mut kinds = BTreeMap::new();
+    let mut radii = BTreeMap::new();
     for branch in &result.plan.branches {
         kinds.insert(branch.machine.as_str(), Machine);
         if let Some(b) = &branch.beacon {
             kinds.insert(b.beacon.as_str(), Beacon);
+            if let Some(g) = b.geometry {
+                radii.insert((b.beacon.as_str(), b.quality.as_str()), g.radius);
+            }
         }
     }
     let inserters: HashSet<_> = catalog.inserters.iter().map(|i| i.name.as_str()).collect();
@@ -234,6 +240,9 @@ fn preview(
             .entry(key)
             .or_insert_with(|| BlueprintGlyph {
                 kind: classify(&e.name),
+                beacon_radius: radii
+                    .get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal")))
+                    .copied(),
                 name: e.name.clone(),
                 quality: e.quality.clone(),
                 recipe: e.recipe.clone(),
