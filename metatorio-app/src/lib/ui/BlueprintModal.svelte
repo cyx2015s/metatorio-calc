@@ -29,6 +29,7 @@
       belt_name: "auto", underground_name: "auto", splitter_name: "auto", pole_name: "auto",
       inserter_name: "auto", long_inserter_name: "auto", output_inserter_name: "auto",
       stack_size: 1,
+      fixed_beacons: false,
       placement_trials: undefined as number | undefined,
       layout_seed: undefined as number | undefined,
       max_width: undefined as number | undefined,
@@ -213,6 +214,11 @@
               <label>布局种子<input type="number" min="0" max="4294967295" placeholder={String(catalog?.default_layout_seed ?? "")} bind:value={draft.layout_seed} /></label>
             </div>
             <p>宽高按格计，包含分流、汇流和供电。尝试次数只影响自由摆位，设为 0 仍会搜索规则布局。</p>
+            <label class="toggle">
+              <input type="checkbox" bind:checked={draft.fixed_beacons} />
+              固定每台机器的信标覆盖数
+            </label>
+            <p>{draft.fixed_beacons ? "保留规划时的覆盖数，允许多台机器共用信标。" : "可减少覆盖或补充机器，保持各工序的物料投入和产出。实际用电可能变化。"}</p>
             <div class="section-head"><h3>物流设备</h3>
               {#if speed > 0}<span class="mono">{compactNumber(speed)} 件/s</span>{/if}
             </div>

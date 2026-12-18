@@ -357,6 +357,14 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
+export type BlueprintBeaconAdjustment = {
+	recipe: string,
+	planned_coverage: number,
+	required: number | null,
+	installed: number | null,
+	receivers: BlueprintReceiverLoad[],
+};
+
 export type BlueprintBeltOption = {
 	belt_name: string,
 	underground_name: string,
@@ -466,6 +474,7 @@ export type BlueprintEffectiveOptions_Deserialize = {
 	long_inserter_name: string,
 	output_inserter_name?: string | null,
 	manual_logistics: boolean,
+	fixed_beacons: boolean,
 	placement_trials: number,
 	layout_seed: number,
 	max_width?: number | null,
@@ -487,6 +496,7 @@ export type BlueprintEffectiveOptions_Serialize = {
 	long_inserter_name: string,
 	output_inserter_name: string | null,
 	manual_logistics: boolean,
+	fixed_beacons: boolean,
 	placement_trials: number,
 	layout_seed: number,
 	max_width: number | null,
@@ -520,6 +530,7 @@ export type BlueprintExportResult_Deserialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
+	beacon_adjustments: BlueprintBeaconAdjustment[],
 	total_poles: number,
 	total_wires: number,
 	bounding_box: BlueprintBounds,
@@ -552,6 +563,7 @@ export type BlueprintExportResult_Serialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
+	beacon_adjustments: BlueprintBeaconAdjustment[],
 	total_poles: number,
 	total_wires: number,
 	bounding_box: BlueprintBounds,
@@ -577,6 +589,7 @@ export type BlueprintGenerateOptions_Deserialize = {
 	inserter_name?: string | null,
 	long_inserter_name?: string | null,
 	output_inserter_name?: string | null,
+	fixed_beacons?: boolean | null,
 	placement_trials?: number | null,
 	layout_seed?: number | null,
 	max_width?: number | null,
@@ -598,6 +611,7 @@ export type BlueprintGenerateOptions_Serialize = {
 	inserter_name: string | null,
 	long_inserter_name: string | null,
 	output_inserter_name: string | null,
+	fixed_beacons: boolean | null,
 	placement_trials: number | null,
 	layout_seed: number | null,
 	max_width: number | null,
@@ -734,6 +748,12 @@ export type BlueprintPortSummary_Serialize = {
 	overflow_fluids: BlueprintPortFlow_Serialize[],
 	terrain_demand_items: BlueprintPortFlow_Serialize[],
 	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
+};
+
+export type BlueprintReceiverLoad = {
+	coverage: number,
+	relative_capacity: number | null,
+	utilization: number | null,
 };
 
 export type BlueprintResourceRef = BlueprintResourceRef_Serialize | BlueprintResourceRef_Deserialize;

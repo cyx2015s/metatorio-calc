@@ -1,6 +1,7 @@
 //! Recover physical inputs, products, catalysts and external flows
 //! from the solved document. Counts and allocations stay independent
 //! of any particular placement or routing strategy.
+pub(crate) mod capacity;
 pub(crate) mod cold_start;
 pub(crate) mod fuel;
 mod recycling;
@@ -233,6 +234,7 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
 pub(crate) struct Extracted {
     pub plan: FactoryPlan,
     pub raw: Vec<BranchSpec>,
+    pub curves: Vec<Option<capacity::Curve>>,
 }
 
 /// Preserve unsplit rows until the physical search chooses its own
@@ -263,6 +265,7 @@ pub(crate) fn unsplit_plan(
 
     let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
+    let mut curves = BTreeMap::new();
     let mut converted_terrain: Vec<ConvertedTerrainMechanic> = Vec::new();
     let mut implicit_external_items: BTreeMap<String, f64> = BTreeMap::new();
     let mut implicit_external_fluids: BTreeMap<String, f64> = BTreeMap::new();
@@ -371,6 +374,12 @@ pub(crate) fn unsplit_plan(
                     None
                 };
 
+                if !options.search.fixed_beacons
+                    && beacon.is_some()
+                    && let Some(curve) = capacity::Curve::new(rm, &flows, &ctx)
+                {
+                    curves.insert(raw_branches.len(), curve);
+                }
                 item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 raw_branches.push(BranchSpec {
                     index: raw_branches.len(),
@@ -595,6 +604,12 @@ pub(crate) fn unsplit_plan(
 
     let fluid_temperatures = temperatures.finish(factory, balances, &external_fluids_map)?;
     let best_order = recycling::upstream_first(&units, (0..units.len()).collect());
+    // Carry the solved-row identity through both sorts. Two identical
+    // recipes may have different modules, quality or productivity.
+    let curves = best_order
+        .iter()
+        .map(|&i| curves.remove(&units[i].index))
+        .collect();
     let branches: Vec<BranchSpec> = best_order
         .into_iter()
         .enumerate()
@@ -637,6 +652,7 @@ pub(crate) fn unsplit_plan(
     Ok(Extracted {
         plan,
         raw: raw_branches,
+        curves,
     })
 }
 

@@ -6,6 +6,7 @@
 use super::*;
 use std::cell::Cell;
 
+mod adaptive;
 mod beacon;
 mod cover;
 mod items;
@@ -497,6 +498,7 @@ impl Floor {
 
 pub(super) fn search(
     base: &FactoryPlan,
+    curves: &[Option<crate::extract::capacity::Curve>],
     parts: &Parts<'_>,
     minimum: usize,
     bound: &Cell<i64>,
@@ -535,6 +537,15 @@ pub(super) fn search(
     if n == 0 || area + (problem.nets.len() as i64) > bound.get() || problem.nets.len() > 40 {
         return;
     }
+    let trials =
+        if curves.iter().any(Option::is_some) && n <= 32 && problem.stream.is_none() && trials >= 2
+        {
+            let budget = trials.div_ceil(2);
+            adaptive::search(&problem, curves, minimum, bound, budget, consider);
+            trials - budget
+        } else {
+            trials
+        };
     let grouped = n > 20;
     if grouped && (problem.stream.is_some() || bound.get() <= 3 * area || base.branches.len() < 2) {
         return;

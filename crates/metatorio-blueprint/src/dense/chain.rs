@@ -1678,6 +1678,7 @@ pub(super) fn search(
     if placement_trials > 0 {
         floor::search(
             &data.plan,
+            &data.curves,
             parts,
             minimum,
             bound,

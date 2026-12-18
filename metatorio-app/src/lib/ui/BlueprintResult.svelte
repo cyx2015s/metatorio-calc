@@ -41,6 +41,7 @@
   function location(port: Connection) {
     return cardinal[port.side] + "侧　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
   }
+  const percent = (v: number | null) => v === null ? "未知" : (v * 100).toFixed(2) + "%";
   const entity = (key: string) => runtime.localizedName("entity", key);
 </script>
 
@@ -139,11 +140,34 @@
           {#each data.warnings as note}<p>{note}</p>{/each}
         </section>
       {/if}
+      {#if data.beacon_adjustments?.length}
+        <section>
+          <h3>信标与产能</h3>
+          <p>按每道工序原配置的满载机器折算。各台负载已经按新速度分配，物料投入与产出不变。用电和污染可能变化。</p>
+          {#each data.beacon_adjustments as row}
+            <details class="capacity">
+              <summary>
+                <strong>{runtime.localizedName("recipe", row.recipe)}</strong>
+                · 原每台 {row.planned_coverage} 座
+                · 需求 {compactNumber(row.required)} 台，装机折合 {compactNumber(row.installed)} 台
+              </summary>
+              <dl>
+                {#each row.receivers as r, i}
+                  <dt>第 {i + 1} 台</dt><dd>覆盖 {r.coverage} 座 · 相对产能 {percent(r.relative_capacity)} · 负载 {percent(r.utilization)}</dd>
+                {/each}
+              </dl>
+            </details>
+          {/each}
+        </section>
+      {/if}
       <section>
         <h3>生成记录</h3>
         <dl>
           <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
           <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
+          {#if data.total_beacons > 0}
+            <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
+          {/if}
           <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
           <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)} · {entity(options.pole_name)}</dd>
           <dt>机械臂</dt><dd>{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
@@ -180,6 +204,9 @@
 </div>
 
 <style>
+  .capacity { padding-block: 5px; }
+  .capacity summary { cursor: pointer; line-height: 1.7; }
+  .capacity dl { margin: 5px 0 0 16px; }
   .results { padding: 16px 18px; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
   .metrics { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .metrics span { color: var(--muted); font-size: 11px; }

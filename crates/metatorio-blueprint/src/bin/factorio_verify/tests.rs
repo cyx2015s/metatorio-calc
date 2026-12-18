@@ -1500,14 +1500,24 @@ fn demand_with_trials(
     slug: &str,
     trials: usize,
 ) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
+    demand_configured(matrix, slug, trials, |_| {})
+}
+
+fn demand_configured(
+    matrix: &str,
+    slug: &str,
+    trials: usize,
+    configure: impl FnOnce(&mut LayoutOptions),
+) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
     let (store, ports) = data();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../docs/blueprint-vanilla-{matrix}-matrix.json"));
     let spec = matrix::Matrix::load(&path).unwrap();
     let cases = spec.auto_plan.as_ref().unwrap().scenarios(store).unwrap();
-    let options = spec
+    let mut options = spec
         .logistics(&LogisticsCatalog::from_store(store, ports, None))
         .unwrap();
+    configure(&mut options);
     let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
     let mut rt = Runtime::from_document(build_doc(cfg));
     rt.install_context("demo".into(), store.clone());
@@ -1626,7 +1636,8 @@ fn transmitters_are_shared_across_recipes_and_receiver_counts() {
         ("vt13_belts", 2, 12, 240, vec![8, 8]),
         ("vt14_drills", 5, 18, 500, vec![4, 4, 8, 8, 8]),
     ] {
-        let (bp, options) = demand_with_trials("tower", slug, TRIALS);
+        let (bp, options) =
+            demand_configured("tower", slug, TRIALS, |o| o.search.fixed_beacons = true);
         let layout = &bp.layout_report;
         assert_eq!(layout.total_machines, machines);
         assert!(layout.total_beacons <= max_towers, "{slug}: {layout:?}");
@@ -1645,6 +1656,88 @@ fn transmitters_are_shared_across_recipes_and_receiver_counts() {
             .collect::<Vec<_>>();
         loads.sort_unstable();
         assert_eq!(loads, expected);
+    }
+}
+
+#[test]
+fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    let (fixed, _) = demand_configured("tower", "vt16_green", TRIALS, |o| {
+        o.search.fixed_beacons = true
+    });
+    let (adapted, options) = demand_with_trials("tower", "vt16_green", TRIALS);
+    let (capped, _) = demand_configured("tower", "vt16_green", TRIALS, |o| {
+        o.search.max_extra_machines = Some(0)
+    });
+    assert_eq!(fixed.layout_report.total_machines, 7);
+    assert!(fixed.layout_report.beacon_adjustments.is_empty());
+    assert_eq!(capped.layout_report.total_machines, 7);
+    assert_eq!(capped.layout_report.additional_machines, 0);
+    assert!(adapted.layout_report.area() < fixed.layout_report.area());
+    assert!(adapted.layout_report.total_beacons < fixed.layout_report.total_beacons);
+    assert!(
+        metatorio_blueprint::boundary::measure(&adapted.plan, &adapted.layout_report, &options)
+            .is_minimal()
+    );
+    let witness = adapted
+        .layout_report
+        .beacon_adjustments
+        .iter()
+        .find(|row| row.recipe == "logistic-science-pack")
+        .unwrap();
+    assert!(witness.receivers.len() > witness.required.ceil() as usize);
+    assert!(
+        witness
+            .receivers
+            .iter()
+            .any(|r| r.coverage != witness.receivers[0].coverage)
+    );
+    for row in &adapted.layout_report.beacon_adjustments {
+        let mut used = 0.;
+        for load in &row.receivers {
+            let b = &adapted.plan.branches[load.branch];
+            assert_eq!(row.recipe, b.recipe);
+            assert!((0.0..=1.0 + 1e-9).contains(&load.utilization));
+            assert_eq!(load.coverage, b.beacon.as_ref().unwrap().count_per_machine);
+            assert!(load.coverage <= row.planned_coverage);
+            used += load.relative_capacity * load.utilization;
+        }
+        assert!((used - row.required).abs() < 1e-8);
+        assert!(row.installed + 1e-8 >= used);
+    }
+
+    fn gross(
+        bp: &metatorio_blueprint::GeneratedBlueprint,
+    ) -> std::collections::BTreeMap<(String, usize, String), f64> {
+        let mut ports = std::collections::BTreeMap::new();
+        for b in &bp.plan.branches {
+            for (side, items) in [
+                &b.item_inputs,
+                &b.item_outputs,
+                &b.fluid_inputs,
+                &b.fluid_outputs,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (key, rate) in items {
+                    *ports
+                        .entry((b.recipe.clone(), side, key.clone()))
+                        .or_default() += rate;
+                }
+            }
+        }
+        ports
+    }
+    let original = gross(&fixed);
+    for candidate in [&adapted, &capped] {
+        let got = gross(candidate);
+        assert_eq!(original.len(), got.len());
+        for (port, rate) in &original {
+            assert!((got[port] - rate).abs() < 1e-8, "{port:?}");
+        }
+        assert_eq!(candidate.plan.target_outputs, fixed.plan.target_outputs);
+        assert_eq!(candidate.plan.external_items, fixed.plan.external_items);
     }
 }
 

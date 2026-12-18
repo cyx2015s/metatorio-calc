@@ -18,6 +18,7 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--renewal] Whole factories with fuel, spoilage and material feedback.
   [--recovery] Isolated recycling, coproduct and feedback experiments.
   [--placement-trials N] Number of placement trials. Zero runs structured packers alone.
+  [--fixed-beacons] Require exactly the receiver counts chosen by the planner.
   [--layout-seed N] Vary individual-machine placement without changing the map seed.
   [--max-width N] [--max-height N] [--max-extra-machines N] Hard bounds for the clean installation.
 By default, hold production until both sides of every external input belt are
@@ -127,6 +128,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--skip-cold-start" => options.skip_cold_start = true,
             "--skip-factorio" => options.skip_factorio = true,
             "--placement-trials" => options.search.placement_trials = value(&mut args, &arg)?,
+            "--fixed-beacons" => options.search.fixed_beacons = true,
             "--layout-seed" => options.search.seed = value(&mut args, &arg)?,
             "--max-width" => options.search.max_width = Some(value(&mut args, &arg)?),
             "--max-height" => options.search.max_height = Some(value(&mut args, &arg)?),

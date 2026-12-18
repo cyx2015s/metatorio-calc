@@ -1,0 +1,432 @@
+//! Variable receiver loads. Model capacities as multiples of the LP
+//! machine and keep each original row's gross material ports independent.
+use super::*;
+use crate::extract::{capacity::Curve, scaled_branch};
+use crate::layout::{BeaconAdjustment, ReceiverLoad};
+use cover::{bits, touches};
+use placement::Random;
+use std::ops::Range;
+
+struct Row<'a> {
+    ids: Range<usize>,
+    branch: &'a BranchSpec,
+    curve: Option<&'a Curve>,
+    nominal: usize,
+    lane: f64,
+}
+
+impl Row<'_> {
+    fn speed(&self, n: usize) -> Option<f64> {
+        if n == self.nominal {
+            Some(1.)
+        } else {
+            self.curve?.ratios.get(n).copied().flatten()
+        }
+    }
+
+    fn cap(&self, n: usize) -> f64 {
+        self.speed(n).unwrap_or(0.).min(self.lane)
+    }
+
+    /// Clip before adding: spare capacity behind an overloaded transfer
+    /// cannot make up the shortfall of another receiver.
+    fn total(&self, counts: &[usize]) -> f64 {
+        self.ids.clone().map(|i| self.cap(counts[i])).sum()
+    }
+
+    fn unmet(&self, counts: &[usize]) -> u128 {
+        if self.nominal == 0 {
+            return 0;
+        }
+        let shortage = self.total(counts) + 1e-10 < self.branch.exact_machines;
+        self.ids
+            .clone()
+            .filter(|&i| {
+                self.speed(counts[i]).is_none()
+                    || shortage && counts[i] < self.nominal && self.cap(counts[i]) < self.lane
+            })
+            .fold(0, |mask, i| mask | 1u128 << i)
+    }
+}
+
+fn rows<'a>(p: &'a Problem<'_>, curves: &'a [Option<Curve>]) -> Vec<Row<'a>> {
+    let mut first = 0;
+    p.base
+        .branches
+        .iter()
+        .zip(curves)
+        .map(|(b, c)| {
+            let peak = b
+                .item_inputs
+                .iter()
+                .chain(&b.item_outputs)
+                .map(|(_, v)| *v)
+                .fold(0., f64::max);
+            let lane = if peak > 0. {
+                0.5 * p.parts.speed * b.exact_machines / peak
+            } else {
+                f64::INFINITY
+            };
+            let ids = first..first + b.machine_count;
+            first = ids.end;
+            Row {
+                ids,
+                branch: b,
+                curve: c.as_ref(),
+                nominal: b.beacon.as_ref().map_or(0, |b| b.count_per_machine),
+                lane,
+            }
+        })
+        .collect()
+}
+
+/// Greedy multicover with an exact stopping test. A neighbouring receiver
+/// may accept an extra hit even after its row is satisfied. Re-evaluate
+/// the whole curve after each placement, including any loss of speed.
+fn cover_rows(
+    p: &Problem<'_>,
+    rows: &[Row<'_>],
+    f: &mut Floor,
+    rng: &mut Random,
+) -> Option<Vec<usize>> {
+    let mut sites = cover::sites(p, f, rng)?;
+    let mut counts = vec![0; p.units.len()];
+    let max: Vec<_> = p
+        .units
+        .iter()
+        .map(|b| b.beacon.as_ref().map_or(0, |b| b.count_per_machine))
+        .collect();
+    let mut saturated = 0u128;
+    let mut selected = vec![];
+    loop {
+        let need = rows.iter().fold(0, |mask, row| mask | row.unmet(&counts));
+        if need == 0 {
+            break;
+        }
+        let mut best = None;
+        let mut score = 0;
+        for site in &sites {
+            let hits = (site.hits & need).count_ones();
+            if hits == 0 {
+                continue;
+            }
+            let value = hits * 1024 + site.hits.count_ones() * 8 + 255 - site.penalty.min(255);
+            if value > score {
+                best = Some(*site);
+                score = value;
+            }
+        }
+        let chosen = best?;
+        for i in bits(chosen.hits) {
+            counts[i] += 1;
+            if counts[i] == max[i] {
+                saturated |= 1u128 << i;
+            }
+        }
+        sites.retain(|s| s.hits & saturated == 0 && !touches(s.rect, chosen.rect, 0));
+        selected.push(chosen);
+    }
+    // Remove sites made redundant by later sharing. Recheck the actual
+    // remaining counts; no monotonicity assumption on modded profiles.
+    for s in selected.into_iter().rev() {
+        for i in bits(s.hits) {
+            counts[i] -= 1;
+        }
+        if rows
+            .iter()
+            .any(|r| r.unmet(&counts) != 0 || r.total(&counts) + 1e-10 < r.branch.exact_machines)
+        {
+            for i in bits(s.hits) {
+                counts[i] += 1;
+            }
+            f.towers.push((s.hits.trailing_zeros() as usize, s.rect));
+        }
+    }
+    Some(counts)
+}
+
+/// If v(k) = r(k) v(LP) and q is the LP quantity, give i the fraction
+/// s_i = min(r_i,lane) / sum_j min(r_j,lane). Then u_i = q s_i / r_i
+/// is at most one, and sum_i u_i v(k_i) = q v(LP), port by port.
+fn allocate(base: &FactoryPlan, rows: &[Row<'_>], counts: &[usize]) -> Option<FactoryPlan> {
+    let mut plan = base.clone();
+    plan.branches.clear();
+    let mut changed = false;
+    for row in rows {
+        let total = row.total(counts);
+        if total + 1e-10 < row.branch.exact_machines || !total.is_finite() || total <= 0. {
+            return None;
+        }
+        for i in row.ids.clone() {
+            let n = counts[i];
+            let speed = row.speed(n)?;
+            let share = row.cap(n) / total;
+            let mut unit = scaled_branch(row.branch, share, 1);
+            unit.exact_machines /= speed;
+            if !unit.exact_machines.is_finite()
+                || unit.exact_machines > 1. + 1e-9
+                || unit.exact_machines <= 0.
+            {
+                return None;
+            }
+            if n != row.nominal {
+                changed = true;
+                let b = unit.beacon.as_mut()?;
+                b.count_per_machine = n;
+                b.geometry.as_mut()?.count = n;
+            }
+            unit.index = i;
+            plan.branches.push(unit);
+        }
+    }
+    changed.then_some(plan)
+}
+
+/// Verify the materialized rows after any lane balancing and record their
+/// witness. Geometry and actual module inventories are independently
+/// checked on the emitted blueprint by verify_generated.
+fn certify(c: &mut Candidate, rows: &[Row<'_>]) -> Option<()> {
+    let equal = |a: f64, b: f64| {
+        a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8 * a.abs().max(b.abs())
+    };
+    for r in rows {
+        let b = r.branch;
+        let mut audit = BeaconAdjustment {
+            recipe: b.recipe.clone(),
+            planned_coverage: r.nominal,
+            required: b.exact_machines,
+            installed: 0.,
+            receivers: vec![],
+        };
+        let mut total = 0.;
+        for i in r.ids.clone() {
+            let unit = c.plan.branches.get(i)?;
+            let n = unit.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
+            let speed = r.speed(n)?;
+            let duty = unit.exact_machines;
+            let share = duty * speed / b.exact_machines;
+            if unit.machine_count != 1
+                || duty > 1. + 1e-9
+                || duty <= 0.
+                || unit.recipe != b.recipe
+                || unit.machine != b.machine
+                || unit.machine_quality != b.machine_quality
+                || unit.recipe_quality != b.recipe_quality
+                || unit.machine_modules != b.machine_modules
+            {
+                return None;
+            }
+            for (src, dst) in [
+                (&b.item_inputs, &unit.item_inputs),
+                (&b.item_outputs, &unit.item_outputs),
+                (&b.fluid_inputs, &unit.fluid_inputs),
+                (&b.fluid_outputs, &unit.fluid_outputs),
+            ] {
+                if src.len() != dst.len()
+                    || src
+                        .iter()
+                        .zip(dst)
+                        .any(|((k, a), (l, v))| k != l || !equal(a * share, *v))
+                {
+                    return None;
+                }
+            }
+            total += duty * speed;
+            audit.installed += speed;
+            audit.receivers.push(ReceiverLoad {
+                branch: i,
+                coverage: n,
+                relative_capacity: speed,
+                utilization: duty,
+            });
+        }
+        if !equal(total, b.exact_machines) {
+            return None;
+        }
+        if audit.receivers.iter().any(|u| u.coverage != r.nominal) {
+            c.layout.beacon_adjustments.push(audit);
+        }
+    }
+    Some(())
+}
+
+fn extra(
+    p: &Problem<'_>,
+    curves: &[Option<Curve>],
+    minimum: usize,
+    variant: usize,
+) -> Option<FactoryPlan> {
+    let mut available = p
+        .parts
+        .options
+        .search
+        .max_extra_machines
+        .unwrap_or(usize::MAX)
+        .saturating_sub(p.units.len().saturating_sub(minimum));
+    available = available.min(MAX_FLOOR_MACHINES - p.units.len());
+    let mut gains = vec![];
+    for (i, b) in p.base.branches.iter().enumerate() {
+        let Some(curve) = &curves[i] else {
+            continue;
+        };
+        let exposures = |m: usize| {
+            curve
+                .ratios
+                .iter()
+                .enumerate()
+                .find(|(_, v)| v.is_some_and(|r| r * m as f64 + 1e-10 >= b.exact_machines))
+                .map(|(k, _)| m * k)
+        };
+        let n = b.machine_count;
+        if let Some(gain) = exposures(n)?.checked_sub(exposures(n + 1)?)
+            && gain > 0
+        {
+            gains.push((gain, i));
+        }
+    }
+    if available == 0 || gains.is_empty() {
+        return None;
+    }
+    gains.sort_unstable_by_key(|&(g, _)| std::cmp::Reverse(g));
+    let mut plan = p.base.clone();
+    if variant == 0 {
+        plan.branches[gains[0].1].machine_count += 1;
+    } else {
+        for &(_, i) in gains.iter().take(available.min(2)) {
+            plan.branches[i].machine_count += 1;
+        }
+    }
+    Some(plan)
+}
+
+pub(super) fn search(
+    p: &Problem<'_>,
+    curves: &[Option<Curve>],
+    minimum: usize,
+    bound: &Cell<i64>,
+    trials: usize,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    let mut rng = Random::new(p.parts.options.search.seed);
+    let alternatives: Vec<_> = (0..2)
+        .filter_map(|v| extra(p, curves, minimum, v))
+        .collect();
+    let larger: Vec<_> = alternatives
+        .iter()
+        .filter_map(|plan| Problem::new(plan, p.parts))
+        .collect();
+    let mut pressure = vec![0; 41];
+    let mut attempts = 0;
+    let mut incumbent = None;
+    for trial in 0..trials {
+        let p = if !larger.is_empty() && trial % 3 == 2 {
+            &larger[(trial / 3) % larger.len()]
+        } else {
+            p
+        };
+        let grouped = p.units.len() > 20;
+        let mut shape = if grouped {
+            placement::grouped(p, &mut rng, trial, trial % 3 == 0, false)
+        } else if trial % 5 == 4 {
+            let Some(f) = beacon::cluster(p, &mut rng, trial) else {
+                continue;
+            };
+            f
+        } else {
+            placement::sample(p, &mut rng, trial, trial % 3 == 1)
+        };
+        if trial % 5 != 4 && trial % 4 != 0 {
+            // Leave the search room to put a transmitter outside the
+            // machine hull. The squeeze pass can take those tiles back.
+            let x = rng.index(4) as i32;
+            let y = rng.index(4) as i32;
+            for r in &mut shape.rects {
+                r.p.0 += x;
+                r.p.1 += y;
+            }
+            shape.w += x + rng.index(4) as i32;
+            shape.h += y + rng.index(4) as i32;
+        }
+        if shape.area() > bound.get().min(8000) {
+            continue;
+        }
+        let targets = rows(p, curves);
+        let Some(counts) = cover_rows(p, &targets, &mut shape, &mut rng) else {
+            continue;
+        };
+        let Some(plan) = allocate(p.base, &targets, &counts) else {
+            continue;
+        };
+        let Some(actual) = Problem::new(&plan, p.parts) else {
+            continue;
+        };
+        if actual.nets.len() > 40 {
+            continue;
+        }
+        let mut cached = items::Utilities::default();
+        attempts += 1;
+        for &pass in items::Pass::variants(grouped, p.parts.options.belt_stack_size <= 1) {
+            let seed = rng;
+            let mut local = seed;
+            let stream = if pass.primary() { &mut rng } else { &mut local };
+            match items::connect(&actual, &shape, &pressure, stream, pass, &mut cached) {
+                Ok(board) => {
+                    let old = bound.get();
+                    if let Ok(mut c) = board.finish(minimum)
+                        && certify(&mut c, &targets).is_some()
+                    {
+                        consider(Ok(c));
+                    }
+                    if bound.get() < old {
+                        incumbent =
+                            Some((shape.clone(), seed, pressure.clone(), pass, plan.clone(), p));
+                    }
+                    break;
+                }
+                Err(i) if pass.primary() => pressure[i] += 1,
+                Err(_) => {}
+            }
+        }
+        if grouped && attempts >= 70 {
+            break;
+        }
+    }
+    let Some((mut shape, seed, pressure, pass, plan, source)) = incumbent else {
+        return;
+    };
+    let Some(actual) = Problem::new(&plan, source.parts) else {
+        return;
+    };
+    let targets = rows(source, curves);
+    let mut probes = 0;
+    'squeeze: loop {
+        for g in placement::cuts(&shape) {
+            if g.area() >= bound.get() {
+                continue;
+            }
+            probes += 1;
+            if probes > 60 {
+                return;
+            }
+            let mut replay = seed;
+            if let Ok(board) = items::connect(
+                &actual,
+                &g,
+                &pressure,
+                &mut replay,
+                pass,
+                &mut items::Utilities::default(),
+            ) && let Ok(mut c) = board.finish(minimum)
+                && certify(&mut c, &targets).is_some()
+            {
+                let old = bound.get();
+                consider(Ok(c));
+                if bound.get() < old {
+                    shape = g;
+                    continue 'squeeze;
+                }
+            }
+        }
+        break;
+    }
+}

@@ -109,6 +109,9 @@ impl BeltTier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchLimits {
+    /// When set, even the number of transmitters seen by each receiver
+    /// must match the LP. Otherwise search material-equivalent counts too.
+    pub fixed_beacons: bool,
     pub placement_trials: usize,
     pub seed: u32,
     pub max_width: Option<u32>,
@@ -118,6 +121,7 @@ pub struct SearchLimits {
 impl Default for SearchLimits {
     fn default() -> Self {
         Self {
+            fixed_beacons: false,
             placement_trials: crate::dense::DEFAULT_PLACEMENT_TRIALS,
             seed: 0,
             max_width: None,
@@ -309,6 +313,23 @@ impl Default for LayoutOptions {
     }
 }
 
+/// Material-balance witness in units of the LP's fully loaded machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeaconAdjustment {
+    pub recipe: String,
+    pub planned_coverage: usize,
+    pub required: f64,
+    pub installed: f64,
+    pub receivers: Vec<ReceiverLoad>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiverLoad {
+    pub branch: usize,
+    pub coverage: usize,
+    pub relative_capacity: f64,
+    pub utilization: f64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LayoutReport {
     /// Extra machines relative to rounding each solved production unit once.
@@ -318,6 +339,8 @@ pub struct LayoutReport {
     pub total_entities: usize,
     pub total_machines: usize,
     pub total_beacons: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beacon_adjustments: Vec<BeaconAdjustment>,
     pub total_poles: usize,
     pub total_wires: usize,
     /// Candidates that made it through routing and power.

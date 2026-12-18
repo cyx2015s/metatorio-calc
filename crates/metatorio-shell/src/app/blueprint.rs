@@ -81,6 +81,7 @@ pub struct BlueprintGenerateOptions {
     pub inserter_name: Option<String>,
     pub long_inserter_name: Option<String>,
     pub output_inserter_name: Option<String>,
+    pub fixed_beacons: Option<bool>,
     pub placement_trials: Option<usize>,
     pub layout_seed: Option<u32>,
     pub max_width: Option<u32>,
@@ -353,6 +354,7 @@ pub struct BlueprintEffectiveOptions {
     pub long_inserter_name: String,
     pub output_inserter_name: Option<String>,
     pub manual_logistics: bool,
+    pub fixed_beacons: bool,
     pub placement_trials: usize,
     pub layout_seed: u32,
     pub max_width: Option<u32>,
@@ -361,6 +363,24 @@ pub struct BlueprintEffectiveOptions {
     pub pace_recovery: bool,
     pub include_port_labels: bool,
     pub include_sandbox_io: bool,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintReceiverLoad {
+    pub coverage: usize,
+    pub relative_capacity: f64,
+    pub utilization: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintBeaconAdjustment {
+    pub recipe: String,
+    pub planned_coverage: usize,
+    pub required: f64,
+    pub installed: f64,
+    pub receivers: Vec<BlueprintReceiverLoad>,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -384,6 +404,7 @@ pub struct BlueprintExportResult {
     pub total_entities: usize,
     pub total_machines: usize,
     pub total_beacons: usize,
+    pub beacon_adjustments: Vec<BlueprintBeaconAdjustment>,
     pub total_poles: usize,
     pub total_wires: usize,
     pub bounding_box: BlueprintBounds,
@@ -681,6 +702,7 @@ pub async fn generate_factory_blueprint(
             return Err("场地宽高必须大于 0，留空表示不限制。".into());
         }
         options.search = metatorio_blueprint::SearchLimits {
+            fixed_beacons: opts.fixed_beacons.unwrap_or(options.search.fixed_beacons),
             placement_trials: opts.placement_trials.unwrap_or(options.search.placement_trials),
             seed: opts.layout_seed.unwrap_or(options.search.seed),
             max_width: opts.max_width,
@@ -860,6 +882,7 @@ pub async fn generate_factory_blueprint(
             long_inserter_name: options.long_inserter_name.clone(),
             output_inserter_name: options.output_inserter_name.clone(),
             manual_logistics: manual,
+            fixed_beacons: options.search.fixed_beacons,
             placement_trials: options.search.placement_trials,
             layout_seed: options.search.seed,
             max_width: options.search.max_width,
@@ -891,6 +914,18 @@ pub async fn generate_factory_blueprint(
             total_entities: generated.layout_report.total_entities,
             total_machines: generated.layout_report.total_machines,
             total_beacons: generated.layout_report.total_beacons,
+            beacon_adjustments: generated.layout_report.beacon_adjustments.iter()
+                .map(|row| BlueprintBeaconAdjustment {
+                    recipe: row.recipe.clone(),
+                    planned_coverage: row.planned_coverage,
+                    required: row.required,
+                    installed: row.installed,
+                    receivers: row.receivers.iter().map(|r| BlueprintReceiverLoad {
+                        coverage: r.coverage,
+                        relative_capacity: r.relative_capacity,
+                        utilization: r.utilization,
+                    }).collect(),
+                }).collect(),
             total_poles: generated.layout_report.total_poles,
             total_wires: generated.layout_report.total_wires,
             bounding_box: BlueprintBounds::from_tuple(generated.layout_report.bounding_box),

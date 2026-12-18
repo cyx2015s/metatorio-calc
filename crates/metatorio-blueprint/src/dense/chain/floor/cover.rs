@@ -6,7 +6,7 @@ use super::*;
 
 const _: () = assert!(MAX_FLOOR_MACHINES <= u128::BITS as usize);
 
-fn bits(mut receivers: u128) -> impl Iterator<Item = usize> {
+pub(super) fn bits(mut receivers: u128) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         if receivers == 0 {
             return None;
@@ -17,7 +17,7 @@ fn bits(mut receivers: u128) -> impl Iterator<Item = usize> {
     })
 }
 
-fn touches(a: Rect, b: Rect, r: i32) -> bool {
+pub(super) fn touches(a: Rect, b: Rect, r: i32) -> bool {
     a.p.0 - r < b.p.0 + b.w
         && a.p.0 + a.w + r > b.p.0
         && a.p.1 - r < b.p.1 + b.h
@@ -25,10 +25,10 @@ fn touches(a: Rect, b: Rect, r: i32) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Site {
-    rect: Rect,
-    hits: u128,
-    penalty: u32,
+pub(super) struct Site {
+    pub rect: Rect,
+    pub hits: u128,
+    pub penalty: u32,
 }
 
 struct Search {
@@ -112,19 +112,17 @@ impl Search {
     }
 }
 
-pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -> bool {
+pub(super) fn sites(p: &Problem<'_>, f: &Floor, rng: &mut placement::Random) -> Option<Vec<Site>> {
     let mut classes = vec![];
-    let mut required = 0u128;
-    let mut need = vec![0; p.units.len()];
+    let mut multiple = false;
     for (i, b) in p.units.iter().enumerate() {
         let Some(bc) = &b.beacon else { continue };
-        let Some(g) = bc.geometry else { return false };
+        let g = bc.geometry?;
         if bc.count_per_machine == 0 || g.radius < 1 || g.beacon_size.0 < 1 || g.beacon_size.1 < 1 {
-            return false;
+            return None;
         }
-        need[i] = bc.count_per_machine;
+        multiple |= bc.count_per_machine > 1;
         let bit = 1u128 << i;
-        required |= bit;
         let identity = (
             &bc.beacon,
             &bc.quality,
@@ -138,13 +136,8 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
             classes.push((identity, bit));
         }
     }
-    let aligned = need.iter().any(|&n| n > 1) && rng.index(3) != 0;
-    let mut search = Search {
-        sites: vec![],
-        by_machine: vec![vec![]; p.units.len()],
-        need,
-        budget: 80 + 3 * p.units.len(),
-    };
+    let aligned = multiple && rng.index(3) != 0;
+    let mut sites = vec![];
     for ((_, _, _, (w, h), radius), compatible) in classes {
         for y in 0..=f.h - h {
             'site: for x in 0..=f.w - w {
@@ -180,7 +173,7 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
                         * (u32::from(x % w != 0 && (f.w - x) % w != 0)
                             + u32::from(y % h != 0 && (f.h - y) % h != 0));
                 }
-                search.sites.push(Site {
+                sites.push(Site {
                     rect,
                     hits,
                     penalty,
@@ -188,9 +181,28 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
             }
         }
     }
-    search
-        .sites
-        .sort_unstable_by_key(|c| (std::cmp::Reverse(c.hits.count_ones()), c.penalty));
+    sites.sort_unstable_by_key(|c| (std::cmp::Reverse(c.hits.count_ones()), c.penalty));
+    Some(sites)
+}
+
+pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -> bool {
+    let Some(sites) = sites(p, f, rng) else {
+        return false;
+    };
+    let mut need = vec![0; p.units.len()];
+    let mut required = 0u128;
+    for (i, b) in p.units.iter().enumerate() {
+        if let Some(bc) = &b.beacon {
+            need[i] = bc.count_per_machine;
+            required |= 1u128 << i;
+        }
+    }
+    let mut search = Search {
+        sites,
+        need,
+        by_machine: vec![vec![]; p.units.len()],
+        budget: 80 + 3 * p.units.len(),
+    };
     for (i, c) in search.sites.iter().enumerate() {
         for m in bits(c.hits) {
             search.by_machine[m].push(i);
