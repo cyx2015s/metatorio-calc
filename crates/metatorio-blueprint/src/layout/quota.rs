@@ -297,6 +297,21 @@ fn competing(plan: &FactoryPlan) -> Quotas<'_> {
     }
 }
 
+/// An inserter dropping directly onto a stopped belt can bypass its
+/// pulse counter. Leave a separate belt tile after the last unload for
+/// competing exports. Diversions and supplements use their own contacts.
+pub(crate) fn metered_exports(plan: &FactoryPlan) -> BTreeSet<&str> {
+    if plan.target_outputs.len() < 2 {
+        return BTreeSet::new();
+    }
+    let quotas = competing(plan);
+    quotas
+        .rates
+        .into_keys()
+        .filter(|key| !quotas.diversions.contains(*key) && !quotas.supplies.contains(*key))
+        .collect()
+}
+
 pub(crate) fn place(
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,

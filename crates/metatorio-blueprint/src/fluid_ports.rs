@@ -606,6 +606,24 @@ impl FluidPortRegistry {
         )
     }
 
+    /// Time to fill a hand from one moving lane, at the actual belt
+    /// pitch. Useful when choosing the end of a busy pickup run. On a
+    /// blocked belt the hand can catch several items sooner, so this is
+    /// a layout preference, not a hard throughput bound.
+    pub(crate) fn moving_lane_rate(
+        &self,
+        name: &str,
+        tech: crate::TechBonuses,
+        limit: Option<u32>,
+        belt_rate: f64,
+    ) -> Option<f64> {
+        let arm = self.inserters.as_ref()?.get(name)?;
+        let hand = arm.hand(tech, limit);
+        let swing = 60. / crate::catalog::arm_throughput(arm.rotation, arm.extension, 1);
+        let pitch = (120. / belt_rate.max(1e-6)).max(1.5);
+        Some(60. * f64::from(hand) / (swing + pitch * f64::from(hand.saturating_sub(1))))
+    }
+
     /// With a full stack on every position a hand follows stack positions,
     /// not individual items. Use the physical one-lane spacing to budget
     /// the extra time, even on a blocked belt. Restrict this estimate to
@@ -921,9 +939,39 @@ fn direct_drop_uses_each_prototypes_vector_before_rounding() {
 }
 
 #[cfg(test)]
-mod distribution_tests {
-    use super::output_distribution;
+mod tests {
+    use super::{FluidPortRegistry, output_distribution};
+    use crate::TechBonuses;
     use serde_json::json;
+
+    #[test]
+    fn moving_pickup_accounts_for_lane_pitch_after_the_first_item() {
+        let ports = FluidPortRegistry::from_raw_dump(&json!({
+            "inserter": {"test-arm": {
+                "pickup_position": [0, -2], "insert_position": [0, 2],
+                "energy_source": {"type": "electric"},
+                "rotation_speed": 0.02, "extension_speed": 0.05,
+            }}
+        }));
+        let tech = TechBonuses {
+            inserter_stack_size_bonus: 2,
+            ..Default::default()
+        };
+        let rate = |limit, speed| {
+            ports
+                .moving_lane_rate("test-arm", tech, limit, speed)
+                .unwrap()
+        };
+        let single = ports.arm_rate_with_limit("test-arm", tech, Some(1));
+        let cycle = 60. / single;
+        assert_eq!(rate(Some(1), 15.), single);
+        // A 15/s belt delivers a new item to either lane every eight ticks.
+        assert!((rate(None, 15.) - 180. / (cycle + 16.)).abs() < 1e-9);
+        assert!((rate(Some(2), 30.) - 120. / (cycle + 4.)).abs() < 1e-9);
+        assert!(rate(None, 15.) < rate(None, 30.));
+        assert!(rate(None, 30.) < ports.arm_rate("test-arm", tech));
+        assert_eq!(ports.moving_lane_rate("unavailable", tech, None, 15.), None);
+    }
 
     #[test]
     fn fractional_products_and_shared_intervals_contribute_to_belt_load() {

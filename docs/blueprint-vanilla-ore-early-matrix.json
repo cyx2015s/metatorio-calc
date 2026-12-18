@@ -1,0 +1,30 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "no_research_bonuses": true,
+    "free_items": ["iron-ore", "coal", "stone", "copper-ore"],
+    "machine_preferences": ["stone-furnace", "assembling-machine-1"],
+    "demands": [
+      {"id": "oe01_smelt", "targets": {"iron-plate": 7.5}},
+      {"id": "oe02_smelt", "targets": {"iron-plate": 15}},
+      {"id": "oe03_bricks", "targets": {"stone-brick": 3.75}},
+      {"id": "oe04_gears", "targets": {"iron-gear-wheel": 2.5}},
+      {"id": "oe05_gears", "targets": {"iron-gear-wheel": 7.5}},
+      {"id": "oe06_belts", "targets": {"transport-belt": 1}},
+      {"id": "oe07_magazines", "targets": {"firearm-magazine": 0.625}},
+      {"id": "oe08_walls", "targets": {"stone-wall": 0.5}},
+      {"id": "oe09_steel", "targets": {"steel-plate": 0.5}},
+      {"id": "oe10_boiler", "targets": {"boiler": 0.2}},
+      {"id": "oe11_drill", "targets": {"burner-mining-drill": 0.2}},
+      {"id": "oe12_rails", "targets": {"rail": 1}},
+      {"id": "oe13_circuits", "targets": {"electronic-circuit": 0.5}},
+      {"id": "oe14_red", "targets": {"automation-science-pack": 1}},
+      {"id": "oe15_green", "targets": {"logistic-science-pack": 0.2}},
+      {"id": "oe16_power", "targets": {"boiler": 0.05, "steam-engine": 0.1}}
+    ]
+  }
+}

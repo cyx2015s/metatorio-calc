@@ -1,0 +1,31 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "free_items": ["iron-ore", "coal", "stone", "copper-ore"],
+    "machine_preferences": ["stone-furnace", "assembling-machine-1"],
+    "demands": [
+      {"id": "oc01_green-circuit", "targets": {"electronic-circuit": 0.5}},
+      {"id": "oc02_green-circuit", "targets": {"electronic-circuit": 2}},
+      {"id": "oc03_red", "targets": {"automation-science-pack": 0.2}},
+      {"id": "oc04_red", "targets": {"automation-science-pack": 1}},
+      {"id": "oc05_inserter", "targets": {"inserter": 0.5}},
+      {"id": "oc06_splitter", "targets": {"splitter": 0.125}},
+      {"id": "oc07_drill", "targets": {"electric-mining-drill": 0.125}},
+      {"id": "oc08_assembler", "targets": {"assembling-machine-1": 0.125}},
+      {"id": "oc09_green", "targets": {"logistic-science-pack": 0.2}},
+      {"id": "oc10_science", "targets": {"automation-science-pack": 0.5, "logistic-science-pack": 0.5}},
+      {"id": "oc11_piercing", "targets": {"piercing-rounds-magazine": 0.2}},
+      {"id": "oc12_lab", "targets": {"lab": 0.05}},
+      {"id": "oc13_repair", "targets": {"repair-pack": 0.25}},
+      {"id": "oc14_radar", "targets": {"radar": 0.2}},
+      {"id": "oc15_defense", "targets": {"gun-turret": 0.05, "stone-wall": 0.25, "firearm-magazine": 0.25}},
+      {"id": "oc16_mall", "targets": {"transport-belt": 0.5, "splitter": 0.05, "underground-belt": 0.1, "inserter": 0.2}},
+      {"id": "oc17_two_metals", "targets": {"iron-plate": 7.5, "copper-plate": 7.5}},
+      {"id": "oc18_three_metals", "targets": {"iron-plate": 3.75, "steel-plate": 0.5, "copper-plate": 5}}
+    ]
+  }
+}

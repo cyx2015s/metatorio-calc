@@ -48,21 +48,20 @@ fn arms<'a>(parts: &Parts<'a>, output: bool, item: &str, load: f64) -> Option<(&
     .min_by_key(|(_, n)| *n)
 }
 
-/// Two ingredients on opposite lanes can share a pickup only if a single
-/// short arm can handle their *combined* demand. Check both hand sizes,
-/// including modded items with a lower stack limit.
+/// The fourth ingredient can occupy the free lane at the third
+/// ingredient's pickup. Keep the same swing reserve as a single input.
 pub(super) fn shared_arm<'a>(parts: &Parts<'a>, b: &BranchSpec, share: f64) -> Option<&'a str> {
     let [_, _, (a, ra), (b, rb)] = b.item_inputs.as_slice() else {
         return None;
     };
-    let rate = (ra + rb) * share;
-    let (first, 1) = arms(parts, false, a, rate)? else {
-        return None;
-    };
-    let (second, 1) = arms(parts, false, b, rate)? else {
-        return None;
-    };
-    (first == second).then_some(first)
+    let o = parts.options;
+    [
+        Some(o.inserter_name.as_str()),
+        o.output_inserter_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| parts.can_share(name, [(a, ra * share), (b, rb * share)], ARM_DUTY))
 }
 
 /// A nominal fraction of an accelerated machine can exceed every arm

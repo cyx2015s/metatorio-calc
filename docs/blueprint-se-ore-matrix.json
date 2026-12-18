@@ -1,0 +1,37 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "free_items": ["iron-ore", "coal", "stone", "copper-ore"],
+    "machine_preferences": ["stone-furnace", "assembling-machine-1"],
+    "demands": [
+      {"id": "so01_smelt", "targets": {"iron-plate": 7.5}},
+      {"id": "so02_steel", "targets": {"steel-plate": 1.5}},
+      {"id": "so03_two_metals", "targets": {"iron-plate": 3.75, "copper-plate": 3.75}},
+      {"id": "so04_three_metals", "targets": {"iron-plate": 3.75, "steel-plate": 0.5, "copper-plate": 5}},
+      {"id": "so05_tablets", "targets": {"stone-tablet": 2.5}},
+      {"id": "so06_glass", "targets": {"glass": 0.25}},
+      {"id": "so07_motor", "targets": {"motor": 0.5}},
+      {"id": "so08_electric_motor", "targets": {"electric-motor": 0.3}},
+      {"id": "so09_circuit", "targets": {"electronic-circuit": 1}},
+      {"id": "so10_drill", "targets": {"burner-mining-drill": 0.2}},
+      {"id": "so11_burner", "targets": {"burner-assembling-machine": 0.1}},
+      {"id": "so12_belt", "targets": {"transport-belt": 1}},
+      {"id": "so13_splitter", "targets": {"splitter": 0.1}},
+      {"id": "so14_inserter", "targets": {"inserter": 0.2}},
+      {"id": "so15_green", "targets": {"logistic-science-pack": 0.1}},
+      {"id": "so16_repair", "targets": {"repair-pack": 0.25}},
+      {"id": "so17_rail", "targets": {"rail": 0.5}},
+      {"id": "so18_steam", "targets": {"boiler": 0.05, "steam-engine": 0.1}},
+      {"id": "so19_electric_drill", "targets": {"electric-mining-drill": 0.05}},
+      {"id": "so20_red_green", "targets": {"automation-science-pack": 0.1, "logistic-science-pack": 0.1}},
+      {"id": "so21_engine", "targets": {"engine-unit": 0.075}},
+      {"id": "so22_radar", "targets": {"radar": 0.05}},
+      {"id": "so23_turret", "targets": {"gun-turret": 0.1}},
+      {"id": "so24_starter", "targets": {"burner-mining-drill": 0.05, "burner-inserter": 0.1, "transport-belt": 0.25}}
+    ]
+  }
+}

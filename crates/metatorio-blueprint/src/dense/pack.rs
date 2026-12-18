@@ -71,6 +71,29 @@ impl<'a> Parts<'a> {
             .then_some(stack)
     }
 
+    /// Charge both materials against the time available on one hand.
+    /// A small stack limit on one item need not penalise the other.
+    pub(super) fn can_share(&self, name: &str, loads: [(&str, f64); 2], duty: f64) -> bool {
+        if self.ports.inserter_reach(name) != Some(1) {
+            return false;
+        }
+        let mut time = 0.;
+        for (item, rate) in loads {
+            let capacity = self.ports.stacked_arm_rate(
+                name,
+                self.options.tech_bonuses,
+                self.ports.hand_limit_for_item(item, None),
+                self.options.belt_stack_size,
+                self.speed,
+            );
+            if capacity <= 0. {
+                return false;
+            }
+            time += rate / capacity;
+        }
+        time <= duty + EPS
+    }
+
     pub(super) fn hands(
         &self,
         reach: i32,

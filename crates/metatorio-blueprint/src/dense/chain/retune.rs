@@ -48,8 +48,8 @@ fn adjust(b: &mut BranchSpec, curve: &Curve, parts: &Parts<'_>, grow: bool) -> O
     ];
     // Test alternate offsets without extrapolating a transmission profile.
     // One alignment may lose a single tower at each end of the finite row.
-    for count in 2..g.count {
-        if let Some(r) = curve.ratios[count]
+    for (count, &ratio) in curve.ratios.iter().take(g.count).enumerate().skip(2) {
+        if let Some(r) = ratio
             && (b.machine_count + usize::from(grow)) as f64 * r + 1e-10 >= b.exact_machines
         {
             let per_side = count as f64

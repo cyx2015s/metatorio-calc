@@ -122,6 +122,12 @@ impl Matrix {
         Ok(spec)
     }
 
+    pub fn no_research_bonuses(&self) -> bool {
+        self.auto_plan
+            .as_ref()
+            .is_some_and(|p| p.no_research_bonuses)
+    }
+
     pub fn logistics(&self, catalog: &LogisticsCatalog) -> Result<LayoutOptions, String> {
         catalog
             .belt_by_name(&self.belt)
@@ -145,6 +151,9 @@ impl Matrix {
                 return Err(format!("unavailable short inserter: {name}"));
             }
             options.inserter_name.clone_from(name);
+        }
+        if self.no_research_bonuses() {
+            options.tech_bonuses = Default::default();
         }
         options.include_port_labels = false;
         options.include_sandbox_io = false;

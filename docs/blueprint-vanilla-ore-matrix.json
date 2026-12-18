@@ -1,0 +1,43 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "free_items": ["iron-ore", "coal", "stone"],
+    "machine_preferences": ["stone-furnace", "assembling-machine-1"],
+    "demands": [
+      {"id": "or01_gears", "targets": {"iron-gear-wheel": 0.625}},
+      {"id": "or02_gears", "targets": {"iron-gear-wheel": 2.5}},
+      {"id": "or03_gears", "targets": {"iron-gear-wheel": 3.75}},
+      {"id": "or04_belts", "targets": {"transport-belt": 1}},
+      {"id": "or05_belts", "targets": {"transport-belt": 4}},
+      {"id": "or06_pipes", "targets": {"pipe-to-ground": 0.35}},
+      {"id": "or07_magazines", "targets": {"firearm-magazine": 0.625}},
+      {"id": "or08_steel", "targets": {"steel-plate": 0.5}},
+      {"id": "or09_steel", "targets": {"steel-plate": 1.5}},
+      {"id": "or10_grenades", "targets": {"grenade": 0.4}},
+      {"id": "or11_walls", "targets": {"stone-wall": 0.5}},
+      {"id": "or12_rails", "targets": {"rail": 1}},
+      {"id": "or13_boiler", "targets": {"boiler": 0.2}},
+      {"id": "or14_drill", "targets": {"burner-mining-drill": 0.2}},
+      {"id": "or15_steel-furnace", "targets": {"steel-furnace": 0.1}},
+      {"id": "or16_engines", "targets": {"engine-unit": 0.2}},
+      {"id": "or17_steam", "targets": {"boiler": 0.05, "steam-engine": 0.1}},
+      {"id": "or18_defense", "targets": {"stone-wall": 0.2, "firearm-magazine": 0.5, "grenade": 0.1}},
+      {"id": "or19_starter", "targets": {"burner-mining-drill": 0.1, "stone-furnace": 0.1, "transport-belt": 0.5}},
+      {"id": "or20_smelting", "targets": {"iron-plate": 3.75, "steel-plate": 0.5, "stone-brick": 1.25}},
+      {"id": "or21_gears", "targets": {"iron-gear-wheel": 7.5}},
+      {"id": "or22_logistics", "targets": {"transport-belt": 2, "underground-belt": 0.25, "burner-inserter": 0.1}},
+      {"id": "or23_half", "targets": {"iron-plate": 7.5, "iron-gear-wheel": 3.75}},
+      {"id": "or24_steel", "targets": {"steel-plate": 3}},
+      {"id": "or25_two_materials", "targets": {"iron-plate": 3.75, "stone-brick": 2.5}},
+      {"id": "or26_plate_steel", "targets": {"iron-plate": 3.75, "steel-plate": 0.5}},
+      {"id": "or27_plate_grenade", "targets": {"iron-plate": 2.5, "grenade": 0.4}},
+      {"id": "or28_brick_steel", "targets": {"stone-brick": 1.25, "steel-plate": 0.75}},
+      {"id": "or29_uneven", "targets": {"iron-plate": 2.1, "steel-plate": 0.45, "stone-brick": 1.4}},
+      {"id": "or30_fuel", "targets": {"iron-plate": 2.5, "grenade": 0.4, "stone-brick": 2.5}}
+    ]
+  }
+}

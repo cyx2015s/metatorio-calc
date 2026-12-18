@@ -355,7 +355,7 @@ local function init_all()
   -- Keep the researched inserter bonuses and isolate them from the
   -- ordinary scenarios, even when both run on the same map.
   local ordinary = game.forces.player
-  ordinary.research_all_technologies()
+  if not cfg.no_research_bonuses then ordinary.research_all_technologies() end
   -- Some mods attach their initial state to the player force. Keep it
   -- for a fixed-only mod suite as well, unless two research sets coexist.
   local use_player = cfg.modded
@@ -364,7 +364,7 @@ local function init_all()
   end
   local fixed
   local function case_force(case)
-    if not case.ignore_productivity then return ordinary end
+    if cfg.no_research_bonuses or not case.ignore_productivity then return ordinary end
     if not fixed then
       fixed = use_player and ordinary or game.create_force("metatorio-fixed")
       if not use_player then fixed.research_all_technologies() end
@@ -489,17 +489,16 @@ local function init_all()
     }
     local run = storage.runs[idx]
     if cfg.enable_recipes then
-      -- A mod can unlock a recipe by script only, even after researching
-      -- all technologies. The single-recipe matrix measures transport.
-      for _, ghost in pairs(surf.find_entities_filtered{type="entity-ghost"}) do
-        if crafter(ghost) then
-          local recipe = ghost.get_recipe()
-          if recipe and not force.recipes[recipe.name].enabled then
-            force.recipes[recipe.name].enabled = true
-            storage.enabled_recipes[recipe.name] = true
-          end
-          if recipe and storage.enabled_recipes[recipe.name] then run.enabled_recipe = recipe.name end
+      -- A furnace chooses its recipe only after accepting its first
+      -- ingredient. Its ghost has no recipe to inspect. Enable exactly
+      -- the planned recipes without granting any technology bonuses.
+      for _, name in ipairs(case.recipes) do
+        local recipe = force.recipes[name]
+        if recipe and not recipe.enabled then
+          recipe.enabled = true
+          storage.enabled_recipes[name] = true
         end
+        if storage.enabled_recipes[name] then run.enabled_recipe = name end
       end
     end
     local wait = cfg.prefill_timeout_ticks > 0 and #case.inlets > 0
@@ -1175,7 +1174,14 @@ local function measure(run, elapsed, case)
           tick=elapsed, items=prefill.stock(run, case.sandbox_tiles),
         })
       end
-      if boundary or (elapsed - w1_start) % 180 == 0 then
+      -- A fixed three-second sample can repeatedly hit the same point in
+      -- a craft or inserter cycle, hiding even sustained input starvation.
+      -- Take one sample per block at a rotating phase. 73 is coprime to
+      -- 180, so 180 consecutive blocks visit every offset exactly once.
+      -- Keep all exact production counters at their original boundaries.
+      local offset = elapsed - w1_start - 1
+      local phase = (math.floor(offset / 180) * 73 + 89) % 180
+      if boundary or offset % 180 == phase then
         sample_machines(run, elapsed, elapsed == w1_start, w1_end, w2_end, finish)
       end
       if cfg.trace_inserters and elapsed <= w2_end then

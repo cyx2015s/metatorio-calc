@@ -54,6 +54,7 @@ struct ScenarioConfig<'a> {
     external_entities: Vec<&'a str>,
     /// A demand matrix starts from free electricity, heat and declared imports.
     free_imports: bool,
+    no_research_bonuses: bool,
     electricity_penalty: f64,
     equipment_quality: &'a str,
     modules: Vec<&'a str>,
@@ -81,6 +82,7 @@ impl<'a> ScenarioConfig<'a> {
             target_temperatures: BTreeMap::new(),
             external_entities: Vec::new(),
             free_imports: false,
+            no_research_bonuses: false,
             electricity_penalty: 0.,
             equipment_quality: "normal",
             modules: Vec::new(),
@@ -1078,7 +1080,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 
     let settings = ProjectSettings {
         all_accessible: true,
-        ignore_productivity: !cfg.fixed_recipes.is_empty(),
+        ignore_productivity: cfg.no_research_bonuses || !cfg.fixed_recipes.is_empty(),
         quality_limit: Some(cfg.equipment_quality.to_string()),
         major_quality: cfg.equipment_quality.to_string(),
         solver: LpSolver::Highs,
@@ -1986,6 +1988,9 @@ fn write_factorio_mod(
     if let Some(matrix) = matrix {
         data_lua.push_str(&format!("  modded = {modded},\n"));
         data_lua.push_str(&format!("  enable_recipes = {},\n", matrix.enable_recipes));
+        if matrix.no_research_bonuses() {
+            data_lua.push_str("  no_research_bonuses = true,\n");
+        }
         if let Some(tile) = &matrix.platform_tile {
             data_lua.push_str(&format!("  platform_tile = {tile:?},\n"));
         }
@@ -2017,6 +2022,18 @@ fn write_factorio_mod(
             .is_some_and(|s| s.se_orbit(&c.slug))
         {
             data_lua.push_str("      se_orbit = true,\n");
+        }
+        if matrix.is_some_and(|m| m.enable_recipes) {
+            let recipes: std::collections::BTreeSet<_> = c
+                .branches
+                .iter()
+                .map(|branch| branch.recipe.as_str())
+                .collect();
+            data_lua.push_str("      recipes = {");
+            for recipe in recipes {
+                data_lua.push_str(&format!("{recipe:?},"));
+            }
+            data_lua.push_str("},\n");
         }
         data_lua.push_str(&format!("      planet = {:?},\n", c.planet));
         data_lua.push_str(&format!(

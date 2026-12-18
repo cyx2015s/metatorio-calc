@@ -13,6 +13,10 @@ pub(super) struct Suite {
     #[serde(default)]
     free_fluids: BTreeMap<String, [i32; 2]>,
     machine_preferences: Option<Vec<String>>,
+    /// Keep the requested recipes available while using only the machines'
+    /// base yields and the unresearched inserter hand sizes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_research_bonuses: bool,
     /// Keep fixed-planet comparison plans reproducible even when played
     /// on an SE orbit. Opt in for prototypes not present on any planet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -168,6 +172,7 @@ impl Suite {
                 cfg.beacons.push(tower.plan(store)?);
             }
             cfg.plan_without_planet = self.plan_without_planet && demand.se_orbit;
+            cfg.no_research_bonuses = self.no_research_bonuses;
             cfg.external_items = self.free_items.iter().map(String::as_str).collect();
             cfg.external_fluids = self
                 .free_fluids

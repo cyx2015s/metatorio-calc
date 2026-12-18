@@ -1809,6 +1809,232 @@ fn dual_lane_smelting_scales_from_one_row_to_a_full_yellow_belt() {
 }
 
 #[test]
+fn full_ore_belt_supports_internal_processing_and_a_separate_plate_export() {
+    for (slug, machines, ports, area, plates, gears) in [
+        ("or21_gears", 56, 3, 845, 0., 7.5),
+        ("or23_half", 52, 4, 819, 7.5, 3.75),
+    ] {
+        let (bp, options) = demand_with_trials("ore", slug, 0);
+        let r = &bp.layout_report;
+        assert!(r.area() <= area, "{slug} {:?}", r.bounding_box);
+        assert_eq!((r.total_machines, r.additional_machines), (machines, 0));
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        assert_eq!(r.item_ports.len(), ports);
+        let rate = |output, item| {
+            r.item_ports
+                .iter()
+                .filter(|p| p.output == output && p.resource == item)
+                .map(|p| p.rate)
+                .sum::<f64>()
+        };
+        assert!((rate(false, "iron-ore") - 15.).abs() < 1e-8);
+        assert!(rate(false, "coal") > 0.);
+        assert!((rate(true, "iron-plate") - plates).abs() < 1e-8);
+        assert!((rate(true, "iron-gear-wheel") - gears).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn direct_handoffs_cross_the_dual_feed_and_filter_the_secondary_pickups() {
+    let (store, ports) = data();
+    for (matrix, slug, pairs, area) in [
+        ("ore-early", "oe09_steel", 8, 162),
+        ("ore", "or24_steel", 44, 816),
+    ] {
+        let (mut bp, options) = demand_with_trials(matrix, slug, 0);
+        let r = &bp.layout_report;
+        assert!(r.area() <= area, "{slug} {:?}", r.bounding_box);
+        assert_eq!((r.total_machines, r.additional_machines), (2 * pairs, 0));
+        assert_eq!(r.item_ports.len(), 3);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        assert!(r.item_ports.iter().all(|p| p.resource != "iron-plate"));
+        if matrix == "ore-early" {
+            assert_eq!(options.tech_bonuses.inserter_stack_size_bonus, 0);
+            let ore = r
+                .item_ports
+                .iter()
+                .find(|p| p.resource == "iron-ore")
+                .unwrap();
+            assert!((ore.rate - 2.5).abs() < 1e-9);
+        }
+        let entities = &mut bp.blueprint.entities;
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|e| e.name == options.long_inserter_name)
+                .count(),
+            pairs
+        );
+        let mut filtered = entities.iter_mut().filter(|e| {
+            e.use_filters == Some(true) && e.filters.len() == 1 && e.filters[0].name == "coal"
+        });
+        let hand = filtered.next().unwrap();
+        assert_eq!(filtered.count() + 1, pairs);
+        // Without this filter, a furnace can start smelting raw ore
+        // instead of the plates delivered by the long inserter.
+        hand.use_filters = None;
+        hand.filters.clear();
+        let v = metatorio_blueprint::verify_generated(
+            &bp.blueprint,
+            &options,
+            &bp.plan,
+            r,
+            store,
+            ports,
+        );
+        assert!(
+            v.item_transport_errors
+                .iter()
+                .any(|e| e.contains("unexpected iron-ore")),
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn unresearched_hands_add_only_the_consumer_needed_for_the_missing_contacts() {
+    let (bp, options) = demand_with_trials("ore-early", "oe08_walls", 0);
+    assert_eq!(options.tech_bonuses.inserter_stack_size_bonus, 0);
+    let r = &bp.layout_report;
+    assert_eq!((r.total_machines, r.additional_machines), (10, 1));
+    assert_eq!(
+        bp.blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == "assembling-machine-1")
+            .count(),
+        2
+    );
+    assert!(r.area() <= 161);
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+}
+
+#[test]
+fn shared_inlet_forks_once_between_independent_raw_materials() {
+    // Two roots, an odd direct-insertion chain, then a second ingredient
+    // which also serves as fuel. No individual-machine search is needed.
+    for (matrix, slug, count, area, products) in [
+        ("ore-copper", "oc17_two_metals", 48, 572, 2),
+        ("ore-copper", "oc18_three_metals", 44, 528, 3),
+        ("ore", "or29_uneven", 26, 363, 3),
+        ("ore", "or30_fuel", 30, 533, 3),
+    ] {
+        let (bp, options) = demand_with_trials(matrix, slug, 0);
+        let r = &bp.layout_report;
+        assert_eq!((r.total_machines, r.additional_machines), (count, 0));
+        assert!(r.area() <= area, "{slug} {:?}", r.bounding_box);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        assert_eq!(r.item_ports.len(), 3 + products);
+        assert_eq!(
+            r.item_ports
+                .iter()
+                .filter(|p| !p.output && p.resource == "coal")
+                .count(),
+            1
+        );
+        let splitter = options.effective_belt_spec().splitter_name;
+        assert_eq!(
+            bp.blueprint
+                .entities
+                .iter()
+                .filter(|e| e.name == splitter)
+                .count(),
+            1
+        );
+        assert!(
+            bp.plan
+                .branches
+                .iter()
+                .all(|b| b.exact_machines <= b.machine_count as f64 + 1e-9)
+        );
+    }
+}
+
+#[test]
+fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
+    use metatorio_blueprint::{dense::DEFAULT_PLACEMENT_TRIALS, schema::Direction};
+    for (matrix, slug, outputs) in [
+        ("ore", "or18_defense", 3),
+        ("ore", "or20_smelting", 3),
+        ("ore", "or22_logistics", 3),
+        ("ore-copper", "oc14_radar", 1),
+        ("ore-advanced", "oa13_blue", 1),
+    ] {
+        let (bp, options) = demand_with_trials(matrix, slug, DEFAULT_PLACEMENT_TRIALS);
+        let r = &bp.layout_report;
+        assert!(
+            metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal(),
+            "{slug}"
+        );
+        assert_eq!(bp.plan.target_outputs.len(), outputs);
+        assert!(!bp.plan.external_items.is_empty());
+        for (key, _) in &bp.plan.external_items {
+            assert!(
+                matches!(key.as_str(), "iron-ore" | "coal" | "stone")
+                    || matrix != "ore" && key == "copper-ore",
+                "{slug}: {key}"
+            );
+        }
+        if slug == "or20_smelting" {
+            assert!(r.area() <= 396);
+            assert_eq!((r.total_machines, r.additional_machines), (32, 0));
+            let made = bp
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.item_outputs)
+                .filter(|(k, _)| k == "iron-plate")
+                .map(|p| p.1)
+                .sum::<f64>();
+            let used = bp
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.item_inputs)
+                .filter(|(k, _)| k == "iron-plate")
+                .map(|p| p.1)
+                .sum::<f64>();
+            assert!(used > 0. && (made - used - 3.75).abs() < 1e-8);
+        }
+        if slug == "oa13_blue" {
+            assert!(r.total_beacons > 0 && !r.beacon_adjustments.is_empty());
+            assert_eq!(bp.plan.external_fluids.len(), 2);
+        }
+        if slug == "or18_defense" {
+            let gate = r.export_quota.as_ref().unwrap().gates["grenade"];
+            let sensor = bp
+                .blueprint
+                .entities
+                .iter()
+                .find(|e| e.entity_number == gate)
+                .unwrap();
+            assert_eq!(sensor.name, options.effective_belt_spec().belt_name);
+            let tile = (
+                sensor.position.x.floor() as i32,
+                sensor.position.y.floor() as i32,
+            );
+            for (e, (x, y, _, _)) in bp.production_entities(&options) {
+                let reach = if e.name == options.inserter_name {
+                    1
+                } else if e.name == options.long_inserter_name {
+                    2
+                } else {
+                    continue;
+                };
+                let (dx, dy) = Direction::from_u8(e.direction.unwrap_or_default())
+                    .unwrap()
+                    .delta();
+                assert_ne!(
+                    (x - reach * dx, y - reach * dy),
+                    tile,
+                    "drop bypasses the counter"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn two_ingredients_on_one_pickup_cannot_spend_the_same_arm_time_twice() {
     let (store, ports) = data();
     let (mut bp, options) = demand_with_trials("smelting", "sf04_iron", 0);

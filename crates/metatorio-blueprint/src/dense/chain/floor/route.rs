@@ -62,10 +62,12 @@ pub(super) struct Board<'a> {
     tunnel: Vec<u8>,
     pub arms: Vec<Arm<'a>>,
     belts: Vec<(Point, Direction, Option<&'static str>)>,
+    // Index of the last belt, pickup direction and incoming direction.
+    busy_ends: Vec<(usize, Direction, Direction)>,
     pub(super) ports: Vec<(usize, Point, Direction, bool)>,
     pub(super) perimeter: bool,
     assembly: Option<Assembly>,
-    pub(super) dividers: Vec<(Point, Direction, &'static str, Option<&'a str>)>,
+    pub(super) dividers: Vec<(Point, Direction, Option<&'static str>, Option<&'a str>)>,
     joins: Vec<(usize, Junction)>,
     pub buffers: Vec<(usize, Point, u32)>,
     /// Repeated consumers should see their different ingredients in
@@ -74,6 +76,8 @@ pub(super) struct Board<'a> {
     pub order: BTreeMap<Vec<usize>, Vec<usize>>,
     pub distance: i32,
     pub release: BTreeMap<&'a str, (i32, i32)>,
+    // Movable counters sit on an export-only path, after the last drop.
+    movable: BTreeMap<&'a str, (i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +139,7 @@ impl<'a> Board<'a> {
             tunnel: vec![0; shape.area() as usize],
             arms: vec![],
             belts: vec![],
+            busy_ends: vec![],
             ports: vec![],
             perimeter: false,
             assembly: None,
@@ -144,6 +149,7 @@ impl<'a> Board<'a> {
             order: BTreeMap::new(),
             distance: 0,
             release: BTreeMap::new(),
+            movable: BTreeMap::new(),
         }
     }
     pub fn free(&self, p: Point) -> bool {
@@ -504,7 +510,7 @@ impl<'a> Board<'a> {
         self.dividers.push((
             j.origin(),
             j.d,
-            j.priority(sort),
+            Some(j.priority(sort)),
             sort.then_some(self.problem.nets[i].key),
         ));
         Some((from(j.head), relief))
@@ -569,7 +575,71 @@ impl<'a> Board<'a> {
     pub fn resume(&mut self, site: Site<'a>) {
         self.surface[self.shape.index(site.at)] = Space::Free;
     }
-    pub fn cap(&mut self, tail: Site<'_>) -> Option<()> {
+    /// A nearly saturated hand can lose a whole swing to tracking
+    /// items on an inside bend. When possible, turn the dead end away
+    /// from the pickup, or leave the final belt straight.
+    fn busy_pickup(&self, net: usize, tail: Site<'_>) -> Option<Direction> {
+        let p = self.problem;
+        let [pin] = p.nets[net].sinks.as_slice() else {
+            return None;
+        };
+        if p.parts.options.belt_stack_size != 1 {
+            return None;
+        }
+        let arm = self.arms.last()?;
+        let reach = p.parts.ports.inserter_reach(arm.name)?;
+        if arm.at.step(arm.pickup, reach) != tail.at {
+            return None;
+        }
+        let limit = p
+            .parts
+            .ports
+            .hand_limit_for_item(p.nets[net].key, arm.limit);
+        let rate = p.parts.ports.moving_lane_rate(
+            arm.name,
+            p.parts.options.tech_bonuses,
+            limit,
+            p.parts.speed,
+        )?;
+        (pin.rate > rate + EPS).then_some(arm.pickup)
+    }
+
+    /// Apply pressure close to the last drop. A distant gate can
+    /// store many extra batches and extend the control circuit beyond
+    /// wire reach. Only consider belts on this final path, even when
+    /// the whole gap to the outlet is underground.
+    pub(super) fn export(
+        &mut self,
+        net: usize,
+        start: &[Site<'a>],
+        goals: &[Site<'a>],
+        metered: bool,
+    ) -> Option<()> {
+        let begin = self.belts.len();
+        let (unload, outlet) = self.extend(net, start, goals)?;
+        let n = &self.problem.nets[net];
+        if !n.sinks.is_empty() {
+            return Some(());
+        }
+        if !metered {
+            self.release.insert(n.key, (unload.0, unload.1));
+            return Some(());
+        }
+        // extend appends the reversed path first, then the terminal.
+        // Without an override, the quota controller uses the outlet.
+        let (_, reverse) = self.belts[begin..].split_last()?;
+        if let Some(&(Point(x, y), _, _)) = reverse
+            .iter()
+            .rev()
+            .find(|b| b.0 != unload && b.2.is_none())
+        {
+            self.movable.insert(n.key, (x, y));
+        }
+        debug_assert_ne!(outlet.at, unload);
+        Some(())
+    }
+
+    pub fn cap(&mut self, net: usize, tail: Site<'_>) -> Option<()> {
         if matches!(tail.kind, Kind::Export(_)) {
             return Some(());
         }
@@ -585,14 +655,26 @@ impl<'a> Board<'a> {
                 continue;
             }
             match self.surface[self.shape.index(q)] {
-                Space::Solid => return self.conveyor(tail.at, d, None),
-                Space::Free | Space::End => choice = Some((d, q)),
+                Space::Solid => {
+                    choice = Some((d, None));
+                    break;
+                }
+                Space::Free | Space::End => choice = Some((d, Some(q))),
                 _ => {}
             }
         }
-        let (d, q) = choice?;
-        self.surface[self.shape.index(q)] = Space::End;
-        self.conveyor(tail.at, d, None)
+        let (d, reserve) = choice?;
+        let belt = self.belts.len();
+        self.conveyor(tail.at, d, None)?;
+        if let Some(q) = reserve {
+            self.surface[self.shape.index(q)] = Space::End;
+        }
+        if let Kind::Tail(Some(via)) = tail.kind
+            && let Some(pickup) = self.busy_pickup(net, tail)
+        {
+            self.busy_ends.push((belt, pickup, via));
+        }
+        Some(())
     }
 
     fn machines(&self, rotation: usize) -> Result<Assembly> {
@@ -678,6 +760,22 @@ impl<'a> Board<'a> {
                 })
                 .map_err(|e| e.to_string())?;
         }
+        // Resolve pickup preferences once all neighbouring routes are known.
+        // Reserving a free tile for this early can block a compact factory.
+        // Never point into another transport tile or back at the incoming belt.
+        for (index, pickup, via) in self.busy_ends {
+            let (at, dir, _) = &mut self.belts[index];
+            for d in [pickup, via] {
+                let q = at.step(d, 1);
+                if d != via.opposite()
+                    && self.shape.inside(q)
+                    && self.surface[self.shape.index(q)] != Space::Transport
+                {
+                    *dir = d;
+                    break;
+                }
+            }
+        }
         for (Point(x, y), d, kind) in self.belts {
             if let Some(side) = kind {
                 a.grid
@@ -688,7 +786,7 @@ impl<'a> Board<'a> {
             }
         }
         for (Point(x, y), d, priority, key) in self.dividers {
-            splitter(&mut a.grid, &problem.belt, x, y, d, Some(priority), key)?;
+            splitter(&mut a.grid, &problem.belt, x, y, d, priority, key)?;
         }
         for (i, j) in self.joins {
             let Point(x, y) = j.origin();
@@ -741,7 +839,6 @@ impl<'a> Board<'a> {
                 a.connector(net.key, net.supply, false, (x, y), d);
             }
         }
-        let options = problem.parts.options;
         for (i, arm, limit) in self.buffers {
             let net = &problem.nets[i];
             let e = a.grid.entity_at(arm.0, arm.1).ok_or("缺少补料臂")?;
@@ -771,52 +868,76 @@ impl<'a> Board<'a> {
                     outlet: None,
                 });
         }
-        crate::layout::quota::place(
-            &mut a.grid,
-            &mut a.report,
-            &a.plan,
-            options,
-            problem.parts.ports,
-            (self.shape.w, self.shape.h),
-            &self.release,
-        )?;
-        crate::layout::duty::place(
-            &mut a.grid,
-            &a.plan,
-            &mut a.report,
-            problem.parts.ports,
-            (self.shape.w, self.shape.h),
-        )?;
-        let mut c = a.complete(minimum, options, self.shape.w, self.shape.h)?;
-        crate::layout::fluid_control::attach(
-            &mut c.blueprint,
-            &mut c.layout,
-            &c.plan,
-            problem.parts.ports,
-            options,
-        );
-        crate::layout::fluid_control::attach_terminals(
-            &mut c.blueprint,
-            &mut c.layout,
-            &c.plan,
-            problem.parts.ports,
-        )?;
-        crate::layout::freshness::limit_inputs(
-            &mut c.blueprint,
-            &mut c.layout,
-            &c.plan,
-            problem.parts.ports,
-            options,
-        );
-        if !c.layout.unmetered_inputs.is_empty() {
-            return Err("补料臂无法连接".into());
+        // Moving the counters also moves the combinators and can change
+        // the pole network. Compare complete, wired layouts. Prefer a short
+        // queue at the last unloading hand when both footprints tie.
+        if self.movable.is_empty() {
+            return complete_controls(a, minimum, problem, self.shape, &self.release);
         }
-        if let Some(counter) = &c.layout.export_quota {
-            counter.wire(&mut c.blueprint, options)?;
+        let mut near = self.release.clone();
+        near.extend(self.movable);
+        let local = complete_controls(a.clone(), minimum, problem, self.shape, &near);
+        let edge = complete_controls(a, minimum, problem, self.shape, &self.release);
+        match (local, edge) {
+            (Ok(l), Ok(r)) if r.layout.compact_score() < l.layout.compact_score() => Ok(r),
+            (l, r) => l.or(r),
         }
-        c.layout.total_wires = c.blueprint.wires.len();
-        Ok(c)
     }
+}
+
+fn complete_controls(
+    mut a: Assembly,
+    minimum: usize,
+    problem: &Problem<'_>,
+    shape: &Floor,
+    release: &BTreeMap<&str, (i32, i32)>,
+) -> Result<Candidate> {
+    let options = problem.parts.options;
+    crate::layout::quota::place(
+        &mut a.grid,
+        &mut a.report,
+        &a.plan,
+        options,
+        problem.parts.ports,
+        (shape.w, shape.h),
+        release,
+    )?;
+    crate::layout::duty::place(
+        &mut a.grid,
+        &a.plan,
+        &mut a.report,
+        problem.parts.ports,
+        (shape.w, shape.h),
+    )?;
+    let mut c = a.complete(minimum, options, shape.w, shape.h)?;
+    crate::layout::fluid_control::attach(
+        &mut c.blueprint,
+        &mut c.layout,
+        &c.plan,
+        problem.parts.ports,
+        options,
+    );
+    crate::layout::fluid_control::attach_terminals(
+        &mut c.blueprint,
+        &mut c.layout,
+        &c.plan,
+        problem.parts.ports,
+    )?;
+    crate::layout::freshness::limit_inputs(
+        &mut c.blueprint,
+        &mut c.layout,
+        &c.plan,
+        problem.parts.ports,
+        options,
+    );
+    if !c.layout.unmetered_inputs.is_empty() {
+        return Err("补料臂无法连接".into());
+    }
+    if let Some(counter) = &c.layout.export_quota {
+        counter.wire(&mut c.blueprint, options)?;
+    }
+    c.layout.total_wires = c.blueprint.wires.len();
+    Ok(c)
 }
 
 fn path_uses(f: &Floor, labels: &[Label], mut id: usize, p: Point) -> bool {

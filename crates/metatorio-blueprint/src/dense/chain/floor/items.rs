@@ -341,7 +341,7 @@ impl<'a> Board<'a> {
             self.order.entry(group).or_insert(visits);
         }
         if let Some(excess) = spill {
-            self.cap(*start.first()?)?;
+            self.cap(i, *start.first()?)?;
             self.resume(excess);
             start.clear();
             start.push(excess);
@@ -351,8 +351,20 @@ impl<'a> Board<'a> {
             self.extend(i, &start, &[outlet])?;
         } else if net.export > EPS || net.spill {
             goals.clear();
+            // A hand can unload beyond the pulse sensor on its landing
+            // tile. Competing products must cross a separate counting belt
+            // even when the final arm already reaches the factory edge.
+            // Only a confluence needs this separation. For an isolated
+            // contact keep backpressure at the hand: one extra length of
+            // loaded belt may represent many minutes of production.
+            let metered = (net.sources.len() > 1 || self.arms.len() - first_arm > 1)
+                && self.problem.metered.contains(net.key);
+            let tail = start.first()?.at;
             let mut outlet = |p: Point, d| {
-                if self.free(p) && (net.sinks.is_empty() || net.spill || start[0].at != p) {
+                if self.free(p)
+                    && (net.sinks.is_empty() || net.spill || tail != p)
+                    && (!metered || !start.iter().any(|s| s.at == p))
+                {
                     goals.push(Site {
                         at: p,
                         kind: Kind::Export(d),
@@ -368,14 +380,9 @@ impl<'a> Board<'a> {
                 outlet(Point(x, 0), North);
                 outlet(Point(x, f.h - 1), South);
             }
-            let (unload, _) = self.extend(i, &start, &goals)?;
-            // Put backpressure at the last unloading hand. Otherwise the
-            // whole outgoing belt fills before a fast machine slows down.
-            if net.sinks.is_empty() {
-                self.release.insert(net.key, (unload.0, unload.1));
-            }
+            self.export(i, &start, &goals, metered)?;
         } else {
-            self.cap(*start.first()?)?;
+            self.cap(i, *start.first()?)?;
         }
         // A slow, unbranched intermediate can otherwise hold several
         // minutes of work before its producer sees backpressure. In a
@@ -468,6 +475,9 @@ pub(super) fn connect<'a>(
             board.pair(i, j).ok_or(i)?;
         }
     }
+    if let Some(feed) = problem.blend {
+        feed.header(&mut board, rng).ok_or(problem.nets.len())?;
+    }
     let mut pending = vec![];
     if let Some(stream) = &problem.stream {
         stream.connect(&mut board, rng).ok_or(problem.nets.len())?;
@@ -481,7 +491,7 @@ pub(super) fn connect<'a>(
             if net.isolated || board.stubs.contains_key(&i) {
                 pending.push(i);
             }
-        } else if !direct(&mut board, net) {
+        } else if (!net.sources.is_empty() || !net.sinks.is_empty()) && !direct(&mut board, net) {
             pending.push(i);
         }
     }

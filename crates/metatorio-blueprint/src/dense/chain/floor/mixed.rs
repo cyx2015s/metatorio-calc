@@ -188,7 +188,7 @@ impl Stream {
             b.dividers.push((
                 Point(at.0.min(other.0), at.1.min(other.1)),
                 along,
-                priority,
+                Some(priority),
                 Some(b.problem.nets[i].key),
             ));
             at = at.step(along, 1);

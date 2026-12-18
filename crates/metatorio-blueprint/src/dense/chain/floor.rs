@@ -8,6 +8,7 @@ use std::cell::Cell;
 
 mod adaptive;
 mod beacon;
+mod cofeed;
 mod cover;
 mod items;
 mod mixed;
@@ -303,6 +304,8 @@ struct Problem<'a> {
     belt: BeltSpec,
     wet: bool,
     stream: Option<mixed::Stream>,
+    metered: BTreeSet<&'a str>,
+    blend: Option<cofeed::Blend>,
 }
 
 impl<'a> Problem<'a> {
@@ -480,6 +483,12 @@ impl<'a> Problem<'a> {
             belt: parts.options.effective_belt_spec(),
             wet,
             stream,
+            blend: None,
+            metered: if parts.options.pace_recovery && parts.ports.pulse_counter {
+                crate::layout::quota::metered_exports(base)
+            } else {
+                BTreeSet::new()
+            },
         })
     }
 }
@@ -552,6 +561,16 @@ pub(super) fn search(
     if grouped && (problem.stream.is_some() || bound.get() <= 3 * area || base.branches.len() < 2) {
         return;
     }
+    // Both raw-feed choices share the user's placement budget. Leave
+    // the original random stream intact for the ordinary alternative.
+    let feed = cofeed::Blend::find(&problem);
+    let combined = if feed.is_some() {
+        // On small boards, ordinary routing can still find shorter
+        // handoffs without committing to a side-load at the edge.
+        (trials / if grouped { 3 } else { 4 }).min(160)
+    } else {
+        0
+    };
     let coupled = grouped
         && problem.nets.iter().any(|net| {
             net.export <= EPS && !net.sinks.is_empty() && net.sources.iter().any(|p| p.shared)
@@ -577,7 +596,9 @@ pub(super) fn search(
     let mut wins = 0;
     let mut attempts = 0;
     let mut incumbent = None;
-    for trial in 0..trials {
+    let mut remaining = trials;
+    for trial in 0..trials - combined {
+        remaining -= 1;
         // On a congested board try roomier proposals and compress
         // after routing. Keep tight proposals in the mix for handoffs.
         let expand =
@@ -689,6 +710,9 @@ pub(super) fn search(
         );
         adaptive::repack(&problem, curves, minimum, bound, route, consider);
     }
+    if let Some(feed) = feed.filter(|_| remaining > 0) {
+        cofeed::explore(problem, feed, minimum, bound, remaining.min(160), consider);
+    }
 }
 
 struct Replay {
@@ -709,7 +733,7 @@ fn route_trial(
 ) -> Option<Replay> {
     let mut cached = items::Utilities::default();
     for &pass in items::Pass::variants(
-        problem.units.len() > 20,
+        problem.units.len() > 20 || problem.blend.is_some(),
         problem.parts.options.belt_stack_size <= 1,
     ) {
         *attempts += usize::from(pass.primary());
