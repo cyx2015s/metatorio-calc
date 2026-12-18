@@ -553,8 +553,14 @@ pub(super) fn search(
             .units
             .iter()
             .all(|u| u.beacon.as_ref().is_none_or(|b| b.count_per_machine == 1));
+    let multi = beaconed && !sparse;
     let mut rng = placement::Random::new(parts.options.search.seed);
+    // Isolate the strip sampler's route feedback. A failed exact cover
+    // should not perturb the fallback for a heavily loaded circuit.
+    let mut strip_rng = rng;
+    let mut strips = 0;
     let mut pressure = vec![0i32; problem.nets.len() + 1];
+    let mut strip_pressure = pressure.clone();
     let mut wins = 0;
     let mut attempts = 0;
     let mut incumbent = None;
@@ -563,34 +569,63 @@ pub(super) fn search(
         // after routing. Keep tight proposals in the mix for handoffs.
         let expand =
             (problem.stream.is_some() || crowded) && wins == 0 && trial > 80 && trial % 4 == 0;
-        let shape = if sparse && trial % 5 != 4 {
-            let mut shape = if grouped {
-                placement::grouped(&problem, &mut rng, trial, trial % 7 == 0, false)
+        let strips_only = multi
+            && (wins == 0 || bound.get() > area * 9)
+            && (if grouped {
+                trial % 3 != 0
+            } else if n >= 7 {
+                trial % 3 == 2
             } else {
-                placement::sample(&problem, &mut rng, trial, trial % 7 == 0)
-            };
-            if shape.area() > bound.get()
-                || shape.area() > 8000
-                || !cover::fit(&problem, &mut shape, &mut rng)
-            {
-                continue;
+                trial % 8 == 7
+            });
+        let (rng, pressure) = if strips_only {
+            (&mut strip_rng, &mut strip_pressure)
+        } else {
+            (&mut rng, &mut pressure)
+        };
+        let shape = if beaconed {
+            let fixed = strips_only || sparse && trial % 5 == 4;
+            let repeat = multi && (grouped || trial % 7 == 5);
+            if fixed || repeat {
+                let step = if strips_only {
+                    strips += 1;
+                    strips - 1
+                } else {
+                    trial
+                };
+                let Some(shape) = beacon::sample(&problem, rng, step, !fixed) else {
+                    continue;
+                };
+                shape
+            } else {
+                let mut shape = if multi {
+                    let Some(shape) = beacon::cluster(&problem, rng, trial) else {
+                        continue;
+                    };
+                    shape
+                } else if grouped {
+                    placement::grouped(&problem, rng, trial, trial % 7 == 0, false)
+                } else {
+                    placement::sample(&problem, rng, trial, trial % 7 == 0)
+                };
+                if shape.area() > bound.get()
+                    || shape.area() > 8000
+                    || !cover::fit(&problem, &mut shape, rng)
+                {
+                    continue;
+                }
+                shape
             }
-            shape
-        } else if beaconed {
-            let Some(shape) = beacon::sample(&problem, &mut rng, trial) else {
-                continue;
-            };
-            shape
         } else if grouped {
             placement::grouped(
                 &problem,
-                &mut rng,
+                rng,
                 trial,
                 wins == 0 && trial % 4 == 0,
                 coupled && attempts >= 80 && trial % 4 != 3,
             )
         } else {
-            placement::sample(&problem, &mut rng, trial, expand)
+            placement::sample(&problem, rng, trial, expand)
         };
         if shape.area() > bound.get() || shape.area() > 8000 {
             continue;
@@ -598,10 +633,14 @@ pub(super) fn search(
         let mut cached = items::Utilities::default();
         for &pass in items::Pass::variants(grouped, parts.options.belt_stack_size <= 1) {
             attempts += usize::from(pass.primary());
-            let seed = rng;
+            let seed = *rng;
             let mut local = seed;
-            let stream = if pass.primary() { &mut rng } else { &mut local };
-            match items::connect(&problem, &shape, &pressure, stream, pass, &mut cached) {
+            let stream = if pass.primary() {
+                &mut *rng
+            } else {
+                &mut local
+            };
+            match items::connect(&problem, &shape, pressure, stream, pass, &mut cached) {
                 Ok(board) => {
                     let old = bound.get();
                     consider(board.finish(minimum));

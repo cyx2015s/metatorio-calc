@@ -1619,6 +1619,36 @@ fn one_shared_counter_requires_each_pulse_path_and_isolated_feedback() {
 }
 
 #[test]
+fn transmitters_are_shared_across_recipes_and_receiver_counts() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    for (slug, machines, max_towers, max_area, expected) in [
+        ("vt09_logistics", 10, 24, 750, vec![4; 10]),
+        ("vt13_belts", 2, 12, 240, vec![8, 8]),
+        ("vt14_drills", 5, 18, 500, vec![4, 4, 8, 8, 8]),
+    ] {
+        let (bp, options) = demand_with_trials("tower", slug, TRIALS);
+        let layout = &bp.layout_report;
+        assert_eq!(layout.total_machines, machines);
+        assert!(layout.total_beacons <= max_towers, "{slug}: {layout:?}");
+        assert!(layout.area() <= max_area, "{slug}: {layout:?}");
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &options).is_minimal());
+        let mut loads = bp
+            .plan
+            .branches
+            .iter()
+            .flat_map(|b| {
+                std::iter::repeat_n(
+                    b.beacon.as_ref().unwrap().count_per_machine,
+                    b.machine_count,
+                )
+            })
+            .collect::<Vec<_>>();
+        loads.sort_unstable();
+        assert_eq!(loads, expected);
+    }
+}
+
+#[test]
 fn one_sparse_beacon_serves_five_distinct_operations_in_a_powered_sandbox() {
     let (store, ports) = data();
     let (mut bp, mut options) = demand_with_trials(

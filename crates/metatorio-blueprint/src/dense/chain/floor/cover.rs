@@ -1,4 +1,4 @@
-//! Exact cover for sparse towers. Towers may serve unrelated recipes,
+//! Exact multicover for transmitters. Towers may serve unrelated recipes,
 //! including machines whose LP sharing estimates and footprints differ.
 //! A tower is an indivisible transmitter. Its entire physical effect square
 //! must be compatible, not just the machine for which we first proposed it.
@@ -34,48 +34,76 @@ struct Site {
 struct Search {
     sites: Vec<Site>,
     by_machine: Vec<Vec<usize>>,
+    need: Vec<usize>,
     budget: usize,
 }
 impl Search {
-    fn solve(&mut self, remaining: u128, towers: &mut Vec<(usize, Rect)>) -> bool {
+    fn solve(
+        &mut self,
+        remaining: u128,
+        resume: Option<(usize, usize)>,
+        towers: &mut Vec<(usize, Rect)>,
+    ) -> bool {
         if remaining == 0 {
             return true;
         }
-        if self.budget == 0 {
+        if self.budget == 0 || towers.len() >= 192 {
             return false;
         }
         self.budget -= 1;
         // Branch on the most constrained remaining receiver. For a wide
         // tower a single candidate may finish this entire subproblem.
-        let mut least = usize::MAX;
-        let mut pivot = 0;
-        for m in bits(remaining) {
-            let count = self.by_machine[m]
-                .iter()
-                .filter(|&&i| {
-                    let c = self.sites[i];
-                    c.hits & !remaining == 0 && towers.iter().all(|&(_, r)| !touches(c.rect, r, 0))
-                })
-                .take(least)
-                .count();
-            if count == 0 {
-                return false;
+        let (pivot, first) = if let Some(next) = resume {
+            next
+        } else {
+            let mut least = usize::MAX;
+            let mut pivot = 0;
+            for m in bits(remaining) {
+                let demand = self.need[m];
+                let count = self.by_machine[m]
+                    .iter()
+                    .filter(|&&i| {
+                        let c = self.sites[i];
+                        c.hits & !remaining == 0
+                            && towers.iter().all(|&(_, r)| !touches(c.rect, r, 0))
+                    })
+                    .take(least.saturating_mul(demand))
+                    .count();
+                if count < demand {
+                    return false;
+                }
+                if count / demand < least {
+                    least = count / demand;
+                    pivot = m;
+                }
             }
-            if count < least {
-                least = count;
-                pivot = m;
-            }
-        }
-        for j in 0..self.by_machine[pivot].len() {
+            (pivot, 0)
+        };
+        for j in first..self.by_machine[pivot].len() {
             let c = self.sites[self.by_machine[pivot][j]];
             if c.hits & !remaining != 0 || towers.iter().any(|&(_, r)| touches(c.rect, r, 0)) {
                 continue;
             }
+            // Every hit counts, including hits on neighbours with different
+            // loads. Once full, a receiver excludes all further sites in reach.
+            let mut left = remaining;
+            for m in bits(c.hits) {
+                self.need[m] -= 1;
+                if self.need[m] == 0 {
+                    left &= !(1u128 << m);
+                }
+            }
+            // Complete one receiver in increasing site order. The same
+            // unordered set of k towers otherwise has k! search paths.
+            let next = (self.need[pivot] > 0).then_some((pivot, j + 1));
             towers.push((pivot, c.rect));
-            if self.solve(remaining ^ c.hits, towers) {
+            if self.solve(left, next, towers) {
                 return true;
             }
             towers.pop();
+            for m in bits(c.hits) {
+                self.need[m] += 1;
+            }
             if self.budget == 0 {
                 break;
             }
@@ -87,12 +115,14 @@ impl Search {
 pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -> bool {
     let mut classes = vec![];
     let mut required = 0u128;
+    let mut need = vec![0; p.units.len()];
     for (i, b) in p.units.iter().enumerate() {
         let Some(bc) = &b.beacon else { continue };
         let Some(g) = bc.geometry else { return false };
-        if bc.count_per_machine != 1 || g.radius < 1 || g.beacon_size.0 < 1 || g.beacon_size.1 < 1 {
+        if bc.count_per_machine == 0 || g.radius < 1 || g.beacon_size.0 < 1 || g.beacon_size.1 < 1 {
             return false;
         }
+        need[i] = bc.count_per_machine;
         let bit = 1u128 << i;
         required |= bit;
         let identity = (
@@ -108,9 +138,11 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
             classes.push((identity, bit));
         }
     }
+    let aligned = need.iter().any(|&n| n > 1) && rng.index(3) != 0;
     let mut search = Search {
         sites: vec![],
         by_machine: vec![vec![]; p.units.len()],
+        need,
         budget: 80 + 3 * p.units.len(),
     };
     for ((_, _, _, (w, h), radius), compatible) in classes {
@@ -142,7 +174,12 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
                 if hits == 0 {
                     continue;
                 }
-                let penalty = blocked * 4 + rng.index(32) as u32;
+                let mut penalty = blocked * 4 + rng.index(32) as u32;
+                if aligned {
+                    penalty += 64
+                        * (u32::from(x % w != 0 && (f.w - x) % w != 0)
+                            + u32::from(y % h != 0 && (f.h - y) % h != 0));
+                }
                 search.sites.push(Site {
                     rect,
                     hits,
@@ -159,5 +196,5 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
             search.by_machine[m].push(i);
         }
     }
-    search.solve(required, &mut f.towers)
+    search.solve(required, None, &mut f.towers)
 }
