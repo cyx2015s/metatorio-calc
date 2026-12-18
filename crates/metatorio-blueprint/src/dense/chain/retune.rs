@@ -1,0 +1,215 @@
+//! Retune banks after their real belt cuts are known. Two banks from one
+//! solved row may use different profiles. They still have to cover the same
+//! gross flow, including their individual allocations to each belt.
+use super::*;
+use crate::extract::{Extracted, capacity::Curve};
+use metatorio_runtime::{beacon_strategy::BeaconRow, document::BeaconLayoutStrategy};
+
+/// A stacked bank feeds several receivers in bursts. Keep the same
+/// pickup margin used to size its inserters instead of spending every
+/// remaining cycle on a lower tower count. This is a routing heuristic,
+/// separate from the material-balance certificate.
+fn reserve(parts: &Parts<'_>) -> f64 {
+    if parts.options.belt_stack_size > 1 {
+        1. / towers::ARM_DUTY
+    } else {
+        1.
+    }
+}
+
+fn adjust(b: &mut BranchSpec, curve: &Curve, parts: &Parts<'_>, grow: bool) -> Option<()> {
+    let bc = b.beacon.as_ref()?;
+    let g = bc.geometry?;
+    let (w, h) = b.footprint;
+    let template = BeaconRow::new(h, g.machine_pitch, g.beacon_size, g.radius, g.dual_sided);
+    // Include endpoints in the estimate. Actual bank placement also
+    // evaluates the sharing of complete columns with neighbouring banks.
+    let size = |m: usize, geo: metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry| {
+        let rows = geo.tower_rows(h, m);
+        let cols = 1 + i32::from(geo.dual_sided);
+        let bottom = ((m as i32 - 1) * geo.machine_pitch + h)
+            .max(rows.last().copied().unwrap_or(0) + geo.beacon_size.1);
+        let top = rows.first().copied().unwrap_or(0).min(0);
+        let width = w + 4 + geo.beacon_size.0 * cols;
+        (
+            i64::from(width) * i64::from(bottom - top),
+            rows.len() * cols as usize,
+            m,
+        )
+    };
+    if g.count != bc.count_per_machine || g.count >= curve.ratios.len() {
+        return None;
+    }
+    let mut best = size(b.machine_count, g);
+    let mut choice = None;
+    let mut options = vec![
+        template.automatic(BeaconLayoutStrategy::SingleColumnDense),
+        template.automatic(BeaconLayoutStrategy::SparseBeaconsDenseMachines),
+    ];
+    // Test alternate offsets without extrapolating a transmission profile.
+    // One alignment may lose a single tower at each end of the finite row.
+    for count in 2..g.count {
+        if let Some(r) = curve.ratios[count]
+            && (b.machine_count + usize::from(grow)) as f64 * r + 1e-10 >= b.exact_machines
+        {
+            let per_side = count as f64
+                / if g.dual_sided && count.is_multiple_of(2) {
+                    2.
+                } else {
+                    1.
+                };
+            options.push(template.for_config(
+                count,
+                per_side * g.beacon_pitch as f64 / g.machine_pitch as f64,
+            ));
+        }
+    }
+    for alt in options.into_iter().flatten().filter(|a| a.count < g.count) {
+        let Some(r) = curve.ratios[alt.count] else {
+            continue;
+        };
+        let duty = b.exact_machines / r;
+        let n = b
+            .machine_count
+            .max((duty * reserve(parts) - 1e-10).ceil() as usize);
+        if n > b.machine_count + usize::from(grow) {
+            continue;
+        }
+        let mut trial = b.clone();
+        trial.exact_machines = duty;
+        let bc = trial.beacon.as_mut()?;
+        bc.geometry = Some(alt);
+        bc.count_per_machine = alt.count;
+        bc.share = alt.share;
+        let Ok(n) = towers::installed(&trial, parts, 1., n) else {
+            continue;
+        };
+        if n > b.machine_count + usize::from(grow) {
+            continue;
+        }
+        trial.machine_count = n;
+        let cost = size(n, alt);
+        if cost < best {
+            best = cost;
+            choice = Some(trial);
+        }
+    }
+    *b = choice?;
+    Some(())
+}
+
+fn certify(c: &mut Candidate, data: &Extracted, blocks: &[Block]) -> Option<()> {
+    if c.plan.branches.len() != blocks.len() {
+        return None;
+    }
+    let mut groups = vec![vec![]; data.plan.branches.len()];
+    for (i, block) in blocks.iter().enumerate() {
+        groups
+            .get_mut(block.branch.index)?
+            .push((i, &c.plan.branches[i]));
+    }
+    for ((b, curve), served) in data.plan.branches.iter().zip(&data.curves).zip(groups) {
+        let audit = balance::certificate(b, curve.as_ref(), served)?;
+        if audit
+            .receivers
+            .iter()
+            .any(|r| r.coverage != audit.planned_coverage)
+        {
+            c.layout.beacon_adjustments.push(audit);
+        }
+    }
+    (!c.layout.beacon_adjustments.is_empty()).then_some(())
+}
+
+pub(super) fn search(
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    skeleton: &(Vec<Block>, Links),
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    if !data.curves.iter().any(Option::is_some) {
+        return;
+    }
+    let n = skeleton
+        .0
+        .iter()
+        .map(|b| b.branch.machine_count)
+        .sum::<usize>();
+    let area: i64 = skeleton
+        .0
+        .iter()
+        .map(|b| {
+            i64::from(b.branch.footprint.0 * b.branch.footprint.1) * b.branch.machine_count as i64
+        })
+        .sum();
+    // Skip strip templates when the floor is already close to a packed
+    // row including its hands, two belts and field.
+    if bound.get() <= area * 7 {
+        return;
+    }
+    let multiple = banks::needed(&data.plan, parts);
+    let stacked = parts.options.belt_stack_size > 1;
+    let mut seen = BTreeSet::new();
+    for (grow, bare) in [(false, false), (true, false), (false, true)] {
+        let mut view = skeleton.clone();
+        let mut extra = parts
+            .options
+            .search
+            .max_extra_machines
+            .unwrap_or(usize::MAX)
+            .saturating_sub(n.saturating_sub(minimum));
+        let mut changed = false;
+        for block in &mut view.0 {
+            let b = &mut block.branch;
+            // A fully booked stacked lane cannot recover from a missed
+            // pickup at the next fork. Preserve its burst capacity.
+            if stacked
+                && b.item_inputs
+                    .iter()
+                    .chain(&b.item_outputs)
+                    .any(|(_, r)| *r + EPS >= 0.5 * parts.speed)
+            {
+                continue;
+            }
+            if let Some(curve) = &data.curves[b.index] {
+                if bare
+                    && let Some(r) = curve.ratios[0]
+                    && b.machine_count as f64 * r + 1e-10 >= b.exact_machines * reserve(parts)
+                {
+                    b.exact_machines /= r;
+                    b.beacon = None;
+                    changed = true;
+                    continue;
+                }
+                let before = b.machine_count;
+                changed |= adjust(b, curve, parts, grow && extra > 0).is_some();
+                extra -= b.machine_count - before;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        let key: Vec<_> = view
+            .0
+            .iter()
+            .map(|b| {
+                (
+                    b.branch.machine_count,
+                    b.branch.beacon.as_ref().map(|bc| bc.count_per_machine),
+                )
+            })
+            .collect();
+        if !seen.insert(key) {
+            continue;
+        }
+        for pad in 0..=i32::from(multiple && !stacked) {
+            if let Ok(mut c) = layout(&data.plan, parts, pad, minimum, true, None, &view)
+                && certify(&mut c, data, &view.0).is_some()
+            {
+                consider(Ok(c));
+            }
+        }
+    }
+}

@@ -1,0 +1,65 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "iron-plate",
+      "copper-plate",
+      "steel-plate",
+      "coal",
+      "iron-ore",
+      "copper-ore",
+      "calcite"
+    ],
+    "free_fluids": {
+      "crude-oil": [
+        25,
+        25
+      ],
+      "water": [
+        15,
+        15
+      ],
+      "steam": [
+        165,
+        165
+      ]
+    },
+    "machine_preferences": [
+      "oil-refinery",
+      "chemical-plant",
+      "foundry",
+      "assembling-machine-3",
+      "electric-furnace"
+    ],
+    "demands": [
+      {"id": "tw01_basic", "targets": {"fluid:petroleum-gas": 9}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw02_lube", "targets": {"fluid:lubricant": 5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw03_light", "targets": {"fluid:light-oil": 8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw04_heavy", "targets": {"fluid:heavy-oil": 3.8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw05_fractionation", "targets": {"fluid:heavy-oil": 5, "fluid:light-oil": 9, "fluid:petroleum-gas": 11}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw06_oil_pair", "targets": {"fluid:lubricant": 5, "fluid:petroleum-gas": 11}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw07_crack", "targets": {"fluid:lubricant": 2.5, "fluid:light-oil": 15, "fluid:petroleum-gas": 40}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw08_acid", "targets": {"fluid:sulfuric-acid": 8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw09_acid_and_cells", "targets": {"fluid:sulfuric-acid": 8, "battery": 0.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw10_sulfur", "targets": {"fluid:petroleum-gas": 15, "sulfur": 1}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw11_lubricated", "targets": {"fluid:lubricant": 7, "electric-engine-unit": 0.3}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw12_plastics", "targets": {"plastic-bar": 2, "fluid:lubricant": 10}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw13_melt", "targets": {"fluid:molten-iron": 25}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw14_melt_pair", "targets": {"fluid:molten-iron": 100, "fluid:molten-copper": 70}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw15_battery_oil", "targets": {"fluid:light-oil": 32, "fluid:lubricant": 8, "battery": 2, "plastic-bar": 4}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw16_refinery", "targets": {"fluid:heavy-oil": 75, "fluid:light-oil": 135, "fluid:petroleum-gas": 165}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw17_electric-engine-unit", "targets": {"electric-engine-unit": 0.8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw18_battery", "targets": {"battery": 1.6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw19_processing-unit", "targets": {"processing-unit": 0.25}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw20_low-density-structure", "targets": {"low-density-structure": 0.6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw21_chemical-science-pack", "targets": {"chemical-science-pack": 0.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw22_battery", "targets": {"battery": 4}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tw23_plastic-bar", "targets": {"plastic-bar": 12}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tw24_advanced-circuit", "targets": {"advanced-circuit": 1.85}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}}
+    ]
+  }
+}

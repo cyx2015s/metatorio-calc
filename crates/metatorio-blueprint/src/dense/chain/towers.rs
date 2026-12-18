@@ -6,6 +6,8 @@
 use super::*;
 use crate::schema::INVENTORY_BEACON_MODULES;
 
+pub(super) const ARM_DUTY: f64 = 0.94;
+
 // A fully occupied face relies on power from the two ends.
 fn needs_gap(parts: &Parts<'_>, count: usize, height: i32) -> bool {
     let reach = parts.options.supply_distance().floor().max(0.) as usize;
@@ -29,7 +31,10 @@ fn arms<'a>(parts: &Parts<'a>, output: bool, item: &str, load: f64) -> Option<(&
             o.belt_stack_size,
             parts.speed,
         );
-        (cap > 0.).then_some((name, ((load - EPS) / (cap * 0.94)).ceil().max(1.) as i32))
+        (cap > 0.).then_some((
+            name,
+            ((load - EPS) / (cap * ARM_DUTY)).ceil().max(1.) as i32,
+        ))
     };
     // Prefer the configured pickup for small batches. The fastest
     // stacking hand may also be the only way to fit a busy input.

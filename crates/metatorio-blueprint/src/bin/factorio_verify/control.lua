@@ -1120,14 +1120,14 @@ local function sample_receivers(run, receivers)
   local surf = game.surfaces[run.surface_name]
   run.receiver_checks = run.receiver_checks or {}
   for i, t in ipairs(receivers) do
-    local e = surf.find_entity(t.machine, {t.x + run.dx, t.y + run.dy})
+    local e = surf.find_entity({name=t.machine,quality=t.quality}, {t.x + run.dx, t.y + run.dy})
     if not e or e.beacons_count ~= t.coverage then
       table.insert(run.failure_reasons, "receiver " .. t.branch .. " missing or wrong coverage")
     end
     if e then
       local r = run.receiver_checks[i]
       if not r then
-        r = {branch=t.branch, coverage=e.beacons_count, min_speed=e.crafting_speed, samples=0}
+        r = {branch=t.branch, ordinal=t.ordinal, coverage=e.beacons_count, min_speed=e.crafting_speed, samples=0}
         run.receiver_checks[i] = r
         if t.input then
           local recipe, amount = e.force.recipes[t.recipe] or prototypes.recipe[t.recipe], 0

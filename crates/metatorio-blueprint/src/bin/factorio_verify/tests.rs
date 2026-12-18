@@ -1732,6 +1732,29 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
         }
         ports
     }
+    let (store, ports) = data();
+    let verify = |bp: &metatorio_blueprint::Blueprint,
+                  l: &metatorio_blueprint::layout::LayoutReport| {
+        metatorio_blueprint::verify_generated(bp, &options, &adapted.plan, l, store, ports)
+    };
+    let report = &adapted.layout_report;
+    assert!(verify(&adapted.blueprint, report).passed);
+    let mut altered = report.clone();
+    altered.beacon_adjustments[0].receivers[0].utilization *= 0.9;
+    assert!(
+        !verify(&adapted.blueprint, &altered)
+            .beacon_count_mismatches
+            .is_empty()
+    );
+    let mut damaged = adapted.blueprint.clone();
+    let receiver = damaged
+        .entities
+        .iter_mut()
+        .find(|e| e.recipe.as_deref() == Some("logistic-science-pack"))
+        .unwrap();
+    receiver.quality = Some("legendary".into());
+    assert!(!verify(&damaged, report).beacon_count_mismatches.is_empty());
+
     let original = gross(&fixed);
     for candidate in [&adapted, &capped] {
         let got = gross(candidate);
@@ -1742,6 +1765,62 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
         assert_eq!(candidate.plan.target_outputs, fixed.plan.target_outputs);
         assert_eq!(candidate.plan.external_items, fixed.plan.external_items);
     }
+}
+
+#[test]
+fn split_beacon_banks_account_for_each_receiver_once() {
+    let matrix = "beacon-scale";
+    let slug = "tm16_engine-unit";
+    let (fixed, _) = demand_configured(matrix, slug, 0, |o| o.search.fixed_beacons = true);
+    let (bp, options) = demand_with_trials(matrix, slug, 0);
+    assert!(fixed.layout_report.beacon_adjustments.is_empty());
+    assert_eq!(fixed.plan.target_outputs, bp.plan.target_outputs);
+    assert!(bp.layout_report.area() < fixed.layout_report.area());
+    assert!(bp.layout_report.total_beacons < fixed.layout_report.total_beacons);
+    let mut layout = bp.layout_report.clone();
+    let adjusted = layout
+        .beacon_adjustments
+        .iter()
+        .flat_map(|r| &r.receivers)
+        .count();
+    assert_eq!(receivers::targets(&bp).unwrap().len(), adjusted);
+    let second = layout
+        .beacon_adjustments
+        .iter_mut()
+        .flat_map(|r| &mut r.receivers)
+        .find(|u| u.ordinal == 1)
+        .expect("a bank should contain several physical receivers");
+    second.ordinal = 0;
+    let (store, ports) = data();
+    let result = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &layout,
+        store,
+        ports,
+    );
+    assert!(!result.beacon_count_mismatches.is_empty());
+}
+
+#[test]
+fn refinery_can_use_an_unboosted_operating_point_without_losing_a_coproduct() {
+    let matrix = "beacon-fluids";
+    let slug = "tw05_fractionation";
+    let trials = metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS;
+    let (fixed, _) = demand_configured(matrix, slug, trials, |o| o.search.fixed_beacons = true);
+    let (bp, _) = demand_with_trials(matrix, slug, trials);
+    assert!(fixed.layout_report.total_beacons > 0);
+    assert_eq!(bp.layout_report.total_beacons, 0);
+    let row = &bp.layout_report.beacon_adjustments[0];
+    assert_eq!(row.receivers.len(), 1);
+    assert_eq!(row.receivers[0].coverage, 0);
+    assert!((row.installed - row.required).abs() < 1e-8);
+    let old = &fixed.plan.branches[0];
+    let new = &bp.plan.branches[0];
+    assert!(new.fluid_outputs.len() > 1);
+    assert_eq!(old.fluid_inputs, new.fluid_inputs);
+    assert_eq!(old.fluid_outputs, new.fluid_outputs);
 }
 
 #[test]

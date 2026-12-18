@@ -325,9 +325,30 @@ pub struct BeaconAdjustment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiverLoad {
     pub branch: usize,
+    /// Index of this receiver among the branch's machines in blueprint order.
+    #[serde(default)]
+    pub ordinal: usize,
     pub coverage: usize,
     pub relative_capacity: f64,
     pub utilization: f64,
+}
+
+impl ReceiverLoad {
+    /// Same physical receiver for live verification and the interactive map.
+    /// A bank may contain several identical machines, including furnaces
+    /// with no explicit recipe in the blueprint.
+    pub fn entity<'a>(
+        &self,
+        blueprint: &'a crate::schema::Blueprint,
+        branches: &[BranchLayoutSummary],
+    ) -> Option<&'a crate::schema::BlueprintEntity> {
+        let b = branches.get(self.branch)?;
+        blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == b.machine && b.contains_machine(e.position.x, e.position.y))
+            .nth(self.ordinal)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

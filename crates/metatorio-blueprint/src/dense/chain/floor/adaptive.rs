@@ -1,8 +1,8 @@
 //! Variable receiver loads. Model capacities as multiples of the LP
 //! machine and keep each original row's gross material ports independent.
+use super::super::balance;
 use super::*;
 use crate::extract::{capacity::Curve, scaled_branch};
-use crate::layout::{BeaconAdjustment, ReceiverLoad};
 use cover::{bits, touches};
 use placement::Random;
 use std::ops::Range;
@@ -17,11 +17,7 @@ struct Row<'a> {
 
 impl Row<'_> {
     fn speed(&self, n: usize) -> Option<f64> {
-        if n == self.nominal {
-            Some(1.)
-        } else {
-            self.curve?.ratios.get(n).copied().flatten()
-        }
+        balance::rate(self.branch, self.curve, n)
     }
 
     fn cap(&self, n: usize) -> f64 {
@@ -190,63 +186,12 @@ fn allocate(base: &FactoryPlan, rows: &[Row<'_>], counts: &[usize]) -> Option<Fa
 /// witness. Geometry and actual module inventories are independently
 /// checked on the emitted blueprint by verify_generated.
 fn certify(c: &mut Candidate, rows: &[Row<'_>]) -> Option<()> {
-    let equal = |a: f64, b: f64| {
-        a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8 * a.abs().max(b.abs())
-    };
     for r in rows {
-        let b = r.branch;
-        let mut audit = BeaconAdjustment {
-            recipe: b.recipe.clone(),
-            planned_coverage: r.nominal,
-            required: b.exact_machines,
-            installed: 0.,
-            receivers: vec![],
-        };
-        let mut total = 0.;
-        for i in r.ids.clone() {
-            let unit = c.plan.branches.get(i)?;
-            let n = unit.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
-            let speed = r.speed(n)?;
-            let duty = unit.exact_machines;
-            let share = duty * speed / b.exact_machines;
-            if unit.machine_count != 1
-                || duty > 1. + 1e-9
-                || duty <= 0.
-                || unit.recipe != b.recipe
-                || unit.machine != b.machine
-                || unit.machine_quality != b.machine_quality
-                || unit.recipe_quality != b.recipe_quality
-                || unit.machine_modules != b.machine_modules
-            {
-                return None;
-            }
-            for (src, dst) in [
-                (&b.item_inputs, &unit.item_inputs),
-                (&b.item_outputs, &unit.item_outputs),
-                (&b.fluid_inputs, &unit.fluid_inputs),
-                (&b.fluid_outputs, &unit.fluid_outputs),
-            ] {
-                if src.len() != dst.len()
-                    || src
-                        .iter()
-                        .zip(dst)
-                        .any(|((k, a), (l, v))| k != l || !equal(a * share, *v))
-                {
-                    return None;
-                }
-            }
-            total += duty * speed;
-            audit.installed += speed;
-            audit.receivers.push(ReceiverLoad {
-                branch: i,
-                coverage: n,
-                relative_capacity: speed,
-                utilization: duty,
-            });
-        }
-        if !equal(total, b.exact_machines) {
+        let units = c.plan.branches.get(r.ids.clone())?;
+        if units.iter().any(|u| u.machine_count != 1) {
             return None;
         }
+        let audit = balance::certificate(r.branch, r.curve, r.ids.clone().zip(units))?;
         if audit.receivers.iter().any(|u| u.coverage != r.nominal) {
             c.layout.beacon_adjustments.push(audit);
         }
@@ -325,17 +270,17 @@ pub(super) fn explore(
         optional |= c.ratios[0].take().is_some();
     }
     let budget = trials.div_ceil(2);
-    let initial = bound.get();
-    search(p, curves, minimum, bound, budget, consider);
-    // When routing is the bottleneck, reserve half the trials for
-    // dedicated strips. Otherwise spend some of them on a second cover.
-    let more = if optional && bound.get() < initial {
-        trials / 4
-    } else {
-        0
-    };
-    if more > 0 {
-        search(p, &covered, minimum, bound, more, consider);
+    let first = search(p, curves, minimum, bound, budget, consider);
+    let more = if optional { trials / 4 } else { 0 };
+    let second = (more > 0)
+        .then(|| search(p, &covered, minimum, bound, more, consider))
+        .flatten();
+    // A new outline may cut through a tower. Let both families finish
+    // before lowering the area bound with this more expensive pass.
+    for (route, source) in [first, second].into_iter().flatten() {
+        if let Some(original) = Problem::new(&source, p.parts) {
+            repack(&original, curves, minimum, bound, route, consider);
+        }
     }
     trials - budget - more
 }
@@ -347,7 +292,7 @@ fn search(
     bound: &Cell<i64>,
     trials: usize,
     consider: &mut impl FnMut(Result<Candidate>),
-) {
+) -> Option<(Replay, FactoryPlan)> {
     let mut rng = Random::new(p.parts.options.search.seed);
     let alternatives: Vec<_> = (0..2)
         .filter_map(|v| extra(p, curves, minimum, v))
@@ -430,7 +375,7 @@ fn search(
             break;
         }
     }
-    if let Some((route, plan, source)) = incumbent
+    if let Some((mut route, plan, source)) = incumbent
         && let Some(actual) = Problem::new(&plan, source.parts)
     {
         let targets = rows(source, curves);
@@ -441,5 +386,76 @@ fn search(
                 consider(Ok(c));
             }
         });
+        return Some((route, source.base.clone()));
+    }
+    None
+}
+
+/// A fixed reroute can only close gaps that contain no building. Try cuts
+/// through the transmitters as well, retaining the receiver coordinates on
+/// either side. Reconstruct the entire field and reallocate the solved
+/// loads before considering any new route.
+pub(super) fn repack(
+    p: &Problem<'_>,
+    curves: &[Option<Curve>],
+    minimum: usize,
+    bound: &Cell<i64>,
+    mut replay: Replay,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    if p.stream.is_some() || p.units.len() > 32 || !curves.iter().any(Option::is_some) {
+        return;
+    }
+    let targets = rows(p, curves);
+    let mut rng = replay.seed;
+    let mut routes = 0;
+    let mut budget = if p.units.len() > 20 { 16 } else { 48 };
+    'next: loop {
+        replay.shape.towers.clear();
+        for mut g in placement::cuts(&replay.shape) {
+            if g.area() >= bound.get() {
+                continue;
+            }
+            if budget == 0 {
+                return;
+            }
+            budget -= 1;
+            let Some(counts) = cover_rows(p, &targets, &mut g, &mut rng) else {
+                continue;
+            };
+            let Some(plan) = allocate(p.base, &targets, &counts) else {
+                continue;
+            };
+            let Some(problem) = Problem::new(&plan, p.parts) else {
+                continue;
+            };
+            if problem.nets.len() > 40 {
+                continue;
+            }
+            let mut pressure = replay.pressure.clone();
+            pressure.resize(problem.nets.len() + 1, 0);
+            let mut seed = replay.seed;
+            if let Some(r) = route_trial(
+                &problem,
+                g,
+                &mut pressure,
+                &mut seed,
+                minimum,
+                &mut routes,
+                |result| {
+                    let before = bound.get();
+                    if let Ok(mut c) = result
+                        && certify(&mut c, &targets).is_some()
+                    {
+                        consider(Ok(c));
+                    }
+                    bound.get() < before
+                },
+            ) {
+                replay = r;
+                continue 'next;
+            }
+        }
+        return;
     }
 }

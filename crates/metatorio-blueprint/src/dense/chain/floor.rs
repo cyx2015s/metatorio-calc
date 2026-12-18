@@ -574,7 +574,7 @@ pub(super) fn search(
             (problem.stream.is_some() || crowded) && wins == 0 && trial > 80 && trial % 4 == 0;
         let strips_only = multi
             && (wins == 0 || bound.get() > area * 9)
-            && (if grouped {
+            && (if grouped || n >= 12 && curves.iter().any(Option::is_some) {
                 trial % 3 != 0
             } else if n >= 7 {
                 trial % 3 == 2
@@ -669,7 +669,7 @@ pub(super) fn search(
             break;
         }
     }
-    if let Some(route) = incumbent {
+    if let Some(mut route) = incumbent {
         route.squeeze(
             &problem,
             minimum,
@@ -677,6 +677,7 @@ pub(super) fn search(
             if grouped && !coupled { 24 } else { 100 },
             consider,
         );
+        adaptive::repack(&problem, curves, minimum, bound, route, consider);
     }
 }
 
@@ -732,7 +733,7 @@ impl Replay {
     // Replay the successful route order first. Tests are on complete,
     // powered, verified proposals. A shorter outline alone is not a win.
     fn squeeze(
-        mut self,
+        &mut self,
         problem: &Problem<'_>,
         minimum: usize,
         bound: &Cell<i64>,

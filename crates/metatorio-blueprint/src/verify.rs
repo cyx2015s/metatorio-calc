@@ -1,5 +1,6 @@
 //! Independent physical & topological verifier for generated Factorio 2.1 blueprints.
 
+mod receivers;
 mod sandbox;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -556,6 +557,8 @@ pub(crate) fn verify_layout(
         }
     }
     if let Some((plan, layout)) = generated {
+        let mut receivers =
+            (!layout.beacon_adjustments.is_empty()).then(|| vec![vec![]; plan.branches.len()]);
         for (m, hits) in placed_machines.into_iter().zip(effects) {
             let actual = hits.len();
             let Some(i) = layout.branch_layouts.iter().position(|b| {
@@ -571,6 +574,9 @@ pub(crate) fn verify_layout(
                 && b.machine == m.name
                 && !b.is_spoil_buffer
             {
+                if let Some(ms) = &mut receivers {
+                    ms[i].push(m);
+                }
                 let expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if actual != expected {
                     beacon_count_mismatches.push(format!(
@@ -604,6 +610,9 @@ pub(crate) fn verify_layout(
                     }
                 }
             }
+        }
+        if let (Some(ports), Some(actual)) = (prototypes, receivers) {
+            receivers::check(plan, layout, &actual, ports, &mut beacon_count_mismatches);
         }
     }
 

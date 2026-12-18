@@ -1,0 +1,77 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "iron-plate",
+      "copper-plate",
+      "steel-plate",
+      "stone",
+      "stone-brick",
+      "wood",
+      "coal",
+      "plastic-bar",
+      "sulfur",
+      "iron-ore",
+      "battery"
+    ],
+    "free_fluids": {
+      "water": [
+        15,
+        15
+      ],
+      "petroleum-gas": [
+        25,
+        25
+      ],
+      "lubricant": [
+        25,
+        25
+      ],
+      "sulfuric-acid": [
+        25,
+        25
+      ]
+    },
+    "machine_preferences": [
+      "assembling-machine-3",
+      "chemical-plant",
+      "electric-furnace"
+    ],
+    "demands": [
+      {"id": "tm01_advanced-circuit", "targets": {"advanced-circuit": 5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm02_advanced-circuit", "targets": {"advanced-circuit": 9}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm03_electronic-circuit", "targets": {"electronic-circuit": 10}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm04_electronic-circuit", "targets": {"electronic-circuit": 25}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm05_processing-unit", "targets": {"processing-unit": 0.6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm06_processing-unit", "targets": {"processing-unit": 1.3}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm07_automation-science-pack", "targets": {"automation-science-pack": 8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm08_automation-science-pack", "targets": {"automation-science-pack": 18}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm09_logistic-science-pack", "targets": {"logistic-science-pack": 6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm10_logistic-science-pack", "targets": {"logistic-science-pack": 8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm11_chemical-science-pack", "targets": {"chemical-science-pack": 2.2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm12_chemical-science-pack", "targets": {"chemical-science-pack": 3}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm13_electric-engine-unit", "targets": {"electric-engine-unit": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm14_electric-engine-unit", "targets": {"electric-engine-unit": 4}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm15_engine-unit", "targets": {"engine-unit": 7}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm16_engine-unit", "targets": {"engine-unit": 12}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm17_electric-mining-drill", "targets": {"electric-mining-drill": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm18_electric-mining-drill", "targets": {"electric-mining-drill": 4}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm19_low-density-structure", "targets": {"low-density-structure": 1.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm20_utility-science-pack", "targets": {"utility-science-pack": 0.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm21_fast-transport-belt", "targets": {"fast-transport-belt": 6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm22_fast-transport-belt", "targets": {"fast-transport-belt": 7}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm23_flying-robot-frame", "targets": {"flying-robot-frame": 1.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm24_flying-robot-frame", "targets": {"flying-robot-frame": 3}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm25_rail", "targets": {"rail": 14}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm26_accumulator", "targets": {"accumulator": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm27_express-transport-belt", "targets": {"express-transport-belt": 1}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm28_express-transport-belt", "targets": {"express-transport-belt": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "tm29_logistic-robot", "targets": {"logistic-robot": 1}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "tm30_construction-robot", "targets": {"construction-robot": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}}
+    ]
+  }
+}

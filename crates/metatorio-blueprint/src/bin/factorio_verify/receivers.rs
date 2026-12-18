@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct Reading {
     branch: usize,
+    #[serde(default)]
+    ordinal: usize,
     coverage: usize,
     min_speed: f64,
     required_speed: Option<f64>,
@@ -17,9 +19,11 @@ pub(super) struct Reading {
 
 pub(super) struct Target {
     branch: usize,
+    ordinal: usize,
     x: f64,
     y: f64,
     machine: String,
+    quality: String,
     recipe: String,
     coverage: usize,
     input: Option<(String, &'static str, f64)>,
@@ -39,8 +43,13 @@ pub(super) fn targets(bp: &GeneratedBlueprint) -> Result<Vec<Target>, &'static s
                 .branch_layouts
                 .get(load.branch)
                 .ok_or("missing receiver layout")?;
-            let (top, bottom) = layout.machine_rows.ok_or("unknown receiver position")?;
-            if b.machine_count != 1 || b.recipe != row.recipe || layout.machine != b.machine {
+            let machine = load
+                .entity(&bp.blueprint, &bp.layout_report.branch_layouts)
+                .ok_or("missing physical receiver")?;
+            if load.ordinal >= b.machine_count
+                || b.recipe != row.recipe
+                || layout.machine != b.machine
+            {
                 return Err("inconsistent receiver layout");
             }
             let input = [("item", &b.item_inputs), ("fluid", &b.fluid_inputs)]
@@ -52,16 +61,19 @@ pub(super) fn targets(bp: &GeneratedBlueprint) -> Result<Vec<Target>, &'static s
                         .iter()
                         .filter(|(k, _)| k.split('@').next() == Some(key))
                         .map(|(_, rate)| rate)
-                        .sum();
+                        .sum::<f64>()
+                        / b.machine_count as f64;
                     Some((key.to_owned(), kind, rate))
                 });
             result.push(Target {
                 branch: load.branch,
+                ordinal: load.ordinal,
                 coverage: load.coverage,
                 input,
-                x: f64::from(layout.x_start) + f64::from(b.footprint.0) / 2.,
-                y: 0.5 * f64::from(top + bottom + 1),
+                x: machine.position.x,
+                y: machine.position.y,
                 machine: b.machine.clone(),
+                quality: b.machine_quality.clone(),
                 recipe: b.recipe.clone(),
             });
         }
@@ -77,8 +89,8 @@ pub(super) fn write_lua(out: &mut String, targets: &[Target]) {
     for t in targets {
         write!(
             out,
-            "        {{branch={}, x={}, y={}, machine={:?}, recipe={:?}, coverage={}",
-            t.branch, t.x, t.y, t.machine, t.recipe, t.coverage
+            "        {{branch={}, ordinal={}, x={}, y={}, machine={:?}, quality={:?}, recipe={:?}, coverage={}",
+            t.branch, t.ordinal, t.x, t.y, t.machine, t.quality, t.recipe, t.coverage
         )
         .unwrap();
         if let Some((name, kind, rate)) = &t.input {
@@ -96,7 +108,10 @@ pub(super) fn check(
     errors: &mut Vec<String>,
 ) {
     for t in targets {
-        let Some(r) = readings.iter().find(|r| r.branch == t.branch) else {
+        let Some(r) = readings
+            .iter()
+            .find(|r| r.branch == t.branch && r.ordinal == t.ordinal)
+        else {
             errors.push(format!("missing receiver {} ({})", t.branch, t.recipe));
             continue;
         };
@@ -129,9 +144,11 @@ mod tests {
     fn reject_missing_samples_wrong_coverage_and_insufficient_live_speed() {
         let targets = [Target {
             branch: 3,
+            ordinal: 0,
             x: 1.5,
             y: 5.5,
             machine: "assembler".into(),
+            quality: "legendary".into(),
             recipe: "cable".into(),
             coverage: 2,
             input: Some(("plate".into(), "item", 2.)),
@@ -143,6 +160,7 @@ mod tests {
         };
         let mut readings = [Reading {
             branch: 3,
+            ordinal: 0,
             coverage: 2,
             samples: 4,
             min_speed: 1.5,

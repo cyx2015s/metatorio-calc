@@ -16,12 +16,14 @@ use crate::{
 use metatorio_data::store::PrototypeStore;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod balance;
 mod banks;
 mod cluster;
 mod floor;
 mod local;
 mod network;
 mod renewal;
+mod retune;
 mod share;
 mod towers;
 
@@ -1523,9 +1525,6 @@ pub(super) fn accepts(
         .filter(|s| !s.is_virtual && s.amount > 1e-9)
         .map(|s| s.mechanic)
         .collect();
-    if active.len() < 2 {
-        return false;
-    }
     let mut multi = false;
     let mut count = 0;
     for entry in &factory.mechanics {
@@ -1533,6 +1532,11 @@ pub(super) fn accepts(
             continue;
         }
         if let metatorio_core::Mechanic::Recipe(r) = &entry.mechanic {
+            // Beacon banks have their own structured packer. They remain
+            // available when the free placement budget is zero.
+            if r.module_config.beacons.iter().any(|b| b.count > 0) {
+                return true;
+            }
             count += 1;
             if let Some(recipe) = store
                 .get(PrototypeGroup::Recipe, &r.recipe.id)
@@ -1555,13 +1559,14 @@ pub(super) fn accepts(
 /// consumer and share the unused part of that row with another net.
 /// Compare the two geometries after routing, including pipes and poles.
 fn tower_routes(
-    plan: &FactoryPlan,
+    data: &crate::extract::Extracted,
     parts: &Parts<'_>,
     minimum: usize,
     skeleton: &(Vec<Block>, Links),
     bound: &std::cell::Cell<i64>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) -> bool {
+    let plan = &data.plan;
     let stacked = parts.options.belt_stack_size > 1;
     let capacity = parts.ports.pump_capacity();
     let mut routed = false;
@@ -1592,6 +1597,7 @@ fn tower_routes(
             let done = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
             consider(r);
             if done || bound.get() < old {
+                retune::search(data, parts, minimum, &wet, bound, consider);
                 routed = true;
                 break;
             }
@@ -1698,7 +1704,7 @@ pub(super) fn search(
     if banks::needed(&data.plan, parts) {
         if skeleton.0.len() >= 32
             && data.plan.branches.iter().any(|b| b.beacon.is_some())
-            && tower_routes(&data.plan, parts, minimum, &skeleton, bound, consider)
+            && tower_routes(&data, parts, minimum, &skeleton, bound, consider)
         {
             return;
         }
@@ -1710,6 +1716,8 @@ pub(super) fn search(
                 e.near = e.imports > 0.;
             }
         }
+        local.1.tight = true;
+        retune::search(&data, parts, minimum, &local, bound, consider);
         'ordered: for tight in [true, false] {
             local.1.tight = tight;
             for pad in 0..=5 {
@@ -1741,6 +1749,7 @@ pub(super) fn search(
             consider(r);
         }
     }
+    retune::search(&data, parts, minimum, &skeleton, bound, consider);
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
             let r = layout(&data.plan, parts, pad, minimum, compact, None, &skeleton);
