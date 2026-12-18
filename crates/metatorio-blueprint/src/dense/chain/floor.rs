@@ -191,9 +191,10 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// The same belt side must carry all discharges from one pass.
-    /// Split at equal cumulative rates on both sides of the handoff.
-    fn exchanges(self, count: usize, width: f64, out: &mut Vec<Self>) -> Option<()> {
+    /// Use the same cumulative boundaries for discharges and pickups.
+    /// Differently boosted machines can have unequal drops. When each
+    /// fits its own lane, avoid racing two arms for the same inventory.
+    fn exchanges(self, count: usize, width: f64, side: f64, out: &mut Vec<Self>) -> Option<()> {
         if count > 40
             || (self.export > EPS && (!self.sinks.is_empty() || count % 2 != 0))
             || self.spill
@@ -202,6 +203,15 @@ impl<'a> Net<'a> {
             || !self.supplement.is_empty()
         {
             return None;
+        }
+        let mut cuts: Vec<f64> = (0..=count).map(|j| width * j as f64).collect();
+        if self.export <= EPS
+            && self.sources.len() == count
+            && self.sources.iter().all(|p| p.rate <= side + EPS)
+        {
+            for (i, p) in self.sources.iter().enumerate() {
+                cuts[i + 1] = cuts[i] + p.rate;
+            }
         }
         let start = out.len();
         out.extend((0..count).map(|_| Self {
@@ -222,7 +232,7 @@ impl<'a> Net<'a> {
             for p in pins {
                 let end = at + p.rate;
                 for (j, net) in out[start..].iter_mut().enumerate() {
-                    let rate = end.min(width * (j + 1) as f64) - at.max(width * j as f64);
+                    let rate = end.min(cuts[j + 1]) - at.max(cuts[j]);
                     if rate > EPS {
                         let pins = if output {
                             &mut net.sources
@@ -448,7 +458,7 @@ impl<'a> Problem<'a> {
                 if count < 2 {
                     return None;
                 }
-                net.exchanges(count, total / count as f64, &mut all)?;
+                net.exchanges(count, total / count as f64, 0.5 * speed, &mut all)?;
             } else {
                 net.imports(parts.speed, &mut all)?;
             }

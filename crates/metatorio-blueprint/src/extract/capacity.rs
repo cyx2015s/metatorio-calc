@@ -102,6 +102,66 @@ mod tests {
         ]
     }
     #[test]
+    fn a_modded_profile_can_fall_then_rise_but_must_not_change_yields() {
+        use metatorio_core::{GameState, mechanic::BeaconConfig};
+        use metatorio_data::store::PrototypeStore;
+        let dump = serde_json::json!({
+            "recipe":{"loop":{
+                "name":"loop","category":"crafting","energy_required":1.0,
+                "allow_productivity":true,
+                "ingredients":[{"type":"item","name":"feed","amount":3}],
+                "results":[{"type":"item","name":"part","amount":2},
+                    {"type":"item","name":"feed","amount":1,"ignored_by_productivity":1}]
+            }},
+            "assembling-machine":{"unit":{
+                "name":"unit","crafting_categories":["crafting"],"crafting_speed":1.0,
+                "energy_usage":"100kW","energy_source":{"type":"electric"},
+                "allowed_effects":["speed","productivity"]
+            }},
+            "beacon":{"field":{
+                "name":"field","module_slots":2,"distribution_effectivity":1.0,
+                "profile":[1.0,0.2,0.6,0.3],
+                "energy_usage":"100kW","energy_source":{"type":"electric"}
+            }},
+            "module":{
+                "boost":{"name":"boost","category":"speed","tier":1,"effect":{"speed":0.5}},
+                "yield":{"name":"yield","category":"productivity","tier":1,"effect":{"productivity":0.1}}
+            },
+            "quality":{"normal":{"name":"normal","level":0}}
+        });
+        let store = PrototypeStore::load(&dump).unwrap();
+        let game = GameState {
+            qualities: vec!["normal".into()],
+            ..Default::default()
+        };
+        let ctx = Context::new(&store, &game);
+        let id = |k| IdWithQuality::new(k, "normal");
+        let curve = |module, count| {
+            let mut rm = RecipeMechanic {
+                machine: id("unit"),
+                recipe: id("loop"),
+                ..Default::default()
+            };
+            rm.module_config.beacons.push(BeaconConfig {
+                beacon: id("field"),
+                count: 4,
+                share: 2.,
+                modules: vec![(id(module), count)],
+            });
+            let (a, b) = recipe_port_flows(&rm, &ctx).unwrap();
+            Curve::new(&rm, &[a, b], &ctx)
+        };
+        let c = curve("boost", 8).unwrap();
+        for (i, expected) in [1., 2., 1.4, 2.8, 2.2].into_iter().enumerate() {
+            assert!(
+                (c.ratios[i].unwrap() - expected / 2.2).abs() < 1e-6,
+                "{c:?}"
+            );
+        }
+        assert!(curve("yield", 8).is_none(), "new input/output ratio");
+        assert!(curve("boost", 7).is_none(), "unequal module inventories");
+    }
+    #[test]
     fn compare_gross_ports_and_the_full_quality_distribution() {
         let a = ports(1.);
         let mut b = ports(0.625);
