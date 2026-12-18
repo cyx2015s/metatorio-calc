@@ -171,7 +171,7 @@ pub(crate) fn split_half(e: &BlueprintEntity, (x, y): Tile) -> u16 {
         + (y as f64 + 0.5 - e.position.y) * dx as f64;
     u16::from(lateral > 0.0)
 }
-fn relative(a: Direction, b: Direction) -> u16 {
+pub(crate) fn relative(a: Direction, b: Direction) -> u16 {
     ((a.as_u8() + 16 - b.as_u8()) % 16 / 4) as u16
 }
 fn belt(e: &BlueprintEntity, spec: &crate::BeltSpec) -> bool {

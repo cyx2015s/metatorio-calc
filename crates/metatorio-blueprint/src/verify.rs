@@ -494,6 +494,39 @@ pub(crate) fn verify_layout(
     let is_underground =
         |name: &str| name == spec.underground_name || name.ends_with("underground-belt");
     let mut paired_outputs = HashSet::new();
+    let mut terminals = generated
+        .map(|(_, layout)| layout.underground_terminals.clone())
+        .unwrap_or_default();
+    // A terminal is a short physical item path: a surface belt feeds
+    // straight into a closed input and an inserter takes the item away.
+    // Never excuse an arbitrary broken tunnel, even with a declared ID.
+    let isolated_pickup = |e: &BlueprintEntity, tile| {
+        let d = crate::topology::dir(e);
+        let at = |n| {
+            tile_map
+                .get(&crate::topology::step(tile, d, n))
+                .map(|&i| &bp.entities[i])
+        };
+        let span = spec.max_underground_span();
+        at(-1).is_some_and(|prev| prev.name == spec.belt_name && crate::topology::dir(prev) == d)
+            && at(1).is_some_and(|front| {
+                crate::belt_routing::BeltPort::from_entity(front, &spec).is_some()
+            })
+            && (1..=span).all(|n| {
+                [n, -n].into_iter().all(|k| {
+                    at(k).is_none_or(|other| {
+                        other.name != e.name
+                            || !crate::topology::same_axis(crate::topology::dir(other), d)
+                    })
+                })
+            })
+            && bp.entities.iter().any(|a| {
+                arm_reach(&a.name).is_some_and(|reach| {
+                    let (x, y, _, _) = entity_top_left(a);
+                    crate::topology::step((x, y), crate::topology::dir(a), reach) == tile
+                })
+            })
+    };
     for e in &bp.entities {
         if !is_underground(&e.name) || e.io_type.as_deref() != Some("input") {
             continue;
@@ -508,6 +541,12 @@ pub(crate) fn verify_layout(
         );
         if let Some(output) = partner {
             paired_outputs.insert(output.entity_number);
+        } else if (generated.is_none() || terminals.contains(&e.entity_number))
+            && isolated_pickup(e, (tx, ty))
+        {
+            if let Some(index) = terminals.iter().position(|&id| id == e.entity_number) {
+                terminals.swap_remove(index);
+            }
         } else {
             unpaired_undergrounds.push(format!(
                 "#{} ({}) input at ({tx},{ty}) dir={dir:?} has no matching output",
@@ -516,6 +555,11 @@ pub(crate) fn verify_layout(
         }
     }
 
+    for id in terminals {
+        unpaired_undergrounds.push(format!(
+            "#{id} is not an isolated underground pickup terminal"
+        ));
+    }
     for e in &bp.entities {
         if is_underground(&e.name)
             && e.io_type.as_deref() == Some("output")
@@ -673,5 +717,67 @@ pub(crate) fn verify_layout(
         max_pipe_extent,
         pipeline_extent_exceeded,
         roundtrip_ok,
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    fn sample() -> (Blueprint, LayoutOptions) {
+        let opt = LayoutOptions::default();
+        let spec = opt.effective_belt_spec();
+        let mut bp = Blueprint::new("isolation", None, vec![]);
+        for (x, y, name, dir) in [
+            (0., 0., &spec.belt_name, Direction::East),
+            (1., 0., &spec.underground_name, Direction::East),
+            (2., 0., &spec.belt_name, Direction::South),
+            (1., 1., &opt.inserter_name, Direction::North),
+            (1., 2., &spec.belt_name, Direction::East),
+        ] {
+            let mut entity =
+                BlueprintEntity::new(bp.entities.len() as u32 + 1, name, x + 0.5, y + 0.5);
+            entity.direction = Some(dir.as_u8());
+            if name == &spec.underground_name {
+                entity.io_type = Some("input".into());
+            }
+            bp.entities.push(entity);
+        }
+        (bp, opt)
+    }
+
+    #[test]
+    fn a_generated_pickup_terminal_requires_both_the_declaration_and_the_physical_contact() {
+        let (bp, options) = sample();
+        let plan = FactoryPlan::default();
+        let check = |bp: &Blueprint, ids: &[u32]| {
+            let report = LayoutReport {
+                underground_terminals: ids.to_vec(),
+                ..Default::default()
+            };
+            verify_layout(bp, &options, Some((&plan, &report)), None, None).unpaired_undergrounds
+        };
+        assert!(check(&bp, &[2]).is_empty());
+        assert!(!check(&bp, &[]).is_empty());
+        assert!(!check(&bp, &[2, 2]).is_empty());
+        assert!(!check(&bp, &[2, 10]).is_empty());
+        assert!(
+            verify_blueprint(&bp, &options)
+                .unpaired_undergrounds
+                .is_empty()
+        );
+        for remove in [0, 1, 2, 3] {
+            let mut damaged = bp.clone();
+            damaged.entities.remove(remove);
+            assert!(!check(&damaged, &[2]).is_empty(), "removed {remove}");
+        }
+        let mut tunnel = bp.clone();
+        let mut output = tunnel.entities[1].clone();
+        output.entity_number = 6;
+        output.position.x += 3.;
+        output.io_type = Some("output".into());
+        tunnel.entities.push(output);
+        assert!(check(&tunnel, &[]).is_empty());
+        assert!(!check(&tunnel, &[2]).is_empty());
     }
 }

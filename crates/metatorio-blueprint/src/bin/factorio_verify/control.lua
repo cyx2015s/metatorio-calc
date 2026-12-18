@@ -464,6 +464,7 @@ local function init_all()
       surface_name = surf.name,
       import_code = import_code,
       expected_entities = case.expected_entities,
+      underground_terminals = case.underground_terminals,
       ghosts_created = ghosts_created,
       revived_entities = 0,
       revive_failed = 0,
@@ -858,6 +859,8 @@ local function finalize_run(run)
   local surf = game.surfaces[run.surface_name]
   local no_power_count = 0
   local unpaired_undergrounds = 0
+  local stops = {}
+  for key,direction in pairs(run.underground_terminals or {}) do stops[key] = direction end
   local fluid_mixed_or_error = 0
   local fluid_port_errors = 0
   local machine_statuses = {}
@@ -943,8 +946,16 @@ local function finalize_run(run)
       end
       if ent.type == "underground-belt" or ent.type == "pipe-to-ground" then
         local ok, paired = pcall(underground_partner, ent)
+        local key = string.format("%d,%d", math.floor(ent.position.x - run.dx), math.floor(ent.position.y - run.dy))
         if not ok then
           probe_failed(ent.type, paired)
+        elseif ent.type == "underground-belt" and stops[key] ~= nil then
+          -- The engine may auto-connect a pair of loose hoods. Check the
+          -- actual type and direction as well as the absence of a tunnel.
+          if paired or ent.belt_to_ground_type ~= "input" or ent.direction ~= stops[key] then
+            table.insert(reasons, "underground pickup changed at " .. key)
+          end
+          stops[key] = nil
         elseif not paired then
           if ent.type == "underground-belt" then
             unpaired_undergrounds = unpaired_undergrounds + 1
@@ -967,6 +978,7 @@ local function finalize_run(run)
   if no_power_count > 0 then
     table.insert(reasons, "no_power_count=" .. no_power_count)
   end
+  for key in pairs(stops) do table.insert(reasons, "missing underground pickup at " .. key) end
   if unpaired_undergrounds > 0 then
     table.insert(reasons, "unpaired_undergrounds=" .. unpaired_undergrounds)
   end
@@ -1174,14 +1186,12 @@ local function measure(run, elapsed, case)
           tick=elapsed, items=prefill.stock(run, case.sandbox_tiles),
         })
       end
-      -- A fixed three-second sample can repeatedly hit the same point in
-      -- a craft or inserter cycle, hiding even sustained input starvation.
-      -- Take one sample per block at a rotating phase. 73 is coprime to
-      -- 180, so 180 consecutive blocks visit every offset exactly once.
-      -- Keep all exact production counters at their original boundaries.
+      -- One rotating sample per block plus the exact production counters.
+      -- The Rust verifier supplies the same schedule it checks after the run.
       local offset = elapsed - w1_start - 1
-      local phase = (math.floor(offset / 180) * 73 + 89) % 180
-      if boundary or offset % 180 == phase then
+      local n = #cfg.status_phases
+      local phase = cfg.status_phases[math.floor(offset / n) % n + 1]
+      if boundary or offset % n == phase then
         sample_machines(run, elapsed, elapsed == w1_start, w1_end, w2_end, finish)
       end
       if cfg.trace_inserters and elapsed <= w2_end then

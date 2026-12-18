@@ -8,7 +8,7 @@
 //!
 //!   1. All requested belts backed up, no early crafts and all held machines released.
 //!   2. Zero placement/revive failures (exact entity count revived, all module proxies fulfilled)
-//!   3. Zero unpowered entities & zero unpaired underground belts
+//!   3. All consumers powered and all tunnels paired, except verified pickup terminals.
 //!   4. After warm-up, target delivery >= min_ratio (default 95%)
 //!      of the LP-planned target rate during both observation windows.
 //!   5. Physical beacon counts and minimum live crafting speeds at window boundaries.
@@ -1530,25 +1530,40 @@ struct MachineSample {
     shortages: BTreeMap<String, usize>,
 }
 
+// A fixed three-second cadence aliases inserter and crafting cycles. Emit
+// the phase table to Lua from this same rule. Each block contributes one
+// observation, and every offset is visited once per period (gcd(73,180)=1).
+const STATUS_PERIOD: u32 = 180;
+
+fn status_phase(block: u32) -> u32 {
+    (block % STATUS_PERIOD * 73 + 89) % STATUS_PERIOD
+}
+
+fn regular_status_tick(elapsed: u32) -> bool {
+    elapsed
+        .checked_sub(1)
+        .is_some_and(|offset| offset % STATUS_PERIOD == status_phase(offset / STATUS_PERIOD))
+}
+
 impl MachineSample {
     fn valid_statuses(&self, opt: &SuiteOptions) -> bool {
         let start = opt.warmup_ticks;
-        let end = start + 2 * opt.window_ticks + opt.sustain_ticks;
-        // The Lua probe samples every three seconds after warmup and at
-        // the two gate ends and finish, even when they fall off that grid.
+        let window = opt.window_ticks;
+        let duration = 2 * window + opt.sustain_ticks;
         let sampled = |tick: u32| {
-            tick > start
-                && tick <= end
-                && ((tick - start).is_multiple_of(180)
-                    || tick == start + opt.window_ticks
-                    || tick == start + 2 * opt.window_ticks
-                    || tick == end)
+            tick.checked_sub(start).is_some_and(|t| {
+                t > 0
+                    && t <= duration
+                    && (regular_status_tick(t) || t == window || t == 2 * window || t == duration)
+            })
         };
-        let mut expected = (end - start) / 180;
-        for offset in [opt.window_ticks, 2 * opt.window_ticks] {
-            expected += u32::from(!offset.is_multiple_of(180));
+        let blocks = duration / STATUS_PERIOD;
+        let mut expected = blocks + u32::from(duration % STATUS_PERIOD > status_phase(blocks));
+        // The gate and final counters share a sample when their ticks coincide.
+        for t in [window, 2 * window] {
+            expected += u32::from(!regular_status_tick(t));
         }
-        if opt.sustain_ticks > 0 && !(end - start).is_multiple_of(180) {
+        if opt.sustain_ticks > 0 && !regular_status_tick(duration) {
             expected += 1;
         }
         self.observed == u64::from(expected)
@@ -1922,6 +1937,7 @@ struct PreparedCase {
     drains: Vec<sandbox_io::SandboxDrain>,
     requested_modules: u64,
     receivers: Vec<receivers::Target>,
+    underground_terminals: Vec<(i32, i32, u8)>,
 }
 
 fn lua_escape_long_string(s: &str) -> String {
@@ -1982,6 +1998,12 @@ fn write_factorio_mod(
     // Generate blueprints_data.lua
     let mut data_lua = String::new();
     data_lua.push_str("return {\n");
+    if options.diagnose {
+        let phases = (0..STATUS_PERIOD)
+            .map(|b| status_phase(b).to_string())
+            .collect::<Vec<_>>();
+        data_lua.push_str(&format!("  status_phases = {{{}}},\n", phases.join(",")));
+    }
     if options.lab_surface {
         data_lua.push_str("  lab_surface = true,\n");
     }
@@ -2040,6 +2062,13 @@ fn write_factorio_mod(
             "      expected_entities = {},\n",
             c.expected_entities
         ));
+        if !c.underground_terminals.is_empty() {
+            data_lua.push_str("      underground_terminals = {");
+            for (x, y, d) in &c.underground_terminals {
+                data_lua.push_str(&format!("[\"{x},{y}\"]={d},"));
+            }
+            data_lua.push_str("},\n");
+        }
         data_lua.push_str(&format!("      bp_width = {},\n", c.bp_width));
         data_lua.push_str(&format!("      bp_height = {},\n", c.bp_height));
         data_lua.push_str(&format!(
@@ -2930,6 +2959,24 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         expected_entities: generated.blueprint.entities.len(),
                         drains,
                         receivers: receivers::targets(&generated)?,
+                        underground_terminals: generated
+                            .layout_report
+                            .underground_terminals
+                            .iter()
+                            .map(|id| {
+                                let e = generated
+                                    .blueprint
+                                    .entities
+                                    .iter()
+                                    .find(|e| e.entity_number == *id)
+                                    .ok_or("缺少地下带取料端点")?;
+                                Ok::<_, &'static str>((
+                                    e.position.x.floor() as i32,
+                                    e.position.y.floor() as i32,
+                                    e.direction.unwrap_or_default(),
+                                ))
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
                         requested_modules: generated
                             .blueprint
                             .entities

@@ -367,6 +367,9 @@ pub struct LayoutReport {
     /// Candidates that made it through routing and power.
     pub routed_candidates: usize,
     pub rejected_by_limits: usize,
+    /// Entity IDs of isolated underground inputs used as pickup stops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub underground_terminals: Vec<u32>,
     pub item_ports: Vec<ProductionPort>,
     pub fluid_ports: Vec<ProductionPort>,
     pub branch_layouts: Vec<BranchLayoutSummary>,

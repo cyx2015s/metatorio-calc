@@ -16,6 +16,13 @@ impl BeltSide {
         }
     }
 
+    /// The far lane at a bend is relative to its diagonal tangent.
+    pub(crate) fn inserter_drop(relative: u16, bend: Option<u16>) -> Self {
+        Self::receiving_side(relative)
+            .or_else(|| bend.and_then(|entry| Self::receiving_side((relative + 4 - entry) % 4)))
+            .map_or(Self::Right, Self::opposite)
+    }
+
     // Quarter turns clockwise from the receiving belt's heading to the
     // incoming direction of travel. A stream arriving from the left turns +1.
     pub(crate) fn receiving_side(relative: u16) -> Option<Self> {

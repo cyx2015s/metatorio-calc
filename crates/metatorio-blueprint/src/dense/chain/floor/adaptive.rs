@@ -259,6 +259,7 @@ pub(super) fn explore(
     bound: &Cell<i64>,
     trials: usize,
     consider: &mut impl FnMut(Result<Candidate>),
+    late: &mut Finalists,
 ) -> usize {
     if trials < 2 || p.units.len() > 32 || p.stream.is_some() || !curves.iter().any(Option::is_some)
     {
@@ -270,16 +271,24 @@ pub(super) fn explore(
         optional |= c.ratios[0].take().is_some();
     }
     let budget = trials.div_ceil(2);
-    let first = search(p, curves, minimum, bound, budget, consider);
+    let first = search(p, curves, minimum, bound, budget, consider, late);
     let more = if optional { trials / 4 } else { 0 };
     let second = (more > 0)
-        .then(|| search(p, &covered, minimum, bound, more, consider))
+        .then(|| search(p, &covered, minimum, bound, more, consider, late))
         .flatten();
     // A new outline may cut through a tower. Let both families finish
     // before lowering the area bound with this more expensive pass.
     for (route, source) in [first, second].into_iter().flatten() {
         if let Some(original) = Problem::new(&source, p.parts) {
-            repack(&original, curves, minimum, bound, route, consider);
+            repack(
+                &original,
+                curves,
+                minimum,
+                bound,
+                route,
+                consider,
+                Some(late),
+            );
         }
     }
     trials - budget - more
@@ -292,6 +301,7 @@ fn search(
     bound: &Cell<i64>,
     trials: usize,
     consider: &mut impl FnMut(Result<Candidate>),
+    late: &mut Finalists,
 ) -> Option<(Replay, FactoryPlan)> {
     let mut rng = Random::new(p.parts.options.search.seed);
     let alternatives: Vec<_> = (0..2)
@@ -304,6 +314,7 @@ fn search(
     let mut pressure = vec![0; p.nets.len() + 1];
     let mut routes = 0;
     let mut attempts = 0;
+    let mut pending = Alternatives::new();
     let mut incumbent = None;
     for trial in 0..trials {
         let p = if !larger.is_empty() && trial % 3 == 2 {
@@ -352,43 +363,50 @@ fn search(
         }
         pressure.resize(actual.nets.len() + 1, 0);
         attempts += 1;
-        if let Some(route) = route_trial(
+        if let Some(mut t) = route_trial(
             &actual,
             shape,
             &mut pressure,
             &mut rng,
             minimum,
             &mut routes,
-            |r| {
-                let old = bound.get();
-                if let Ok(mut c) = r
-                    && certify(&mut c, &targets).is_some()
-                {
-                    consider(Ok(c));
-                }
-                bound.get() < old
-            },
-        ) {
-            incumbent = Some((route, plan, p));
+        ) && let Ok(c) = &mut t.result
+            && certify(c, &targets).is_some()
+            && let Some(next) = pending.offer(t, (plan, p), bound, consider)
+        {
+            incumbent = Some(next);
         }
         if grouped && attempts >= 70 {
             break;
         }
     }
-    if let Some((mut route, plan, source)) = incumbent
-        && let Some(actual) = Problem::new(&plan, source.parts)
-    {
+    let compact = |route: &mut Replay,
+                   plan: &FactoryPlan,
+                   source: &Problem<'_>,
+                   area: &Cell<i64>,
+                   submit: &mut dyn FnMut(Result<Candidate>)| {
+        let actual = Problem::new(plan, source.parts)?;
         let targets = rows(source, curves);
-        route.squeeze(&actual, minimum, bound, 60, &mut |r| {
+        route.squeeze(&actual, minimum, area, 60, &mut |r| {
             if let Ok(mut c) = r
                 && certify(&mut c, &targets).is_some()
             {
-                consider(Ok(c));
+                submit(Ok(c));
             }
         });
-        return Some((route, source.base.clone()));
-    }
-    None
+        Some(())
+    };
+    pending.refine(late, |mut route, (plan, source), area, submit| {
+        if compact(&mut route, &plan, source, area, submit).is_some() {
+            repack(source, curves, minimum, area, route, submit, None);
+        }
+    });
+    let (mut route, (plan, source)) = incumbent?;
+    compact(&mut route, &plan, source, bound, consider)?;
+    late.retry(&route, bound, |mut other, local, submit| {
+        compact(&mut other, &plan, source, local, submit);
+    });
+    Some((route, source.base.clone()))
 }
 
 /// A fixed reroute can only close gaps that contain no building. Try cuts
@@ -401,7 +419,8 @@ pub(super) fn repack(
     minimum: usize,
     bound: &Cell<i64>,
     mut replay: Replay,
-    consider: &mut impl FnMut(Result<Candidate>),
+    consider: &mut dyn FnMut(Result<Candidate>),
+    mut late: Option<&mut Finalists>,
 ) {
     if p.stream.is_some() || p.units.len() > 32 || !curves.iter().any(Option::is_some) {
         return;
@@ -417,7 +436,7 @@ pub(super) fn repack(
                 continue;
             }
             if budget == 0 {
-                return;
+                break;
             }
             budget -= 1;
             let Some(counts) = cover_rows(p, &targets, &mut g, &mut rng) else {
@@ -435,25 +454,23 @@ pub(super) fn repack(
             let mut pressure = replay.pressure.clone();
             pressure.resize(problem.nets.len() + 1, 0);
             let mut seed = replay.seed;
-            if let Some(r) = route_trial(
-                &problem,
-                g,
-                &mut pressure,
-                &mut seed,
-                minimum,
-                &mut routes,
-                |result| {
-                    let before = bound.get();
-                    if let Ok(mut c) = result
-                        && certify(&mut c, &targets).is_some()
-                    {
-                        consider(Ok(c));
-                    }
-                    bound.get() < before
-                },
-            ) {
-                replay = r;
-                continue 'next;
+            if let Some(t) =
+                route_trial(&problem, g, &mut pressure, &mut seed, minimum, &mut routes)
+                && let Ok(mut c) = t.result
+                && certify(&mut c, &targets).is_some()
+            {
+                if let Some(queued) = &mut late
+                    && matches!(t.route.pass, items::Pass::Contacts)
+                {
+                    queued.keep(c);
+                    continue;
+                }
+                let old = bound.get();
+                consider(Ok(c));
+                if bound.get() < old {
+                    replay = t.route;
+                    continue 'next;
+                }
             }
         }
         return;

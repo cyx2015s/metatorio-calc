@@ -98,11 +98,7 @@ impl Lanes {
                 _ => LaneConnection::Continuous,
             };
             let drop_side = if to.1 >= INSERTER_CONTACT && to.1 < RECYCLER_CHUTE {
-                // The far lane of a curve is relative to its diagonal tangent.
-                near.or_else(|| {
-                    bend.and_then(|entry| BeltSide::receiving_side((relative + 4 - entry) % 4))
-                })
-                .map_or(BeltSide::Right, BeltSide::opposite)
+                BeltSide::inserter_drop(relative, bend)
             } else {
                 BeltSide::Right
             };

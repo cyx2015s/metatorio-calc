@@ -278,6 +278,7 @@ pub(super) fn explore(
     bound: &Cell<i64>,
     trials: usize,
     consider: &mut impl FnMut(Result<Candidate>),
+    late: &mut Finalists,
 ) {
     partition(&mut problem);
     feed.apply(&mut problem);
@@ -285,6 +286,7 @@ pub(super) fn explore(
     let mut pressure = vec![0; problem.nets.len() + 1];
     let mut attempts = 0;
     let mut incumbent = None;
+    let mut alternatives = Alternatives::new();
     for trial in 0..trials {
         let shape = if problem.units.len() > 20 || trial % 3 != 1 {
             placement::grouped(&problem, &mut rng, trial, false, false)
@@ -294,19 +296,15 @@ pub(super) fn explore(
         if shape.area() > bound.get() || shape.area() > 8000 {
             continue;
         }
-        if let Some(route) = route_trial(
+        if let Some(t) = route_trial(
             &problem,
             shape,
             &mut pressure,
             &mut rng,
             minimum,
             &mut attempts,
-            |r| {
-                let old = bound.get();
-                consider(r);
-                bound.get() < old
-            },
-        ) {
+        ) && let Some((route, ())) = alternatives.offer(t, (), bound, consider)
+        {
             incumbent = Some(route);
         }
         if attempts >= if incumbent.is_some() { 72 } else { 180 } {
@@ -315,5 +313,11 @@ pub(super) fn explore(
     }
     if let Some(mut route) = incumbent {
         route.squeeze(&problem, minimum, bound, 48, consider);
+        late.retry(&route, bound, |mut r, local, submit| {
+            r.squeeze(&problem, minimum, local, 32, submit);
+        });
     }
+    alternatives.refine(late, |mut route, (), local, submit| {
+        route.squeeze(&problem, minimum, local, 48, submit);
+    });
 }

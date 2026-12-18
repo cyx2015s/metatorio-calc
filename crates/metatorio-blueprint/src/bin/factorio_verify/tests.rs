@@ -1975,6 +1975,11 @@ fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
                 "{slug}: {key}"
             );
         }
+        if slug == "oc14_radar" {
+            // This fixture used to need 46x24 when every end reserved
+            // the next tile. Let future routes improve on the 26x27 fit.
+            assert!(r.area() <= 702, "{:?}", r.bounding_box);
+        }
         if slug == "or20_smelting" {
             assert!(r.area() <= 396);
             assert_eq!((r.total_machines, r.additional_machines), (32, 0));
@@ -2158,6 +2163,20 @@ fn one_sparse_beacon_serves_five_distinct_operations_in_a_powered_sandbox() {
     );
     assert_eq!(bp.layout_report.total_machines, 5);
     assert_eq!(bp.layout_report.total_beacons, 1);
+    assert!(bp.layout_report.area() <= 120);
+    if !bp.layout_report.underground_terminals.is_empty() {
+        let mut undeclared = bp.layout_report.clone();
+        undeclared.underground_terminals.clear();
+        let check = metatorio_blueprint::verify_generated(
+            &bp.blueprint,
+            &options,
+            &bp.plan,
+            &undeclared,
+            store,
+            ports,
+        );
+        assert!(!check.passed && !check.unpaired_undergrounds.is_empty());
+    }
     assert!(bp.plan.branches.iter().all(|b| {
         b.beacon
             .as_ref()
@@ -2758,6 +2777,22 @@ fn a_passing_mean_can_hide_a_stall_and_the_short_tail_is_not_a_full_window() {
 }
 
 #[test]
+fn machine_diagnostics_visit_every_phase_once_and_never_count_release() {
+    let cycle = STATUS_PERIOD * STATUS_PERIOD;
+    assert!(!regular_status_tick(0));
+    let mut seen = vec![false; STATUS_PERIOD as usize];
+    for block in 0..STATUS_PERIOD {
+        let mut times =
+            (1..=STATUS_PERIOD).filter(|t| regular_status_tick(block * STATUS_PERIOD + t));
+        let t = times.next().unwrap();
+        assert!(times.next().is_none());
+        assert!(!std::mem::replace(&mut seen[(t - 1) as usize], true));
+        assert!(regular_status_tick(block * STATUS_PERIOD + t + cycle));
+    }
+    assert!(seen.into_iter().all(std::convert::identity));
+}
+
+#[test]
 fn status_times_are_sampled_after_release_and_can_bracket_separate_stalls() {
     let opt = SuiteOptions {
         warmup_ticks: 30,
@@ -2765,17 +2800,17 @@ fn status_times_are_sampled_after_release_and_can_bracket_separate_stalls() {
         sustain_ticks: 311,
         ..Default::default()
     };
-    // Relative to release: regular samples at 210, 390, 570. Extra samples
+    // After warmup: rotating samples at 120, 373, 446, 699. Extra samples
     // at 230 and 430 for the two gates and at the partial tail at 741.
     let legacy = serde_json::json!({
         "machine": "assembler", "recipe": "part", "x": 1., "y": 2.,
-        "observed": 6, "crafted": 1, "shortages": {},
-        "statuses": {"working": 3, "full_output": 2, "no_ingredients": 1}
+        "observed": 7, "crafted": 1, "shortages": {},
+        "statuses": {"working": 4, "full_output": 2, "no_ingredients": 1}
     });
     let mut m: MachineSample = serde_json::from_value(legacy).unwrap();
     assert!(m.status_ticks.is_empty()); // Archived reports still load.
     m.status_ticks = BTreeMap::from([
-        ("working".into(), [210, 570]),
+        ("working".into(), [120, 699]),
         ("full_output".into(), [230, 741]),
         ("no_ingredients".into(), [430, 430]),
     ]);
@@ -2788,12 +2823,31 @@ fn status_times_are_sampled_after_release_and_can_bracket_separate_stalls() {
     let mut early = m.clone();
     early.observed = 4;
     early.statuses.insert("working".into(), 2);
-    early.status_ticks.insert("working".into(), [210, 390]);
+    early.status_ticks.insert("working".into(), [120, 373]);
     early.statuses.insert("full_output".into(), 1);
     early.status_ticks.insert("full_output".into(), [230, 230]);
     assert!(early.valid_statuses(&short));
     assert!(!early.valid_statuses(&opt));
-    for invalid in [[30, 741], [220, 741], [230, 742], [430, 230], [230, 230]] {
+    // The first gate is exactly the first rotating sample, the second is
+    // inside the same block. A partial third block can contribute no sample.
+    let overlap = SuiteOptions {
+        window_ticks: 90,
+        sustain_ticks: 182,
+        ..opt.clone()
+    };
+    early.status_ticks.insert("full_output".into(), [210, 210]);
+    early
+        .status_ticks
+        .insert("no_ingredients".into(), [392, 392]);
+    assert!(early.valid_statuses(&overlap));
+    for invalid in [
+        [210, 741],
+        [30, 741],
+        [220, 741],
+        [230, 742],
+        [430, 230],
+        [230, 230],
+    ] {
         m.status_ticks.insert("full_output".into(), invalid);
         assert!(!m.valid_statuses(&opt));
     }

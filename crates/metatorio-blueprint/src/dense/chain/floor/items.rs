@@ -225,6 +225,7 @@ impl<'a> Board<'a> {
         let mut merge = net.supply > EPS && !net.sources.is_empty();
         let mut primary = None;
         let first_arm = self.arms.len();
+        let drops = todo.iter().take_while(|t| t.out).count();
         let before = self.distance;
         if let Some(s) = self.stubs.remove(&i) {
             self.resume(s);
@@ -316,7 +317,12 @@ impl<'a> Board<'a> {
                     self.sites(net, need, j, &mut goals);
                 }
             }
-            let (_, mut next) = self.extend(i, &start, &goals)?;
+            let last_pickup = todo.len() == 1
+                && !first.out
+                && net.export <= EPS
+                && !net.spill
+                && !self.outlets.contains_key(&i);
+            let (_, mut next) = self.reach_contact(i, &start, &goals, last_pickup)?;
             let need = todo.remove(next.pin);
             if let Some(&r) = self.runs.get(&(i, need.pin.machine)) {
                 next = self.start_run(r, false)?;
@@ -384,6 +390,27 @@ impl<'a> Board<'a> {
         } else {
             self.cap(i, *start.first()?)?;
         }
+        // A simple internal collection visits every producer before the
+        // first pickup. Record the actual drop hands, not the total arm
+        // count. Split, mixed and pre-routed flows have their own rules.
+        if drops >= 3
+            && net.sources.len() > 1
+            && net.supply <= EPS
+            && net.export <= EPS
+            && !net.spill
+            && !net.isolated
+            && net.paired_with.is_none()
+            && self.runs.is_empty()
+            && net
+                .sources
+                .iter()
+                .all(|p| !p.shared && !self.problem.units[p.machine].is_direct_drop)
+            && net.sources.iter().map(|p| p.rate).sum::<f64>() + EPS
+                >= crate::belt_lanes::lane_capacity(self.problem.parts.speed)
+            && self.arms.len() >= first_arm + drops
+        {
+            self.collectors.push(first_arm..first_arm + drops);
+        }
         // A slow, unbranched intermediate can otherwise hold several
         // minutes of work before its producer sees backpressure. In a
         // split-and-rejoin dependency this also starves its sibling.
@@ -427,19 +454,20 @@ pub(super) enum Pass {
     Perimeter,
     Runs,
     PerimeterRuns,
+    Contacts,
 }
 impl Pass {
     pub(super) fn variants(grouped: bool, all_edges: bool) -> &'static [Self] {
         use Pass::*;
         match (grouped, all_edges) {
-            (true, true) => &[Crowded, Perimeter, PerimeterRuns, Runs],
-            (false, true) => &[Crowded, Shuffle, Perimeter],
-            (true, false) => &[Crowded, Shuffle, Runs],
-            (false, false) => &[Crowded, Shuffle],
+            (true, true) => &[Crowded, Perimeter, PerimeterRuns, Runs, Contacts],
+            (false, true) => &[Crowded, Shuffle, Perimeter, Contacts],
+            (true, false) => &[Crowded, Shuffle, Runs, Contacts],
+            (false, false) => &[Crowded, Shuffle, Contacts],
         }
     }
     pub(super) fn primary(self) -> bool {
-        !matches!(self, Self::Runs | Self::PerimeterRuns)
+        !matches!(self, Self::Runs | Self::PerimeterRuns | Self::Contacts)
     }
     fn bundles(self) -> bool {
         matches!(self, Self::Runs | Self::PerimeterRuns)
@@ -467,7 +495,9 @@ pub(super) fn connect<'a>(
     } else {
         Board::new(problem, shape)
     };
-    board.perimeter = matches!(pass, Pass::Perimeter | Pass::PerimeterRuns);
+    board.compact_contacts = matches!(pass, Pass::Contacts);
+    board.perimeter = matches!(pass, Pass::Perimeter | Pass::PerimeterRuns)
+        || board.compact_contacts && problem.parts.options.belt_stack_size <= 1;
     for (i, net) in problem.nets.iter().enumerate() {
         if let Some(j) = net.paired_with
             && i < j
@@ -502,7 +532,7 @@ pub(super) fn connect<'a>(
     pending.sort_by_key(|&i| {
         let net = &problem.nets[i];
         let size = (net.sinks.len() + net.sources.len()) as i32;
-        -(if matches!(pass, Pass::Crowded) {
+        -(if matches!(pass, Pass::Crowded | Pass::Contacts) {
             size * 2 + pressure[i].min(6)
         } else if pass.bundles() {
             (size.min(4) + pressure[i].min(6))

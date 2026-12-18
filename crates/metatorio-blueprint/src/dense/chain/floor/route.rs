@@ -6,6 +6,8 @@ use super::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+mod collector;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Arm<'a> {
     pub at: Point,
@@ -22,6 +24,7 @@ pub(super) enum Kind<'a> {
     Fixed(Direction),
     Chute(Direction, usize),
     Tail(Option<Direction>),
+    Closed,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Site<'a> {
@@ -61,9 +64,10 @@ pub(super) struct Board<'a> {
     pub(super) served: BTreeSet<(usize, usize)>,
     tunnel: Vec<u8>,
     pub arms: Vec<Arm<'a>>,
-    belts: Vec<(Point, Direction, Option<&'static str>)>,
-    // Index of the last belt, pickup direction and incoming direction.
-    busy_ends: Vec<(usize, Direction, Direction)>,
+    pub(super) collectors: Vec<std::ops::Range<usize>>,
+    belts: Vec<ends::Belt>,
+    ends: Vec<ends::End>,
+    pub(super) compact_contacts: bool,
     pub(super) ports: Vec<(usize, Point, Direction, bool)>,
     pub(super) perimeter: bool,
     assembly: Option<Assembly>,
@@ -138,8 +142,10 @@ impl<'a> Board<'a> {
             served: BTreeSet::new(),
             tunnel: vec![0; shape.area() as usize],
             arms: vec![],
+            collectors: vec![],
             belts: vec![],
-            busy_ends: vec![],
+            ends: vec![],
+            compact_contacts: false,
             ports: vec![],
             perimeter: false,
             assembly: None,
@@ -187,7 +193,7 @@ impl<'a> Board<'a> {
                 }
             }
             Kind::Export(d) => self.ports.push((net, s.at, d, true)),
-            Kind::Tail(_) | Kind::Fixed(_) => {}
+            Kind::Tail(_) | Kind::Fixed(_) | Kind::Closed => {}
         }
     }
     pub(super) fn inlets(&self) -> Vec<Site<'a>> {
@@ -225,6 +231,18 @@ impl<'a> Board<'a> {
         start: &[Site<'a>],
         target: &[Site<'a>],
     ) -> Option<(Point, Site<'a>)> {
+        self.reach_contact(net, start, target, false)
+    }
+
+    /// A hand can use either mouth of a tunnel. When the exit is the
+    /// final pickup there need not be another surface tile beyond it.
+    pub(super) fn reach_contact(
+        &mut self,
+        net: usize,
+        start: &[Site<'a>],
+        target: &[Site<'a>],
+        last_pickup: bool,
+    ) -> Option<(Point, Site<'a>)> {
         if target.is_empty() || start.is_empty() {
             return None;
         }
@@ -251,7 +269,7 @@ impl<'a> Board<'a> {
                 heap.push(Reverse((s.cost, id)));
             }
         }
-        let mut win = (u32::MAX, NONE, NONE);
+        let mut win = (u32::MAX, NONE, NONE, None);
         while let Some(Reverse((cost, id))) = heap.pop() {
             if cost >= win.0 {
                 break;
@@ -280,7 +298,7 @@ impl<'a> Board<'a> {
                         .hand()
                         .is_none_or(|h| Some(h) != src.hand() && !path_uses(f, &labels, id, h))
                 {
-                    win = (total, id, j);
+                    win = (total, id, j, None);
                 }
                 j = links[j];
             }
@@ -300,9 +318,9 @@ impl<'a> Board<'a> {
                 if !f.inside(next) {
                     continue;
                 }
-                let mut visit = |q: Point, v: u32| {
+                let mut visit = |q: Point, v: u32, labels: &mut [Label], limit: u32| {
                     let to = f.index(q) * SLOT + k;
-                    if v < labels[to].cost && v < win.0 {
+                    if v < labels[to].cost && v < limit {
                         labels[to] = Label {
                             from: id,
                             first,
@@ -314,9 +332,16 @@ impl<'a> Board<'a> {
                 let open =
                     |p: Point| self.surface[f.index(p)] == Space::Free && src.hand() != Some(p);
                 if open(next) {
-                    visit(next, cost + 10 + if turn { 4 } else { 0 });
+                    visit(
+                        next,
+                        cost + 10 + if turn { 4 } else { 0 },
+                        &mut labels,
+                        win.0,
+                    );
                 }
-                if turn || from == NONE || self.tunnel[id / SLOT] & axis(d) != 0 {
+                let entrance =
+                    self.compact_contacts && matches!(src.kind, Kind::Arm(_) | Kind::Tail(_));
+                if turn || (from == NONE && !entrance) || self.tunnel[id / SLOT] & axis(d) != 0 {
                     continue;
                 }
                 for gap in 1..=self.problem.belt.max_underground_gap {
@@ -329,13 +354,37 @@ impl<'a> Board<'a> {
                     {
                         break;
                     }
-                    if open(out) && open(end) {
-                        visit(end, cost + 30 + gap as u32 * 3);
+                    if !open(out) {
+                        continue;
+                    }
+                    let jump = cost + 30 + gap as u32 * 3;
+                    if open(end) {
+                        visit(end, jump, &mut labels, win.0);
+                    }
+                    // The label for a normal jump belongs to the tile
+                    // *after* the exit. Keep a separate winning edge for
+                    // a hand on the exit itself. Reconstruct both mouths.
+                    if !self.compact_contacts || !last_pickup && !open(end) || jump >= win.0 {
+                        continue;
+                    }
+                    let mut j = head[f.index(out)];
+                    while j != NONE {
+                        let goal = target[j];
+                        let total = jump + goal.cost;
+                        if total < win.0
+                            && let Kind::Arm(arm) = goal.kind
+                            && Some(arm.at) != src.hand()
+                            && (last_pickup || arm.at != end)
+                            && !path_uses(f, &labels, id, arm.at)
+                        {
+                            win = (total, id, j, Some(d));
+                        }
+                        j = links[j];
                     }
                 }
             }
         }
-        let (_, mut id, j) = win;
+        let (_, mut id, j, exit) = win;
         if id == NONE {
             return None;
         }
@@ -344,6 +393,20 @@ impl<'a> Board<'a> {
         let via = DIRS.get(id % SLOT).copied();
         self.add_site(net, src);
         self.add_site(net, end);
+        if let Some(d) = exit {
+            let input = f.point(id / SLOT);
+            self.distance += input.dist(end.at);
+            self.place_tunnel(input, end.at, d)?;
+            if last_pickup {
+                self.ends.push(ends::End {
+                    belt: self.belts.len() - 1,
+                    arrival: Some(d),
+                    fixed: Some(d),
+                    prefer: None,
+                    pickup: true,
+                });
+            }
+        }
         while labels[id].from != NONE {
             let prev = labels[id].from;
             let a = f.point(prev / SLOT);
@@ -354,17 +417,26 @@ impl<'a> Board<'a> {
             if n == 1 {
                 self.conveyor(a, d, None)?;
             } else {
-                self.conveyor(a, d, Some("input"))?;
-                self.conveyor(b.step(d, -1), d, Some("output"))?;
-                for i in 0..n {
-                    let mask = &mut self.tunnel[f.index(a.step(d, i))];
-                    if *mask & axis(d) != 0 {
-                        return None;
-                    }
-                    *mask |= axis(d);
-                }
+                self.place_tunnel(a, b.step(d, -1), d)?;
             }
             id = prev;
+        }
+        if let Some(d) = exit {
+            let next = if last_pickup {
+                Site {
+                    kind: Kind::Closed,
+                    cost: 0,
+                    ..end
+                }
+            } else {
+                Site {
+                    at: end.at.step(d, 1),
+                    kind: Kind::Tail(Some(d)),
+                    cost: 0,
+                    ..end
+                }
+            };
+            return Some((src.at, next));
         }
         let kind = match end.kind {
             Kind::Export(d) | Kind::Fixed(d) => {
@@ -382,6 +454,19 @@ impl<'a> Board<'a> {
                 ..end
             },
         ))
+    }
+
+    fn place_tunnel(&mut self, input: Point, output: Point, d: Direction) -> Option<()> {
+        self.conveyor(input, d, Some("input"))?;
+        self.conveyor(output, d, Some("output"))?;
+        for i in 0..=input.dist(output) {
+            let mask = &mut self.tunnel[self.shape.index(input.step(d, i))];
+            if *mask & axis(d) != 0 {
+                return None;
+            }
+            *mask |= axis(d);
+        }
+        Some(())
     }
 
     // Enumerate a full, directional splitter footprint before routing
@@ -578,17 +663,12 @@ impl<'a> Board<'a> {
     /// A nearly saturated hand can lose a whole swing to tracking
     /// items on an inside bend. When possible, turn the dead end away
     /// from the pickup, or leave the final belt straight.
-    fn busy_pickup(&self, net: usize, tail: Site<'_>) -> Option<Direction> {
+    fn busy_pickup(&self, net: usize, arm: Arm<'a>) -> Option<Direction> {
         let p = self.problem;
         let [pin] = p.nets[net].sinks.as_slice() else {
             return None;
         };
         if p.parts.options.belt_stack_size != 1 {
-            return None;
-        }
-        let arm = self.arms.last()?;
-        let reach = p.parts.ports.inserter_reach(arm.name)?;
-        if arm.at.step(arm.pickup, reach) != tail.at {
             return None;
         }
         let limit = p
@@ -640,39 +720,60 @@ impl<'a> Board<'a> {
     }
 
     pub fn cap(&mut self, net: usize, tail: Site<'_>) -> Option<()> {
-        if matches!(tail.kind, Kind::Export(_)) {
-            return Some(());
-        }
-        let mut choice = None;
-        for d in DIRS {
-            if matches!(tail.kind, Kind::Import(face) if d!=face)
-                || matches!(tail.kind,Kind::Tail(Some(v)) if d==v.opposite())
-            {
-                continue;
-            }
-            let q = tail.at.step(d, 1);
-            if !self.shape.inside(q) {
-                continue;
-            }
-            match self.surface[self.shape.index(q)] {
-                Space::Solid => {
-                    choice = Some((d, None));
-                    break;
-                }
-                Space::Free | Space::End => choice = Some((d, Some(q))),
-                _ => {}
-            }
-        }
-        let (d, reserve) = choice?;
+        let (arrival, fixed) = match tail.kind {
+            Kind::Export(_) | Kind::Closed => return Some(()),
+            Kind::Tail(via) => (via, None),
+            Kind::Import(face) => (None, Some(face)),
+            _ => (None, None),
+        };
+        let arm = self.arms.last().copied().filter(|arm| {
+            self.problem
+                .parts
+                .ports
+                .inserter_reach(arm.name)
+                .is_some_and(|r| arm.at.step(arm.pickup, r) == tail.at)
+        });
+        let prefer = arm.and_then(|a| self.busy_pickup(net, a));
         let belt = self.belts.len();
+        let (d, reserve) = if self.compact_contacts {
+            // Only the terminal tile is occupied for now. Its direction
+            // will be chosen jointly with any neighbouring dead ends.
+            (fixed.or(arrival).unwrap_or(North), None)
+        } else {
+            let mut choice = None;
+            for d in DIRS {
+                if fixed.is_some_and(|face| d != face) || arrival == Some(d.opposite()) {
+                    continue;
+                }
+                let q = tail.at.step(d, 1);
+                if !self.shape.inside(q) {
+                    continue;
+                }
+                match self.surface[self.shape.index(q)] {
+                    Space::Solid => {
+                        choice = Some((d, None));
+                        break;
+                    }
+                    Space::Free | Space::End => choice = Some((d, Some(q))),
+                    Space::Transport => {}
+                }
+            }
+            choice?
+        };
         self.conveyor(tail.at, d, None)?;
         if let Some(q) = reserve {
             self.surface[self.shape.index(q)] = Space::End;
         }
-        if let Kind::Tail(Some(via)) = tail.kind
-            && let Some(pickup) = self.busy_pickup(net, tail)
-        {
-            self.busy_ends.push((belt, pickup, via));
+        if self.compact_contacts || prefer.is_some() {
+            self.ends.push(ends::End {
+                belt,
+                arrival,
+                fixed,
+                prefer,
+                pickup: self.compact_contacts
+                    && arm.is_some()
+                    && arrival.is_some_and(|d| self.shape.inside(tail.at.step(d, 1))),
+            });
         }
         Some(())
     }
@@ -733,6 +834,7 @@ impl<'a> Board<'a> {
         Ok(())
     }
     pub fn finish(mut self, minimum: usize) -> Result<Candidate> {
+        self.spread_drops();
         let problem = self.problem;
         let mut a = match self.assembly.take() {
             Some(a) => a,
@@ -760,27 +862,22 @@ impl<'a> Board<'a> {
                 })
                 .map_err(|e| e.to_string())?;
         }
-        // Resolve pickup preferences once all neighbouring routes are known.
-        // Reserving a free tile for this early can block a compact factory.
-        // Never point into another transport tile or back at the incoming belt.
-        for (index, pickup, via) in self.busy_ends {
-            let (at, dir, _) = &mut self.belts[index];
-            for d in [pickup, via] {
-                let q = at.step(d, 1);
-                if d != via.opposite()
-                    && self.shape.inside(q)
-                    && self.surface[self.shape.index(q)] != Space::Transport
-                {
-                    *dir = d;
-                    break;
-                }
-            }
-        }
-        for (Point(x, y), d, kind) in self.belts {
+        let stops = ends::resolve(
+            &self.ends,
+            &mut self.belts,
+            |q| self.shape.inside(q) && self.surface[self.shape.index(q)] != Space::Transport,
+            problem.belt.max_underground_span(),
+        )
+        .ok_or("带尾无法隔离")?;
+        for (index, (Point(x, y), d, kind)) in self.belts.into_iter().enumerate() {
             if let Some(side) = kind {
-                a.grid
+                let id = a
+                    .grid
                     .place_underground_spec(&problem.belt, x, y, d, side)
                     .map_err(|e| e.to_string())?;
+                if stops.contains(&index) {
+                    a.report.underground_terminals.push(id);
+                }
             } else {
                 belt(&mut a.grid, &problem.belt, x, y, d)?;
             }

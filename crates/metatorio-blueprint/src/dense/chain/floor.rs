@@ -10,6 +10,7 @@ mod adaptive;
 mod beacon;
 mod cofeed;
 mod cover;
+mod ends;
 mod items;
 mod mixed;
 mod paired;
@@ -556,10 +557,13 @@ pub(super) fn search(
     if n == 0 || area + (problem.nets.len() as i64) > bound.get() || problem.nets.len() > 40 {
         return;
     }
-    let trials = adaptive::explore(&problem, curves, minimum, bound, trials, consider);
+    let mut late = Finalists::default();
+    let trials = adaptive::explore(
+        &problem, curves, minimum, bound, trials, consider, &mut late,
+    );
     let grouped = n > 20;
     if grouped && (problem.stream.is_some() || bound.get() <= 3 * area || base.branches.len() < 2) {
-        return;
+        return late.submit(consider);
     }
     // Both raw-feed choices share the user's placement budget. Leave
     // the original random stream intact for the ordinary alternative.
@@ -596,6 +600,7 @@ pub(super) fn search(
     let mut wins = 0;
     let mut attempts = 0;
     let mut incumbent = None;
+    let mut alternatives = Alternatives::new();
     let mut remaining = trials;
     for trial in 0..trials - combined {
         remaining -= 1;
@@ -664,19 +669,9 @@ pub(super) fn search(
         if shape.area() > bound.get() || shape.area() > 8000 {
             continue;
         }
-        if let Some(route) = route_trial(
-            &problem,
-            shape,
-            pressure,
-            rng,
-            minimum,
-            &mut attempts,
-            |r| {
-                let old = bound.get();
-                consider(r);
-                bound.get() < old
-            },
-        ) {
+        if let Some(t) = route_trial(&problem, shape, pressure, rng, minimum, &mut attempts)
+            && let Some((route, ())) = alternatives.offer(t, (), bound, consider)
+        {
             wins += 1;
             incumbent = Some(route);
         }
@@ -700,21 +695,137 @@ pub(super) fn search(
             break;
         }
     }
+    let budget = if grouped && !coupled { 24 } else { 100 };
     if let Some(mut route) = incumbent {
-        route.squeeze(
+        route.squeeze(&problem, minimum, bound, budget, consider);
+        late.retry(&route, bound, |mut r, local, submit| {
+            r.squeeze(&problem, minimum, local, budget.min(32), submit);
+        });
+        adaptive::repack(
             &problem,
+            curves,
             minimum,
             bound,
-            if grouped && !coupled { 24 } else { 100 },
+            route,
             consider,
+            Some(&mut late),
         );
-        adaptive::repack(&problem, curves, minimum, bound, route, consider);
     }
+    alternatives.refine(&mut late, |mut route, (), local, submit| {
+        route.squeeze(&problem, minimum, local, budget, submit);
+        adaptive::repack(&problem, curves, minimum, local, route, submit, None);
+    });
     if let Some(feed) = feed.filter(|_| remaining > 0) {
-        cofeed::explore(problem, feed, minimum, bound, remaining.min(160), consider);
+        cofeed::explore(
+            problem,
+            feed,
+            minimum,
+            bound,
+            remaining.min(160),
+            consider,
+            &mut late,
+        );
+    }
+    late.submit(consider);
+}
+
+// A contact route can fit a board that fails ordinary routing. If that
+// changes the incumbent immediately, the sampler skips larger boards
+// which might shrink further or lead to a better shared feed. Keep the
+// same placement stream and compact the two best alternative outlines
+// per sampler independently. Only the normal validator can accept them.
+#[derive(Default)]
+struct Finalists(Vec<Candidate>);
+
+impl Finalists {
+    fn keep(&mut self, c: Candidate) {
+        self.0.push(c);
+        self.0.sort_by_key(|c| c.layout.compact_score());
+        self.0.truncate(8);
+    }
+
+    fn shrink(
+        &mut self,
+        area: i64,
+        explore: impl FnOnce(&Cell<i64>, &mut dyn FnMut(Result<Candidate>)),
+    ) {
+        let local = Cell::new(area);
+        explore(&local, &mut |r| {
+            if let Ok(c) = r {
+                local.set(local.get().min(c.layout.area()));
+                self.keep(c);
+            }
+        });
+    }
+
+    // A cut may first become possible when the two ends of a corridor
+    // can face each other. Leave the original replay intact for repacking.
+    fn retry(
+        &mut self,
+        route: &Replay,
+        bound: &Cell<i64>,
+        explore: impl FnOnce(Replay, &Cell<i64>, &mut dyn FnMut(Result<Candidate>)),
+    ) {
+        let mut alternate = route.clone();
+        alternate.pass = items::Pass::Contacts;
+        self.shrink(bound.get(), |local, submit| {
+            explore(alternate, local, submit)
+        });
+    }
+
+    fn submit(self, consider: &mut dyn FnMut(Result<Candidate>)) {
+        for c in self.0 {
+            consider(Ok(c));
+        }
     }
 }
 
+struct Trial {
+    route: Replay,
+    result: Result<Candidate>,
+}
+struct Alternatives<T>(Vec<(Candidate, Replay, T)>);
+
+impl<T> Alternatives<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn offer(
+        &mut self,
+        trial: Trial,
+        data: T,
+        bound: &Cell<i64>,
+        consider: &mut impl FnMut(Result<Candidate>),
+    ) -> Option<(Replay, T)> {
+        let Trial { route, result } = trial;
+        if matches!(route.pass, items::Pass::Contacts) {
+            if let Ok(c) = result {
+                self.0.push((c, route, data));
+                self.0.sort_by_key(|(c, _, _)| c.layout.compact_score());
+                self.0.truncate(2);
+            }
+            return None;
+        }
+        let old = bound.get();
+        consider(result);
+        (bound.get() < old).then_some((route, data))
+    }
+
+    fn refine(
+        self,
+        late: &mut Finalists,
+        mut compact: impl FnMut(Replay, T, &Cell<i64>, &mut dyn FnMut(Result<Candidate>)),
+    ) {
+        for (c, route, data) in self.0 {
+            let area = c.layout.area();
+            late.keep(c);
+            late.shrink(area, |local, submit| compact(route, data, local, submit));
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Replay {
     shape: Floor,
     seed: placement::Random,
@@ -729,8 +840,7 @@ fn route_trial(
     rng: &mut placement::Random,
     minimum: usize,
     attempts: &mut usize,
-    accept: impl FnOnce(Result<Candidate>) -> bool,
-) -> Option<Replay> {
+) -> Option<Trial> {
     let mut cached = items::Utilities::default();
     for &pass in items::Pass::variants(
         problem.units.len() > 20 || problem.blend.is_some(),
@@ -746,15 +856,16 @@ fn route_trial(
         };
         match items::connect(problem, &shape, pressure, stream, pass, &mut cached) {
             Ok(board) => {
-                if accept(board.finish(minimum)) {
-                    return Some(Replay {
-                        shape: shape.clone(),
+                let result = board.finish(minimum);
+                return Some(Trial {
+                    route: Replay {
+                        shape,
                         seed,
                         pressure: pressure.to_vec(),
                         pass,
-                    });
-                }
-                break;
+                    },
+                    result,
+                });
             }
             Err(i) if pass.primary() => pressure[i] += 1,
             Err(_) => {}
@@ -772,7 +883,7 @@ impl Replay {
         minimum: usize,
         bound: &Cell<i64>,
         mut budget: usize,
-        consider: &mut impl FnMut(Result<Candidate>),
+        consider: &mut dyn FnMut(Result<Candidate>),
     ) {
         'squeeze: loop {
             for g in placement::cuts(&self.shape) {
