@@ -377,6 +377,7 @@ pub struct BlueprintEffectiveOptions {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintReceiverLoad {
+    pub center: Option<(f64, f64)>,
     pub coverage: usize,
     pub relative_capacity: f64,
     pub utilization: f64,
@@ -930,6 +931,8 @@ pub async fn generate_factory_blueprint(
                     required: row.required,
                     installed: row.installed,
                     receivers: row.receivers.iter().map(|r| BlueprintReceiverLoad {
+                        center: r.entity(&generated.blueprint, &generated.layout_report.branch_layouts)
+                            .map(|machine| (machine.position.x, machine.position.y)),
                         coverage: r.coverage,
                         relative_capacity: r.relative_capacity,
                         utilization: r.utilization,

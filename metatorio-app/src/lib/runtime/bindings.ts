@@ -357,12 +357,22 @@ export type BeaconLayoutStrategy =
  */
 "sparse-beacons-dense-machines";
 
-export type BlueprintBeaconAdjustment = {
+export type BlueprintBeaconAdjustment = BlueprintBeaconAdjustment_Serialize | BlueprintBeaconAdjustment_Deserialize;
+
+export type BlueprintBeaconAdjustment_Deserialize = {
 	recipe: string,
 	planned_coverage: number,
 	required: number | null,
 	installed: number | null,
-	receivers: BlueprintReceiverLoad[],
+	receivers: BlueprintReceiverLoad_Deserialize[],
+};
+
+export type BlueprintBeaconAdjustment_Serialize = {
+	recipe: string,
+	planned_coverage: number,
+	required: number | null,
+	installed: number | null,
+	receivers: BlueprintReceiverLoad_Serialize[],
 };
 
 export type BlueprintBeltOption = {
@@ -530,7 +540,7 @@ export type BlueprintExportResult_Deserialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
-	beacon_adjustments: BlueprintBeaconAdjustment[],
+	beacon_adjustments: BlueprintBeaconAdjustment_Deserialize[],
 	total_poles: number,
 	total_wires: number,
 	bounding_box: BlueprintBounds,
@@ -563,7 +573,7 @@ export type BlueprintExportResult_Serialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
-	beacon_adjustments: BlueprintBeaconAdjustment[],
+	beacon_adjustments: BlueprintBeaconAdjustment_Serialize[],
 	total_poles: number,
 	total_wires: number,
 	bounding_box: BlueprintBounds,
@@ -754,7 +764,17 @@ export type BlueprintPortSummary_Serialize = {
 	terrain_demand_fluids: BlueprintPortFlow_Serialize[],
 };
 
-export type BlueprintReceiverLoad = {
+export type BlueprintReceiverLoad = BlueprintReceiverLoad_Serialize | BlueprintReceiverLoad_Deserialize;
+
+export type BlueprintReceiverLoad_Deserialize = {
+	center?: [number | null, number | null] | null,
+	coverage: number,
+	relative_capacity: number | null,
+	utilization: number | null,
+};
+
+export type BlueprintReceiverLoad_Serialize = {
+	center: [number | null, number | null] | null,
 	coverage: number,
 	relative_capacity: number | null,
 	utilization: number | null,

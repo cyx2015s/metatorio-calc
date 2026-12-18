@@ -3,12 +3,12 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import type { BlueprintExportResult, BlueprintPortFlow, BlueprintResourceRef, TimeScale } from "$lib/runtime/types";
   import BlueprintMap from "./BlueprintMap.svelte";
-  import { cardinal, type Connection } from "./blueprint-map";
+  import { assignedCapacity, cardinal, percent, receiverCenter, type Connection, type MapFocus } from "./blueprint-map";
   import Icon from "./Icon.svelte";
 
   let { data, timeScale }: { data: BlueprintExportResult; timeScale: TimeScale } = $props();
   let section = $state<"map" | "report">("map");
-  let focused = $state.raw<Connection | null>(null);
+  let focused = $state.raw<MapFocus | null>(null);
   let query = $state("");
   const box = $derived(data.production_bounds);
   const options = $derived(data.effective_options);
@@ -41,7 +41,6 @@
   function location(port: Connection) {
     return cardinal[port.side] + "侧　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
   }
-  const percent = (v: number | null) => v === null ? "未知" : (v * 100).toFixed(2) + "%";
   const entity = (key: string) => runtime.localizedName("entity", key);
 </script>
 
@@ -145,6 +144,7 @@
           <h3>信标与产能</h3>
           <p>按每道工序原配置的满载机器折算。各台负载已经按新速度分配，物料投入与产出不变。用电和污染可能变化。</p>
           {#each data.beacon_adjustments as row}
+            {@const assigned = assignedCapacity(row.receivers)}
             <details class="capacity">
               <summary>
                 <strong>{runtime.localizedName("recipe", row.recipe)}</strong>
@@ -153,8 +153,17 @@
               </summary>
               <dl>
                 {#each row.receivers as r, i}
-                  <dt>第 {i + 1} 台</dt><dd>覆盖 {r.coverage} 座 · 相对产能 {percent(r.relative_capacity)} · 负载 {percent(r.utilization)}</dd>
+                  <dt>第 {i + 1} 台</dt>
+                  <dd>
+                    覆盖 {r.coverage} 座 · 相对产能 {percent(r.relative_capacity)} · 计划负载 {percent(r.utilization)}
+                    {#if receiverCenter(r)}
+                      <button type="button" class="locate" aria-label={"在蓝图定位第 " + (i + 1) + " 台机器"}
+                        onclick={() => { focused = r; section = "map"; }}>定位</button>
+                    {/if}
+                  </dd>
                 {/each}
+                <dt>分配合计</dt>
+                <dd>相对产能 × 计划负载求和，{assigned === null ? "未知" : "折合 " + compactNumber(assigned) + " 台"}</dd>
               </dl>
             </details>
           {/each}
@@ -165,7 +174,7 @@
         <dl>
           <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
           <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
-          {#if data.total_beacons > 0}
+          {#if data.total_beacons > 0 || data.beacon_adjustments?.length}
             <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
           {/if}
           <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
@@ -236,6 +245,7 @@
   .resource small { color: var(--muted); }
   .rate { font-family: var(--mono); font-size: 11px; }
   .footnote { color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .locate { color: var(--ok); text-decoration: underline; text-underline-offset: 2px; padding: 2px 5px; }
   .report { overflow-y: auto; min-height: 0; padding-right: 6px; display: grid; gap: 12px; align-content: start; }
   section { padding: 13px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
   .warnings { background: var(--warn-dim); border-color: var(--warn-line); }

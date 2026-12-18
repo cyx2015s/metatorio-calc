@@ -1,11 +1,11 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte";
   import type { BlueprintExportResult } from "$lib/runtime/types";
-  import { beaconFocus, drawFactory, tileAt, type BeaconFocus, type Connection, type Viewport } from "./blueprint-map";
+  import { beaconFocus, drawFactory, percent, receiverCenter, receiverFocus, tileAt, type BeaconFocus, type MapFocus, type Viewport } from "./blueprint-map";
 
   let { data, focused = $bindable(null) }: {
     data: BlueprintExportResult;
-    focused: Connection | null;
+    focused: MapFocus | null;
   } = $props();
 
   let canvas: HTMLCanvasElement;
@@ -21,6 +21,10 @@
     hover = "";
     coverage = null;
   }
+  const receiver = $derived(focused && "center" in focused ? focused : null);
+  const port = $derived(focused && "flow" in focused ? focused : null);
+  const center = $derived(receiverCenter(receiver));
+  const pinned = $derived(center ? receiverFocus(data.glyphs, center) : null);
   const bounds = $derived(data.production_bounds);
   const fit = $derived(Math.max(0.001, Math.min(
     (width - 48) / bounds.width, (height - 48) / bounds.height,
@@ -34,12 +38,13 @@
   // Only a new selection should move the viewport. Resizing or dragging must
   // not immediately snap the camera back onto a previously selected port.
   $effect(() => {
-    if (focused) camera = { x: focused.x + 0.5, y: focused.y + 0.5, scale: 26 };
+    if (center) camera = { x: center[0], y: center[1], scale: 26 };
+    else if (port) camera = { x: port.x + 0.5, y: port.y + 0.5, scale: 26 };
     else camera = null;
     leave();
   });
   $effect(() => {
-    if (width && height) drawFactory(canvas, data, view, focused, coverage);
+    if (width && height) drawFactory(canvas, data, view, port, coverage ?? pinned);
   });
 
   function move(x: number, y: number, scale: number) {
@@ -142,6 +147,8 @@
   <div class="map-bar">
     <div class="hint">
       {#if hover}{hover}
+      {:else if receiver}
+        覆盖 {receiver.coverage} 座 · 相对产能 {percent(receiver.relative_capacity)} · 计划负载 {percent(receiver.utilization)}
       {:else}
         <span style="color:#56ccbc">■ 机器</span>
         {#if data.total_beacons}<span style="color:#c997ef">■ 信标 · 悬停查看覆盖</span>{/if}

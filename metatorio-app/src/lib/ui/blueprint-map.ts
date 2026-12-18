@@ -1,6 +1,24 @@
 import type { BlueprintExportResult } from "$lib/runtime/types";
 
 export type Connection = BlueprintExportResult["connections"][number];
+type Receiver = NonNullable<BlueprintExportResult["beacon_adjustments"]>[number]["receivers"][number];
+export type MapFocus = Connection | Receiver;
+export function receiverCenter(receiver: Receiver | null): [number, number] | null {
+  const p = receiver?.center;
+  return p && p[0] !== null && p[1] !== null ? [p[0], p[1]] : null;
+}
+
+export function assignedCapacity(receivers: Receiver[]): number | null {
+  let assigned = 0;
+  for (const { relative_capacity, utilization } of receivers) {
+    if (relative_capacity === null || utilization === null) return null;
+    assigned += relative_capacity * utilization;
+  }
+  return assigned;
+}
+
+export const percent = (v: number | null) => v === null ? "未知" : (v * 100).toFixed(2) + "%";
+
 type Glyph = BlueprintExportResult["glyphs"][number];
 type Side = Connection["side"];
 
@@ -106,6 +124,17 @@ export function beaconFocus(glyphs: Glyph[], selected: Glyph, [x,y]: number[]): 
     }
   }
   return { source, footprint, targets };
+}
+
+// Receiver coordinates refer to the actual exported entity, not the
+// ordinal of a grouped glyph. Multiple receivers may use the same recipe.
+export function receiverFocus(glyphs: Glyph[], [cx, cy]: [number, number]): BeaconFocus | null {
+  for (const g of glyphs) {
+    if (g.kind !== "machine") continue;
+    const tile = g.tiles.find(([x, y]) => x + g.width / 2 === cx && y + g.height / 2 === cy);
+    if (tile) return beaconFocus(glyphs, g, tile);
+  }
+  return null;
 }
 
 export function drawFactory(
