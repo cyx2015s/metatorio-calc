@@ -1043,6 +1043,7 @@ local function finalize_run(run)
     prefill = run.prefill,
     sources = run.start_tick and run.sources or {},
     diagnostics = run.diagnostics,
+    receiver_checks = run.receiver_checks,
     inputs = cfg.diagnose and run.start_tick and run.inputs or {},
     sustain_samples = run.samples,
     intermediate_counts = run.intermediate_counts,
@@ -1113,7 +1114,44 @@ local w1_end = w1_start + cfg.window_ticks
 local w2_end = w1_end + cfg.window_ticks
 local finish = w2_end + (cfg.sustain_ticks or 0)
 
+-- Only rerated production rows are checked. Use the actual recipe's
+-- ingredient amounts and cycle time, independent of the planner's curve.
+local function sample_receivers(run, receivers)
+  local surf = game.surfaces[run.surface_name]
+  run.receiver_checks = run.receiver_checks or {}
+  for i, t in ipairs(receivers) do
+    local e = surf.find_entity(t.machine, {t.x + run.dx, t.y + run.dy})
+    if not e or e.beacons_count ~= t.coverage then
+      table.insert(run.failure_reasons, "receiver " .. t.branch .. " missing or wrong coverage")
+    end
+    if e then
+      local r = run.receiver_checks[i]
+      if not r then
+        r = {branch=t.branch, coverage=e.beacons_count, min_speed=e.crafting_speed, samples=0}
+        run.receiver_checks[i] = r
+        if t.input then
+          local recipe, amount = e.force.recipes[t.recipe] or prototypes.recipe[t.recipe], 0
+          for _, ingredient in pairs(recipe and recipe.ingredients or {}) do
+            if ingredient.type == t.kind and ingredient.name == t.input then
+              amount = amount + ingredient.amount
+            end
+          end
+          if amount > 0 then r.required_speed = t.rate * recipe.energy / amount end
+        end
+      end
+      local actual = e.get_recipe()
+      if actual and actual.name ~= t.recipe then
+        table.insert(run.failure_reasons, "receiver " .. t.branch .. " has recipe " .. actual.name)
+      end
+      r.samples = r.samples + 1
+      r.min_speed = math.min(r.min_speed, e.crafting_speed)
+    end
+  end
+end
+
 local function measure(run, elapsed, case)
+  local boundary = elapsed == w1_start or elapsed == w1_end or elapsed == w2_end or elapsed == finish
+  if boundary and case.receivers then sample_receivers(run, case.receivers) end
   if #run.feeders > 0 and (elapsed % 12 == 0 or elapsed == finish) then
     refill(run, elapsed)
   end
@@ -1128,7 +1166,6 @@ local function measure(run, elapsed, case)
       observe_startup(run, elapsed)
     end
     if elapsed >= w1_start then
-      local boundary = elapsed == w1_start or elapsed == w1_end or elapsed == w2_end or elapsed == finish
       if boundary then sample_inputs(run, elapsed, w1_start, w1_end, w2_end) end
       if boundary or (elapsed > w2_end and (elapsed - w2_end) % cfg.window_ticks == 0) then
         sample_intermediates(run, elapsed)

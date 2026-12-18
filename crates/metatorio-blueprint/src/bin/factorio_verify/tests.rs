@@ -1698,7 +1698,10 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
             let b = &adapted.plan.branches[load.branch];
             assert_eq!(row.recipe, b.recipe);
             assert!((0.0..=1.0 + 1e-9).contains(&load.utilization));
-            assert_eq!(load.coverage, b.beacon.as_ref().unwrap().count_per_machine);
+            assert_eq!(
+                load.coverage,
+                b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine)
+            );
             assert!(load.coverage <= row.planned_coverage);
             used += load.relative_capacity * load.utilization;
         }

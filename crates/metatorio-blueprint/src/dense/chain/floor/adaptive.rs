@@ -171,9 +171,13 @@ fn allocate(base: &FactoryPlan, rows: &[Row<'_>], counts: &[usize]) -> Option<Fa
             }
             if n != row.nominal {
                 changed = true;
-                let b = unit.beacon.as_mut()?;
-                b.count_per_machine = n;
-                b.geometry.as_mut()?.count = n;
+                if n == 0 {
+                    unit.beacon = None;
+                } else {
+                    let b = unit.beacon.as_mut()?;
+                    b.count_per_machine = n;
+                    b.geometry.as_mut()?.count = n;
+                }
             }
             unit.index = i;
             plan.branches.push(unit);
@@ -299,7 +303,44 @@ fn extra(
     Some(plan)
 }
 
-pub(super) fn search(
+/// Spend the same placement budget across fixed loads, shared coverage
+/// and selected receivers outside all beacon fields. Keep the latter two
+/// independent: a useful route sometimes needs an extra tower to reduce
+/// the number of arms on a particular face.
+pub(super) fn explore(
+    p: &Problem<'_>,
+    curves: &[Option<Curve>],
+    minimum: usize,
+    bound: &Cell<i64>,
+    trials: usize,
+    consider: &mut impl FnMut(Result<Candidate>),
+) -> usize {
+    if trials < 2 || p.units.len() > 32 || p.stream.is_some() || !curves.iter().any(Option::is_some)
+    {
+        return trials;
+    }
+    let mut covered = curves.to_vec();
+    let mut optional = false;
+    for c in covered.iter_mut().flatten() {
+        optional |= c.ratios[0].take().is_some();
+    }
+    let budget = trials.div_ceil(2);
+    let initial = bound.get();
+    search(p, curves, minimum, bound, budget, consider);
+    // When routing is the bottleneck, reserve half the trials for
+    // dedicated strips. Otherwise spend some of them on a second cover.
+    let more = if optional && bound.get() < initial {
+        trials / 4
+    } else {
+        0
+    };
+    if more > 0 {
+        search(p, &covered, minimum, bound, more, consider);
+    }
+    trials - budget - more
+}
+
+fn search(
     p: &Problem<'_>,
     curves: &[Option<Curve>],
     minimum: usize,
@@ -315,7 +356,8 @@ pub(super) fn search(
         .iter()
         .filter_map(|plan| Problem::new(plan, p.parts))
         .collect();
-    let mut pressure = vec![0; 41];
+    let mut pressure = vec![0; p.nets.len() + 1];
+    let mut routes = 0;
     let mut attempts = 0;
     let mut incumbent = None;
     for trial in 0..trials {
@@ -363,70 +405,41 @@ pub(super) fn search(
         if actual.nets.len() > 40 {
             continue;
         }
-        let mut cached = items::Utilities::default();
+        pressure.resize(actual.nets.len() + 1, 0);
         attempts += 1;
-        for &pass in items::Pass::variants(grouped, p.parts.options.belt_stack_size <= 1) {
-            let seed = rng;
-            let mut local = seed;
-            let stream = if pass.primary() { &mut rng } else { &mut local };
-            match items::connect(&actual, &shape, &pressure, stream, pass, &mut cached) {
-                Ok(board) => {
-                    let old = bound.get();
-                    if let Ok(mut c) = board.finish(minimum)
-                        && certify(&mut c, &targets).is_some()
-                    {
-                        consider(Ok(c));
-                    }
-                    if bound.get() < old {
-                        incumbent =
-                            Some((shape.clone(), seed, pressure.clone(), pass, plan.clone(), p));
-                    }
-                    break;
+        if let Some(route) = route_trial(
+            &actual,
+            shape,
+            &mut pressure,
+            &mut rng,
+            minimum,
+            &mut routes,
+            |r| {
+                let old = bound.get();
+                if let Ok(mut c) = r
+                    && certify(&mut c, &targets).is_some()
+                {
+                    consider(Ok(c));
                 }
-                Err(i) if pass.primary() => pressure[i] += 1,
-                Err(_) => {}
-            }
+                bound.get() < old
+            },
+        ) {
+            incumbent = Some((route, plan, p));
         }
         if grouped && attempts >= 70 {
             break;
         }
     }
-    let Some((mut shape, seed, pressure, pass, plan, source)) = incumbent else {
-        return;
-    };
-    let Some(actual) = Problem::new(&plan, source.parts) else {
-        return;
-    };
-    let targets = rows(source, curves);
-    let mut probes = 0;
-    'squeeze: loop {
-        for g in placement::cuts(&shape) {
-            if g.area() >= bound.get() {
-                continue;
-            }
-            probes += 1;
-            if probes > 60 {
-                return;
-            }
-            let mut replay = seed;
-            if let Ok(board) = items::connect(
-                &actual,
-                &g,
-                &pressure,
-                &mut replay,
-                pass,
-                &mut items::Utilities::default(),
-            ) && let Ok(mut c) = board.finish(minimum)
+    if let Some((route, plan, source)) = incumbent
+        && let Some(actual) = Problem::new(&plan, source.parts)
+    {
+        let targets = rows(source, curves);
+        route.squeeze(&actual, minimum, bound, 60, &mut |r| {
+            if let Ok(mut c) = r
                 && certify(&mut c, &targets).is_some()
             {
-                let old = bound.get();
                 consider(Ok(c));
-                if bound.get() < old {
-                    shape = g;
-                    continue 'squeeze;
-                }
             }
-        }
-        break;
+        });
     }
 }

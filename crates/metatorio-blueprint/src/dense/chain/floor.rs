@@ -537,15 +537,7 @@ pub(super) fn search(
     if n == 0 || area + (problem.nets.len() as i64) > bound.get() || problem.nets.len() > 40 {
         return;
     }
-    let trials =
-        if curves.iter().any(Option::is_some) && n <= 32 && problem.stream.is_none() && trials >= 2
-        {
-            let budget = trials.div_ceil(2);
-            adaptive::search(&problem, curves, minimum, bound, budget, consider);
-            trials - budget
-        } else {
-            trials
-        };
+    let trials = adaptive::explore(&problem, curves, minimum, bound, trials, consider);
     let grouped = n > 20;
     if grouped && (problem.stream.is_some() || bound.get() <= 3 * area || base.branches.len() < 2) {
         return;
@@ -641,29 +633,21 @@ pub(super) fn search(
         if shape.area() > bound.get() || shape.area() > 8000 {
             continue;
         }
-        let mut cached = items::Utilities::default();
-        for &pass in items::Pass::variants(grouped, parts.options.belt_stack_size <= 1) {
-            attempts += usize::from(pass.primary());
-            let seed = *rng;
-            let mut local = seed;
-            let stream = if pass.primary() {
-                &mut *rng
-            } else {
-                &mut local
-            };
-            match items::connect(&problem, &shape, pressure, stream, pass, &mut cached) {
-                Ok(board) => {
-                    let old = bound.get();
-                    consider(board.finish(minimum));
-                    if bound.get() < old {
-                        wins += 1;
-                        incumbent = Some((shape.clone(), seed, pressure.clone(), pass));
-                    }
-                    break;
-                }
-                Err(i) if pass.primary() => pressure[i] += 1,
-                Err(_) => {}
-            }
+        if let Some(route) = route_trial(
+            &problem,
+            shape,
+            pressure,
+            rng,
+            minimum,
+            &mut attempts,
+            |r| {
+                let old = bound.get();
+                consider(r);
+                bound.get() < old
+            },
+        ) {
+            wins += 1;
+            incumbent = Some(route);
         }
         let limit = if coupled {
             // Try both sides of the cut before ending a large-board search.
@@ -685,39 +669,104 @@ pub(super) fn search(
             break;
         }
     }
-    let Some((mut shape, seed, pressure, pass)) = incumbent else {
-        return;
-    };
-    // Replay the successful route order first. Tests are on complete
+    if let Some(route) = incumbent {
+        route.squeeze(
+            &problem,
+            minimum,
+            bound,
+            if grouped && !coupled { 24 } else { 100 },
+            consider,
+        );
+    }
+}
+
+struct Replay {
+    shape: Floor,
+    seed: placement::Random,
+    pressure: Vec<i32>,
+    pass: items::Pass,
+}
+
+fn route_trial(
+    problem: &Problem<'_>,
+    shape: Floor,
+    pressure: &mut [i32],
+    rng: &mut placement::Random,
+    minimum: usize,
+    attempts: &mut usize,
+    accept: impl FnOnce(Result<Candidate>) -> bool,
+) -> Option<Replay> {
+    let mut cached = items::Utilities::default();
+    for &pass in items::Pass::variants(
+        problem.units.len() > 20,
+        problem.parts.options.belt_stack_size <= 1,
+    ) {
+        *attempts += usize::from(pass.primary());
+        let seed = *rng;
+        let mut local = seed;
+        let stream = if pass.primary() {
+            &mut *rng
+        } else {
+            &mut local
+        };
+        match items::connect(problem, &shape, pressure, stream, pass, &mut cached) {
+            Ok(board) => {
+                if accept(board.finish(minimum)) {
+                    return Some(Replay {
+                        shape: shape.clone(),
+                        seed,
+                        pressure: pressure.to_vec(),
+                        pass,
+                    });
+                }
+                break;
+            }
+            Err(i) if pass.primary() => pressure[i] += 1,
+            Err(_) => {}
+        }
+    }
+    None
+}
+
+impl Replay {
+    // Replay the successful route order first. Tests are on complete,
     // powered, verified proposals. A shorter outline alone is not a win.
-    let mut probes = 0;
-    'squeeze: loop {
-        for g in placement::cuts(&shape) {
-            if g.area() >= bound.get() {
-                continue;
-            }
-            probes += 1;
-            if probes > if grouped && !coupled { 24 } else { 100 } {
-                return;
-            }
-            let mut replay = seed;
-            if let Ok(board) = items::connect(
-                &problem,
-                &g,
-                &pressure,
-                &mut replay,
-                pass,
-                &mut items::Utilities::default(),
-            ) {
-                let old = bound.get();
-                consider(board.finish(minimum));
-                if bound.get() < old {
-                    shape = g;
-                    continue 'squeeze;
+    fn squeeze(
+        mut self,
+        problem: &Problem<'_>,
+        minimum: usize,
+        bound: &Cell<i64>,
+        mut budget: usize,
+        consider: &mut impl FnMut(Result<Candidate>),
+    ) {
+        'squeeze: loop {
+            for g in placement::cuts(&self.shape) {
+                if g.area() >= bound.get() {
+                    continue;
+                }
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
+                let mut replay = self.seed;
+                if let Ok(board) = items::connect(
+                    problem,
+                    &g,
+                    &self.pressure,
+                    &mut replay,
+                    self.pass,
+                    &mut items::Utilities::default(),
+                ) {
+                    let old = bound.get();
+                    consider(board.finish(minimum));
+                    if bound.get() < old {
+                        self.shape = g;
+                        continue 'squeeze;
+                    }
                 }
             }
+            break;
         }
-        break;
     }
 }
 

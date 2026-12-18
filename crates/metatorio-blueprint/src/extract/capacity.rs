@@ -57,7 +57,7 @@ impl Curve {
         }
         let mut ratios = vec![None; nominal + 1];
         let mut variant = rm.clone();
-        for (n, slot) in ratios.iter_mut().enumerate().skip(1) {
+        for (n, slot) in ratios.iter_mut().enumerate() {
             let b = &mut variant.module_config.beacons[0];
             b.count = n;
             for ((_, count), (_, total)) in b.modules.iter_mut().zip(&beacon.modules) {

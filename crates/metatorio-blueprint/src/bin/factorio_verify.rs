@@ -11,7 +11,8 @@
 //!   3. Zero unpowered entities & zero unpaired underground belts
 //!   4. After warm-up, target delivery >= min_ratio (default 95%)
 //!      of the LP-planned target rate during both observation windows.
-//!   5. Optional additional --sustain-ticks interval with independent gating,
+//!   5. Physical beacon counts and minimum live crafting speeds at window boundaries.
+//!   6. Optional additional --sustain-ticks interval with independent gating,
 //!      cumulative deliveries, and --diagnose per-machine status histograms
 //!      and net use of external resources from per-surface statistics.
 
@@ -1372,6 +1373,8 @@ struct FactorioCaseResult {
     #[serde(default, deserialize_with = "de_lua_vec")]
     drains: Vec<DrainMeasurement>,
     #[serde(default, deserialize_with = "de_lua_vec")]
+    receiver_checks: Vec<receivers::Reading>,
+    #[serde(default, deserialize_with = "de_lua_vec")]
     seeds: Vec<SeedMeasurement>,
     #[serde(default, deserialize_with = "de_lua_vec")]
     diagnostics: Vec<MachineSample>,
@@ -1916,6 +1919,7 @@ struct PreparedCase {
     crafting_machines: usize,
     drains: Vec<sandbox_io::SandboxDrain>,
     requested_modules: u64,
+    receivers: Vec<receivers::Target>,
 }
 
 fn lua_escape_long_string(s: &str) -> String {
@@ -2036,6 +2040,7 @@ fn write_factorio_mod(
             }
             data_lua.push_str("      },\n");
         }
+        receivers::write_lua(&mut data_lua, &c.receivers);
         data_lua.push_str("      inputs = {\n");
         for (resource, rate) in &c.inputs {
             let fluid = resource.starts_with("fluid:");
@@ -2508,6 +2513,8 @@ mod intermediates;
 mod matrix;
 #[path = "factorio_verify/prefill.rs"]
 mod prefill;
+#[path = "factorio_verify/receivers.rs"]
+mod receivers;
 #[path = "factorio_verify/recovery.rs"]
 mod recovery;
 #[path = "factorio_verify/throughput.rs"]
@@ -2905,6 +2912,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             .sum(),
                         expected_entities: generated.blueprint.entities.len(),
                         drains,
+                        receivers: receivers::targets(&generated)?,
                         requested_modules: generated
                             .blueprint
                             .entities
@@ -3011,6 +3019,14 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     {
                         res.failure_reasons
                             .push("physical setup differs from blueprint".into());
+                    }
+                    if !timed_out {
+                        receivers::check(
+                            &case.receivers,
+                            &res.receiver_checks,
+                            3 + usize::from(suite_options.sustain_ticks > 0),
+                            &mut res.failure_reasons,
+                        );
                     }
                     check_measurements(case, &suite_options, &mut res);
                     res.passed &= res.failure_reasons.is_empty();
