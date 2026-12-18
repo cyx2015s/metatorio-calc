@@ -196,7 +196,7 @@ impl Block {
 
 // Size independent banks for direct drops. Two half-width chutes may
 // share an inlet. Preserve solved material totals even with spare capacity.
-fn split(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
+fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec<Block>, Links)> {
     let mut links = Links::default();
     let mut blocks = Vec::new();
     // Every row is an unsplit solved production column. Do not merge
@@ -266,7 +266,7 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<(Vec<Block>, Links)> {
         ordered.push(b);
     }
     if banks::needed(plan, parts) {
-        return banks::split(plan, &ordered, parts);
+        return banks::split(plan, &ordered, parts, pair_spurs);
     }
     let base = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
     for (key, rate) in &plan.external_items {
@@ -1695,16 +1695,41 @@ pub(super) fn search(
     if !structured {
         return;
     }
-    let skeleton = match split(&data.plan, parts) {
+    if data
+        .plan
+        .branches
+        .iter()
+        .any(|b| b.beacon.is_some() && b.item_inputs.len() == 4 && b.machine_count > 1)
+        && let Ok(grouped) = split(&data.plan, parts, true)
+        && grouped.0.iter().any(|b| {
+            b.branch.item_inputs.len() == 4
+                && b.branch.machine_count > 1
+                && b.branch.beacon.is_some()
+        })
+    {
+        structured_routes(&data, parts, minimum, grouped, bound, consider);
+    }
+    let skeleton = match split(&data.plan, parts, false) {
         Ok(v) => v,
         Err(e) => return consider(Err(e)),
     };
 
+    structured_routes(&data, parts, minimum, skeleton, bound, consider);
+}
+
+fn structured_routes(
+    data: &crate::extract::Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    skeleton: (Vec<Block>, Links),
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
     banks::contours(&data.plan, parts, minimum, &skeleton, consider);
     if banks::needed(&data.plan, parts) {
         if skeleton.0.len() >= 32
             && data.plan.branches.iter().any(|b| b.beacon.is_some())
-            && tower_routes(&data, parts, minimum, &skeleton, bound, consider)
+            && tower_routes(data, parts, minimum, &skeleton, bound, consider)
         {
             return;
         }
@@ -1717,7 +1742,7 @@ pub(super) fn search(
             }
         }
         local.1.tight = true;
-        retune::search(&data, parts, minimum, &local, bound, consider);
+        retune::search(data, parts, minimum, &local, bound, consider);
         'ordered: for tight in [true, false] {
             local.1.tight = tight;
             for pad in 0..=5 {
@@ -1749,7 +1774,7 @@ pub(super) fn search(
             consider(r);
         }
     }
-    retune::search(&data, parts, minimum, &skeleton, bound, consider);
+    retune::search(data, parts, minimum, &skeleton, bound, consider);
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
             let r = layout(&data.plan, parts, pad, minimum, compact, None, &skeleton);

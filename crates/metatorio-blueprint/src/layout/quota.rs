@@ -935,6 +935,11 @@ impl BankQuota {
                         match inputs.iter().position(|(k, _)| k == item) {
                             Some(0) if inputs.len() == 1 => offset == -2,
                             Some(0 | 1) => matches!(offset, -4 | -3 | -1),
+                            // The two lanes of a secondary mixed feed
+                            // enter on opposite sides of its joint.
+                            Some(2 | 3) if inputs.len() == 4 && row.machine_count > 1 => {
+                                (-9..=-6).contains(&offset)
+                            }
                             Some(2) => (-7..=-4).contains(&offset),
                             Some(3) => offset == 2,
                             _ => false,

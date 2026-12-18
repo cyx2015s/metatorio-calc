@@ -10,6 +10,7 @@ mod bridge;
 mod chain;
 mod contact;
 mod demand;
+mod duplex;
 mod faces;
 mod feed;
 pub(crate) mod feedback;
@@ -470,6 +471,7 @@ pub fn build_with_budget(
                 faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
             } else {
                 if demand.fluids.is_empty() {
+                    duplex::search(&factory.name, demand, &parts, &mut consider);
                     pack::search(demand, &parts, |shape| {
                         let area = |width| i64::from(width) * i64::from(shape.height);
                         if area(shape.width) > bound.get() {

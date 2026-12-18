@@ -1,0 +1,27 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "free_items": ["iron-plate", "copper-plate", "iron-gear-wheel", "wood", "coal", "copper-cable", "steel-plate", "stone", "stone-brick", "iron-stick", "electronic-circuit", "firearm-magazine"],
+    "machine_preferences": ["assembling-machine-1"],
+    "demands": [
+      {"id": "dm01_automation-science-pack", "targets": {"automation-science-pack": 0.1}},
+      {"id": "dm02_automation-science-pack", "targets": {"automation-science-pack": 0.4}},
+      {"id": "dm03_automation-science-pack", "targets": {"automation-science-pack": 0.8}},
+      {"id": "dm04_automation-science-pack", "targets": {"automation-science-pack": 1.2}},
+      {"id": "dm05_automation-science-pack", "targets": {"automation-science-pack": 1.6}},
+      {"id": "dm06_automation-science-pack", "targets": {"automation-science-pack": 2.4}},
+      {"id": "dm07_automation-science-pack", "targets": {"automation-science-pack": 4.8}},
+      {"id": "dm08_transport-belt", "targets": {"transport-belt": 8}},
+      {"id": "dm09_transport-belt", "targets": {"transport-belt": 14}},
+      {"id": "dm10_small-electric-pole", "targets": {"small-electric-pole": 8}},
+      {"id": "dm11_wooden-chest", "targets": {"wooden-chest": 4}},
+      {"id": "dm12_grenade", "targets": {"grenade": 0.8}},
+      {"id": "dm13_grenade", "targets": {"grenade": 1.5}},
+      {"id": "dm14_wooden-poles", "targets": {"small-electric-pole": 12}}
+    ]
+  }
+}

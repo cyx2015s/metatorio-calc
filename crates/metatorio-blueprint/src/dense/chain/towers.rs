@@ -48,6 +48,23 @@ fn arms<'a>(parts: &Parts<'a>, output: bool, item: &str, load: f64) -> Option<(&
     .min_by_key(|(_, n)| *n)
 }
 
+/// Two ingredients on opposite lanes can share a pickup only if a single
+/// short arm can handle their *combined* demand. Check both hand sizes,
+/// including modded items with a lower stack limit.
+pub(super) fn shared_arm<'a>(parts: &Parts<'a>, b: &BranchSpec, share: f64) -> Option<&'a str> {
+    let [_, _, (a, ra), (b, rb)] = b.item_inputs.as_slice() else {
+        return None;
+    };
+    let rate = (ra + rb) * share;
+    let (first, 1) = arms(parts, false, a, rate)? else {
+        return None;
+    };
+    let (second, 1) = arms(parts, false, b, rate)? else {
+        return None;
+    };
+    (first == second).then_some(first)
+}
+
 /// A nominal fraction of an accelerated machine can exceed every arm
 /// on its available face. Add whole receivers before distributing rates.
 pub(super) fn installed(
@@ -238,6 +255,9 @@ fn strip(
         let key = &b.item_inputs[i].0;
         links.index(key, block.lane(key))
     };
+    // A second pair feeds the short spur under each receiver. It must
+    // remain on opposite lanes all the way to the last splitter.
+    let dual = m == 4 && n > 1;
     let packed = pad == 0;
     let (first, second) = if packed && m >= 2 && track(0).y < track(1).y {
         (1, 0)
@@ -245,7 +265,10 @@ fn strip(
         (0, 1)
     };
     let lane = if packed { 3 } else { 4 };
-    let far = if m < 3 {
+    let far = if dual {
+        // One tile for a splitter and one for a tunnel to resurface.
+        lane + 5
+    } else if m < 3 {
         lane
     } else if !packed {
         7
@@ -257,7 +280,9 @@ fn strip(
         6
     };
     let x = start
-        + if shared {
+        + if dual {
+            far
+        } else if shared {
             2
         } else if g.dual_sided {
             tw + 2
@@ -337,13 +362,15 @@ fn strip(
         {
             return Err("整面机械臂没有供电间隙".into());
         }
-        if m >= 3 {
+        if dual {
+            let name = shared_arm(parts, b, 1. / n as f64).ok_or("双料支线超出机械臂吞吐")?;
+            a.grid
+                .place_rect(name, x - 1, y + h - 1, 1, 1, Some(West), |_| {})
+                .map_err(|e| e.to_string())?;
+        } else if m >= 3 {
             intake(&mut a.grid, parts, b, 2, (x - 1, y + h - 1), West)?;
         }
-        if m >= 4 {
-            if n != 1 {
-                return Err("第四进料口需要独立机器".into());
-            }
+        if m == 4 && !dual {
             intake(&mut a.grid, parts, b, 3, (x + 1, y - 1), North)?;
         }
         if let Some((key, r)) = b.item_outputs.first() {
@@ -364,8 +391,26 @@ fn strip(
         links.supply(a, s, block, key, col, last)
     };
     if m >= 3 {
-        feed(links, a, 2, x - far, level + 1)?;
-        run(&mut a.grid, s, (x - far, level + 2), x - 5, East)?;
+        let inlet = if dual {
+            let order = if track(2).y < track(3).y {
+                [3, 2]
+            } else {
+                [2, 3]
+            };
+            for (k, dx, d) in [(order[0], 0, East), (order[1], 2, West)] {
+                if b.item_inputs[k].1 > parts.speed * 0.5 + EPS {
+                    return Err("双料支线超过单侧带速".into());
+                }
+                feed(links, a, k, x - far + dx, level)?;
+                belt(&mut a.grid, s, x - far + dx, level + 1, d)?;
+            }
+            belt(&mut a.grid, s, x - far + 1, level + 1, South)?;
+            x - far + 1
+        } else {
+            feed(links, a, 2, x - far, level + 1)?;
+            x - far
+        };
+        run(&mut a.grid, s, (inlet, level + 2), x - 5, East)?;
         run(&mut a.grid, s, (x - 4, level + 2), top + h - 3, South)?;
         let mut row = top + h - 2;
         for i in 0..n {
@@ -408,7 +453,7 @@ fn strip(
     } else if m == 1 {
         feed(links, a, 0, x - 2, bottom)?;
     }
-    if m >= 4 {
+    if m == 4 && !dual {
         feed(links, a, 3, x + 2, top - 3)?;
         belt(&mut a.grid, s, x + 2, top - 2, West)?;
         belt(&mut a.grid, s, x + 1, top - 2, South)?;

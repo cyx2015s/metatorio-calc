@@ -48,6 +48,7 @@ pub(super) fn split(
     base: &FactoryPlan,
     steps: &[BranchSpec],
     parts: &Parts<'_>,
+    pair_spurs: bool,
 ) -> Result<(Vec<Block>, Links)> {
     let mut materials = BTreeMap::<&str, Material>::new();
     let mut keys = Vec::new();
@@ -188,7 +189,15 @@ pub(super) fn split(
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() < EPS);
         if b.beacon.is_some() && b.item_inputs.len() >= 2 {
-            let rate = b.item_inputs[0].1.max(b.item_inputs[1].1);
+            let paired = if pair_spurs && b.item_inputs.len() == 4 {
+                4
+            } else {
+                2
+            };
+            let rate = b.item_inputs[..paired]
+                .iter()
+                .map(|(_, rate)| *rate)
+                .fold(0., f64::max);
             let mut capped = vec![0.];
             for pair in cuts.windows(2) {
                 if (pair[1] - pair[0]) * rate > parts.speed * 0.5 + EPS {
@@ -207,14 +216,19 @@ pub(super) fn split(
                 .item_inputs
                 .iter()
                 .any(|(k, _)| parts.ports.spoil_ticks(k).is_some());
-            let pieces = count.div_ceil(if b.beacon.is_some() && b.item_inputs.len() >= 4 {
-                1
-            } else if fresh {
-                32
-            } else {
-                let height = if b.beacon.is_some() { 21 } else { 36 };
-                (height / b.footprint.1 as usize).max(1)
-            });
+            let shared = pair_spurs
+                && !fresh
+                && towers::shared_arm(parts, b, fraction / count as f64).is_some();
+            let pieces = count.div_ceil(
+                if b.beacon.is_some() && b.item_inputs.len() >= 4 && !shared {
+                    1
+                } else if fresh {
+                    32
+                } else {
+                    let height = if b.beacon.is_some() { 21 } else { 36 };
+                    (height / b.footprint.1 as usize).max(1)
+                },
+            );
             let mut channels = BTreeMap::new();
             for &(key, pos, ends) in &contacts {
                 let lane = ends.partition_point(|end| *end < pos.start + pos.rate * mid);

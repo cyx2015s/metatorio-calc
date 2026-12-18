@@ -237,6 +237,7 @@ pub(super) fn audit(
     let mut demand = HashMap::new();
     let mut exits = HashMap::new();
     let mut channels = HashMap::new();
+    let mut pickups = Vec::new();
     let mut queue = VecDeque::new();
     for e in &bp.entities {
         let id = e.entity_number;
@@ -302,7 +303,9 @@ pub(super) fn audit(
                     })
                 }
             }
-            Some(Direction::West) if inlet => !tiles.keys().any(|&(tx, ty)| ty == y && tx > x),
+            Some(Direction::West) => !tiles
+                .keys()
+                .any(|&(tx, ty)| ty == y && if inlet { tx > x } else { tx < x }),
             _ => false,
         };
         if belt.name != spec.belt_name || !outward || face != Some(lane.travel()) {
@@ -424,9 +427,17 @@ pub(super) fn audit(
             // A sorting line legitimately carries several products up to
             // the first matching filter. Route each material independently
             // and account for their combined load on every physical lane.
+            // A single arm can fetch both ingredients from opposite belt
+            // lanes for one machine. Keep their paths distinct and charge
+            // each transfer a fraction of the *same* physical hand below.
+            let intake = to.1.is_none()
+                && point.1.is_some()
+                && lanes.outgoing.get(&to).is_some_and(|edges| {
+                    edges.iter().all(|(dst, _)| machines.contains_key(&dst.0))
+                });
             let key = (
                 to,
-                if shared && to.1.is_some() && chute_items.contains(item) {
+                if intake || shared && to.1.is_some() && chute_items.contains(item) {
                     item
                 } else {
                     ""
@@ -474,6 +485,9 @@ pub(super) fn audit(
                     return Err(format!("dense: unexpected belt {} #{}", e.name, to.0));
                 };
                 let ch = Channel::new(&mut flow, item, limit, split);
+                if intake {
+                    pickups.push((to.0, ch.input[0], limit));
+                }
                 channels.insert(key, ch);
                 queue.push_back((to, ch.output));
                 ch
@@ -491,6 +505,21 @@ pub(super) fn audit(
         return Err(format!(
             "dense: {item} has {amount:.6}/s unmatched between machines, inserters and belt sides"
         ));
+    }
+    let mut duties = HashMap::new();
+    for (id, input, limit) in pickups {
+        let rate = flow.received(input);
+        if rate <= EPS {
+            continue;
+        }
+        let duty = duties.entry(id).or_insert(0.);
+        *duty += rate / limit;
+        if !duty.is_finite() || *duty > 1. + EPS {
+            return Err(format!(
+                "dense: shared input arm #{id} needs {:.2}% of its capacity",
+                *duty * 100.
+            ));
+        }
     }
     if shared {
         let mut loads = HashMap::new();

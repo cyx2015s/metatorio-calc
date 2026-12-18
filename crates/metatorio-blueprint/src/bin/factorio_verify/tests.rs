@@ -1768,6 +1768,105 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
 }
 
 #[test]
+fn dual_lane_smelting_scales_from_one_row_to_a_full_yellow_belt() {
+    for (slug, n, limit, splits) in [
+        ("sf04_iron", 4, 54, 0),
+        ("sf24_iron", 24, 286, 0),
+        ("sf48_iron", 48, 561, 2),
+        ("sf24_bricks", 24, 297, 2),
+    ] {
+        let (bp, options) = demand_with_trials("smelting", slug, 0);
+        let r = &bp.layout_report;
+        assert!(r.area() <= limit, "{slug} {:?}", r.bounding_box);
+        assert_eq!((r.total_machines, r.additional_machines), (n, 0));
+        let count = |name: &str| {
+            bp.blueprint
+                .entities
+                .iter()
+                .filter(|e| e.name == name)
+                .count()
+        };
+        assert_eq!(count("stone-furnace"), n);
+        assert_eq!(count("inserter"), 2 * n);
+        assert_eq!(count("long-handed-inserter"), 0);
+        assert_eq!(count("splitter"), splits);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        assert_eq!(r.item_ports.len(), 3);
+        assert!(
+            r.item_ports
+                .iter()
+                .any(|p| !p.output && p.resource == "coal")
+        );
+        if n == 48 {
+            assert!(r.total_poles <= 24);
+            assert!(
+                r.item_ports
+                    .iter()
+                    .any(|p| p.output && p.resource == "iron-plate" && (p.rate - 15.).abs() < 1e-9)
+            );
+        }
+    }
+}
+
+#[test]
+fn two_ingredients_on_one_pickup_cannot_spend_the_same_arm_time_twice() {
+    let (store, ports) = data();
+    let (mut bp, options) = demand_with_trials("smelting", "sf04_iron", 0);
+    let spec = options.effective_belt_spec();
+    let mut changed = 0;
+    for e in &mut bp.blueprint.entities {
+        if e.name == options.inserter_name {
+            e.override_stack_size = Some(1);
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 8);
+    let row = &mut bp.plan.branches[0];
+    // One ordinary inserter can serve either 0.6/s stream with a hand
+    // size of one. Together they need 1.2 pickups/s, beyond its limit.
+    let demand = 0.6 * row.machine_count as f64;
+    assert!(demand < spec.items_per_sec / 2.);
+    for (_, r) in &mut row.item_inputs {
+        *r = demand;
+    }
+    for (_, r) in &mut bp.plan.external_items {
+        *r = demand;
+    }
+    for p in bp.layout_report.item_ports.iter_mut().filter(|p| !p.output) {
+        p.rate = demand;
+    }
+    let v = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        ports,
+    );
+    assert!(
+        !v.passed
+            && v.item_transport_errors
+                .iter()
+                .any(|e| e.contains("shared input arm")),
+        "{v:?}"
+    );
+}
+
+#[test]
+fn a_fourth_ingredient_can_join_a_second_mixed_belt_inside_a_tower_bank() {
+    let (bp, options) = demand_with_trials("beacon-scale", "tm24_flying-robot-frame", 0);
+    let r = &bp.layout_report;
+    assert!(
+        bp.plan
+            .branches
+            .iter()
+            .any(|b| b.item_inputs.len() == 4 && b.machine_count > 1 && b.beacon.is_some())
+    );
+    assert!(r.area() < 8_000, "{:?}", r.bounding_box);
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+}
+
+#[test]
 fn split_beacon_banks_account_for_each_receiver_once() {
     let matrix = "beacon-scale";
     let slug = "tm16_engine-unit";
