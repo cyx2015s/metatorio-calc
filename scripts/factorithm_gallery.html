@@ -1,0 +1,139 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>切向量化 · 蓝图对照</title>
+<style>
+:root{color-scheme:dark;--line:#2b383e;--accent:#78ebc8;--hint:#9fb1bb;background:#0d151b;color:#edf3f4;font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0}button,select{color:inherit;border:1px solid #3b4b52;background:#16242c;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}button:hover,button:focus,select:hover{border-color:var(--accent)}button:disabled{opacity:.4;cursor:default}
+header,.row,.stat,.legend,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:12px}header{padding:18px 3vw;border-bottom:1px solid var(--line)}.mark{font-weight:800;color:#092423;background:var(--accent);border-radius:7px;padding:0 7px;font-size:23px}h1,h2,p{margin:0}h1{font-size:19px}h2{font-size:16px}main{max-width:1700px;padding:22px 3vw 40px;margin:auto}small,footer,.hint{color:var(--hint)}.push{margin-left:auto}.accent{color:var(--accent)}.row{justify-content:space-between}.results{margin:16px 0;gap:13px;display:grid;grid-template-columns:1fr 1fr}.stat{border-left:2px solid #8896a6;padding:2px 15px}.stat b{font-size:23px}.stat:last-child{border-color:var(--accent)}.stat span{color:#bdd2d8}
+.panel{margin-bottom:10px;border:1px solid var(--line);border-radius:9px;overflow:hidden}.panel .row{padding:10px 16px;background:#15212a;border-bottom:1px solid var(--line)}.panel button{font-size:12px;padding:3px 10px}.panel span{color:var(--hint)}
+canvas{display:block;width:100%;height:clamp(208px,26vh,470px);background:#080f13;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}.legend{gap:17px;margin:15px 0}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}footer{font-size:13px;max-width:1100px}input{accent-color:var(--accent)}a{color:var(--accent)}#hover{position:fixed;padding:7px 10px;background:#162630f5;border:1px solid #627681;pointer-events:none;border-radius:5px;z-index:2}#desc{margin-top:5px}
+@media(max-width:720px){.results{grid-template-columns:1fr}.push{margin:0}.stat b{font-size:19px}.stat{gap:6px;padding-left:10px}.tools{gap:6px}select{max-width:69vw}.hint{font-size:12px}}
+details{margin:12px 0;border:1px solid var(--line);border-radius:9px;background:#111d24;padding:11px 16px;overflow:auto}summary{cursor:pointer}table{margin:10px 0;width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse}th,td{font-weight:400;border-bottom:1px solid var(--line);text-align:right;padding:6px;white-space:nowrap}td:first-child,th:first-child{text-align:left}th{color:var(--hint)}.bad{color:#ffb48f}#reason{color:#ffb48f;max-width:80ch}
+</style>
+<header><div class="mark">切</div><h1>切向量化 <span class="hint">/ 蓝图对照</span></h1><div class="push tools"><button id="back" aria-label="上一个">←</button><select aria-label="需求样例" id="case"></select><button id="next" aria-label="下一个">→</button></div></header>
+<main><div class="row"><h2 id="heading">正在读取蓝图…</h2><div class="tools"><label><input type="checkbox" id="scale"> 统一比例</label><button id="reset">适应窗口</button><button id="save">保存生成的蓝图串</button></div></div>
+<p id="desc" class="hint"></p>
+<div class="results"><div class="stat"><b id="area"></b><span id="ratio"></span></div><div class="stat"><b id="before"></b><span id="change"></span></div></div>
+<div class="panel"><div class="row"><h2>Factorithm <small>· 展示库</small></h2><span id="ref"></span></div><canvas id="a"></canvas></div>
+<div class="panel"><div class="row"><h2 class="accent">切向量化 <small>· 从空工厂自动规划</small></h2><span id="our"></span></div><canvas id="b"></canvas></div>
+<details id="measured" hidden><summary id="verdict"></summary>
+<table><thead><tr><th>成品</th><th>目标 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续实收 / 秒</th><th>持续期最差窗口</th><th>展示库按需取货 / 秒</th></tr></thead><tbody id="deliveries"></tbody></table>
+<p class="hint" id="timing"></p><p class="hint" id="reference-timing"></p><p id="reason"></p></details>
+<div id="hover" hidden></div><div class="row"><div class="legend" id="legend"></div><small>滚轮缩放 · 拖动平移 · 双击复位 · 悬停查看实体</small></div>
+<footer><p id="scope"></p>按成品目标、供料候选和科技重新规划。面积包含实体、分流、汇流和供电，按外接矩形计，去除测试供料和卸料设施。展示库的建设网、供暖、接口宽度和机械臂品质约束可能不同。切向量化实收来自独立测试世界，展示库的按需取货量来自 <a href="https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/web/measurements.json">Factorithm 公开记录</a>。两种实测方式不同。静态检查不保证吞吐。<a href="https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/web/gallery.json">展示库版本</a></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), set=(id,val)=>el(id).textContent=val
+const colors=['#70dcc3','#afa0f9','#c793ec','#72b2ed','#f1c472','#ef7a6d','#48647b','#91a4ac']
+const labels=['生产机器','回收机','信标','管道','机械臂','分流器','输送带','供电与辅助']
+function kind(n){
+ if(n==='beacon')return 2
+ if(n==='recycler')return 1
+ if(/assembling-machine|furnace|chemical-plant|foundry|cryogenic-plant|oil-refinery|electromagnetic-plant|biochamber/.test(n))return 0
+ if(n.includes('inserter'))return 4
+ if(n.includes('splitter'))return 5
+ if(n.includes('pipe')||n==='pump')return 3
+ if(n.includes('belt'))return 6
+ return 7
+}
+labels.forEach((l,i)=>{let t=document.createElement('span'),box=document.createElement('i');box.style.background=colors[i];t.append(box,l);el('legend').append(t)})
+let rows=[],layouts={},current,views=[]
+const num=n=>n.toLocaleString('zh-CN'), info=m=>m.dimensions.join(' × ')+'  ·  '+num(m.dimensions[0]*m.dimensions[1])+' 格  ·  '+num(m.machines)+' 台机器  ·  '+num(m.beacons)+' 座信标'
+function draw(v){
+ const c=v.el,ctx=c.getContext('2d'),r=Math.min(2,devicePixelRatio||1)
+ const W=c.clientWidth,H=c.clientHeight
+ c.width=W*r;c.height=H*r;ctx.scale(r,r)
+ if(!v.tiles){ctx.fillStyle='#b2bec1';ctx.fillText('未找到可行布局',32,H/2);return}
+ const k=v.k,pad=Math.min(.5,k*.06),x0=v.x,y0=v.y
+ ctx.fillStyle='#16212a';ctx.fillRect(x0,y0,v.w*k,v.h*k)
+ for(const [x,y,w,h,n,d,recipe,col] of v.tiles){
+  const X=x0+x*k,Y=y0+y*k
+  if(X+w*k<0||Y+h*k<0||X>W||Y>H)continue
+  ctx.fillStyle=colors[col]
+  ctx.fillRect(X+pad,Y+pad,Math.max(.65,w*k-2*pad),Math.max(.65,h*k-2*pad))
+  if(k>6&&(col===6||col===4||col===5)){
+   ctx.save();ctx.translate(X+w*k/2,Y+h*k/2);ctx.rotate(Math.PI*d/8+(col===4?Math.PI:0))
+   ctx.strokeStyle='#101c26';ctx.lineWidth=Math.max(1,k*.09);ctx.beginPath();ctx.moveTo(-k*.22,k*.1);ctx.lineTo(0,-k*.17);ctx.lineTo(k*.22,k*.1);ctx.stroke();ctx.restore()
+  }else if(k>8&&col<3){ctx.strokeStyle='#16212a66';ctx.lineWidth=1;ctx.strokeRect(X+2,Y+2,w*k-4,h*k-4)}
+ }
+}
+function fit(){
+ for(const v of views)v.k=Math.min((v.el.clientWidth-32)/v.w,(v.el.clientHeight-28)/v.h)
+ if(el('scale').checked){let k=Math.min(...views.map(v=>v.k));views.forEach(v=>v.k=k)}
+ for(const v of views){v.x=(v.el.clientWidth-v.w*v.k)/2;v.y=(v.el.clientHeight-v.h*v.k)/2;draw(v)}
+}
+function make(id,m,ts){
+ let canvas=el(id),[w,h]=m.dimensions||[1,1],v={el:canvas,w,h,tiles:ts}
+ if(ts)for(const t of ts)if(t.length===7)t.push(kind(t[4]))
+ canvas.onwheel=e=>{
+  e.preventDefault();el('hover').hidden=true
+  let k=Math.max(.05,Math.min(100,v.k*Math.exp(-e.deltaY*.0018)))
+  for(let u of (el('scale').checked?views:[v])){
+   let x=u===v?e.offsetX:u.el.clientWidth/2,y=u===v?e.offsetY:u.el.clientHeight/2
+   u.x=x+(u.x-x)*k/u.k;u.y=y+(u.y-y)*k/u.k;u.k=k;draw(u)
+  }
+ }
+ canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);el('hover').hidden=true}
+ canvas.onpointermove=e=>{
+  let box=el('hover')
+  if(canvas.hasPointerCapture(e.pointerId)){v.x+=e.movementX;v.y+=e.movementY;draw(v);return}
+  let x=(e.offsetX-v.x)/v.k,y=(e.offsetY-v.y)/v.k
+  let t=ts?.find(([a,b,w,h])=>a<=x&&a+w>x&&b<=y&&b+h>y)
+  box.hidden=!t
+  if(t){box.textContent=t[4]+(t[6]?' · '+t[6]:'')+'  ['+t[0]+', '+t[1]+']';box.style.left=Math.min(innerWidth-box.offsetWidth-8,e.clientX+12)+'px';box.style.top=Math.min(innerHeight-box.offsetHeight-8,e.clientY+14)+'px'}
+ }
+ canvas.onpointerleave=()=>el('hover').hidden=true;canvas.ondblclick=fit;return v
+}
+function deliveries(g){
+ el('measured').hidden=!g
+ el('measured').open=false
+ if(!g)return
+ let pct=n=>n==null?'—':(100*n).toFixed(1)+'%', rate=n=>n==null?'—':num(+n.toFixed(3))
+ let ok=g.passed
+ set('verdict','切向量化 · '+(ok?'实机通过':'实机未通过')+'　'+num(g.entities)+' / '+num(g.expected_entities)+' 个实体建成　·　展开查看各成品实收')
+ el('verdict').className=ok?'accent':'bad'
+ let rec=current.reference.measurement
+ let body=el('deliveries')
+ body.replaceChildren()
+ for(let t of g.targets){
+  let row=body.insertRow()
+  row.insertCell().textContent=t.name
+  row.insertCell().textContent=rate(t.expected_rate)
+  for(let x of [t.delivered_w1_rate,t.delivered_w2_rate,t.delivered_sustain_rate,t.worst]){
+   let c=row.insertCell()
+   if(x!=null&&x<(c.cellIndex===5?1:t.expected_rate)*g.min_ratio)c.className='bad'
+   c.textContent=c.cellIndex===5?pct(x):rate(x)
+  }
+  let published=rec.products.find(p=>p.product===t.name)
+  row.insertCell().textContent=rate(published.withdrawn/rec.window_s)
+ }
+ set('reference-timing','Factorithm 公开记录使用 '+rec.game+' 版，预热 '+num(rec.warmup_s)+' 秒后按目标取货 '+num(rec.window_s)+' 秒。按需取货量封顶于目标，无法用它推断满负荷极限。')
+ set('timing','切向量化保持出口畅通，预热 '+num(g.warmup)+' 秒，接着两个 '+num(g.window)+' 秒窗口，再持续收货 '+num(g.sustain)+' 秒。验收线 '+pct(g.min_ratio)+'。')
+ set('reason',g.failures.slice(0,3).join('　'))
+}
+function select(i){
+ i=(i+rows.length)%rows.length;el('case').selectedIndex=i
+ current=rows[i];let {title,reference:ref,our,before,targets,name}=current,L=layouts[name]
+ set('heading',title)
+ deliveries(our.game)
+ set('desc',Object.entries(targets).map(([t,r])=>t.replace('-science-pack','')+' × '+num(Math.round(r*6000)/100)+'/分').join('　'))
+ set('ref',info(ref))
+ let ports=our.ok?[our.physical_belts+' 条边界带'+(our.reliefs.length?'（含 '+our.reliefs.length+' 条泄压带）':''),our.pipes?our.pipes+' 个管口':''].filter(Boolean).join(' · '):''
+ set('our',our.ok?info(our)+'  ·  '+ports:our.error)
+ set('area',our.ok?num(our.area)+' 格':'未找到布局');set('ratio',our.ok?'为展示库的 '+(our.area/(ref.dimensions[0]*ref.dimensions[1])).toFixed(2)+' 倍':'')
+ let area=ref.dimensions[0]*ref.dimensions[1]
+ set('before',before===null?num(area)+' 格':before?num(before)+' 格':(our.ok?'新增可行解':'—'))
+ set('change',before===null?'展示库占地':!before?'原基线未生成蓝图':!our.ok?'原占地 · 本次未生成蓝图':before===our.area?'原占地 · 本次持平':'原占地 · 本次 '+(our.area<before?'减少 ':'增加 ')+(Math.abs(1-our.area/before)*100).toFixed(1)+'%')
+ set('scope','展示库 '+current.id+'  ·  规划组 '+name+'  ·  '+our.recipes+' 个配方  ·  参考设备品质 '+ref.quality.machines+(current.id==='fulgora-scrap'?'。展示库在厂内消纳副产物，切向量化需要持续接走多余物料。':'')+(our.reliefs?.length?'　泄压带也需接走 '+our.reliefs.join('、')+'。':''))
+ el('save').disabled=!our.ok
+ views=[make('a',ref,current.tiles),make('b',our,L?.tiles)];fit()
+}
+el('save').onclick=()=>{let a=document.createElement('a');a.download=current.name+'.bp.txt';a.href=URL.createObjectURL(new Blob([layouts[current.name].blueprint],{type:'text/plain'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+el('case').onchange=e=>select(e.target.selectedIndex);el('back').onclick=()=>select(el('case').selectedIndex-1);el('next').onclick=()=>select(el('case').selectedIndex+1)
+el('scale').onchange=fit;el('reset').onclick=fit;window.onresize=fit
+;(async()=>{
+ let data=Uint8Array.from(atob('__ENCODED__'),v=>v.charCodeAt(0)),stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'))
+ let doc=await new Response(stream).json();rows=doc.cases;layouts=doc.layouts
+ rows.forEach(({title},i)=>el('case').add(new Option((i+1)+'. '+title,i)))
+ select(Math.max(0,rows.findIndex(r=>r.id==='science-normal')))
+})().catch(e=>set('heading','无法读取蓝图 · '+e.message))
+</script></html>
