@@ -177,6 +177,7 @@ pnpm tauri build
 
 ## 文档导航
 
+- [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录可配置约束、优化目标、双指标帕累托前沿和求解器内部表示的设计方向。
 - [**AGENTS.md**](AGENTS.md)：仓库拓扑、核心领域抽象与关键不变量速查。
 - [**分层与核心/外壳不变量**](docs/shell-architecture.md)：Tauri / Headless 共用 `metatorio-shell` 的边界约束。
 - [**Runtime 并发与锁纪律**](docs/runtime-concurrency.md)：`Mutex<Runtime>` 锁边界、快照与异步作业调度。
