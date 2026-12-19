@@ -23,6 +23,7 @@ mod cluster;
 mod floor;
 mod local;
 mod network;
+mod online;
 mod perimeter;
 mod renewal;
 mod retune;
@@ -180,6 +181,7 @@ impl Service {
 
 #[derive(Default, Clone)]
 struct Links {
+    online: bool,
     fit_beacons: bool,
     sorted: bool,
     wires: Vec<[u32; 4]>,
@@ -1493,8 +1495,14 @@ fn layout(
         if links.service == Some(Service::Paired) && links.opposite > 0 {
             towers::share_tracks(&blocks, &mut links);
         }
-        levels = banks::compact(&blocks, &mut links, spaced);
-        if links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1 {
+        if links.online {
+            online::prepare(&blocks, &mut links);
+        } else {
+            levels = banks::compact(&blocks, &mut links, spaced);
+        }
+        if !links.online
+            && (links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1)
+        {
             for e in links.edges.values_mut() {
                 e.near = e.imports > 0.;
                 e.y += 2;
@@ -1858,10 +1866,10 @@ fn layout(
             let Some((first, last)) = row.machine_rows else {
                 continue;
             };
-            // Compact links are short. A reader only sees up to the
-            // next splitter. Limit stock to 30 seconds, keeping room
-            // for a batch even when the solved rate is very low.
-            let limit = limit.min(((b.item_outputs[0].1 * 30.).ceil() as u32).max(16));
+            // The output meters on this face monitor the same segment.
+            // Size their common cutoff from the furthest unloading hand.
+            let begin = a.report.metered_inputs.len();
+            let mut cutoff = 0;
             for y in first..=last {
                 if let Some(arm) = a.grid.entity_at(row.x_end + 1, y)
                     && arm.direction == Some(West.as_u8())
@@ -1869,6 +1877,14 @@ fn layout(
                     && let Some(tile) = a.grid.entity_at(row.x_end + 1 + reach, y)
                     && tile.name == s.belt_name
                 {
+                    let stock = crate::layout::freshness::output_buffer(
+                        &a.grid,
+                        parts.options,
+                        (row.x_end + 1 + reach, y),
+                        b.item_outputs[0].1,
+                        limit,
+                    );
+                    cutoff = cutoff.max(stock);
                     a.report.metered_inputs.push(MeteredFeed {
                         terminal: false,
                         item: item.into(),
@@ -1876,9 +1892,12 @@ fn layout(
                         readers: vec![tile.entity_number],
                         output_arm: Some(arm.name.clone()),
                         outlet: None,
-                        limit,
+                        limit: stock,
                     });
                 }
+            }
+            for meter in &mut a.report.metered_inputs[begin..] {
+                meter.limit = cutoff;
             }
         }
     }

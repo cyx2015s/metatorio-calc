@@ -130,6 +130,90 @@ pub(crate) fn shared_input_buffer<'a>(
     })
 }
 
+/// Count the occupied and buried tiles seen from an unloading arm up to
+/// the next splitter or side-loading junction. A turn with a single
+/// incoming belt belongs to the same line. Never follow a cycle twice.
+fn delivery_span(
+    grid: &super::GridBuilder,
+    spec: &crate::BeltSpec,
+    start: crate::topology::Tile,
+) -> u32 {
+    use crate::belt_routing::BeltPort;
+    use crate::schema::Direction::*;
+    use crate::topology::{step, underground_partner};
+    let at = |(x, y)| grid.entity_at(x, y);
+    let mut seen = std::collections::HashSet::new();
+    let mut tile = start;
+    let mut span = 0;
+    while let Some(belt) = at(tile)
+        && let Some(kind) = BeltPort::from_entity(belt, spec)
+        && kind != BeltPort::Splitter
+        && seen.insert(belt.entity_number)
+    {
+        span += 1;
+        let d = dir(belt);
+        if kind == BeltPort::UndergroundInput {
+            let Some(exit) = underground_partner(belt, tile, spec.max_underground_span(), at)
+            else {
+                break;
+            };
+            let next = (
+                exit.position.x.floor() as i32,
+                exit.position.y.floor() as i32,
+            );
+            span += next.0.abs_diff(tile.0) + next.1.abs_diff(tile.1) - 1;
+            tile = next;
+            continue;
+        }
+        tile = step(tile, d, 1);
+        let Some(dest) = at(tile) else { break };
+        let Some(next) = BeltPort::from_entity(dest, spec) else {
+            break;
+        };
+        if next == BeltPort::Splitter || !kind.connects_to(d, next, dir(dest)) {
+            break;
+        }
+        if [North, East, South, West].into_iter().any(|other| {
+            other != d
+                && at(step(tile, other, -1)).is_some_and(|e| {
+                    dir(e) == other
+                        && BeltPort::from_entity(e, spec)
+                            .is_some_and(|source| source.connects_to(other, next, dir(dest)))
+                })
+        }) {
+            break;
+        }
+    }
+    span
+}
+
+/// The sensor sums items *in transit*. A fixed stock ceiling below
+/// rate × transit time turns this safety valve into a rate limiter.
+/// Keep the compact line budget when a single batch is already enough.
+pub(crate) fn output_buffer(
+    grid: &super::GridBuilder,
+    options: &LayoutOptions,
+    reader: crate::topology::Tile,
+    rate: f64,
+    limit: u32,
+) -> u32 {
+    let spec = options.effective_belt_spec();
+    let span = delivery_span(grid, &spec, reader);
+    let transit = travel_seconds(span, &spec, options);
+    let short = limit.min(((rate * 30.).ceil() as u32).max(16));
+    // Allow two tiles for unloading bursts; a single full hand can
+    // arrive on the same tick that the far end takes its first item.
+    let inflight = (rate * transit).ceil() as u32;
+    let burst = 16u32.saturating_mul(options.belt_stack_size.max(1));
+    short
+        .max(inflight.saturating_add(burst.min(short / 2)))
+        .min(i32::MAX as u32)
+}
+
+fn travel_seconds(length: u32, spec: &crate::BeltSpec, options: &LayoutOptions) -> f64 {
+    f64::from(length) * 8. * f64::from(options.belt_stack_size.max(1)) / spec.items_per_sec
+}
+
 fn arm_condition(item: &str, limit: u32) -> serde_json::Value {
     serde_json::json!({
         "circuit_enabled": true,
@@ -267,8 +351,7 @@ pub(crate) fn limit_inputs(
         // Two travel times at planned consumption cover replenishment
         // and detours through the branch router. At least 30 seconds of
         // demand accommodates short lanes and batch crafting.
-        let seconds =
-            f64::from(length) * 8. * f64::from(options.belt_stack_size.max(1)) / spec.items_per_sec;
+        let seconds = travel_seconds(length as u32, &spec, options);
         let travel = (2. * seconds).max(30.) * lane.rate + 2.;
         let limit = travel.max(allowance(key, lane.rate, 30. * lane.rate + 1.));
         let (dx, dy) = lane.travel().delta();
@@ -432,6 +515,51 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stock_covers_tunnels_but_stops_at_the_first_junction() {
+        use crate::schema::Direction::*;
+        let o = LayoutOptions::default();
+        let s = o.effective_belt_spec();
+        let mut g = crate::layout::GridBuilder::new();
+        g.place_belt_spec(&s, 0, 0, East).unwrap();
+        g.place_underground_spec(&s, 1, 0, East, "input").unwrap();
+        g.place_underground_spec(&s, 5, 0, East, "output").unwrap();
+        // A different belt crossing the tunnel cannot cut the reading.
+        g.place_belt_spec(&s, 3, 0, North).unwrap();
+        g.place_belt_spec(&s, 6, 0, South).unwrap();
+        g.place_belt_spec(&s, 6, 1, South).unwrap();
+        g.place_belt_spec(&s, 6, 2, South).unwrap();
+        assert_eq!(delivery_span(&g, &s, (0, 0)), 9);
+        g.place_belt_spec(&s, 5, 1, East).unwrap();
+        assert_eq!(delivery_span(&g, &s, (0, 0)), 7);
+        g.place_rect(&s.splitter_name, 6, 3, 2, 1, Some(South), |_| {})
+            .unwrap();
+        assert_eq!(delivery_span(&g, &s, (6, 2)), 1);
+        assert_eq!(output_buffer(&g, &o, (0, 0), 2., 120), 60);
+    }
+
+    #[test]
+    fn a_slow_long_belt_can_carry_more_than_thirty_seconds_of_work() {
+        use crate::schema::Direction::East;
+        let o = LayoutOptions {
+            belt_tier: super::super::BeltTier::Turbo,
+            ..Default::default()
+        };
+        let s = o.effective_belt_spec();
+        let mut g = super::super::GridBuilder::new();
+        for x in 0..253 {
+            g.place_belt_spec(&s, x, 0, East).unwrap();
+        }
+        let v = output_buffer(&g, &o, (0, 0), 23.75, 1426);
+        assert_eq!(v, 818);
+        assert_eq!(output_buffer(&g, &o, (200, 0), 23.75, 1426), 713);
+        let stacked = LayoutOptions {
+            belt_stack_size: 4,
+            ..o
+        };
+        assert_eq!(output_buffer(&g, &stacked, (0, 0), 23.75, 1426), v + 48);
+    }
+
     #[test]
     fn a_refill_hand_reads_its_own_drop_even_if_the_belt_continues() {
         use crate::schema::{BlueprintEntity, Direction};

@@ -54,13 +54,30 @@ pub(super) fn partition(
         2
     });
     let rows = (36 / pitch).max(1) as usize;
+    // The straight arm fills the far lane. The other two arms feed
+    // the near lane via side loads. Cost the busier side at its actual
+    // share, not half of the recipe's total production.
+    let peak = sorter.as_ref().map_or(out, peak_lane);
     let pieces = n
         .div_ceil(rows)
-        .max(((out * fraction - EPS) / (0.49 * parts.speed)).ceil() as usize);
+        .max(((peak * fraction - EPS) / (0.49 * parts.speed)).ceil() as usize);
     if pieces > super::super::MAX_BANKS {
         return Err(format!("{} 需要 {pieces} 条混合收集带", b.recipe));
     }
     Ok((n, pieces))
+}
+
+fn both_lanes(s: &Sorter<'_>) -> bool {
+    s.buffer.is_some() && s.loads.len() > 1
+}
+
+fn peak_lane(s: &Sorter<'_>) -> f64 {
+    let total = s.loads.iter().sum::<f64>();
+    if both_lanes(s) {
+        s.loads[0].max(total - s.loads[0])
+    } else {
+        total
+    }
 }
 
 fn hands(
@@ -73,18 +90,20 @@ fn hands(
     y: i32,
 ) -> Result<()> {
     for i in 0..s.loads.len() {
-        // Each delivery runs east into the same side of a straight
-        // vertical belt. One tile after the last junction keeps it straight.
+        // For a buffered split, place the collector directly under
+        // the east arm. The upper and lower arms keep their short
+        // feeder belts. Move the third filter bias across the collector.
         let (ax, ay, dir, bx, by) = if s.buffer.is_none() {
             (x, y, West, x, y + 1)
         } else {
             let (sx, sy, dir, bx, by) = match i {
                 0 => (x + 1, y, West, x + 1, y - 1),
                 1 => (x, y - 1, South, x + 1, y + 1),
-                _ => (x, y + 1, North, x + 2, y + 1),
+                _ => (x, y + 1, North, x + 3, y + 1),
             };
             let row = 2 * sy - y;
-            for col in (2 * sx - x)..=x + 2 {
+            let collector = x + 3 - i32::from(both_lanes(s));
+            for col in (2 * sx - x)..collector {
                 belt(&mut a.grid, spec, col, row, East)?;
             }
             (sx, sy, dir, bx, by)
@@ -170,9 +189,10 @@ pub(super) fn place(
         }
     }
     let chute = x + w;
+    let dual = sorter.as_ref().is_some_and(both_lanes);
     let col = chute
         + if buffer.is_some() {
-            3
+            3 - i32::from(dual)
         } else {
             i32::from(sorter.is_some())
         };
@@ -210,7 +230,7 @@ pub(super) fn place(
     }
     links.supply(a, &spec, block, input, x - 2, bottom)?;
     let feed = bottom - h + 1 + dy + if buffer.is_some() { 3 } else { 0 };
-    collect_by(&mut a.grid, &spec, links, (col, feed), b, false, |key| {
+    collect_by(&mut a.grid, &spec, links, (col, feed), b, dual, |key| {
         block.lane(key)
     })?;
     record(a, b, x, top, bottom);
@@ -297,10 +317,18 @@ pub(super) fn search(
             folded.1.contour = Some(banks::TrackOrder::Height);
             folded.1.service = Some(Service::Paired);
             let reach = parts.options.pole_wire_reach.floor().clamp(4., 64.) as i32;
-            let gap = parts.options.effective_belt_spec().max_underground_gap;
-            // First try a narrow channel with an extra row across it. A
-            // one-sided contour can still win with tall collector banks.
-            for room in [reach + gap, 2 * reach, 0] {
+            // Allow a pole gap or a whole service interval beside the
+            // opposite bank. Keep a one-sided layout for tall collectors.
+            let extra = 2 * parts.options.pole_size().1;
+            let interval = Service::Paired.interval(parts);
+            let mut rooms = vec![reach + extra, reach + interval, 2 * reach];
+            if s.0.len() < 24 {
+                rooms.push((reach - extra).max(1));
+                rooms.push(reach);
+            }
+            rooms.sort_unstable();
+            rooms.dedup();
+            for room in rooms.into_iter().chain([0]) {
                 folded.1.opposite = room;
                 consider(layout(base, parts, 0, minimum, true, None, &folded));
             }

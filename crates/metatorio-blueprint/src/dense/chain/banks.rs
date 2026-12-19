@@ -382,6 +382,14 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
         )
     });
     let mut done: Vec<(usize, usize, i32, Vec<usize>, bool)> = vec![];
+    // At the boundary a pair occupies exactly three rows. The two
+    // outside turns face the centre. Parallel collectors on a folded
+    // sorting floor can start the next pair immediately after them.
+    let pair_pitch = if links.sorted && links.opposite > 0 {
+        3
+    } else {
+        4
+    };
     let mut row = 0;
     for (single, _, k, from, to, contact, fork) in intervals {
         let mut y = row;
@@ -408,10 +416,14 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
             // external outlet cannot run straight through that merge.
             let outlet = links.edges[&k].exports.is_some();
             y = (if packed { 0 } else { row }..)
-                .find(|&pos| !(used.contains(&pos) || outlet && pos < row && pos % 4 == 1))
+                .find(|&pos| !(used.contains(&pos) || outlet && pos < row && pos % pair_pitch == 1))
                 .unwrap();
         } else {
-            row += 2;
+            row += if row % pair_pitch == 0 {
+                2
+            } else {
+                pair_pitch - 2
+            };
         }
         let edge = links.edges.get_mut(&k).unwrap();
         edge.y = y;

@@ -86,6 +86,13 @@ pub(super) fn search(
         draft.1.opposite = room.max(1);
         consider(layout(&data.plan, parts, 0, minimum, true, None, &draft));
     }
+    // Try one shallow layout without preassigned rows. The sorting
+    // floor still depends on the fixed pitch of its output collectors.
+    if !draft.1.sorted {
+        draft.1.online = true;
+        draft.1.opposite = reach;
+        consider(layout(&data.plan, parts, 0, minimum, true, None, &draft));
+    }
 }
 
 pub(super) fn pack(
@@ -108,7 +115,13 @@ pub(super) fn pack(
     let span = belt.max_underground_gap;
     let priority = priority_tracks(blocks, links);
     for e in links.edges.values_mut() {
-        e.y += room;
+        if links.online && e.track == Track::NorthIn {
+            // A direct inlet is always served from the lower bank. Keep
+            // its true coordinate for ordering multi-ingredient turns.
+            e.y = 0;
+        } else {
+            e.y += room;
+        }
     }
     for (i, block) in blocks.iter().enumerate() {
         if skip {
@@ -128,9 +141,23 @@ pub(super) fn pack(
         }
         let mut fresh = false;
         let mut tracks = vec![];
+        if links.online {
+            let ports = std::iter::once(block)
+                .chain(peer)
+                .flat_map(|b| online::ports(b, links))
+                .collect::<BTreeSet<_>>();
+            let north =
+                front[1] < front[0] && !ports.iter().any(|k| links.edges[k].from == Some(0));
+            online::bind(links, &ports, &ends, front[usize::from(north)])?;
+            level = 3;
+        }
         for c in std::iter::once(block).chain(peer) {
             for (key, _) in c.branch.item_inputs.iter().chain(&c.branch.item_outputs) {
                 let e = links.index(key, c.lane(key));
+                if links.online && e.track == Track::NorthIn {
+                    fresh = true;
+                    continue;
+                }
                 let y = (if links.reflected { axis - e.y } else { e.y }) - room;
                 if !(0..depth).contains(&y) {
                     return Err(format!("{key} 的带道超出接驳区"));
@@ -164,10 +191,26 @@ pub(super) fn pack(
                 reflect(a, links, axis);
             }
             let top = room + if above { depth - 1 } else { level };
+            let mut compact = top;
+            let mut safe = top;
+            if links.online && !above {
+                let active = links
+                    .edges
+                    .values()
+                    .filter(|e| e.from.is_some_and(|x| x > 0))
+                    .map(|e| e.y + 2);
+                safe = active.max().unwrap_or(top).max(top);
+                // Probe a partial overlap first. If a live route cannot
+                // tunnel under this cell, retry clear of all live heads.
+                compact = (safe - span / 2).max(top);
+            }
             let x = front[usize::from(above)].max(earliest) + margin;
             // Move past a nearby fork or the opposing bank's last corner.
             let beyond = front[usize::from(!above)] + margin + if above { 0 } else { 2 };
-            for col in (x..x + 8).chain((beyond >= x + 8).then_some(beyond)) {
+            let columns = (x..x + 8).chain((beyond >= x + 8).then_some(beyond));
+            for (col, top) in columns.flat_map(|col| {
+                std::iter::once((col, compact)).chain((compact != safe).then_some((col, safe)))
+            }) {
                 let mark = a.grid.placement_mark();
                 let m = a.machines.len();
                 let n = a.plan.branches.len();
