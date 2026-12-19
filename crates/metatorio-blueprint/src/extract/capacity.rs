@@ -244,9 +244,10 @@ mod tests {
         let ports = [a, b];
         let p = Exposure::new(&bare, &ports, &ctx, &field("boost")).unwrap();
         assert!((p.ratios[3].unwrap() - 2.8).abs() < 1e-6);
-        let mut restricted = p.clone();
+        let original = p.curve();
+        let mut restricted = p;
         restricted.limit_receivers(1);
-        assert_eq!(restricted.ratios[..2], p.ratios[..2]);
+        assert_eq!(restricted.ratios[..2], original.ratios[..2]);
         assert!(restricted.curve().ratios[2..].iter().all(Option::is_none));
         assert!(Exposure::new(&bare, &ports, &ctx, &field("yield")).is_none());
     }
