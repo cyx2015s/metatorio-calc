@@ -138,7 +138,7 @@
 
 {#if newProjectOpen}
   <div class="backdrop" role="button" tabindex="0" {...newProjectBackdrop}>
-    <div class="mini-modal">
+    <div class="mini-modal" data-guide="create">
       <div class="mini-title">新建项目</div>
       <input
         use:autoSelect

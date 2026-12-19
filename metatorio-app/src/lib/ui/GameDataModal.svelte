@@ -135,7 +135,7 @@
       </header>
 
       <div class="data-actions">
-        <button class="btn primary" onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据…</button>
+        <button data-guide="load" class="btn primary" onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据…</button>
         <!-- <button
           class="btn"
           title="载入应用内置的示例数据（若当前构建包含）"
@@ -312,7 +312,7 @@
       <div class="mini-title">加载游戏数据</div>
       <div class="path-field">
         <div class="path-label">游戏可执行文件（必选）</div>
-        <div class="path-row">
+        <div class="path-row" data-guide={!gameExePath.trim() ? "path" : undefined}>
           <input
             bind:value={gameExePath}
             placeholder="游戏可执行文件路径"
@@ -345,7 +345,7 @@
       {/if}
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (loadGameOpen = false)}>取消</button>
-        <button class="btn primary" onclick={submitLoadGame} disabled={runtime.contextBusy}>
+        <button class="btn primary" data-guide="submit" onclick={submitLoadGame} disabled={runtime.contextBusy}>
           {runtime.contextBusy ? "加载中…" : "加载"}
         </button>
       </div>

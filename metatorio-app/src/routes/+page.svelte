@@ -23,6 +23,7 @@
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
   import AutoPlanProgress from "$lib/ui/AutoPlanProgress.svelte";
+  import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import AppTopBar from "$lib/ui/AppTopBar.svelte";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
   import FactoryExternalInputsPanel from "$lib/ui/FactoryExternalInputsPanel.svelte";
@@ -126,12 +127,29 @@
   let dragStartX = 0;
   let dragStartWidth = 0;
 
+  const guideKey = "metatorio.firstRunGuide";
+  let guiding = $state(false);
+  let replay = $state(false);
+
+  function setGuide(active: boolean) {
+    guiding = active;
+    try { localStorage.setItem(guideKey, active ? "active" : "done"); } catch { /* 仅本次有效 */ }
+  }
+
+  async function initialize() {
+    await runtime.init();
+    let status = null;
+    try { status = localStorage.getItem(guideKey); } catch { /* 依据工作区判断 */ }
+    if (status === null) setGuide(!runtime.contexts.length && !runtime.document?.projects.length);
+    else guiding = status === "active";
+  }
+
   onMount(() => {
     leftWidth = loadStoredRailWidth(LEFT_WIDTH_KEY, LEFT_RAIL_DEFAULT);
     rightWidth = loadStoredRailWidth(RIGHT_WIDTH_KEY, RIGHT_RAIL_DEFAULT);
     runtime.initTheme();
     runtime.initFonts();
-    runtime.init().catch(() => {});
+    initialize().catch(() => {});
     runtime.clearCatalogCache();
   });
 
@@ -1079,6 +1097,7 @@
     {factory}
     {projectContext}
     {projectUnsaved}
+    onGuide={() => { replay = true; setGuide(true); }}
     {leftCollapsed}
     {rightCollapsed}
     onOpenData={() => (dataOpen = true)}
@@ -1335,8 +1354,13 @@
           <div class="toolbar-group">
             <button
               class="btn primary"
+              data-guide="plan"
               title="自动规划：按规划偏好的枚举列表生成候选机制 → 选优 → 回写机制列表。总是按严格供给求解，并在完成后自动开启严格供给"
-              onclick={() => (universe ? autoPlanUniverse() : runtime.autoPlan().catch(() => {}))}
+              onclick={() => {
+                if (guiding) setGuide(false);
+                if (universe) autoPlanUniverse();
+                else runtime.autoPlan().catch(() => {});
+              }}
               disabled={universeBusy || runtime.autoPlanning || !factory}
             >
               {universeBusy || runtime.autoPlanning ? "规划中…" : "自动规划"}
@@ -1669,6 +1693,22 @@
     </aside>
   </main>
 </div>
+
+{#if guiding}
+  <FirstRunGuide
+    {replay}
+    hasData={!!runtime.activeContext}
+    hasFactory={!!factory}
+    dataDialog={dataOpen || loadGameOpen}
+    projectDialog={newProjectOpen}
+    paused={hasOpenModal() && !dataOpen && !loadGameOpen && !newProjectOpen}
+    showFactory={() => {
+      leftCollapsed = false;
+      leftTab = "factory";
+    }}
+    finish={() => setGuide(false)}
+  />
+{/if}
 
 <GameDataModal
   bind:dataOpen
@@ -2237,7 +2277,9 @@
     .workspace.left-collapsed:not(.right-collapsed),
     .workspace.right-collapsed:not(.left-collapsed),
     .workspace.left-collapsed.right-collapsed {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      /* 放大后单列排列，避免三块面板平分剩余高度而挤掉目标编辑区。 */
+      grid-auto-rows: minmax(min(300px, 70vh), 1fr);
       overflow-y: auto;
     }
     .rail-resizer {

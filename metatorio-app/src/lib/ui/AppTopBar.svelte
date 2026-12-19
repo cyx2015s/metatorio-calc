@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getVersion } from "@tauri-apps/api/app";
   import { check as updaterCheck } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
@@ -22,6 +23,7 @@
     projectUnsaved = false,
     leftCollapsed = false,
     rightCollapsed = false,
+    onGuide,
     onOpenData,
     onOpenLoadGame,
     onOpenFontSettings,
@@ -46,6 +48,7 @@
     projectUnsaved?: boolean;
     leftCollapsed?: boolean;
     rightCollapsed?: boolean;
+    onGuide: () => void;
     onOpenData: () => void;
     onOpenLoadGame: () => void;
     onOpenFontSettings: () => void;
@@ -77,7 +80,27 @@
     runtime.theme === "system" ? "跟随系统" : runtime.theme === "light" ? "亮色" : "深色",
   );
 
+  const zoomKey = "metatorio.uiZoom";
+  const zoomLevels = [75, 80, 90, 100, 110, 125, 140, 150];
+  let zoom = $state(100);
+  let zoomBusy = $state(false);
+
+  async function setZoom(percent: number) {
+    if (zoomBusy || !zoomLevels.includes(percent) || percent === zoom) return;
+    zoomBusy = true;
+    try {
+      await getCurrentWebview().setZoom(percent / 100);
+      zoom = percent;
+      try { localStorage.setItem(zoomKey, String(percent)); } catch { /* 仅本次有效 */ }
+    } catch {
+      onShowNotice("无法调整界面缩放，请检查 WebView 是否支持缩放。");
+    } finally {
+      zoomBusy = false;
+    }
+  }
+
   onMount(() => {
+    try { void setZoom(Number(localStorage.getItem(zoomKey))); } catch { /* 使用默认值 */ }
     getVersion().then((v) => (appVersion = v)).catch(() => {});
   });
 
@@ -133,7 +156,7 @@
   <!-- 项目：切换 / 新建 / 导入 / 保存 / 关闭都收进一个菜单 -->
   <div class="menu-wrap">
     <button
-      class="project-trigger"
+      class="project-trigger" data-guide="project"
       aria-expanded={projectMenuOpen}
       title={project
         ? `当前项目：${project.name}${projectUnsaved ? "（有未保存更改）" : ""} · 点击切换或管理项目`
@@ -172,7 +195,7 @@
           <div class="menu-empty">还没有项目</div>
         {/each}
         <div class="menu-sep"></div>
-        <button onclick={() => { projectMenuOpen = false; onNewProject(); }}>新建项目…</button>
+        <button data-guide="new" onclick={() => { projectMenuOpen = false; onNewProject(); }}>新建项目…</button>
         <button
           disabled={runtime.busy}
           onclick={() => { projectMenuOpen = false; runtime.openProject().catch(() => {}); }}
@@ -353,7 +376,7 @@
 
   <!-- 数据状态：点击打开游戏数据/上下文管理 -->
   <button
-    class="status-pill"
+    class="status-pill" data-guide="data"
     class:busy={runtime.contextBusy}
     title={projectContext
       ? `游戏数据：${projectContext.name}（${contextSummary(projectContext)}）\n点击管理数据上下文`
@@ -394,7 +417,7 @@
       class="icon-btn"
       aria-label="应用菜单"
       aria-expanded={appMenuOpen}
-      title="应用菜单：外观、字体、加载数据、检查更新、版本"
+      title="应用菜单：外观、缩放、字体、加载数据、新手引导、检查更新、版本"
       onclick={() => {
         appMenuOpen = !appMenuOpen;
         projectMenuOpen = false;
@@ -423,12 +446,23 @@
             onclick={() => runtime.setTheme("dark")}
           >深色</button>
         </div>
+        <div class="menu-label">界面缩放</div>
+        <div class="theme-switch" role="group" aria-label="界面缩放">
+          <button aria-label="缩小界面" disabled={zoomBusy || zoom === zoomLevels[0]}
+            onclick={() => setZoom(zoomLevels[zoomLevels.indexOf(zoom) - 1])}>−</button>
+          <button title="恢复到 100%" disabled={zoomBusy} onclick={() => setZoom(100)}>{zoom}%</button>
+          <button aria-label="放大界面" disabled={zoomBusy || zoom === zoomLevels.at(-1)}
+            onclick={() => setZoom(zoomLevels[zoomLevels.indexOf(zoom) + 1])}>＋</button>
+        </div>
         <button
           title="分别选择界面字体与代码字体，设置只保存在本机"
           onclick={() => { appMenuOpen = false; onOpenFontSettings(); }}
         >字体设置…</button>
         <div class="menu-sep"></div>
         <button onclick={() => { appMenuOpen = false; onOpenLoadGame(); }}>加载游戏数据…</button>
+        <button
+          onclick={() => { closeMenus(); onGuide(); }}
+        >新手引导</button>
         <button disabled={updating} onclick={() => { appMenuOpen = false; checkForUpdate(); }}>
           {updating ? "正在检查更新…" : "检查更新…"}
         </button>
@@ -1007,16 +1041,14 @@
 
   @media (max-width: 1120px) {
     .trigger-label,
-    .bar-label,
-    .status-action {
+    .bar-label {
       display: none;
     }
     .project-trigger {
       max-width: 160px;
     }
-    .status-text {
-      max-width: 96px;
-    }
+    .status-text { display: none; }
+    .status-action { border: 0; padding: 0; font-size: 11px; }
   }
 
   @media (max-width: 920px) {
@@ -1035,8 +1067,11 @@
     .status-pill {
       padding: 0 8px;
     }
-    .status-text {
-      max-width: 68px;
-    }
+
+  }
+  @media (max-width: 700px) {
+    .brand, .palette-btn { display: none; }
+    .project-trigger { max-width: 92px; }
+    .appbar { gap: 4px; padding: 0 6px; }
   }
 </style>

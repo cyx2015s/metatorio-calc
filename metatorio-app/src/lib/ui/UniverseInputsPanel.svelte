@@ -53,7 +53,7 @@
     try{for(const flow of ['Electricity','Heat'] as DualVar[]){const old=snapshot.find(i=>key(i.flow)===key({location,flow}));await send(old?{'set-external-input-penalty':{input:old.id,penalty:0}}:{'add-external-input':{flow:{location,flow},penalty:0}});}}finally{delete pending[token];}
   }
 </script>
-<section class="inputs-panel" aria-label="外部输入">
+<section class="inputs-panel" aria-label="外部输入" data-guide="inputs">
   <button class="title panel-toggle" aria-expanded={open} onclick={()=>open=!open}>
     <span class="toggle-label">
       <span class="chev">{open?'▾':'▸'}</span>
@@ -61,7 +61,7 @@
     </span>
   </button>
   {#if open}
-    <div class="shortcuts"><button class="btn" onclick={()=>freeEnergy().catch(()=>{})} disabled={hasFreeEnergy||!!pending[`energy:${project}:${universe.id}`]}>+ 免费电力与热量</button><LocationPicker value={runtime.universeAddLocation} label="外部输入默认地点" onChange={location=>runtime.universeAddLocation=location}/></div>
+    <div class="shortcuts"><button data-guide="energy" class="btn" onclick={()=>freeEnergy().catch(()=>{})} disabled={hasFreeEnergy||!!pending[`energy:${project}:${universe.id}`]}>+ 免费电力与热量</button><LocationPicker value={runtime.universeAddLocation} label="外部输入默认地点" onChange={location=>runtime.universeAddLocation=location}/></div>
     {#if dragInputs.length > 0}
       <div class="list-head" aria-hidden="true">
         <span>外部来源</span>
@@ -99,7 +99,7 @@
         </span>
       </div>
     {/each}
-    <button class="btn block" onclick={()=>choose()}>+ 添加外部输入</button>
+    <button data-guide="custom" class="btn block" onclick={()=>choose()}>+ 添加外部输入</button>
   {/if}
 </section>
 <style>

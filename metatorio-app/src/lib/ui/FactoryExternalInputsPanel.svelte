@@ -168,7 +168,7 @@
   }
 </script>
 
-<section class="panel" aria-label="外部输入">
+<section class="panel" aria-label="外部输入" data-guide="inputs">
   <button
     class="title panel-toggle"
     aria-expanded={open}
@@ -182,8 +182,7 @@
   {#if open}
     <div class="external-shortcuts">
       <button
-        class="btn"
-        onclick={() => addFreeEnergy().catch(() => {})}
+        data-guide="energy" class="btn" onclick={() => addFreeEnergy().catch(() => {})}
         disabled={addingFreeEnergy || hasFreeEnergy || !runtime.activeContext}
         title={hasFreeEnergy
           ? "电力和热量已配置为零成本外部输入"
@@ -344,7 +343,7 @@
       </div>
     {/if}
     <button
-      class="btn block"
+      data-guide="custom" class="btn block"
       onclick={() => editExternalInput()}
       disabled={!runtime.activeContext}
     >+ 添加外部输入</button>

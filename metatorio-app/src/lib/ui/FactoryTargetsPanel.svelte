@@ -276,7 +276,7 @@
       (target,position) => send({target:{reorder:{target,position}}},{'reorder-target':{target,position}}));
   }
 </script>
-<section class="panel targets-panel">
+<section class="panel targets-panel" data-guide="targets">
   <button class="title panel-toggle" aria-expanded={targetsOpen} onclick={() => targetsOpen=!targetsOpen}>
     <span class="toggle-label">
       <span class="chev">{targetsOpen?'▾':'▸'}</span>
