@@ -137,6 +137,25 @@ def job(name, source, ref, data):
     }
 
 
+def match_logistics(spec, ref, source, data):
+    """Read equipment only. No positions, ratios or recipe decisions are imported."""
+    grades = {}
+    for entity in decode(ref["blueprint"])["entities"]:
+        name = entity["name"]
+        if name == spec["pole"] or (name in data["inserter"]
+                                    and data["inserter"][name]["energy_source"]["type"] == "electric"):
+            grades.setdefault(name, set()).add(entity.get("quality", "normal"))
+    if "bulk-inserter" in grades:
+        spec["inserter"] = "bulk-inserter"
+    for part, declared in (("inserter", ref["quality"].get("inserters", "normal")),
+                           ("pole", source.get("power", {}).get("quality", "normal"))):
+        names = [k for k in grades if k in data["inserter"]] if part == "inserter" else [spec["pole"]]
+        check(names and all(grades.get(k) == {declared} for k in names),
+              f"{part}: missing, mixed or unexpected quality in published equipment")
+        if declared != "normal":
+            spec[part + "_quality"] = declared
+
+
 def reference(args, key, checksum):
     path = args.gallery / f"{key}.json"
     if not path.exists() and args.fetch:
@@ -163,6 +182,8 @@ def prepare(args, data, sizes):
         ref = reference(args, key, registry[key])
         source = read(args.source / "examples" / f"{key}.json")
         spec = job(key, source, ref, data)
+        if args.match_logistics:
+            match_logistics(spec, ref, source, data)
         # Width caps, construction and obstacles are reference-side metadata.
         # Do not count duplicate translated requests as independent successes.
         spec["auto_plan"]["demands"][0]["id"] = "_"
@@ -185,6 +206,7 @@ def prepare(args, data, sizes):
             "dimensions": dimensions(tiles), "machines": metrics["machines"],
             "beacons": metrics["beacons"], "constraints": source.get("constraints", {}),
             "belts": ref["belts"], "quality": ref["quality"], "objective": source.get("objective"),
+            "logistics": {p: spec[p] for p in ("inserter", "pole", "pole_quality", "inserter_quality") if p in spec},
         }
     for name, spec in inputs.items():
         write(args.out / "matrices" / f"{name}.json", spec)
@@ -285,6 +307,7 @@ def write_viewer(args, rows, sizes):
         table.append({
             "id": key, "name": name, "title": ref["title"],
             "targets": current["planner"]["targets_per_sec"],
+            "logistics": ref["logistics"],
             "our": {k: v for k, v in current.items() if k != "planner"},
             "before": old.get("area", 0) if args.baseline else None,
             "reference": {k: ref[k] for k in ("machines", "beacons", "dimensions", "quality", "measurement")},
@@ -307,6 +330,8 @@ def main():
     parser.add_argument("--baseline", type=Path, help="previous --out directory, same planning conditions")
     parser.add_argument("--force", action="store_true", help="replace reports in this directory")
     parser.add_argument("--report-only", action="store_true")
+    parser.add_argument("--match-logistics", action="store_true",
+                        help="use the reference electric inserter and pole grades, prefer bulk arms where present")
     parser.add_argument("--factorio-exe", type=Path, help="also measure in the isolated game verifier")
     parser.add_argument("--warmup-ticks", type=int, default=115200)
     parser.add_argument("--window-ticks", type=int, default=7200)
