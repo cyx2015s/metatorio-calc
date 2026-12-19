@@ -561,6 +561,54 @@ impl GridBuilder {
         }
     }
 
+    /// Stamp a disjoint production group before pipes, power and wires.
+    /// All entity references in the group are offset by the same amount.
+    pub(crate) fn stamp(&mut self, group: &Self, dx: i32, dy: i32) -> Result<u32, LayoutError> {
+        debug_assert!(group.poles.is_empty());
+        let offset = self.next_id - 1;
+        for (&(x, y), &i) in &group.occupied {
+            let tile = (x + dx, y + dy);
+            if let Some(&existing_entity) = self.occupied.get(&tile) {
+                return Err(LayoutError::TileCollision {
+                    tile,
+                    existing_entity,
+                    new_entity_name: group.entities[i as usize - 1].name.clone(),
+                });
+            }
+            if self.unused_outlets.contains(&tile) {
+                return Err(LayoutError::OccupiedSplitterOutlet {
+                    x: tile.0,
+                    y: tile.1,
+                });
+            }
+        }
+        for &(x, y) in &group.unused_outlets {
+            if self.occupied.contains_key(&(x + dx, y + dy)) {
+                return Err(LayoutError::OccupiedSplitterOutlet {
+                    x: x + dx,
+                    y: y + dy,
+                });
+            }
+        }
+        self.entities
+            .extend(group.entities.iter().cloned().map(|mut e| {
+                e.entity_number += offset;
+                e.position.x += dx as f64;
+                e.position.y += dy as f64;
+                e
+            }));
+        self.occupied.extend(
+            group
+                .occupied
+                .iter()
+                .map(|(&(x, y), &i)| ((x + dx, y + dy), i + offset)),
+        );
+        self.unused_outlets
+            .extend(group.unused_outlets.iter().map(|&(x, y)| (x + dx, y + dy)));
+        self.next_id += group.next_id - 1;
+        Ok(offset)
+    }
+
     pub(crate) fn occupied_bounds(&self) -> Option<(i32, i32, i32, i32)> {
         let mut iter = self.occupied.keys();
         let &(x, y) = iter.next()?;
@@ -581,6 +629,10 @@ impl GridBuilder {
         self.next_id = mark.0;
         self.entities.truncate(mark.0 as usize - 1);
         self.unused_outlets = mark.1;
+    }
+
+    pub(crate) fn release_outlet(&mut self, x: i32, y: i32) {
+        self.unused_outlets.remove(&(x, y));
     }
 
     pub(crate) fn reserve_unused_outlet(&mut self, x: i32, y: i32) {

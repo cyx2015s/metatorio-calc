@@ -603,6 +603,12 @@ pub(crate) fn verify_layout(
     if let Some((plan, layout)) = generated {
         let mut receivers =
             (!layout.beacon_adjustments.is_empty()).then(|| vec![vec![]; plan.branches.len()]);
+        let scheduled: HashMap<_, _> = layout
+            .beacon_adjustments
+            .iter()
+            .flat_map(|row| &row.receivers)
+            .map(|load| ((load.branch, load.ordinal), load.coverage))
+            .collect();
         for (m, hits) in placed_machines.into_iter().zip(effects) {
             let actual = hits.len();
             let Some(i) = layout.branch_layouts.iter().position(|b| {
@@ -618,10 +624,13 @@ pub(crate) fn verify_layout(
                 && b.machine == m.name
                 && !b.is_spoil_buffer
             {
+                let mut expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if let Some(ms) = &mut receivers {
+                    if let Some(&hits) = scheduled.get(&(i, ms[i].len())) {
+                        expected = hits;
+                    }
                     ms[i].push(m);
                 }
-                let expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if actual != expected {
                     beacon_count_mismatches.push(format!(
                         "#{} {} receives {actual} beacons, expected {expected}",

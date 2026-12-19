@@ -2398,6 +2398,41 @@ fn split_beacon_banks_account_for_each_receiver_once() {
         .flat_map(|r| &r.receivers)
         .count();
     assert_eq!(receivers::targets(&bp).unwrap().len(), adjusted);
+    // Two receivers with the same recipe can have different coverage,
+    // but one cannot silently take over the work of another. Preserve
+    // both totals while corrupting just their individual service shares.
+    let mut unbalanced = layout.clone();
+    let row = unbalanced
+        .beacon_adjustments
+        .iter_mut()
+        .find(|a| a.receivers.windows(2).any(|w| w[0].branch == w[1].branch))
+        .unwrap();
+    let pair = row
+        .receivers
+        .windows(2)
+        .position(|w| w[0].branch == w[1].branch)
+        .unwrap();
+    let (left, right) = row.receivers.split_at_mut(pair + 1);
+    let a = &mut left[pair];
+    let b = &mut right[0];
+    let delta = a.relative_capacity * 0.01;
+    a.relative_capacity -= delta;
+    b.relative_capacity += delta;
+    let (store, ports) = data();
+    let corrupt = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &unbalanced,
+        store,
+        ports,
+    );
+    assert!(
+        corrupt
+            .beacon_count_mismatches
+            .iter()
+            .any(|s| s.contains("inconsistent"))
+    );
     let second = layout
         .beacon_adjustments
         .iter_mut()
@@ -2405,7 +2440,6 @@ fn split_beacon_banks_account_for_each_receiver_once() {
         .find(|u| u.ordinal == 1)
         .expect("a bank should contain several physical receivers");
     second.ordinal = 0;
-    let (store, ports) = data();
     let result = metatorio_blueprint::verify_generated(
         &bp.blueprint,
         &options,

@@ -191,6 +191,13 @@ fn loads(
             .ok_or_else(|| format!("{} 无法接入负荷控制电路", b.machine))?
             .min(9.);
         let before = loads.len();
+        let scheduled = report
+            .beacon_adjustments
+            .iter()
+            .flat_map(|a| &a.receivers)
+            .filter(|l| l.branch == b.index)
+            .map(|l| (l.ordinal, l.utilization))
+            .collect::<BTreeMap<_, _>>();
         for (index, e) in entities.iter().enumerate() {
             if e.name == b.machine
                 && e.recipe.as_ref() == Some(&b.recipe)
@@ -202,7 +209,12 @@ fn loads(
                     x: e.position.x,
                     y: e.position.y,
                     reach,
-                    threshold: threshold(b.exact_machines / b.machine_count as f64),
+                    threshold: threshold(
+                        scheduled
+                            .get(&(loads.len() - before))
+                            .copied()
+                            .unwrap_or(b.exact_machines / b.machine_count as f64),
+                    ),
                 });
             }
         }

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod balance;
 mod banks;
 mod bilateral;
+mod cells;
 mod cluster;
 mod floor;
 mod local;
@@ -43,6 +44,9 @@ enum Track {
     NorthIn,
     SouthOut,
     Outlet(i32, i32),
+    // The contact is local to a self-contained production cell. Its
+    // neighbour and incoming route are unknown until placement.
+    Pin(i32),
 }
 
 #[derive(Clone)]
@@ -621,6 +625,13 @@ fn take(
     end: i32,
     key: &str,
 ) -> Result<()> {
+    if matches!(edge.track, Track::Pin(_)) {
+        edge.track = Track::Pin(x);
+        if end < edge.y {
+            return Err("进料口在机器内部".into());
+        }
+        return run(g, s, (x, edge.y), end, South);
+    }
     if edge.track == Track::NorthIn {
         edge.from = Some(x);
         edge.inlet_x = Some(x);
@@ -735,6 +746,11 @@ fn merge(
 
 fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32) -> Result<()> {
     let y = edge.y;
+    if matches!(edge.track, Track::Pin(_)) {
+        edge.track = Track::Pin(x);
+        edge.from = Some(x + 1);
+        return run(g, s, (x, y), bottom, North);
+    }
     if let Some(from) = edge.from {
         run(g, s, (x, y + 2), bottom, North)?;
         belt(g, s, x, y + 1, East)?;
@@ -1785,7 +1801,7 @@ fn layout(
         return Err("占地超限".into());
     }
     network::finish_stream(&mut a, &s, &links, width)?;
-    let mut ends: Vec<_> = links.edges.into_iter().collect();
+    let mut ends: Vec<_> = std::mem::take(&mut links.edges).into_iter().collect();
     ends.sort_by_key(|(_, e)| e.y);
     for ((k, _), e) in ends {
         if links.stream.carries(&k) {
@@ -1910,6 +1926,18 @@ fn layout(
                 .clone_from(&base.branches[block.branch.index].beacon);
         }
     }
+    finish(a, links, parts, base, minimum, (width, height), multiple)
+}
+
+fn finish(
+    mut a: Assembly,
+    links: Links,
+    parts: &Parts<'_>,
+    base: &FactoryPlan,
+    minimum: usize,
+    (width, height): (i32, i32),
+    multiple: bool,
+) -> Result<Candidate> {
     if multiple
         && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
     {
@@ -2225,6 +2253,13 @@ pub(super) fn search(
         return consider(Err("超过机器组搜索预算".into()));
     }
     let minimum = data.raw.iter().map(|b| b.machine_count).sum();
+    // Preserve the fine-grained search on smaller factories. Its pruning
+    // decisions use the incumbent, so injecting a loose upper bound early
+    // could suppress an existing, tighter solution.
+    let large = minimum > super::MAX_FLOOR_MACHINES;
+    if large && search.structured && cells::search(&data, parts, minimum, search.bound, consider) {
+        return;
+    }
     let Search {
         bound,
         placement_trials,
@@ -2244,6 +2279,19 @@ pub(super) fn search(
     if !structured {
         return;
     }
+    strips(&data, parts, minimum, bound, consider);
+    if !large && data.plan.branches.iter().any(|b| b.beacon.is_some()) {
+        cells::search(&data, parts, minimum, bound, consider);
+    }
+}
+
+fn strips(
+    data: &crate::extract::Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
     if data
         .plan
         .branches
@@ -2256,7 +2304,7 @@ pub(super) fn search(
                 && b.branch.beacon.is_some()
         })
     {
-        structured_routes(&data, parts, minimum, &grouped, bound, consider);
+        structured_routes(data, parts, minimum, &grouped, bound, consider);
     }
     let sorted = sorting::search(&data.plan, parts, minimum, bound, consider);
     let mut skeleton = match split(&data.plan, parts, false) {
@@ -2269,7 +2317,7 @@ pub(super) fn search(
         }
     };
     if let Some(s) = &skeleton {
-        structured_routes(&data, parts, minimum, s, bound, consider);
+        structured_routes(data, parts, minimum, s, bound, consider);
     }
     // A feasible but oversized retuned row must not preempt the route
     // that packs receivers first and fits the exact towers afterwards.

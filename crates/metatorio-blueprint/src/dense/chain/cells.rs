@@ -1,0 +1,462 @@
+//! Place small production groups with local, directed sockets. Material
+//! cuts are a netlist only. No input to the placement step has a lane
+//! coordinate, a preferred face of the factory or a through track.
+use super::*;
+use crate::extract::Extracted;
+
+mod arrange;
+mod connect;
+mod coverage;
+mod route;
+
+type Point = (i32, i32);
+
+#[derive(Clone, Copy, Debug)]
+struct End {
+    // The first (or last) free tile, outside the fixed geometry.
+    p: Point,
+    dir: Direction,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Wire {
+    from: End,
+    to: End,
+}
+
+fn dist((x, y): Point, (u, v): Point) -> i32 {
+    (x - u).abs() + (y - v).abs()
+}
+
+#[derive(Clone, Copy)]
+struct Pin {
+    net: usize,
+    x: i32,
+    out: bool,
+    rate: f64,
+}
+
+struct Cell {
+    a: Assembly,
+    pins: Vec<Pin>,
+    origin: Point,
+    size: Point,
+    wet: bool,
+    source: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pose {
+    x: i32,
+    y: i32,
+    flip: bool,
+}
+
+impl Pose {
+    fn pin(self, c: &Cell, p: Pin) -> End {
+        let outside = if self.flip { South } else { North };
+        End {
+            p: (
+                self.x + p.x,
+                if self.flip {
+                    self.y + c.size.1
+                } else {
+                    self.y - 1
+                },
+            ),
+            dir: if p.out { outside } else { outside.opposite() },
+        }
+    }
+}
+
+struct Net {
+    item: String,
+    imports: f64,
+    exports: Option<f64>,
+    pair: Option<usize>,
+    first_pick: Option<f64>,
+    sources: Vec<usize>,
+    sinks: Vec<usize>,
+}
+
+struct Graph {
+    cells: Vec<Cell>,
+    nets: Vec<Net>,
+}
+
+impl Graph {
+    fn build(
+        data: &Extracted,
+        parts: &Parts<'_>,
+        (mut blocks, links): (Vec<Block>, Links),
+    ) -> Result<Self> {
+        if links.sorted || blocks.is_empty() || blocks.len() > super::super::MAX_BANKS {
+            return Err("需要独立输入输出的生产单元".into());
+        }
+        let id: BTreeMap<_, _> = links
+            .edges
+            .keys()
+            .cloned()
+            .enumerate()
+            .map(|(i, k)| (k, i))
+            .collect();
+        let mut nets: Vec<_> = links
+            .edges
+            .iter()
+            .map(|((key, _), edge)| Net {
+                item: key.clone(),
+                imports: edge.imports,
+                exports: edge.exports,
+                pair: None,
+                first_pick: None,
+                sources: vec![],
+                sinks: vec![],
+            })
+            .collect();
+        for (key, i) in &links.paired {
+            let (a, b) = (id[&(key.clone(), *i)], id[&(key.clone(), i + 1)]);
+            nets[a].pair = Some(b);
+            nets[b].pair = Some(a);
+        }
+        let template = data.plan.branches.iter().find_map(|b| b.beacon.clone());
+        towers::pair(&mut blocks);
+        let mut cells = vec![];
+        let mut skip = false;
+        for (i, block) in blocks.iter().enumerate() {
+            if skip {
+                skip = false;
+                continue;
+            }
+            let peer = blocks.get(i + 1).filter(|b| {
+                towers::twins(block, b)
+                    // With several machines feeding both lanes, pairs of
+                    // hands contend for the last gaps on the fuller belt.
+                    // Keep the two streams independent near saturation.
+                    && (block.branch.exact_machines + b.branch.exact_machines <= 2.
+                        || block.branch.item_outputs[0].1.max(b.branch.item_outputs[0].1)
+                            <= parts.speed * 0.45)
+                    && (!data.plan.branches.iter().any(|other| {
+                        other.index != block.branch.index
+                            && other
+                                .item_outputs
+                                .iter()
+                                .any(|(out, _)| out == &block.branch.item_outputs[0].0)
+                    }))
+            });
+            skip = peer.is_some();
+            let b = &block.branch;
+            let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+            let mut patch = Links {
+                opposite: 1,
+                service: Some(Service::Paired),
+                template: template.clone(),
+                exposures: data.exposures.clone(),
+                ..Default::default()
+            };
+            let mut sockets = vec![];
+            for other in std::iter::once(block).chain(peer) {
+                let branch = &other.branch;
+                for (out, terms) in [(false, &branch.item_inputs), (true, &branch.item_outputs)] {
+                    for (key, rate) in terms {
+                        let channel = links.track(key, other.lane(key));
+                        let net = *id.get(&channel).ok_or("无效物料分区")?;
+                        let mut edge = links.edges[&channel].clone();
+                        edge.track = Track::Pin(-1);
+                        edge.taps = 0;
+                        edge.from = None;
+                        edge.y = 0;
+                        if patch.edges.insert(channel.clone(), edge).is_some() {
+                            return Err("机组的端口重复".into());
+                        }
+                        sockets.push((channel, net, out, *rate));
+                    }
+                }
+            }
+            let mut a = empty_assembly(&data.plan);
+            let clearance = if wet && b.beacon.is_none() { 4 } else { 0 };
+            if peer.is_some() {
+                towers::place(
+                    &mut a,
+                    &mut patch,
+                    parts,
+                    block,
+                    towers::Site::new(2, 1, clearance),
+                    peer,
+                )
+            } else {
+                place(&mut a, &mut patch, parts, block, 2, 1, false, clearance)
+            }
+            .map_err(|e| format!("{} 单元: {e}", b.recipe))?;
+            if !a.report.metered_inputs.is_empty()
+                || a.plan.branches.len() != 1
+                || !patch.wires.is_empty()
+            {
+                return Err("单元已有专用控制线路".into());
+            }
+            let (l, t, r, d) = a.grid.occupied_bounds().ok_or("空单元")?;
+            let mut pins = vec![];
+            for (channel, net, out, rate) in sockets {
+                let Track::Pin(x) = patch.edges[&channel].track else {
+                    return Err("单元端口失效".into());
+                };
+                if t != 0 || x < l || x > r || a.grid.entity_at(x, t).is_none() {
+                    return Err(format!("{} 没有引出 {}", b.recipe, channel.0));
+                }
+                pins.push(Pin {
+                    net,
+                    x: x - l,
+                    out,
+                    rate,
+                });
+                let obj = &mut nets[net];
+                (if out {
+                    &mut obj.sources
+                } else {
+                    &mut obj.sinks
+                })
+                .push(cells.len());
+            }
+            cells.push(Cell {
+                source: b.index,
+                a,
+                pins,
+                origin: (l, t),
+                size: (r - l + 1, d - t + 1),
+                wet,
+            });
+        }
+        for (i, n) in nets.iter_mut().enumerate() {
+            let total = |cells_in: &[usize], out| {
+                cells_in
+                    .iter()
+                    .map(|&c| {
+                        cells[c]
+                            .pins
+                            .iter()
+                            .filter(|p| p.net == i && p.out == out)
+                            .map(|p| p.rate)
+                            .sum::<f64>()
+                    })
+                    .sum::<f64>()
+            };
+            let quantity = n.imports + total(&n.sources, true);
+            let internal = total(&n.sinks, false);
+            // Many slow consumers on one line can fill the first few
+            // pickup buffers before any item reaches the last ones.
+            // Reserve the easiest metered corners for the streams below
+            // one stack per second per consumer.
+            if n.imports <= EPS && n.sinks.len() > 1 {
+                let share = internal / n.sinks.len() as f64;
+                if share + EPS < f64::from(parts.options.belt_stack_size.max(1)) {
+                    n.first_pick = Some(share);
+                }
+            }
+            if (quantity - internal - n.exports.unwrap_or(0.)).abs() > EPS * quantity.max(1.)
+                || quantity > parts.speed * if n.imports > 0. { 1. } else { 0.5 } + EPS
+            {
+                return Err(format!("{} 端口流量不守恒", n.item));
+            }
+        }
+        Ok(Self { cells, nets })
+    }
+
+    fn place(&self, base: &FactoryPlan, placement: &[Pose]) -> Result<(Assembly, Links)> {
+        let mut a = empty_assembly(base);
+        let mut links = Links::default();
+        for (i, (c, p)) in self.cells.iter().zip(placement).enumerate() {
+            let axis = 2 * c.origin.1 + c.size.1 - 1;
+            let dx = p.x - c.origin.0;
+            let dy = p.y - c.origin.1;
+            let mut mirror;
+            let grid = if p.flip {
+                links.contacts.north.insert(i);
+                mirror = c.a.grid.clone();
+                mirror.reflect_rows(axis);
+                &mirror
+            } else {
+                &c.a.grid
+            };
+            let offset = a.grid.stamp(grid, dx, dy).map_err(|e| e.to_string())?;
+            a.machines
+                .extend(c.a.machines.iter().map(|&(id, w, h)| (id + offset, w, h)));
+            let row = &c.a.report.branch_layouts[0];
+            let (t, d) = row.machine_rows.ok_or("单元缺少机器")?;
+            let (t, d) = if p.flip { (axis - d, axis - t) } else { (t, d) };
+            record(
+                &mut a,
+                &c.a.plan.branches[0],
+                row.x_start + dx,
+                t + dy,
+                d + dy,
+            );
+            let layout = a.report.branch_layouts.last_mut().unwrap();
+            layout.beacon_count = row.beacon_count;
+            layout.used_free_routing = true;
+            a.report.total_beacons += row.beacon_count;
+            for audit in &c.a.report.beacon_adjustments {
+                let mut audit = audit.clone();
+                for receiver in &mut audit.receivers {
+                    receiver.branch = i;
+                }
+                a.report.beacon_adjustments.push(audit);
+            }
+        }
+        Ok((a, links))
+    }
+}
+
+/// Give each pair of facing shelves a few junction depths. The number of
+/// shelves is a shape estimate only; a trial which misses a site limit
+/// must not displace a feasible alternative.
+pub(super) fn search(
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) -> bool {
+    if data.plan.branches.len() < 2
+        || data
+            .plan
+            .branches
+            .iter()
+            .any(|b| b.is_direct_drop || b.is_spoil_buffer)
+        // The last hand on an ageing stream needs a dedicated stock
+        // sensor. Keep the metered layout until both the tap and tail
+        // can be carried through the cell transforms.
+        || data.plan.branches.iter().any(|b| {
+            b.item_inputs.iter().any(|(key, _)| parts.ports.spoil_ticks(key).is_some())
+        })
+        || !data.plan.cold_start_loops.is_empty()
+    {
+        return false;
+    }
+    let Ok(steps) = ordered_rows(&data.plan, parts) else {
+        return false;
+    };
+    let Ok(g) =
+        banks::split(&data.plan, &steps, parts, true).and_then(|s| Graph::build(data, parts, s))
+    else {
+        return false;
+    };
+    if g.cells.len() < 4 {
+        return false;
+    }
+    let before = bound.get();
+    let n = g.cells.len();
+    let rows = ((n as f64 / 10.).sqrt().round().max(1.) as usize) * 2;
+    let pole = parts.options.pole_size().0.clamp(1, 4);
+    let limit = parts.ports.pipeline_extent();
+    let mut shapes = vec![
+        (rows, 1, 8, 4),
+        (rows, pole, 8, 4),
+        (rows + 2, 1, 10, 5),
+        (rows, pole, 10, 6),
+        (rows, 1, 12, 6),
+        (rows, 3, 12, 6),
+        (rows + 2, pole, 12, 6),
+        (rows, 3, 14, 8),
+    ];
+    if rows > 2 {
+        shapes.push((rows - 2, 1, 10, 4));
+    }
+    let mut seen = BTreeSet::new();
+    let mut trials = vec![];
+    for (rows, gap, aisle, border) in shapes {
+        if rows > n || !seen.insert((rows, gap, aisle, border)) {
+            continue;
+        }
+        let shape = arrange::Shape {
+            rows,
+            gap,
+            aisle,
+            border,
+        };
+        let (poses, size) = arrange::plan(&g, shape);
+        let (w, h) = size;
+        let area = i64::from(w) * i64::from(h);
+        if area > super::super::MAX_AREA || area >= bound.get() {
+            continue;
+        }
+        // Prefer a plan that needs no high-flow relay. The pipe router
+        // still owns the actual feasibility decision.
+        let outside = parts.options.search.max_width.is_some_and(|n| w > n as i32)
+            || parts
+                .options
+                .search
+                .max_height
+                .is_some_and(|n| h > n as i32);
+        trials.push(((outside, limit > 0 && w.max(h) > limit, area), poses, size));
+    }
+    trials.sort_by_key(|t| t.0);
+    for ((_, _, area), poses, size) in trials {
+        if area >= bound.get() {
+            continue;
+        }
+        consider(candidate(&g, data, parts, minimum, poses, size, 44));
+    }
+    bound.get() < before
+}
+
+fn candidate(
+    g: &Graph,
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    poses: Vec<Pose>,
+    size: Point,
+    rounds: usize,
+) -> Result<Candidate> {
+    let base = &data.plan;
+    let (width, height) = size;
+    if (width as i64) * (height as i64) > super::super::MAX_AREA {
+        return Err("超出单元布线面积".into());
+    }
+    let (mut a, mut links) = g.place(base, &poses)?;
+    coverage::certify(g, &mut a, data)?;
+    let spec = parts.options.effective_belt_spec();
+    let (wires, tails) = connect::make(g, &mut a, &mut links, &spec, &poses, size)?;
+    // Keep approaches to pins and junctions clear while routing the
+    // fluids. Then reserve one feasible network of pole sites for the
+    // belt solver. The final pole selection still runs with all loads.
+    let mut masks = vec![];
+    for w in &wires {
+        for (e, sign) in [(w.from, 1), (w.to, -1)] {
+            let d = e.dir.delta();
+            for p in [e.p, (e.p.0 + sign * d.0, e.p.1 + sign * d.1)] {
+                if p.0 >= 0
+                    && p.0 < width
+                    && p.1 >= 0
+                    && p.1 < height
+                    && a.grid.belt_tile_is_free(p.0, p.1)
+                {
+                    a.grid.reserve_unused_outlet(p.0, p.1);
+                    masks.push(p);
+                }
+            }
+        }
+    }
+    a.report.fluid_ports =
+        pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
+    let mut bp = crate::Blueprint::new("", None, vec![]);
+    bp.entities = a.grid.entities.clone();
+    let mut blocked = super::super::power::approaches(&a.report);
+    blocked.extend(masks.iter().map(|&(x, y)| (x, y, 1, 1)));
+    let count = super::super::power::power(&mut bp, parts.options, &a.machines, &blocked)?;
+    let mut avoid = tails;
+    for e in bp.entities.iter().rev().take(count) {
+        let (x, y, w, h) = crate::verify::top_left(e, parts.options.pole_size());
+        for u in x..x + w {
+            for v in y..y + h {
+                if u >= 0 && v >= 0 && u < width && v < height && a.grid.belt_tile_is_free(u, v) {
+                    avoid.push((u, v));
+                }
+            }
+        }
+    }
+    for (x, y) in masks {
+        a.grid.release_outlet(x, y);
+    }
+    route::route(&mut a.grid, &spec, size, &wires, &avoid, rounds)?;
+    finish(a, links, parts, base, minimum, size, true)
+}
