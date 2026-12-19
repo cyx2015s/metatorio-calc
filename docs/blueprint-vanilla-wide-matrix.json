@@ -1,0 +1,34 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "advanced-circuit", "battery", "bioflux", "biter-egg", "carbon-fiber", "concrete",
+      "copper-plate", "exoskeleton-equipment", "fission-reactor-equipment", "iron-plate", "jelly",
+      "landfill", "nutrients", "pentapod-egg", "processing-unit", "raw-fish", "refined-concrete",
+      "rocket-turret", "steel-plate", "transport-belt", "tungsten-plate", "uranium-235"
+    ],
+    "free_fluids": { "lubricant": [25, 25] },
+    "machine_preferences": ["assembling-machine-3"],
+    "demands": [
+      { "id": "vw01_rocket-silo", "targets": { "rocket-silo": 0.01 } },
+      { "id": "vw02_artillery-wagon", "targets": { "artillery-wagon": 0.02 } },
+      { "id": "vw03_centrifuge", "targets": { "centrifuge": 0.05 } },
+      { "id": "vw04_spidertron", "targets": { "spidertron": 0.04 } },
+      { "id": "vw05_biochamber", "targets": { "biochamber": 0.05 }, "planet": "gleba" },
+      { "id": "vw06_biolab", "targets": { "biolab": 0.02 } },
+      { "id": "vw07_bulk-inserter", "targets": { "bulk-inserter": 1.0 } },
+      { "id": "vw08_stack-inserter", "targets": { "stack-inserter": 0.5 } },
+      { "id": "vw09_nuclear-reactor", "targets": { "nuclear-reactor": 0.02 } },
+      { "id": "vw10_roboport", "targets": { "roboport": 0.25 } },
+      { "id": "vw11_flying-robot-frame", "targets": { "flying-robot-frame": 1.0 } },
+      { "id": "vw12_rocket-silo", "targets": { "rocket-silo": 0.05 } },
+      { "id": "vw13_artillery-turret", "targets": { "artillery-turret": 0.25 } },
+      { "id": "vw14_centrifuge", "targets": { "centrifuge": 0.25 } },
+      { "id": "vw15_stack-inserter", "targets": { "stack-inserter": 1.5 } }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "advanced-circuit", "concrete", "copper-plate", "electric-engine-unit", "electric-motor",
+      "glass", "iron-plate", "low-density-structure", "processing-unit", "radar", "refined-concrete",
+      "rocket-fuel", "se-aeroframe-bulkhead", "se-aeroframe-pole", "se-antimatter-canister",
+      "se-astronomic-catalogue-1", "se-biological-catalogue-1", "se-cryonite-rod",
+      "se-deep-catalogue-2", "se-energy-catalogue-1", "se-energy-catalogue-3",
+      "se-energy-catalogue-4", "se-heavy-bearing", "se-holmium-cable", "se-holmium-solenoid",
+      "se-iridium-plate", "se-lattice-pressure-vessel", "se-material-catalogue-3", "se-nanomaterial",
+      "se-naquium-cube", "se-naquium-plate", "se-naquium-processor", "se-self-sealing-gel",
+      "se-superconductive-cable", "se-thruster-suit-2", "se-vulcanite-block", "steel-plate",
+      "stone-tablet", "sulfur"
+    ],
+    "free_fluids": {  },
+    "machine_preferences": ["assembling-machine-3", "se-space-assembling-machine", "se-space-manufactory"],
+    "demands": [
+      { "id": "sw01_se-rocket-launch-pad", "targets": { "se-rocket-launch-pad": 0.01 } },
+      { "id": "sw02_se-energy-receiver", "targets": { "se-energy-receiver": 0.01 } },
+      { "id": "sw03_se-thruster-suit-4", "targets": { "se-thruster-suit-4": 0.025 } },
+      { "id": "sw04_se-space-elevator", "targets": { "se-space-elevator": 0.01 } },
+      { "id": "sw05_se-wide-beacon", "targets": { "se-wide-beacon": 0.04 } },
+      { "id": "sw06_se-antimatter-reactor", "targets": { "se-antimatter-reactor": 0.008 } },
+      { "id": "sw07_se-space-probe-rocket-silo", "targets": { "se-space-probe-rocket-silo": 0.01 } },
+      { "id": "sw08_se-energy-transmitter-emitter", "targets": { "se-energy-transmitter-emitter": 0.02 } },
+      { "id": "sw09_se-energy-transmitter-injector", "targets": { "se-energy-transmitter-injector": 0.1 } },
+      { "id": "sw10_se-space-assembling-machine", "targets": { "se-space-assembling-machine": 0.1 } },
+      { "id": "sw11_se-rocket-launch-pad", "targets": { "se-rocket-launch-pad": 0.06 } },
+      { "id": "sw12_se-energy-receiver", "targets": { "se-energy-receiver": 0.06 } }
+    ]
+  }
+}

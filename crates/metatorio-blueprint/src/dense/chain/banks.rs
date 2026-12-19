@@ -257,6 +257,7 @@ pub(super) fn split(
                 blocks.push(Block {
                     branch: part,
                     local: None,
+                    perimeter: false,
                     rows: vec![],
                     inlet: 0,
                     channels: channels.clone(),

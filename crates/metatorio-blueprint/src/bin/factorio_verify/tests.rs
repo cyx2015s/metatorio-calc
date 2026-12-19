@@ -2015,6 +2015,58 @@ fn lab_games_preserve_the_map_control_table_for_se_orbits() {
 }
 
 #[test]
+fn crowded_intermediates_share_recovered_items_without_extra_ports() {
+    use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
+    for (slug, key, gross, consumed, external) in [
+        ("vw12_rocket-silo", "steel-plate", 20. / 3., 50., 130. / 3.),
+        ("vw14_centrifuge", "steel-plate", 25., 12.5, 0.),
+        ("vw15_stack-inserter", "carbon-fiber", 24., 3., 0.),
+    ] {
+        let (bp, options) = demand_with_trials("wide", slug, DEFAULT_PLACEMENT_TRIALS);
+        let budget = measure(&bp.plan, &bp.layout_report, &options);
+        assert!(budget.is_minimal(), "{slug}: {budget:?}");
+        let rate = |flows: &[(String, f64)]| {
+            flows
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|p| p.1)
+                .sum::<f64>()
+        };
+        let sum = |output| {
+            bp.plan
+                .branches
+                .iter()
+                .map(|b| {
+                    rate(if output {
+                        &b.item_outputs
+                    } else {
+                        &b.item_inputs
+                    })
+                })
+                .sum::<f64>()
+        };
+        assert!((sum(true) - gross).abs() < 1e-7, "{slug}");
+        assert!((sum(false) - consumed).abs() < 1e-7, "{slug}");
+        assert!(
+            (rate(&bp.plan.external_items) - external).abs() < 1e-7,
+            "{slug}"
+        );
+        assert!(
+            (rate(&bp.plan.overflow_items) - (gross + external - consumed)).abs() < 1e-7,
+            "{slug}"
+        );
+    }
+}
+
+#[test]
+fn constrained_biological_recipe_is_planned_on_its_own_planet() {
+    use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
+    let (bp, options) = demand_with_trials("wide", "vw05_biochamber", DEFAULT_PLACEMENT_TRIALS);
+    assert!(bp.plan.branches.iter().any(|b| b.recipe == "biochamber"));
+    assert!(measure(&bp.plan, &bp.layout_report, &options).is_minimal());
+}
+
+#[test]
 fn saturated_circuit_bank_keeps_the_four_external_ports_above_96_machines() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS;
     let (bp, options) =

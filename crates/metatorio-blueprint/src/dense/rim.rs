@@ -71,15 +71,15 @@ fn distribute<'a>(
 }
 
 #[derive(Default)]
-struct Pattern<'a> {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+pub(super) struct Pattern<'a> {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
     belts: Vec<(i32, i32, Direction)>,
     arms: Vec<(i32, i32, Direction, Tap<'a>)>,
     pairs: Vec<header::Pair<'a>>,
-    ports: Vec<(Port<'a>, i32)>,
+    pub(super) ports: Vec<(Port<'a>, i32)>,
 }
 
 impl<'a> Pattern<'a> {
@@ -185,6 +185,44 @@ impl<'a> Pattern<'a> {
         p
     }
 
+    pub(super) fn stamp(
+        &self,
+        grid: &mut super::GridBuilder,
+        spec: &crate::BeltSpec,
+        (dx, dy): (i32, i32),
+        transpose: bool,
+    ) -> Result<(), String> {
+        let map = |x, y, d| {
+            if transpose {
+                (
+                    dx + y,
+                    dy + x,
+                    match d {
+                        East => South,
+                        South => East,
+                        West => North,
+                        North => West,
+                    },
+                )
+            } else {
+                (dx + x, dy + y, d)
+            }
+        };
+        for &(x, y, d, t) in &self.arms {
+            let (x, y, d) = map(x, y, d);
+            grid.place_rect(t.arm, x, y, 1, 1, Some(d), |e| {
+                e.override_stack_size = t.limit
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        for &(x, y, d) in &self.belts {
+            let (x, y, d) = map(x, y, d);
+            grid.place_belt_spec(spec, x, y, d)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn emit(
         &self,
         mut a: Assembly,
@@ -215,18 +253,7 @@ impl<'a> Pattern<'a> {
                 None,
                 false,
             )?;
-            for &(x, y, d, t) in &self.arms {
-                a.grid
-                    .place_rect(t.arm, x + start, y + dy, 1, 1, Some(d), |e| {
-                        e.override_stack_size = t.limit
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-            for &(x, y, d) in &self.belts {
-                a.grid
-                    .place_belt_spec(&spec, x + start, y + dy, d)
-                    .map_err(|e| e.to_string())?;
-            }
+            self.stamp(&mut a.grid, &spec, (start, dy), false)?;
         }
         header.place(&mut a, &spec, width, count)?;
         left.place(&mut a.grid, &spec, start)
@@ -259,21 +286,20 @@ impl<'a> Pattern<'a> {
     }
 }
 
-fn pattern<'a>(
-    node: &'a Node,
+pub(super) fn pattern<'a>(
+    (w, h): (i32, i32),
+    inputs: &'a [(String, f64)],
+    (key, rate): &'a (String, f64),
     count: usize,
     parts: &Parts<'a>,
     mixed: bool,
 ) -> Option<Pattern<'a>> {
-    let (w, h) = node.footprint;
     let share = 1. / count as f64;
-    let (key, rate) = &node.outputs[0];
     let out = Tap::new(parts, key, rate * share, true)?;
     if out.hands > h {
         return None;
     }
-    let mut taps = node
-        .inputs
+    let mut taps = inputs
         .iter()
         .map(|(k, r)| Tap::new(parts, k, r * share, false))
         .collect::<Option<Vec<_>>>()?;
@@ -296,7 +322,7 @@ fn pattern<'a>(
     if !distribute(&taps, [h, w, w, h - out.hands], &mut faces, &mut probes) {
         return None;
     }
-    let mut p = Pattern::draw(node.footprint, faces, out);
+    let mut p = Pattern::draw((w, h), faces, out);
     p.pairs = pairs;
     Some(p)
 }
@@ -337,7 +363,14 @@ pub(super) fn search(
             if i64::from((w + 4) * h) * count as i64 > bound.get().min(MAX_AREA) || tried >= 8 {
                 break;
             }
-            let Some(p) = pattern(node, count, parts, mixed) else {
+            let Some(p) = pattern(
+                node.footprint,
+                &node.inputs,
+                &node.outputs[0],
+                count,
+                parts,
+                mixed,
+            ) else {
                 continue;
             };
             if i64::from(p.width * p.height) * count as i64 > bound.get() {

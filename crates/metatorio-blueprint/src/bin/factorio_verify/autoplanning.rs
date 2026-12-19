@@ -32,6 +32,9 @@ struct Demand {
     beacon: Option<Tower>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     se_orbit: bool,
+    /// A real surface with planetary recipe restrictions, e.g. Gleba.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    planet: Option<String>,
     targets: BTreeMap<String, f64>,
 }
 
@@ -154,6 +157,15 @@ impl Suite {
         let mut scenarios = Vec::with_capacity(self.demands.len());
         for demand in &self.demands {
             let mut cfg = ScenarioConfig::default_nauvis(&demand.id, &demand.id);
+            if let Some(planet) = &demand.planet {
+                if demand.se_orbit || store.get(PrototypeGroup::Planet, planet).is_none() {
+                    return Err(format!(
+                        "{}: invalid planet or orbit selection: {planet}",
+                        demand.id
+                    ));
+                }
+                cfg.planet = planet;
+            }
             cfg.free_imports = true;
             for name in demand
                 .targets

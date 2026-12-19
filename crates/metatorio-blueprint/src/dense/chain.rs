@@ -22,6 +22,7 @@ mod cluster;
 mod floor;
 mod local;
 mod network;
+mod perimeter;
 mod renewal;
 mod retune;
 mod share;
@@ -41,6 +42,7 @@ struct Edge {
     exports: Option<f64>,
     taps: usize,
     feeds: usize,
+    alternate: bool,
     join: Option<network::Join>,
     mixed: bool,
     interleaved: bool,
@@ -169,6 +171,7 @@ impl Links {
                 exports: None,
                 taps: 0,
                 feeds: 0,
+                alternate: false,
                 join: None,
                 mixed: false,
                 interleaved: false,
@@ -180,6 +183,7 @@ impl Links {
 
 #[derive(Clone)]
 struct Block {
+    perimeter: bool,
     local: Option<local::Bank>,
     // One geometric envelope can carry two independent recipes on
     // different rows, sharing only their mixed output chute.
@@ -336,6 +340,7 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
             }
             blocks.push(Block {
                 local: None,
+                perimeter: false,
                 rows: vec![],
                 branch: row.clone(),
                 inlet,
@@ -581,27 +586,32 @@ fn collect(
             return Err("混带必须位于收集带末端".into());
         }
         let turn = if last { x } else { x + 1 };
-        if last
-            && !edge.mixed
-            && !both_sides
-            && y > 0
-            && edge
-                .exports
-                .is_some_and(|rate| rate > s.items_per_sec * 0.5)
-        {
+        let busy_outlet = last && y > 0 && edge.exports.is_some_and(|r| r > s.items_per_sec * 0.5);
+        if !edge.mixed && !both_sides && (edge.alternate || busy_outlet) {
             // Alternate perpendicular side loads for a product too busy
-            // for one side. The empty approach at the first junction
-            // keeps that turn straight, even without an upstream producer.
+            // for one side. A filtered product must first get clear of the
+            // straight chute, so make that turn two columns farther out.
+            let (col, end) = if last {
+                (x, bottom)
+            } else {
+                run(g, s, (x, y + 3), bottom, North)?;
+                splitter(g, s, x, y + 2, North, Some("right"), Some(&k))?;
+                bottom = y + 1;
+                belt(g, s, turn, bottom, East)?;
+                (x + 2, bottom)
+            };
             let above = edge.feeds % 2 == 0;
             let q = if above { y - 1 } else { y + 1 };
-            run(g, s, (x, q + 1), bottom, North)?;
-            for c in x..x + 2 {
+            run(g, s, (col, q + 1), end, North)?;
+            for c in col..col + 2 {
                 belt(g, s, c, q, East)?;
             }
-            belt(g, s, x + 2, q, if above { South } else { North })?;
-            tunnels.push((edge.from.unwrap_or(x + 1), y, x + 1));
-            belt(g, s, x + 2, y, East)?;
-            edge.from = Some(x + 3);
+            belt(g, s, col + 2, q, if above { South } else { North })?;
+            // The empty approach at the first junction keeps it straight,
+            // even without an upstream producer.
+            tunnels.push((edge.from.unwrap_or(col + 1), y, col + 1));
+            belt(g, s, col + 2, y, East)?;
+            edge.from = Some(col + 3);
             edge.feeds += 1;
             continue;
         }
@@ -771,6 +781,9 @@ fn place(
     let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
     if b.beacon.is_some() {
         return towers::place(a, links, parts, block, start, level, clearance);
+    }
+    if block.perimeter {
+        return perimeter::place(a, links, parts, block, start, level, clearance);
     }
     if let Some(bank) = &block.local {
         return bank.place(a, links, parts, block, start, level);
@@ -995,7 +1008,18 @@ fn place(
             feed = bottom;
         }
         collect(&mut a.grid, s, links, outlet, feed, b, false)?;
-        end = outlet + if merge { 5 } else { 3 };
+        let alternate = b
+            .item_outputs
+            .iter()
+            .any(|p| links.index(&p.0, 0).alternate);
+        end = outlet
+            + if alternate {
+                6
+            } else if merge {
+                5
+            } else {
+                3
+            };
     } else {
         for (i, &(key, _, out)) in right.legs.iter().enumerate() {
             let col = x + w + 1 + i as i32;
@@ -1707,29 +1731,46 @@ pub(super) fn search(
                 && b.branch.beacon.is_some()
         })
     {
-        structured_routes(&data, parts, minimum, grouped, bound, consider);
+        structured_routes(&data, parts, minimum, &grouped, bound, consider);
     }
     let skeleton = match split(&data.plan, parts, false) {
         Ok(v) => v,
         Err(e) => return consider(Err(e)),
     };
 
-    structured_routes(&data, parts, minimum, skeleton, bound, consider);
+    structured_routes(&data, parts, minimum, &skeleton, bound, consider);
+    if bound.get() == super::MAX_AREA
+        && data.plan.branches.len() > 1
+        && let Some(alt) = perimeter::expand(&skeleton, parts)
+    {
+        for compact in [true, false] {
+            if compact && alt.1.edges.values().any(|e| e.alternate) {
+                continue;
+            }
+            for spacing in [1, 2, 3, 4] {
+                let candidate = layout(&data.plan, parts, spacing, minimum, compact, None, &alt);
+                consider(candidate);
+                if bound.get() < super::MAX_AREA {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn structured_routes(
     data: &crate::extract::Extracted,
     parts: &Parts<'_>,
     minimum: usize,
-    skeleton: (Vec<Block>, Links),
+    skeleton: &(Vec<Block>, Links),
     bound: &std::cell::Cell<i64>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
-    banks::contours(&data.plan, parts, minimum, &skeleton, consider);
+    banks::contours(&data.plan, parts, minimum, skeleton, consider);
     if banks::needed(&data.plan, parts) {
         if skeleton.0.len() >= 32
             && data.plan.branches.iter().any(|b| b.beacon.is_some())
-            && tower_routes(data, parts, minimum, &skeleton, bound, consider)
+            && tower_routes(data, parts, minimum, skeleton, bound, consider)
         {
             return;
         }
@@ -1762,22 +1803,14 @@ fn structured_routes(
             .iter()
             .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
         for (style, pad) in cluster::strategies(wet) {
-            let r = layout(
-                &data.plan,
-                parts,
-                pad,
-                minimum,
-                true,
-                Some(style),
-                &skeleton,
-            );
+            let r = layout(&data.plan, parts, pad, minimum, true, Some(style), skeleton);
             consider(r);
         }
     }
-    retune::search(data, parts, minimum, &skeleton, bound, consider);
+    retune::search(data, parts, minimum, skeleton, bound, consider);
     for compact in [true, false] {
         for pad in [0, 1, 2, 3, 4, 5] {
-            let r = layout(&data.plan, parts, pad, minimum, compact, None, &skeleton);
+            let r = layout(&data.plan, parts, pad, minimum, compact, None, skeleton);
             let old = bound.get();
             let skip = r.as_ref().is_ok_and(|c| c.layout.area() >= old);
             consider(r);

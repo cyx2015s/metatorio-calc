@@ -503,6 +503,7 @@ mod tests {
                     links.allocate(&input, 0, 0.);
                     Block {
                         local: None,
+                        perimeter: false,
                         rows: vec![],
                         inlet: 0,
                         channels: Default::default(),

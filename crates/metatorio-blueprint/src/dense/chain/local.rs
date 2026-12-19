@@ -559,6 +559,7 @@ mod tests {
         tap.exact_machines = 0.5;
         tap.item_outputs = vec![("a".into(), 2.), ("b".into(), 1.)];
         let block = Block {
+            perimeter: false,
             local: Some(Bank {
                 mate: Some((root.clone(), 0)),
                 taps: vec![tap],
