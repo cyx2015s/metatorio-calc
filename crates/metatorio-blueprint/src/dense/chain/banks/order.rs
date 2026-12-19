@@ -171,16 +171,20 @@ pub(in super::super) fn localize_fluids(
     links: &Links,
     remote: bool,
     parts: &Parts,
+    columns: i32,
 ) {
     let n = blocks.len();
     if !(4..=256).contains(&n) {
         return;
     }
     let mut graph = Problem::new(blocks, links, remote);
-    // Sixteen columns allow a beacon bank, taps and two turns.
+    // Estimate how many machine banks fit between two pump stations.
     let limit = parts.ports.pipeline_extent();
     if limit > 0 {
-        graph.pressure = Some((i64::from(limit / 16).max(1), parts.ports.pump_capacity()));
+        graph.pressure = Some((
+            i64::from(limit / columns.max(1)).max(1),
+            parts.ports.pump_capacity(),
+        ));
     }
     reorder(blocks, graph, n * 144);
 }

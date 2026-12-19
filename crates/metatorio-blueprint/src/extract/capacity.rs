@@ -128,7 +128,7 @@ impl Exposure {
 }
 
 impl Exposure {
-    pub(super) fn curve(&self) -> Curve {
+    pub(crate) fn curve(&self) -> Curve {
         Curve {
             ratios: self.ratios.clone(),
         }

@@ -524,6 +524,43 @@ impl GridBuilder {
         }
     }
 
+    /// Reverse the working coordinate frame while packing the far side of
+    /// shared belt routes. Entity ids and wire endpoints stay unchanged.
+    /// The reflection of tile y is (axis - y), hence the extra unit for
+    /// entity centres. Executed before pipes and power are routed.
+    pub(crate) fn reflect_rows(&mut self, axis: i32) {
+        debug_assert!(self.poles.is_empty());
+        let flip = |(x, y)| (x, axis - y);
+        self.occupied = std::mem::take(&mut self.occupied)
+            .into_iter()
+            .map(|(p, id)| (flip(p), id))
+            .collect();
+        self.unused_outlets = std::mem::take(&mut self.unused_outlets)
+            .into_iter()
+            .map(flip)
+            .collect();
+        for e in &mut self.entities {
+            e.position.y = f64::from(axis + 1) - e.position.y;
+            if let Some(d) = e.direction.as_mut() {
+                if *d == Direction::North.as_u8() {
+                    *d = Direction::South.as_u8();
+                } else if *d == Direction::South.as_u8() {
+                    *d = Direction::North.as_u8();
+                }
+            }
+            for s in [&mut e.input_priority, &mut e.output_priority]
+                .into_iter()
+                .flatten()
+            {
+                *s = match s.as_str() {
+                    "left" => "right".into(),
+                    "right" => "left".into(),
+                    _ => continue,
+                };
+            }
+        }
+    }
+
     pub(crate) fn occupied_bounds(&self) -> Option<(i32, i32, i32, i32)> {
         let mut iter = self.occupied.keys();
         let &(x, y) = iter.next()?;

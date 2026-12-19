@@ -127,6 +127,7 @@ pub(super) fn place(
         .direct_drop_tile(&b.machine, center, East)
         .filter(|&(col, row)| col == w && (0..h).contains(&row))
         .ok_or("直排设备出口没有对齐东侧")?;
+    let dy = if links.reflected { h - 1 - dy } else { dy };
     let n = b.machine_count;
     let [(input, rate)] = b.item_inputs.as_slice() else {
         return Err("直排机器必须有单独的进料带".into());
@@ -284,11 +285,28 @@ pub(super) fn search(
                 && (last - first) * 16 > parts.ports.pipeline_extent().max(0) as usize
         });
         if cross_segment {
-            banks::localize_fluids(&mut s.0, &s.1, true, parts);
+            banks::localize_fluids(&mut s.0, &s.1, true, parts, 16);
         }
         towers::pair(&mut s.0);
         for e in s.1.edges.values_mut() {
             e.near = e.imports > 0.;
+        }
+        if s.0.len() >= 12 {
+            let before = bound.get();
+            let mut folded = s.clone();
+            folded.1.contour = Some(banks::TrackOrder::Height);
+            folded.1.service = Some(Service::Paired);
+            let reach = parts.options.pole_wire_reach.floor().clamp(4., 64.) as i32;
+            let gap = parts.options.effective_belt_spec().max_underground_gap;
+            // First try a narrow channel with an extra row across it. A
+            // one-sided contour can still win with tall collector banks.
+            for room in [reach + gap, 2 * reach, 0] {
+                folded.1.opposite = room;
+                consider(layout(base, parts, 0, minimum, true, None, &folded));
+            }
+            if bound.get() < before {
+                return true;
+            }
         }
         for service in [Some(Service::Paired), Some(Service::Separate), None] {
             s.1.service = service;

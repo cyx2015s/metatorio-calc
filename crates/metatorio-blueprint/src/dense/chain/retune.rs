@@ -213,3 +213,116 @@ pub(super) fn search(
         }
     }
 }
+
+/// Re-evaluate the field after the belt cuts are known, including a
+/// bank assembled from two supply lanes. Exposure contains only counts
+/// with unchanged gross material yields. A stronger field has to remove
+/// a real machine after arm capacity and stack margins are accounted for.
+pub(super) fn bank(block: &Block, links: &Links, parts: &Parts<'_>) -> Option<(Block, f64)> {
+    let b = &block.branch;
+    let field = links.exposures.get(b.index)?.as_ref()?;
+    if b.is_direct_drop || b.is_spoil_buffer || b.item_outputs.len() > 1 || b.item_inputs.len() > 4
+    {
+        return None;
+    }
+    let base = b.beacon.as_ref().or(links.template.as_ref())?;
+    let g = base.geometry?;
+    let (w, h) = b.footprint;
+    let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+    let active = b.beacon.as_ref().map_or(0, |s| s.count_per_machine);
+    if b.machine_count >= 3 && !wet && b.item_inputs.len() <= 3 {
+        let template = BeaconRow::new(
+            h,
+            h + i32::from(b.item_inputs.len() >= 3),
+            g.beacon_size,
+            g.radius,
+            b.item_inputs.len() <= 2,
+        );
+        let mut best = None;
+        let mut score = i64::MAX;
+        for strategy in [
+            BeaconLayoutStrategy::SingleColumnDense,
+            BeaconLayoutStrategy::SparseBeaconsDenseMachines,
+            BeaconLayoutStrategy::DualColumnSandwich,
+        ] {
+            let Some(alt) = template.automatic(strategy) else {
+                continue;
+            };
+            if alt.count <= active {
+                continue;
+            }
+            let Some(ratio) = field.ratio(base, alt.count) else {
+                continue;
+            };
+            if ratio <= 1. + EPS {
+                continue;
+            }
+            let mut copy = block.clone();
+            let t = &mut copy.branch;
+            let mut bc = base.clone();
+            t.exact_machines = b.exact_machines / ratio;
+            bc.geometry = Some(alt);
+            bc.count_per_machine = alt.count;
+            bc.share = alt.share;
+            t.beacon = Some(bc);
+            let Ok(n) = towers::installed(
+                t,
+                parts,
+                1.,
+                (t.exact_machines * reserve(parts) - 1e-9).ceil() as usize,
+            ) else {
+                continue;
+            };
+            if n >= b.machine_count {
+                continue;
+            }
+            let rows = alt.tower_rows(h, n);
+            let height = (rows.last()? + g.beacon_size.1)
+                .max((n as i32 - 1) * alt.machine_pitch + h)
+                - rows[0].min(0);
+            let old = g.machine_pitch.max(h).min(h + 1) * b.machine_count as i32;
+            let cost = i64::from(height)
+                * i64::from(w + 4 + g.beacon_size.0 * (1 + i32::from(alt.dual_sided)));
+            if height > old || cost >= score {
+                continue;
+            }
+            t.machine_count = n;
+            score = cost;
+            best = Some((copy, ratio));
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    let bc = b.beacon.as_ref()?;
+    let mut copy = block.clone();
+    adjust(&mut copy.branch, &field.curve(), parts, false)?;
+    let ratio = field.ratio(bc, copy.branch.beacon.as_ref()?.count_per_machine)?;
+    Some((copy, ratio))
+}
+
+pub(super) fn certify_bank(
+    a: &mut Assembly,
+    original: &BranchSpec,
+    actual: &BranchSpec,
+    ratio: f64,
+) {
+    use crate::layout::{BeaconAdjustment, ReceiverLoad};
+    let n = actual.machine_count;
+    let branch = a.plan.branches.len() - 1;
+    a.report.beacon_adjustments.push(BeaconAdjustment {
+        recipe: original.recipe.clone(),
+        planned_coverage: original.beacon.as_ref().map_or(0, |b| b.count_per_machine),
+        required: original.exact_machines,
+        installed: ratio * n as f64,
+        receivers: (0..n)
+            .map(|ordinal| ReceiverLoad {
+                branch,
+                ordinal,
+                coverage: actual.beacon.as_ref().unwrap().count_per_machine,
+                relative_capacity: ratio,
+                utilization: actual.exact_machines / n as f64,
+            })
+            .collect(),
+    });
+}

@@ -2,7 +2,6 @@
 //! Keep the original gross flow of this particular cut. Only the machine
 //! count and the operating fraction are allowed to change.
 use super::*;
-use crate::layout::{BeaconAdjustment, ReceiverLoad};
 
 fn from_column(
     a: &Assembly,
@@ -61,8 +60,9 @@ pub(in super::super) fn borrow(
         return None;
     }
     let field = links.exposures.get(b.index)?.as_ref()?;
-    let prev = a.report.branch_layouts.last()?;
-    let mut bc = a.plan.branches.last()?.beacon.clone()?;
+    let i = previous(a, links)?;
+    let prev = a.report.branch_layouts.get(i)?;
+    let mut bc = a.plan.branches[i].beacon.clone()?;
     let g = bc.geometry?;
     let col = prev.x_end + 3;
     let (w, h) = b.footprint;
@@ -172,23 +172,8 @@ pub(in super::super) fn borrow(
         machine_count: count,
         ..b.clone()
     };
-    let branch = a.plan.branches.len();
     record(a, &actual, x, top, bottom);
-    a.report.beacon_adjustments.push(BeaconAdjustment {
-        recipe: b.recipe.clone(),
-        planned_coverage: planned,
-        required: b.exact_machines,
-        installed: ratio * count as f64,
-        receivers: (0..count)
-            .map(|ordinal| ReceiverLoad {
-                branch,
-                ordinal,
-                coverage: hits,
-                relative_capacity: ratio,
-                utilization: exact / count as f64,
-            })
-            .collect(),
-    });
+    retune::certify_bank(a, b, &actual, ratio);
     *links = draft;
     Some((end, bottom))
 }

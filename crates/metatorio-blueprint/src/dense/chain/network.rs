@@ -202,7 +202,12 @@ pub(super) fn drain(
             a.grid.undo_placement(mark);
         }
     }
-    run(&mut a.grid, s, (start, y), width - 1, East)?;
+    if e.buried && start < width - 1 {
+        e.carry(&mut a.grid, s, start, width - 2)?;
+        belt(&mut a.grid, s, width - 1, y, East)?;
+    } else {
+        run(&mut a.grid, s, (start, y), width - 1, East)?;
+    }
     port(a, k, rate, width - 1, y, East);
     Ok(())
 }

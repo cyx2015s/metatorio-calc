@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod balance;
 mod banks;
+mod bilateral;
 mod cluster;
 mod floor;
 mod local;
@@ -75,6 +76,21 @@ impl Edge {
     /// tracks. The external tile remains a normal belt.
     fn carry(&self, g: &mut GridBuilder, s: &BeltSpec, from: i32, to: i32) -> Result<()> {
         let y = self.y;
+        if from > to + 1 {
+            return Err(format!("第 {y} 行的带道接点逆序 ({from}..{to})"));
+        }
+        // The incoming belt approaches from the north. Side-loading the
+        // hood of a tunnel would silently lose one of its two lanes.
+        let from =
+            if self.inlet_x == Some(from) && from <= to && self.imports > s.items_per_sec * 0.5 {
+                belt(g, s, from, y, East)?;
+                if from == to {
+                    return Ok(());
+                }
+                from + 1
+            } else {
+                from
+            };
         if !self.buried || to - from < 2 {
             return run(g, s, (from, y), to, East);
         }
@@ -171,21 +187,39 @@ struct Links {
     tight: bool,
     contour: Option<banks::TrackOrder>,
     nest: bool,
+    opposite: i32,
+    reflected: bool,
+    template: Option<crate::extract::BranchBeaconSpec>,
+    duplex: BTreeMap<String, BTreeMap<usize, usize>>,
     service: Option<Service>,
     exposures: std::sync::Arc<[Option<crate::extract::capacity::Exposure>]>,
     paired: BTreeSet<(String, usize)>,
-    taps: Vec<crate::layout::quota::Tap>,
+    contacts: crate::layout::quota::Contacts,
     edges: BTreeMap<(String, usize), Edge>,
     bottom: i32,
 }
 
 impl Links {
+    /// Two half-width producers on opposite faces can occupy one physical
+    /// track. Consumer blocks retain their original material cut numbers.
+    fn channel(&self, key: &str, lane: usize) -> usize {
+        self.duplex
+            .get(key)
+            .and_then(|map| map.get(&lane))
+            .copied()
+            .unwrap_or(lane)
+    }
+
+    fn track(&self, key: &str, lane: usize) -> (String, usize) {
+        (key.to_owned(), self.channel(key, lane))
+    }
     fn index(&self, key: &str, lane: usize) -> &Edge {
-        &self.edges[&(key.to_owned(), lane)]
+        &self.edges[&self.track(key, lane)]
     }
     fn get(&mut self, key: &str, lane: usize) -> &mut Edge {
         let key = self.stream.leader(key);
-        self.edges.get_mut(&(key.to_owned(), lane)).unwrap()
+        let id = self.track(key, lane);
+        self.edges.get_mut(&id).unwrap()
     }
     // Record the actual fork, before the next bank consumes the remainder.
     // This works for rotated service faces and non-adjacent consumers alike.
@@ -209,7 +243,7 @@ impl Links {
             if let Some(e) = a.grid.entity_at(x - 1, y)
                 && e.name == s.splitter_name
             {
-                self.taps.push(crate::layout::quota::Tap {
+                self.contacts.taps.push(crate::layout::quota::Tap {
                     branch: a.plan.branches.len(),
                     item: key.to_owned(),
                     x,
@@ -220,6 +254,17 @@ impl Links {
         }
         Ok(())
     }
+    fn priority_merge(&self, b: &BranchSpec, lane: impl Fn(&str) -> usize) -> bool {
+        self.sorted
+            && b.is_direct_drop
+            && b.item_inputs.iter().any(|(k, _)| {
+                let j = lane(k);
+                j > 0
+                    && self.index(k, j).exports.is_some_and(|r| r > EPS)
+                    && self.index(k, j - 1).exports.is_none()
+            })
+    }
+
     fn allocate(&mut self, key: &str, lane: usize, import: f64) {
         self.edges.entry((key.into(), lane)).or_insert_with(|| {
             let y = self.bottom;
@@ -502,6 +547,12 @@ fn splitter(
     } else {
         (2, 1)
     };
+    // A neighboring merger reserves the tile immediately in front of
+    // its unused half. A second splitter sitting there would join two
+    // unrelated ingredients even though no entity rectangles overlap.
+    if !g.belt_tile_is_free(x, y) || !g.belt_tile_is_free(x + w - 1, y + h - 1) {
+        return Err(format!("分流器接通了其他物流 ({x},{y})"));
+    }
     g.place_rect(&s.splitter_name, x, y, w, h, Some(dir), |e| {
         e.output_priority = priority.map(str::to_owned);
         e.filter = filter.map(parse_item_signal);
@@ -659,6 +710,12 @@ fn merge(
     edge: &mut Edge,
     upstream_first: bool,
 ) -> Result<()> {
+    if !g.belt_tile_is_free(x, y)
+        || !g.belt_tile_is_free(x, y + 1)
+        || !g.belt_tile_is_free(x + 1, y + 1)
+    {
+        return Err(format!("汇流器缺少隔离空间 ({x},{y})"));
+    }
     g.place_rect(&s.splitter_name, x, y, 1, 2, Some(East), |e| {
         e.output_priority = Some("left".into());
         if edge.imports > 0. {
@@ -715,14 +772,7 @@ fn collect_by(
     // machine can process much more than its share. Let the machines
     // draining closed channels unload first. A stopped tail can safely
     // spill its unused feed instead of stalling the whole mixed collector.
-    let spill_tail = links.sorted
-        && b.is_direct_drop
-        && b.item_inputs.iter().any(|(k, _)| {
-            let j = lane(k);
-            j > 0
-                && links.index(k, j).exports.is_some_and(|r| r > EPS)
-                && links.index(k, j - 1).exports.is_none()
-        });
+    let spill_tail = links.priority_merge(b, &lane);
     let mut products = b.item_outputs.clone();
     products.sort_by_key(|(k, _)| std::cmp::Reverse(links.index(k, lane(k)).y));
     if !links.stream.keys.is_empty() {
@@ -992,8 +1042,27 @@ fn place(
     if links.sorted && b.is_direct_drop {
         return sorting::place(a, links, parts, block, start, level);
     }
+    if b.beacon.is_none()
+        && let Some(bounds) = towers::adjusted(
+            a,
+            links,
+            parts,
+            block,
+            towers::Site::new(start, level, clearance),
+            None,
+        )
+    {
+        return Ok(bounds);
+    }
     if b.beacon.is_some() {
-        return towers::place(a, links, parts, block, start, level, clearance, None);
+        return towers::place(
+            a,
+            links,
+            parts,
+            block,
+            towers::Site::new(start, level, clearance),
+            None,
+        );
     }
     if block.perimeter {
         return perimeter::place(a, links, parts, block, start, level, clearance);
@@ -1421,6 +1490,9 @@ fn layout(
     let mut levels = Vec::new();
     if compact && multiple {
         let spaced = pad % 2 == 1;
+        if links.service == Some(Service::Paired) && links.opposite > 0 {
+            towers::share_tracks(&blocks, &mut links);
+        }
         levels = banks::compact(&blocks, &mut links, spaced);
         if links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1 {
             for e in links.edges.values_mut() {
@@ -1566,6 +1638,8 @@ fn layout(
     }
     if let Some(style) = strategy {
         (x, height) = cluster::pack(&mut a, &mut links, &cell, &blocks, x, top, pad, style)?;
+    } else if links.opposite > 0 {
+        (x, height) = bilateral::pack(&mut a, &mut links, &cell, &blocks, x, &levels, pad)?;
     } else if links.nest {
         (x, height) = banks::nest::pack(&mut a, &mut links, &cell, &blocks, x, &levels, pad)?;
     } else {
@@ -1604,8 +1678,15 @@ fn layout(
             {
                 result
             } else if peer.is_some() {
-                towers::place(&mut a, &mut links, &cell, block, x0, top, clear, peer)
-                    .map_err(|e| format!("{} 双侧出料: {e}", block.branch.recipe))?
+                towers::place(
+                    &mut a,
+                    &mut links,
+                    &cell,
+                    block,
+                    towers::Site::new(x0, top, clear),
+                    peer,
+                )
+                .map_err(|e| format!("{} 双侧出料: {e}", block.branch.recipe))?
             } else if links.service.is_some() && block.branch.beacon.is_none() {
                 let mut dx = 0;
                 loop {
@@ -1814,7 +1895,7 @@ fn layout(
         && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
     {
         crate::layout::quota::place_banks(
-            &links.taps,
+            &links.contacts,
             &mut a.grid,
             &mut a.report,
             &a.plan,
@@ -1961,7 +2042,20 @@ fn tower_routes(
                 draft.1.service = Some(service);
                 banks::front(&mut draft.0, &draft.1, capacity, 1);
                 if service == Service::Paired {
-                    banks::localize_fluids(&mut draft.0, &draft.1, remote, parts);
+                    // The full width allows two turns and a beacon column.
+                    // When the two fronts interleave, a single tunnel span
+                    // is a useful second estimate for the pressure budget.
+                    if draft.0.len() >= 24 {
+                        let span = parts.options.effective_belt_spec().max_underground_span();
+                        let mut short = draft.clone();
+                        banks::localize_fluids(&mut short.0, &short.1, remote, parts, span);
+                        towers::pair(&mut short.0);
+                        banks::refill(&mut short.0, &short.1, capacity);
+                        let before = bound.get();
+                        bilateral::search(data, parts, minimum, short, consider);
+                        routed |= bound.get() < before;
+                    }
+                    banks::localize_fluids(&mut draft.0, &draft.1, remote, parts, 16);
                     towers::pair(&mut draft.0);
                 }
                 banks::refill(&mut draft.0, &draft.1, capacity);
@@ -1971,6 +2065,11 @@ fn tower_routes(
                             && b.branch.item_outputs.len() == 1
                             && b.branch.beacon.is_none()
                     });
+                if service == Service::Paired && draft.0.len() >= 24 {
+                    let before = bound.get();
+                    bilateral::search(data, parts, minimum, draft.clone(), consider);
+                    routed |= bound.get() < before;
+                }
                 let mut reduced = towers::redistribute(&draft, 24);
                 for contour in [Some(banks::TrackOrder::Height), None] {
                     let previous = bound.get();

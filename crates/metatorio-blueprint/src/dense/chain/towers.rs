@@ -160,14 +160,23 @@ fn intake(
 
 // Sharing is safe only for identical hardware and aligned rows. The
 // final receiver audit also counts towers placed by adjacent operations.
-fn shares_edge(a: &Assembly, block: &Block, start: i32, level: i32) -> bool {
+fn previous(a: &Assembly, links: &Links) -> Option<usize> {
+    (0..a.plan.branches.len())
+        .rev()
+        .find(|i| links.contacts.north.contains(i) == links.reflected)
+}
+
+fn shares_edge(a: &Assembly, links: &Links, block: &Block, start: i32, level: i32) -> bool {
     let Some(b) = &block.branch.beacon else {
         return false;
     };
     let Some(g) = b.geometry else {
         return false;
     };
-    let Some(previous) = a.plan.branches.last().and_then(|p| p.beacon.as_ref()) else {
+    let Some(i) = previous(a, links) else {
+        return false;
+    };
+    let Some(previous) = a.plan.branches[i].beacon.as_ref() else {
         return false;
     };
     block.branch.item_inputs.len() <= 2
@@ -181,7 +190,7 @@ fn shares_edge(a: &Assembly, block: &Block, start: i32, level: i32) -> bool {
         })
         && a.report
             .branch_layouts
-            .last()
+            .get(i)
             .is_some_and(|prev| prev.x_end + 3 == start - g.beacon_size.0)
         && a.grid
             .entity_at(start - g.beacon_size.0, level + 2)
@@ -216,21 +225,41 @@ pub(super) fn pair(blocks: &mut [Block]) {
     }
 }
 
+/// Start of a service bank in the current working frame.
+#[derive(Clone, Copy)]
+pub(super) struct Site {
+    start: i32,
+    level: i32,
+    pad: i32,
+}
+
+impl Site {
+    pub(super) fn new(start: i32, level: i32, pad: i32) -> Self {
+        Self { start, level, pad }
+    }
+}
+
 pub(super) fn place(
     a: &mut Assembly,
     links: &mut Links,
     parts: &Parts<'_>,
     block: &Block,
-    start: i32,
-    level: i32,
-    pad: i32,
+    site: Site,
     peer: Option<&Block>,
 ) -> Result<(i32, i32)> {
     let mut merged;
     let block = if let Some(other) = peer {
         let b = &block.branch;
         let sum = b.exact_machines + other.branch.exact_machines;
-        let count = ((sum - 1e-8).ceil() as usize)
+        // Several unloaders contend for the last belt gaps. Keep the
+        // stacked hand margin when replacing two rows by a single one.
+        let capacity = if parts.options.belt_stack_size > 1 && links.opposite > 0 {
+            ARM_DUTY
+        } else {
+            1.
+        };
+        let count = ((sum / capacity - 1e-8).ceil() as usize)
+            .min(b.machine_count + other.branch.machine_count)
             .max(b.machine_count)
             .max(other.branch.machine_count);
         merged = block.clone();
@@ -243,11 +272,60 @@ pub(super) fn place(
         let (key, flow) = &other.branch.item_outputs[0];
         (other.lane(key), *flow)
     });
+    if let Some(bounds) = adjusted(a, links, parts, block, site, second) {
+        return Ok(bounds);
+    }
+    aligned(a, links, parts, block, site, second)
+}
+
+/// Try a different beacon field without committing any changes until
+/// every feed and discharge is connected. The original bank remains a
+/// fallback, even when it has no towers.
+pub(super) fn adjusted(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts,
+    block: &Block,
+    site: Site,
+    second: Option<(usize, f64)>,
+) -> Option<(i32, i32)> {
+    if links.opposite == 0 {
+        return None;
+    }
+    let (new, ratio) = retune::bank(block, links, parts)?;
+    let mark = a.grid.placement_mark();
+    let machines = a.machines.len();
+    let beacons = a.report.total_beacons;
+    let mut draft = links.clone();
+    match aligned(a, &mut draft, parts, &new, site, second) {
+        Ok(bounds) => {
+            *links = draft;
+            retune::certify_bank(a, &block.branch, &new.branch, ratio);
+            Some(bounds)
+        }
+        Err(_) => {
+            a.grid.undo_placement(mark);
+            a.machines.truncate(machines);
+            a.report.total_beacons = beacons;
+            None
+        }
+    }
+}
+
+fn aligned(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts,
+    block: &Block,
+    site: Site,
+    second: Option<(usize, f64)>,
+) -> Result<(i32, i32)> {
+    let Site { start, level, pad } = site;
     // A preceding fork may occupy the next corner. Try the narrow
     // alignment first and only move this bank if its own edge is blocked.
     if pad == 0 {
         for (dx, shared) in [(0, true), (0, false), (1, false)] {
-            if shared && !shares_edge(a, block, start, level) {
+            if shared && !shares_edge(a, links, block, start, level) {
                 continue;
             }
             let mark = a.grid.placement_mark();
@@ -259,9 +337,10 @@ pub(super) fn place(
                 &mut trial,
                 parts,
                 block,
-                start + dx,
-                level,
-                pad,
+                Site {
+                    start: start + dx,
+                    ..site
+                },
                 shared,
                 second,
             ) {
@@ -278,9 +357,10 @@ pub(super) fn place(
         links,
         parts,
         block,
-        start + if pad == 0 { 2 } else { 0 },
-        level,
-        pad,
+        Site {
+            start: start + if pad == 0 { 2 } else { 0 },
+            ..site
+        },
         false,
         second,
     )
@@ -291,12 +371,11 @@ fn strip(
     links: &mut Links,
     parts: &Parts<'_>,
     block: &Block,
-    start: i32,
-    level: i32,
-    pad: i32,
+    site: Site,
     shared: bool,
     other_output: Option<(usize, f64)>,
 ) -> Result<(i32, i32)> {
+    let Site { start, level, pad } = site;
     let b = &block.branch;
     let bc = b.beacon.as_ref().ok_or("缺少信标")?;
     let mut g = bc.geometry.ok_or("缺少信标几何")?;
@@ -613,4 +692,41 @@ pub(super) fn redistribute(
         i = end;
     }
     (result.len() < blocks.len()).then_some((result, next))
+}
+
+/// A fluid-only bank can unload one half-belt from each side. Two
+/// dedicated, non-exported tracks supplied exclusively by these two
+/// hands can travel together without a lane changer or another port.
+pub(super) fn share_tracks(blocks: &[Block], links: &mut Links) {
+    let mut sources = BTreeMap::<(&str, usize), usize>::new();
+    for b in blocks {
+        for (k, _) in &b.branch.item_outputs {
+            *sources.entry((k.as_str(), b.lane(k))).or_default() += 1;
+        }
+    }
+    let mut skip = false;
+    for pair in blocks.windows(2) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        let a = &pair[0];
+        let b = &pair[1];
+        if !twins(a, b) {
+            continue;
+        }
+        skip = true;
+        let k = &a.branch.item_outputs[0].0;
+        let (i, j) = (a.lane(k), b.lane(k));
+        if [i, j].iter().any(|&n| {
+            let e = links.index(k, n);
+            e.exports.is_some() || e.imports > EPS || sources[&(k.as_str(), n)] != 1
+        }) {
+            continue;
+        }
+        let key = (k.clone(), j);
+        let other = links.edges.remove(&key).unwrap();
+        links.get(k, i).taps += other.taps;
+        links.duplex.entry(key.0).or_default().insert(j, i);
+    }
 }

@@ -726,8 +726,15 @@ fn tap_rate(plan: &FactoryPlan, index: usize, item: &str) -> Option<f64> {
     (0.0001..=120.).contains(&pace).then_some(pace)
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Contacts {
+    pub taps: Vec<Tap>,
+    /// Banks whose output heads south, towards the centre of the plant.
+    pub north: BTreeSet<usize>,
+}
+
 pub(crate) fn place_banks(
-    taps: &[Tap],
+    contacts: &Contacts,
     grid: &mut GridBuilder,
     layout: &mut LayoutReport,
     plan: &FactoryPlan,
@@ -743,17 +750,25 @@ pub(crate) fn place_banks(
         return;
     }
     let mut gates = vec![];
-    for tap in taps {
+    for tap in &contacts.taps {
         let Some(rate) = tap_rate(plan, tap.branch, &tap.item) else {
             continue;
         };
-        let Some((top, _)) = layout.branch_layouts[tap.branch].machine_rows else {
+        let Some((top, bottom)) = layout.branch_layouts[tap.branch].machine_rows else {
             continue;
         };
-        let Some((y, id)) = (tap.y..top).find_map(|y| {
+        let north = contacts.north.contains(&tap.branch);
+        let dir = if north {
+            Direction::North
+        } else {
+            Direction::South
+        };
+        let length = if north { tap.y - bottom } else { top - tap.y };
+        let Some((y, id)) = (0..length).find_map(|i| {
+            let y = tap.y + dir.delta().1 * i;
             let e = grid.entity_at(tap.x, y)?;
             (e.name == belt.belt_name
-                && e.direction == Some(Direction::South.as_u8())
+                && e.direction == Some(dir.as_u8())
                 && e.control_behavior.is_none())
             .then_some((y, e.entity_number))
         }) else {
@@ -773,19 +788,24 @@ pub(crate) fn place_banks(
         let Some((item, rate)) = bank_rate(plan, i) else {
             continue;
         };
-        let Some((top, _)) = row.machine_rows else {
+        let Some((top, bottom)) = row.machine_rows else {
             continue;
         };
+        let (y, dir) = if contacts.north.contains(&i) {
+            (bottom, Direction::South)
+        } else {
+            (top, Direction::North)
+        };
         let Some((x, id)) = (row.x_end + 2..=row.x_end + 3).find_map(|x| {
-            let e = grid.entity_at(x, top)?;
+            let e = grid.entity_at(x, y)?;
             (e.name == belt.belt_name
-                && e.direction == Some(Direction::North.as_u8())
+                && e.direction == Some(dir.as_u8())
                 && e.control_behavior.is_none())
             .then_some((x, e.entity_number))
         }) else {
             continue;
         };
-        gates.push((i, item, rate, x, top, id, None));
+        gates.push((i, item, rate, x, y, id, None));
     }
     for (i, item, rate, x, top, id, splitter) in gates {
         // A shared-input inventory sensor already controls this exit.
@@ -801,9 +821,13 @@ pub(crate) fn place_banks(
         let mark = grid.placement_mark();
         // Preserve the narrow gaps between hands for power poles.
         // Prefer the transport side of the bank for additional logic.
-        let ceiling = layout.branch_layouts[i]
-            .machine_rows
-            .map_or(size.1, |r| r.0);
+        let ceiling = layout.branch_layouts[i].machine_rows.map_or(size.1, |r| {
+            if contacts.north.contains(&i) {
+                size.1
+            } else {
+                r.0
+            }
+        });
         let Ok([multiply, balance, constant]) =
             components(grid, &rates, &[(x, top)], (size.0, ceiling), true)
         else {
@@ -812,7 +836,9 @@ pub(crate) fn place_banks(
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
         if let Some(fork) = splitter {
-            grid.entities[fork as usize - 1].output_priority = Some("right".to_owned());
+            let above = grid.entities[id as usize - 1].direction == Some(Direction::North.as_u8());
+            grid.entities[fork as usize - 1].output_priority =
+                Some(if above { "left" } else { "right" }.into());
         }
         layout.bank_quotas.push(BankQuota {
             branch: i,
@@ -937,7 +963,7 @@ impl BankQuota {
         let Some(row) = layout.branch_layouts.get(self.branch) else {
             return false;
         };
-        let Some((top, _)) = row.machine_rows else {
+        let Some((top, bottom)) = row.machine_rows else {
             return false;
         };
         let q = &self.counter;
@@ -954,22 +980,32 @@ impl BankQuota {
                 if let Some(id) = self.splitter {
                     // The transport audit follows the controlled lanes
                     // all the way to the assigned machine bank.
-                    return e.direction == Some(Direction::South.as_u8())
-                        && e.position.y < top as f64
-                        && indices
-                            .get(&id)
-                            .and_then(|&n| bp.entities.get(n))
-                            .is_some_and(|s| {
-                                s.name == options.effective_belt_spec().splitter_name
-                                    && s.output_priority.as_deref() == Some("right")
-                                    && s.direction == Some(Direction::East.as_u8())
-                                    && s.position.x + 1. == e.position.x
-                                    && s.position.y < e.position.y
-                            });
+                    let Some(s) = indices.get(&id).and_then(|&n| bp.entities.get(n)) else {
+                        return false;
+                    };
+                    let toward = if e.direction == Some(Direction::North.as_u8())
+                        && e.position.y > f64::from(bottom + 1)
+                        && e.position.y < s.position.y
+                    {
+                        "left"
+                    } else if e.direction == Some(Direction::South.as_u8())
+                        && e.position.y < f64::from(top)
+                        && e.position.y > s.position.y
+                    {
+                        "right"
+                    } else {
+                        return false;
+                    };
+                    return s.name == options.effective_belt_spec().splitter_name
+                        && s.output_priority.as_deref() == Some(toward)
+                        && s.direction == Some(Direction::East.as_u8())
+                        && s.position.x + 1. == e.position.x;
                 }
                 (row.x_end + 2..=row.x_end + 3).contains(&(e.position.x.floor() as i32))
-                    && e.position.y.floor() as i32 == top
-                    && e.direction == Some(Direction::North.as_u8())
+                    && (e.position.y.floor() as i32 == top
+                        && e.direction == Some(Direction::North.as_u8())
+                        || e.position.y.floor() as i32 == bottom
+                            && e.direction == Some(Direction::South.as_u8()))
             },
         )
     }

@@ -331,7 +331,7 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
         let mut touches = vec![];
         let mut sources = 0;
         for (i, b) in blocks.iter().enumerate() {
-            if b.lane(&k.0) != k.1 {
+            if links.channel(&k.0, b.lane(&k.0)) != k.1 {
                 continue;
             }
             let makes = b.branch.item_outputs.iter().any(|p| p.0 == k.0);
@@ -404,8 +404,11 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
                     }
                 }
             }
+            // Two adjacent half-belts join on their middle row. A third
+            // external outlet cannot run straight through that merge.
+            let outlet = links.edges[&k].exports.is_some();
             y = (if packed { 0 } else { row }..)
-                .find(|pos| !used.contains(pos))
+                .find(|&pos| !(used.contains(&pos) || outlet && pos < row && pos % 4 == 1))
                 .unwrap();
         } else {
             row += 2;
