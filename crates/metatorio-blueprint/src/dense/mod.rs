@@ -5,6 +5,7 @@ const MAX_AREA: i64 = 750_000;
 const MAX_FLOOR_MACHINES: usize = u128::BITS as usize;
 // Material groups track their consumers with one bit per production step.
 const MAX_STEPS: usize = u128::BITS as usize;
+const MAX_BANKS: usize = 512;
 pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 
 mod bins;
@@ -362,7 +363,7 @@ pub fn build_with_budget(
     // Bound search work on modded factories. Reaching a search limit is
     // never evidence that the original production problem is infeasible.
     if demand.is_some_and(|demand| {
-        demand.nodes.len() > MAX_STEPS
+        demand.nodes.len() > MAX_BANKS
             || demand.nodes.iter().any(|n| {
                 n.machine_count > 1024
                     || !(1..=64).contains(&n.footprint.0)
@@ -371,6 +372,10 @@ pub fn build_with_budget(
     }) {
         return Err("超出紧凑布局搜索预算".into());
     }
+    // The small packers and floor search use single-word bit sets.
+    // Larger acyclic jobs can still use the capacity-sliced scheduler.
+    let cross = cross || demand.is_some_and(|d| d.nodes.len() > MAX_STEPS);
+    let demand = demand.filter(|d| d.nodes.len() <= MAX_STEPS);
     let clean = LayoutOptions {
         include_sandbox_io: false,
         include_port_labels: false,

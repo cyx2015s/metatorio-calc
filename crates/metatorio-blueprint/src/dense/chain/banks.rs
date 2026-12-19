@@ -7,8 +7,9 @@
 //! and outputs may belong to different channels of their respective nets.
 use super::*;
 mod cuts;
+pub(super) mod nest;
 mod order;
-pub(super) use order::{front, order, refill};
+pub(super) use order::{front, localize_fluids, order, refill};
 
 #[derive(Default)]
 struct Material {
@@ -347,7 +348,11 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
             Some(TrackOrder::HeightThenLength) => (peak, i.4 - i.3),
             _ => (0, 0),
         };
-        (i.0, std::cmp::Reverse(priority), i.1)
+        (
+            i.0,
+            std::cmp::Reverse(if i.0 { priority } else { (0, 0) }),
+            i.1,
+        )
     });
     let mut done: Vec<(usize, usize, i32, Vec<usize>, bool)> = vec![];
     let mut row = 0;
@@ -500,7 +505,7 @@ pub(super) fn contours(
         .any(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty());
     let pads: &[i32] = if wet { &[2, 4] } else { &[0] };
     let mut sizes = BTreeSet::new();
-    for limit in caps(blocks, parts) {
+    for (rank, limit) in caps(blocks, parts).into_iter().enumerate() {
         let mut local = shorten(skeleton, limit, parts);
         if !sizes.insert(local.0.len()) {
             continue;
@@ -527,6 +532,18 @@ pub(super) fn contours(
             for edge in view.1.edges.values_mut() {
                 edge.near = edge.imports > 0.;
             }
+            if rank == 0 {
+                view.1.nest = true;
+                for &pad in pads {
+                    let candidate = layout(plan, parts, pad, minimum, true, None, view);
+                    let done = candidate.is_ok();
+                    consider(candidate);
+                    if done {
+                        break;
+                    }
+                }
+            }
+            view.1.nest = false;
             for &pad in pads {
                 let r = layout(plan, parts, pad, minimum, true, None, view);
                 let done = r.is_ok();

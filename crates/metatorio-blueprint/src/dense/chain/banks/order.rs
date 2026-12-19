@@ -9,12 +9,14 @@ struct Net {
     outgoing: bool,
     tracks: i32,
     weight: i64,
+    flow: f64,
 }
 
 struct Problem {
     before: Vec<Vec<usize>>,
     after: Vec<Vec<usize>>,
     nets: Vec<Net>,
+    pressure: Option<(i64, f64)>,
 }
 
 impl Problem {
@@ -67,6 +69,7 @@ impl Problem {
                 outgoing: edge.exports.is_some(),
                 tracks: if fork { 2 } else { 1 },
                 weight: if edge.imports > 0. { 3 } else { 8 },
+                flow: 0.,
             });
         }
         // Fluids can run either way. Keep the consumers of a pipe near
@@ -77,14 +80,21 @@ impl Problem {
                 pipes.entry(fluid).or_default().push(i);
             }
         }
-        for sites in pipes.into_values() {
+        for (fluid, sites) in pipes {
             if sites.len() > 1 {
+                let flow = sites
+                    .iter()
+                    .flat_map(|&i| &blocks[i].branch.fluid_inputs)
+                    .filter(|(k, _)| k == fluid)
+                    .map(|(_, v)| v)
+                    .sum();
                 nets.push(Net {
                     sites,
                     incoming: false,
                     outgoing: false,
                     tracks: 0,
                     weight: 24,
+                    flow,
                 });
             }
         }
@@ -92,6 +102,7 @@ impl Problem {
             before,
             after,
             nets,
+            pressure: None,
         }
     }
 
@@ -113,6 +124,15 @@ impl Problem {
             changes[start] += n.tracks;
             changes[end] -= n.tracks;
             cost += n.weight * (end - start) as i64;
+            if let Some((target, cap)) = self.pressure
+                && n.flow > cap
+            {
+                let length = (end - start) as i64;
+                let excess = (length - target).max(0);
+                // Beyond one segment the route would require more
+                // than a single relay pump. Penalize that span sharply.
+                cost += 250 * (length + (1 + (n.flow / cap).min(8.) as i64) * excess * excess);
+            }
         }
         let (mut active, mut peak) = (0i64, 0);
         for &delta in changes.iter() {
@@ -143,6 +163,30 @@ pub(in super::super) fn order(blocks: &mut [Block], links: &Links, remote: bool)
         return;
     }
     let graph = Problem::new(blocks, links, remote);
+    reorder(blocks, graph, n * 72);
+}
+
+pub(in super::super) fn localize_fluids(
+    blocks: &mut [Block],
+    links: &Links,
+    remote: bool,
+    parts: &Parts,
+) {
+    let n = blocks.len();
+    if !(4..=256).contains(&n) {
+        return;
+    }
+    let mut graph = Problem::new(blocks, links, remote);
+    // Sixteen columns allow a beacon bank, taps and two turns.
+    let limit = parts.ports.pipeline_extent();
+    if limit > 0 {
+        graph.pressure = Some((i64::from(limit / 16).max(1), parts.ports.pump_capacity()));
+    }
+    reorder(blocks, graph, n * 144);
+}
+
+fn reorder(blocks: &mut [Block], graph: Problem, trials: usize) {
+    let n = blocks.len();
     let mut changes = vec![0; n + 2];
     let mut order: Vec<_> = (0..n).collect();
     let mut pos = order.clone();
@@ -156,7 +200,6 @@ pub(in super::super) fn order(blocks: &mut [Block], links: &Links, remote: bool)
         state ^= state << 17;
         (state % max as u64) as usize
     };
-    let trials = n * 72;
     for t in 0..trials {
         let i = choose(n);
         let k = order[i];

@@ -181,6 +181,34 @@ fn shares_edge(a: &Assembly, block: &Block, start: i32, level: i32) -> bool {
             .is_some_and(|e| e.name == b.beacon)
 }
 
+// A fluid-fed source has two unloaded faces. Sharing a receiver
+// between distinct output lanes is safe for cuts of a single solved
+// column: the module load, fuel and productivity are identical.
+pub(super) fn twins(a: &Block, b: &Block) -> bool {
+    let p = &a.branch;
+    p.index == b.branch.index
+        && p.recipe == b.branch.recipe
+        && p.machine == b.branch.machine
+        && p.beacon.is_some()
+        && p.item_inputs.is_empty()
+        && p.item_outputs.len() == 1
+        && !p.is_direct_drop
+        && a.lane(&p.item_outputs[0].0) != b.lane(&p.item_outputs[0].0)
+}
+
+pub(super) fn pair(blocks: &mut [Block]) {
+    let mut i = 0;
+    while i + 1 < blocks.len() {
+        if let Some(j) = (i + 1..blocks.len()).find(|&j| twins(&blocks[i], &blocks[j])) {
+            // No item prerequisites. Move a producer forward, never
+            // move it past a consumer.
+            blocks[i + 1..=j].rotate_right(1);
+            i += 1;
+        }
+        i += 1;
+    }
+}
+
 pub(super) fn place(
     a: &mut Assembly,
     links: &mut Links,
@@ -189,7 +217,25 @@ pub(super) fn place(
     start: i32,
     level: i32,
     pad: i32,
+    peer: Option<&Block>,
 ) -> Result<(i32, i32)> {
+    let mut merged;
+    let block = if let Some(other) = peer {
+        let b = &block.branch;
+        let sum = b.exact_machines + other.branch.exact_machines;
+        let count = ((sum - 1e-8).ceil() as usize)
+            .max(b.machine_count)
+            .max(other.branch.machine_count);
+        merged = block.clone();
+        merged.branch = crate::extract::scaled_branch(b, sum / b.exact_machines, count);
+        &merged
+    } else {
+        block
+    };
+    let second = peer.map(|other| {
+        let (key, flow) = &other.branch.item_outputs[0];
+        (other.lane(key), *flow)
+    });
     // A preceding fork may occupy the next corner. Try the narrow
     // alignment first and only move this bank if its own edge is blocked.
     if pad == 0 {
@@ -201,7 +247,17 @@ pub(super) fn place(
             let machines = a.machines.len();
             let count = a.report.total_beacons;
             let mut trial = links.clone();
-            if let Ok(bounds) = strip(a, &mut trial, parts, block, start + dx, level, pad, shared) {
+            if let Ok(bounds) = strip(
+                a,
+                &mut trial,
+                parts,
+                block,
+                start + dx,
+                level,
+                pad,
+                shared,
+                second,
+            ) {
                 *links = trial;
                 return Ok(bounds);
             }
@@ -219,6 +275,7 @@ pub(super) fn place(
         level,
         pad,
         false,
+        second,
     )
 }
 
@@ -231,6 +288,7 @@ fn strip(
     level: i32,
     pad: i32,
     shared: bool,
+    other_output: Option<(usize, f64)>,
 ) -> Result<(i32, i32)> {
     let b = &block.branch;
     let bc = b.beacon.as_ref().ok_or("缺少信标")?;
@@ -373,15 +431,20 @@ fn strip(
             intake(&mut a.grid, parts, b, 3, (x + 1, y - 1), North)?;
         }
         if let Some((key, r)) = b.item_outputs.first() {
-            let rate = *r / n as f64;
-            let (name, count) = arms(parts, true, key, rate).ok_or("缺少卸料臂")?;
-            let hand = parts.hand_limit(name, true, count, rate);
-            for row in 0..count {
-                a.grid
-                    .place_rect(name, output - 1, y + row, 1, 1, Some(West), |e| {
-                        e.override_stack_size = hand
-                    })
-                    .map_err(|e| e.to_string())?;
+            for (col, dir, total) in
+                std::iter::once((output - 1, West, *r - other_output.map_or(0., |p| p.1)))
+                    .chain(other_output.map(|(_, flow)| (x - 1, East, flow)))
+            {
+                let rate = total / n as f64;
+                let (name, count) = arms(parts, true, key, rate).ok_or("缺少卸料臂")?;
+                let hand = parts.hand_limit(name, true, count, rate);
+                for row in 0..count {
+                    a.grid
+                        .place_rect(name, col, y + row, 1, 1, Some(dir), |e| {
+                            e.override_stack_size = hand
+                        })
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
     }
@@ -458,6 +521,9 @@ fn strip(
         belt(&mut a.grid, s, x + 1, top - 2, South)?;
     }
     if let Some((key, _)) = b.item_outputs.first() {
+        if let Some((lane, _)) = other_output {
+            emit(&mut a.grid, s, links.get(key, lane), x - 2, bottom)?;
+        }
         let edge = links.get(key, block.lane(key));
         emit(&mut a.grid, s, edge, output, bottom)?;
         end = end.max(edge.from.unwrap_or(output) + 1);

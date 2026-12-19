@@ -117,12 +117,52 @@ impl Edge {
     }
 }
 
+/// In a tall strip reserve occasional access for poles, pipe stubs and
+/// service arms. Paired sources can use both sides to feed separate belts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Service {
+    Separate,
+    Paired,
+}
+
+impl Service {
+    fn interval(self, parts: &Parts<'_>) -> i32 {
+        // Reserve a third of the wire reach for a lateral offset.
+        (parts.options.pole_wire_reach * 2. / 3.)
+            .floor()
+            .clamp(1., 64.) as i32
+    }
+    fn clearance(self, parts: &Parts<'_>, b: &BranchSpec) -> (i32, i32) {
+        let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+        let mut dx = 0;
+        let mut pad = 0;
+        if wet {
+            if b.beacon.is_none() {
+                // Allow a hood, a turn and two surface taps.
+                pad = 4;
+                dx = pad;
+            } else if self == Self::Separate {
+                dx = 1;
+            }
+        }
+        if b.beacon.is_some()
+            && b.item_inputs.len() >= 3
+            && b.machine_count as i32 * b.footprint.1 >= self.interval(parts)
+        {
+            dx += parts.options.pole_size().0 + i32::from(self == Self::Separate);
+        }
+        (dx, pad)
+    }
+}
+
 #[derive(Default, Clone)]
 struct Links {
     fit_beacons: bool,
     stream: network::Stream,
     tight: bool,
     contour: Option<banks::TrackOrder>,
+    nest: bool,
+    service: Option<Service>,
     paired: BTreeSet<(String, usize)>,
     taps: Vec<crate::layout::quota::Tap>,
     edges: BTreeMap<(String, usize), Edge>,
@@ -230,24 +270,33 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
         return Err("超过机器组搜索预算".into());
     }
     let mut grouped = plan.branches.clone();
+    let mut producers = BTreeMap::<String, usize>::new();
+    let mut refineries = BTreeMap::<String, usize>::new();
+    for b in &grouped {
+        for (k, _) in &b.item_outputs {
+            *producers.entry(k.clone()).or_default() += 1;
+        }
+        for (k, _) in &b.fluid_outputs {
+            *refineries.entry(k.clone()).or_default() += 1;
+        }
+    }
     let mut ordered = vec![];
     while !grouped.is_empty() {
         let ready = grouped.iter().enumerate().filter(|(_, b)| {
-            !b.item_inputs.iter().any(|(k, _)| {
-                grouped
-                    .iter()
-                    .any(|p| p.item_outputs.iter().any(|o| &o.0 == k))
-            }) && !b.fluid_inputs.iter().any(|(k, _)| {
-                grouped.iter().any(|p| {
-                    p.index != b.index
-                        && p.fluid_outputs.iter().any(|o| &o.0 == k)
-                        && !b.fluid_outputs.iter().any(|o| &o.0 == k)
-                })
-            })
+            !b.item_inputs
+                .iter()
+                .any(|(k, _)| producers.get(k).is_some_and(|n| *n > 0))
         });
         // Start shared fluid supplies early, then finish the cascade of
         // direct drops. Keep multi-input consumers near their suppliers.
         let Some((i, _)) = ready.min_by_key(|(_, b)| {
+            // Belts advance through the ordered banks. Pipes can go in
+            // either direction. Prefer upstream fluid producers without
+            // turning a coolant return into a cyclic belt dependency.
+            let waits_for_pipe = b.fluid_inputs.iter().any(|(k, _)| {
+                refineries.get(k).is_some_and(|n| *n > 0)
+                    && !b.fluid_outputs.iter().any(|o| &o.0 == k)
+            });
             let priority = if !b.item_inputs.is_empty()
                 && !b.fluid_outputs.is_empty()
                 && b.fluid_inputs.len() <= 1
@@ -263,6 +312,7 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
                 3
             };
             (
+                waits_for_pipe,
                 priority,
                 b.machine_count,
                 b.fluid_inputs.len(),
@@ -270,9 +320,37 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
                 &b.recipe,
             )
         }) else {
-            return Err("工序间有循环依赖".into());
+            let cycles = plan.item_cycles();
+            let Some(group) = cycles.first() else {
+                return Err("无法排序固体物流依赖".into());
+            };
+            let examples = group
+                .iter()
+                .take(3)
+                .map(|&i| {
+                    let b = &plan.branches[i];
+                    if b.recipe_quality == "normal" {
+                        b.recipe.clone()
+                    } else {
+                        format!("{}@{}", b.recipe, b.recipe_quality)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("、");
+            return Err(format!(
+                "工序间有循环依赖，需接回 {} 组物料回路，最大一组涉及 {} 道工序（{}）。当前布局未能完成回流布线",
+                cycles.len(),
+                group.len(),
+                examples
+            ));
         };
         let b = grouped.remove(i);
+        for (key, _) in &b.item_outputs {
+            *producers.get_mut(key).unwrap() -= 1;
+        }
+        for (key, _) in &b.fluid_outputs {
+            *refineries.get_mut(key).unwrap() -= 1;
+        }
         // A perishable going straight to a customer does not need another
         // pickup or a stock limiter inside the factory.
         if b.is_spoil_buffer
@@ -860,7 +938,7 @@ fn place(
     let (w, h) = b.footprint;
     let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
     if b.beacon.is_some() {
-        return towers::place(a, links, parts, block, start, level, clearance);
+        return towers::place(a, links, parts, block, start, level, clearance, None);
     }
     if block.perimeter {
         return perimeter::place(a, links, parts, block, start, level, clearance);
@@ -923,7 +1001,14 @@ fn place(
     outputs.sort_by_key(|p| links.index(p.0, block.lane(p.0)).y);
     // Keep the primary output on a short hand. The fourth input can
     // share its face with the upward output belt.
-    let len = if inputs.len() + outputs.len() > 4 {
+    // Moving a third input to the output side leaves only a long
+    // inserter for unloading. It cannot stack items on a belt. Keep the
+    // short output and tap the third input through a buried belt instead.
+    let len = if inputs.len() + outputs.len() > 4
+        || (inputs.len() == 3
+            && outputs.len() == 1
+            && parts.hands(2, true, outputs[0].0, 0.).is_none())
+    {
         3
     } else {
         2
@@ -981,7 +1066,15 @@ fn place(
     } else {
         b
     };
-    let x = start + left.depth();
+    // Later unboosted receivers must stay outside the preceding
+    // tower's range even when they only need a shallow pickup face.
+    let shield = a
+        .plan
+        .branches
+        .last()
+        .and_then(|b| b.beacon.as_ref()?.geometry)
+        .map_or(0, |g| g.radius);
+    let x = start + left.depth().max(shield);
     let folded = fold
         && b.is_direct_drop
         && a.plan.branches.is_empty()
@@ -999,9 +1092,20 @@ fn place(
     } else {
         level
     };
-    let mut bottom = top + (b.machine_count as i32 - 1) * pitch + h - 1;
+    let period = links.service.map_or(0, |service| {
+        service.interval(parts) + i32::from(service == Service::Paired)
+    });
+    let row = |j: i32| {
+        let gap = if period > 0 && !wet && !b.is_direct_drop && !block.channels.is_empty() {
+            j / (period / h).max(1) * parts.options.pole_size().1
+        } else {
+            0
+        };
+        top + j * pitch + gap
+    };
+    let mut bottom = row(b.machine_count as i32 - 1) + h - 1;
     for j in 0..b.machine_count as i32 {
-        let y = top + j * pitch;
+        let y = row(j);
         let b = block.rows.get(j as usize).unwrap_or(b);
         machine(a, b, parts, x, y, dir)?;
         // Alternate the handedness of multi-fluid stacks. Equal ports
@@ -1226,7 +1330,7 @@ fn layout(
     if multiple && strategy.is_some() {
         return Err("独立带道需要按工序布置".into());
     }
-    if blocks.len() > 512 || links.edges.len() > 256 {
+    if blocks.len() > super::MAX_BANKS || links.edges.len() > 256 {
         return Err(format!(
             "超过拼接搜索预算 ({} 组，{} 条带)",
             blocks.len(),
@@ -1261,7 +1365,8 @@ fn layout(
     }
     let mut levels = Vec::new();
     if compact && multiple {
-        levels = banks::compact(&blocks, &mut links, pad % 2 == 1);
+        let spaced = pad % 2 == 1;
+        levels = banks::compact(&blocks, &mut links, spaced);
         if links.edges.values().any(|e| e.near) || parts.options.belt_stack_size <= 1 {
             for e in links.edges.values_mut() {
                 e.near = e.imports > 0.;
@@ -1406,27 +1511,80 @@ fn layout(
     }
     if let Some(style) = strategy {
         (x, height) = cluster::pack(&mut a, &mut links, &cell, &blocks, x, top, pad, style)?;
+    } else if links.nest {
+        (x, height) = banks::nest::pack(&mut a, &mut links, &cell, &blocks, x, &levels, pad)?;
     } else {
+        let mut skip = false;
         for (i, block) in blocks.iter().enumerate() {
-            let top = levels.get(i).copied().unwrap_or(top);
+            if skip {
+                skip = false;
+                continue;
+            }
+            let peer = blocks.get(i + 1).filter(|other| {
+                links.service == Some(Service::Paired) && towers::twins(block, other)
+            });
+            skip = peer.is_some();
+            let mut top = levels.get(i).copied().unwrap_or(top);
+            if skip && !levels.is_empty() {
+                top = top.max(levels[i + 1]);
+            }
             let pipes =
                 !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty();
             if pipes && pad >= 3 {
                 x += pad - 1;
             }
             let x0 = banks::slot(&mut a, &links, &cell, block, x, top, pad);
-            let (end, bottom) = place(
-                &mut a,
-                &mut links,
-                &cell,
-                block,
-                x0,
-                top,
-                compact && !wet,
-                pad,
-            )
-            .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
+            let (dx, clear) = links
+                .service
+                .map_or((0, pad), |mode| mode.clearance(parts, &block.branch));
+            let x0 = x0 + dx;
+            let (end, bottom) = if peer.is_some() {
+                towers::place(&mut a, &mut links, &cell, block, x0, top, clear, peer)
+                    .map_err(|e| format!("{} 双侧出料: {e}", block.branch.recipe))?
+            } else if links.service.is_some() && block.branch.beacon.is_none() {
+                let mut dx = 0;
+                loop {
+                    let mark = a.grid.placement_mark();
+                    let count = a.machines.len();
+                    let meters = a.report.metered_inputs.len();
+                    let mut draft = links.clone();
+                    let r = place(
+                        &mut a,
+                        &mut draft,
+                        &cell,
+                        block,
+                        x0 + dx,
+                        top,
+                        compact && !wet,
+                        clear,
+                    );
+                    if let Ok(size) = r {
+                        links = draft;
+                        break size;
+                    }
+                    a.grid.undo_placement(mark);
+                    a.machines.truncate(count);
+                    a.report.metered_inputs.truncate(meters);
+                    if dx >= 4 {
+                        return Err(format!("{}: {}", block.branch.recipe, r.unwrap_err()));
+                    }
+                    dx += 1;
+                }
+            } else {
+                place(
+                    &mut a,
+                    &mut links,
+                    &cell,
+                    block,
+                    x0,
+                    top,
+                    compact && !wet,
+                    clear,
+                )
+                .map_err(|e| format!("{}: {e}", block.branch.recipe))?
+            };
             x = end
+                + if pipes && clear > pad { clear - 1 } else { 0 }
                 + if links.fit_beacons {
                     pad
                 } else if block.branch.fluid_inputs.is_empty()
@@ -1444,11 +1602,14 @@ fn layout(
     // A tunnel may span the last occupied column, but the boundary
     // itself must be a normal straight belt, never an underground exit.
     let mut width = x.max(3);
+    if links.service.is_some() {
+        width += parts.options.pole_size().0;
+    }
     if !links.paired.is_empty() {
         width += 3;
         banks::collect_pairs(&mut a, &mut links, &s, width)?;
     }
-    if strategy.is_some() {
+    if strategy.is_some() || links.service.is_some() {
         for e in links.edges.values().filter(|e| e.exports.is_some()) {
             for col in x - 2..x {
                 if !a.grid.belt_tile_is_free(col, e.y) {
@@ -1722,8 +1883,34 @@ fn tower_routes(
         for e in local.1.edges.values_mut() {
             e.near = remote && e.imports > 0.;
         }
-        // A long pipe may need relay pumps. Try local production beside
-        // the loads, with decreasing priority for fluid consumers.
+        // Large plants need both distributed fluid production and short
+        // high-flow runs. Try the common two-sided supply before widening
+        // all other machinery. Score only fully routed, validated layouts.
+        if remote {
+            for service in [Service::Paired, Service::Separate] {
+                let mut draft = local.clone();
+                draft.1.service = Some(service);
+                banks::front(&mut draft.0, &draft.1, capacity, 1);
+                if service == Service::Paired {
+                    banks::localize_fluids(&mut draft.0, &draft.1, remote, parts);
+                    towers::pair(&mut draft.0);
+                }
+                banks::refill(&mut draft.0, &draft.1, capacity);
+                for contour in [None, Some(banks::TrackOrder::Height)] {
+                    draft.1.contour = contour;
+                    let previous = bound.get();
+                    consider(layout(plan, parts, 0, minimum, true, None, &draft));
+                    routed |= bound.get() < previous;
+                }
+                if routed && skeleton.0.len() >= 80 {
+                    break;
+                }
+            }
+        }
+        if routed && skeleton.0.len() >= 80 {
+            break;
+        }
+        // Keep the original approaches for shorter strips and fallback.
         for depth in [3, 1, 2, 0] {
             let mut wet = local.clone();
             if depth > 0 {
@@ -1803,10 +1990,13 @@ pub(super) fn search(
             consider(result);
         });
     }
-    if data.plan.branches.len() > super::MAX_STEPS {
+    // Bit sets limit local cluster searches, not the topological
+    // scheduler. Each active column needs at least one physical bank.
+    if data.plan.branches.len() > super::MAX_BANKS {
         return consider(Err(format!(
-            "超过 {} 道工序的拼接搜索预算",
-            super::MAX_STEPS
+            "{} 道工序超出 {} 个机组的布局预算",
+            data.plan.branches.len(),
+            super::MAX_BANKS
         )));
     }
     let outlets = data.plan.fluid_outlets();
@@ -1827,7 +2017,7 @@ pub(super) fn search(
         placement_trials,
         structured,
     } = search;
-    if placement_trials > 0 {
+    if placement_trials > 0 && minimum <= super::MAX_FLOOR_MACHINES {
         floor::search(
             &data.plan,
             &data.curves,
@@ -1958,7 +2148,7 @@ fn structured_routes(
 ) {
     banks::contours(&data.plan, parts, minimum, skeleton, consider);
     if banks::needed(&data.plan, parts) {
-        if skeleton.0.len() >= 32
+        if skeleton.0.len() >= 12
             && data.plan.branches.iter().any(|b| b.beacon.is_some())
             && tower_routes(data, parts, minimum, skeleton, bound, consider)
         {
@@ -2008,5 +2198,42 @@ fn structured_routes(
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dense::demand::tests::DATA;
+
+    #[test]
+    fn a_serial_dependency_graph_can_cross_the_mask_width() {
+        let mut plan = crate::tests::many_plan(1, 1);
+        let count = super::super::MAX_STEPS + 1;
+        let template = plan.branches.remove(0);
+        let item = |i| (format!("part-{i}"), 0.5);
+        plan.external_items = vec![item(0)];
+        plan.target_outputs = vec![item(count)];
+        for i in (0..count).rev() {
+            plan.branches.push(BranchSpec {
+                index: plan.branches.len(),
+                item_inputs: vec![item(i)],
+                item_outputs: vec![item(i + 1)],
+                ..template.clone()
+            });
+        }
+        let options = LayoutOptions::default();
+        let parts = Parts {
+            ports: &DATA.1,
+            options: &options,
+            speed: options.effective_belt_spec().items_per_sec,
+        };
+        let skeleton = split(&plan, &parts, false).unwrap();
+        assert_eq!(skeleton.0.len(), count);
+        assert_eq!(skeleton.0[0].branch.item_inputs[0], item(0));
+        assert_eq!(skeleton.0[count - 1].branch.item_outputs[0], item(count));
+        let c = layout(&plan, &parts, 0, count, true, None, &skeleton).unwrap();
+        assert_eq!(c.plan.branches.len(), count);
+        assert!(crate::boundary::measure(&c.plan, &c.layout, &options).is_minimal());
     }
 }

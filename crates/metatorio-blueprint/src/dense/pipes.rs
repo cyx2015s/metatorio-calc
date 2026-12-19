@@ -454,6 +454,7 @@ struct Search {
     queue: BinaryHeap<Reverse<(u32, u32, usize)>>,
     goal: Option<(usize, usize, usize, u32, u32)>,
     root_span: Option<(usize, usize)>,
+    surface_taps: bool,
     cost: Vec<u32>,
     previous: Vec<(usize, usize)>,
     touched: Vec<usize>,
@@ -466,6 +467,7 @@ impl Search {
             queue: BinaryHeap::new(),
             goal: None,
             root_span: None,
+            surface_taps: false,
             cost: vec![u32::MAX; 4 * area + 1],
             previous: vec![(0, 0); 4 * area + 1],
             touched: Vec::new(),
@@ -610,7 +612,8 @@ impl Search {
         let root = board.cells.len() * 4;
         // Preserve a surface tile for a later branch. A chain of
         // adjacent underground hoods has no exposed junction.
-        let branch = needs_branch
+        let branch = self.surface_taps
+            && needs_branch
             && (board.terminals.get(fluid - 1).is_some_and(Option::is_none)
                 || self.root_span.is_some());
         loop {
@@ -922,7 +925,17 @@ pub(super) fn route_network(
         })
         .collect();
     let mut failure = String::new();
-    for attempt in 0..12 {
+    // A buried first contact can free the only corridor on an
+    // unboosted floor, but leave no junction between nearby towers.
+    // Preserve both alternatives for a net with multiple contacts.
+    let boosted = plan.branches.iter().any(|b| b.beacon.is_some());
+    let alternatives = taps.iter().any(|t| t.len() > 1);
+    for trial in 0..if alternatives { 24 } else { 12 } {
+        search.surface_taps = boosted != (trial >= 12);
+        let attempt = trial % 12;
+        if attempt == 0 {
+            order.sort_unstable();
+        }
         if attempt == 4 {
             order.sort_by_key(|&i| Reverse(taps[i].len()));
         }
