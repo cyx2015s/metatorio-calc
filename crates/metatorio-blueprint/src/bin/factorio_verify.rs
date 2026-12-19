@@ -2051,6 +2051,17 @@ fn write_factorio_mod(
         if matrix.no_research_bonuses() {
             data_lua.push_str("  no_research_bonuses = true,\n");
         }
+        if let Some(bonuses) = matrix
+            .auto_plan
+            .as_ref()
+            .and_then(|p| p.recipe_productivity.as_ref())
+        {
+            data_lua.push_str("  recipe_productivity = {\n");
+            for (recipe, value) in bonuses {
+                data_lua.push_str(&format!("    [{recipe:?}] = {value:?},\n"));
+            }
+            data_lua.push_str("  },\n");
+        }
         if let Some(tile) = &matrix.platform_tile {
             data_lua.push_str(&format!("  platform_tile = {tile:?},\n"));
         }
@@ -2662,15 +2673,6 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         .map(|p| cli::baseline(p, &report_path, &suite_options))
         .transpose()?;
     let spec = matrix.as_deref().map(matrix::Matrix::load).transpose()?;
-    if !skip_factorio
-        && spec
-            .as_ref()
-            .and_then(|m| m.auto_plan.as_ref())
-            .is_some_and(|p| p.recipe_productivity.is_some())
-    {
-        // A sandbox with all research enabled would measure different machines.
-        return Err("explicit recipe_productivity requires --skip-factorio".into());
-    }
     if let Some(source) = &mod_directory {
         environment::check_output(source, &out_dir)?;
     }

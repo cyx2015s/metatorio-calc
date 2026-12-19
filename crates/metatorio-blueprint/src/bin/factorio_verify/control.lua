@@ -350,12 +350,48 @@ local function new_orbit(slug)
   error("no unused orbit for " .. slug)
 end
 
+-- The matrix gives absolute bonuses. Researching everything grants
+-- only one level of an infinite technology. Apply whole levels on the
+-- isolated force and verify the resulting engine values, including
+-- secondary recipes granted by the same technology.
+local function set_productivity(force, expected)
+  local affected, levels = {}, {}
+  for name, tech in pairs(force.technologies) do
+    for _, effect in pairs(tech.prototype.effects or {}) do
+      if effect.type == "change-recipe-productivity" then
+        affected[effect.recipe] = true
+        local target = expected[effect.recipe] or 0
+        local n = target == 0 and 0 or math.floor(target / effect.change + 0.5)
+        assert(not levels[name] or levels[name] == n, "inconsistent productivity levels for " .. name)
+        levels[name] = n
+      end
+    end
+  end
+  for name, n in pairs(levels) do
+    local tech = force.technologies[name]
+    tech.researched = false
+    local first, last = tech.prototype.level, tech.prototype.max_level
+    assert(n >= 0 and n <= last - first + 1, "invalid productivity level for " .. name)
+    if last > first then tech.level = math.min(last, first + n) end
+    if first + n > last then tech.researched = true end
+  end
+  for recipe in pairs(expected) do affected[recipe] = true end
+  for recipe in pairs(affected) do
+    local actual = force.recipes[recipe].productivity_bonus
+    local target = expected[recipe] or 0
+    assert(math.abs(actual - target) < 1e-7, string.format(
+      "productivity mismatch for %s (requested %.8g, game %.8g)", recipe, target, actual))
+    if target ~= 0 then log("Metatorio productivity " .. recipe .. " = " .. actual) end
+  end
+end
+
 local function init_all()
   -- Fixed recipes were solved without recipe productivity research.
   -- Keep the researched inserter bonuses and isolate them from the
   -- ordinary scenarios, even when both run on the same map.
   local ordinary = game.forces.player
   if not cfg.no_research_bonuses then ordinary.research_all_technologies() end
+  if cfg.recipe_productivity then set_productivity(ordinary, cfg.recipe_productivity) end
   -- Some mods attach their initial state to the player force. Keep it
   -- for a fixed-only mod suite as well, unless two research sets coexist.
   local use_player = cfg.modded
@@ -364,7 +400,7 @@ local function init_all()
   end
   local fixed
   local function case_force(case)
-    if cfg.no_research_bonuses or not case.ignore_productivity then return ordinary end
+    if cfg.recipe_productivity or cfg.no_research_bonuses or not case.ignore_productivity then return ordinary end
     if not fixed then
       fixed = use_player and ordinary or game.create_force("metatorio-fixed")
       if not use_player then fixed.research_all_technologies() end
