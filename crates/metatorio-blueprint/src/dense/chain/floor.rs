@@ -545,6 +545,75 @@ struct Floor {
     rects: Vec<Rect>,
     towers: Vec<(usize, Rect)>,
 }
+
+// Fit a physical beacon field after laying out the machines and logistics.
+// Receivers can straddle different recipes, including ordinary inserter-fed
+// assemblies and direct droppers. No coverage or loadout is optional.
+pub(super) fn fit_routed(a: &mut Assembly, width: i32, height: i32) -> Result<()> {
+    let n = a.machines.len();
+    if n == 0 || n > MAX_FLOOR_MACHINES || i64::from(width) * i64::from(height) > 128_000 {
+        return Err("超出布线后信标覆盖搜索预算".into());
+    }
+    let mut ids = Vec::with_capacity(n);
+    let mut rects = Vec::with_capacity(n);
+    let mut margin = 0;
+    for (i, b) in a.plan.branches.iter().enumerate() {
+        if let Some(bc) = &b.beacon {
+            let g = bc.geometry.ok_or("缺少信标几何")?;
+            margin = margin.max(g.beacon_size.1);
+        }
+        for _ in 0..b.machine_count {
+            let &(id, w, h) = a.machines.get(ids.len()).ok_or("信标接收机器缺失")?;
+            let e = &a.grid.entities[id as usize - 1];
+            if e.name != b.machine {
+                return Err("信标接收机器顺序不符".into());
+            }
+            let (x, y, _, _) = crate::verify::top_left(e, (w, h));
+            rects.push(Rect {
+                p: Point(x, y),
+                w,
+                h,
+            });
+            ids.push(i);
+        }
+    }
+    if ids.len() != n {
+        return Err("信标接收机器数不符".into());
+    }
+    let mut f = Floor {
+        w: width,
+        h: height + margin,
+        rects,
+        towers: vec![],
+    };
+    let mut rng = placement::Random::new(0);
+    let receivers = || ids.iter().map(|&i| &a.plan.branches[i]);
+    let mut sites = cover::candidates(receivers(), &f, &mut rng).ok_or("不支持的信标覆盖")?;
+    let approaches = super::super::power::approaches(&a.report);
+    sites.retain(|c| {
+        let Rect {
+            p: Point(x, y),
+            w,
+            h,
+        } = c.rect;
+        (x..x + w).all(|u| (y..y + h).all(|v| a.grid.is_free(u, v)))
+            && !approaches
+                .iter()
+                .any(|&(u, v, a, b)| x < u + a && x + w > u && y < v + b && y + h > v)
+    });
+    sites.sort_by_key(|c| {
+        let extra = (c.rect.p.1 + c.rect.h - height).max(0);
+        (std::cmp::Reverse(c.hits.count_ones()), extra, c.penalty)
+    });
+    if !cover::select(receivers(), &mut f, sites) {
+        return Err("物流周围没有满足逐台覆盖的信标位置".into());
+    }
+    for (i, _) in &mut f.towers {
+        *i = ids[*i];
+    }
+    beacon::place(a, &f.towers)
+}
+
 impl Floor {
     fn area(&self) -> i64 {
         i64::from(self.w) * i64::from(self.h)

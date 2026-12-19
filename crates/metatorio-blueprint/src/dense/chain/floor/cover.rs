@@ -113,9 +113,17 @@ impl Search {
 }
 
 pub(super) fn sites(p: &Problem<'_>, f: &Floor, rng: &mut placement::Random) -> Option<Vec<Site>> {
+    candidates(p.units.iter(), f, rng)
+}
+
+pub(super) fn candidates<'a>(
+    units: impl Iterator<Item = &'a BranchSpec>,
+    f: &Floor,
+    rng: &mut placement::Random,
+) -> Option<Vec<Site>> {
     let mut classes = vec![];
     let mut multiple = false;
-    for (i, b) in p.units.iter().enumerate() {
+    for (i, b) in units.enumerate() {
         let Some(bc) = &b.beacon else { continue };
         let g = bc.geometry?;
         if bc.count_per_machine == 0 || g.radius < 1 || g.beacon_size.0 < 1 || g.beacon_size.1 < 1 {
@@ -189,9 +197,17 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
     let Some(sites) = sites(p, f, rng) else {
         return false;
     };
-    let mut need = vec![0; p.units.len()];
+    select(p.units.iter(), f, sites)
+}
+
+pub(super) fn select<'a>(
+    units: impl Iterator<Item = &'a BranchSpec>,
+    f: &mut Floor,
+    sites: Vec<Site>,
+) -> bool {
+    let mut need = vec![0; f.rects.len()];
     let mut required = 0u128;
-    for (i, b) in p.units.iter().enumerate() {
+    for (i, b) in units.enumerate() {
         if let Some(bc) = &b.beacon {
             need[i] = bc.count_per_machine;
             required |= 1u128 << i;
@@ -200,8 +216,8 @@ pub(super) fn fit(p: &Problem<'_>, f: &mut Floor, rng: &mut placement::Random) -
     let mut search = Search {
         sites,
         need,
-        by_machine: vec![vec![]; p.units.len()],
-        budget: 80 + 3 * p.units.len(),
+        by_machine: vec![vec![]; f.rects.len()],
+        budget: 80 + 3 * f.rects.len(),
     };
     for (i, c) in search.sites.iter().enumerate() {
         for m in bits(c.hits) {

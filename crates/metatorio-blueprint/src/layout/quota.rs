@@ -943,28 +943,9 @@ impl BankQuota {
             &BTreeMap::new(),
             |_, e| {
                 if let Some(id) = self.splitter {
-                    let x = e.position.x.floor() as i32;
-                    let aligned = if plan.branches[self.branch].beacon.is_some() {
-                        let inputs = &plan.branches[self.branch].item_inputs;
-                        let offset = x - row.x_start;
-                        match inputs.iter().position(|(k, _)| k == item) {
-                            Some(0) if inputs.len() == 1 => offset == -2,
-                            Some(0 | 1) => matches!(offset, -4 | -3 | -1),
-                            // The two lanes of a secondary mixed feed
-                            // enter on opposite sides of its joint.
-                            Some(2 | 3) if inputs.len() == 4 && row.machine_count > 1 => {
-                                (-9..=-6).contains(&offset)
-                            }
-                            Some(2) => (-7..=-4).contains(&offset),
-                            Some(3) => offset == 2,
-                            _ => false,
-                        }
-                    } else {
-                        (row.x_start - 4..=row.x_start - 2).contains(&x)
-                            || (row.x_end + 2..=row.x_end + 4).contains(&x)
-                    };
-                    return aligned
-                        && e.direction == Some(Direction::South.as_u8())
+                    // The transport audit follows the controlled lanes
+                    // all the way to the assigned machine bank.
+                    return e.direction == Some(Direction::South.as_u8())
                         && e.position.y < top as f64
                         && indices
                             .get(&id)

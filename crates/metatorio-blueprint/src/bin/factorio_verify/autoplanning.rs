@@ -21,6 +21,10 @@ pub(super) struct Suite {
     /// on an SE orbit. Opt in for prototypes not present on any planet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     plan_without_planet: bool,
+    /// Repeat each ordinary demand with the same tower offered to the
+    /// planner. Only the generated variant gets a leading 'b' on its ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    also_with_beacon: Option<Tower>,
     demands: Vec<Demand>,
 }
 
@@ -91,6 +95,24 @@ impl Tower {
 }
 
 impl Suite {
+    pub fn expand_variants(&mut self) -> Result<(), String> {
+        if let Some(tower) = self.also_with_beacon.take() {
+            let len = self.demands.len();
+            for i in 0..len {
+                let mut variant = self.demands[i].clone();
+                if variant.beacon.is_some() {
+                    return Err(
+                        "also_with_beacon requires demands without individual beacons".into(),
+                    );
+                }
+                variant.id.insert(0, 'b');
+                variant.beacon = Some(tower.clone());
+                self.demands.push(variant);
+            }
+        }
+        self.validate()
+    }
+
     pub fn se_orbit(&self, id: &str) -> bool {
         self.demands.iter().any(|d| d.id == id && d.se_orbit)
     }

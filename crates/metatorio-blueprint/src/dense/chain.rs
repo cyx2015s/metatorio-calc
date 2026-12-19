@@ -107,6 +107,7 @@ impl Edge {
 
 #[derive(Default, Clone)]
 struct Links {
+    fit_beacons: bool,
     stream: network::Stream,
     tight: bool,
     contour: Option<banks::TrackOrder>,
@@ -302,7 +303,7 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
             if lanes == 1 && n > 2 && parts.options.belt_stack_size > 1 && n % 2 == 1 {
                 n += 1;
             }
-            if n > b.machine_count || n > 16 {
+            if n > 16 {
                 return Err("混合直落超过可接驳带速".into());
             }
         }
@@ -860,6 +861,11 @@ fn place(
     } else {
         (North, h)
     };
+    let pitch = if links.fit_beacons && !b.is_direct_drop && clearance >= 2 {
+        pitch.max(h + clearance)
+    } else {
+        pitch
+    };
     let mut inputs: Vec<_> = b
         .item_inputs
         .iter()
@@ -931,7 +937,7 @@ fn place(
     let (near, far) = (capacity(false), capacity(true));
     let fits = |n| left.fits(parts, n, near) && right.fits(parts, n, far);
     let expanded;
-    let b = if !block.channels.is_empty()
+    let b = if (links.fit_beacons || !block.channels.is_empty())
         && block.rows.is_empty()
         && !b.is_direct_drop
         && !fits(b.machine_count)
@@ -1361,7 +1367,7 @@ fn layout(
     let wet = blocks.iter().any(|block| {
         !block.branch.fluid_inputs.is_empty() || !block.branch.fluid_outputs.is_empty()
     });
-    let top = links.bottom + 1;
+    let top = links.bottom + 1 + if links.fit_beacons { pad } else { 0 };
     if top > 512 {
         return Err("超过拼接搜索预算".into());
     }
@@ -1388,7 +1394,11 @@ fn layout(
             )
             .map_err(|e| format!("{}: {e}", block.branch.recipe))?;
             x = end
-                + if block.branch.fluid_inputs.is_empty() && block.branch.fluid_outputs.is_empty() {
+                + if links.fit_beacons {
+                    pad
+                } else if block.branch.fluid_inputs.is_empty()
+                    && block.branch.fluid_outputs.is_empty()
+                {
                     pad.min(1)
                 } else if block.branch.fluid_outputs.is_empty() && pad < 3 {
                     (pad / 2).max(1)
@@ -1529,6 +1539,15 @@ fn layout(
             }
         }
     }
+    if links.fit_beacons {
+        if strategy.is_some() || blocks.len() != a.plan.branches.len() {
+            return Err("布线后信标需要一一对应的工序".into());
+        }
+        for (block, b) in blocks.iter().zip(&mut a.plan.branches) {
+            b.beacon
+                .clone_from(&base.branches[block.branch.index].beacon);
+        }
+    }
     if multiple
         && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
     {
@@ -1549,6 +1568,9 @@ fn layout(
         parts.ports,
         (width, height),
     )?;
+    if links.fit_beacons {
+        floor::fit_routed(&mut a, width, height)?;
+    }
     let mut c = a.complete(minimum, parts.options, width, height)?;
     for q in &c.layout.bank_quotas {
         q.wire(&mut c.blueprint);
@@ -1795,11 +1817,31 @@ pub(super) fn search(
         structured_routes(&data, parts, minimum, &grouped, bound, consider);
     }
     let mut skeleton = match split(&data.plan, parts, false) {
-        Ok(v) => v,
-        Err(e) => return consider(Err(e)),
+        Ok(v) => Some(v),
+        Err(e) => {
+            consider(Err(e));
+            None
+        }
     };
-
-    structured_routes(&data, parts, minimum, &skeleton, bound, consider);
+    if let Some(s) = &skeleton {
+        structured_routes(&data, parts, minimum, s, bound, consider);
+    }
+    if bound.get() == super::MAX_AREA && data.plan.branches.iter().any(|b| b.beacon.is_some()) {
+        // Keep every solved rate, but let the ordinary belt router place
+        // all receivers first. Restore each loadout before checking the
+        // actual multicover. No candidate can bypass the coverage check.
+        let mut stripped = data.plan.clone();
+        for b in &mut stripped.branches {
+            b.beacon = None;
+        }
+        if let Ok(mut raw) = split(&stripped, parts, false) {
+            raw.1.fit_beacons = true;
+            skeleton = Some(raw);
+        }
+    }
+    let Some(mut skeleton) = skeleton else {
+        return;
+    };
     let mut try_alternate = |alt: &(Vec<Block>, Links), first: i32| {
         for compact in [true, false] {
             if compact && alt.1.edges.values().any(|e| e.alternate) {
@@ -1816,7 +1858,11 @@ pub(super) fn search(
             }
         }
     };
-    let crowded = bound.get() == super::MAX_AREA && data.plan.branches.len() > 1;
+    if skeleton.1.fit_beacons {
+        try_alternate(&skeleton, 0);
+    }
+    let crowded =
+        bound.get() == super::MAX_AREA && (skeleton.1.fit_beacons || data.plan.branches.len() > 1);
     if crowded && let Some(alt) = perimeter::expand(&skeleton, parts) {
         try_alternate(&alt, 1);
     }

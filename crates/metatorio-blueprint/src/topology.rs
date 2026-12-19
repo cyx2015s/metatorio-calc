@@ -624,6 +624,45 @@ fn item_errors(
                 queue.push_back(next);
             }
         }
+        // A gate may turn several times between a splitter and a
+        // pickup. Check that a lane carrying this exact item physically
+        // reaches the assigned bank, independent of its column or towers.
+        for quota in &layout.bank_quotas {
+            let Some(&gate) = quota.counter.gates.get(item) else {
+                continue;
+            };
+            if quota.splitter.is_none() {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut todo: VecDeque<_> =
+                lanes.points(gate).filter(|p| forward.contains(p)).collect();
+            let mut reaches = false;
+            while let Some(point) = todo.pop_front() {
+                if !seen.insert(point) {
+                    continue;
+                }
+                for &(next, (from, to)) in lanes.outgoing.get(&point).into_iter().flatten() {
+                    if !allows(from, to) {
+                        continue;
+                    }
+                    if let Some(branch) = machines.get(&to.0) {
+                        reaches |= branch.index == quota.branch;
+                    } else {
+                        todo.push_back(next);
+                    }
+                }
+                if reaches {
+                    break;
+                }
+            }
+            if !reaches {
+                errors.push(format!(
+                    "{item} at gate #{gate} cannot reach bank {}",
+                    quota.branch + 1
+                ));
+            }
+        }
         if verify_sandbox_feeds {
             for &id in &terminals.sources {
                 if !lanes.points(id).any(|p| forward.contains(&p)) {

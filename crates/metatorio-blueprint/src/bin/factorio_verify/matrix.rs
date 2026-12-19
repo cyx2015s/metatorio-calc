@@ -100,12 +100,12 @@ pub(super) fn valid_slug(s: &str) -> bool {
 
 impl Matrix {
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let spec: Self = serde_json::from_value(super::environment::read_json(path)?)?;
-        if let Some(plan) = &spec.auto_plan {
+        let mut spec: Self = serde_json::from_value(super::environment::read_json(path)?)?;
+        if let Some(plan) = &mut spec.auto_plan {
             if !spec.variants.is_empty() || !spec.recipe_prefix.is_empty() {
                 return Err("auto_plan cannot be combined with variants or recipe_prefix".into());
             }
-            plan.validate()?;
+            plan.expand_variants()?;
             return Ok(spec);
         }
         let mut ids = BTreeSet::new();

@@ -19,6 +19,7 @@
       "se-space-manufactory", "se-space-assembling-machine", "electric-furnace",
       "se-space-thermodynamics-laboratory", "se-space-mechanical-laboratory"
     ],
+    "also_with_beacon": { "name": "se-compact-beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines" },
     "demands": [
       { "id": "sew01_se-deep-space-splitter-black", "targets": { "se-deep-space-splitter-black": 0.04 }, "se_orbit": true },
       { "id": "sew02_se-deep-space-transport-belt-black", "targets": { "se-deep-space-transport-belt-black": 0.4 }, "se_orbit": true },

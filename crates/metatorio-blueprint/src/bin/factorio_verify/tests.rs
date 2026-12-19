@@ -2015,6 +2015,75 @@ fn lab_games_preserve_the_map_control_table_for_se_orbits() {
 }
 
 #[test]
+fn routed_beacon_fields_cover_droppers_and_fluid_machines_exactly() {
+    use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
+    let (store, ports) = data();
+    for (matrix, slug) in [
+        ("wide", "bvw02_artillery-wagon"),
+        ("wide", "bvw15_stack-inserter"),
+        ("wet-assembly", "bvaw21_overgrowth-yumako-soil"),
+    ] {
+        let (bp, options) = demand_with_trials(matrix, slug, DEFAULT_PLACEMENT_TRIALS);
+        let layout = &bp.layout_report;
+        assert!(measure(&bp.plan, layout, &options).is_minimal());
+        assert!(layout.total_beacons > 0, "{slug}");
+        assert!(bp.plan.branches.iter().all(|b| {
+            b.beacon
+                .as_ref()
+                .is_some_and(|bc| bc.count_per_machine == 1)
+        }));
+        if matrix == "wide" {
+            assert!(bp.plan.branches.iter().any(|b| b.is_direct_drop));
+        } else {
+            assert!(!layout.fluid_ports.is_empty());
+            assert!(layout.unmetered_inputs.is_empty());
+            assert!(layout.total_beacons < layout.total_machines);
+        }
+        let mut cut = bp.blueprint.clone();
+        let i = cut
+            .entities
+            .iter()
+            .position(|e| e.name == "beacon")
+            .unwrap();
+        cut.entities.remove(i);
+        let broken =
+            metatorio_blueprint::verify_generated(&cut, &options, &bp.plan, layout, store, ports);
+        assert!(!broken.beacon_count_mismatches.is_empty(), "{slug}");
+    }
+}
+
+#[test]
+fn quota_must_feed_its_own_bank_even_when_another_uses_the_same_item() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials("beacon-scale", "tm16_engine-unit", 0);
+    let mut report = bp.layout_report.clone();
+    let mut taps = report
+        .bank_quotas
+        .iter_mut()
+        .filter(|q| q.splitter.is_some() && q.counter.gates.contains_key("iron-gear-wheel"));
+    let first = taps.next().unwrap();
+    let next = taps.find(|q| q.branch != first.branch).unwrap();
+    // Preserve the entire circuit including its priority splitter. Only
+    // change the claim about which machine bank it is supposed to serve.
+    first.branch = next.branch;
+    let invalid = metatorio_blueprint::verify_generated(
+        &bp.blueprint,
+        &options,
+        &bp.plan,
+        &report,
+        store,
+        ports,
+    );
+    assert!(
+        invalid
+            .item_transport_errors
+            .iter()
+            .any(|message| message.contains("iron-gear-wheel at gate")),
+        "{invalid:?}"
+    );
+}
+
+#[test]
 fn crowded_intermediates_share_recovered_items_without_extra_ports() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
     for (slug, key, gross, consumed, external) in [

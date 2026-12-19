@@ -16,6 +16,7 @@
     "machine_preferences": [
       "assembling-machine-3", "electromagnetic-plant", "foundry", "cryogenic-plant", "biochamber"
     ],
+    "also_with_beacon": { "name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines" },
     "demands": [
       { "id": "vaw01_big-mining-drill", "targets": { "big-mining-drill": 0.013333 }, "planet": "vulcanus" },
       { "id": "vaw02_foundation", "targets": { "foundation": 0.013333 } },

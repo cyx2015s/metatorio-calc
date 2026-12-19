@@ -19,6 +19,7 @@
     ],
     "free_fluids": {},
     "machine_preferences": ["assembling-machine-3", "se-space-assembling-machine", "se-space-manufactory"],
+    "also_with_beacon": { "name": "se-compact-beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines" },
     "demands": [
       { "id": "sw01_se-rocket-launch-pad", "targets": { "se-rocket-launch-pad": 0.01 } },
       { "id": "sw02_se-energy-receiver", "targets": { "se-energy-receiver": 0.01 } },

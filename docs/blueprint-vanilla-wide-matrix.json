@@ -13,6 +13,7 @@
     ],
     "free_fluids": { "lubricant": [25, 25] },
     "machine_preferences": ["assembling-machine-3"],
+    "also_with_beacon": { "name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines" },
     "demands": [
       { "id": "vw01_rocket-silo", "targets": { "rocket-silo": 0.01 } },
       { "id": "vw02_artillery-wagon", "targets": { "artillery-wagon": 0.02 } },
