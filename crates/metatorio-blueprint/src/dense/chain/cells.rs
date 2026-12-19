@@ -686,6 +686,7 @@ fn candidate(
     blocked.extend(masks.iter().map(|&(x, y)| (x, y, 1, 1)));
     let count = super::super::power::power(&mut bp, parts.options, &a.machines, &blocked)?;
     let mut avoid = tails;
+    let first_pole = avoid.len();
     for e in bp.entities.iter().rev().take(count) {
         let (x, y, w, h) = crate::verify::top_left(e, parts.options.pole_size());
         for u in x..x + w {
@@ -700,5 +701,35 @@ fn candidate(
         a.grid.release_outlet(x, y);
     }
     route::route(&mut a.grid, &spec, size, &wires, &avoid, effort)?;
-    finish(a, links, parts, base, minimum, size, true)
+    finish_routed(a, links, parts, base, minimum, size, &avoid[first_pole..])
+}
+
+fn finish_routed(
+    mut a: Assembly,
+    links: Links,
+    parts: &Parts<'_>,
+    base: &FactoryPlan,
+    minimum: usize,
+    size: Point,
+    pole_sites: &[Point],
+) -> Result<Candidate> {
+    let complete = |a, links| finish(a, links, parts, base, minimum, size, true);
+    if !parts.options.pace_recovery || !parts.ports.pulse_counter || pole_sites.is_empty() {
+        return complete(a, links);
+    }
+
+    // Counters are placed after belt routing, next to the bank they
+    // control. A counter can occupy the only 2x2 hole for a substation.
+    // Prefer the closest counters when they work. On failure, replay
+    // just the finishing pass with the original pole footprints clear.
+    // The final network must still power the counters themselves.
+    match complete(a.clone(), links.clone()) {
+        Ok(c) => Ok(c),
+        Err(original) => {
+            for &(x, y) in pole_sites {
+                a.grid.reserve_unused_outlet(x, y);
+            }
+            complete(a, links).map_err(|_| original)
+        }
+    }
 }

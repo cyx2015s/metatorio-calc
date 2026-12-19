@@ -200,3 +200,73 @@ fn mirrored_beacon_faces_keep_power_ids_and_splitter_priorities() {
     assert_eq!(a.grid.entity_at(16, 2).unwrap().entity_number, 4);
     assert_eq!(a.report.branch_layouts[1].x_start, 14);
 }
+
+#[test]
+fn counter_yields_the_only_connected_substation_site() {
+    let (_, data) = sample(3);
+    let mut a = empty_assembly(&data.plan);
+    let mut links = Links::default();
+    record(&mut a, &data.plan.branches[0], 4, 11, 16);
+    record(&mut a, &data.plan.branches[1], 13, 11, 16);
+    links.contacts.outlets.insert(0, Some(9));
+    links.contacts.outlets.insert(1, None);
+    let mut options = LayoutOptions::default();
+    options.set_pole(&crate::PoleSpec {
+        name: "substation".into(),
+        footprint: (2, 2),
+        wire_reach: 18.,
+        supply_radius: 9.,
+    });
+    let spec = options.effective_belt_spec();
+    let mut ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    ports.pulse_counter = true;
+    ports
+        .clock_lane_rates
+        .insert(spec.belt_name.clone(), spec.items_per_sec / 2.);
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: spec.items_per_sec,
+    };
+    // The nearest 2x2 pocket is also the only possible pole site.
+    // The three control components can all fit on the ledge above.
+    let sites = [(9, 9), (10, 9), (9, 10), (10, 10)];
+    for y in 0..23 {
+        for x in 0..23 {
+            if sites.contains(&(x, y)) || (y == 8 && (5..=9).contains(&x)) {
+                continue;
+            }
+            if (x, y) == (9, 11) {
+                belt(&mut a.grid, &spec, x, y, North).unwrap();
+                continue;
+            }
+            let name = if (x, y) == (10, 11) {
+                &options.inserter_name
+            } else {
+                "wall"
+            };
+            a.grid.place_rect(name, x, y, 1, 1, None, |_| {}).unwrap();
+        }
+    }
+    assert!(
+        finish_routed(
+            a.clone(),
+            links.clone(),
+            &parts,
+            &data.plan,
+            0,
+            (23, 23),
+            &[]
+        )
+        .is_err()
+    );
+    let c = finish_routed(a, links, &parts, &data.plan, 0, (23, 23), &sites).unwrap();
+    assert_eq!(c.layout.bank_quotas.len(), 1);
+    let pole = c
+        .blueprint
+        .entities
+        .iter()
+        .find(|e| e.name == "substation")
+        .unwrap();
+    assert_eq!((pole.position.x, pole.position.y), (10., 10.));
+}
