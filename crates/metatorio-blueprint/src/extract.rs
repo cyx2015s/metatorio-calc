@@ -416,8 +416,11 @@ pub(crate) fn unsplit_plan(
                         .iter()
                         .find(|b| b.count > 0)
                         .or(nearby.as_ref())
-                    && let Some(profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
+                    && let Some(mut profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
                 {
+                    if let Some(max) = proto_meta.receiver_limit() {
+                        profile.limit_receivers(max);
+                    }
                     // With one receiver and a single transmitter there is
                     // no smaller powered footprint to trade a machine for.
                     // Keep the sparse cover's full placement budget.

@@ -104,6 +104,9 @@ fn wire_reach(proto: &serde_json::Value) -> Option<f64> {
 
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
+    // Some control-stage mods disable a machine even when its ordinary
+    // prototype profile would merely reduce the transmitted effect.
+    receiver_limit: Option<usize>,
     crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
     // A modded fluid box may have more than one physical connection. Recipe
@@ -473,6 +476,14 @@ impl FluidPortRegistry {
                                 .is_some_and(|r| r >= 9.)
                     })
                 && dump.pointer("/virtual-signal/signal-each").is_some(),
+            // Space Exploration's scripts/beacon.lua signals overload
+            // and disables the receiver above one beacon. Its public
+            // signal is part of the dump even on orbital surfaces.
+            // An arbitrary [1,0] profile alone does not imply shutdown.
+            receiver_limit: dump
+                .pointer("/virtual-signal/se-beacon-overload")
+                .filter(|p| p.is_object())
+                .map(|_| 1),
             inserters: Some(inserters.unwrap_or_default()),
             pipe_sensor: dump.pointer("/pipe/pipe").and_then(|pipe| {
                 let volume = pipe["fluid_box"]["volume"]
@@ -528,6 +539,10 @@ impl FluidPortRegistry {
 
     /// A result chute describes unloading. The prototype category determines
     /// the module inventory and whether the machine selects its own recipe.
+    pub(crate) fn receiver_limit(&self) -> Option<usize> {
+        self.receiver_limit
+    }
+
     pub(crate) fn is_furnace(&self, name: &str) -> Option<bool> {
         self.crafting.get(name).map(|entity| entity.is_furnace)
     }
@@ -959,6 +974,20 @@ mod tests {
     use super::{FluidPortRegistry, output_distribution};
     use crate::TechBonuses;
     use serde_json::json;
+
+    #[test]
+    fn scripted_overload_is_independent_of_the_transmission_profile() {
+        let mut dump = json!({"beacon":{"modded-field":{"profile":[1.,0.]}}});
+        assert_eq!(
+            FluidPortRegistry::from_raw_dump(&dump).receiver_limit(),
+            None
+        );
+        dump["virtual-signal"] = json!({"se-beacon-overload":{}});
+        assert_eq!(
+            FluidPortRegistry::from_raw_dump(&dump).receiver_limit(),
+            Some(1)
+        );
+    }
 
     #[test]
     fn moving_pickup_accounts_for_lane_pitch_after_the_first_item() {

@@ -624,6 +624,14 @@ pub(crate) fn verify_layout(
                 && b.machine == m.name
                 && !b.is_spoil_buffer
             {
+                if let Some(max) = prototypes.and_then(crate::FluidPortRegistry::receiver_limit)
+                    && actual > max
+                {
+                    beacon_count_mismatches.push(format!(
+                        "#{} {} receives {actual} beacons, scripted overload limit {max}",
+                        m.entity_number, b.recipe
+                    ));
+                }
                 let mut expected = b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine);
                 if let Some(ms) = &mut receivers {
                     if let Some(&hits) = scheduled.get(&(i, ms[i].len())) {

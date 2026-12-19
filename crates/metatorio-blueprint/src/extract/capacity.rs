@@ -128,6 +128,14 @@ impl Exposure {
 }
 
 impl Exposure {
+    /// Keep the index space intact. Row searches look up the full
+    /// profile by hardware count and treat a missing value as infeasible.
+    pub(crate) fn limit_receivers(&mut self, max: usize) {
+        for point in self.ratios.iter_mut().skip(max.saturating_add(1)) {
+            *point = None;
+        }
+    }
+
     pub(crate) fn curve(&self) -> Curve {
         Curve {
             ratios: self.ratios.clone(),
@@ -236,6 +244,10 @@ mod tests {
         let ports = [a, b];
         let p = Exposure::new(&bare, &ports, &ctx, &field("boost")).unwrap();
         assert!((p.ratios[3].unwrap() - 2.8).abs() < 1e-6);
+        let mut restricted = p.clone();
+        restricted.limit_receivers(1);
+        assert_eq!(restricted.ratios[..2], p.ratios[..2]);
+        assert!(restricted.curve().ratios[2..].iter().all(Option::is_none));
         assert!(Exposure::new(&bare, &ports, &ctx, &field("yield")).is_none());
     }
     #[test]
