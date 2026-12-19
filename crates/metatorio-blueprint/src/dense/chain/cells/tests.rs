@@ -81,6 +81,7 @@ fn sample(height: i32) -> (Graph, Extracted) {
             size: (12, 10),
             wet: false,
             sources: vec![i],
+            margin: 0,
             pins: if i == 0 {
                 vec![pin(0, 1, false), pin(1, 6, true)]
             } else {

@@ -49,6 +49,7 @@ struct Cell {
     size: Point,
     wet: bool,
     sources: Vec<usize>,
+    margin: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -227,6 +228,7 @@ impl Graph {
             }
             cells.push(Cell {
                 sources: vec![b.index],
+                margin: 0,
                 a,
                 pins,
                 origin: (l, t),
@@ -320,6 +322,38 @@ impl Graph {
             right = width;
         }
         i64::from(right - left) * i64::from(bottom - top)
+    }
+
+    fn coupled(
+        &self,
+        data: &Extracted,
+        parts: &Parts<'_>,
+        span: i32,
+        variants: &mut Vec<(Self, Strategy)>,
+    ) {
+        let mut paired = self.clone();
+        if !direct::fold(&mut paired, data, parts) {
+            return;
+        }
+        // A narrow face can either release its unused feed columns or
+        // leave them free for poles and underground turns. A small
+        // relief pocket here can avoid widening every other cell.
+        if paired
+            .cells
+            .iter()
+            .any(|c| c.sources.len() > 1 && c.origin.0 > 0)
+        {
+            let mut relieved = paired.clone();
+            for c in &mut relieved.cells {
+                if c.sources.len() > 1 {
+                    c.margin = c.origin.0;
+                }
+            }
+            sharing::share(&mut relieved, span);
+            variants.push((relieved, Strategy::Local));
+        }
+        sharing::share(&mut paired, i32::MAX);
+        variants.push((paired, Strategy::Coupled));
     }
 
     fn place(&self, base: &FactoryPlan, placement: &[Pose]) -> Result<(Assembly, Links)> {
@@ -463,11 +497,7 @@ pub(super) fn search(
             local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
         });
         if changed {
-            let mut paired = local.clone();
-            if direct::fold(&mut paired, data, parts) {
-                sharing::share(&mut paired, i32::MAX);
-                variants.push((paired, Strategy::Coupled));
-            }
+            local.coupled(data, parts, span, &mut variants);
         }
         // Short facing rows can usually draw power from the aisle.
         let shared = sharing::share(&mut local, span);
@@ -478,11 +508,7 @@ pub(super) fn search(
     // Eliminating an intermediate restricts space for adjacent forks.
     // Keep separate rows in the race until a powered, verified plan wins.
     if let Some(raw) = raw {
-        let mut paired = raw.clone();
-        if direct::fold(&mut paired, data, parts) {
-            sharing::share(&mut paired, i32::MAX);
-            variants.push((paired, Strategy::Coupled));
-        }
+        raw.coupled(data, parts, span, &mut variants);
         if raw.cells.len() >= 4 {
             variants.push((raw, Strategy::Separate));
         }

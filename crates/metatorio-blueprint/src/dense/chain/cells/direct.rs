@@ -207,6 +207,7 @@ fn couple(
             size: (width - trim, height),
             wet: false,
             sources: vec![left.sources[0], right.sources[0]],
+            margin: 0,
         });
     }
     None

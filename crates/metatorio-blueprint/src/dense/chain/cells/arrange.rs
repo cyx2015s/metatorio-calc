@@ -35,7 +35,7 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
                 s.gap
             }
         });
-        g.cells[i].size.0 + gap + skirt(i)
+        g.cells[i].size.0 + gap + skirt(i) + g.cells[i].margin
     };
     let h = |i: usize| g.cells[i].size.1;
     let mut order: Vec<_> = (0..n).collect();
@@ -157,7 +157,7 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
         let flip = row % 2 == 0;
         let pad = (max_w - widths[row]) * (x[row] - s.border) / widths[row].max(1);
         xy[id] = Pose {
-            x: x[row] + pad + skirt(id) / 2,
+            x: x[row] + pad + skirt(id) / 2 + g.cells[id].margin,
             y: faces[row] - if flip { h(id) } else { 0 },
             flip,
         };
