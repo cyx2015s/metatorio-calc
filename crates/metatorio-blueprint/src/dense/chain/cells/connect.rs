@@ -301,7 +301,8 @@ pub(super) fn make(
     let mut src = vec![Vec::new(); g.nets.len()];
     let mut dst = vec![Vec::new(); g.nets.len()];
     let mut allowed = BTreeSet::new();
-    for (i, (c, p)) in g.cells.iter().zip(poses).enumerate() {
+    let mut first = 0;
+    for (c, p) in g.cells.iter().zip(poses) {
         for &pin in &c.pins {
             let end = p.pin(c, pin);
             space.mark(end.p)?;
@@ -309,9 +310,10 @@ pub(super) fn make(
                 allowed.insert(end.p);
                 src[pin.net].push(end);
             } else {
-                dst[pin.net].push((end, i));
+                dst[pin.net].push((end, first + pin.branch));
             }
         }
+        first += c.sources.len();
     }
     // Keep the last pickup belt from feeding a foreign route. A tile
     // behind the last hand can still carry an underground crossing.

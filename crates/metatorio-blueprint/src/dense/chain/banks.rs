@@ -51,6 +51,24 @@ pub(super) fn split(
     parts: &Parts<'_>,
     pair_spurs: bool,
 ) -> Result<(Vec<Block>, Links)> {
+    partition(base, steps, parts, pair_spurs, false)
+}
+
+pub(super) fn flexible(
+    base: &FactoryPlan,
+    steps: &[BranchSpec],
+    parts: &Parts<'_>,
+) -> Result<(Vec<Block>, Links)> {
+    partition(base, steps, parts, true, true)
+}
+
+fn partition(
+    base: &FactoryPlan,
+    steps: &[BranchSpec],
+    parts: &Parts<'_>,
+    pair_spurs: bool,
+    local: bool,
+) -> Result<(Vec<Block>, Links)> {
     let mut materials = BTreeMap::<&str, Material>::new();
     let mut keys = Vec::new();
     for (key, rate) in &base.external_items {
@@ -129,6 +147,9 @@ pub(super) fn split(
             .collect();
     }
     cuts::align(steps, &mut materials);
+    if local {
+        cuts::relax(steps, &mut materials);
+    }
     for key in keys {
         let m = &materials[key];
         let mut start = 0.;

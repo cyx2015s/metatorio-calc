@@ -126,7 +126,7 @@ pub(super) fn installed(
     Err(format!("{} 的机械臂运量不足", b.recipe))
 }
 
-fn intake(
+pub(super) fn intake(
     grid: &mut GridBuilder,
     parts: &Parts<'_>,
     b: &BranchSpec,

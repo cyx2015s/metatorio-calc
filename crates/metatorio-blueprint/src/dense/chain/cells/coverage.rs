@@ -27,7 +27,13 @@ pub(super) fn certify(g: &Graph, a: &mut Assembly, data: &Extracted) -> Result<(
         }
     }
     let r = geo.radius;
-    for (i, c) in g.cells.iter().enumerate() {
+    let branches = g.cells.iter().flat_map(|c| {
+        c.sources
+            .iter()
+            .enumerate()
+            .map(move |(local, &source)| (c, local, source))
+    });
+    for (i, (c, local, source)) in branches.enumerate() {
         let b = &mut a.plan.branches[i];
         let row = &mut a.report.branch_layouts[i];
         let mut hits = Vec::with_capacity(b.machine_count);
@@ -54,7 +60,7 @@ pub(super) fn certify(g: &Graph, a: &mut Assembly, data: &Extracted) -> Result<(
         if hits.iter().all(|&n| n == old) {
             continue;
         }
-        let original = &data.plan.branches[c.source];
+        let original = &data.plan.branches[source];
         let planned = original
             .beacon
             .as_ref()
@@ -62,9 +68,10 @@ pub(super) fn certify(g: &Graph, a: &mut Assembly, data: &Extracted) -> Result<(
         let required =
             c.a.report
                 .beacon_adjustments
-                .first()
+                .iter()
+                .find(|a| a.receivers.iter().any(|r| r.branch == local))
                 .map_or(b.exact_machines, |audit| audit.required);
-        let field = data.exposures.get(c.source).and_then(|f| f.as_ref());
+        let field = data.exposures.get(source).and_then(|f| f.as_ref());
         let mut audit = BeaconAdjustment {
             recipe: b.recipe.clone(),
             planned_coverage: planned,

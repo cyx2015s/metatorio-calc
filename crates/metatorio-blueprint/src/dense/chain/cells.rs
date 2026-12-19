@@ -7,7 +7,11 @@ use crate::extract::Extracted;
 mod arrange;
 mod connect;
 mod coverage;
+mod direct;
 mod route;
+mod sharing;
+#[cfg(test)]
+mod tests;
 
 type Point = (i32, i32);
 
@@ -30,19 +34,21 @@ fn dist((x, y): Point, (u, v): Point) -> i32 {
 
 #[derive(Clone, Copy)]
 struct Pin {
+    branch: usize,
     net: usize,
     x: i32,
     out: bool,
     rate: f64,
 }
 
+#[derive(Clone)]
 struct Cell {
     a: Assembly,
     pins: Vec<Pin>,
     origin: Point,
     size: Point,
     wet: bool,
-    source: usize,
+    sources: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -69,6 +75,7 @@ impl Pose {
     }
 }
 
+#[derive(Clone)]
 struct Net {
     item: String,
     imports: f64,
@@ -79,6 +86,7 @@ struct Net {
     sinks: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct Graph {
     cells: Vec<Cell>,
     nets: Vec<Net>,
@@ -203,6 +211,7 @@ impl Graph {
                     return Err(format!("{} 没有引出 {}", b.recipe, channel.0));
                 }
                 pins.push(Pin {
+                    branch: 0,
                     net,
                     x: x - l,
                     out,
@@ -217,7 +226,7 @@ impl Graph {
                 .push(cells.len());
             }
             cells.push(Cell {
-                source: b.index,
+                sources: vec![b.index],
                 a,
                 pins,
                 origin: (l, t),
@@ -260,16 +269,70 @@ impl Graph {
         Ok(Self { cells, nets })
     }
 
+    /// A joined cell can expose several pins on the same supply and
+    /// hides any internal hand-off. Rebuild incidence lists from the
+    /// actual remaining pins. External half-belt pairs are indivisible.
+    fn reindex(&mut self, removed: &BTreeSet<usize>) {
+        let mut ids = vec![usize::MAX; self.nets.len()];
+        for (i, mut net) in std::mem::take(&mut self.nets).into_iter().enumerate() {
+            if removed.contains(&i) {
+                continue;
+            }
+            net.sources.clear();
+            net.sinks.clear();
+            ids[i] = self.nets.len();
+            self.nets.push(net);
+        }
+        for n in &mut self.nets {
+            n.pair = n.pair.map(|i| ids[i]);
+        }
+        for (i, c) in self.cells.iter_mut().enumerate() {
+            for p in &mut c.pins {
+                p.net = ids[p.net];
+                let net = &mut self.nets[p.net];
+                if p.out {
+                    net.sources.push(i);
+                } else {
+                    net.sinks.push(i);
+                }
+            }
+        }
+    }
+
+    // The routing board includes free margins that can disappear from
+    // the final blueprint. Only occupied cell bounds and mandatory edge
+    // connectors supply a lower bound for pruning competing solutions.
+    fn area_floor(&self, poses: &[Pose], width: i32) -> i64 {
+        let mut left = width;
+        let mut right = 0;
+        let mut top = i32::MAX;
+        let mut bottom = 0;
+        for (c, p) in self.cells.iter().zip(poses) {
+            left = left.min(p.x);
+            top = top.min(p.y);
+            right = right.max(p.x + c.size.0);
+            bottom = bottom.max(p.y + c.size.1);
+        }
+        if self.nets.iter().any(|n| n.imports > 0.) {
+            top = 0;
+        }
+        if self.nets.iter().any(|n| n.exports.is_some()) {
+            right = width;
+        }
+        i64::from(right - left) * i64::from(bottom - top)
+    }
+
     fn place(&self, base: &FactoryPlan, placement: &[Pose]) -> Result<(Assembly, Links)> {
         let mut a = empty_assembly(base);
         let mut links = Links::default();
-        for (i, (c, p)) in self.cells.iter().zip(placement).enumerate() {
+        for (c, p) in self.cells.iter().zip(placement) {
+            let first = a.plan.branches.len();
             let axis = 2 * c.origin.1 + c.size.1 - 1;
             let dx = p.x - c.origin.0;
             let dy = p.y - c.origin.1;
             let mut mirror;
             let grid = if p.flip {
-                links.contacts.north.insert(i);
+                links.contacts.north.extend(first..first + c.sources.len());
                 mirror = c.a.grid.clone();
                 mirror.reflect_rows(axis);
                 &mirror
@@ -279,29 +342,78 @@ impl Graph {
             let offset = a.grid.stamp(grid, dx, dy).map_err(|e| e.to_string())?;
             a.machines
                 .extend(c.a.machines.iter().map(|&(id, w, h)| (id + offset, w, h)));
-            let row = &c.a.report.branch_layouts[0];
-            let (t, d) = row.machine_rows.ok_or("单元缺少机器")?;
-            let (t, d) = if p.flip { (axis - d, axis - t) } else { (t, d) };
-            record(
-                &mut a,
-                &c.a.plan.branches[0],
-                row.x_start + dx,
-                t + dy,
-                d + dy,
-            );
-            let layout = a.report.branch_layouts.last_mut().unwrap();
-            layout.beacon_count = row.beacon_count;
-            layout.used_free_routing = true;
-            a.report.total_beacons += row.beacon_count;
+            for (branch, row) in c.a.plan.branches.iter().zip(&c.a.report.branch_layouts) {
+                let (t, d) = row.machine_rows.ok_or("单元缺少机器")?;
+                let (t, d) = if p.flip { (axis - d, axis - t) } else { (t, d) };
+                record(&mut a, branch, row.x_start + dx, t + dy, d + dy);
+                let layout = a.report.branch_layouts.last_mut().unwrap();
+                layout.beacon_count = row.beacon_count;
+                layout.used_free_routing = true;
+                a.report.total_beacons += row.beacon_count;
+            }
             for audit in &c.a.report.beacon_adjustments {
                 let mut audit = audit.clone();
                 for receiver in &mut audit.receivers {
-                    receiver.branch = i;
+                    receiver.branch += first;
                 }
                 a.report.beacon_adjustments.push(audit);
             }
         }
         Ok((a, links))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strategy {
+    Separate,
+    Local,
+    Coupled,
+}
+
+impl Strategy {
+    fn shapes(self, g: &Graph, pole: i32) -> Vec<(usize, i32, i32, i32)> {
+        // Hydraulics and junctions scale with machine faces even when
+        // the corresponding groups share a single footprint.
+        let n = if self == Self::Coupled {
+            g.cells.iter().map(|c| c.sources.len()).sum()
+        } else {
+            g.cells.len()
+        };
+        let rows = ((n as f64 / 10.).sqrt().round().max(1.) as usize) * 2;
+        if self == Self::Coupled {
+            return vec![
+                (rows, 1, 9, 4),
+                (rows, pole, 8, 4),
+                (rows, 1, 11, 5),
+                (rows, pole, 10, 4),
+                (rows, 3, 10, 4),
+                (rows, pole, 12, 5),
+            ];
+        }
+        let mut shapes = vec![
+            (rows, 0, 7, 3),
+            (rows, 0, 9, 4),
+            (rows, 1, 8, 4),
+            (rows, pole, 8, 4),
+            (rows + 2, 1, 10, 5),
+            (rows, pole, 9, 4),
+            (rows, pole, 10, 4),
+            (rows, 3, 10, 4),
+        ];
+        if self == Self::Separate {
+            shapes.extend([
+                (rows, 2, 12, 5),
+                (rows, pole, 10, 6),
+                (rows, 1, 12, 6),
+                (rows, 3, 12, 6),
+                (rows + 2, pole, 12, 6),
+                (rows, 3, 14, 8),
+            ]);
+        }
+        if rows > 2 {
+            shapes.push((rows - 2, 1, 10, 4));
+        }
+        shapes
     }
 }
 
@@ -334,84 +446,106 @@ pub(super) fn search(
     let Ok(steps) = ordered_rows(&data.plan, parts) else {
         return false;
     };
-    let Ok(g) =
-        banks::split(&data.plan, &steps, parts, true).and_then(|s| Graph::build(data, parts, s))
-    else {
-        return false;
-    };
-    if g.cells.len() < 4 {
-        return false;
-    }
     let before = bound.get();
-    let n = g.cells.len();
-    let rows = ((n as f64 / 10.).sqrt().round().max(1.) as usize) * 2;
+    let raw = banks::split(&data.plan, &steps, parts, true)
+        .and_then(|s| Graph::build(data, parts, s))
+        .ok();
     let pole = parts.options.pole_size().0.clamp(1, 4);
-    let limit = parts.ports.pipeline_extent();
-    let mut shapes = vec![
-        (rows, 0, 7, 3),
-        (rows, 0, 9, 4),
-        (rows, 1, 8, 4),
-        (rows, pole, 8, 4),
-        (rows + 2, 1, 10, 5),
-        (rows, pole, 9, 4),
-        (rows, pole, 10, 4),
-        (rows, 3, 10, 4),
-        (rows, 2, 12, 5),
-        (rows, pole, 10, 6),
-        (rows, 1, 12, 6),
-        (rows, 3, 12, 6),
-        (rows + 2, pole, 12, 6),
-        (rows, 3, 14, 8),
-    ];
-    if rows > 2 {
-        shapes.push((rows - 2, 1, 10, 4));
+    let span = 2 * parts.options.supply_distance().floor() as i32 - pole - 1;
+    let mut variants = vec![];
+    // A cut that fits the belts can still leave nowhere for the hands
+    // serving a particular receiver. Try the local partition even if
+    // materializing the minimum-channel one failed.
+    if let Ok(mut local) =
+        banks::flexible(&data.plan, &steps, parts).and_then(|s| Graph::build(data, parts, s))
+    {
+        let changed = raw.as_ref().is_none_or(|old| {
+            local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
+        });
+        if changed {
+            let mut paired = local.clone();
+            if direct::fold(&mut paired, data, parts) {
+                sharing::share(&mut paired, i32::MAX);
+                variants.push((paired, Strategy::Coupled));
+            }
+        }
+        // Short facing rows can usually draw power from the aisle.
+        let shared = sharing::share(&mut local, span);
+        if changed || shared {
+            variants.push((local, Strategy::Local));
+        }
     }
-    let mut seen = BTreeSet::new();
+    // Eliminating an intermediate restricts space for adjacent forks.
+    // Keep separate rows in the race until a powered, verified plan wins.
+    if let Some(raw) = raw {
+        let mut paired = raw.clone();
+        if direct::fold(&mut paired, data, parts) {
+            sharing::share(&mut paired, i32::MAX);
+            variants.push((paired, Strategy::Coupled));
+        }
+        if raw.cells.len() >= 4 {
+            variants.push((raw, Strategy::Separate));
+        }
+    }
+    let limit = parts.ports.pipeline_extent();
     let mut trials = vec![];
-    for (rows, gap, aisle, border) in shapes {
-        if rows > n || !seen.insert((rows, gap, aisle, border)) {
+    for (i, (g, strategy)) in variants.iter().enumerate() {
+        let n = g.cells.len();
+        let shapes = strategy.shapes(g, pole);
+        let mut seen = BTreeSet::new();
+        for (rows, gap, aisle, border) in shapes {
+            if rows > n || !seen.insert((rows, gap, aisle, border)) {
+                continue;
+            }
+            let shape = arrange::Shape {
+                rows,
+                gap,
+                aisle,
+                border,
+                power: (gap > 0 && gap < pole && rows >= 6).then_some((pole, span)),
+            };
+            let (poses, size) = arrange::plan(g, shape);
+            let (w, h) = size;
+            let area = i64::from(w) * i64::from(h);
+            let lower = g.area_floor(&poses, w);
+            if area > super::super::MAX_AREA || lower > bound.get() {
+                continue;
+            }
+            // Prefer a plan that needs no high-flow relay. The pipe router
+            // still owns the actual feasibility decision.
+            let outside = parts.options.search.max_width.is_some_and(|n| w > n as i32)
+                || parts
+                    .options
+                    .search
+                    .max_height
+                    .is_some_and(|n| h > n as i32);
+            // A narrow slot has fewer alternatives around each pin. Raise
+            // the price of a second use faster on these congested boards.
+            let rise = if shape.power.is_some() { 7 } else { 3 };
+            trials.push((
+                (outside, limit > 0 && w.max(h) > limit, area),
+                lower,
+                i,
+                poses,
+                size,
+                rise,
+            ));
+        }
+    }
+    trials.sort_by_key(|t| t.0);
+    for (_, lower, i, poses, size, rise) in trials {
+        if lower > bound.get() {
             continue;
         }
-        let shape = arrange::Shape {
-            rows,
-            gap,
-            aisle,
-            border,
-            power: (gap > 0 && gap < pole && rows >= 6).then_some((
-                pole,
-                2 * parts.options.supply_distance().floor() as i32 - pole - 1,
-            )),
-        };
-        let (poses, size) = arrange::plan(&g, shape);
-        let (w, h) = size;
-        let area = i64::from(w) * i64::from(h);
-        if area > super::super::MAX_AREA || area >= bound.get() {
-            continue;
-        }
-        // Prefer a plan that needs no high-flow relay. The pipe router
-        // still owns the actual feasibility decision.
-        let outside = parts.options.search.max_width.is_some_and(|n| w > n as i32)
-            || parts
-                .options
-                .search
-                .max_height
-                .is_some_and(|n| h > n as i32);
-        // A narrow slot has fewer alternatives around each pin. Raise
-        // the price of a second use faster on these congested boards.
-        let rise = if shape.power.is_some() { 7 } else { 3 };
-        trials.push((
-            (outside, limit > 0 && w.max(h) > limit, area),
+        consider(candidate(
+            &variants[i].0,
+            data,
+            parts,
+            minimum,
             poses,
             size,
             rise,
         ));
-    }
-    trials.sort_by_key(|t| t.0);
-    for ((_, _, area), poses, size, rise) in trials {
-        if area >= bound.get() {
-            continue;
-        }
-        consider(candidate(&g, data, parts, minimum, poses, size, rise));
     }
     bound.get() < before
 }

@@ -178,9 +178,133 @@ pub(super) fn align(steps: &[BranchSpec], materials: &mut BTreeMap<&str, Materia
     }
 }
 
+/// A closed intermediate has no prescribed number of connections at the
+/// factory boundary. An additional internal link may remove a split in two
+/// other recipes. Use projected contacts as vertices on the rate axis,
+/// allowing the number of segments to emerge from the cheapest path.
+fn local(m: &Material, spans: &[Range]) -> Option<Vec<f64>> {
+    let total = m.produced;
+    let cap = m.capacity;
+    let mut ends = vec![0., total];
+    ends.extend(m.boundaries.iter().copied());
+    for s in spans {
+        ends.extend([s.lo, s.hi]);
+        let n = crate::boundary::minimum(s.hi - s.lo, cap);
+        for j in 1..n {
+            let delta = cap * j as f64;
+            ends.extend([
+                s.lo + delta,
+                s.hi - delta,
+                s.lo + (s.hi - s.lo) * j as f64 / n as f64,
+            ]);
+        }
+    }
+    ends.sort_by(f64::total_cmp);
+    ends.dedup_by(|a, b| (*a - *b).abs() < EPS);
+    // Bound the number of range evaluations on highly fragmented
+    // materials. The previous capacity-feasible partition is retained.
+    if ends.len().saturating_pow(2).saturating_mul(spans.len()) > 8_000_000 {
+        return None;
+    }
+    let last = ends.len() - 1;
+    ends[last] = total;
+    let mut cost = vec![f64::INFINITY; ends.len()];
+    let mut parent = vec![0; ends.len()];
+    cost[0] = 0.;
+    for j in 1..ends.len() {
+        for i in (0..j).rev() {
+            let d = ends[j] - ends[i];
+            if d > cap + EPS {
+                break;
+            }
+            if d <= EPS || cost[i] >= cost[j] {
+                continue;
+            }
+            let mut parts = 0.;
+            let mut score = 0.;
+            for s in spans {
+                let c = s.cost(ends[i], ends[j]);
+                if c > 0. {
+                    parts += 1.;
+                    score += c;
+                }
+            }
+            // A channel with one supplier and one consumer needs no
+            // junction. A group split to enable it still pays for both
+            // new machine faces and any rounding.
+            let path = cost[i] + score + 1. + (parts - 2.) + 0.12 * (1. - d / cap).powi(2);
+            if path < cost[j] - EPS {
+                cost[j] = path;
+                parent[j] = i;
+            }
+        }
+    }
+    if !cost[last].is_finite() {
+        return None;
+    }
+    let mut id = last;
+    let mut cuts = vec![];
+    while parent[id] > 0 {
+        id = parent[id];
+        cuts.push(ends[id]);
+    }
+    cuts.reverse();
+    (cuts.len() < 128).then_some(cuts)
+}
+pub(super) fn relax(steps: &[BranchSpec], materials: &mut BTreeMap<&str, Material>) {
+    let mut keys: Vec<_> = materials
+        .iter()
+        .filter(|(_, m)| m.import <= EPS && m.export <= EPS && m.channels > 0 && m.spans.len() > 1)
+        .map(|(&k, m)| (k, m.channels))
+        .collect();
+    keys.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    let mut total = materials.values().map(|m| m.channels).sum::<usize>();
+    for _ in 0..3 {
+        for &(key, _) in &keys {
+            let ranges = spans(key, materials, steps);
+            if let Some(cuts) = local(&materials[key], &ranges) {
+                let m = materials.get_mut(key).unwrap();
+                let n = total - m.channels + cuts.len() + 1;
+                if n <= 256 {
+                    total = n;
+                    m.channels = cuts.len() + 1;
+                    m.boundaries = cuts;
+                }
+            }
+        }
+        keys.reverse();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_extra_internal_lane_can_avoid_splitting_both_ends() {
+        let m = Material {
+            produced: 180.,
+            consumed: 180.,
+            channels: 2,
+            capacity: 100.,
+            boundaries: vec![90.],
+            ..Default::default()
+        };
+        // Three suppliers and three consumers already end at 60 and
+        // 120 on other flows. A two-lane cut bisects the middle pair.
+        let spans: Vec<_> = [0., 60., 120.]
+            .into_iter()
+            .cycle()
+            .take(6)
+            .map(|lo| Range {
+                lo,
+                hi: lo + 60.,
+                units: 1. / 60.,
+            })
+            .collect();
+        assert_eq!(local(&m, &spans), Some(vec![60., 120.]));
+        assert_eq!(best(&m, &spans).unwrap().len(), 1);
+    }
+
     #[test]
     fn joins_can_move_onto_another_ingredients_cut_without_an_extra_belt() {
         let mut m = Material {

@@ -529,8 +529,22 @@ impl GridBuilder {
     /// The reflection of tile y is (axis - y), hence the extra unit for
     /// entity centres. Executed before pipes and power are routed.
     pub(crate) fn reflect_rows(&mut self, axis: i32) {
+        self.reflect(axis, false)
+    }
+
+    pub(crate) fn reflect_columns(&mut self, axis: i32) {
+        self.reflect(axis, true)
+    }
+
+    fn reflect(&mut self, axis: i32, horizontal: bool) {
         debug_assert!(self.poles.is_empty());
-        let flip = |(x, y)| (x, axis - y);
+        let flip = |(x, y)| {
+            if horizontal {
+                (axis - x, y)
+            } else {
+                (x, axis - y)
+            }
+        };
         self.occupied = std::mem::take(&mut self.occupied)
             .into_iter()
             .map(|(p, id)| (flip(p), id))
@@ -540,12 +554,17 @@ impl GridBuilder {
             .map(flip)
             .collect();
         for e in &mut self.entities {
-            e.position.y = f64::from(axis + 1) - e.position.y;
+            let (coord, face, back) = if horizontal {
+                (&mut e.position.x, Direction::East, Direction::West)
+            } else {
+                (&mut e.position.y, Direction::North, Direction::South)
+            };
+            *coord = f64::from(axis + 1) - *coord;
             if let Some(d) = e.direction.as_mut() {
-                if *d == Direction::North.as_u8() {
-                    *d = Direction::South.as_u8();
-                } else if *d == Direction::South.as_u8() {
-                    *d = Direction::North.as_u8();
+                if *d == face.as_u8() {
+                    *d = back.as_u8();
+                } else if *d == back.as_u8() {
+                    *d = face.as_u8();
                 }
             }
             for s in [&mut e.input_priority, &mut e.output_priority]
@@ -559,6 +578,31 @@ impl GridBuilder {
                 };
             }
         }
+    }
+
+    /// Remove redundant devices from an unwired cell before it is stamped.
+    /// Return the new id (zero for omitted entities) for each old id.
+    pub(crate) fn retain_unwired(
+        &mut self,
+        mut keep: impl FnMut(&BlueprintEntity) -> bool,
+    ) -> Vec<u32> {
+        debug_assert!(self.poles.is_empty());
+        let mut map = vec![0; self.next_id as usize];
+        self.next_id = 1;
+        self.entities.retain_mut(|e| {
+            if !keep(e) {
+                return false;
+            }
+            map[e.entity_number as usize] = self.next_id;
+            e.entity_number = self.next_id;
+            self.next_id += 1;
+            true
+        });
+        self.occupied.retain(|_, id| {
+            *id = map[*id as usize];
+            *id != 0
+        });
+        map
     }
 
     /// Stamp a disjoint production group before pipes, power and wires.

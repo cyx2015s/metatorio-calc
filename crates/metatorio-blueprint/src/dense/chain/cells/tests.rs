@@ -1,0 +1,187 @@
+//! Exercise the incidence and coordinate transforms without a game dump.
+use super::*;
+use crate::extract::BranchBeaconSpec;
+use crate::{FluidPortRegistry, LayoutOptions};
+use metatorio_runtime::beacon_strategy::ResolvedBeaconGeometry;
+
+fn branch(i: usize, height: i32) -> BranchSpec {
+    BranchSpec {
+        index: i,
+        recipe: format!("process-{i}"),
+        recipe_quality: "normal".into(),
+        machine: "press".into(),
+        machine_quality: "normal".into(),
+        exact_machines: 1.8,
+        machine_count: 2,
+        footprint: (3, 3),
+        is_direct_drop: false,
+        can_mirror: false,
+        is_spoil_buffer: false,
+        machine_modules: vec![],
+        catalyst_items: vec![],
+        beacon: Some(BranchBeaconSpec {
+            beacon: "field".into(),
+            quality: "normal".into(),
+            count_per_machine: 2,
+            geometry: Some(ResolvedBeaconGeometry {
+                count: 2,
+                share: 1.,
+                machine_pitch: 3,
+                beacon_pitch: height,
+                beacon_size: (3, height),
+                radius: 3,
+                offset: 0,
+                dual_sided: false,
+            }),
+            share: 1.,
+            modules_per_beacon: vec![],
+        }),
+        item_inputs: if i == 0 {
+            vec![("feed".into(), 1.)]
+        } else {
+            vec![("part".into(), 1.), ("feed".into(), 1.)]
+        },
+        item_outputs: vec![((if i == 0 { "part" } else { "product" }).into(), 1.)],
+        fluid_inputs: vec![],
+        fluid_outputs: vec![],
+    }
+}
+
+fn net(name: &str, sources: Vec<usize>, sinks: Vec<usize>) -> Net {
+    Net {
+        item: name.into(),
+        imports: 0.,
+        exports: None,
+        pair: None,
+        first_pick: None,
+        sources,
+        sinks,
+    }
+}
+
+fn sample(height: i32) -> (Graph, Extracted) {
+    let plan = FactoryPlan {
+        branches: vec![branch(0, height), branch(1, height)],
+        ..Default::default()
+    };
+    let pin = |net, x, out| Pin {
+        net,
+        x,
+        branch: 0,
+        out,
+        rate: 1.,
+    };
+    let mut cells = vec![];
+    for (i, b) in plan.branches.iter().enumerate() {
+        let mut a = empty_assembly(&plan);
+        record(&mut a, b, 4, 0, 5);
+        cells.push(Cell {
+            a,
+            origin: (0, 0),
+            size: (12, 10),
+            wet: false,
+            sources: vec![i],
+            pins: if i == 0 {
+                vec![pin(0, 1, false), pin(1, 6, true)]
+            } else {
+                vec![pin(1, 0, false), pin(0, 2, false), pin(2, 6, true)]
+            },
+        });
+    }
+    let mut nets = vec![
+        net("feed", vec![], vec![0, 1]),
+        net("part", vec![0], vec![1]),
+        net("product", vec![1], vec![]),
+    ];
+    nets[0].imports = 2.;
+    nets[2].exports = Some(1.);
+    let data = Extracted {
+        raw: plan.branches.clone(),
+        plan,
+        curves: vec![],
+        exposures: Default::default(),
+    };
+    (Graph { cells, nets }, data)
+}
+
+#[test]
+fn direct_groups_keep_both_external_demands_and_the_receiver_mapping() {
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "assembling-machine":{"press":{}},
+        "inserter":{"fast-inserter":{"pickup_position":[0,-1],"insert_position":[0,1],
+            "energy_source":{"type":"electric"},"rotation_speed":0.04,"extension_speed":0.1}}
+    }));
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    for height in [3, 5] {
+        let (mut g, data) = sample(height);
+        // An export, even one for unscheduled relief only, cannot
+        // disappear into a machine-to-machine contact.
+        g.nets[1].exports = Some(0.);
+        assert!(!direct::fold(&mut g, &data, &parts));
+        g.nets[1].exports = None;
+        assert!(direct::fold(&mut g, &data, &parts));
+        assert_eq!(g.nets.len(), 2);
+        assert_eq!(g.nets[0].sinks, [0, 0]);
+        assert_eq!(g.nets[1].sources, [0]);
+        let c = &g.cells[0];
+        assert_eq!(c.sources, [0, 1]);
+        assert_eq!(
+            c.pins.iter().map(|p| (p.net, p.branch)).collect::<Vec<_>>(),
+            [(0, 0), (0, 1), (1, 1)]
+        );
+        let pose = Pose {
+            x: 4,
+            y: 5,
+            flip: true,
+        };
+        let (mut a, links) = g.place(&data.plan, &[pose]).unwrap();
+        assert_eq!(
+            a.grid.occupied_bounds(),
+            Some((4, 5, 3 + c.size.0, 4 + c.size.1))
+        );
+        assert_eq!(links.contacts.north.len(), 2);
+        assert_eq!(g.area_floor(&[pose], 24), 20 * i64::from(5 + c.size.1));
+        assert_eq!(a.report.total_beacons, 2);
+        coverage::certify(&g, &mut a, &data).unwrap();
+    }
+}
+
+#[test]
+fn mirrored_beacon_faces_keep_power_ids_and_splitter_priorities() {
+    let (mut g, data) = sample(3);
+    for c in &mut g.cells {
+        let a = &mut c.a;
+        let t = a
+            .grid
+            .place_rect("field", 9, 0, 3, 3, None, |_| {})
+            .unwrap();
+        let m = a
+            .grid
+            .place_rect("press", 4, 0, 3, 3, None, |_| {})
+            .unwrap();
+        a.grid
+            .place_rect("gate", 1, 1, 1, 2, Some(East), |e| {
+                e.output_priority = Some("left".into())
+            })
+            .unwrap();
+        a.machines = vec![(t, 3, 3), (m, 3, 3)];
+        a.report.branch_layouts[0].beacon_count = 1;
+        a.report.total_beacons = 1;
+    }
+    assert!(!sharing::share(&mut g, 9));
+    assert!(sharing::share(&mut g, 10));
+    assert_eq!(g.cells.len(), 1);
+    let (a, _) = g.place(&data.plan, &[Pose::default()]).unwrap();
+    assert_eq!(a.report.total_beacons, 1);
+    assert_eq!(a.machines, [(1, 3, 3), (2, 3, 3), (4, 3, 3)]);
+    let gate = a.grid.entity_at(19, 1).unwrap();
+    assert_eq!(gate.direction, Some(West.as_u8()));
+    assert_eq!(gate.output_priority.as_deref(), Some("right"));
+    assert_eq!(a.grid.entity_at(16, 2).unwrap().entity_number, 4);
+    assert_eq!(a.report.branch_layouts[1].x_start, 14);
+}
