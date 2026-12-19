@@ -254,6 +254,7 @@ pub(crate) struct Extracted {
     pub plan: FactoryPlan,
     pub raw: Vec<BranchSpec>,
     pub curves: Vec<Option<capacity::Curve>>,
+    pub exposures: std::sync::Arc<[Option<capacity::Exposure>]>,
 }
 
 /// Preserve unsplit rows until the physical search chooses its own
@@ -288,6 +289,17 @@ pub(crate) fn unsplit_plan(
     let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
     let mut curves = BTreeMap::new();
+    let mut exposures = BTreeMap::new();
+    // Only borrow a loadout that is already used by a solved column.
+    let nearby = active.iter().find_map(|row| match row.mechanic {
+        Mechanic::Recipe(r) => r
+            .module_config
+            .beacons
+            .iter()
+            .find(|c| c.count > 0)
+            .cloned(),
+        _ => None,
+    });
     let mut converted_terrain: Vec<ConvertedTerrainMechanic> = Vec::new();
     let mut implicit_external_items: BTreeMap<String, f64> = BTreeMap::new();
     let mut implicit_external_fluids: BTreeMap<String, f64> = BTreeMap::new();
@@ -397,10 +409,21 @@ pub(crate) fn unsplit_plan(
                 };
 
                 if !options.search.fixed_beacons
-                    && beacon.is_some()
-                    && let Some(curve) = capacity::Curve::new(rm, &flows, &ctx)
+                    && let Some(field) = rm
+                        .module_config
+                        .beacons
+                        .iter()
+                        .find(|b| b.count > 0)
+                        .or(nearby.as_ref())
+                    && let Some(profile) = capacity::Exposure::new(rm, &flows, &ctx, field)
                 {
-                    curves.insert(raw_branches.len(), curve);
+                    // With one receiver and a single transmitter there is
+                    // no smaller powered footprint to trade a machine for.
+                    // Keep the sparse cover's full placement budget.
+                    if beacon.is_some() && (field.count > 1 || machine_count > 1) {
+                        curves.insert(raw_branches.len(), profile.curve());
+                    }
+                    exposures.insert(raw_branches.len(), profile);
                 }
                 item_inputs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 raw_branches.push(BranchSpec {
@@ -628,6 +651,10 @@ pub(crate) fn unsplit_plan(
     let best_order = recycling::upstream_first(&units, (0..units.len()).collect());
     // Carry the solved-row identity through both sorts. Two identical
     // recipes may have different modules, quality or productivity.
+    let exposures = best_order
+        .iter()
+        .map(|&i| exposures.remove(&units[i].index))
+        .collect();
     let curves = best_order
         .iter()
         .map(|&i| curves.remove(&units[i].index))
@@ -676,6 +703,7 @@ pub(crate) fn unsplit_plan(
         plan,
         raw: raw_branches,
         curves,
+        exposures,
     })
 }
 

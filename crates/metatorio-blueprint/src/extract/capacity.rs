@@ -38,42 +38,100 @@ fn material_ratios(original: [&Flow; 2], changed: [&Flow; 2]) -> Option<f64> {
     ratio
 }
 
-impl Curve {
-    pub(super) fn new(rm: &RecipeMechanic, flows: &[Flow], ctx: &Context<'_>) -> Option<Self> {
+/// Rate changes from an existing neighbouring column. Evaluate the full
+/// recipe at each discrete hit count. A speed increase by itself is not
+/// evidence of an unchanged yield (in particular for quality modules).
+#[derive(Debug)]
+pub(crate) struct Exposure {
+    name: String,
+    quality: String,
+    modules: Vec<(String, String)>,
+    ratios: Vec<Option<f64>>,
+}
+
+impl Exposure {
+    pub(crate) fn ratio(&self, field: &super::BranchBeaconSpec, hits: usize) -> Option<f64> {
+        if self.name != field.beacon
+            || self.quality != field.quality
+            || self.modules != field.modules_per_beacon
+        {
+            return None;
+        }
+        self.ratios.get(hits).copied().flatten()
+    }
+
+    pub(super) fn new(
+        rm: &RecipeMechanic,
+        flows: &[Flow],
+        ctx: &Context<'_>,
+        field: &metatorio_core::mechanic::BeaconConfig,
+    ) -> Option<Self> {
         let [inputs, outputs] = flows else {
             return None;
         };
-        let [beacon] = rm.module_config.beacons.as_slice() else {
-            return None;
-        };
-        let nominal = beacon.count;
-        // Keep a fixed loadout when fuel was allocated by another LP row,
-        // or when enumerating the full mod profile would exceed our budget.
         if rm.fuel.is_some()
-            || !(2..=64).contains(&nominal)
-            || beacon.modules.iter().any(|(_, n)| n % nominal != 0)
+            || field.count == 0
+            || field.modules.iter().any(|(_, n)| n % field.count != 0)
         {
             return None;
         }
-        let mut ratios = vec![None; nominal + 1];
+        let nominal = rm
+            .module_config
+            .beacons
+            .iter()
+            .map(|c| c.count)
+            .sum::<usize>();
+        if nominal > 64 {
+            return None;
+        }
         let mut variant = rm.clone();
-        for (n, slot) in ratios.iter_mut().enumerate() {
-            let b = &mut variant.module_config.beacons[0];
-            b.count = n;
-            for ((_, count), (_, total)) in b.modules.iter_mut().zip(&beacon.modules) {
-                *count = total / nominal * n;
+        variant.module_config.beacons = vec![field.clone()];
+        let mut modules = Vec::new();
+        for (id, total) in &field.modules {
+            let n = total / field.count;
+            if n > 64 {
+                return None;
+            }
+            modules.extend(std::iter::repeat_n((id.id.clone(), id.quality.clone()), n));
+        }
+        // A column can be shared with its immediate neighbour. This
+        // bounds optional probes, not the number of allowed beacons.
+        let limit = (nominal + field.count.max(8)).min(64);
+        let mut ratios = vec![None; limit + 1];
+        for (hits, out) in ratios.iter_mut().enumerate() {
+            let cfg = &mut variant.module_config.beacons[0];
+            cfg.count = hits;
+            for ((_, count), (_, total)) in cfg.modules.iter_mut().zip(&field.modules) {
+                *count = total / field.count * hits;
             }
             if let Some((a, b)) = recipe_port_flows(&variant, ctx) {
-                *slot = material_ratios([inputs, outputs], [&a, &b]);
+                *out = material_ratios([inputs, outputs], [&a, &b]);
             }
         }
-        if ratios[nominal].is_none_or(|v| (v - 1.).abs() > 1e-9)
-            || ratios[..nominal].iter().all(Option::is_none)
-        {
+        // Check the reference point too. Reject a different target
+        // or fuel allocation even if one other profile looks plausible.
+        if ratios[nominal].is_none_or(|r| (r - 1.).abs() > 1e-9) {
             return None;
         }
         ratios[nominal] = Some(1.);
-        Some(Self { ratios })
+        ratios
+            .iter()
+            .enumerate()
+            .any(|(i, v)| i != nominal && v.is_some())
+            .then(|| Self {
+                name: field.beacon.id.clone(),
+                quality: field.beacon.quality.clone(),
+                modules,
+                ratios,
+            })
+    }
+}
+
+impl Exposure {
+    pub(super) fn curve(&self) -> Curve {
+        Curve {
+            ratios: self.ratios.clone(),
+        }
     }
 }
 
@@ -149,7 +207,7 @@ mod tests {
                 modules: vec![(id(module), count)],
             });
             let (a, b) = recipe_port_flows(&rm, &ctx).unwrap();
-            Curve::new(&rm, &[a, b], &ctx)
+            Exposure::new(&rm, &[a, b], &ctx, &rm.module_config.beacons[0]).map(|e| e.curve())
         };
         let c = curve("boost", 8).unwrap();
         for (i, expected) in [1., 2., 1.4, 2.8, 2.2].into_iter().enumerate() {
@@ -160,6 +218,25 @@ mod tests {
         }
         assert!(curve("yield", 8).is_none(), "new input/output ratio");
         assert!(curve("boost", 7).is_none(), "unequal module inventories");
+
+        // A bare recipe next to a speed column may use more than the
+        // planned zero hits, but only while each gross port scales equally.
+        let bare = RecipeMechanic {
+            machine: id("unit"),
+            recipe: id("loop"),
+            ..Default::default()
+        };
+        let (a, b) = recipe_port_flows(&bare, &ctx).unwrap();
+        let field = |module| BeaconConfig {
+            beacon: id("field"),
+            count: 1,
+            share: 1.,
+            modules: vec![(id(module), 2)],
+        };
+        let ports = [a, b];
+        let p = Exposure::new(&bare, &ports, &ctx, &field("boost")).unwrap();
+        assert!((p.ratios[3].unwrap() - 2.8).abs() < 1e-6);
+        assert!(Exposure::new(&bare, &ports, &ctx, &field("yield")).is_none());
     }
     #[test]
     fn compare_gross_ports_and_the_full_quality_distribution() {

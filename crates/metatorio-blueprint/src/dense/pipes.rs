@@ -929,7 +929,7 @@ pub(super) fn route_network(
     // unboosted floor, but leave no junction between nearby towers.
     // Preserve both alternatives for a net with multiple contacts.
     let boosted = plan.branches.iter().any(|b| b.beacon.is_some());
-    let alternatives = taps.iter().any(|t| t.len() > 1);
+    let alternatives = base.cells.len() < 32768 && taps.iter().any(|t| t.len() > 1);
     for trial in 0..if alternatives { 24 } else { 12 } {
         search.surface_taps = boosted != (trial >= 12);
         let attempt = trial % 12;

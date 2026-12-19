@@ -5,6 +5,8 @@
 //! footprint to be returned through a second external interface.
 use super::*;
 use crate::schema::INVENTORY_BEACON_MODULES;
+mod borrowed;
+pub(super) use borrowed::borrow;
 
 pub(super) const ARM_DUTY: f64 = 0.94;
 
@@ -541,4 +543,73 @@ fn strip(
     record(a, b, x, top, bottom);
     a.report.branch_layouts.last_mut().unwrap().beacon_count = towers;
     Ok((end, bottom.max(top + ys.last().unwrap() + th - 1)))
+}
+
+/// Repartition consecutive cuts with identical belt contacts. With an odd
+/// number of banks the last column of beacons can face the next operation.
+/// Keep both the installed count and the solved work on each channel.
+pub(super) fn redistribute(
+    source: &(Vec<Block>, Links),
+    limit: i32,
+) -> Option<(Vec<Block>, Links)> {
+    let (blocks, links) = source;
+    let mut next = links.clone();
+    let mut result = vec![];
+    let mut i = 0;
+    while i < blocks.len() {
+        let first = &blocks[i];
+        let b = &first.branch;
+        let pitch = b
+            .beacon
+            .as_ref()
+            .and_then(|c| c.geometry)
+            .map_or(0, |g| g.machine_pitch);
+        if pitch <= 0
+            || b.is_direct_drop
+            || !b.fluid_inputs.is_empty()
+            || !b.fluid_outputs.is_empty()
+            || b.item_inputs.len() != 1
+            || b.item_outputs.len() != 1
+            || first.channels.is_empty()
+        {
+            result.push(first.clone());
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < blocks.len()
+            && blocks[end].branch.index == b.index
+            && blocks[end].channels == first.channels
+        {
+            end += 1;
+        }
+        let count = blocks[i..end]
+            .iter()
+            .map(|v| v.branch.machine_count)
+            .sum::<usize>();
+        let work = blocks[i..end]
+            .iter()
+            .map(|v| v.branch.exact_machines)
+            .sum::<f64>();
+        let pieces = count.div_ceil((limit / pitch).max(1) as usize);
+        if pieces < end - i {
+            let input = &b.item_inputs[0].0;
+            let edge = next.get(input, first.lane(input));
+            edge.taps = edge.taps.checked_sub(end - i - pieces)?;
+            for j in 0..pieces {
+                let n = count / pieces + usize::from(j < count % pieces);
+                let mut block = first.clone();
+                block.branch = crate::extract::scaled_branch(
+                    b,
+                    work * n as f64 / (count as f64 * b.exact_machines),
+                    n,
+                );
+                result.push(block);
+            }
+        } else {
+            result.extend_from_slice(&blocks[i..end]);
+        }
+        i = end;
+    }
+    (result.len() < blocks.len()).then_some((result, next))
 }

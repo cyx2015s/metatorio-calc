@@ -218,7 +218,7 @@
               <input type="checkbox" bind:checked={draft.fixed_beacons} />
               固定每台机器的信标覆盖数
             </label>
-            <p>{draft.fixed_beacons ? "保留规划时的覆盖数，允许多台机器共用信标。" : "可减少覆盖或补充机器，保持各工序的物料投入和产出。实际用电可能变化。"}</p>
+            <p>{draft.fixed_beacons ? "保留规划时的覆盖数，允许多台机器共用信标。" : "可增减信标覆盖或调整机器数量，保持各工序的物料投入和产出。实际用电可能变化。"}</p>
             <div class="section-head"><h3>物流设备</h3>
               {#if speed > 0}<span class="mono">{compactNumber(speed)} 件/s</span>{/if}
             </div>

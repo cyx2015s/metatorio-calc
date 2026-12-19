@@ -50,7 +50,8 @@ pub(super) fn check(
                 || machine.items
                     != crate::schema::build_module_insert_plans(&b.machine_modules, inventory)
                 || load.coverage != b.beacon.as_ref().map_or(0, |bc| bc.count_per_machine)
-                || load.coverage > row.planned_coverage
+                // The tower count is checked against physical hits in verify.rs.
+                // A certified faster receiver can also exceed the LP coverage.
                 || !(load.utilization > 0.
                     && load.utilization <= 1. + 1e-9
                     && load.relative_capacity > 0.)

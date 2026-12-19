@@ -163,6 +163,7 @@ struct Links {
     contour: Option<banks::TrackOrder>,
     nest: bool,
     service: Option<Service>,
+    exposures: std::sync::Arc<[Option<crate::extract::capacity::Exposure>]>,
     paired: BTreeSet<(String, usize)>,
     taps: Vec<crate::layout::quota::Tap>,
     edges: BTreeMap<(String, usize), Edge>,
@@ -1538,7 +1539,11 @@ fn layout(
                 .service
                 .map_or((0, pad), |mode| mode.clearance(parts, &block.branch));
             let x0 = x0 + dx;
-            let (end, bottom) = if peer.is_some() {
+            let (end, bottom) = if peer.is_none()
+                && let Some(result) = towers::borrow(&mut a, &mut links, &cell, block, x0, top)
+            {
+                result
+            } else if peer.is_some() {
                 towers::place(&mut a, &mut links, &cell, block, x0, top, clear, peer)
                     .map_err(|e| format!("{} 双侧出料: {e}", block.branch.recipe))?
             } else if links.service.is_some() && block.branch.beacon.is_none() {
@@ -1896,10 +1901,36 @@ fn tower_routes(
                     towers::pair(&mut draft.0);
                 }
                 banks::refill(&mut draft.0, &draft.1, capacity);
-                for contour in [None, Some(banks::TrackOrder::Height)] {
-                    draft.1.contour = contour;
+                let adaptive = data.exposures.iter().any(Option::is_some)
+                    && draft.0.iter().any(|b| {
+                        b.branch.item_inputs.len() == 1
+                            && b.branch.item_outputs.len() == 1
+                            && b.branch.beacon.is_none()
+                    });
+                let mut reduced = towers::redistribute(&draft, 24);
+                for contour in [Some(banks::TrackOrder::Height), None] {
                     let previous = bound.get();
-                    consider(layout(plan, parts, 0, minimum, true, None, &draft));
+                    if let Some(short) = &mut reduced {
+                        short.1.contour = contour;
+                        short.1.exposures = data.exposures.clone();
+                        consider(layout(plan, parts, 0, minimum, true, None, short));
+                    }
+                    draft.1.contour = contour;
+                    let mut ordinary = true;
+                    if adaptive {
+                        draft.1.exposures = data.exposures.clone();
+                        let attempt = layout(plan, parts, 0, minimum, true, None, &draft);
+                        let unchanged = attempt
+                            .as_ref()
+                            .is_ok_and(|c| c.layout.beacon_adjustments.is_empty());
+                        let before = bound.get();
+                        consider(attempt);
+                        draft.1.exposures = Default::default();
+                        ordinary = !unchanged && bound.get() == before;
+                    }
+                    if ordinary {
+                        consider(layout(plan, parts, 0, minimum, true, None, &draft));
+                    }
                     routed |= bound.get() < previous;
                 }
                 if routed && skeleton.0.len() >= 80 {
@@ -2055,7 +2086,17 @@ pub(super) fn search(
     if let Some(s) = &skeleton {
         structured_routes(&data, parts, minimum, s, bound, consider);
     }
-    if bound.get() == super::MAX_AREA && data.plan.branches.iter().any(|b| b.beacon.is_some()) {
+    // A feasible but oversized retuned row must not preempt the route
+    // that packs receivers first and fits the exact towers afterwards.
+    let compact_field = data
+        .raw
+        .iter()
+        .map(|b| i64::from(b.footprint.0 * b.footprint.1) * b.machine_count as i64)
+        .sum::<i64>();
+    if (bound.get() == super::MAX_AREA
+        || minimum <= super::MAX_FLOOR_MACHINES && bound.get() > compact_field * 7)
+        && data.plan.branches.iter().any(|b| b.beacon.is_some())
+    {
         // Keep every solved rate, but let the ordinary belt router place
         // all receivers first. Restore each loadout before checking the
         // actual multicover. No candidate can bypass the coverage check.

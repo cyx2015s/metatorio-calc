@@ -30,6 +30,11 @@ impl Row<'_> {
         self.ids.clone().map(|i| self.cap(counts[i])).sum()
     }
 
+    fn ceiling(&self) -> usize {
+        self.curve
+            .and_then(|c| c.ratios.iter().rposition(Option::is_some))
+            .unwrap_or(self.nominal)
+    }
     fn unmet(&self, counts: &[usize]) -> u128 {
         if self.nominal == 0 {
             return 0;
@@ -39,7 +44,7 @@ impl Row<'_> {
             .clone()
             .filter(|&i| {
                 self.speed(counts[i]).is_none()
-                    || shortage && counts[i] < self.nominal && self.cap(counts[i]) < self.lane
+                    || shortage && counts[i] < self.ceiling() && self.cap(counts[i]) < self.lane
             })
             .fold(0, |mask, i| mask | 1u128 << i)
     }
@@ -87,10 +92,9 @@ fn cover_rows(
 ) -> Option<Vec<usize>> {
     let mut sites = cover::sites(p, f, rng)?;
     let mut counts = vec![0; p.units.len()];
-    let max: Vec<_> = p
-        .units
+    let max: Vec<_> = rows
         .iter()
-        .map(|b| b.beacon.as_ref().map_or(0, |b| b.count_per_machine))
+        .flat_map(|r| std::iter::repeat_n(r.ceiling(), r.ids.len()))
         .collect();
     let mut saturated = 0u128;
     let mut selected = vec![];
@@ -248,6 +252,25 @@ fn extra(
     Some(plan)
 }
 
+/// Try a smaller floor when the evaluated profile really can replace
+/// a receiver. The subsequent cover must achieve it on this exact floor.
+fn fewer(p: &Problem<'_>, curves: &[Option<Curve>]) -> Option<FactoryPlan> {
+    let mut plan = p.base.clone();
+    let mut changed = false;
+    for (b, row) in plan.branches.iter_mut().zip(rows(p, curves)) {
+        if b.machine_count < 2 || b.is_direct_drop {
+            continue;
+        }
+        if (row.nominal + 1..=row.ceiling())
+            .any(|n| row.cap(n) * (b.machine_count - 1) as f64 + 1e-10 >= b.exact_machines)
+        {
+            b.machine_count -= 1;
+            changed = true;
+        }
+    }
+    changed.then_some(plan)
+}
+
 /// Spend the same placement budget across fixed loads, shared coverage
 /// and selected receivers outside all beacon fields. Keep the latter two
 /// independent: a useful route sometimes needs an extra tower to reduce
@@ -306,8 +329,9 @@ fn search(
     let mut rng = Random::new(p.parts.options.search.seed);
     let alternatives: Vec<_> = (0..2)
         .filter_map(|v| extra(p, curves, minimum, v))
+        .chain(fewer(p, curves))
         .collect();
-    let larger: Vec<_> = alternatives
+    let variants: Vec<_> = alternatives
         .iter()
         .filter_map(|plan| Problem::new(plan, p.parts))
         .collect();
@@ -317,8 +341,8 @@ fn search(
     let mut pending = Alternatives::new();
     let mut incumbent = None;
     for trial in 0..trials {
-        let p = if !larger.is_empty() && trial % 3 == 2 {
-            &larger[(trial / 3) % larger.len()]
+        let p = if !variants.is_empty() && trial % 3 == 2 {
+            &variants[(trial / 3) % variants.len()]
         } else {
             p
         };
