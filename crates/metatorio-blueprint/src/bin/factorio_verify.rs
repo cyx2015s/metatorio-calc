@@ -57,6 +57,7 @@ struct ScenarioConfig<'a> {
     no_research_bonuses: bool,
     electricity_penalty: f64,
     equipment_quality: &'a str,
+    recipe_productivity: Option<&'a BTreeMap<String, f64>>,
     modules: Vec<&'a str>,
     beacons: Vec<AutoBeaconPlan>,
     machine_prefs_override: Option<Vec<&'a str>>,
@@ -85,6 +86,7 @@ impl<'a> ScenarioConfig<'a> {
             no_research_bonuses: false,
             electricity_penalty: 0.,
             equipment_quality: "normal",
+            recipe_productivity: None,
             modules: Vec::new(),
             beacons: Vec::new(),
             machine_prefs_override: None,
@@ -1080,7 +1082,20 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 
     let settings = ProjectSettings {
         all_accessible: true,
-        ignore_productivity: cfg.no_research_bonuses || !cfg.fixed_recipes.is_empty(),
+        ignore_productivity: cfg.no_research_bonuses
+            || cfg.recipe_productivity.is_some()
+            || !cfg.fixed_recipes.is_empty(),
+        recipe_productivity: cfg
+            .recipe_productivity
+            .into_iter()
+            .flatten()
+            .map(
+                |(recipe, &productivity)| metatorio_runtime::document::RecipeProductivity {
+                    recipe: recipe.clone(),
+                    productivity,
+                },
+            )
+            .collect(),
         quality_limit: Some(cfg.equipment_quality.to_string()),
         major_quality: cfg.equipment_quality.to_string(),
         solver: LpSolver::Highs,
@@ -2647,6 +2662,15 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         .map(|p| cli::baseline(p, &report_path, &suite_options))
         .transpose()?;
     let spec = matrix.as_deref().map(matrix::Matrix::load).transpose()?;
+    if !skip_factorio
+        && spec
+            .as_ref()
+            .and_then(|m| m.auto_plan.as_ref())
+            .is_some_and(|p| p.recipe_productivity.is_some())
+    {
+        // A sandbox with all research enabled would measure different machines.
+        return Err("explicit recipe_productivity requires --skip-factorio".into());
+    }
     if let Some(source) = &mod_directory {
         environment::check_output(source, &out_dir)?;
     }

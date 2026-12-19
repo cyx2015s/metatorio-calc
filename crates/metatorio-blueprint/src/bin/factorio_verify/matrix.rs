@@ -33,6 +33,8 @@ pub(super) struct Matrix {
     no_research_bonuses: bool,
     pub platform_tile: Option<String>,
     belt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    belt_stack_size: Option<u32>,
     underground: Option<String>,
     splitter: Option<String>,
     pole: String,
@@ -163,8 +165,12 @@ impl Matrix {
         catalog
             .pole_by_name(&self.pole)
             .ok_or_else(|| format!("unavailable pole: {}", self.pole))?;
+        let stack = self.belt_stack_size.unwrap_or(1);
         let (mut options, _) =
-            LayoutOptions::from_catalog(catalog, Some(&self.belt), 1, Some(&self.pole));
+            LayoutOptions::from_catalog(catalog, Some(&self.belt), stack, Some(&self.pole));
+        if options.belt_stack_size != stack || (stack > 1 && self.no_research_bonuses()) {
+            return Err(format!("unavailable belt stack size: {stack}"));
+        }
         catalog.apply_belt_parts(
             &mut options,
             self.underground.as_deref(),

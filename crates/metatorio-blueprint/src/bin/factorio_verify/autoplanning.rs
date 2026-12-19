@@ -13,6 +13,16 @@ pub(super) struct Suite {
     #[serde(default)]
     free_fluids: BTreeMap<String, [i32; 2]>,
     machine_preferences: Option<Vec<String>>,
+    /// The product quality stays normal. Equipment and its modules use the
+    /// requested quality, just like the planner's major quality setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    equipment_quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    modules: Vec<String>,
+    /// Exact research bonuses, before machine effects. An explicit map
+    /// disables automatic research estimates for all other recipes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_productivity: Option<BTreeMap<String, f64>>,
     /// Keep the requested recipes available while using only the machines'
     /// base yields and the unresearched inserter hand sizes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -42,7 +52,7 @@ struct Demand {
     targets: BTreeMap<String, f64>,
 }
 
-/// Offer the planner a fully populated, normal-quality tower. The
+/// Offer the planner a fully populated tower. The
 /// resulting solution records actual coverage, including omitted towers.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +63,7 @@ struct Tower {
 }
 
 impl Tower {
-    fn plan(&self, store: &PrototypeStore) -> Result<super::AutoBeaconPlan, String> {
+    fn plan(&self, store: &PrototypeStore, quality: &str) -> Result<super::AutoBeaconPlan, String> {
         use super::{
             AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleConfig,
         };
@@ -62,7 +72,7 @@ impl Tower {
         if self.strategy == BeaconLayoutStrategy::Custom {
             return Err("matrix towers require an automatic placement strategy".into());
         }
-        let beacon = IdWithQuality::new(&self.name, "normal");
+        let beacon = IdWithQuality::new(&self.name, quality);
         let slots = effective_beacon_module_slots(store, &beacon);
         if slots == 0
             || store
@@ -87,7 +97,7 @@ impl Tower {
                     beacon,
                     count: 1,
                     share: 1.,
-                    modules: vec![(IdWithQuality::new(&self.module, "normal"), slots)],
+                    modules: vec![(IdWithQuality::new(&self.module, quality), slots)],
                 }],
             },
         })
@@ -154,6 +164,32 @@ impl Suite {
     }
 
     pub fn scenarios(&self, store: &PrototypeStore) -> Result<Vec<ScenarioConfig<'_>>, String> {
+        let quality = self.equipment_quality.as_deref().unwrap_or("normal");
+        if self.equipment_quality.is_some() && store.get(PrototypeGroup::Quality, quality).is_none()
+        {
+            return Err(format!("unknown equipment quality in auto_plan: {quality}"));
+        }
+        for module in &self.modules {
+            if store
+                .item(module)
+                .and_then(|m| m.component::<metatorio_data::ModuleComponent>())
+                .is_none()
+            {
+                return Err(format!("unknown machine module in auto_plan: {module}"));
+            }
+        }
+        if let Some(overrides) = &self.recipe_productivity {
+            for (name, bonus) in overrides {
+                if store.get(PrototypeGroup::Recipe, name).is_none()
+                    || !bonus.is_finite()
+                    || *bonus < 0.
+                {
+                    return Err(format!(
+                        "invalid recipe productivity in auto_plan: {name}={bonus}"
+                    ));
+                }
+            }
+        }
         let products = self.demands.iter().flat_map(|d| d.targets.keys());
         for item in self
             .free_items
@@ -203,8 +239,11 @@ impl Suite {
                     .insert(name, [temperature, temperature]);
             }
             if let Some(tower) = &demand.beacon {
-                cfg.beacons.push(tower.plan(store)?);
+                cfg.beacons.push(tower.plan(store, quality)?);
             }
+            cfg.equipment_quality = quality;
+            cfg.modules = self.modules.iter().map(String::as_str).collect();
+            cfg.recipe_productivity = self.recipe_productivity.as_ref();
             cfg.plan_without_planet = self.plan_without_planet && demand.se_orbit;
             cfg.no_research_bonuses = self.no_research_bonuses;
             cfg.external_items = self.free_items.iter().map(String::as_str).collect();
@@ -526,6 +565,75 @@ mod tests {
                     assert!(!check(&bp.blueprint, &bp.layout_report));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn auto_plan_keeps_normal_products_with_researched_equipment() {
+        let mut value = json!({
+            "belt": "turbo-transport-belt", "belt_stack_size": 4, "pole": "substation",
+            "auto_plan": {
+                "free_items":["iron-plate"], "machine_preferences":["electric-furnace"],
+                "equipment_quality":"legendary",
+                "recipe_productivity":{"steel-plate":0.6},
+                "demands":[{"id":"steel","targets":{"steel-plate":16.}}]
+            }
+        });
+        let spec: matrix::Matrix = serde_json::from_value(value.clone()).unwrap();
+        let (store, ports) = load_store_and_ports();
+        let catalog = crate::LogisticsCatalog::from_store(&store, &ports, None);
+        let cfg = spec
+            .auto_plan
+            .as_ref()
+            .unwrap()
+            .scenarios(&store)
+            .unwrap()
+            .remove(0);
+        let options = spec.logistics(&catalog).unwrap();
+        assert_eq!(options.belt_stack_size, 4);
+        let mut rt = Runtime::from_document(build_doc(&cfg));
+        rt.install_context("demo".into(), store.clone());
+        let solve = solve_case(&mut rt, &cfg).unwrap();
+        let project = &rt.state.document.projects[0];
+        let game = metatorio_runtime::solve::make_game_state(&store, project);
+        let bp = crate::build_factory_blueprint(
+            &project.factories[0],
+            &solve.status,
+            &store,
+            &ports,
+            &game,
+            &options,
+        )
+        .unwrap();
+        assert!(bp.verification.passed);
+        let [(item, rate)] = bp.plan.external_items.as_slice() else {
+            panic!("unexpected imports")
+        };
+        assert_eq!(item, "iron-plate");
+        assert!((rate - 50.).abs() < 1e-6);
+        assert!(
+            bp.plan
+                .branches
+                .iter()
+                .all(|b| b.recipe_quality == "normal" && b.machine_quality == "legendary")
+        );
+
+        value["belt_stack_size"] = json!(0);
+        assert!(
+            serde_json::from_value::<matrix::Matrix>(value.clone())
+                .unwrap()
+                .logistics(&catalog)
+                .is_err()
+        );
+        for (key, bad) in [
+            ("modules", json!(["iron-plate"])),
+            ("equipment_quality", json!("missing")),
+            ("recipe_productivity", json!({"steel-plate":-1.})),
+        ] {
+            let mut invalid = value["auto_plan"].clone();
+            invalid[key] = bad;
+            let suite: Suite = serde_json::from_value(invalid).unwrap();
+            assert!(suite.scenarios(&store).is_err());
         }
     }
 
