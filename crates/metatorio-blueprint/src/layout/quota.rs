@@ -837,8 +837,9 @@ pub(crate) fn place_banks(
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
         if let Some(fork) = splitter {
             let above = grid.entities[id as usize - 1].direction == Some(Direction::North.as_u8());
-            grid.entities[fork as usize - 1].output_priority =
-                Some(if above { "left" } else { "right" }.into());
+            let split = &mut grid.entities[fork as usize - 1];
+            let west = split.direction == Some(Direction::West.as_u8());
+            split.output_priority = Some(if above != west { "left" } else { "right" }.into());
         }
         layout.bank_quotas.push(BankQuota {
             branch: i,
@@ -983,23 +984,32 @@ impl BankQuota {
                     let Some(s) = indices.get(&id).and_then(|&n| bp.entities.get(n)) else {
                         return false;
                     };
-                    let toward = if e.direction == Some(Direction::North.as_u8())
+                    let above = if e.direction == Some(Direction::North.as_u8())
                         && e.position.y > f64::from(bottom + 1)
                         && e.position.y < s.position.y
                     {
-                        "left"
+                        true
                     } else if e.direction == Some(Direction::South.as_u8())
                         && e.position.y < f64::from(top)
                         && e.position.y > s.position.y
                     {
-                        "right"
+                        false
                     } else {
                         return false;
                     };
+                    let Some(d @ (Direction::East | Direction::West)) =
+                        s.direction.and_then(Direction::from_u8)
+                    else {
+                        return false;
+                    };
+                    let toward = if above != (d == Direction::West) {
+                        "left"
+                    } else {
+                        "right"
+                    };
                     return s.name == options.effective_belt_spec().splitter_name
                         && s.output_priority.as_deref() == Some(toward)
-                        && s.direction == Some(Direction::East.as_u8())
-                        && s.position.x + 1. == e.position.x;
+                        && s.position.x + f64::from(d.delta().0) == e.position.x;
                 }
                 (row.x_end + 2..=row.x_end + 3).contains(&(e.position.x.floor() as i32))
                     && (e.position.y.floor() as i32 == top

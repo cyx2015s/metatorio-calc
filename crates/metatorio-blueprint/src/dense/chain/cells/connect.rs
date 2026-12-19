@@ -130,61 +130,64 @@ fn tap(
     space: &mut Space,
     k: &str,
     id: usize,
-    p: End,
+    [head, p, next]: [End; 3],
 ) -> Result<Option<(End, End)>> {
     if id == usize::MAX {
         return Ok(None);
     }
     let (x, y) = p.p;
     let dy = -p.dir.delta().1;
-    for h in 0..=3 {
-        let v = y + dy * h;
-        if h > 0 && !space.free((x, v)) {
-            break;
-        }
-        let z = v + dy;
-        let used = [(x - 1, v), (x - 1, z), (x - 2, z), (x, z)];
-        if !used.iter().all(|&p| space.free(p))
-            || !space.free((x + 1, z))
-            || !space.free((x - 3, z))
-        {
-            continue;
-        }
-        if !space.free((x - 2, v)) {
-            continue;
-        }
-        space.mark((x + 1, z))?;
-        space.mark((x - 3, z))?;
-        for p in used {
-            space.mark(p)?;
-        }
-        for t in 0..=h {
-            if t != 0 {
-                space.mark((x, y + t * dy))?;
+    // The inline outlet leads towards the next customer. Mirror the
+    // splitter and the metered corner together if that side is blocked.
+    let sign = if head.p.0 > next.p.0 { -1 } else { 1 };
+    for dx in [sign, -sign] {
+        let d = if dx > 0 { East } else { West };
+        for h in 0..=3 {
+            let v = y + dy * h;
+            if h > 0 && !space.free((x, v)) {
+                break;
             }
-            belt(&mut a.grid, s, x, y + t * dy, p.dir)?;
+            let z = v + dy;
+            let used = [(x - dx, v), (x - dx, z), (x - 2 * dx, z), (x, z)];
+            if !used.iter().all(|&p| space.free(p))
+                || !space.free((x + dx, z))
+                || !space.free((x - 3 * dx, z))
+            {
+                continue;
+            }
+            if !space.free((x - 2 * dx, v)) {
+                continue;
+            }
+            space.mark((x + dx, z))?;
+            space.mark((x - 3 * dx, z))?;
+            for p in used {
+                space.mark(p)?;
+            }
+            for t in 0..=h {
+                if t != 0 {
+                    space.mark((x, y + t * dy))?;
+                }
+                belt(&mut a.grid, s, x, y + t * dy, p.dir)?;
+            }
+            let split = a
+                .grid
+                .place_rect(&s.splitter_name, x - dx, z.min(v), 1, 2, Some(d), |_| {})
+                .map_err(|e| e.to_string())?;
+            links.contacts.taps.push(crate::layout::quota::Tap {
+                branch: id,
+                item: k.to_owned(),
+                x,
+                y: v,
+                splitter: split,
+            });
+            return Ok(Some((
+                End {
+                    p: (x - 2 * dx, z),
+                    dir: d,
+                },
+                End { p: (x, z), dir: d },
+            )));
         }
-        let split = a
-            .grid
-            .place_rect(&s.splitter_name, x - 1, z.min(v), 1, 2, Some(East), |_| {})
-            .map_err(|e| e.to_string())?;
-        links.contacts.taps.push(crate::layout::quota::Tap {
-            branch: id,
-            item: k.to_owned(),
-            x,
-            y: v,
-            splitter: split,
-        });
-        return Ok(Some((
-            End {
-                p: (x - 2, z),
-                dir: East,
-            },
-            End {
-                p: (x, z),
-                dir: East,
-            },
-        )));
     }
     Ok(None)
 }
@@ -377,13 +380,14 @@ pub(super) fn make(
                 .min_by_key(|(e, _)| dist(e.p, p.p))
                 .unwrap()
                 .0;
-            let (main, tail) = if let Some(pair) = tap(a, s, links, &mut space, &n.item, id, p)? {
-                pair
-            } else {
-                let [main, tail, side] = junction(a, s, &mut space, [head, next, p], false)?;
-                wires.push(Wire { from: side, to: p });
-                (main, tail)
-            };
+            let (main, tail) =
+                if let Some(pair) = tap(a, s, links, &mut space, &n.item, id, [head, p, next])? {
+                    pair
+                } else {
+                    let [main, tail, side] = junction(a, s, &mut space, [head, next, p], false)?;
+                    wires.push(Wire { from: side, to: p });
+                    (main, tail)
+                };
             wires.push(Wire {
                 from: head,
                 to: main,

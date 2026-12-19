@@ -9,6 +9,7 @@ pub(super) struct Shape {
     pub gap: i32,
     pub aisle: i32,
     pub border: i32,
+    pub power: Option<(i32, i32)>,
 }
 
 pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
@@ -24,7 +25,18 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
             0
         }
     };
-    let w = |i: usize| g.cells[i].size.0 + s.gap + skirt(i);
+    let w = |i: usize| {
+        let gap = s.power.map_or(s.gap, |(width, height)| {
+            // A short column can rely on power from its ends. Leave a
+            // pole-sized pocket beside taller banks.
+            if g.cells[i].size.1 >= height {
+                width
+            } else {
+                s.gap
+            }
+        });
+        g.cells[i].size.0 + gap + skirt(i)
+    };
     let h = |i: usize| g.cells[i].size.1;
     let mut order: Vec<_> = (0..n).collect();
     order.sort_by_key(|&i| (-h(i), !g.cells[i].wet, i));
@@ -150,6 +162,36 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
             flip,
         };
         x[row] += w(id);
+    }
+    // Opposite rows need the sum of their depths only where their
+    // horizontal projections intersect. Align their irregular back edges.
+    if let Some((margin, _)) = s.power {
+        let mut row = vec![Vec::new(); s.rows];
+        for i in 0..n {
+            row[slots[at[i]].0].push(i);
+        }
+        let mut saved = 0;
+        let span = |i: usize| (xy[i].x, xy[i].x + g.cells[i].size.0);
+        let mut shifts = vec![0; s.rows];
+        for r in (2..s.rows).step_by(2) {
+            let mut required = 0;
+            for &i in &row[r - 1] {
+                let (l, e) = span(i);
+                for &j in &row[r] {
+                    let (u, v) = span(j);
+                    if l < v + 2 && u < e + 2 {
+                        required = required.max(h(i) + h(j));
+                    }
+                }
+            }
+            saved += (heights[r - 1] + heights[r] + 3 - required - margin).max(0);
+            shifts[r] = saved;
+            shifts[r + 1] = saved;
+        }
+        for (i, p) in xy.iter_mut().enumerate() {
+            p.y -= shifts[slots[at[i]].0];
+        }
+        top -= saved;
     }
     (xy, (max_w + 2 * s.border - s.gap, top + s.border - 3))
 }

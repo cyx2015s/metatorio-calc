@@ -382,6 +382,13 @@ fn strip(
     let (w, h) = b.footprint;
     let n = b.machine_count;
     let m = b.item_inputs.len();
+    // A local socket needs only the actual side-loading turn and
+    // the first beacon. There is no through belt above the first hand.
+    let trim = links
+        .edges
+        .first_key_value()
+        .is_some_and(|(_, e)| matches!(e.track, Track::Pin(_)));
+    let level = if trim { 0 } else { level };
     let s = &parts.options.effective_belt_spec();
     let wet = !(b.fluid_inputs.is_empty() && b.fluid_outputs.is_empty());
     if wet && pad >= 3 {
@@ -390,7 +397,18 @@ fn strip(
     let (tw, th) = g.beacon_size;
     let ys = g.tower_rows(h, n);
     let rise = ys.first().ok_or("无有效塔位")?.min(&0);
-    let top = level + 2 - *rise;
+    let top = if trim {
+        let input = if m >= 4 && n == 1 {
+            3
+        } else if m >= 2 {
+            2
+        } else {
+            0
+        };
+        (*rise).abs().max(input).max(i32::from(wet) * 2)
+    } else {
+        level + 2 - *rise
+    };
     let bottom = top + (n as i32 - 1) * g.machine_pitch + h - 1;
     // Put the deeper turn at the left of a pair. The second track
     // can then arrive above the first splitter with no crossing.
@@ -415,7 +433,7 @@ fn strip(
         lane
     } else if !packed {
         7
-    } else if track(first).y < track(2).y {
+    } else if trim || track(first).y < track(2).y {
         4
     } else if track(first).taps <= 1 && track(first).exports.is_none() {
         5

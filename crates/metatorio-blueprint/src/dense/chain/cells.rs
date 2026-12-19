@@ -348,9 +348,15 @@ pub(super) fn search(
     let pole = parts.options.pole_size().0.clamp(1, 4);
     let limit = parts.ports.pipeline_extent();
     let mut shapes = vec![
+        (rows, 0, 7, 3),
+        (rows, 0, 9, 4),
         (rows, 1, 8, 4),
         (rows, pole, 8, 4),
         (rows + 2, 1, 10, 5),
+        (rows, pole, 9, 4),
+        (rows, pole, 10, 4),
+        (rows, 3, 10, 4),
+        (rows, 2, 12, 5),
         (rows, pole, 10, 6),
         (rows, 1, 12, 6),
         (rows, 3, 12, 6),
@@ -371,6 +377,10 @@ pub(super) fn search(
             gap,
             aisle,
             border,
+            power: (gap > 0 && gap < pole && rows >= 6).then_some((
+                pole,
+                2 * parts.options.supply_distance().floor() as i32 - pole - 1,
+            )),
         };
         let (poses, size) = arrange::plan(&g, shape);
         let (w, h) = size;
@@ -386,14 +396,22 @@ pub(super) fn search(
                 .search
                 .max_height
                 .is_some_and(|n| h > n as i32);
-        trials.push(((outside, limit > 0 && w.max(h) > limit, area), poses, size));
+        // A narrow slot has fewer alternatives around each pin. Raise
+        // the price of a second use faster on these congested boards.
+        let rise = if shape.power.is_some() { 7 } else { 3 };
+        trials.push((
+            (outside, limit > 0 && w.max(h) > limit, area),
+            poses,
+            size,
+            rise,
+        ));
     }
     trials.sort_by_key(|t| t.0);
-    for ((_, _, area), poses, size) in trials {
+    for ((_, _, area), poses, size, rise) in trials {
         if area >= bound.get() {
             continue;
         }
-        consider(candidate(&g, data, parts, minimum, poses, size, 44));
+        consider(candidate(&g, data, parts, minimum, poses, size, rise));
     }
     bound.get() < before
 }
@@ -405,7 +423,7 @@ fn candidate(
     minimum: usize,
     poses: Vec<Pose>,
     size: Point,
-    rounds: usize,
+    rise: u32,
 ) -> Result<Candidate> {
     let base = &data.plan;
     let (width, height) = size;
@@ -457,6 +475,6 @@ fn candidate(
     for (x, y) in masks {
         a.grid.release_outlet(x, y);
     }
-    route::route(&mut a.grid, &spec, size, &wires, &avoid, rounds)?;
+    route::route(&mut a.grid, &spec, size, &wires, &avoid, (58, rise))?;
     finish(a, links, parts, base, minimum, size, true)
 }

@@ -715,6 +715,40 @@ fn dense_capacity_cuts_cover_parallel_imports_and_large_chains() {
 }
 
 #[test]
+fn long_transfer_requires_a_correctly_oriented_relay() {
+    // The default multi-row floor fits within a single fluid segment.
+    // Constrain the site to a shallow rectangle to keep exercising pumps.
+    let (store, ports) = data();
+    let mut options = LayoutOptions::default();
+    let bp = generate_using(
+        "s25_",
+        1.,
+        |o| {
+            o.search.max_height = Some(64);
+            options = o.clone();
+        },
+        Some(1),
+    );
+    let r = &bp.layout_report;
+    assert!(r.dimensions().1 <= 64);
+    assert!(r.dimensions().0 > ports.pipeline_extent() as u32);
+    assert!(bp.verification.passed);
+    let mut broken = bp.blueprint.clone();
+    let pump = broken
+        .entities
+        .iter_mut()
+        .find(|e| e.name == "pump")
+        .unwrap();
+    pump.direction = Some((pump.direction.unwrap_or(0) + 8) % 16);
+    let invalid =
+        metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, ports);
+    assert!(
+        !invalid.passed,
+        "inverted pressure should invalidate the link"
+    );
+}
+
+#[test]
 fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
     use metatorio_blueprint::schema::Direction;
     let (store, ports) = data();
@@ -803,19 +837,9 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                 assert!(!check(&broken).passed);
             }
             _ => {
-                let pump = broken
-                    .entities
-                    .iter_mut()
-                    .find(|e| e.name == "pump")
-                    .unwrap();
-                pump.direction = Some((pump.direction.unwrap_or(0) + 8) % 16);
-                assert!(
-                    !check(&broken).passed,
-                    "inverted pressure should invalidate the link"
-                );
                 let mut cut = bp.blueprint.clone();
                 let (x, y, l, t) = r.bounding_box;
-                assert!((l - x + 1) * (t - y + 1) < 80000);
+                assert!((l - x + 1) * (t - y + 1) < 45_000);
                 assert!(
                     r.bank_quotas
                         .iter()

@@ -28,6 +28,8 @@ struct Board {
     cost: Vec<Resource>,
     best: Vec<u32>,
     parent: Vec<usize>,
+    last: usize,
+    banned: Vec<(usize, usize)>,
     touched: Vec<usize>,
     heap: BinaryHeap<Reverse<(u32, u32, usize)>>,
 }
@@ -64,6 +66,8 @@ impl Board {
             cost: vec![Resource::default(); 3 * area],
             best: vec![BLOCK; 4 * area],
             parent: vec![VOID; 4 * area],
+            last: VOID,
+            banned: vec![],
             touched: vec![],
             heap: BinaryHeap::new(),
         };
@@ -145,12 +149,13 @@ impl Board {
         id.wrapping_add_signed(self.delta[d])
     }
     #[inline]
-    fn available(&self, id: usize, owner: usize) -> bool {
-        self.fixed[id] == 0 || self.fixed[id] == owner
+    fn available(&self, id: usize, goal: usize) -> bool {
+        // Once the start tile is left it can never host another mouth.
+        self.fixed[id] == 0 || id == goal
     }
     #[inline]
     fn offer(&mut self, s: usize, prev: usize, g: u32, goal: Point) {
-        if self.best[s] <= g {
+        if self.best[s] <= g || self.banned.contains(&(prev, s)) {
             return;
         }
         if self.best[s] == BLOCK {
@@ -165,7 +170,7 @@ impl Board {
     // A state denotes the *next* free tile with the incoming direction.
     // A surface piece may turn. A buried span must both enter and exit
     // straight, including the tile immediately after the exit.
-    fn find(&mut self, wire: Wire, owner: usize, price: u32) -> Result<Path> {
+    fn find(&mut self, wire: Wire, price: u32) -> Result<Path> {
         let start = self.slot(wire.from.p)?;
         let goal = self.slot(wire.to.p)?;
         let face = ordinal(wire.to.dir);
@@ -188,6 +193,7 @@ impl Board {
                 continue;
             }
             if here == goal {
+                self.last = s;
                 if face == d ^ 2 {
                     // A tunnel may exit on the last routing tile itself.
                     // Reserve the otherwise impossible U-turn state for
@@ -217,7 +223,7 @@ impl Board {
             let next = cost + STEP + pay(self.cost[here]);
             for dir in [d, (d + 1) & 3, (d + 3) & 3] {
                 let dst = self.step(here, dir);
-                if self.available(dst, owner) && (dst != goal || face != dir ^ 2) {
+                if self.available(dst, goal) && (dst != goal || face != dir ^ 2) {
                     self.offer(
                         4 * dst + dir,
                         s,
@@ -239,7 +245,7 @@ impl Board {
                     break;
                 }
                 tunnel += STEP + under;
-                if span < 2 || !self.available(end, owner) {
+                if span < 2 || !self.available(end, goal) || end == goal && d != face {
                     continue;
                 }
                 if end == goal && d == face {
@@ -252,7 +258,7 @@ impl Board {
                     continue;
                 }
                 let dst = self.step(end, d);
-                if self.available(dst, owner) && (dst != goal || face != d ^ 2) {
+                if self.available(dst, goal) && (dst != goal || face != d ^ 2) {
                     self.offer(4 * dst + d, s, tunnel + pay(self.cost[end]), wire.to.p);
                 }
             }
@@ -301,19 +307,89 @@ impl Board {
         }
     }
 
+    // A directional A* walk can approach a tile again from another
+    // side. Raising this tile's price forever cannot help when one of
+    // the approaches is compulsory. Branch on the two incompatible
+    // transitions, leaving the resource available to the other one.
+    fn conflict(&self, face: Direction) -> Option<[(usize, usize); 2]> {
+        let mut occupied = BTreeMap::new();
+        let mut s = self.last;
+        while self.parent[s] != VOID {
+            let prev = self.parent[s];
+            let from = prev >> 2;
+            let to = s >> 2;
+            let edge = (prev, s);
+            let final_exit = s == self.last && s & 3 == ordinal(face) ^ 2;
+            let d = if final_exit { ordinal(face) } else { s & 3 };
+            let exit = if final_exit { to } else { self.step(to, d ^ 2) };
+            if let Some(old) = occupied.insert(from, edge) {
+                return Some([old, edge]);
+            }
+            if exit != from {
+                if let Some(old) = occupied.insert(exit, edge) {
+                    return Some([old, edge]);
+                }
+                let plane = self.area * (1 + (d & 1));
+                let mut i = from;
+                loop {
+                    if let Some(old) = occupied.insert(plane + i, edge) {
+                        return Some([old, edge]);
+                    }
+                    if i == exit {
+                        break;
+                    }
+                    i = self.step(i, d);
+                }
+            }
+            s = prev;
+        }
+        None
+    }
+    fn resolve(&mut self, wire: Wire, price: u32, first: Path) -> Path {
+        let Some(conflict) = self.conflict(wire.to.dir) else {
+            return first;
+        };
+        let mut queue = std::collections::VecDeque::from(conflict.map(|a| vec![a]));
+        for _ in 0..10 {
+            let Some(ban) = queue.pop_front() else {
+                break;
+            };
+            self.banned = ban;
+            let result = self.find(wire, price);
+            let previous = std::mem::take(&mut self.banned);
+            if let Ok(p) = result {
+                let Some(next) = self.conflict(wire.to.dir) else {
+                    return p;
+                };
+                for q in next {
+                    let mut b = previous.clone();
+                    b.push(q);
+                    queue.push_back(b);
+                }
+            }
+        }
+        first
+    }
     // Keep paths which own all of their resources. A competing path
     // sees both the current occupants and a persistent price for each
     // repeatedly contested tile. Never publish a partially routed board.
-    fn solve(&mut self, links: &[Wire], rounds: usize) -> Result<Vec<Path>> {
+    fn solve(&mut self, links: &[Wire], (rounds, rise): (usize, u32)) -> Result<Vec<Path>> {
         let mut paths: Vec<_> = links.iter().map(|_| Path::default()).collect();
         let mut queue = (0..links.len()).collect::<Vec<_>>();
         queue.sort_by_key(|&i| dist(links[i].from.p, links[i].to.p));
         let mut best = usize::MAX;
         for pass in 0..rounds {
-            let price = 12 + pass as u32 * 7;
+            // A gradual price increase lets two short paths move as a
+            // pair before a long route permanently occupies their exit.
+            let price = 12 + pass as u32 * rise;
             for j in queue.drain(..) {
                 self.apply(&paths[j], false);
-                let p = self.find(links[j], j + 1, price)?;
+                let p = self.find(links[j], price)?;
+                let p = if pass >= 6 {
+                    self.resolve(links[j], price, p)
+                } else {
+                    p
+                };
                 self.apply(&p, true);
                 paths[j] = p;
             }
@@ -350,10 +426,10 @@ pub(super) fn route(
     size: Point,
     links: &[Wire],
     excluded: &[Point],
-    rounds: usize,
+    effort: (usize, u32),
 ) -> Result<()> {
     let mut b = Board::new(grid, size, belt_spec, links, excluded)?;
-    let paths = b.solve(links, rounds)?;
+    let paths = b.solve(links, effort)?;
     for p in paths {
         for (i, d, kind) in p.tiles {
             let (x, y) = b.point(i);
@@ -386,7 +462,7 @@ mod tests {
         grid.place_rect("fixture", 1, 0, 4, 2, None, |_| {})
             .unwrap();
         let wires = [line((0, 0), (5, 0), East)];
-        route(&mut grid, &spec, (6, 2), &wires, &[], 8).unwrap();
+        route(&mut grid, &spec, (6, 2), &wires, &[], (8, 3)).unwrap();
         for (x, side) in [(0, "input"), (5, "output")] {
             let e = grid.entity_at(x, 0).unwrap();
             assert_eq!(e.name, spec.underground_name);
@@ -424,13 +500,55 @@ mod tests {
         let mut grid = GridBuilder::new();
         let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
         let wires = [line((0, 2), (4, 2), East), line((2, 0), (2, 4), South)];
-        route(&mut grid, &spec, (5, 5), &wires, &[], 16).unwrap();
+        route(&mut grid, &spec, (5, 5), &wires, &[], (16, 3)).unwrap();
         assert!(
             grid.entities
                 .iter()
                 .any(|e| e.name == spec.underground_name)
         );
         assert!(grid.entities.len() <= 10);
+    }
+
+    #[test]
+    fn a_returning_path_must_not_spend_the_same_surface_twice() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        let w = Wire {
+            from: End {
+                p: (1, 3),
+                dir: East,
+            },
+            to: End {
+                p: (2, 2),
+                dir: North,
+            },
+        };
+        let mut b = Board::new(&GridBuilder::new(), (5, 5), &spec, &[w], &[]).unwrap();
+        // The eastbound and northbound pieces at (2,3) are distinct
+        // A* states but they need the very same physical belt tile.
+        let mut previous = VOID;
+        for (point, dir) in [
+            ((1, 3), East),
+            ((2, 3), East),
+            ((3, 3), East),
+            ((3, 4), South),
+            ((2, 4), West),
+            ((2, 3), North),
+            ((2, 2), North),
+        ] {
+            let state = 4 * b.slot(point).unwrap() + ordinal(dir);
+            b.parent[state] = previous;
+            previous = state;
+        }
+        b.last = previous;
+        let path = b.path(previous, North);
+        let conflict = b.conflict(North).unwrap();
+        assert_eq!(conflict[0].0 >> 2, conflict[1].0 >> 2);
+        let resolved = b.resolve(w, 42, path);
+        assert_eq!(
+            resolved.uses.len(),
+            resolved.uses.iter().collect::<BTreeSet<_>>().len()
+        );
+        assert!(b.banned.is_empty());
     }
 
     #[test]
@@ -441,7 +559,7 @@ mod tests {
             .unwrap();
         let wires = [line((0, 0), (0, 2), South), line((0, 1), (6, 1), East)];
         let old = grid.entities.clone();
-        assert!(route(&mut grid, &spec, (7, 3), &wires, &[], 8).is_err());
+        assert!(route(&mut grid, &spec, (7, 3), &wires, &[], (8, 3)).is_err());
         assert_eq!(grid.entities, old);
     }
 }

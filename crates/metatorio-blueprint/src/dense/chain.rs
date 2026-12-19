@@ -748,7 +748,8 @@ fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32)
     let y = edge.y;
     if matches!(edge.track, Track::Pin(_)) {
         edge.track = Track::Pin(x);
-        edge.from = Some(x + 1);
+        // This output leaves the cell vertically. It has no continuing
+        // horizontal track, so there is no next tile to reserve here.
         return run(g, s, (x, y), bottom, North);
     }
     if let Some(from) = edge.from {
@@ -1376,7 +1377,7 @@ fn place(
                 } else {
                     emit(&mut a.grid, s, edge, col, bottom)?;
                 }
-                end = end.max(edge.from.unwrap() + 1);
+                end = end.max(edge.from.unwrap_or(col) + 1);
             } else {
                 links.supply(a, s, block, key, col, bottom)?;
                 end = col + 1;
