@@ -9,6 +9,17 @@ pub(super) struct Pair<'a> {
     b: Tap<'a>,
 }
 
+impl Pair<'_> {
+    pub(super) fn fits(&self, key: &str, arm: &str, parts: &Parts<'_>) -> bool {
+        self.a.item != key
+            || parts.shared_duty_fits(
+                arm,
+                [(self.a.item, self.a.rate), (self.b.item, self.b.rate)],
+                1.,
+            )
+    }
+}
+
 pub(super) fn combine<'a>(
     taps: &mut Vec<Tap<'a>>,
     parts: &Parts<'a>,

@@ -2,6 +2,7 @@
 //! A material owns a contiguous interval of the machine perimeter. Nest turns
 //! outside shorter intervals instead of dedicating a whole face to one belt.
 //! The local drawing and the external belt partition have separate budgets.
+mod corners;
 mod header;
 
 use std::cell::Cell;
@@ -77,6 +78,7 @@ pub(super) struct Pattern<'a> {
     pub(super) width: i32,
     pub(super) height: i32,
     belts: Vec<(i32, i32, Direction)>,
+    tunnels: Vec<(i32, i32)>,
     arms: Vec<(i32, i32, Direction, Tap<'a>)>,
     pairs: Vec<header::Pair<'a>>,
     pub(super) ports: Vec<(Port<'a>, i32)>,
@@ -99,13 +101,22 @@ impl<'a> Pattern<'a> {
 
     // Each pickup ends facing its own arm, so even two neighbouring
     // intervals on the same tile line cannot side-load one another.
-    fn draw((w, h): (i32, i32), [front, top, bottom, back]: Faces<'a>, output: Tap<'a>) -> Self {
+    fn draw(
+        (w, h): (i32, i32),
+        [front, top, bottom, back]: Faces<'a>,
+        output: Tap<'a>,
+        corners: Vec<corners::Double<'a>>,
+    ) -> Self {
         let over = top.len() as i32 + back.len() as i32;
         let under = bottom.len() as i32;
-        let x = 2 + i32::from(front.iter().any(|t| t.hands > 1));
-        let y = over + i32::from(over > 0);
+        let x = if corners.is_empty() {
+            2 + i32::from(front.iter().any(|t| t.hands > 1))
+        } else {
+            7
+        };
+        let y = over + i32::from(over > 0 || !corners.is_empty());
         let width = x + w + 2 + (back.len() as i32 - 1).max(0);
-        let height = y + h + under + i32::from(under > 0);
+        let height = y + h + under + i32::from(under > 0 || corners.len() == 2);
         let mut p = Self {
             x,
             y,
@@ -115,7 +126,23 @@ impl<'a> Pattern<'a> {
         };
 
         let mut row = y;
+        if let Some(&pair) = corners.first() {
+            p.double(pair, row, North);
+            row += 1;
+        }
+        if let Some(&pair) = corners.get(1) {
+            p.double(pair, y + h - 1, South);
+        }
         for t in front {
+            if !corners.is_empty() && t.hands == 1 {
+                // Keep a line of pole sites between the two corner feeds.
+                // The adjacent hand can pick up directly from the exit.
+                p.inlet(t, row, x - 5);
+                p.tunnels.push((x - 5, row));
+                p.arms.push((x - 1, row, West, t));
+                row += 1;
+                continue;
+            }
             p.inlet(t, row, x - 2);
             for i in 0..t.hands {
                 p.arms.push((x - 1, row, West, t));
@@ -215,6 +242,15 @@ impl<'a> Pattern<'a> {
             })
             .map_err(|e| e.to_string())?;
         }
+        for &(x, y) in &self.tunnels {
+            for (offset, kind) in [(0, "input"), (3, "output")] {
+                let (col, row, dir) = map(x + offset, y, East);
+                grid.place_underground_spec(spec, col, row, dir, kind)
+                    .map_err(|e| e.to_string())?;
+            }
+            let (col, row, _) = map(x + 1, y, East);
+            grid.reserve_unused_outlet(col, row);
+        }
         for &(x, y, d) in &self.belts {
             let (x, y, d) = map(x, y, d);
             grid.place_belt_spec(spec, x, y, d)
@@ -313,16 +349,24 @@ pub(super) fn pattern<'a>(
         vec![]
     };
     let available = 2 * (w + h) - out.hands;
-    if taps.iter().map(|t| i64::from(t.hands)).sum::<i64>() > i64::from(available) {
+    let used = taps.iter().map(|t| i64::from(t.hands)).sum::<i64>();
+    let extra = (used - i64::from(available)).max(0);
+    if extra > i64::from(h.min(2)) || (extra > 0 && w < 2) {
         return None;
     }
     taps.sort_by_key(|t| std::cmp::Reverse(t.hands));
+    let corners = corners::take(&mut taps, &pairs, parts, extra as i32)?;
     let mut faces = Faces::default();
     let mut probes = 4096;
-    if !distribute(&taps, [h, w, w, h - out.hands], &mut faces, &mut probes) {
+    if !distribute(
+        &taps,
+        [h - extra as i32, w, w, h - out.hands],
+        &mut faces,
+        &mut probes,
+    ) {
         return None;
     }
-    let mut p = Pattern::draw((w, h), faces, out);
+    let mut p = Pattern::draw((w, h), faces, out, corners);
     p.pairs = pairs;
     Some(p)
 }
@@ -340,7 +384,7 @@ pub(super) fn search(
     let (w, h) = node.footprint;
     if node.is_direct_drop
         || (node.inputs.len() < 5 && bound.get() < MAX_AREA)
-        || node.inputs.len() > (2 * (2 * (w + h) - 1)) as usize
+        || node.inputs.len() > (2 * (2 * (w + h) + 1)) as usize
         || node.outputs.len() != 1
         || !node.fluid_inputs.is_empty()
         || node.outputs[0].1 > parts.speed * 0.5 + EPS
@@ -355,7 +399,7 @@ pub(super) fn search(
         .unwrap_or_default()
         .max(node.machine_count);
     for mixed in [false, true] {
-        if !mixed && node.inputs.len() >= (2 * (w + h)) as usize {
+        if !mixed && node.inputs.len() > (2 * (w + h) + 1) as usize {
             continue;
         }
         let mut tried = 0;
@@ -471,6 +515,14 @@ mod tests {
         check((3, 3), 3, &[0.3; 22], true);
         check((5, 3), 3, &[0.3; 30], true);
         check((9, 9), 3, &[0.3; 70], true);
+    }
+
+    #[test]
+    fn long_arms_pick_up_from_both_corners_and_tunnel_exits() {
+        check((3, 3), 3, &[0.3; 23], true);
+        check((3, 3), 3, &[0.3; 26], true);
+        check((5, 3), 1, &[0.3; 34], true);
+        check((9, 9), 3, &[0.3; 74], true);
     }
 
     #[test]
