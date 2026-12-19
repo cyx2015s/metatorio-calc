@@ -1,0 +1,32 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "inserter",
+  "auto_plan": {
+    "free_items": [
+      "iron-ore",
+      "coal",
+      "stone",
+      "copper-ore"
+    ],
+    "machine_preferences": [
+      "stone-furnace",
+      "assembling-machine-1"
+    ],
+    "demands": [
+      {"id": "vag0050_circuit", "targets": {"electronic-circuit": 0.5}},
+      {"id": "vag0100_circuit", "targets": {"electronic-circuit": 1}},
+      {"id": "vag0150_circuit", "targets": {"electronic-circuit": 1.5}},
+      {"id": "vag0200_circuit", "targets": {"electronic-circuit": 2}},
+      {"id": "vag0250_circuit", "targets": {"electronic-circuit": 2.5}},
+      {"id": "vag0300_circuit", "targets": {"electronic-circuit": 3}},
+      {"id": "vag0400_circuit", "targets": {"electronic-circuit": 4}},
+      {"id": "vag0500_circuit", "targets": {"electronic-circuit": 5}},
+      {"id": "vag0600_circuit", "targets": {"electronic-circuit": 6}},
+      {"id": "vag0750_circuit", "targets": {"electronic-circuit": 7.5}},
+      {"id": "vag1000_circuit", "targets": {"electronic-circuit": 10}}
+    ]
+  }
+}

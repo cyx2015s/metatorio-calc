@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 mod collector;
+mod pickup;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Arm<'a> {
@@ -835,6 +836,14 @@ impl<'a> Board<'a> {
     }
     pub fn finish(mut self, minimum: usize) -> Result<Candidate> {
         self.spread_drops();
+        if let Some(board) = self.straight_pickups()
+            && let Ok(c) = board.materialize(minimum)
+        {
+            return Ok(c);
+        }
+        self.materialize(minimum)
+    }
+    fn materialize(mut self, minimum: usize) -> Result<Candidate> {
         let problem = self.problem;
         let mut a = match self.assembly.take() {
             Some(a) => a,

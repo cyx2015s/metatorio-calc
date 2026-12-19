@@ -73,6 +73,9 @@ pub(super) fn variable_products(
         .collect()
 }
 
+/// Catch-up capacity for one additional machine per eight busy ones.
+pub(crate) const RECOVERY_RESERVE: f64 = 1.125;
+
 pub(super) fn reserve(
     branches: &mut [BranchSpec],
     variable: &BTreeSet<String>,
@@ -98,7 +101,7 @@ pub(super) fn reserve(
             && b.machine_count >= 3
             && b.item_inputs.iter().any(|(k, _)| variable.contains(k));
         let wanted = if drop {
-            ((b.exact_machines * 1.125 - 1e-9).ceil() as usize)
+            ((b.exact_machines * RECOVERY_RESERVE - 1e-9).ceil() as usize)
                 .min((b.exact_machines * 1.2 + 1e-9).floor() as usize)
         } else if buffer && b.exact_machines >= 0.85 * b.machine_count as f64 {
             b.machine_count + 1

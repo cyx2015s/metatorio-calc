@@ -5,6 +5,7 @@ pub(crate) mod capacity;
 pub(crate) mod cold_start;
 pub(crate) mod fuel;
 mod recycling;
+pub(crate) use recycling::RECOVERY_RESERVE;
 pub use recycling::RecoveryInput;
 pub(crate) mod renewal;
 pub(crate) mod targets;

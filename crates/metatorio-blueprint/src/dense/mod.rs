@@ -2,7 +2,7 @@
 //! physical contacts. Export helpers are attached only after selection.
 const MAX_CELL: usize = 12;
 const MAX_AREA: i64 = 750_000;
-const MAX_FLOOR_MACHINES: usize = 96;
+const MAX_FLOOR_MACHINES: usize = u128::BITS as usize;
 pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 
 mod bins;
@@ -223,19 +223,19 @@ impl Assembly {
             grid.occupied_bounds()
                 .unwrap_or((0, 0, width - 1, height - 1));
         blueprint.entities = grid.entities;
-        let count = blueprint.entities.len();
         let access = power::approaches(&report);
-        power::power(&mut blueprint, options, &machines, &access)?;
+        // A pole can replace the middle of a belt without increasing
+        // the entity count. Include every appended pole in the bounds.
+        report.total_poles = power::power(&mut blueprint, options, &machines, &access)?;
         for control in &report.work_clocks {
             blueprint.wires.extend(control.wires());
         }
-        report.total_poles = blueprint.entities.len() - count;
         report.total_wires = blueprint.wires.len();
         report.total_machines = machines.len() - report.total_beacons;
         report.total_entities = blueprint.entities.len();
         report.additional_machines = report.total_machines.saturating_sub(baseline);
         let (pw, ph) = options.pole_size();
-        for pole in &blueprint.entities[count..] {
+        for pole in blueprint.entities.iter().rev().take(report.total_poles) {
             let x = (pole.position.x - f64::from(pw) / 2.).round() as i32;
             left = left.min(x);
             right = right.max(x + pw - 1);

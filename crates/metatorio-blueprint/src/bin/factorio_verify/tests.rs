@@ -1951,12 +1951,54 @@ fn shared_inlet_forks_once_between_independent_raw_materials() {
 }
 
 #[test]
+fn lab_games_preserve_the_map_control_table_for_se_orbits() {
+    let ordinary = lab_map_settings(false);
+    assert_eq!(ordinary, serde_json::json!({"width":50,"height":50}));
+    let orbital = lab_map_settings(true);
+    assert_eq!(orbital["width"], ordinary["width"]);
+    assert_eq!(orbital["height"], ordinary["height"]);
+    assert!(
+        !orbital["autoplace_controls"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn saturated_circuit_bank_keeps_the_four_external_ports_above_96_machines() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS;
+    let (bp, options) =
+        demand_with_trials("circuit-scale", "vag1000_circuit", DEFAULT_PLACEMENT_TRIALS);
+    let layout = &bp.layout_report;
+    assert_eq!(
+        (layout.total_machines, layout.additional_machines),
+        (105, 0)
+    );
+    assert!(bp.verification.passed);
+    let ports = metatorio_blueprint::boundary::measure(&bp.plan, layout, &options);
+    assert!(ports.is_minimal());
+    assert_eq!(ports.actual_belts, 4);
+    let (left, top, right, bottom) = bp.production.bounds;
+    let mut poles = 0;
+    for (entity, (x, y, w, h)) in bp.production_entities(&options) {
+        poles += usize::from(entity.name == options.pole_name);
+        assert!(
+            x >= left && y >= top && x + w <= right + 1 && y + h <= bottom + 1,
+            "{entity:?}"
+        );
+    }
+    assert_eq!(poles, bp.production.poles);
+}
+
+#[test]
 fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
     use metatorio_blueprint::{dense::DEFAULT_PLACEMENT_TRIALS, schema::Direction};
     for (matrix, slug, outputs) in [
         ("ore", "or18_defense", 3),
         ("ore", "or20_smelting", 3),
         ("ore", "or22_logistics", 3),
+        ("ore-copper", "oc02_green-circuit", 1),
         ("ore-copper", "oc14_radar", 1),
         ("ore-advanced", "oa13_blue", 1),
     ] {
@@ -1974,6 +2016,12 @@ fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
                     || matrix != "ore" && key == "copper-ore",
                 "{slug}: {key}"
             );
+        }
+        if slug == "oc02_green-circuit" {
+            // A 9x74 layout left large stretches of empty floor between
+            // the two furnace banks and the cable and circuit assemblers.
+            assert!(r.area() <= 440, "{:?}", r.bounding_box);
+            assert_eq!((r.total_machines, r.additional_machines), (22, 0));
         }
         if slug == "oc14_radar" {
             // This fixture used to need 46x24 when every end reserved
@@ -2221,6 +2269,7 @@ fn slow_batch_pulses_are_bound_to_the_unique_arm_and_secondary_drop() {
     use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
     let (store, ports) = data();
     for (slug, key, arm) in [
+        ("vn02_power_hub", "copper-cable", true),
         ("vn04_track", "rail-ramp", true),
         ("vn23_em", "low-density-structure", false),
     ] {

@@ -1940,6 +1940,29 @@ struct PreparedCase {
     underground_terminals: Vec<(i32, i32, u8)>,
 }
 
+impl PreparedCase {
+    fn se_orbit(&self, matrix: Option<&matrix::Matrix>) -> bool {
+        matrix
+            .and_then(|m| m.auto_plan.as_ref())
+            .is_some_and(|s| s.se_orbit(&self.slug))
+    }
+}
+
+fn lab_map_settings(orbit: bool) -> serde_json::Value {
+    // SE recognises a test game by these default dimensions. Actual
+    // factories get their own surfaces with full-size test pads.
+    let mut settings = serde_json::json!({"width": 50, "height": 50});
+    if orbit {
+        // Factorio omits an empty dictionary from default map settings.
+        // SE copies that table and writes controls into it on first orbit
+        // creation. Keep a single neutral control on the unused home map.
+        settings["autoplace_controls"] = serde_json::json!({
+            "iron-ore": {"frequency": 1, "size": 1, "richness": 1}
+        });
+    }
+    settings
+}
+
 fn lua_escape_long_string(s: &str) -> String {
     let mut eq = String::new();
     while s.contains(&format!("]{eq}]")) || s.contains(&format!("[{eq}[")) {
@@ -2039,10 +2062,7 @@ fn write_factorio_mod(
             "      ignore_productivity = {},\n",
             c.ignore_productivity
         ));
-        if matrix
-            .and_then(|m| m.auto_plan.as_ref())
-            .is_some_and(|s| s.se_orbit(&c.slug))
-        {
+        if c.se_orbit(matrix) {
             data_lua.push_str("      se_orbit = true,\n");
         }
         if matrix.is_some_and(|m| m.enable_recipes) {
@@ -2234,10 +2254,9 @@ fn run_factorio_batch(
         .arg("--map-gen-seed")
         .arg(options.map_gen_seed.to_string());
     if options.lab_surface {
-        // Space Exploration uses the *default* 50x50 map to detect a test
-        // game. Each measured factory still gets its full-size surface.
         let settings = env.dir.join("lab-map-gen.json");
-        std::fs::write(&settings, r#"{"width":50,"height":50}"#)?;
+        let orbit = cases.iter().any(|c| c.se_orbit(matrix));
+        std::fs::write(&settings, serde_json::to_vec(&lab_map_settings(orbit))?)?;
         create.arg("--map-gen-settings").arg(settings);
     }
     let create_out = create

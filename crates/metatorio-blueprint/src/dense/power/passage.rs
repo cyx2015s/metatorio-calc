@@ -120,12 +120,11 @@ pub(super) fn openings(
         let (dx, dy) = dir.delta();
         let at = |i| (p.0 + i * dx, p.1 + i * dy);
         // Keep both ends off turns and ports, and never break a
-        // parallel underground crossing or a hand's pickup/drop.
+        // parallel underground crossing. Hands may keep using either
+        // mouth, only the tile between them disappears.
         if !(-2..=2).all(|i| belts.get(&at(i)).is_some_and(|(_, d)| *d == dir))
-            || (-1..=1).any(|i| {
-                protected.contains(&at(i))
-                    || feeds.get(&at(i)).is_none_or(|v| v.as_slice() != [dir])
-            })
+            || protected.contains(&p)
+            || (-1..=1).any(|i| feeds.get(&at(i)).is_none_or(|v| v.as_slice() != [dir]))
             || (1..=spec.max_underground_gap + 1)
                 .any(|i| [-i, i].iter().any(|t| tunnels.contains(&(at(*t), dx == 0))))
         {

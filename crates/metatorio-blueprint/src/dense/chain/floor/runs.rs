@@ -45,6 +45,7 @@ impl<'a> Board<'a> {
         along: Direction,
         side: Direction,
         reach: i32,
+        aligned: bool,
     ) -> bool {
         let problem = self.problem;
         let parts = problem.parts;
@@ -127,6 +128,15 @@ impl<'a> Board<'a> {
                 .map(|p| self.shape.rects[p.machine].center())
                 .min_by_key(|to| to.dist(first).min(to.dist(last)));
             center.is_some_and(|to| to.dist(first) > to.dist(last))
+        } else if aligned && !out && net.sinks.len() == ids.len() {
+            // Feed the outlying bank from its nearest end. Neighbours
+            // using the same face can now take different raw materials
+            // from opposite ends without an extra return path.
+            if along == East {
+                first.0 + last.0 >= self.shape.w
+            } else {
+                first.1 + last.1 >= self.shape.h
+            }
         } else {
             false
         };
@@ -172,7 +182,7 @@ impl<'a> Board<'a> {
         true
     }
 
-    pub(super) fn reserve_runs(&mut self, pending: &[usize], rng: &mut Random) {
+    pub(super) fn reserve_runs(&mut self, pending: &[usize], rng: &mut Random, aligned: bool) {
         let p = self.problem;
         let f = self.shape;
         let mut first = 0;
@@ -211,13 +221,54 @@ impl<'a> Board<'a> {
                     let fast = net.pins().any(|pin| pin.machine == first && pin.rate > 1.5);
                     (!fast, net.sinks.is_empty())
                 });
+                if aligned {
+                    todo.sort_by_key(|&i| {
+                        p.nets[i].sources.is_empty() || p.nets[i].sinks.is_empty()
+                    });
+                }
                 for i in todo {
                     rng.shuffle(&mut sides);
-                    'face: for reach in [1, 2] {
-                        for side in sides {
-                            if self.bundle(first..end, i, along, side, reach) {
-                                break 'face;
-                            }
+                    let [a_side, b_side] = sides;
+                    let mut faces = [(a_side, 1), (b_side, 1), (a_side, 2), (b_side, 2)];
+                    if aligned {
+                        // Matching a reserved lane avoids two bends and often
+                        // an entire return belt. With no reservation yet,
+                        // choose a track the opposite bank can also reach.
+                        let cross = |q: Point| if along == South { q.0 } else { q.1 };
+                        let width = |r: Rect| if along == South { r.w } else { r.h };
+                        let net = &p.nets[i];
+                        let prior = self
+                            .runs
+                            .iter()
+                            .filter(|((j, _), _)| *j == i)
+                            .map(|(_, r)| cross(r.head))
+                            .collect::<Vec<_>>();
+                        let local = net.supply > EPS && net.sinks.len() == end - first;
+                        faces.sort_by_key(|&(side, reach)| {
+                            let line = cross(a.p)
+                                + if matches!(side, West | North) {
+                                    -reach - 1
+                                } else {
+                                    width(a) + reach
+                                };
+                            let cost = net
+                                .pins()
+                                .filter(|pin| !(first..end).contains(&pin.machine))
+                                .map(|pin| {
+                                    let z = f.rects[pin.machine];
+                                    let pos = line - cross(z.p);
+                                    let r = (-pos - 1).max(pos - width(z));
+                                    if (1..=2).contains(&r) { r - 1 } else { 6 }
+                                })
+                                .sum::<i32>();
+                            let turns = prior.iter().map(|a| (*a - line).abs()).sum::<i32>();
+                            let length = if local { 3 - reach } else { reach };
+                            (turns, cost, length)
+                        });
+                    }
+                    for (side, reach) in faces {
+                        if self.bundle(first..end, i, along, side, reach, aligned) {
+                            break;
                         }
                     }
                 }

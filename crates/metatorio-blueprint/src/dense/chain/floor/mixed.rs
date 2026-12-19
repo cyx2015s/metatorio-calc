@@ -6,11 +6,13 @@ use items::Need;
 use placement::Random;
 use route::{Board, Kind, Site, Space};
 
+#[derive(Clone)]
 pub(super) struct Stream {
     stages: Vec<Stage>,
     exits: Vec<usize>,
 }
 
+#[derive(Clone)]
 struct Stage {
     machines: Vec<usize>,
     // After the last possible landing, this product can be taken off.

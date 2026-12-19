@@ -74,7 +74,7 @@ impl Blend {
         best.map(|v| v.1)
     }
 
-    fn apply(self, p: &mut Problem<'_>) {
+    pub(super) fn apply(self, p: &mut Problem<'_>) {
         let [a, b] = p.nets.get_disjoint_mut([self.shared, self.paired]).unwrap();
         for pin in &mut b.sinks {
             let pos = a
@@ -186,7 +186,7 @@ impl Blend {
 /// producer boundaries. This avoids a shared tap on a nearly full belt.
 /// A cut may change the loading of each feeder, but never its recipe,
 /// total input or installed capacity. Only raw-fed producers qualify.
-fn partition(p: &mut Problem<'_>) {
+pub(super) fn partition(p: &mut Problem<'_>) {
     let import: BTreeSet<_> = p
         .nets
         .iter()
@@ -272,32 +272,31 @@ fn partition(p: &mut Problem<'_>) {
 }
 
 pub(super) fn explore(
-    mut problem: Problem<'_>,
-    feed: Blend,
+    problem: &Problem<'_>,
     minimum: usize,
     bound: &Cell<i64>,
     trials: usize,
     consider: &mut impl FnMut(Result<Candidate>),
     late: &mut Finalists,
-) {
-    partition(&mut problem);
-    feed.apply(&mut problem);
+) -> usize {
     let mut rng = Random::new(problem.parts.options.search.seed);
     let mut pressure = vec![0; problem.nets.len() + 1];
     let mut attempts = 0;
     let mut incumbent = None;
     let mut alternatives = Alternatives::new();
+    let mut unused = trials;
     for trial in 0..trials {
         let shape = if problem.units.len() > 20 || trial % 3 != 1 {
-            placement::grouped(&problem, &mut rng, trial, false, false)
+            placement::grouped(problem, &mut rng, trial, false, false)
         } else {
-            placement::sample(&problem, &mut rng, trial, false)
+            placement::sample(problem, &mut rng, trial, false)
         };
         if shape.area() > bound.get() || shape.area() > 8000 {
             continue;
         }
+        unused -= 1;
         if let Some(t) = route_trial(
-            &problem,
+            problem,
             shape,
             &mut pressure,
             &mut rng,
@@ -312,12 +311,13 @@ pub(super) fn explore(
         }
     }
     if let Some(mut route) = incumbent {
-        route.squeeze(&problem, minimum, bound, 48, consider);
+        route.squeeze(problem, minimum, bound, 48, consider);
         late.retry(&route, bound, |mut r, local, submit| {
-            r.squeeze(&problem, minimum, local, 32, submit);
+            r.squeeze(problem, minimum, local, 32, submit);
         });
     }
     alternatives.refine(late, |mut route, (), local, submit| {
-        route.squeeze(&problem, minimum, local, 48, submit);
+        route.squeeze(problem, minimum, local, 48, submit);
     });
+    unused
 }

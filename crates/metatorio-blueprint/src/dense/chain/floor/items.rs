@@ -299,6 +299,22 @@ impl<'a> Board<'a> {
                 primary = None;
             }
             goals.clear();
+            // A whole run of slow consumers can fill its intermediate
+            // belts before a lone, faster consumer sees the first item.
+            // Serve independent contacts ahead of a competing bank on
+            // the same internal belt. Do not reorder split contacts.
+            let fastest_loose = if !first.out
+                && net.supply <= EPS
+                && !self.runs.is_empty()
+                && !net.sinks.iter().any(|p| p.shared)
+            {
+                todo.iter()
+                    .filter(|t| !self.runs.contains_key(&(i, t.pin.machine)))
+                    .map(|t| t.pin.rate)
+                    .fold(0., f64::max)
+            } else {
+                0.
+            };
             for (j, &need) in todo
                 .iter()
                 .enumerate()
@@ -312,7 +328,17 @@ impl<'a> Board<'a> {
                     continue;
                 }
                 if let Some(&r) = self.runs.get(&(i, need.pin.machine)) {
-                    goals.push(self.end_run(r, j));
+                    // One free slot after a reducing step can tie up
+                    // several items of shared input. A final product
+                    // or an expanding step has no such internal buffer.
+                    let machine = &self.problem.units[need.pin.machine];
+                    let defer = need.pin.rate + EPS < fastest_loose
+                        && matches!(machine.item_outputs.as_slice(), [(key, rate)]
+                            if need.pin.rate > *rate + EPS
+                            && !self.problem.base.target_outputs.iter().any(|(k, _)| k == key));
+                    if !defer {
+                        goals.push(self.end_run(r, j));
+                    }
                 } else {
                     self.sites(net, need, j, &mut goals);
                 }
@@ -454,6 +480,8 @@ pub(super) enum Pass {
     Perimeter,
     Runs,
     PerimeterRuns,
+    CompactRuns,
+    Aligned,
     Contacts,
 }
 impl Pass {
@@ -467,10 +495,13 @@ impl Pass {
         }
     }
     pub(super) fn primary(self) -> bool {
-        !matches!(self, Self::Runs | Self::PerimeterRuns | Self::Contacts)
+        !self.bundles() && !matches!(self, Self::Contacts)
     }
     fn bundles(self) -> bool {
-        matches!(self, Self::Runs | Self::PerimeterRuns)
+        matches!(
+            self,
+            Self::Runs | Self::PerimeterRuns | Self::CompactRuns | Self::Aligned
+        )
     }
 }
 
@@ -495,7 +526,7 @@ pub(super) fn connect<'a>(
     } else {
         Board::new(problem, shape)
     };
-    board.compact_contacts = matches!(pass, Pass::Contacts);
+    board.compact_contacts = matches!(pass, Pass::Contacts | Pass::CompactRuns | Pass::Aligned);
     board.perimeter = matches!(pass, Pass::Perimeter | Pass::PerimeterRuns)
         || board.compact_contacts && problem.parts.options.belt_stack_size <= 1;
     for (i, net) in problem.nets.iter().enumerate() {
@@ -526,7 +557,7 @@ pub(super) fn connect<'a>(
         }
     }
     if pass.bundles() && problem.stream.is_none() {
-        board.reserve_runs(&pending, &mut *rng);
+        board.reserve_runs(&pending, &mut *rng, matches!(pass, Pass::Aligned));
     }
     rng.shuffle(&mut pending);
     pending.sort_by_key(|&i| {

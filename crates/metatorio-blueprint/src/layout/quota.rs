@@ -205,7 +205,7 @@ fn competing(plan: &FactoryPlan) -> Quotas<'_> {
         plan.branches
             .iter()
             .map(|b| b.machine_count as f64 / b.exact_machines)
-            .fold(1.125_f64, f64::min)
+            .fold(crate::extract::RECOVERY_RESERVE, f64::min)
             .max(1.)
     } else {
         1.

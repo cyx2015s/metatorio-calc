@@ -300,6 +300,19 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
     candidates
 }
 
+/// Nets already reflect the physical belt cuts. Two copies of the same
+/// recipe can therefore belong to different groups.
+pub(super) fn contact_masks(problem: &Problem<'_>) -> Vec<u64> {
+    let n = problem.units.len();
+    let mut masks = vec![0_u64; n];
+    for (i, net) in problem.nets.iter().enumerate() {
+        for p in net.pins() {
+            masks[p.machine] |= 1_u64 << i;
+        }
+    }
+    masks
+}
+
 /// Preserve the regular contact faces inside a repeated operation but
 /// move short runs as independent rectangles. A machine straddling a
 /// cut may also bridge its two neighbours physically, even though they
@@ -312,12 +325,7 @@ pub(super) fn grouped(
     bridge: bool,
 ) -> Floor {
     let n = problem.units.len();
-    let mut masks = vec![0_u64; n];
-    for (i, net) in problem.nets.iter().enumerate() {
-        for p in net.pins() {
-            masks[p.machine] |= 1_u64 << i;
-        }
-    }
+    let masks = contact_masks(problem);
     let links = problem
         .nets
         .iter()

@@ -16,6 +16,7 @@ mod mixed;
 mod paired;
 mod placement;
 mod route;
+mod rows;
 mod runs;
 
 const DIRS: [Direction; 4] = [North, East, South, West];
@@ -68,7 +69,7 @@ struct Pin {
     shared: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Net<'a> {
     key: &'a str,
     supply: f64,
@@ -193,6 +194,44 @@ impl<'a> Net<'a> {
         }
     }
 
+    /// Hands making successive drops can leave gaps even on an exactly
+    /// saturated lane. Split only internal transfers with enough producers
+    /// and consumers to serve another lane. The external belt count stays
+    /// unchanged.
+    fn spread_saturated(
+        &self,
+        units: &[BranchSpec],
+        imports: &BTreeSet<&str>,
+        lanes: usize,
+        total: f64,
+        side: f64,
+    ) -> bool {
+        if lanes == 0
+            || lanes >= self.sources.len().min(self.sinks.len())
+            || (total - lanes as f64 * side).abs() > EPS
+            || self.supply > EPS
+            || self.export > EPS
+            || self.spill
+            || !self.supplement.is_empty()
+        {
+            return false;
+        }
+        // A bank fed directly from outside has little routing flexibility.
+        // Keep its grouping unless both cuts fall between whole machines.
+        let whole = lanes > 1
+            && self.sources.len().is_multiple_of(lanes + 1)
+            && self.sinks.len().is_multiple_of(lanes + 1);
+        self.sources.iter().all(|pin| {
+            let b = &units[pin.machine];
+            b.beacon.is_none()
+                && b.item_outputs.len() == 1
+                && (whole
+                    || b.item_inputs
+                        .iter()
+                        .any(|(k, _)| !imports.contains(k.as_str())))
+        })
+    }
+
     /// Use the same cumulative boundaries for discharges and pickups.
     /// Differently boosted machines can have unequal drops. When each
     /// fits its own lane, avoid racing two arms for the same inventory.
@@ -297,6 +336,7 @@ fn split_loads(n: usize, average: f64, full: f64, side: f64) -> Option<Vec<f64>>
     Some(rates)
 }
 
+#[derive(Clone)]
 struct Problem<'a> {
     base: &'a FactoryPlan,
     units: Vec<BranchSpec>,
@@ -450,14 +490,18 @@ impl<'a> Problem<'a> {
             let total = net.sources.iter().map(|p| p.rate).sum::<f64>();
             let chute = net.sources.iter().any(|p| units[p.machine].is_direct_drop);
             let speed = if chute { unstacked } else { parts.speed };
-            if !net.sources.is_empty() && total + net.supply > speed * 0.5 + EPS {
+            let side = speed * 0.5;
+            let lanes = crate::boundary::minimum(total, side);
+            let spread =
+                !chute && !wet && net.spread_saturated(&units, &imports, lanes, total, side);
+            if !net.sources.is_empty() && (total + net.supply > side + EPS || spread) {
                 if chute {
                     return None;
                 }
                 let count = if net.export > EPS {
                     2 * crate::boundary::minimum(total, speed)
                 } else {
-                    crate::boundary::minimum(total, 0.5 * speed)
+                    lanes + usize::from(spread)
                 };
                 if count < 2 {
                     return None;
@@ -602,6 +646,7 @@ pub(super) fn search(
     let mut incumbent = None;
     let mut alternatives = Alternatives::new();
     let mut remaining = trials;
+    let mut unused = 0;
     for trial in 0..trials - combined {
         remaining -= 1;
         // On a congested board try roomier proposals and compress
@@ -667,6 +712,7 @@ pub(super) fn search(
             placement::sample(&problem, rng, trial, expand)
         };
         if shape.area() > bound.get() || shape.area() > 8000 {
+            unused += 1;
             continue;
         }
         if let Some(t) = route_trial(&problem, shape, pressure, rng, minimum, &mut attempts)
@@ -681,6 +727,15 @@ pub(super) fn search(
         } else if grouped {
             if n > 64 && problem.wet {
                 36
+            } else if wins > 0
+                && !problem.wet
+                && !beaconed
+                && bound.get() > area * 6
+                && problem.nets.iter().any(|net| net.paired_with.is_some())
+            {
+                // A full two-lane outlet couples distant banks. Keep
+                // searching while most of the outline is clearance.
+                320
             } else if wins > 0 {
                 80
             } else {
@@ -715,18 +770,28 @@ pub(super) fn search(
         route.squeeze(&problem, minimum, local, budget, submit);
         adaptive::repack(&problem, curves, minimum, local, route, submit, None);
     });
-    if let Some(feed) = feed.filter(|_| remaining > 0) {
-        cofeed::explore(
-            problem,
-            feed,
-            minimum,
-            bound,
-            remaining.min(160),
-            consider,
-            &mut late,
-        );
+    let together = feed.map(|feed| {
+        let mut p = problem.clone();
+        cofeed::partition(&mut p);
+        feed.apply(&mut p);
+        p
+    });
+    if let Some(p) = together.as_ref().filter(|_| remaining > 0) {
+        let share = remaining.min(160);
+        remaining -= share;
+        unused += cofeed::explore(p, minimum, bound, share, consider, &mut late);
     }
     late.submit(consider);
+    // Reuse only proposals that never reached the router, or were
+    // left over when a sampler met its stopping criterion.
+    rows::explore(
+        &problem,
+        together.as_ref(),
+        minimum,
+        bound,
+        remaining + unused,
+        consider,
+    );
 }
 
 // A contact route can fit a board that fails ordinary routing. If that

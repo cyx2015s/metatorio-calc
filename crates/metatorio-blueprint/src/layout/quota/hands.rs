@@ -16,6 +16,55 @@ pub(super) fn gate(key: &str, rate: f64, intake: bool) -> serde_json::Value {
     })
 }
 
+// A dedicated make-up recipe may share both its feed and its product
+// with stochastic recovery. Once the outlet can spill, a fast producer
+// would otherwise turn another consumer's share into waste.
+fn makeup_limit(plan: &FactoryPlan, b: &crate::extract::BranchSpec) -> Option<f64> {
+    let ([(feed, amount)], [(key, rate)]) = (b.item_inputs.as_slice(), b.item_outputs.as_slice())
+    else {
+        return None;
+    };
+    let (_, spare) = plan
+        .overflow_items
+        .iter()
+        .find(|(k, v)| k == feed && *v > 1e-7)?;
+    if *amount <= 0.
+        || plan
+            .external_items
+            .iter()
+            .chain(&plan.target_outputs)
+            .any(|(k, _)| k == feed)
+        || !plan
+            .branches
+            .iter()
+            .any(|p| p.is_direct_drop && p.item_outputs.iter().any(|(k, _)| k == feed))
+        || !plan
+            .branches
+            .iter()
+            .any(|p| p.index != b.index && p.item_inputs.iter().any(|(k, _)| k == feed))
+    {
+        return None;
+    }
+    let mut others = plan
+        .branches
+        .iter()
+        .filter(|p| p.index != b.index && p.item_outputs.iter().any(|(k, _)| k == key));
+    if !others.next()?.is_direct_drop || !others.all(|p| p.is_direct_drop) {
+        return None;
+    }
+    let demand: f64 = plan
+        .branches
+        .iter()
+        .flat_map(|p| &p.item_inputs)
+        .filter(|(k, _)| k == key)
+        .map(|p| p.1)
+        .sum();
+    // Replace even the entire random supply when necessary, but spend
+    // no more than this recipe's own allocation plus the feed surplus.
+    let cap = (demand * crate::extract::RECOVERY_RESERVE).min(rate * (1. + spare / amount));
+    (cap >= *rate && cap < rate / b.exact_machines).then_some(cap)
+}
+
 pub(super) fn select<'a>(
     q: &mut Quotas<'a>,
     plan: &'a FactoryPlan,
@@ -135,13 +184,22 @@ pub(super) fn select<'a>(
                 .external_items
                 .iter()
                 .chain(&plan.target_outputs)
-                .chain(&plan.overflow_items)
                 .any(|(k, _)| k == key)
             || !plan
                 .branches
                 .iter()
                 .any(|p| p.item_outputs.len() > 1 && p.item_outputs.iter().any(|(k, _)| k == feed))
         {
+            continue;
+        }
+        if let Some((_, surplus)) = plan.overflow_items.iter().find(|(k, _)| k == key) {
+            if *surplus <= 1e-7
+                && let Some(cap) = makeup_limit(plan, b)
+                && let Some(id) = hand(b.index, false)
+            {
+                q.rates.insert(key, cap);
+                hands.insert(key, id);
+            }
             continue;
         }
         let mut others = plan

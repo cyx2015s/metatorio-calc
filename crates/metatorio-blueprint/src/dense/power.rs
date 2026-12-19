@@ -239,7 +239,7 @@ pub(super) fn power(
     options: &LayoutOptions,
     machines: &[(u32, i32, i32)],
     access: &[Rect],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let sizes: HashMap<_, _> = machines.iter().map(|&(id, w, h)| (id, (w, h))).collect();
     let mut obstacles = Vec::with_capacity(bp.entities.len());
     let mut loads = Vec::new();
@@ -275,7 +275,7 @@ pub(super) fn power(
         }
     }
     if loads.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let left = obstacles.iter().map(|r| r.0).min().unwrap();
     let top = obstacles.iter().map(|r| r.1).min().unwrap();
@@ -316,6 +316,7 @@ pub(super) fn power(
                         &network.poles,
                     );
                 }
+                let count = network.poles.len();
                 for (id, x, y) in network.poles {
                     let cx = f64::from(x) + f64::from(pw) / 2.;
                     let cy = f64::from(y) + f64::from(ph) / 2.;
@@ -323,7 +324,7 @@ pub(super) fn power(
                         .push(BlueprintEntity::new(id, &options.pole_name, cx, cy));
                 }
                 bp.wires.extend(network.wires);
-                return Ok(());
+                return Ok(count);
             }
         }
     }
@@ -339,7 +340,7 @@ mod tests {
     use crate::verify::verify_blueprint;
 
     #[test]
-    fn bury_an_untapped_straight_belt_only_for_an_otherwise_unpowered_load() {
+    fn bury_only_the_untapped_middle_of_a_straight_belt_for_an_unpowered_load() {
         let options = LayoutOptions {
             pole_supply_radius: 1,
             ..LayoutOptions::default()
@@ -362,6 +363,22 @@ mod tests {
             }
         }
 
+        // One arm picks up at the future input, the other drops at
+        // the output. Neither uses the tile the pole would replace.
+        let mut tapped = bp.clone();
+        tapped.entities[7].name = "steel-chest".into();
+        for (idx, dir) in [(6, 8), (8, 0)] {
+            tapped.entities[idx].name = options.inserter_name.clone();
+            tapped.entities[idx].direction = Some(dir);
+        }
+        power(&mut tapped, &options, &[], &[]).unwrap();
+        for (x, kind) in [(1.5, "input"), (3.5, "output")] {
+            assert!(tapped.entities.iter().any(|e| e.position.x == x
+                && e.position.y == 2.5
+                && e.name == spec.underground_name
+                && e.io_type.as_deref() == Some(kind)));
+        }
+
         for conflict in 0..4 {
             let mut blocked = bp.clone();
             match conflict {
@@ -379,7 +396,7 @@ mod tests {
             assert_eq!(blocked.entities.len(), before);
             assert!(!blocked.entities.iter().any(|e| e.io_type.is_some()));
         }
-        power(&mut bp, &options, &[], &[]).unwrap();
+        assert_eq!(power(&mut bp, &options, &[], &[]).unwrap(), 1);
         assert_eq!(bp.entities.len(), 25);
         assert_eq!(bp.entities.last().unwrap().name, options.pole_name);
         assert_eq!(bp.entities.last().unwrap().position.x, 2.5);
