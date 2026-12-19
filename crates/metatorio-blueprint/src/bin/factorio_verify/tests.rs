@@ -918,6 +918,39 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                         .iter()
                         .any(|q| q.splitter.is_none() && q.counter.gates.contains_key("sulfur"))
                 );
+                // A second bank may produce exactly the same item. The
+                // sensor must trace back to its own physical producer even
+                // if the nominal rate and all circuit signals match.
+                let mut moved = r.clone();
+                let (gate, other) = moved
+                    .bank_quotas
+                    .iter_mut()
+                    .find_map(|q| {
+                        if q.splitter.is_some() || !q.counter.supplies.is_empty() {
+                            return None;
+                        }
+                        let key = q.counter.gates.keys().next()?;
+                        let other = bp.plan.branches.iter().position(|b| {
+                            b.index != q.branch && b.item_outputs.iter().any(|(k, _)| k == key)
+                        })?;
+                        Some((q, other))
+                    })
+                    .unwrap();
+                gate.branch = other;
+                let miswired = metatorio_blueprint::verify_generated(
+                    &bp.blueprint,
+                    &options,
+                    &bp.plan,
+                    &moved,
+                    store,
+                    ports,
+                );
+                assert!(
+                    miswired
+                        .item_transport_errors
+                        .iter()
+                        .any(|s| s.contains("not exclusive to bank"))
+                );
                 let quota = r
                     .bank_quotas
                     .iter()

@@ -144,7 +144,7 @@ fn couple(
         .flatten()
         .filter(|name| parts.ports.inserter_reach(name) == Some(1))
         .filter_map(|name| {
-            let capacity = parts.ports.arm_rate_with_limit(
+            let capacity = parts.ports.direct_arm_rate(
                 name,
                 options.tech_bonuses,
                 parts.ports.hand_limit_for_item(&item, None),

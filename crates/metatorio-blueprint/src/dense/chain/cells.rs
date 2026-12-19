@@ -57,6 +57,7 @@ struct Pose {
     x: i32,
     y: i32,
     flip: bool,
+    mirror: bool,
 }
 
 impl Pose {
@@ -64,7 +65,7 @@ impl Pose {
         let outside = if self.flip { South } else { North };
         End {
             p: (
-                self.x + p.x,
+                self.x + if self.mirror { c.size.0 - 1 - p.x } else { p.x },
                 if self.flip {
                     self.y + c.size.1
                 } else {
@@ -361,14 +362,28 @@ impl Graph {
         let mut links = Links::default();
         for (c, p) in self.cells.iter().zip(placement) {
             let first = a.plan.branches.len();
+            for local in 0..c.sources.len() {
+                let mut pins = c.pins.iter().filter(|u| u.out && u.branch == local);
+                let column = match (pins.next(), pins.next()) {
+                    (Some(&pin), None) => Some(p.pin(c, pin).p.0),
+                    _ => None,
+                };
+                links.contacts.outlets.insert(first + local, column);
+            }
             let axis = 2 * c.origin.1 + c.size.1 - 1;
             let dx = p.x - c.origin.0;
             let dy = p.y - c.origin.1;
             let mut mirror;
-            let grid = if p.flip {
-                links.contacts.north.extend(first..first + c.sources.len());
+            let across = 2 * c.origin.0 + c.size.0 - 1;
+            let grid = if p.flip || p.mirror {
                 mirror = c.a.grid.clone();
-                mirror.reflect_rows(axis);
+                if p.flip {
+                    links.contacts.north.extend(first..first + c.sources.len());
+                    mirror.reflect_rows(axis);
+                }
+                if p.mirror {
+                    mirror.reflect_columns(across);
+                }
                 &mirror
             } else {
                 &c.a.grid
@@ -379,7 +394,12 @@ impl Graph {
             for (branch, row) in c.a.plan.branches.iter().zip(&c.a.report.branch_layouts) {
                 let (t, d) = row.machine_rows.ok_or("单元缺少机器")?;
                 let (t, d) = if p.flip { (axis - d, axis - t) } else { (t, d) };
-                record(&mut a, branch, row.x_start + dx, t + dy, d + dy);
+                let x = if p.mirror {
+                    across - row.x_end
+                } else {
+                    row.x_start
+                };
+                record(&mut a, branch, x + dx, t + dy, d + dy);
                 let layout = a.report.branch_layouts.last_mut().unwrap();
                 layout.beacon_count = row.beacon_count;
                 layout.used_free_routing = true;
@@ -402,6 +422,7 @@ enum Strategy {
     Separate,
     Local,
     Coupled,
+    Tall,
 }
 
 impl Strategy {
@@ -413,6 +434,15 @@ impl Strategy {
         } else {
             g.cells.len()
         };
+        if self == Self::Tall {
+            // Tall banks with a shared tower column can be much wider
+            // than an ordinary row. Estimate a square from their actual
+            // widths and the mean depth including the two service faces.
+            let width = g.cells.iter().map(|c| c.size.0 + pole).sum::<i32>() as f64;
+            let depth = g.cells.iter().map(|c| c.size.1 + 6).sum::<i32>() as f64 / n as f64;
+            let rows = ((width / depth).sqrt() / 2.).round().max(1.) as usize * 2;
+            return vec![(rows, pole, 9, 3)];
+        }
         let rows = ((n as f64 / 10.).sqrt().round().max(1.) as usize) * 2;
         if self == Self::Coupled {
             return vec![
@@ -499,8 +529,21 @@ pub(super) fn search(
         if changed {
             local.coupled(data, parts, span, &mut variants);
         }
-        // Short facing rows can usually draw power from the aisle.
+        // A long column can also get power from a pocket on the side.
+        // Compare that placement with the short pairs powered from the
+        // aisle. Physical connectivity is still verified before acceptance.
+        let tall = local
+            .cells
+            .iter()
+            .any(|c| c.size.1 > span && c.a.report.total_beacons > 0)
+            .then(|| local.clone());
         let shared = sharing::share(&mut local, span);
+        if let Some(mut g) = tall
+            && sharing::share(&mut g, i32::MAX)
+            && g.cells.len() < local.cells.len()
+        {
+            variants.push((g, Strategy::Tall));
+        }
         if changed || shared {
             variants.push((local, Strategy::Local));
         }
@@ -548,18 +591,39 @@ pub(super) fn search(
             // A narrow slot has fewer alternatives around each pin. Raise
             // the price of a second use faster on these congested boards.
             let rise = if shape.power.is_some() { 7 } else { 3 };
-            trials.push((
-                (outside, limit > 0 && w.max(h) > limit, area),
-                lower,
-                i,
-                poses,
-                size,
+            let key = (outside, limit > 0 && w.max(h) > limit, area);
+            let effort = route::Effort {
+                rounds: 58,
                 rise,
-            ));
+                weighted: *strategy == Strategy::Tall,
+            };
+            let oriented = matches!(
+                (*strategy, aisle),
+                (Strategy::Coupled, 10) | (Strategy::Local, 9)
+            ) && gap == pole
+                && border == 4;
+            if oriented {
+                let mut other = poses.clone();
+                arrange::orient(g, &mut other, size);
+                if other.iter().any(|p| p.mirror) {
+                    trials.push((
+                        key,
+                        lower,
+                        i,
+                        other,
+                        size,
+                        route::Effort {
+                            weighted: true,
+                            ..effort
+                        },
+                    ));
+                }
+            }
+            trials.push((key, lower, i, poses, size, effort));
         }
     }
     trials.sort_by_key(|t| t.0);
-    for (_, lower, i, poses, size, rise) in trials {
+    for (_, lower, i, poses, size, effort) in trials {
         if lower > bound.get() {
             continue;
         }
@@ -570,7 +634,7 @@ pub(super) fn search(
             minimum,
             poses,
             size,
-            rise,
+            effort,
         ));
     }
     bound.get() < before
@@ -583,7 +647,7 @@ fn candidate(
     minimum: usize,
     poses: Vec<Pose>,
     size: Point,
-    rise: u32,
+    effort: route::Effort,
 ) -> Result<Candidate> {
     let base = &data.plan;
     let (width, height) = size;
@@ -635,6 +699,6 @@ fn candidate(
     for (x, y) in masks {
         a.grid.release_outlet(x, y);
     }
-    route::route(&mut a.grid, &spec, size, &wires, &avoid, (58, rise))?;
+    route::route(&mut a.grid, &spec, size, &wires, &avoid, effort)?;
     finish(a, links, parts, base, minimum, size, true)
 }

@@ -729,6 +729,10 @@ fn tap_rate(plan: &FactoryPlan, index: usize, item: &str) -> Option<f64> {
 #[derive(Clone, Default)]
 pub(crate) struct Contacts {
     pub taps: Vec<Tap>,
+    /// On a routed floor an adjacent column may be a through belt for
+    /// another producer. A direct handoff or a two-port bank has no single
+    /// discharge line. Legacy strips have a fixed right-hand service face.
+    pub outlets: BTreeMap<usize, Option<i32>>,
     /// Banks whose output heads south, towards the centre of the plant.
     pub north: BTreeSet<usize>,
 }
@@ -796,7 +800,12 @@ pub(crate) fn place_banks(
         } else {
             (top, Direction::North)
         };
-        let Some((x, id)) = (row.x_end + 2..=row.x_end + 3).find_map(|x| {
+        let mut columns = match contacts.outlets.get(&i) {
+            Some(Some(x)) => *x..=*x,
+            Some(None) => continue,
+            None => row.x_end + 2..=row.x_end + 3,
+        };
+        let Some((x, id)) = columns.find_map(|x| {
             let e = grid.entity_at(x, y)?;
             (e.name == belt.belt_name
                 && e.direction == Some(dir.as_u8())
@@ -1011,7 +1020,11 @@ impl BankQuota {
                         && s.output_priority.as_deref() == Some(toward)
                         && s.position.x + f64::from(d.delta().0) == e.position.x;
                 }
-                (row.x_end + 2..=row.x_end + 3).contains(&(e.position.x.floor() as i32))
+                // Side may be mirrored. The independent transport audit
+                // below follows both physical lanes back to their sources.
+                let x = e.position.x.floor() as i32;
+                ((row.x_end + 2..=row.x_end + 3).contains(&x)
+                    || (row.x_start - 3..=row.x_start - 2).contains(&x))
                     && (e.position.y.floor() as i32 == top
                         && e.direction == Some(Direction::North.as_u8())
                         || e.position.y.floor() as i32 == bottom

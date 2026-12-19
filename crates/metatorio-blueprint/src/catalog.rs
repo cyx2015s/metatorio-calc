@@ -45,13 +45,19 @@ impl TechBonuses {
     }
 }
 
+/// Travel between opposite contacts. A source inventory can supply a
+/// full hand in one pickup, while a moving belt also has acquisition cost.
+pub(crate) fn swing_ticks(rotation: f64, extension: f64) -> f64 {
+    let turns = 2.0 * (0.5 / rotation.max(1e-6)).ceil();
+    let travel = (1.0 / extension.max(1e-6)).ceil();
+    turns.max(travel)
+}
+
 /// Approximate a belt pickup cycle. Extension and rotation overlap. Budget
 /// four ticks for acquisition and 1.5 ticks per additional item in a hand.
 /// A row's reachable lanes and belt rate are separate upper bounds.
 pub(crate) fn arm_throughput(rotation: f64, extension: f64, hand: u32) -> f64 {
-    let turns = 2.0 * (0.5 / rotation.max(1e-6)).ceil();
-    let travel = (1.0 / extension.max(1e-6)).ceil();
-    let ticks = turns.max(travel) + 4.0 + 1.5 * f64::from(hand.saturating_sub(1));
+    let ticks = swing_ticks(rotation, extension) + 4.0 + 1.5 * f64::from(hand.saturating_sub(1));
     60.0 * f64::from(hand) / ticks
 }
 

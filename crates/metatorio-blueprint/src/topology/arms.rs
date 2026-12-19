@@ -42,6 +42,7 @@ impl<'a> Access<'a> {
         by_id: &HashMap<u32, &BlueprintEntity>,
         ports: &FluidPortRegistry,
         options: &LayoutOptions,
+        lanes: &super::transport_lanes::Lanes,
     ) -> Vec<ArmRateGap> {
         let mut branches = BTreeMap::new();
         for ((id, output), row) in self.by_machine {
@@ -57,17 +58,28 @@ impl<'a> Access<'a> {
                 let entity = by_id[&id];
                 if ports.inserter_reach(&entity.name).is_some() {
                     hands.push(Hand {
-                        capacity: ports.stacked_arm_rate(
-                            &entity.name,
-                            options.tech_bonuses,
-                            entity.override_stack_size,
-                            if branch.beacon.is_some() {
-                                options.belt_stack_size
-                            } else {
-                                1
-                            },
-                            options.effective_belt_spec().items_per_sec,
-                        ),
+                        capacity: if items.len() == 1 && lanes.direct_hand(id, machines) {
+                            ports.direct_arm_rate(
+                                &entity.name,
+                                options.tech_bonuses,
+                                ports.hand_limit_for_item(
+                                    items.first().unwrap(),
+                                    entity.override_stack_size,
+                                ),
+                            )
+                        } else {
+                            ports.stacked_arm_rate(
+                                &entity.name,
+                                options.tech_bonuses,
+                                entity.override_stack_size,
+                                if branch.beacon.is_some() {
+                                    options.belt_stack_size
+                                } else {
+                                    1
+                                },
+                                options.effective_belt_spec().items_per_sec,
+                            )
+                        },
                         items,
                     });
                 }

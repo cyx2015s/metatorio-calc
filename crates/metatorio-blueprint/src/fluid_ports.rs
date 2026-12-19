@@ -657,6 +657,21 @@ impl FluidPortRegistry {
         )
     }
 
+    /// A single, direct inventory-to-inventory transfer. The caller must
+    /// prove both endpoints and bound the hand by the item's stack size.
+    pub(crate) fn direct_arm_rate(
+        &self,
+        name: &str,
+        tech: crate::TechBonuses,
+        limit: Option<u32>,
+    ) -> f64 {
+        let Some(arm) = self.inserters.as_ref().and_then(|c| c.get(name)) else {
+            return self.arm_rate_with_limit(name, tech, limit);
+        };
+        60. * f64::from(arm.hand(tech, limit))
+            / crate::catalog::swing_ticks(arm.rotation, arm.extension)
+    }
+
     /// Time to fill a hand from one moving lane, at the actual belt
     /// pitch. Useful when choosing the end of a busy pickup run. On a
     /// blocked belt the hand can catch several items sooner, so this is
@@ -694,9 +709,9 @@ impl FluidPortRegistry {
         let arm = &self.inserters.as_ref().unwrap()[name];
         let hand = arm.hand(tech, limit);
         let spacing = (120. * f64::from(stack) / belt_rate.max(1e-6)).max(1.5);
-        let travel = (1. / arm.extension.max(1e-6)).ceil();
-        let turns = 2. * (0.5 / arm.rotation.max(1e-6)).ceil();
-        let ticks = turns.max(travel) + 4. + spacing * f64::from(hand.div_ceil(stack) - 1);
+        let ticks = crate::catalog::swing_ticks(arm.rotation, arm.extension)
+            + 4.
+            + spacing * f64::from(hand.div_ceil(stack) - 1);
         ordinary.max(60. * f64::from(hand) / ticks)
     }
 
@@ -1007,6 +1022,27 @@ mod tests {
             FluidPortRegistry::from_raw_dump(&dump).receiver_limit(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn direct_contacts_move_a_full_hand_in_one_swing() {
+        let ports = FluidPortRegistry::from_raw_dump(&json!({
+            "inserter": {"test-arm": {
+                "pickup_position": [0, -1], "insert_position": [0, 1],
+                "energy_source": {"type": "electric"},
+                "rotation_speed": 0.04, "extension_speed": 0.1,
+            }}
+        }));
+        let tech = TechBonuses {
+            inserter_stack_size_bonus: 2,
+            ..Default::default()
+        };
+        let rate = ports.direct_arm_rate("test-arm", tech, None);
+        assert_eq!(rate, 180. / 26.);
+        assert!(rate > ports.arm_rate("test-arm", tech));
+        let boosted = ports.at_inserter_speed(2.5);
+        assert_eq!(boosted.direct_arm_rate("test-arm", tech, Some(1)), 6.);
+        assert_eq!(boosted.direct_arm_rate("test-arm", tech, None), 18.);
     }
 
     #[test]

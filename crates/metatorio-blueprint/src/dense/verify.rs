@@ -465,6 +465,15 @@ pub(super) fn audit(
             } else {
                 let (limit, split) = if buffer {
                     (f64::INFINITY, false)
+                } else if to.1.is_none() && lanes.direct_hand(to.0, machines) {
+                    (
+                        ports.direct_arm_rate(
+                            &e.name,
+                            options.tech_bonuses,
+                            ports.hand_limit_for_item(item, e.override_stack_size),
+                        ),
+                        false,
+                    )
                 } else if to.1.is_none() {
                     (
                         ports.stacked_arm_rate(

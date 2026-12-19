@@ -160,6 +160,7 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
             x: x[row] + pad + skirt(id) / 2 + g.cells[id].margin,
             y: faces[row] - if flip { h(id) } else { 0 },
             flip,
+            mirror: false,
         };
         x[row] += w(id);
     }
@@ -193,5 +194,60 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
         }
         top -= saved;
     }
-    (xy, (max_w + 2 * s.border - s.gap, top + s.border - 3))
+    let size = (max_w + 2 * s.border - s.gap, top + s.border - 3);
+    (xy, size)
+}
+
+/// The shelf order was chosen from cell centres. Revisit each face using
+/// the actual belt sockets. Mirroring changes neither occupied bounds nor
+/// the bank of receivers sharing a beacon. For a multi-drop net prefer
+/// the closest next tap, not the sum of all pairwise distances.
+pub(super) fn orient(g: &Graph, poses: &mut [Pose], (w, _): Point) {
+    let mut ends = vec![Vec::new(); g.nets.len()];
+    for (id, c) in g.cells.iter().enumerate() {
+        for &p in &c.pins {
+            ends[p.net].push((id, p));
+        }
+    }
+    for pass in 0..3 {
+        let mut change = false;
+        for j in 0..g.cells.len() {
+            let i = if pass == 1 { g.cells.len() - j - 1 } else { j };
+            let c = &g.cells[i];
+            let score = |mirror| {
+                let pose = Pose { mirror, ..poses[i] };
+                c.pins
+                    .iter()
+                    .map(|&p| {
+                        let u = pose.pin(c, p);
+                        let net = &g.nets[p.net];
+                        let mut reach = i32::MAX;
+                        if p.out && net.exports.is_some() {
+                            reach = w - u.p.0;
+                        }
+                        if !p.out && net.imports > 0. {
+                            reach = u.p.1;
+                        }
+                        for &(k, q) in &ends[p.net] {
+                            if k == i {
+                                continue;
+                            }
+                            let v = poses[k].pin(&g.cells[k], q);
+                            let len = dist(u.p, v.p);
+                            reach = reach.min(if p.out == q.out { len + 3 } else { len });
+                        }
+                        reach.min(w * 2)
+                    })
+                    .sum::<i32>()
+            };
+            let current = poses[i].mirror;
+            if score(!current) < score(current) {
+                poses[i].mirror = !current;
+                change = true;
+            }
+        }
+        if !change {
+            break;
+        }
+    }
 }

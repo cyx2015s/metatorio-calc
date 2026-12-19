@@ -95,7 +95,7 @@ impl<'a> Pair<'a> {
         let n = pairs as f64;
         let stride = a.footprint.0.max(b.footprint.0);
         let feed = pickup(a, share / n, parts)?;
-        let (direct, 1) = parts.hands(2, false, middle, rate / n)? else {
+        let (direct, 1) = parts.direct_hands(2, middle, rate / n)? else {
             return None;
         };
         let (output, 1) = parts.hands(1, true, product, amount / n)? else {

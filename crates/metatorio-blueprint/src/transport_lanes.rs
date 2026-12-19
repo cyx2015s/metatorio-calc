@@ -39,6 +39,23 @@ fn chute_side(
 }
 
 impl Lanes {
+    /// Check physical neighbours, including after rotation. An arm fed by
+    /// a belt, a stock buffer or a recycler chute keeps its old estimate.
+    pub(super) fn direct_hand(&self, arm: u32, machines: &super::machines::Machines<'_>) -> bool {
+        let p = Point(arm, None);
+        let Some([(from, _)]) = self.incoming.get(&p).map(Vec::as_slice) else {
+            return false;
+        };
+        let Some([(to, _)]) = self.outgoing.get(&p).map(Vec::as_slice) else {
+            return false;
+        };
+        from != to
+            && machines
+                .get(&from.0)
+                .is_some_and(|b| !b.is_direct_drop && !b.is_spoil_buffer)
+            && machines.get(&to.0).is_some_and(|b| !b.is_spoil_buffer)
+    }
+
     pub fn points(&self, id: u32) -> impl Iterator<Item = Point> {
         let belt = self.belts.contains_key(&id);
         [

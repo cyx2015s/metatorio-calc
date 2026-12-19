@@ -709,6 +709,41 @@ fn item_errors(
                 continue;
             };
             if quota.splitter.is_none() {
+                if !quota.counter.supplies.is_empty() {
+                    continue;
+                }
+                // An output clock can limit only its own bank. In
+                // particular, a neighbouring line carrying the same item
+                // is indistinguishable by prototype or signal alone.
+                let mut seen = HashSet::new();
+                let mut todo: Vec<_> = lanes.points(gate).filter(|p| forward.contains(p)).collect();
+                let mut own = false;
+                let mut foreign = false;
+                while let Some(p) = todo.pop() {
+                    if !seen.insert(p) {
+                        continue;
+                    }
+                    for &(prev, (from, to)) in lanes.incoming.get(&p).into_iter().flatten() {
+                        if !allows(from, to) || !forward.contains(&prev) {
+                            continue;
+                        }
+                        if let Some(owner) = machines.get(&from.0) {
+                            if owner.index == quota.branch {
+                                own = true;
+                            } else {
+                                foreign = true;
+                            }
+                        } else {
+                            todo.push(prev);
+                        }
+                    }
+                }
+                if !own || foreign {
+                    errors.push(format!(
+                        "{item} output gate #{gate} is not exclusive to bank {}",
+                        quota.branch + 1
+                    ));
+                }
                 continue;
             }
             let mut seen = HashSet::new();
@@ -798,7 +833,10 @@ fn item_errors(
     }
     errors.sort_unstable();
     errors.dedup();
-    (errors, access.gaps(machines, &by_id, ports, options))
+    (
+        errors,
+        access.gaps(machines, &by_id, ports, options, &lanes),
+    )
 }
 
 /// Inclusive tile bounds measured from emitted equipment footprints.

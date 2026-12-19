@@ -19,7 +19,15 @@ struct Path {
     tiles: Vec<(usize, Direction, Option<&'static str>)>,
     uses: Vec<usize>,
 }
+#[derive(Clone, Copy)]
+pub(super) struct Effort {
+    pub rounds: usize,
+    pub rise: u32,
+    pub weighted: bool,
+}
+
 struct Board {
+    guidance: u32,
     w: usize,
     area: usize,
     span: i32,
@@ -58,6 +66,7 @@ impl Board {
         let area = w * (height as usize + 2);
         let delta = [-(w as isize), 1, w as isize, -1];
         let mut b = Self {
+            guidance: STEP,
             w,
             area,
             span,
@@ -163,7 +172,7 @@ impl Board {
         }
         self.best[s] = g;
         self.parent[s] = prev;
-        let h = dist(self.point(s >> 2), goal) as u32 * STEP;
+        let h = dist(self.point(s >> 2), goal) as u32 * self.guidance;
         self.heap.push(Reverse((g + h, h, s)));
     }
 
@@ -426,10 +435,15 @@ pub(super) fn route(
     size: Point,
     links: &[Wire],
     excluded: &[Point],
-    effort: (usize, u32),
+    effort: Effort,
 ) -> Result<()> {
     let mut b = Board::new(grid, size, belt_spec, links, excluded)?;
-    let paths = b.solve(links, effort)?;
+    // A slight distance bias breaks ties between long detours
+    // differently on alternative poses. The primary search remains A*.
+    if effort.weighted {
+        b.guidance += 1;
+    }
+    let paths = b.solve(links, (effort.rounds, effort.rise))?;
     for p in paths {
         for (i, d, kind) in p.tiles {
             let (x, y) = b.point(i);
@@ -448,6 +462,14 @@ pub(super) fn route(
 mod tests {
     use super::*;
 
+    fn effort(rounds: usize) -> Effort {
+        Effort {
+            rounds,
+            rise: 3,
+            weighted: false,
+        }
+    }
+
     fn line(a: Point, b: Point, d: Direction) -> Wire {
         Wire {
             from: End { p: a, dir: d },
@@ -462,7 +484,7 @@ mod tests {
         grid.place_rect("fixture", 1, 0, 4, 2, None, |_| {})
             .unwrap();
         let wires = [line((0, 0), (5, 0), East)];
-        route(&mut grid, &spec, (6, 2), &wires, &[], (8, 3)).unwrap();
+        route(&mut grid, &spec, (6, 2), &wires, &[], effort(8)).unwrap();
         for (x, side) in [(0, "input"), (5, "output")] {
             let e = grid.entity_at(x, 0).unwrap();
             assert_eq!(e.name, spec.underground_name);
@@ -500,7 +522,7 @@ mod tests {
         let mut grid = GridBuilder::new();
         let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
         let wires = [line((0, 2), (4, 2), East), line((2, 0), (2, 4), South)];
-        route(&mut grid, &spec, (5, 5), &wires, &[], (16, 3)).unwrap();
+        route(&mut grid, &spec, (5, 5), &wires, &[], effort(16)).unwrap();
         assert!(
             grid.entities
                 .iter()
@@ -559,7 +581,7 @@ mod tests {
             .unwrap();
         let wires = [line((0, 0), (0, 2), South), line((0, 1), (6, 1), East)];
         let old = grid.entities.clone();
-        assert!(route(&mut grid, &spec, (7, 3), &wires, &[], (8, 3)).is_err());
+        assert!(route(&mut grid, &spec, (7, 3), &wires, &[], effort(8)).is_err());
         assert_eq!(grid.entities, old);
     }
 }

@@ -95,6 +95,26 @@ impl<'a> Parts<'a> {
         time <= duty + EPS
     }
 
+    pub(super) fn direct_hands(&self, reach: i32, item: &str, rate: f64) -> Option<(&'a str, i32)> {
+        let o = self.options;
+        let name = if reach == 2 {
+            &o.long_inserter_name
+        } else {
+            &o.inserter_name
+        };
+        if self.ports.inserter_reach(name) != Some(reach) {
+            return None;
+        }
+        let limit = self.ports.hand_limit_for_item(item, None);
+        let cap = self.ports.direct_arm_rate(name, o.tech_bonuses, limit);
+        (cap > 0.).then(|| {
+            (
+                name.as_str(),
+                ((rate - EPS) / (0.94 * cap)).ceil().max(1.) as i32,
+            )
+        })
+    }
+
     pub(super) fn hands(
         &self,
         reach: i32,

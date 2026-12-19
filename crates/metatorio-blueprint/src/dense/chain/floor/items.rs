@@ -11,7 +11,7 @@ fn handoff<'a>(board: &mut Board<'a>, net: &Net<'a>, a: Pin, b: Pin) -> bool {
     let parts = board.problem.parts;
     let rate = a.rate.min(b.rate);
     for reach in [1, 2] {
-        let Some((name, count)) = parts.hands(reach, false, net.key, rate) else {
+        let Some((name, count)) = parts.direct_hands(reach, net.key, rate) else {
             continue;
         };
         if filter && !parts.ports.can_filter(name) {

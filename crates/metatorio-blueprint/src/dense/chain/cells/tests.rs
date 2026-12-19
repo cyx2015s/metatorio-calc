@@ -139,6 +139,7 @@ fn direct_groups_keep_both_external_demands_and_the_receiver_mapping() {
             x: 4,
             y: 5,
             flip: true,
+            mirror: true,
         };
         let (mut a, links) = g.place(&data.plan, &[pose]).unwrap();
         assert_eq!(
@@ -146,6 +147,19 @@ fn direct_groups_keep_both_external_demands_and_the_receiver_mapping() {
             Some((4, 5, 3 + c.size.0, 4 + c.size.1))
         );
         assert_eq!(links.contacts.north.len(), 2);
+        assert_eq!(
+            links.contacts.outlets[&0], None,
+            "direct handoff has no output gate"
+        );
+        assert_eq!(
+            links.contacts.outlets[&1],
+            Some(pose.x),
+            "the reflected output is on the left"
+        );
+        assert_eq!(
+            pose.pin(c, *c.pins.iter().find(|p| p.out).unwrap()).p.0,
+            pose.x
+        );
         assert_eq!(g.area_floor(&[pose], 24), 20 * i64::from(5 + c.size.1));
         assert_eq!(a.report.total_beacons, 2);
         coverage::certify(&g, &mut a, &data).unwrap();
