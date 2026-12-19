@@ -260,10 +260,19 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
             return Err("工序间有循环依赖".into());
         };
         let b = grouped.remove(i);
+        // A perishable going straight to a customer does not need another
+        // pickup or a stock limiter inside the factory.
         if b.is_spoil_buffer
-            || b.item_inputs.iter().chain(&b.item_outputs).any(|p| {
-                parts.ports.spoil_ticks(&p.0).is_some()
-                    && !plan.external_items.iter().any(|(k, _)| k == &p.0)
+            || b.item_inputs.iter().any(|(key, _)| {
+                parts.ports.spoil_ticks(key).is_some()
+                    && !plan.external_items.iter().any(|(k, _)| k == key)
+            })
+            || b.item_outputs.iter().any(|(key, _)| {
+                parts.ports.spoil_ticks(key).is_some()
+                    && plan
+                        .branches
+                        .iter()
+                        .any(|c| c.item_inputs.iter().any(|(k, _)| k == key))
             })
         {
             return Err("暂不拼接易腐中间产物".into());
@@ -875,16 +884,6 @@ fn place(
         let e = links.index(p.0, block.lane(p.0));
         (e.join.is_some(), e.y)
     });
-    // A third reach crosses the innermost belt underground. Use the next
-    // belt for a slow perishable so its last two tiles can carry a sensor.
-    if inputs.len() >= 3
-        && parts.ports.spoil_ticks(inputs[0].0).is_some()
-        && parts
-            .hands(2, false, inputs[0].0, inputs[0].1 / b.machine_count as f64)
-            .is_some()
-    {
-        inputs.swap(0, 1);
-    }
     if let [(key, _, _)] = inputs.as_slice()
         && links.index(key, block.lane(key)).join == Some(network::Join::Hand)
     {
@@ -923,6 +922,17 @@ fn place(
     }
     if left.legs.len() > 3 || right.legs.len() > 3 {
         return Err("物料端口超过工序面容量".into());
+    }
+    // The third belt crosses the innermost one underground. Free the
+    // last two tiles for a perishable's stock sensor only in that case.
+    // Swapping a two-belt face would cross two adjacent inlet turns.
+    if let [(key, rate, _), _, _] = left.legs.as_slice()
+        && parts.ports.spoil_ticks(key).is_some()
+        && parts
+            .hands(2, false, key, *rate / b.machine_count as f64)
+            .is_some()
+    {
+        left.legs.swap(0, 1);
     }
     // Only isolated banks can grow without changing the endpoint of a
     // direct handoff. Keep exact_machines and all solved rates unchanged.

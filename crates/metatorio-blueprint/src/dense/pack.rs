@@ -802,6 +802,59 @@ pub(super) fn search<'a>(d: &'a Demand, parts: &Parts<'a>, mut visit: impl FnMut
     }
 }
 
+/// The solver may only need a fraction of a machine, yet its belt or
+/// inserters may need several independent loading faces. Split a single
+/// operation into equal shares. Each row rounds its installed count up
+/// while the sum of the original work and every material flow stays fixed.
+pub(super) fn overflow<'a>(
+    d: &'a Demand,
+    parts: &Parts<'a>,
+    bound: &std::cell::Cell<i64>,
+    mut visit: impl FnMut(Design<'a>),
+) {
+    let [node] = d.nodes.as_slice() else { return };
+    if node.inputs.len() > 3 || node.machine_count >= super::MAX_FLOOR_MACHINES {
+        return;
+    }
+    let w = node.footprint.0.max(1) as usize;
+    let mut first = node.machine_count + 1;
+    for (output, items) in [(false, &node.inputs), (true, &node.outputs)] {
+        let side = parts.speed * if output { 0.5 } else { 1. };
+        for (key, rate) in items {
+            first = first.max(crate::boundary::minimum(*rate, side));
+            if let Some((_, hands)) = parts.hands(1, output, key, *rate) {
+                first = first.max((hands as usize).div_ceil(w));
+            }
+        }
+    }
+    for mut chain in chains(d, &d.nodes) {
+        for copies in first..=first.saturating_add(8).min(super::MAX_FLOOR_MACHINES) {
+            if i64::from(node.footprint.0) * i64::from(node.footprint.1) * copies as i64
+                >= bound.get()
+            {
+                break;
+            }
+            chain.units = copies;
+            for (flip_first, alternate) in [(false, true), (true, true), (false, false)] {
+                for offset in 0..3 {
+                    if let Some(shape) = arrange(
+                        &chain,
+                        parts,
+                        Pattern {
+                            copies,
+                            flip_first,
+                            alternate,
+                            offset,
+                        },
+                    ) {
+                        visit(shape);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

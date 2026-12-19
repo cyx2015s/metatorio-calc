@@ -462,6 +462,40 @@ pub fn build_with_budget(
                 best = Some((c, v));
             }
         };
+        let mut overloaded = None;
+        let offer_row =
+            |demand: &Demand,
+             shape: pack::Design<'_>,
+             consider: &mut dyn FnMut(Result<Candidate, String>)| {
+                let area = |width| i64::from(width) * i64::from(shape.height);
+                if area(shape.width) > bound.get() {
+                    return;
+                }
+                let side = |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
+                let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
+                    return;
+                };
+                if area(inputs.width + outputs.width) > bound.get() {
+                    return;
+                }
+                let compact = inset::compact(&shape, &inputs, &outputs, &spec);
+                let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
+                for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
+                    if area(fit.width) > bound.get() {
+                        continue;
+                    }
+
+                    consider(emit(
+                        &factory.name,
+                        demand,
+                        &shape,
+                        &clean,
+                        &inputs,
+                        &outputs,
+                        fit,
+                    ));
+                }
+            };
         // Perishable single recipes require metering at the perimeter.
         if let Some(demand) =
             demand.filter(|d| feedback || !d.nodes.iter().any(|n| n.perishable(ports)))
@@ -478,36 +512,11 @@ pub fn build_with_budget(
                 if demand.fluids.is_empty() {
                     duplex::search(&factory.name, demand, &parts, &mut consider);
                     pack::search(demand, &parts, |shape| {
-                        let area = |width| i64::from(width) * i64::from(shape.height);
-                        if area(shape.width) > bound.get() {
-                            return;
-                        }
-                        let side =
-                            |out| manifold::Side::plan(&shape.belts, speed, out, shape.width);
-                        let (Some(inputs), Some(outputs)) = (side(false), side(true)) else {
-                            return;
-                        };
-                        if area(inputs.width + outputs.width) > bound.get() {
-                            return;
-                        }
-                        let compact = inset::compact(&shape, &inputs, &outputs, &spec);
-                        let separate = || inset::Fit::separate(&shape, inputs.width, outputs.width);
-                        for fit in compact.into_iter().chain(std::iter::once_with(separate)) {
-                            if area(fit.width) > bound.get() {
-                                continue;
-                            }
-
-                            consider(emit(
-                                &factory.name,
-                                demand,
-                                &shape,
-                                &clean,
-                                &inputs,
-                                &outputs,
-                                fit,
-                            ));
-                        }
+                        offer_row(demand, shape, &mut consider)
                     });
+                    if bound.get() == MAX_AREA && demand.nodes.len() == 1 {
+                        overloaded = Some(demand);
+                    }
                 }
                 faces::search(&factory.name, demand, &parts, store, &bound, &mut consider);
                 repeat::search(&factory.name, demand, &parts, store, &bound, &mut consider);
@@ -542,6 +551,13 @@ pub fn build_with_budget(
             && !feedback
         {
             rim::search(&factory.name, demand, &parts, &bound, &mut consider);
+        }
+        // Spare rows must not keep a tighter routed or four-sided layout
+        // out of the search merely because a regular strip failed.
+        if let Some(demand) = overloaded {
+            pack::overflow(demand, &parts, &bound, |shape| {
+                offer_row(demand, shape, &mut consider)
+            });
         }
         if best.is_some() || bound.get() == MAX_AREA {
             break;

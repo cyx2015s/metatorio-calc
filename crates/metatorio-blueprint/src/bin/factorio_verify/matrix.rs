@@ -25,6 +25,12 @@ pub(super) struct Matrix {
     pub auto_plan: Option<super::autoplanning::Suite>,
     #[serde(default)]
     pub enable_recipes: bool,
+    // Fixed variants are solid-only unless explicitly selecting recipes
+    // with fluid inputs. Keep the two populations disjoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_fluid_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_research_bonuses: bool,
     pub platform_tile: Option<String>,
     belt: String,
     underground: Option<String>,
@@ -39,6 +45,8 @@ struct Variant {
     id: String,
     machine: String,
     load: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fuel: Option<String>,
 }
 
 /// Preserve demand even if no layout or machine port can be routed.
@@ -47,6 +55,8 @@ pub(super) struct Topology {
     machine: String,
     footprint: Option<(i32, i32)>,
     inputs_per_sec: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fluid_inputs_per_sec: BTreeMap<String, f64>,
     output_per_sec: f64,
     min_input_belts: usize,
     min_output_belts: usize,
@@ -55,6 +65,8 @@ pub(super) struct Topology {
 pub(super) struct Case {
     slug: String,
     inputs: BTreeMap<String, f64>,
+    fluids: Vec<(String, i32, f64)>,
+    fuel: Option<String>,
     product: String,
     target: f64,
     recipe: String,
@@ -69,7 +81,12 @@ impl Case {
             .iter()
             .map(|(id, rate)| (id.clone(), rate * scale))
             .collect();
+        let mut fluid_inputs_per_sec = BTreeMap::new();
+        for (name, _, amount) in &self.fluids {
+            *fluid_inputs_per_sec.entry(name.clone()).or_insert(0.) += amount * scale;
+        }
         Topology {
+            fluid_inputs_per_sec,
             machine: self.machine.clone(),
             footprint: metatorio_blueprint::catalog::entity_footprint_from_store(
                 store,
@@ -87,6 +104,12 @@ impl Case {
         cfg.fixed_recipes.push((&self.recipe, &self.machine));
         cfg.targets.push((&self.product, self.target));
         cfg.external_items = self.inputs.keys().map(String::as_str).collect();
+        cfg.external_fluids = self
+            .fluids
+            .iter()
+            .map(|(name, temp, _)| (name.as_str(), [*temp; 2]))
+            .collect();
+        cfg.fuel = self.fuel.as_deref();
         cfg.probe = Some(self);
         cfg
     }
@@ -104,6 +127,9 @@ impl Matrix {
         if let Some(plan) = &mut spec.auto_plan {
             if !spec.variants.is_empty() || !spec.recipe_prefix.is_empty() {
                 return Err("auto_plan cannot be combined with variants or recipe_prefix".into());
+            }
+            if spec.require_fluid_input || spec.no_research_bonuses {
+                return Err("fixed-variant flags cannot be combined with auto_plan (set no_research_bonuses inside auto_plan)".into());
             }
             plan.expand_variants()?;
             return Ok(spec);
@@ -123,9 +149,11 @@ impl Matrix {
     }
 
     pub fn no_research_bonuses(&self) -> bool {
-        self.auto_plan
-            .as_ref()
-            .is_some_and(|p| p.no_research_bonuses)
+        self.no_research_bonuses
+            || self
+                .auto_plan
+                .as_ref()
+                .is_some_and(|p| p.no_research_bonuses)
     }
 
     pub fn logistics(&self, catalog: &LogisticsCatalog) -> Result<LayoutOptions, String> {
@@ -175,7 +203,14 @@ impl Matrix {
             return plan.scenarios(store);
         }
         *fixed = self.cases(dump, store)?;
-        Ok(fixed.iter().map(Case::config).collect())
+        Ok(fixed
+            .iter()
+            .map(|case| {
+                let mut cfg = case.config();
+                cfg.no_research_bonuses = self.no_research_bonuses;
+                cfg
+            })
+            .collect())
     }
 
     fn cases(&self, dump: &Value, store: &PrototypeStore) -> Result<Vec<Case>, String> {
@@ -190,7 +225,7 @@ impl Matrix {
         let mut cases = vec![];
         let mut slugs = BTreeSet::new();
         for (name, r) in dump["recipe"].as_object().ok_or("missing recipes")? {
-            if !name.starts_with(&self.recipe_prefix) || !eligible(r) {
+            if !name.starts_with(&self.recipe_prefix) || !eligible(r, self.require_fluid_input) {
                 continue;
             }
             if !machines.iter().all(|(_, cats)| {
@@ -212,6 +247,12 @@ impl Matrix {
                 let recipe = super::RecipeMechanic {
                     machine: super::IdWithQuality::new(&variant.machine, "normal"),
                     recipe: super::IdWithQuality::new(name, "normal"),
+                    fuel: variant
+                        .fuel
+                        .as_ref()
+                        .map(|item| metatorio_core::Fuel::Item {
+                            item: super::IdWithQuality::new(item, "normal"),
+                        }),
                     ..Default::default()
                 };
                 let (flows, outputs) = metatorio_core::expand::recipe_port_flows(
@@ -230,10 +271,23 @@ impl Matrix {
                     })
                     .filter(|rate| rate.is_finite() && *rate > 0.)
                     .ok_or_else(|| format!("no positive product rate: {slug}"))?;
+                // Pin each external fluid to the lower end of the admissible
+                // temperature interval, as a physical inlet needs one value.
+                let fluids = flows
+                    .iter()
+                    .filter_map(|(k, rate)| match k {
+                        super::DualVar::Fluid { name, temperature } => {
+                            Some((name.clone(), temperature[0], -rate * variant.load))
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let inputs = flows
                     .into_iter()
                     .filter_map(|(k, rate)| match k {
-                        super::DualVar::Item(item) => Some((item.id, -rate * variant.load)),
+                        super::DualVar::Item(item) if rate < 0. => {
+                            Some((item.id, -rate * variant.load))
+                        }
                         _ => None,
                     })
                     .collect();
@@ -244,17 +298,19 @@ impl Matrix {
                     recipe: name.to_owned(),
                     target,
                     inputs,
+                    fluids,
+                    fuel: variant.fuel.clone(),
                 });
             }
         }
         if cases.is_empty() {
-            return Err("matrix has no common deterministic solid recipes".into());
+            return Err("matrix has no common deterministic item-output recipes".into());
         }
         Ok(cases)
     }
 }
 
-fn eligible(recipe: &Value) -> bool {
+fn eligible(recipe: &Value, require_fluid_input: bool) -> bool {
     let Some([product]) = recipe["results"].as_array().map(Vec::as_slice) else {
         return false;
     };
@@ -265,9 +321,10 @@ fn eligible(recipe: &Value) -> bool {
         && product["shared_probability"].is_null()
         && recipe["ingredients"].as_array().is_some_and(|items| {
             !items.is_empty()
-                && items
-                    .iter()
-                    .all(|i| i["type"] == "item" && i["name"] != product["name"])
+                && items.iter().any(|i| i["type"] == "fluid") == require_fluid_input
+                && items.iter().all(|i| {
+                    i["type"] == "fluid" || (i["type"] == "item" && i["name"] != product["name"])
+                })
         })
 }
 
@@ -303,15 +360,118 @@ mod tests {
     }
 
     #[test]
-    fn random_fluid_and_self_consuming_recipes_are_outside_this_matrix() {
+    fn wet_and_dry_groups_exclude_random_and_self_consuming_recipes() {
         let mut recipe = json!({"ingredients":[{"name":"x","type":"item"}],"results":[{"name":"y","type":"item","amount":1}]});
-        assert!(eligible(&recipe));
+        assert!(eligible(&recipe, false));
+        assert!(!eligible(&recipe, true));
         recipe["results"][0]["probability"] = json!(0.5);
-        assert!(!eligible(&recipe));
+        assert!(!eligible(&recipe, false));
         recipe["results"][0]["probability"] = json!(1.);
         recipe["ingredients"][0]["type"] = json!("fluid");
-        assert!(!eligible(&recipe));
+        assert!(!eligible(&recipe, false));
+        assert!(eligible(&recipe, true));
+        recipe["results"][0]["probability"] = json!(0.5);
+        assert!(!eligible(&recipe, true));
+        recipe["results"][0]["probability"] = json!(1.);
         recipe["ingredients"][0] = json!({"name":"y","type":"item"});
-        assert!(!eligible(&recipe));
+        assert!(!eligible(&recipe, false));
+    }
+
+    #[test]
+    fn slow_hands_and_wet_perishables_still_use_minimum_external_belts() {
+        let dump =
+            super::super::environment::read_json(Path::new(super::super::DEFAULT_DUMP)).unwrap();
+        let store = PrototypeStore::load(&dump).unwrap();
+        let ports = super::super::FluidPortRegistry::from_raw_dump(&dump);
+        let catalog = LogisticsCatalog::from_store(&store, &ports, None);
+        for (recipe, machine, wet, fuel) in [
+            ("hazard-concrete", "assembling-machine-1", false, None),
+            ("captive-biter-spawner", "cryogenic-plant", true, None),
+            (
+                "rocket-fuel-from-jelly",
+                "biochamber",
+                true,
+                Some("nutrients"),
+            ),
+        ] {
+            let spec: Matrix = serde_json::from_value(json!({
+                "recipe_prefix":recipe,
+                "belt":if wet {"express-transport-belt"}else{"transport-belt"},
+                "pole":if wet {"medium-electric-pole"}else{"small-electric-pole"},
+                "inserter":if wet {"fast-inserter"}else{"inserter"},
+                "require_fluid_input":wet, "no_research_bonuses":!wet,
+                "variants":[{"id":"fixed","machine":machine,"load":1.,"fuel":fuel}]
+            }))
+            .unwrap();
+            let mut fixed = vec![];
+            let specs = spec.scenarios(&dump, &store, &mut fixed).unwrap();
+            let cfg = &specs[0];
+            let mut rt = super::super::Runtime::from_document(super::super::build_doc(cfg));
+            rt.install_context("demo".into(), store.clone());
+            let solve = super::super::solve_case(&mut rt, cfg).unwrap();
+            let project = &rt.state.document.projects[0];
+            let options = spec.logistics(&catalog).unwrap();
+            let game = metatorio_runtime::solve::make_game_state(&store, project);
+            let bp = super::super::build_factory_blueprint(
+                &project.factories[0],
+                &solve.status,
+                &store,
+                &ports,
+                &game,
+                &options,
+            )
+            .unwrap();
+            assert!(bp.verification.passed);
+            let layout = &bp.layout_report;
+            let budget = metatorio_blueprint::boundary::measure(&bp.plan, layout, &options);
+            assert!(budget.is_minimal());
+            assert_eq!(budget.actual_belts, 4);
+            assert!(
+                (bp.plan
+                    .branches
+                    .iter()
+                    .map(|b| b.exact_machines)
+                    .sum::<f64>()
+                    - 1.)
+                    .abs()
+                    < 1e-7
+            );
+            assert!(layout.unmetered_inputs.is_empty());
+            if !wet {
+                assert!(layout.additional_machines > 0);
+                assert_eq!((budget.input_ports, budget.output_ports), (2, 2));
+                assert_eq!(bp.plan.target_outputs[0].1, 20.);
+            } else if let Some(key) = fuel {
+                assert!(bp.plan.inferred_fuels.is_empty());
+                assert!(
+                    bp.plan
+                        .external_items
+                        .iter()
+                        .any(|(k, r)| k == key && (*r - 0.25).abs() < 1e-8)
+                );
+            } else {
+                assert!(layout.metered_inputs.iter().any(|m| m.item == "biter-egg"));
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_wet_probe_preserves_fluid_temperature_and_belt_counts() {
+        let spec: Matrix = serde_json::from_value(json!({
+            "recipe_prefix":"electric-engine-unit", "belt":"transport-belt", "pole":"small-electric-pole",
+            "require_fluid_input": true, "no_research_bonuses":true,
+            "variants":[{"id":"wet","machine":"assembling-machine-3","load":1.}]
+        })).unwrap();
+        let dump =
+            super::super::environment::read_json(Path::new(super::super::DEFAULT_DUMP)).unwrap();
+        let store = PrototypeStore::load(&dump).unwrap();
+        let mut fixed = vec![];
+        let cases = spec.scenarios(&dump, &store, &mut fixed).unwrap();
+        assert_eq!(cases.len(), 1);
+        assert!(spec.no_research_bonuses() && cases[0].no_research_bonuses);
+        assert_eq!(cases[0].external_fluids, [("lubricant", [25, 25])]);
+        let t = cases[0].probe.unwrap().topology(&store, 2., 15.);
+        assert_eq!(t.min_input_belts, 2);
+        assert_eq!(t.fluid_inputs_per_sec["lubricant"], 3.75);
     }
 }
