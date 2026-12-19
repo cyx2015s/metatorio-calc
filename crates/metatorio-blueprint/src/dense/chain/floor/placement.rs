@@ -304,10 +304,10 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
 /// recipe can therefore belong to different groups.
 pub(super) fn contact_masks(problem: &Problem<'_>) -> Vec<ContactMask> {
     let n = problem.units.len();
-    let mut masks: Vec<ContactMask> = vec![0; n];
+    let mut masks = vec![ContactMask::default(); n];
     for (i, net) in problem.nets.iter().enumerate() {
         for p in net.pins() {
-            masks[p.machine] |= 1 << i;
+            masks[p.machine].insert(i);
         }
     }
     masks
@@ -326,13 +326,14 @@ pub(super) fn grouped(
 ) -> Floor {
     let n = problem.units.len();
     let masks = contact_masks(problem);
-    let links: ContactMask = problem.nets.iter().enumerate().fold(0, |mask, (i, net)| {
-        if bridge && net.sources.iter().any(|p| p.shared) && !net.sinks.is_empty() {
-            mask | (1 << i)
-        } else {
-            mask
+    let mut links = ContactMask::default();
+    if bridge {
+        for (i, net) in problem.nets.iter().enumerate() {
+            if net.sources.iter().any(|p| p.shared) && !net.sinks.is_empty() {
+                links.insert(i);
+            }
         }
-    });
+    }
     let body = problem
         .units
         .iter()
@@ -347,7 +348,11 @@ pub(super) fn grouped(
         let mut end = first + 1;
         while end < n
             && problem.units[end].index == unit.index
-            && (masks[first] == masks[end] || masks[end - 1] & masks[end] & links != 0)
+            && (masks[first] == masks[end]
+                || !masks[end - 1]
+                    .intersect(masks[end])
+                    .intersect(links)
+                    .is_empty())
         {
             end += 1;
         }
@@ -366,7 +371,10 @@ pub(super) fn grouped(
         } else {
             (length / step as usize).clamp(2, 32)
         };
-        let max = if bridge && masks[first] & links != 0 && masks[first] != masks[end - 1] {
+        let max = if bridge
+            && !masks[first].intersect(links).is_empty()
+            && masks[first] != masks[end - 1]
+        {
             max.min([2, 3, 4, 8][trial / 4 % 4])
         } else {
             max
@@ -400,6 +408,18 @@ pub(super) fn grouped(
     let widest = runs.iter().map(|r| r.3 + gap).max().unwrap();
     let target =
         widest.max((f64::from(total).sqrt() * [0.66, 0.8, 1., 1.25, 1.6][rng.index(5)]) as i32);
+    // Give output-heavy factories a long edge. Each service column
+    // can then reach the boundary without crossing all the other banks.
+    let target = if problem.nets.len() > 128 && trial % 3 != 2 {
+        let ports = problem
+            .nets
+            .iter()
+            .filter(|net| net.supply > EPS || net.export > EPS)
+            .count() as i32;
+        target.max(ports * [1, 2, 1, 3][trial % 4])
+    } else {
+        target
+    };
     let mut skyline = vec![0; target as usize];
     let mut rects = vec![Rect::default(); n];
     let mut used: Vec<(Point, ContactMask)> = vec![];
@@ -407,7 +427,10 @@ pub(super) fn grouped(
     let mut height: i32 = 0;
     for (a, b, vertical, w, h) in runs {
         let mut best = None;
-        let mask = masks[a..b].iter().fold(0, |m, x| m | x);
+        let mask = masks[a..b]
+            .iter()
+            .copied()
+            .fold(ContactMask::default(), ContactMask::union);
         let span = w + gap;
         for x in 0..=target - span {
             if x > 0
@@ -424,7 +447,7 @@ pub(super) fn grouped(
             let p = Point(x + w / 2, y + h / 2);
             let distance: i32 = used
                 .iter()
-                .map(|&(prev, other)| p.dist(prev) * (other & mask).count_ones() as i32)
+                .map(|&(prev, other)| p.dist(prev) * other.intersect(mask).count() as i32)
                 .sum();
             let score = (height.max(y + h) * target + distance + 2 * y, y, x);
             if best.is_none_or(|v| score < v) {

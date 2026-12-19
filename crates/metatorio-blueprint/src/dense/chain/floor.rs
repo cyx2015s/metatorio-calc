@@ -24,8 +24,32 @@ use super::super::MAX_FLOOR_MACHINES;
 
 // Each bit represents a physical channel, not an ingredient category.
 // An external item may occupy multiple channels on a large machine.
-type ContactMask = u128;
-const MAX_CHANNELS: usize = ContactMask::BITS as usize;
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct ContactMask([u128; 2]);
+const MAX_CHANNELS: usize = 2 * u128::BITS as usize;
+
+impl ContactMask {
+    fn insert(&mut self, i: usize) {
+        let word = u128::BITS as usize;
+        self.0[i / word] |= 1u128 << (i % word);
+    }
+
+    fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    fn count(self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
+
+    fn intersect(self, rhs: Self) -> Self {
+        Self([self.0[0] & rhs.0[0], self.0[1] & rhs.0[1]])
+    }
+
+    fn union(self, rhs: Self) -> Self {
+        Self([self.0[0] | rhs.0[0], self.0[1] | rhs.0[1]])
+    }
+}
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Point(i32, i32);
@@ -796,7 +820,12 @@ pub(super) fn search(
         } else {
             placement::sample(&problem, rng, trial, expand)
         };
-        if shape.area() > bound.get() || shape.area() > 8000 {
+        let cap = if problem.nets.len() > 128 {
+            12_000
+        } else {
+            8000
+        };
+        if shape.area() > bound.get() || shape.area() > cap {
             unused += 1;
             continue;
         }
@@ -1091,7 +1120,10 @@ fn physical_channels_keep_the_top_bit_and_reject_an_extra_belt() {
     plan.branches.push(d.nodes[0].branch(0));
     let problem = Problem::new(&plan, &parts).unwrap();
     assert_eq!(problem.nets.len(), MAX_CHANNELS);
-    assert_eq!(placement::contact_masks(&problem), vec![ContactMask::MAX]);
+    assert_eq!(
+        placement::contact_masks(&problem),
+        vec![ContactMask([u128::MAX; 2])]
+    );
     plan.external_items[0].1 = parts.speed + 0.1;
     plan.branches[0].item_inputs[0].1 = parts.speed + 0.1;
     assert!(Problem::new(&plan, &parts).is_none());

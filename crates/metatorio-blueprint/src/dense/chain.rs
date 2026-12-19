@@ -31,8 +31,20 @@ mod towers;
 type Result<T> = std::result::Result<T, String>;
 const EPS: f64 = 1e-7;
 
+// Ports with no other consumers or producers need no transverse track.
+// Reserve their endpoints before assigning heights, then extend each
+// output to the actual factory boundary once the last bank is placed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Track {
+    Across,
+    NorthIn,
+    SouthOut,
+    Outlet(i32, i32),
+}
+
 #[derive(Clone)]
 struct Edge {
+    track: Track,
     y: i32,
     from: Option<i32>,
     imports: f64,
@@ -163,6 +175,7 @@ impl Links {
             let y = self.bottom;
             self.bottom += 2;
             Edge {
+                track: Track::Across,
                 y,
                 from: (import > 0.).then_some(0),
                 imports: import,
@@ -462,6 +475,11 @@ fn take(
     end: i32,
     key: &str,
 ) -> Result<()> {
+    if edge.track == Track::NorthIn {
+        edge.from = Some(x);
+        edge.inlet_x = Some(x);
+        return take_segment(g, s, edge, x, end, key, true);
+    }
     // Bring a remote import down from the north, stopping at the
     // first consumer. Leave two ordinary tiles for a freshness gate
     // and its downstream reader. Revert the entire probe on collision.
@@ -1101,7 +1119,12 @@ fn place(
         for (i, &(key, _, out)) in right.legs.iter().enumerate() {
             let col = x + w + 1 + i as i32;
             let edge = links.get(key, block.lane(key));
-            if out {
+            if out && edge.track == Track::SouthOut {
+                run(&mut a.grid, s, (col, top), bottom, South)?;
+                edge.track = Track::Outlet(col, bottom);
+                // An adjacent transverse fork may still need a tunnel mouth.
+                end = end.max(col + 1 + i32::from(clearance >= 2));
+            } else if out {
                 if edge.join.is_some() {
                     edge.from = Some(col);
                 } else {
@@ -1496,7 +1519,10 @@ fn layout(
                 a.terminal(&k, e.imports, false, width, e.y);
             }
         }
-        if e.exports.is_some() {
+        if let Track::Outlet(x, last) = e.track {
+            run(&mut a.grid, &s, (x, last + 1), height - 1, South)?;
+            a.connector(&k, e.exports.unwrap(), true, (x, height - 1), South);
+        } else if e.exports.is_some() {
             network::drain(&mut a, &s, &k, &e, width, network)?;
         } else if e.from.is_some() {
             return Err(format!("未用完 {k}"));
@@ -1766,7 +1792,7 @@ pub(super) fn search(
         .cold_start_loops
         .iter()
         .any(|c| c.seeds.is_empty() || !c.loop_items.is_empty())
-        && data.plan.branches.len() <= 64
+        && data.plan.branches.len() <= super::MAX_STEPS
     {
         let minimum = data.raw.iter().map(|b| b.machine_count).sum();
         return renewal::search(&data.plan, parts, minimum, &mut |r| {
@@ -1777,8 +1803,11 @@ pub(super) fn search(
             consider(result);
         });
     }
-    if data.plan.branches.len() > 64 {
-        return consider(Err("超过 64 道工序的拼接搜索预算".into()));
+    if data.plan.branches.len() > super::MAX_STEPS {
+        return consider(Err(format!(
+            "超过 {} 道工序的拼接搜索预算",
+            super::MAX_STEPS
+        )));
     }
     let outlets = data.plan.fluid_outlets();
     if let Some((name, _)) = data
@@ -1873,13 +1902,48 @@ pub(super) fn search(
     }
     let crowded =
         bound.get() == super::MAX_AREA && (skeleton.1.fit_beacons || data.plan.branches.len() > 1);
-    if crowded && let Some(alt) = perimeter::expand(&skeleton, parts) {
-        try_alternate(&alt, 1);
+    let expanded = crowded
+        .then(|| perimeter::expand(&skeleton, parts))
+        .flatten();
+    if let Some(alt) = &expanded {
+        try_alternate(alt, 1);
     }
     if reorder_inlets(&mut skeleton, parts) {
         try_alternate(&skeleton, 0);
         if crowded && let Some(alt) = perimeter::expand(&skeleton, parts) {
             try_alternate(&alt, 1);
+        }
+    }
+    // Reroute independent exports after the ordinary attempts. This
+    // preserves the earlier search path even if a port hits a site limit.
+    if skeleton.1.fit_beacons
+        || skeleton
+            .1
+            .edges
+            .values()
+            .filter(|e| e.exports.is_some())
+            .count()
+            < 2
+    {
+        return;
+    }
+    for source in expanded.iter().chain([&skeleton]) {
+        for inlets in [true, false] {
+            let Some(local) = network::at_boundary(source, parts, inlets) else {
+                continue;
+            };
+            let spacing = if local.0.iter().any(|b| b.perimeter) {
+                1..=4
+            } else {
+                0..=1
+            };
+            for pad in spacing {
+                let before = bound.get();
+                consider(layout(&data.plan, parts, pad, minimum, false, None, &local));
+                if bound.get() < before {
+                    break;
+                }
+            }
         }
     }
 }

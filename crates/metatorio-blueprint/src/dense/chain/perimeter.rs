@@ -215,8 +215,15 @@ pub(super) fn place(
     machine(a, b, parts, x, y, North)?;
     p.stamp(&mut a.grid, spec, (start, top), true)?;
     let (out, offset) = p.ports.iter().find(|(k, _)| k.output).ok_or("缺少出料口")?;
-    run(&mut a.grid, spec, (start + offset, bottom), exit - 1, East)?;
     let edge = links.get(out.item, block.lane(out.item));
+    if edge.track == Track::SouthOut {
+        let port = start + offset;
+        belt(&mut a.grid, spec, port, bottom, South)?;
+        edge.track = Track::Outlet(port, bottom);
+        record(a, b, x, y, y + b.footprint.1 - 1);
+        return Ok((exit + spacing.min(2), bottom));
+    }
+    run(&mut a.grid, spec, (start + offset, bottom), exit - 1, East)?;
     emit(&mut a.grid, spec, edge, exit, bottom)?;
     record(a, b, x, y, y + b.footprint.1 - 1);
     Ok((edge.from.unwrap() + 1, bottom))

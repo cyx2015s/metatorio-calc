@@ -1,0 +1,203 @@
+{
+  "platform_tile": "lab-dark-1", "enable_recipes": true, "belt": "transport-belt",
+  "pole": "small-electric-pole", "inserter": "inserter",
+  "auto_plan": {
+    "free_items": [
+      "advanced-circuit", "assembling-machine-2", "battery", "battery-mk2-equipment", "cannon-shell",
+      "carbon-fiber", "coal", "concrete", "copper-plate", "decider-combinator", "defender-capsule",
+      "electric-engine-unit", "electronic-circuit", "engine-unit", "explosive-cannon-shell", "explosives",
+      "flying-robot-frame", "inserter", "iron-plate", "laser-turret", "low-density-structure",
+      "personal-roboport-equipment", "piercing-rounds-magazine", "processing-unit", "rail",
+      "refined-concrete", "rocket", "space-platform-foundation", "speed-module", "steel-plate", "stone",
+      "stone-wall", "sulfur", "supercapacitor", "superconductor", "transport-belt", "uranium-235",
+      "uranium-238", "uranium-fuel-cell", "wood"
+    ],
+    "machine_preferences": ["assembling-machine-1"],
+    "demands": [
+      {
+        "id": "many16",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01
+        }
+      },
+      {
+        "id": "many26",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01
+        }
+      },
+      {
+        "id": "many32",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01
+        }
+      },
+      {
+        "id": "many33",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01,
+          "logistic-science-pack": 0.01
+        }
+      },
+      {
+        "id": "many40",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01,
+          "logistic-science-pack": 0.01, "modular-armor": 0.01, "night-vision-equipment": 0.01,
+          "productivity-module": 0.01, "quality-module": 0.01, "rail-chain-signal": 0.01,
+          "rail-signal": 0.01, "rail-support": 0.01
+        }
+      },
+      {
+        "id": "many48",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01,
+          "logistic-science-pack": 0.01, "modular-armor": 0.01, "night-vision-equipment": 0.01,
+          "productivity-module": 0.01, "quality-module": 0.01, "rail-chain-signal": 0.01,
+          "rail-signal": 0.01, "rail-support": 0.01, "selector-combinator": 0.01, "shotgun-shell": 0.01,
+          "storage-tank": 0.01, "toolbelt-equipment": 0.01, "underground-belt": 0.01,
+          "uranium-cannon-shell": 0.01, "uranium-rounds-magazine": 0.01, "asteroid-collector": 0.01
+        }
+      },
+      {
+        "id": "many56",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01,
+          "logistic-science-pack": 0.01, "modular-armor": 0.01, "night-vision-equipment": 0.01,
+          "productivity-module": 0.01, "quality-module": 0.01, "rail-chain-signal": 0.01,
+          "rail-signal": 0.01, "rail-support": 0.01, "selector-combinator": 0.01, "shotgun-shell": 0.01,
+          "storage-tank": 0.01, "toolbelt-equipment": 0.01, "underground-belt": 0.01,
+          "uranium-cannon-shell": 0.01, "uranium-rounds-magazine": 0.01, "asteroid-collector": 0.01,
+          "atomic-bomb": 0.01, "car": 0.01, "cargo-bay": 0.01, "cargo-landing-pad": 0.01,
+          "chemical-science-pack": 0.01, "crusher": 0.01, "discharge-defense-equipment": 0.01,
+          "exoskeleton-equipment": 0.01
+        }
+      },
+      {
+        "id": "many64",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "tree-seed": 0.01, "wooden-chest": 0.01, "accumulator": 0.01,
+          "assembling-machine-3": 0.01, "battery-equipment": 0.01, "battery-mk3-equipment": 0.01,
+          "belt-immunity-equipment": 0.01, "construction-robot": 0.01, "display-panel": 0.01,
+          "distractor-capsule": 0.01, "efficiency-module": 0.01, "energy-shield-equipment": 0.01,
+          "explosive-rocket": 0.01, "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01,
+          "heat-pipe": 0.01, "heavy-armor": 0.01, "land-mine": 0.01, "logistic-robot": 0.01,
+          "logistic-science-pack": 0.01, "modular-armor": 0.01, "night-vision-equipment": 0.01,
+          "productivity-module": 0.01, "quality-module": 0.01, "rail-chain-signal": 0.01,
+          "rail-signal": 0.01, "rail-support": 0.01, "selector-combinator": 0.01, "shotgun-shell": 0.01,
+          "storage-tank": 0.01, "toolbelt-equipment": 0.01, "underground-belt": 0.01,
+          "uranium-cannon-shell": 0.01, "uranium-rounds-magazine": 0.01, "asteroid-collector": 0.01,
+          "atomic-bomb": 0.01, "car": 0.01, "cargo-bay": 0.01, "cargo-landing-pad": 0.01,
+          "chemical-science-pack": 0.01, "crusher": 0.01, "discharge-defense-equipment": 0.01,
+          "exoskeleton-equipment": 0.01, "fast-inserter": 0.01, "fission-reactor-equipment": 0.01,
+          "gate": 0.01, "locomotive": 0.01, "personal-laser-defense-equipment": 0.01,
+          "personal-roboport-mk2-equipment": 0.01, "poison-capsule": 0.01, "power-armor": 0.01
+        }
+      },
+      {
+        "id": "many65",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "wooden-chest": 0.01, "accumulator": 0.01, "assembling-machine-3": 0.01,
+          "battery-equipment": 0.01, "battery-mk3-equipment": 0.01, "belt-immunity-equipment": 0.01,
+          "construction-robot": 0.01, "display-panel": 0.01, "distractor-capsule": 0.01,
+          "efficiency-module": 0.01, "energy-shield-equipment": 0.01, "explosive-rocket": 0.01,
+          "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01, "heat-pipe": 0.01, "heavy-armor": 0.01,
+          "land-mine": 0.01, "logistic-robot": 0.01, "logistic-science-pack": 0.01, "modular-armor": 0.01,
+          "night-vision-equipment": 0.01, "productivity-module": 0.01, "quality-module": 0.01,
+          "rail-chain-signal": 0.01, "rail-signal": 0.01, "rail-support": 0.01,
+          "selector-combinator": 0.01, "shotgun-shell": 0.01, "storage-tank": 0.01,
+          "toolbelt-equipment": 0.01, "underground-belt": 0.01, "uranium-cannon-shell": 0.01,
+          "uranium-rounds-magazine": 0.01, "asteroid-collector": 0.01, "atomic-bomb": 0.01, "car": 0.01,
+          "cargo-bay": 0.01, "cargo-landing-pad": 0.01, "chemical-science-pack": 0.01, "crusher": 0.01,
+          "discharge-defense-equipment": 0.01, "exoskeleton-equipment": 0.01, "fast-inserter": 0.01,
+          "fission-reactor-equipment": 0.01, "gate": 0.01, "locomotive": 0.01,
+          "personal-laser-defense-equipment": 0.01, "personal-roboport-mk2-equipment": 0.01,
+          "poison-capsule": 0.01, "power-armor": 0.01, "rail-ramp": 0.01, "slowdown-capsule": 0.01
+        }
+      },
+      {
+        "id": "many71",
+        "targets": {
+          "barrel": 0.01, "copper-cable": 0.01, "firearm-magazine": 0.01, "hazard-concrete": 0.01,
+          "iron-chest": 0.01, "iron-gear-wheel": 0.01, "iron-stick": 0.01, "landfill": 0.01,
+          "light-armor": 0.01, "pipe": 0.01, "refined-hazard-concrete": 0.01, "steel-chest": 0.01,
+          "stone-furnace": 0.01, "wooden-chest": 0.01, "accumulator": 0.01, "assembling-machine-3": 0.01,
+          "battery-equipment": 0.01, "battery-mk3-equipment": 0.01, "belt-immunity-equipment": 0.01,
+          "construction-robot": 0.01, "display-panel": 0.01, "distractor-capsule": 0.01,
+          "efficiency-module": 0.01, "energy-shield-equipment": 0.01, "explosive-rocket": 0.01,
+          "explosive-uranium-cannon-shell": 0.01, "grenade": 0.01, "heat-pipe": 0.01, "heavy-armor": 0.01,
+          "land-mine": 0.01, "logistic-robot": 0.01, "logistic-science-pack": 0.01, "modular-armor": 0.01,
+          "night-vision-equipment": 0.01, "productivity-module": 0.01, "quality-module": 0.01,
+          "rail-chain-signal": 0.01, "rail-signal": 0.01, "rail-support": 0.01,
+          "selector-combinator": 0.01, "shotgun-shell": 0.01, "storage-tank": 0.01,
+          "toolbelt-equipment": 0.01, "underground-belt": 0.01, "uranium-cannon-shell": 0.01,
+          "uranium-rounds-magazine": 0.01, "asteroid-collector": 0.01, "atomic-bomb": 0.01, "car": 0.01,
+          "cargo-bay": 0.01, "cargo-landing-pad": 0.01, "chemical-science-pack": 0.01, "crusher": 0.01,
+          "discharge-defense-equipment": 0.01, "exoskeleton-equipment": 0.01, "fast-inserter": 0.01,
+          "fission-reactor-equipment": 0.01, "gate": 0.01, "locomotive": 0.01,
+          "personal-laser-defense-equipment": 0.01, "personal-roboport-mk2-equipment": 0.01,
+          "poison-capsule": 0.01, "power-armor": 0.01, "rail-ramp": 0.01, "slowdown-capsule": 0.01,
+          "solar-panel": 0.01, "space-platform-starter-pack": 0.01, "speed-module-2": 0.01,
+          "splitter": 0.01, "thruster": 0.01, "utility-science-pack": 0.01
+        }
+      }
+    ],
+    "no_research_bonuses": true
+  }
+}

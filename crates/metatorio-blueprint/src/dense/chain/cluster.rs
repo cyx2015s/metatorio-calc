@@ -73,15 +73,15 @@ fn affinity(a: &BranchSpec, b: &BranchSpec, speed: f64) -> f64 {
 // Avoid merging endpoints of any path, including dependencies through
 // other recipes. Such a merge would introduce a cycle in the quotient.
 fn pair_drops(blocks: &mut Vec<Block>, links: &Links, speed: f64) {
-    if !blocks.iter().any(|b| secondary(b, links)) {
+    if blocks.len() > super::super::MAX_STEPS || !blocks.iter().any(|b| secondary(b, links)) {
         return;
     }
     let n = blocks.len();
-    let mut reachable = vec![0u64; n];
+    let mut reachable = vec![0u128; n];
     for i in (0..n).rev() {
         for j in i + 1..n {
             if affinity(&blocks[i].branch, &blocks[j].branch, speed) > 0. {
-                reachable[i] |= 1u64 << j | reachable[j];
+                reachable[i] |= 1u128 << j | reachable[j];
             }
         }
     }
@@ -99,7 +99,7 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, speed: f64) {
             .filter(|(_, b)| secondary(b, links))
         {
             let y = &b.branch;
-            if reachable[i] & (1u64 << j) != 0
+            if reachable[i] & (1u128 << j) != 0
                 || x.machine != y.machine
                 || x.footprint != y.footprint
                 || x.item_inputs[0].0 == y.item_inputs[0].0
@@ -139,10 +139,10 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, speed: f64) {
         }
     }
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut matched = 0u64;
+    let mut matched = 0u128;
     let mut removed = BTreeSet::new();
     for (_, i, j) in pairs {
-        let pair = (1u64 << i) | (1u64 << j);
+        let pair = (1u128 << i) | (1u128 << j);
         if matched & pair != 0 || !contract(&mut reachable, i, j) {
             continue;
         }
@@ -168,8 +168,8 @@ fn pair_drops(blocks: &mut Vec<Block>, links: &Links, speed: f64) {
 
 // Legality must be checked after every contraction. For example
 // A->B, C->D permits either A+D or B+C, but not both.
-fn contract(reachable: &mut [u64], a: usize, b: usize) -> bool {
-    let pair = (1u64 << a) | (1u64 << b);
+fn contract(reachable: &mut [u128], a: usize, b: usize) -> bool {
+    let pair = (1u128 << a) | (1u128 << b);
     let descendants = reachable[a] | reachable[b];
     if descendants & pair != 0 {
         return false;
@@ -493,7 +493,9 @@ mod tests {
 
     #[test]
     fn disjoint_pairs_can_share_drops_up_to_the_belt_limit() {
-        for n in 4..=6 {
+        // Include the top bit, and a plan split beyond the mask. The
+        // latter must retain the independent blocks without pairing.
+        for n in [4, 5, 6, 128, 129] {
             let mut links = Links::default();
             links.allocate("dust", 0, 0.);
             links.get("dust", 0).exports = Some(n as f64);
@@ -533,7 +535,7 @@ mod tests {
             for speed in [4., 15.] {
                 let mut grouped = blocks.clone();
                 pair_drops(&mut grouped, &links, speed);
-                let pairs = if speed == 4. { 0 } else { n / 2 };
+                let pairs = if speed == 4. || n > 128 { 0 } else { n / 2 };
                 assert_eq!(grouped.len(), n - pairs);
                 assert_eq!(grouped.iter().filter(|g| g.rows.len() == 2).count(), pairs);
                 assert_eq!(

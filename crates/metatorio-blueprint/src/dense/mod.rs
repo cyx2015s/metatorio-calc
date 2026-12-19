@@ -3,6 +3,8 @@
 const MAX_CELL: usize = 12;
 const MAX_AREA: i64 = 750_000;
 const MAX_FLOOR_MACHINES: usize = u128::BITS as usize;
+// Material groups track their consumers with one bit per production step.
+const MAX_STEPS: usize = u128::BITS as usize;
 pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 
 mod bins;
@@ -360,7 +362,7 @@ pub fn build_with_budget(
     // Bound search work on modded factories. Reaching a search limit is
     // never evidence that the original production problem is infeasible.
     if demand.is_some_and(|demand| {
-        demand.nodes.len() > 32
+        demand.nodes.len() > MAX_STEPS
             || demand.nodes.iter().any(|n| {
                 n.machine_count > 1024
                     || !(1..=64).contains(&n.footprint.0)

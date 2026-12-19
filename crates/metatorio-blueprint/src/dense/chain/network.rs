@@ -34,6 +34,11 @@ pub(super) fn bundle(
     links: &mut Links,
     parts: &Parts<'_>,
 ) -> Result<()> {
+    // A recipe split into several blocks can cross the step limit
+    // even when the original operation count still fits the mask.
+    if blocks.len() > super::super::MAX_STEPS {
+        return Err("延迟分拣的消费组数超出搜索预算".into());
+    }
     let mut groups = BTreeMap::<Vec<usize>, Vec<_>>::new();
     let speed = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
     for ((k, _), e) in &links.edges {
@@ -50,7 +55,7 @@ pub(super) fn bundle(
             .filter_map(|(i, b)| b.item_outputs.iter().any(|p| &p.0 == k).then_some(i))
             .collect();
         let mut load = 0.;
-        let mut customers = 0u64;
+        let mut customers = 0u128;
         for (i, block) in blocks.iter().enumerate() {
             let Some(rate) = local::collector_load(block, k) else {
                 load = speed;
@@ -58,7 +63,7 @@ pub(super) fn bundle(
             };
             load += rate;
             if block.branch.item_inputs.iter().any(|p| &p.0 == k) {
-                customers |= 1u64 << i;
+                customers |= 1u128 << i;
             }
         }
         if load > EPS && load < speed * 0.49 {
@@ -228,6 +233,61 @@ pub(super) fn span(blocks: &[Block], k: &str, edge: &Edge) -> (usize, usize) {
         }
     }
     (first, last)
+}
+
+/// Keep the transverse tracks for internal transfers, merges and
+/// shared supplies. A terminal reached by one independent arm bank
+/// can use its own service column all the way to the boundary.
+pub(super) fn at_boundary(
+    skeleton: &(Vec<Block>, Links),
+    parts: &Parts<'_>,
+    inlets: bool,
+) -> Option<(Vec<Block>, Links)> {
+    let (blocks, links) = skeleton;
+    if !links.paired.is_empty()
+        || links.edges.values().any(|e| e.alternate)
+        || blocks
+            .iter()
+            .any(|b| !b.channels.is_empty() || b.branch.beacon.is_some())
+    {
+        return None;
+    }
+    let mut produced = BTreeMap::new();
+    for block in blocks {
+        for (key, _) in &block.branch.item_outputs {
+            // Another producer, even of the same recipe, needs a merge.
+            produced
+                .entry(key)
+                .and_modify(|solo| *solo = false)
+                .or_insert(!block.branch.is_direct_drop);
+        }
+    }
+    let mut local = links.clone();
+    let mut edges: Vec<_> = local.edges.iter_mut().collect();
+    edges.sort_by_key(|(_, e)| e.y);
+    local.bottom = if inlets { 2 } else { 0 };
+    let speed = parts.speed / f64::from(parts.options.belt_stack_size.max(1));
+    for ((k, _), e) in edges {
+        if inlets
+            && e.imports > 0.
+            && e.taps == 1
+            && e.exports.is_none()
+            && !produced.contains_key(k)
+        {
+            e.track = Track::NorthIn;
+            e.y = 0;
+        } else if e.taps == 0
+            && e.imports == 0.
+            && e.exports.is_some_and(|r| r <= speed * 0.5 + EPS)
+            && produced.get(k) == Some(&true)
+        {
+            e.track = Track::SouthOut;
+        } else {
+            e.y = local.bottom;
+            local.bottom += 2;
+        }
+    }
+    (local.bottom < links.bottom).then(|| (blocks.clone(), local))
 }
 
 // Collapse a dedicated transfer between neighboring machines. A single

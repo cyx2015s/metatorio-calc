@@ -332,6 +332,54 @@ mod tests {
     }
 
     #[test]
+    fn independent_outputs_get_local_exits_without_stealing_recovered_inputs() {
+        use metatorio_blueprint::schema::Direction;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/blueprint-vanilla-many-targets-matrix.json");
+        let spec = matrix::Matrix::load(&path).unwrap();
+        let (store, ports) = load_store_and_ports();
+        let cfg = spec
+            .auto_plan
+            .as_ref()
+            .unwrap()
+            .scenarios(&store)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.slug == "many65")
+            .unwrap();
+        let mut rt = Runtime::from_document(build_doc(&cfg));
+        rt.install_context("demo".into(), store.clone());
+        let solve = solve_case(&mut rt, &cfg).unwrap();
+        let project = &rt.state.document.projects[0];
+        let game = metatorio_runtime::solve::make_game_state(&store, project);
+        let options = spec
+            .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
+            .unwrap();
+        let bp = crate::build_factory_blueprint(
+            &project.factories[0],
+            &solve.status,
+            &store,
+            &ports,
+            &game,
+            &options,
+        )
+        .unwrap();
+        let report = &bp.layout_report;
+        assert!(bp.verification.passed);
+        assert_eq!(bp.plan.target_outputs.len(), 65);
+        assert!(bp.plan.branches.len() > 64);
+        assert!(bp.plan.branches.iter().any(|b| b.is_direct_drop));
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, report, &options).is_minimal());
+        let south = report
+            .item_ports
+            .iter()
+            .filter(|p| p.output && p.side == Direction::South)
+            .count();
+        assert!(south > 32, "{south} southbound exits");
+        assert!(report.area() < 80_000, "{:?}", report.dimensions());
+    }
+
+    #[test]
     fn a_faster_export_cannot_drain_the_shared_cable_supply() {
         let spec = sample("vanilla");
         let (store, ports) = load_store_and_ports();

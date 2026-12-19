@@ -14,10 +14,10 @@ struct Run {
 
 fn groups(p: &Problem<'_>) -> (Vec<Run>, ContactMask) {
     let nets = placement::contact_masks(p);
-    let mut internal = 0;
+    let mut internal = ContactMask::default();
     for (i, net) in p.nets.iter().enumerate() {
         if !net.sources.is_empty() && !net.sinks.is_empty() {
-            internal |= 1 << i;
+            internal.insert(i);
         }
     }
     let mut runs: Vec<Run> = Vec::new();
@@ -46,14 +46,14 @@ fn walk(mut pool: Vec<Run>, internal: ContactMask, rng: &mut Random, t: usize) -
         return pool;
     }
     let mut out = Vec::with_capacity(pool.len());
-    let mut last = 0;
+    let mut last = ContactMask::default();
     while !pool.is_empty() {
         let best = pool
             .iter()
             .enumerate()
             .max_by_key(|(_, r)| {
-                let shared = last & r.nets;
-                ((shared & internal).count_ones(), shared.count_ones(), r.len)
+                let shared = last.intersect(r.nets);
+                (shared.intersect(internal).count(), shared.count(), r.len)
             })
             .unwrap()
             .0;
@@ -161,7 +161,7 @@ pub(super) fn explore(
         return;
     }
     let (runs, internal) = groups(p);
-    if internal == 0 || !(2..=20).contains(&runs.len()) {
+    if internal.is_empty() || !(2..=20).contains(&runs.len()) {
         return;
     }
 
