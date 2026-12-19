@@ -29,10 +29,11 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     });
     await page.goto(url);
     const panel = page.getByRole('region', {name: '外部输入', exact: true});
-    const freeEnergy = panel.getByRole('button', {name: '+ 免费电力与热量', exact: true});
+    const freeEnergy = panel.getByRole('button', {name: /免费电力与热量$/});
     const inputs = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].external_inputs);
     await freeEnergy.click();
     await waitFor(async () => await freeEnergy.isDisabled());
+    await panel.getByRole('button', { name: '已接入免费电力与热量', exact: true }).waitFor();
     assert.deepEqual((await inputs()).map(({id, flow, penalty}) => ({id, flow, penalty})), [
       {id: 300, flow: 'Electricity', penalty: 0}, {id: 301, flow: 'Heat', penalty: 0},
     ]);

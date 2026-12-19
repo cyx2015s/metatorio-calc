@@ -160,8 +160,12 @@
   }
 
   function move(event: MouseEvent) {
-    if (!enabled || !name || inLeaveBuffer || insideCard) return;
-    if (!hoverActive && openTimer == null) return;
+    if (!enabled || !name || insideCard) return;
+    // 换页、规划完成或滚动也会触发 mouseenter。等鼠标实际移动才展开详情。
+    if (inLeaveBuffer || (!hoverActive && openTimer == null)) {
+      enter(event);
+      return;
+    }
     pendingPos = { x: event.clientX, y: event.clientY };
     if (rafId == null) {
       rafId = requestAnimationFrame(() => {
@@ -224,7 +228,6 @@
   tabindex={!interactive && focusable && enabled ? 0 : undefined}
   onfocus={enter}
   onblur={leave}
-  onmouseenter={enter}
   onmousemove={move}
   onmouseleave={leave}
   onclick={onClick}

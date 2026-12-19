@@ -12,7 +12,7 @@
   import LocationPicker from './LocationPicker.svelte';
   import { flowSelectionInitial } from '$lib/mechanics/flow-selection';
   let {
-    scope, targets, expressions, selectFlow, onSuggest, onAddTarget, onAmount,
+    scope, targets, expressions, selectFlow, onSuggest, onAddTarget, onEditTarget, onAmount,
     targetsOpen = $bindable(true),
   }: {
     scope: MechanicScope;
@@ -20,6 +20,7 @@
     expressions: TargetExpression[];
     targetsOpen?: boolean;
     onAddTarget: () => void;
+    onEditTarget: (target: FlowTarget) => void;
     onAmount: (target: FlowTarget, amount: number) => Promise<boolean>;
     selectFlow: (request: MechanicFlowSelection & {initialName?:string;initialQuality?:string}) => void;
     onSuggest?: (flow: DualVar, location?: Location) => void;
@@ -46,10 +47,6 @@
   }
   function setTarget(target:FlowTarget, flow:DualVar, location=target.location) {
     return writer()({target:{'set-flow':{target:target.id,flow}}},{'set-target-flow':{target:target.id,flow:{location:location ?? runtime.universeAddLocation,flow}}});
-  }
-  function editTarget(target:FlowTarget) {
-    const send=writer(), location=target.location ?? runtime.universeAddLocation;
-    choose('更改目标流',target.flow,flow => send({target:{'set-flow':{target:target.id,flow}}},{'set-target-flow':{target:target.id,flow:{location,flow}}}));
   }
   function editTerm(expression:number, term:TargetExpression['terms'][number], next?:DualVar, location=term.location) {
     const send=writer(), loc=location ?? runtime.universeAddLocation;
@@ -81,7 +78,7 @@
       {#each rows as target (target.id)}
         <div class="row-item target-row">
           {#if target.location}<LocationPicker value={target.location} label="目标地点" onChange={location=>setTarget(target,target.flow,location)} />{/if}
-          <FlowRef flow={target.flow} title="左键更改流 · 右键查看建议" grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>editTarget(target)} onContextMenu={()=>onSuggest?.(target.flow,target.location)} />
+          <FlowRef flow={target.flow} title="左键更改流 · 右键查看建议" grow showQualifiers={false} showBadge={!(typeof target.flow==='object' && 'Fluid' in target.flow)} size={26} onClick={()=>onEditTarget(target)} onContextMenu={()=>onSuggest?.(target.flow,target.location)} />
           <FlowRangeEditor flow={target.flow} onChange={flow=>setTarget(target,flow)} />
           <span class="target-value">
             <TargetAmount {target} {onAmount} />

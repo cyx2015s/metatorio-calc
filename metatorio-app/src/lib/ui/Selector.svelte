@@ -8,7 +8,7 @@
   // - 目录模式（flowMode=false）：复刻原始实现——大组分 tab、小组换行，
   //   筛选/分组/排序全部前端本地（索引由后端一次性下发并缓存），悬停显示卡片。
   // - 流模式（flowMode=true）：选择 DualVar 流（物品/流体/实体走目录，
-  //   电/热/火箭运力直接添加，自定义/污染输入名称）。
+  //   电/热/火箭运力直接添加）。
   //
   // 新增流时沿用品质栏的当前选择，点击即添加。编辑已有条目时保留确认步骤。
   import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -110,7 +110,6 @@
     { id: "heat", label: "热" },
     { id: "rocket-slot", label: "火箭·堆叠" },
     { id: "rocket-weight", label: "火箭·重量" },
-    { id: "custom", label: "自定义" },
   ] as const;
   type FlowTab = (typeof flowTabs)[number]["id"];
 
@@ -126,8 +125,6 @@
   let flowTab = $state<FlowTab>(
     untrack(() => (flowTabs.some((tab) => tab.id === initialTab) ? initialTab : "item") as FlowTab),
   );
-  let customVariant = $state<"Pollution" | "Custom">("Custom");
-  let customName = $state("");
   let quality = $state(untrack(() => initialQuality || "normal"));
   /** 用户是否主动点过品质 chips（区别于默认 normal）——点过再点条目即自动确认。 */
   let qualityPicked = $state(false);
@@ -235,7 +232,6 @@
       : null,
   );
   let isDirect = $derived(flowMode && flowTab in directFlows);
-  let isCustom = $derived(flowMode && flowTab === "custom");
   // 品质适用的场景：目录模式且 kind 支持品质；流模式下 item/entity 页签。
   let qualityApplies = $derived(
     (flowMode
@@ -413,15 +409,6 @@
   function commitDirect(flow: string) {
     if (!onSelectFlow) return;
     onSelectFlow(flow as DualVar);
-    onClose();
-  }
-
-  function commitCustom() {
-    const name = customName.trim();
-    if (!name || !onSelectFlow) return;
-    onSelectFlow(
-      customVariant === "Pollution" ? { Pollution: { name } } : { Custom: { name } },
-    );
     onClose();
   }
 
@@ -620,8 +607,6 @@
       if (isDirect) {
         const flow = directFlows[flowTab]!;
         commitDirect(flow);
-      } else if (isCustom) {
-        commitCustom();
       } else if (selected) {
         confirm();
       } else if ((quickAdd || !hasQuality) && visible.length > 0) {
@@ -636,8 +621,7 @@
       !typing &&
       !(target instanceof HTMLButtonElement) &&
       selected &&
-      !isDirect &&
-      !isCustom
+      !isDirect
     ) {
       event.stopPropagation();
       confirm();
@@ -694,7 +678,7 @@
       </div>
     {/if}
 
-    {#if !isDirect && !isCustom}
+    {#if !isDirect}
       <input
         bind:this={searchBox}
         bind:value={query}
@@ -761,15 +745,6 @@
           </div>
           <button class="btn primary" onclick={() => commitDirect(flow)}>添加</button>
         </div>
-      {:else if isCustom}
-        <div class="custom-panel">
-          <select bind:value={customVariant} title="选择自定义流类型" aria-label="自定义流类型">
-            <option value="Custom">自定义</option>
-            <option value="Pollution">污染</option>
-          </select>
-          <input bind:value={customName} placeholder="流名称" title="自定义流名称" aria-label="自定义流名称" spellcheck="false" />
-          <button class="btn primary" onclick={commitCustom} disabled={!customName.trim()}>添加</button>
-        </div>
       {:else if visible.length === 0}
         <div class="empty">
           {loading
@@ -790,7 +765,6 @@
               data-kbd-active={isKbdActive ? "true" : undefined}
               onclick={() => toggleSelect(entry.name)}
               ondblclick={() => commitFast(entry.name)}
-              onmouseenter={(event) => showHover(event, entry)}
               onmousemove={(event) => showHover(event, entry)}
               onmouseleave={leaveHover}
             >
@@ -835,7 +809,6 @@
                   aria-label={labelOf(entry)}
                   onclick={() => toggleSelect(entry.name)}
                   ondblclick={() => commitFast(entry.name)}
-                  onmouseenter={(event) => showHover(event, entry)}
                   onmousemove={(event) => showHover(event, entry)}
                   onmouseleave={leaveHover}
                 >
@@ -1256,8 +1229,7 @@
     text-align: center;
   }
 
-  .direct-panel,
-  .custom-panel {
+  .direct-panel {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -1277,31 +1249,6 @@
   .direct-copy small {
     color: var(--muted);
     font-size: 12px;
-  }
-
-  .custom-panel {
-    display: grid;
-    grid-template-columns: 120px 1fr auto;
-    gap: 6px;
-  }
-
-  .custom-panel select,
-  .custom-panel input {
-    min-height: 32px;
-    padding: 0 8px;
-    color: var(--text);
-    background: var(--panel);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-size: 11.5px;
-    transition: border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
-  }
-
-  .custom-panel select:focus,
-  .custom-panel input:focus {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 1px var(--accent);
   }
 
   .modal-foot {
@@ -1335,14 +1282,13 @@
     .backdrop { padding: 8px; }
     .modal { max-height: calc(100vh - 16px); padding: 10px; }
     .modal-head, .quality-row { margin-bottom: 6px; padding-bottom: 5px; }
-    .group-tabs { max-height: 50px; padding-block: 4px; }
+    .group-tabs { max-height: 80px; padding-block: 4px; }
+    .gtab { gap: 4px; padding: 2px 6px 2px 3px; }
+    .gtab :global(.icon) { max-width: 24px; max-height: 24px; }
     .kind-tabs { gap: 1px; }
     .tab { min-height: 26px; padding-inline: 5px; }
   }
   @media (max-width: 640px) {
-    .custom-panel {
-      grid-template-columns: 1fr;
-    }
     .foot-hint {
       display: none;
     }

@@ -9,6 +9,16 @@ export const DEFAULT_MECHANIC_VIEW: MechanicViewMode = 'list';
 export type MechanicSolutionMap = ReadonlyMap<number, {amount: number; cost: number}>;
 export type FlowTraceMode = 'producers' | 'consumers' | 'network' | 'suggest';
 export type FlowTraceHandler = (flow: DualVar, mode: FlowTraceMode, location?: Location) => void;
+
+export function flowTraceActions(trace: FlowTraceHandler, flow: DualVar, location?: Location) {
+  return [
+    { label: '筛选产出机制', run: () => trace(flow, 'producers', location) },
+    { label: '筛选消耗机制', run: () => trace(flow, 'consumers', location) },
+    { label: '在网络中定位', run: () => trace(flow, 'network', location) },
+    { label: '查看建议', run: () => trace(flow, 'suggest', location) },
+  ];
+}
+
 export interface MechanicFocusRequest {
   mechanicId?: number;
   flow?: DualVar;

@@ -13,10 +13,12 @@
 
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { mechanicKindLabels } from "$lib/mechanics/presentation";
   import { locationKey } from "$lib/mechanics/located";
   import type { MechanicEntry } from "$lib/runtime/types";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
+  import LocationIcon from "./LocationIcon.svelte";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
 
   let {
@@ -29,11 +31,41 @@
 
   const suggestionsBackdrop = createBackdropClose(() => (suggestions = null));
 
+  let query = $state("");
+  const searchable = $derived((suggestions?.items.length ?? 0) > 10);
+  const matches = $derived.by(() => {
+    const items = suggestions?.items ?? [];
+    const text = query.trim().toLowerCase();
+    if (!text) return items;
+    return items.filter(({kind, name}) =>
+      name.toLowerCase().includes(text) || suggestionName(kind, name).toLowerCase().includes(text));
+  });
+
+  function focusDialog(node: HTMLElement) {
+    const previous = document.activeElement;
+    node.querySelector("button")?.focus({preventScroll: true});
+    function wrapTab(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+      const controls = node.querySelectorAll<HTMLElement>('button:enabled, input:enabled, [tabindex="0"]');
+      const first = controls[0], last = controls[controls.length - 1];
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+    node.addEventListener("keydown", wrapTab);
+    return { destroy() {
+      node.removeEventListener("keydown", wrapTab);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll: true});
+    }};
+  }
+
   let addedKeys = $state<Set<string>>(new Set());
   let pendingKeys = $state<Set<string>>(new Set());
 
   $effect(() => {
     if (!suggestions || suggestions.loading) {
+      query = "";
       addedKeys = new Set();
       pendingKeys = new Set();
     }
@@ -91,83 +123,82 @@
   }
 
   function suggestionKindLabel(kind: string): string {
-    return (
-      {
-        recipe: "配方",
-        resource: "矿点",
-        "item-fuel": "燃料",
-        "virtual-science": "虚拟科研",
-        generator: "发电机",
-      }[kind] ?? kind
-    );
+    return kind === "resource" ? "矿点" : mechanicKindLabels[kind] ?? kind;
   }
 
   function suggestionIcon(kind: string): { type: string; detailKind: string } {
     if (kind === "recipe") return { type: "recipe", detailKind: "recipe" };
     if (kind === "resource") return { type: "entity", detailKind: "resource" };
     if (kind === "item-fuel" || kind === "virtual-science") return { type: "item", detailKind: "item" };
-    return { type: "entity", detailKind: "generator" };
+    return { type: "entity", detailKind: kind };
   }
 
   function suggestionName(kind: string, name: string): string {
-    const localizeKind =
-      kind === "recipe" ? "recipe" : kind === "resource" ? "resource" : kind === "item-fuel" || kind === "virtual-science" ? "item" : "generator";
-    return runtime.localizedName(localizeKind, name);
+    return runtime.localizedName(suggestionIcon(kind).detailKind, name);
   }
 </script>
 
 {#if suggestions}
   <div class="backdrop low" role="button" tabindex="0" {...suggestionsBackdrop}>
-    <div class="prefs-modal">
-      <div class="mini-title">建议：<FlowRef flow={suggestions.flow} /></div>
-      {#if suggestions.loading}
-        <span class="muted">生成中…</span>
-      {:else if suggestions.items.length === 0}
-        <span class="muted">没有找到与该流相关的候选机制</span>
-      {:else}
-        {@const sections = [
-          { title: "产出该流", items: suggestions.items.filter((s) => s.role !== "consumer") },
-          { title: "消耗该流", items: suggestions.items.filter((s) => s.role === "consumer") },
-        ]}
-        {#each sections as section (section.title)}
-          {#if section.items.length > 0}
-            <div class="prefs-title">{section.title}</div>
-            <div class="prefs-list">
-              {#each section.items as candidate (candidate.kind + candidate.name)}
-                {@const icon = suggestionIcon(candidate.kind)}
-                {@const key = candidateKey(candidate)}
-                {@const added = addedKeys.has(key)}
-                {@const pending = pendingKeys.has(key)}
-                {@const existed = !added && isExisting(candidate)}
-                <div class="prefs-item">
-                  <HoverIcon
-                    type={icon.type}
-                    name={candidate.name}
-                    size={22}
-                    detailKind={icon.detailKind}
-                  />
-                  <span class="prefs-name" title={candidate.name}>
-                    {suggestionName(candidate.kind, candidate.name)}
-                    <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
-                  </span>
-                  {#if existed}
-                    <span class="chip muted" title="当前工厂中已存在该机制">已存在</span>
-                  {/if}
-                  <button
-                    class="btn"
-                    class:on={added}
-                    disabled={added || pending}
-                    title={added ? "已添加到当前工厂" : "添加该机制"}
-                    onclick={() => addCandidate(candidate)}
-                  >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        {/each}
+    <div class="prefs-modal" class:searchable role="dialog" aria-modal="true" aria-label="供需建议" use:focusDialog>
+      <div class="mini-title">
+        供需建议
+        {#if suggestions.location}<LocationIcon location={suggestions.location} size={22} />{/if}
+        <FlowRef flow={suggestions.flow} grow nested />
+        <button class="btn ghost" onclick={() => (suggestions = null)}>关闭</button>
+      </div>
+      {#if searchable}
+        <input class="search" type="search" bind:value={query} placeholder="搜索名称或内部 ID" aria-label="搜索建议" />
       {/if}
-      <div class="mini-actions">
-        <button class="btn primary" onclick={() => (suggestions = null)}>关闭</button>
+      <div class="suggestion-list">
+        {#if suggestions.loading}
+          <span class="muted">生成中…</span>
+        {:else if suggestions.items.length === 0}
+          <span class="muted">没有找到与该流相关的候选机制</span>
+        {:else if !matches.length}
+          <span class="muted">没有匹配的机制</span>
+        {:else}
+          {@const sections = [
+            { title: "产出该流", items: matches.filter((s) => s.role !== "consumer") },
+            { title: "消耗该流", items: matches.filter((s) => s.role === "consumer") },
+          ]}
+          {#each sections as section (section.title)}
+            {#if section.items.length > 0}
+              <div class="prefs-title">{section.title}</div>
+              <div class="prefs-list">
+                {#each section.items as candidate (candidate.kind + candidate.name)}
+                  {@const icon = suggestionIcon(candidate.kind)}
+                  {@const key = candidateKey(candidate)}
+                  {@const added = addedKeys.has(key)}
+                  {@const pending = pendingKeys.has(key)}
+                  {@const existed = !added && isExisting(candidate)}
+                  <div class="prefs-item">
+                    <HoverIcon
+                      type={icon.type}
+                      name={candidate.name}
+                      size={22}
+                      detailKind={icon.detailKind}
+                    />
+                    <span class="prefs-name" title={candidate.name}>
+                      {suggestionName(candidate.kind, candidate.name)}
+                      <span class="muted">（{suggestionKindLabel(candidate.kind)}）</span>
+                    </span>
+                    {#if existed}
+                      <span class="chip muted" title="当前工厂中已存在该机制">已存在</span>
+                    {/if}
+                    <button
+                      class="btn"
+                      class:on={added}
+                      disabled={added || pending}
+                      title={added ? "已添加到当前工厂" : "添加该机制"}
+                      onclick={() => addCandidate(candidate)}
+                    >{pending ? "添加中…" : added ? "✓ 已添加" : "添加"}</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          {/each}
+        {/if}
       </div>
     </div>
   </div>
@@ -192,16 +223,19 @@
   .prefs-modal {
     width: min(460px, 100%);
     max-height: min(720px, calc(100vh - 48px));
-    display: grid;
-    gap: 14px;
-    padding: 18px;
-    overflow-y: auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px;
+    overflow: hidden;
     background: var(--panel);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);
     box-shadow: var(--shadow-strong);
   }
 
+  .prefs-modal.searchable { height: min(640px, calc(100dvh - 48px)); }
   .mini-title {
     display: flex;
     align-items: center;
@@ -213,19 +247,27 @@
     letter-spacing: 0.02em;
   }
 
-  .mini-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 6px;
-    padding-top: 12px;
-    margin-top: 2px;
-    border-top: 1px solid var(--line);
+  .mini-title .btn { flex: none; }
+  .search {
+    flex: none;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    background: var(--input-bg);
+    font: inherit;
+  }
+  .suggestion-list {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .prefs-title {
-    margin: 6px 0 2px;
-    color: var(--faint);
-    font-size: 9px;
+    margin: 4px 0;
+    color: var(--muted);
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;

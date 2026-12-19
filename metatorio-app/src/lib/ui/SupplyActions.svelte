@@ -16,8 +16,11 @@
       title={inputs.hasFreeEnergy ? "电力和热量已配置为零成本外部输入" : "跳过发电与供热，将这两项外部输入设为无限、零成本"}
       onclick={inputs.addFreeEnergy}
     >
-      {#if inputs.hasFreeEnergy}<span aria-hidden="true">✓</span>{/if}
-      {compact ? (inputs.hasFreeEnergy ? "已接入免费能源" : "接入免费电力与热量") : "+ 免费电力与热量"}
+      {#if inputs.hasFreeEnergy}
+        <span aria-hidden="true">✓</span>{compact ? "已接入免费能源" : "已接入免费电力与热量"}
+      {:else}
+        {compact ? "接入免费电力与热量" : "+ 免费电力与热量"}
+      {/if}
     </button>
     {#if runtime.selectedUniverse && !compact}
       <LocationPicker value={runtime.universeAddLocation} label="外部输入默认地点" onChange={location => runtime.universeAddLocation = location} />

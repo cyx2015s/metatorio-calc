@@ -80,13 +80,23 @@
     {/each}
     <SecondaryMenu title={`${primaryLabel} · 完整流量`} onOpenChange={(open) => flowsOpen = open}>
       {#snippet trigger(toggle, open)}<button class="all-flows" title="查看完整输入输出及流名称" aria-label="查看完整输入输出及流名称" onclick={toggle} aria-expanded={open} aria-haspopup="dialog">详情</button>{/snippet}
-      <div class="full-flow-list">
-        <p>{solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
-        {#each [{ label: "输入", items: inputs }, { label: "输出", items: outputs }] as lane}
-          <h4>{lane.label}（{lane.items.length}）</h4>
-          {#each lane.items as item (item.key)}{#if entry.transport && item.location}<LocationIcon location={item.location} size={18} />{/if}<FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null} showName location={item.location ?? entry.location} {onTraceFlow} />{/each}
-        {/each}
-      </div>
+      {#snippet children(close)}
+        <div class="full-flow-list">
+          <p>{solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
+          {#each [{ label: "输入", items: inputs }, { label: "输出", items: outputs }] as lane}
+            <h4>{lane.label}（{lane.items.length}）</h4>
+            {#each lane.items as item (item.key)}
+              {#if entry.transport && item.location}<LocationIcon location={item.location} size={18} />{/if}
+              <FlowChip flow={item.flow} amount={item.amount} {scale} solved={solution !== null}
+                showName location={item.location ?? entry.location}
+                onTraceFlow={onTraceFlow && ((flow, mode, location) => {
+                  close();
+                  onTraceFlow(flow, mode, location);
+                })} />
+            {/each}
+          {/each}
+        </div>
+      {/snippet}
     </SecondaryMenu>
   </div>
 </article>
@@ -180,8 +190,11 @@
   }
   @container line-list (max-width: 520px) {
     .mech-card { grid-template-columns: minmax(220px, 46%) minmax(0, 1fr); }
+    .lane-label { min-width: 32px; padding-inline: 3px; }
     .lane-label small { display: none; }
     .flow-lanes { padding-left: 4px; }
+    .flow-lane, .flow-strip { gap: 3px; }
+    .flow-strip :global(.flow-chip) { gap: 3px; padding-inline: 2px 4px; }
   }
   @container line-list (max-width: 425px) {
     .mech-card { grid-template-columns: minmax(0, 1fr); grid-template-rows: 84px minmax(0, 1fr); }

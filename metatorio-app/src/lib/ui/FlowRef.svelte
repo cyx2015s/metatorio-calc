@@ -35,6 +35,10 @@
   .flow-ref { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow: hidden; vertical-align: middle; }
   .grow { flex: 1 1 88px; min-width: 0; }
   .flow-symbol { position: relative; display: inline-flex; flex: 0 0 auto; }
+  /* 电力、热量和燃料等内置图标是深色剪影，深色主题下给它们单独的浅底。 */
+  :global(:root:not([data-theme="light"])) .flow-symbol :global(.icon[src^="/icons/"][src$=".png"]) {
+    background: var(--faint);
+  }
   .flow-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .flow-name :global(.rich-text) { white-space: nowrap; overflow-wrap: normal; }
   .qualifiers { flex: 0 0 auto; color: var(--muted); font-size: 10px; white-space: nowrap; }

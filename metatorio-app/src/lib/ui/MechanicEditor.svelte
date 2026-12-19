@@ -9,6 +9,7 @@
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
   import SecondaryMenu from "./SecondaryMenu.svelte";
+  import QuickMenu from "./QuickMenu.svelte";
   import { groupModules } from "./mechanic-layout";
   import ModuleEditor from "./ModuleEditor.svelte";
   import { mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
@@ -164,7 +165,16 @@
     return fuel.temperature == null ? "" : String(fuel.temperature);
   }
 
-  let menus = $state({ modules: false, settings: false });
+  function moreActions() {
+    const reveal = onRevealInNetwork;
+    return [
+      ...(reveal ? [{ label: "在网络定位", run: () => reveal(entry.id) }] : []),
+      { label: "克隆机制", run: onClone },
+      { label: "移除机制", run: onRemove, danger: true },
+    ];
+  }
+
+  let menus = $state({ modules: false, settings: false, actions: false });
   $effect(() => { onInteractionChange?.(Object.values(menus).some(Boolean)); });
   let moduleGroups = $derived(groupModules(entry.mechanic.module_config?.modules ?? []));
   let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
@@ -435,13 +445,11 @@
         </span>
       {:else}<span class="unsolved">未求解 · 单位流量</span>{/if}
       <div class="actions">
-        {#if onRevealInNetwork}
-          <button class="icon-btn" title="在网络定位" aria-label="在网络定位" onclick={() => onRevealInNetwork?.(entry.id)}>定位</button>
-        {/if}
-        <button class="icon-btn enabled" class:on={entry.enabled} role="switch" aria-checked={entry.enabled}
-          aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>{entry.enabled ? "停用" : "启用"}</button>
-        <button class="icon-btn" title="克隆机制" aria-label="克隆机制" onclick={onClone}>克隆</button>
-        <button class="icon-btn danger" title="移除机制" aria-label="移除机制" onclick={onRemove}>移除</button>
+        <button type="button" class="enabled" role="switch" aria-checked={entry.enabled}
+          aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>
+          <span></span>
+        </button>
+        <QuickMenu label={`更多机制操作 · ${primaryLabel || kindText}`} actions={moreActions} onOpenChange={(open) => menus.actions = open} />
       </div>
     </div>
   </div>
@@ -486,13 +494,37 @@
     white-space: nowrap;
   }
   .actions { display: flex; align-items: center; flex: 0 0 auto; gap: 1px; margin-left: auto; }
-  .actions .icon-btn { width: auto; min-width: 34px; padding: 0 4px; height: 26px; font-size: 11.5px; }
-  .enabled:not(.on) { color: var(--accent); }
+  .enabled {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    cursor: pointer;
+  }
+  .enabled:hover { background: var(--accent-dim); }
+  .enabled span {
+    display: flex;
+    align-items: center;
+    width: 26px;
+    height: 14px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--muted);
+  }
+  .enabled span::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--panel);
+  }
+  .enabled[aria-checked="true"] span { background: var(--accent); justify-content: flex-end; }
   @container editor (max-width: 295px) {
     .cost { display: none; }
-  }
-  @container editor (max-width: 225px) {
-    .actions .icon-btn { min-width: 30px; padding: 0 2px; }
   }
   .amount {
     flex: 1 1 auto;

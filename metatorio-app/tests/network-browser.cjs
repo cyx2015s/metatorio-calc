@@ -383,7 +383,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     // Cross-view reveal: network -> list -> network preserves target focus without leaving stale highlight.
     await graph.getByRole('button', {name: '在列表中定位', exact: true}).click();
     await waitFor(async () => await page.locator('[data-mechanic-row="2"].highlighted').count() === 1);
-    await page.locator('[data-mechanic-id="2"] [aria-label="在网络定位"]').click();
+    await page.locator('[data-mechanic-id="2"]').getByRole('button', {name: /^更多机制操作/}).click();
+    await page.getByRole('menuitem', {name: '在网络定位'}).click();
     await ready();
     await waitFor(async () => await graph.locator('.network-details [data-mechanic-editor="2"]').count() === 1);
     await page.getByRole('button', {name: '列表', exact: true}).click();

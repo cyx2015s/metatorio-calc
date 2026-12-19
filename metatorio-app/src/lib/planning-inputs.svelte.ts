@@ -1,5 +1,6 @@
 import { createExternalInputShortcuts, FREE_ENERGY_FLOWS } from "./external-input-shortcuts";
 import type { MechanicFlowSelection } from "./mechanics/actions";
+import { flowSelectionInitial } from "./mechanics/flow-selection";
 import { locationKey } from "./mechanics/located";
 import type { MechanicScope } from "./runtime/mechanic-commands";
 import { runtime } from "./runtime/store.svelte";
@@ -41,6 +42,19 @@ export function createPlanningInputs(scope: MechanicScope, selectFlow: FlowPicke
         if (!saved) return;
         const added = current()?.targets.find((t) => !before.has(t.id));
         if (added) onAdded(added.id);
+      },
+    });
+  }
+
+  function editTarget(target: FlowTarget) {
+    const location = target.location ?? runtime.universeAddLocation;
+    selectFlow({
+      title: "更改目标流",
+      ...flowSelectionInitial(target.flow),
+      onSelectFlow: (flow) => {
+        void save(universe
+          ? runtime.dispatchUniverse(project, factory, { "set-target-flow": { target: target.id, flow: { location, flow } } })
+          : send({ target: { "set-flow": { target: target.id, flow } } }));
       },
     });
   }
@@ -93,7 +107,7 @@ export function createPlanningInputs(scope: MechanicScope, selectFlow: FlowPicke
   }
 
   return {
-    addTarget, setAmount, addInput, addFreeEnergy,
+    addTarget, editTarget, setAmount, addInput, addFreeEnergy,
     get addingEnergy() { return addingEnergy; },
     get hasFreeEnergy() {
       const inputs = energyInputs();

@@ -18,6 +18,7 @@
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
   import Selector from "$lib/ui/Selector.svelte";
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
+  import { isEmptyPlan } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
@@ -132,6 +133,8 @@
   let savedBeforeFullCanvas = $state<{ left: boolean; right: boolean } | null>(null);
   let resizing = $state<"left" | "right" | null>(null);
   let workspaceEl = $state<HTMLElement | null>(null);
+  let resultsRail = $state<HTMLElement>();
+  let resetResultsScroll = $state(true);
   let dragStartX = 0;
   let dragStartWidth = 0;
 
@@ -313,6 +316,7 @@
     if (!saved || inputs !== planningInputs || !canPlan) return;
     if (guiding) setGuide(false);
     pane = "line";
+    resetResultsScroll = true;
     if (universe) await autoPlanUniverse();
     else await runtime.autoPlan().catch(() => {});
   }
@@ -357,16 +361,32 @@
     const failure = universe
       ? (runtime.universeSolve?.status.status === "not-solved" ? runtime.universeSolve.status : null)
       : (solve && "not-solved" in solve.status ? solve.status["not-solved"] : null);
-    // 空工厂也会自动试算。初始缺配置可以引导下一步，严格消耗等诊断仍需完整展示。
-    if (!failure?.no_consumer.length) {
-      if (!hasGoals && (!failure || /没有目标物品|没有可用的配方/.test(failure.description))) return "empty";
-      if (hasGoals && !solved && !mechanics.length && (
-        !failure || failure.no_provider.length || failure.description === "没有可用的配方"
-      )) return "ready";
+    if (!hasGoals && (!failure || /没有目标物品|没有可用的配方/.test(failure.description))) return "empty";
+    if (hasGoals && !solved && !mechanics.length) {
+      // 空工厂也会试算。还没有任何工序时，矿藏和外部输入自然都没有消耗方。
+      // 只引导预期的初始不可达，保留严格消耗冲突、求解器错误和显式规划失败。
+      if (!failure || failure.description === "没有可用的配方") return "ready";
+      const unusedInputs = !factory?.strict_sink && !failure.no_provider.length;
+      if (failure.description.startsWith("无可行解（目标不可达）") &&
+          (!failure.no_consumer.length || unusedInputs)) return "ready";
     }
     if (solveBusy) return "working";
     if (failure) return "failed";
     return solved ? "solved" : "idle";
+  });
+
+  // 规划写入和写入后的复算是两步。保留复算诊断，避免把已有机制误读为可行方案。
+  const solveDiagnostic = $derived(universe ? runtime.universeSolveDiagnostic : runtime.solveDiagnostic);
+  const planHint = $derived.by(() => {
+    if (solvePhase !== "failed") return null;
+    if (solveError) {
+      if (solveDiagnostic?.message !== solveError || !isEmptyPlan(solveDiagnostic)) return null;
+      return targets.some(({ flow }) => typeof flow === "object" && "Custom" in flow)
+        ? "自定义流缺少可用的生产方式。若要生产游戏中的物品，请更换目标。"
+        : "没有可用的生产方案。请检查目标品质、可用配方和外部输入。";
+    }
+    const used = (universe ? runtime.universeSolve : solve)?.report?.candidates_used;
+    return used ? "自动规划已写入 " + used + " 条机制，复算未通过。请检查目标和外部输入。" : null;
   });
 
   // ── 项目未保存 revision 追踪 ────────────────────────────────────
@@ -588,6 +608,7 @@
     const nextTag = `${runtime.selectedProjectId ?? 0}:${runtime.selectedUniverseId ?? 0}:${runtime.selectedFactoryId ?? 0}`;
     if (nextTag !== lastScopeTag) {
       lastScopeTag = nextTag;
+      resetResultsScroll = true;
       if (!guiding) pane = "line";
       universeLocationFilter = null;
       activeClusterZone = null;
@@ -597,6 +618,14 @@
   $effect(() => {
     if (!solved || universe) {
       activeClusterZone = null;
+    }
+  });
+
+  // 紧凑布局会隐藏整个结果栏，等重新显示后再复位。仅切换面板时保留阅读位置。
+  $effect(() => {
+    if (resetResultsScroll && !hideRight && resultsRail) {
+      resultsRail.scrollTop = 0;
+      resetResultsScroll = false;
     }
   });
 
@@ -1231,9 +1260,9 @@
     {notice}
     {noticeTone}
     {missingProjectContext}
-    {solveError}
+    solveError={planHint ?? solveError}
     resultsHidden={hideRight}
-    onShowResults={showResults}
+    onShowResults={() => { resetResultsScroll = true; showResults(); }}
     onOpenData={() => (dataOpen = true)}
     onSuggest={openSuggestions}
     onNotice={showNotice}
@@ -1286,6 +1315,7 @@
               selectFlow={(request) => (flowSelector = request)}
               onSuggest={openSuggestions}
               onAddTarget={() => addTarget(false)}
+              onEditTarget={planningInputs.editTarget}
               onAmount={planningInputs.setAmount}
             />
             {#if universe}
@@ -1588,7 +1618,7 @@
                 {isFullCanvas ? "恢复侧栏" : "全宽画布"}
               </button>
             {/if}
-            {#if universe}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
+            {#if universe && !startVisible}<label class="check toolbar-check"><input type="checkbox" bind:checked={groupLocations} />按地点聚类</label>{/if}
           </div>
 
           {#if !runtime.activeContext}
@@ -1717,7 +1747,6 @@
           onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
           onCreate={() => project ? (newFactoryOpen = true) : (newProjectOpen = true)}
           onAddTarget={() => addTarget(true)}
-          onEdit={jumpToTarget}
           plan={planButton}
         />
       {/snippet}
@@ -1772,17 +1801,19 @@
     {/if}
 
     <!-- 右栏：求解结果（数据上下文移到顶部「数据」入口） -->
-    <aside class="col rail rail-right" class:collapsed={hideRight} aria-hidden={hideRight || undefined}>
+    <aside bind:this={resultsRail} class="col rail rail-right" class:collapsed={hideRight} aria-hidden={hideRight || undefined}>
       <SolvePanel
         bind:activeTab={solveTab}
         bind:bpOpen={blueprintOpen}
         solve={universe ? null : solve}
         universeSolve={universe ? runtime.universeSolve : null}
         error={solveError}
-        diagnostic={universe ? runtime.universeSolveDiagnostic : null}
+        diagnostic={solveDiagnostic}
+        {planHint}
         busy={solveBusy}
         phase={solvePhase}
         {targets}
+        onEditTarget={planningInputs?.editTarget}
         onStartTarget={factory && projectContext && (compact.current || !startVisible)
           ? () => { showFactoryInputs(); addTarget(false); } : undefined}
         onPlan={compact.current && canPlan ? runPlan : undefined}
@@ -1794,11 +1825,10 @@
         onRevealMechanic={handleRevealMechanic}
         onRevealInList={handleRevealInList}
         onRevealInNetwork={handleRevealInNetwork}
-        onSuggest={openSuggestions}
         onTraceFlow={handleTraceFlow}
         onAddExternalInput={handleAddExternalInputFromDiagnostic}
         onAddTarget={handleAddTargetFromDiagnostic}
-        onDisableStrictSink={handleDisableStrictSink}
+        onDisableStrictSink={factory?.strict_sink ? handleDisableStrictSink : undefined}
       />
     </aside>
   </main>

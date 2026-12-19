@@ -462,7 +462,8 @@ class RuntimeStore {
         if(this.selectedProjectId===solved.project&&this.selectedUniverseId===solved.universe){this.universeSolve=solved;this.universeSolveError=null;this.universeSolveDiagnostic=null;this.universeSolving=false;}
       }
     } catch (error) {
-      this.setOperationError(error);
+      // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
+      if (message.scope !== "factory" || !("solve" in message.action.action)) this.setOperationError(error);
       throw error;
     } finally {
       this.busy = --this.pendingSends > 0;

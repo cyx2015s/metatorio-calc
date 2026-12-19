@@ -72,6 +72,16 @@
   let appVersion = $state("");
   let projectMenuOpen = $state(false);
   let factoryMenuOpen = $state(false);
+  let factorySpace = $state(0);
+  let factoryTabWidth = $state(0);
+  const useFactoryPicker = $derived(factoryTabWidth > factorySpace);
+
+  function selectFactoryTab(value: string) {
+    const [kind, id] = value.split(":");
+    if (kind === "universe") runtime.selectUniverse(Number(id)).catch(() => {});
+    else runtime.selectFactory(Number(id)).catch(() => {});
+  }
+
   let appMenuOpen = $state(false);
   let updating = $state(false);
 
@@ -246,23 +256,44 @@
   {#if project}
     <div class="factory-bar">
       <span class="bar-label">工厂</span>
-      <div class="factory-tabs">
-        {#each project.factories as item (item.id)}
-          <button
-            class="ftab"
-            class:active={item.id === runtime.selectedFactory?.id}
-            title={item.id === runtime.selectedFactory?.id ? `当前工厂：${item.name}` : `切换到工厂：${item.name}`}
-            onclick={() => runtime.selectFactory(item.id).catch(() => {})}
-          >{item.name}</button>
-        {/each}
-        {#each project.universes ?? [] as item (item.id)}
-          <button
-            class="ftab universe"
-            class:active={item.id === runtime.selectedUniverseId}
-            title={item.id === runtime.selectedUniverseId ? `当前宇宙工厂：${item.name}` : `切换到宇宙工厂：${item.name}`}
-            onclick={() => runtime.selectUniverse(item.id).catch(() => {})}
-          >{item.name}</button>
-        {/each}
+      <!-- 保留完整的标签行用于测量。空间不足时改用下拉框，两种新建按钮始终可见。 -->
+      <div class="factory-switch" bind:clientWidth={factorySpace}>
+        <div class="factory-tabs" class:measuring={useFactoryPicker} bind:clientWidth={factoryTabWidth}>
+          {#each project.factories as item (item.id)}
+            <button
+              class="ftab"
+              class:active={item.id === runtime.selectedFactory?.id}
+              title={item.id === runtime.selectedFactory?.id ? `当前工厂：${item.name}` : `切换到工厂：${item.name}`}
+              onclick={() => runtime.selectFactory(item.id).catch(() => {})}
+            >{item.name}</button>
+          {/each}
+          {#each project.universes ?? [] as item (item.id)}
+            <button
+              class="ftab universe"
+              class:active={item.id === runtime.selectedUniverseId}
+              title={item.id === runtime.selectedUniverseId ? `当前宇宙工厂：${item.name}` : `切换到宇宙工厂：${item.name}`}
+              onclick={() => runtime.selectUniverse(item.id).catch(() => {})}
+            >{item.name}</button>
+          {/each}
+        </div>
+        {#if useFactoryPicker}
+          <select
+            class="factory-picker"
+            aria-label="切换工厂"
+            title={factory ? "当前工厂：" + factory.name : "切换工厂"}
+            value={runtime.selectedUniverseId != null ? "universe:" + runtime.selectedUniverseId : "factory:" + factory?.id}
+            onchange={(event) => selectFactoryTab(event.currentTarget.value)}
+          >
+            {#each project.factories as item (item.id)}
+              <option value={"factory:" + item.id}>{item.name}</option>
+            {/each}
+            {#each project.universes ?? [] as item (item.id)}
+              <option value={"universe:" + item.id}>宇宙 · {item.name}</option>
+            {/each}
+          </select>
+        {/if}
+      </div>
+      <div class="factory-add">
         <button class="ftab add" title="新建工厂" aria-label="新建工厂" onclick={onNewFactory}>+</button>
         <button class="ftab add universe-add" title="新建宇宙工厂" aria-label="新建宇宙工厂" onclick={onNewUniverse}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -603,26 +634,42 @@
     letter-spacing: 0.12em;
   }
 
-  .factory-tabs {
+  .factory-switch {
+    position: relative;
     min-width: 0;
-    flex: 0 1 auto;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
+    overflow: hidden;
   }
 
-  .factory-tabs::-webkit-scrollbar {
-    display: none;
+  .factory-tabs, .factory-add {
+    display: flex;
+    align-items: center;
+    width: max-content;
+    gap: 3px;
+  }
+
+  .factory-add, .factory-bar .menu-wrap { flex: none; }
+  .factory-tabs.measuring { visibility: hidden; }
+  .factory-picker {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-width: 0;
+    padding: 0 4px;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 650;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
   }
 
   .ftab {
     height: 32px;
     max-width: 190px;
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    flex: none;
     padding: 0 11px;
     overflow: hidden;
     color: var(--muted);
@@ -674,6 +721,8 @@
   }
 
   .ftab.add {
+    display: inline-flex;
+    align-items: center;
     width: 28px;
     padding: 0;
     justify-content: center;
@@ -1072,6 +1121,8 @@
   @media (max-width: 700px) {
     .brand, .palette-btn { display: none; }
     .project-trigger { max-width: 92px; }
+    .factory-bar { gap: 3px; padding-left: 4px; }
+    .factory-tabs .ftab { padding-inline: 6px; }
     .appbar { gap: 4px; padding: 0 6px; }
   }
 </style>

@@ -118,30 +118,35 @@
     return out;
   }
 
+  type ItemCounts = Map<string, { id: string; quality: string; exact: number; installed: number }>;
+
   function addItemCount(
-    map: Map<string, { id: string; quality: string; exact: number }>,
+    map: ItemCounts,
     id: string | undefined,
     quality: string | undefined,
     delta: number,
+    installed = delta,
   ) {
     if (!id || !Number.isFinite(delta) || delta <= 0) return;
     const q = quality || "normal";
     const key = `${id}\0${q}`;
     const existing = map.get(key);
-    if (existing) existing.exact += delta;
-    else map.set(key, { id, quality: q, exact: delta });
+    if (existing) {
+      existing.exact += delta;
+      existing.installed += installed;
+    } else {
+      map.set(key, { id, quality: q, exact: delta, installed });
+    }
   }
 
-  function finalizeModuleMap(
-    map: Map<string, { id: string; quality: string; exact: number }>,
-  ): BomModuleRow[] {
+  function finalizeModuleMap(map: ItemCounts): BomModuleRow[] {
     return [...map.entries()]
       .map(([key, item]) => ({
         key,
         id: item.id,
         quality: item.quality,
         exact: item.exact,
-        ceil: ceilBuildingCount(item.exact),
+        ceil: ceilBuildingCount(item.installed),
       }))
       .sort((a, b) => b.exact - a.exact || b.ceil - a.ceil || a.id.localeCompare(b.id) || a.quality.localeCompare(b.quality));
   }
@@ -151,13 +156,10 @@
     entries: readonly UnwrappedBomEntry[],
     solarBalances: Record<number, SolarBalance | null> = {},
   ): BomBucket {
-    const buildingMap = new Map<
-      string,
-      { kind: CatalogKind; id: string; quality: string; exact: number; estimated?: boolean }
-    >();
-    const machineModuleMap = new Map<string, { id: string; quality: string; exact: number }>();
-    const beaconMap = new Map<string, { id: string; quality: string; exact: number }>();
-    const beaconModuleMap = new Map<string, { id: string; quality: string; exact: number }>();
+    const buildingMap = new Map<string, BomBuildingRow>();
+    const machineModuleMap: ItemCounts = new Map();
+    const beaconMap: ItemCounts = new Map();
+    const beaconModuleMap: ItemCounts = new Map();
     const transports: BomTransportRow[] = [];
 
     const addBuilding = (
@@ -169,12 +171,15 @@
       if (!ref?.id || !Number.isFinite(exact) || exact <= 0) return;
       const quality = ref.quality || "normal";
       const key = `${kind}\0${ref.id}\0${quality}`;
+      // 同型设备可以合并展示，但铜线和电路板等不同工序需要各自的整机。
+      const ceil = ceilBuildingCount(exact);
       const existing = buildingMap.get(key);
       if (existing) {
         existing.exact += exact;
-        if (estimated) existing.estimated = existing.estimated ?? true;
+        existing.ceil += ceil;
+        if (estimated) existing.estimated = true;
       } else {
-        buildingMap.set(key, { kind, id: ref.id, quality, exact, ...(estimated ? { estimated: true } : {}) });
+        buildingMap.set(key, { key, kind, id: ref.id, quality, exact, ceil, estimated });
       }
     };
 
@@ -233,8 +238,9 @@
       }
 
       if ((m.type === "recipe" || m.type === "mining") && m.module_config) {
+        const machines = ceilBuildingCount(entry.amount);
         for (const mod of m.module_config.modules ?? []) {
-          addItemCount(machineModuleMap, mod.id, mod.quality, entry.amount);
+          addItemCount(machineModuleMap, mod.id, mod.quality, entry.amount, machines);
         }
         for (const beacon of m.module_config.beacons ?? []) {
           if (!beacon.beacon?.id || !beacon.count || beacon.count <= 0) continue;
@@ -248,16 +254,7 @@
       }
     }
 
-    const buildings: BomBuildingRow[] = [...buildingMap.entries()]
-      .map(([key, row]) => ({
-        key,
-        kind: row.kind,
-        id: row.id,
-        quality: row.quality,
-        exact: row.exact,
-        ceil: ceilBuildingCount(row.exact),
-        estimated: row.estimated,
-      }))
+    const buildings = [...buildingMap.values()]
       .sort((a, b) => b.exact - a.exact || b.ceil - a.ceil || a.id.localeCompare(b.id) || a.quality.localeCompare(b.quality));
 
     transports.sort((a, b) => b.rate - a.rate || a.id - b.id);
@@ -662,6 +659,9 @@
   {#if activeEntries.length === 0}
     <div class="empty-hint">暂无有效建筑需求（所有机制未启用或求解用量为 0）。</div>
   {:else}
+    {#if globalBucket.buildings.length}
+      <div class="bom-explanation">小数为折算用量，设备台数按每道工序分别向上取整。</div>
+    {/if}
     {#if universeMode && groupByLocation}
       {#if locationGroups.length > 0}
         <div class="bom-locations">
@@ -823,6 +823,11 @@
     color: var(--text);
     background: var(--card);
     box-shadow: var(--shadow-sm, none);
+  }
+  .bom-explanation {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
   }
   .bom-block {
     display: grid;

@@ -87,7 +87,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===2));
   assert.ok(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.every(i=>i.penalty===0&&i.flow.location.name==='nauvis')));
-  assert.equal(await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).isDisabled(),true);
+  assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
   const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-external-input']).length);
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
@@ -108,7 +108,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await card.getByRole('button',{name:'机制地点',exact:true}).click();await page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.location.name==='fulgora'));
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
-  await card.getByLabel('克隆机制').click();
+  await card.getByRole('button', {name: /^更多机制操作/}).click();
+  await page.getByRole('menuitem', {name: '克隆机制'}).click();
   await waitFor(async()=>(await page.locator('.mech-card').count())===4);
   const before=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await page.getByLabel('期望温度下限（℃）').fill('120');await page.getByLabel('期望温度下限（℃）').press('Tab');
@@ -234,7 +235,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await solvePanel.getByRole('tab', { name: /^建筑清单/ }).click();
   await solvePanel.getByText('机器与装置', { exact: true }).waitFor();
   await solvePanel.getByRole('tab', { name: /^流平衡/ }).click();
-  await solvePanel.getByRole('button', { name: '筛选产出机制' }).first().click();
+  await solvePanel.getByRole('button', { name: /^更多流量操作/ }).first().click();
+  await page.getByRole('menuitem', { name: '筛选产出机制' }).click();
   await waitFor(async () => await page.getByRole('button', { name: '列表', exact: true }).getAttribute('aria-pressed') === 'true');
   await page.getByRole('button', { name: '清除筛选', exact: true }).click();
   await page.getByRole('button',{name:'65 机制 · 混合品质',exact:true}).click();await page.getByRole('button',{name:'列表',exact:true}).click();await page.locator('.mech-card').first().waitFor();

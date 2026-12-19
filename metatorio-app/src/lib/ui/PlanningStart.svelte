@@ -10,7 +10,7 @@
   import TargetAmount from "./TargetAmount.svelte";
 
   let {
-    inputs, targets, expressions, supplyCount, hasData, onData, onCreate, onAddTarget, onEdit, plan,
+    inputs, targets, expressions, supplyCount, hasData, onData, onCreate, onAddTarget, plan,
   }: {
     inputs: PlanningInputs | null;
     targets: FlowTarget[];
@@ -20,7 +20,6 @@
     onData: () => void;
     onCreate: () => void;
     onAddTarget: () => void;
-    onEdit: (index: number) => void;
     plan: Snippet;
   } = $props();
 
@@ -73,12 +72,12 @@
         </div>
       {/if}
       <div class="goals">
-        {#each targets as target, index (target.id)}
+        {#each targets as target (target.id)}
           <div class="goal">
             {#if target.location}<LocationIcon location={target.location} size={22} />{/if}
-            <FlowRef flow={target.flow} size={30} grow showQualifiers={false} />
+            <FlowRef flow={target.flow} size={30} grow showQualifiers={false} hint="点击更换目标" onClick={() => inputs.editTarget(target)} />
             <TargetAmount {target} onAmount={inputs.setAmount} large />
-            <button class="btn ghost" onclick={() => onEdit(index)} title="在侧栏编辑这个目标">编辑</button>
+            <button class="btn ghost" onclick={() => inputs.editTarget(target)} title="更换目标，保留当前产量">更换</button>
           </div>
         {/each}
         {#if expressions}<span class="expressions">另有 {expressions} 个目标表达式</span>{/if}

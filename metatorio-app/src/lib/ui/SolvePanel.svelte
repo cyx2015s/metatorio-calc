@@ -14,10 +14,10 @@
 <script lang="ts">
   import type { ActiveClusterZone } from "$lib/cluster";
   import { diagnosticFrom } from "$lib/diagnostic";
-  import { isEnergyFlow } from "$lib/dual-var";
+  import { isEnergyFlow, presentFlow } from "$lib/dual-var";
   import { locationKey } from "$lib/mechanics/located";
   import { networkFlowKey, networkRate } from "$lib/mechanics/network";
-  import type { MechanicViewMode } from "$lib/mechanics/workspace";
+  import { flowTraceActions, type FlowTraceHandler, type MechanicViewMode } from "$lib/mechanics/workspace";
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     DualVar,
@@ -31,7 +31,6 @@
   import BlueprintModal from "./BlueprintModal.svelte";
   import BuildingSummary, {
     aggregateBomBucket,
-    groupEntriesByLocation,
     unwrapBomEntries,
     type BomRawEntry,
   } from "./BuildingSummary.svelte";
@@ -39,8 +38,7 @@
   import FactoryClusterSummary from "./FactoryClusterSummary.svelte";
   import FlowRef from "./FlowRef.svelte";
   import LocationIcon from "./LocationIcon.svelte";
-
-  type TraceMode = "producers" | "consumers" | "network" | "suggest";
+  import QuickMenu from "./QuickMenu.svelte";
 
   interface SolveFlowRow {
     key: string;
@@ -54,13 +52,14 @@
     solve,
     universeSolve = null,
     error = null,
+    planHint = null,
     diagnostic = null,
     busy = false,
     phase,
     targets,
     onStartTarget,
+    onEditTarget,
     onPlan,
-    onSuggest,
     mechanics,
     solutions,
     activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
@@ -79,13 +78,14 @@
     solve: SolveResult | null;
     universeSolve?: UniverseSolveResult | null;
     error?: string | null;
+    planHint?: string | null;
     diagnostic?: RuntimeDiagnostic | null;
     busy?: boolean;
     phase: SolvePhase;
     targets: FlowTarget[];
     onStartTarget?: () => void;
+    onEditTarget?: (target: FlowTarget) => void;
     onPlan?: () => void;
-    onSuggest?: (flow: DualVar, location?: Location) => void;
     mechanics?: readonly BomRawEntry[];
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
     activeTab?: "flows" | "bom" | "clusters";
@@ -96,7 +96,7 @@
     onRevealMechanic?: (mechanicId: number) => void;
     onRevealInList?: (mechanicId: number) => void;
     onRevealInNetwork?: (mechanicId: number) => void;
-    onTraceFlow?: (flow: DualVar, mode: TraceMode, location?: Location) => void;
+    onTraceFlow: FlowTraceHandler;
     onAddExternalInput?: (flow: DualVar, location?: Location) => void;
     onAddTarget?: (flow: DualVar, location?: Location) => void;
     onDisableStrictSink?: () => void;
@@ -161,14 +161,9 @@
     if (!mechanics?.length) return { count: 0, total: 0 };
     const entries = unwrapBomEntries(mechanics, effectiveSolutions);
     const rows = aggregateBomBucket(entries).buildings;
-    // 同种设备可以在同一地点合并后取整，不能用另一星球的剩余产能抵扣。
-    const groups = located ? groupEntriesByLocation(entries) : [];
-    const perSite = groups.length > 1
-      ? groups.flatMap((group) => aggregateBomBucket(group.entries).buildings)
-      : rows;
     return {
       count: rows.length || entries.length,
-      total: perSite.reduce((sum, row) => sum + row.ceil, 0),
+      total: rows.reduce((sum, row) => sum + row.ceil, 0),
     };
   });
   const bomCount = $derived(buildings.count);
@@ -323,82 +318,44 @@
     ].filter((g) => g.rows.length > 0),
   );
 
-  const diagnosticFlowClick = $derived(
-    onSuggest ??
-      (onTraceFlow
-        ? (flow: DualVar, location?: Location) => onTraceFlow(flow, "suggest", location)
-        : undefined),
-  );
-
-  function triggerPrimaryFlow(flow: DualVar, location?: Location) {
-    if (onSuggest) onSuggest(flow, location);
-    else onTraceFlow?.(flow, "suggest", location);
+  function showSuggestions(flow: DualVar, location?: Location) {
+    onTraceFlow(flow, "suggest", location);
   }
 </script>
 
 {#snippet flowRow(row: SolveFlowRow, residual = false)}
+  {@const info = presentFlow(row.flow, (kind, name) => runtime.localizedName(kind, name))}
+  {@const rate = (row.amount < 0 ? "-" : row.amount > 0 ? "+" : "") + networkRate(row.flow, row.amount, timeScale)}
   <div class="row-item one-line result-row" class:residual-row={residual}>
     {#if row.location}<LocationIcon location={row.location} size={20} />{/if}
-    <FlowRef
-      flow={row.flow}
-      grow
-      showQualifiers={false}
-      size={20}
-      flowRate={row.amount}
-      rateBasis="solution"
-      hint={onSuggest || onTraceFlow ? "左键/右键查看供给与消耗建议" : undefined}
-      onClick={onSuggest || onTraceFlow ? () => triggerPrimaryFlow(row.flow, row.location) : undefined}
-      onContextMenu={onSuggest || onTraceFlow ? () => triggerPrimaryFlow(row.flow, row.location) : undefined}
-    />
-    <strong
-      class="mono amount"
-      class:amount-pos={!residual && row.amount > 0}
-      class:amount-neg={!residual && row.amount < 0}
+    <button
+      type="button"
+      class="result-value"
+      aria-label={"查看供需建议 · " + info.description + " " + rate}
+      aria-haspopup="dialog"
+      onclick={() => showSuggestions(row.flow, row.location)}
+      oncontextmenu={(event) => {
+        event.preventDefault();
+        showSuggestions(row.flow, row.location);
+      }}
     >
-      {row.amount < 0 ? "-" : row.amount > 0 ? "+" : ""}{networkRate(row.flow, row.amount, timeScale)}
-    </strong>
-    {#if onTraceFlow}
-      <span class="trace-actions">
-        <button
-          type="button"
-          class="micro-btn"
-          title="筛选产出此流的机制"
-          aria-label="筛选产出机制"
-          onclick={() => onTraceFlow(row.flow, "producers", row.location)}
-        >查产出</button>
-        <button
-          type="button"
-          class="micro-btn"
-          title="筛选消耗此流的机制"
-          aria-label="筛选消耗机制"
-          onclick={() => onTraceFlow(row.flow, "consumers", row.location)}
-        >查消耗</button>
-        <button
-          type="button"
-          class="micro-btn"
-          title="在生产网络中定位"
-          aria-label="在网络中定位"
-          onclick={() => onTraceFlow(row.flow, "network", row.location)}
-        >网络定位</button>
-        <button
-          type="button"
-          class="micro-btn"
-          title="查看供给与消耗建议"
-          aria-label="查看建议"
-          onclick={() => onTraceFlow(row.flow, "suggest", row.location)}
-        >建议</button>
-      </span>
-    {:else if onSuggest}
-      <span class="trace-actions">
-        <button
-          type="button"
-          class="micro-btn"
-          title="查看供给与消耗建议"
-          aria-label="查看建议"
-          onclick={() => onSuggest(row.flow, row.location)}
-        >建议</button>
-      </span>
-    {/if}
+      <FlowRef
+        flow={row.flow}
+        grow
+        nested
+        showQualifiers={false}
+        size={20}
+        flowRate={row.amount}
+        rateBasis="solution"
+        hint="左键/右键查看供给与消耗建议"
+      />
+      <strong
+        class="mono amount"
+        class:amount-pos={!residual && row.amount > 0}
+        class:amount-neg={!residual && row.amount < 0}
+      >{rate}</strong>
+    </button>
+    <QuickMenu label={`更多流量操作 · ${info.label}`} actions={() => flowTraceActions(onTraceFlow, row.flow, row.location)} />
   </div>
 {/snippet}
 
@@ -413,13 +370,23 @@
   {#if errorDetail}
     <div class="err-box" role="alert">
       <strong>{errorDetail.code.startsWith("auto-plan") ? "自动规划失败" : "求解失败"}</strong>
-      <DiagnosticView
-        diagnostic={errorDetail}
-        onFlowClick={diagnosticFlowClick}
-        {onAddExternalInput}
-        {onAddTarget}
-        {onDisableStrictSink}
-      />
+      {#if planHint}
+        <div class="plan-hint">
+          {planHint}
+          {#if targets.length === 1 && onEditTarget}
+            <button class="btn" onclick={() => onEditTarget(targets[0])}>更换目标</button>
+          {/if}
+          <details><summary>查看技术详情</summary><DiagnosticView diagnostic={errorDetail} /></details>
+        </div>
+      {:else}
+        <DiagnosticView
+          diagnostic={errorDetail}
+          onFlowClick={showSuggestions}
+          {onAddExternalInput}
+          {onAddTarget}
+          {onDisableStrictSink}
+        />
+      {/if}
     </div>
   {/if}
 
@@ -446,7 +413,7 @@
                 no_provider: ordinaryFailure?.no_provider ?? [], no_consumer: [],
                 located_no_provider: failed?.no_provider ?? [], flows: [],
               }}
-              onFlowClick={diagnosticFlowClick}
+              onFlowClick={showSuggestions}
               {onAddExternalInput}
             />
           </details>
@@ -470,7 +437,7 @@
         {/if}
       </div>
       <div class="metrics">
-        <div title="按地点、设备与品质合并后向上取整，不含插件塔和推荐蓄电器">
+        <div title="每道工序分别向上取整后相加，不含插件塔和推荐蓄电器">
           <span>预计设备</span>
           <strong>{buildings.total.toLocaleString()} 台</strong>
         </div>
@@ -638,37 +605,20 @@
     {/if}
   {:else if planning || busy}
     <div class="empty-hint" role="status">{planning ? "正在选择配方和机器…" : "正在更新生产结果…"}</div>
-  {:else if !error && failed}
+  {:else if !error && failure}
     <div class="err-box">
-      <strong>未求解</strong>
+      <strong>{planHint ?? "未求解"}</strong>
       <DiagnosticView
         diagnostic={{
           code: "not-solved",
-          message: failed.description,
-          no_provider: [],
-          no_consumer: [],
-          located_no_provider: failed.no_provider,
-          located_no_consumer: failed.no_consumer,
+          message: failure.description,
+          no_provider: ordinaryFailure?.no_provider ?? [],
+          no_consumer: ordinaryFailure?.no_consumer ?? [],
+          located_no_provider: failed?.no_provider,
+          located_no_consumer: failed?.no_consumer,
           flows: [],
         }}
-        onFlowClick={diagnosticFlowClick}
-        {onAddExternalInput}
-        {onAddTarget}
-        {onDisableStrictSink}
-      />
-    </div>
-  {:else if !error && ordinaryFailure}
-    <div class="err-box">
-      <strong>未求解</strong>
-      <DiagnosticView
-        diagnostic={{
-          code: "not-solved",
-          message: ordinaryFailure.description,
-          no_provider: ordinaryFailure.no_provider,
-          no_consumer: ordinaryFailure.no_consumer,
-          flows: [],
-        }}
-        onFlowClick={diagnosticFlowClick}
+        onFlowClick={showSuggestions}
         {onAddExternalInput}
         {onAddTarget}
         {onDisableStrictSink}
@@ -932,12 +882,26 @@
     padding: 3px 0;
   }
   .result-row {
-    flex-wrap: wrap;
-    padding: 6px 4px;
-    row-gap: 4px;
+    padding: 3px 2px;
     border-radius: var(--radius-sm);
     transition: background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
   }
+  .result-value {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    min-height: 26px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+  .result-value:hover :global(.flow-name) { color: var(--accent); }
   .result-row:hover {
     background: var(--card-hover);
   }
@@ -952,36 +916,6 @@
   }
   .amount-pos { color: var(--ok); }
   .amount-neg { color: var(--text); }
-  .trace-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex: 0 0 auto;
-  }
-  @container (max-width: 405px) {
-    .trace-actions { flex: 1 0 100%; }
-    .micro-btn { flex: 1 0 auto; }
-  }
-  .micro-btn {
-    min-height: 26px;
-    padding: 0 4px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    font-size: 11px;
-    line-height: 1.2;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
-      background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
-      border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
-  }
-  .micro-btn:hover {
-    color: var(--text);
-    background: var(--panel-elev);
-    border-color: var(--line-strong);
-  }
   .residual-wrap {
     margin-top: 2px;
     padding-top: 6px;
@@ -1027,6 +961,9 @@
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
+  .plan-hint { display: grid; gap: 8px; color: var(--text); }
+  .plan-hint button { justify-self: start; }
+  .plan-hint summary { color: var(--muted); cursor: pointer; }
   .err-box > strong {
     display: block;
     margin-bottom: 4px;

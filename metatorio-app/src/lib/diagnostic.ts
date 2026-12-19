@@ -31,6 +31,13 @@ export function diagnosticFrom(error: unknown): RuntimeDiagnostic {
   };
 }
 
+/** 只为没有关联流的空模型提供简短操作建议，其他诊断保留完整交互。 */
+export function isEmptyPlan(diagnostic: RuntimeDiagnostic | null): boolean {
+  if (diagnostic?.code !== 'auto-plan-not-solved' || !/\bModelEmpty\b/.test(diagnostic.message)) return false;
+  return ![diagnostic.no_provider, diagnostic.no_consumer, diagnostic.flows,
+    diagnostic.located_no_provider, diagnostic.located_no_consumer].some(flows => flows?.length);
+}
+
 /** Copy/export retains both localized meaning and a lossless, searchable identity. */
 export function diagnosticText(diagnostic: RuntimeDiagnostic, localize: Localize): string {
   const lines = [diagnostic.message];
