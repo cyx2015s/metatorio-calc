@@ -1,0 +1,12 @@
+{
+  "belt": "express-transport-belt",
+  "inserter": "fast-inserter",
+  "pole": "medium-electric-pole",
+  "variants": [
+    {
+      "id": "native",
+      "machine": "assembling-machine-3",
+      "load": 1.0
+    }
+  ]
+}

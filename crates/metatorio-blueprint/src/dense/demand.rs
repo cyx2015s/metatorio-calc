@@ -55,6 +55,13 @@ impl Node {
             .any(|(input, _)| self.outputs.iter().any(|(output, _)| input == output))
     }
 
+    pub(super) fn perishable(&self, meta: &FluidPortRegistry) -> bool {
+        self.inputs
+            .iter()
+            .chain(&self.outputs)
+            .any(|(item, _)| meta.spoil_ticks(item).is_some())
+    }
+
     /// Compatibility with the existing export report, after layout selection.
     pub(super) fn branch(&self, index: usize) -> BranchSpec {
         BranchSpec {
@@ -303,10 +310,8 @@ pub(super) fn extract(
     let (nodes, balances) = arrange(nodes)?;
     let feedback = nodes.iter().any(Node::has_return);
     if !feedback
-        && nodes
-            .iter()
-            .flat_map(|n| n.inputs.iter().chain(&n.outputs))
-            .any(|(item, _)| meta.spoil_ticks(item).is_some())
+        && nodes.iter().any(|node| node.perishable(meta))
+        && !matches!(nodes.as_slice(), [n] if !n.is_direct_drop && n.fluid_inputs.is_empty() && n.outputs.len() == 1)
     {
         return Err("易腐品需要专用物流".into());
     }

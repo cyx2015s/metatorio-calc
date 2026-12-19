@@ -22,6 +22,7 @@ mod placements;
 mod power;
 mod recovery;
 mod repeat;
+mod rim;
 mod serial;
 
 use crate::{
@@ -461,7 +462,10 @@ pub fn build_with_budget(
                 best = Some((c, v));
             }
         };
-        if let Some(demand) = demand {
+        // Perishable single recipes require metering at the perimeter.
+        if let Some(demand) =
+            demand.filter(|d| feedback || !d.nodes.iter().any(|n| n.perishable(ports)))
+        {
             if demand.nodes.iter().any(|n| n.is_direct_drop) {
                 if !cross {
                     consider(recovery::build(&factory.name, demand, &parts));
@@ -531,6 +535,13 @@ pub fn build_with_budget(
                 structured,
             };
             chain::search(factory, status, store, &parts, game, search, &mut consider);
+        }
+        // Keep the regular search path intact. A feasible repeated layout
+        // must not pre-empt a smaller single-machine route.
+        if let Some(demand) = demand
+            && !feedback
+        {
+            rim::search(&factory.name, demand, &parts, &bound, &mut consider);
         }
         if best.is_some() || bound.get() == MAX_AREA {
             break;
