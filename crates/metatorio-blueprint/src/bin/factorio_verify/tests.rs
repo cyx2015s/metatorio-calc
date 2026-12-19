@@ -3432,3 +3432,94 @@ fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
     drop(input);
     assert!(lua.wait().unwrap().success());
 }
+
+#[test]
+fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
+    let (store, ports) = data();
+    for (kind, buffered) in [("gear", false), ("bulk", true)] {
+        let (bp, options) =
+            demand_with_trials(&format!("sort-{kind}"), &format!("stacked-{kind}"), 0);
+        let layout = &bp.layout_report;
+        let b = &bp.blueprint;
+        let receivers = layout.total_machines;
+        let arms = b
+            .entities
+            .iter()
+            .filter(|e| {
+                e.control_behavior
+                    .as_ref()
+                    .is_some_and(|v| v["circuit_set_filters"] == true)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(arms.len(), if buffered { 3 * receivers } else { receivers });
+        assert!(
+            arms.iter()
+                .all(|arm| arm.use_filters == Some(true) && arm.override_stack_size == Some(16))
+        );
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &options).is_minimal());
+        let containers = b
+            .entities
+            .iter()
+            .filter(|e| e.name.ends_with("-chest"))
+            .count();
+        assert_eq!(containers, if buffered { receivers } else { 0 });
+        if buffered {
+            assert!(receivers >= 300);
+            assert_eq!(layout.item_ports.iter().filter(|p| !p.output).count(), 4);
+        }
+        let arm = arms[0].entity_number;
+        let check = |broken: &metatorio_blueprint::Blueprint| {
+            let v = metatorio_blueprint::verify_generated(
+                broken, &options, &bp.plan, layout, store, ports,
+            );
+            assert!(
+                !v.passed
+                    && v.item_transport_errors
+                        .iter()
+                        .any(|e| e.contains("controlled discharge")),
+                "{kind} {v:?}"
+            );
+        };
+        for pin in [1, 2] {
+            let mut cut = b.clone();
+            cut.wires.retain(|w| w[0] != arm || w[1] != pin);
+            check(&cut);
+        }
+        let mut early = b.clone();
+        let bias = b.wires.iter().find(|w| w[0] == arm && w[1] == 2).unwrap()[2];
+        let logic = early
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == bias)
+            .unwrap()
+            .control_behavior
+            .as_mut()
+            .unwrap();
+        let filters = logic["sections"]["sections"][0]["filters"]
+            .as_array_mut()
+            .unwrap();
+        let own = filters.iter_mut().find(|f| f["count"] == -15).unwrap();
+        own["count"] = serde_json::json!(-14);
+        check(&early);
+    }
+}
+
+#[test]
+fn partial_recovery_yields_to_closed_channels_in_a_stacked_scrap_plant() {
+    let (bp, options) = demand_with_trials("sort-science", "pink10k-4", 0);
+    let layout = &bp.layout_report;
+    assert_eq!(bp.plan.target_outputs.len(), 1);
+    assert!((bp.plan.target_outputs[0].1 * 60. - 10000.).abs() < 1e-6);
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &options).is_minimal());
+    // Four zero-demand reliefs still need real, drainable exits.
+    assert_eq!(layout.item_ports.iter().filter(|p| p.rate > 0.).count(), 20);
+    assert_eq!(layout.item_ports.iter().filter(|p| p.rate == 0.).count(), 4);
+    // The partial gear-recovery bank can accept almost five times
+    // its allocation. If it wins the iron merge, the preceding mixed
+    // collectors cannot drain their gear lanes at the design rate.
+    assert!(bp.blueprint.entities.iter().any(|e| {
+        e.name.ends_with("splitter")
+            && e.input_priority.as_deref() == Some("left")
+            && e.output_priority.as_deref() == Some("left")
+    }));
+}

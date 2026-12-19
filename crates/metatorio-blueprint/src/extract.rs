@@ -39,7 +39,8 @@ pub struct BranchSpec {
     pub machine_count: usize,
     /// Machine footprint in tiles `(width, height)` from `PrototypeStore`.
     pub footprint: (i32, i32),
-    /// True for direct-drop furnaces like `recycler` (no `recipe` field in BP, no output inserter).
+    /// Direct-drop machines (e.g. a recycler) have no blueprint recipe. Their outlet
+    /// may feed a belt, a controlled buffer or a hand over the blocked chute.
     #[serde(default)]
     pub is_direct_drop: bool,
     /// True if the machine prototype supports horizontal mirroring (`use_mirroring == Some(true)`).

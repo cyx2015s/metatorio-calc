@@ -1,0 +1,25 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 4,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "scrap"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [],
+    "equipment_quality": "normal",
+    "demands": [
+      {
+        "id": "stacked-bulk",
+        "planet": "fulgora",
+        "targets": {
+          "holmium-ore": 8.5
+        }
+      }
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

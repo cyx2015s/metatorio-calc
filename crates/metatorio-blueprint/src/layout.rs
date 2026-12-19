@@ -464,6 +464,7 @@ pub use fluid_control::FluidControl;
 pub(crate) mod freshness;
 pub(crate) mod pace;
 pub(crate) mod quota;
+pub(crate) mod sorting;
 pub use pace::PacedOutput;
 pub use quota::ExportQuota;
 

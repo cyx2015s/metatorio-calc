@@ -11,6 +11,7 @@ pub(super) struct Point(pub u32, pub Option<BeltSide>);
 
 pub(super) struct Lanes {
     belts: HashMap<u32, BeltPort>,
+    pub sorting: super::sorting::Checked,
     pub outgoing: HashMap<Point, Vec<(Point, Edge)>>,
     pub incoming: HashMap<Point, Vec<(Point, Edge)>>,
 }
@@ -60,6 +61,7 @@ impl Lanes {
             .collect();
         let mut lanes = Self {
             belts,
+            sorting: Default::default(),
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
         };

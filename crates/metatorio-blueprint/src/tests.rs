@@ -636,3 +636,52 @@ fn minimal_single_mechanic_suite() {
         );
     }
 }
+
+#[test]
+fn quality_changing_outputs_need_storage_before_full_hand_sorting() {
+    use crate::layout::sorting::Sorter;
+    let (store, ports) = load_test_dump_store_and_ports();
+    let tech = crate::LogisticsCatalog::from_store(&store, &ports, None).tech_bonuses;
+    let options = LayoutOptions {
+        belt_stack_size: 4,
+        tech_bonuses: tech,
+        output_inserter_name: Some("stack-inserter".into()),
+        ..Default::default()
+    };
+    let mut b: crate::extract::BranchSpec = serde_json::from_value(serde_json::json!({
+        "index":0,"recipe":"iron-gear-wheel-recycling","recipe_quality":"normal",
+        "machine":"recycler","machine_quality":"normal","machine_count":1,
+        "exact_machines":0.5,"footprint":[4,2],"is_direct_drop":true,
+        "machine_modules":[],"item_inputs":[["iron-gear-wheel",2.0]],
+        "item_outputs":[["iron-plate",1.0]],"fluid_inputs":[],"fluid_outputs":[]
+    }))
+    .unwrap();
+    let d = Sorter::new(&b, &ports, &options).unwrap();
+    assert!(d.buffer.is_none());
+    assert_eq!(d.hand, 16);
+    b.machine_modules
+        .push(("quality-module-3".into(), "normal".into()));
+    assert!(Sorter::new(&b, &ports, &options).unwrap().buffer.is_some());
+    b.item_outputs.push(("iron-plate@uncommon".into(), 0.1));
+    let d = Sorter::new(&b, &ports, &options).unwrap();
+    assert_ne!(d.owners["iron-plate"], d.owners["iron-plate@uncommon"]);
+    for (key, q) in [
+        ("iron-plate", "normal"),
+        ("iron-plate@uncommon", "uncommon"),
+    ] {
+        let data = d.selector(d.owners[key]);
+        let filters = data["sections"]["sections"][0]["filters"]
+            .as_array()
+            .unwrap();
+        assert_eq!(filters.iter().filter(|v| v["count"] == -15).count(), 1);
+        assert!(
+            filters
+                .iter()
+                .any(|v| v["quality"] == q && v["count"] == -15)
+        );
+    }
+    b.item_outputs = (0..25)
+        .map(|i| (format!("iron-plate@grade-{i}"), 0.1))
+        .collect();
+    assert!(Sorter::new(&b, &ports, &options).is_none());
+}

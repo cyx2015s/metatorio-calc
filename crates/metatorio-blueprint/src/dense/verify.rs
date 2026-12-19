@@ -219,8 +219,8 @@ pub(super) fn audit(
     }
     crate::dense::feedback::verify(bp, plan, options, ports, tiles)?;
     check_mixed_taps(bp, tiles, &spec)?;
-    // A direct drop never stacks. Only the sorted products may share
-    // a lane, never a raw material with one of those products.
+    // A direct drop can form a full stack but also a partial one.
+    // Only credit extra layers after checking every full-hand circuit.
     let chute_items: std::collections::HashSet<_> = plan
         .branches
         .iter()
@@ -230,9 +230,14 @@ pub(super) fn audit(
         .flat_map(|b| b.item_outputs.iter().map(|(item, _)| item.as_str()))
         .collect();
     let shared = chute_items.len() > 1;
-    let unstacked = shared && plan.branches.iter().any(|b| !b.is_direct_drop);
-    let chute_cap = lane_capacity(spec.items_per_sec / f64::from(options.belt_stack_size.max(1)));
+    let controlled = lanes.sorting.all_controlled;
+    let unstacked = !controlled && shared && plan.branches.iter().any(|b| !b.is_direct_drop);
     let cap = lane_capacity(spec.items_per_sec);
+    let chute_cap = if controlled {
+        cap
+    } else {
+        lane_capacity(spec.items_per_sec / f64::from(options.belt_stack_size.max(1)))
+    };
     let mut flow = Flow::default();
     let mut demand = HashMap::new();
     let mut exits = HashMap::new();
@@ -393,7 +398,7 @@ pub(super) fn audit(
             continue;
         }
         for &(to, (from_port, to_port)) in lanes.outgoing.get(&point).into_iter().flatten() {
-            if !super::allows_item(item, from_port, to_port, by_id) {
+            if !lanes.sorting.allows(item, from_port, to_port, by_id) {
                 continue;
             }
             let source = outputs[usize::from(from_port.1 & 1)];
@@ -435,9 +440,15 @@ pub(super) fn audit(
                 && lanes.outgoing.get(&to).is_some_and(|edges| {
                     edges.iter().all(|(dst, _)| machines.contains_key(&dst.0))
                 });
+            let sorter = lanes.sorting.hands.contains_key(&to.0);
+            let buffer = lanes.sorting.buffers.contains(&to.0);
             let key = (
                 to,
-                if intake || shared && to.1.is_some() && chute_items.contains(item) {
+                if intake
+                    || sorter
+                    || buffer
+                    || shared && to.1.is_some() && chute_items.contains(item)
+                {
                     item
                 } else {
                     ""
@@ -452,13 +463,15 @@ pub(super) fn audit(
                 }
                 *existing
             } else {
-                let (limit, split) = if to.1.is_none() {
+                let (limit, split) = if buffer {
+                    (f64::INFINITY, false)
+                } else if to.1.is_none() {
                     (
                         ports.stacked_arm_rate(
                             &e.name,
                             options.tech_bonuses,
                             ports.hand_limit_for_item(item, e.override_stack_size),
-                            if unstacked || chute_items.contains(item) {
+                            if unstacked || !controlled && chute_items.contains(item) {
                                 1
                             } else {
                                 options.belt_stack_size
@@ -485,7 +498,7 @@ pub(super) fn audit(
                     return Err(format!("dense: unexpected belt {} #{}", e.name, to.0));
                 };
                 let ch = Channel::new(&mut flow, item, limit, split);
-                if intake {
+                if intake || sorter {
                     pickups.push((to.0, ch.input[0], limit));
                 }
                 channels.insert(key, ch);

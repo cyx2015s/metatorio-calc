@@ -1,0 +1,305 @@
+//! Banked direct-output machines. A plain chute can produce partial
+//! stacks. Charge it one layer unless a real inventory-controlled hand
+//! stands between the outlet and the collector.
+use super::*;
+use crate::layout::sorting::{Sorter, stock_limit};
+use crate::schema::INVENTORY_BEACON_MODULES;
+use serde_json::json;
+
+pub(super) fn partition(
+    b: &BranchSpec,
+    parts: &Parts<'_>,
+    fraction: f64,
+    minimum: usize,
+) -> Result<(usize, usize)> {
+    let [(key, input)] = b.item_inputs.as_slice() else {
+        return Err(format!("{} 直排需要一条原料带", b.recipe));
+    };
+    if b.item_outputs.is_empty() || !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty() {
+        return Err(format!("{} 缺少独立出料面", b.recipe));
+    }
+    let o = parts.options;
+    let sorter = Sorter::new(b, parts.ports, o);
+    let out = b.item_outputs.iter().map(|v| v.1).sum::<f64>();
+    // Keep the reserve already allocated for random product yields
+    // while splitting the solved work, even for fully stacked inputs.
+    let mut n = minimum.max((b.machine_count as f64 * fraction - EPS).ceil() as usize);
+    if let Some(s) = &sorter {
+        let cap = parts.ports.stacked_arm_rate(
+            s.arm,
+            o.tech_bonuses,
+            Some(s.hand),
+            o.belt_stack_size,
+            parts.speed,
+        ) * towers::ARM_DUTY;
+        if !cap.is_finite() || cap <= 0. {
+            return Err("缺少堆叠机械臂".into());
+        }
+        for load in &s.loads {
+            n = n.max(((load * fraction - EPS) / cap).ceil() as usize);
+        }
+    } else if o.belt_stack_size > 1 {
+        return Err(format!("{} 缺少可控的满手堆叠出口", b.recipe));
+    }
+    let height = b.footprint.1;
+    let n = (n..=1024)
+        .find(|&n| {
+            towers::arms(parts, false, key, input * fraction / n as f64)
+                .is_some_and(|(_, m)| m <= height)
+        })
+        .ok_or("直排设备进料面不足")?;
+    let pitch = height.max(if sorter.as_ref().is_some_and(|s| s.buffer.is_some()) {
+        6
+    } else {
+        2
+    });
+    let rows = (36 / pitch).max(1) as usize;
+    let pieces = n
+        .div_ceil(rows)
+        .max(((out * fraction - EPS) / (0.49 * parts.speed)).ceil() as usize);
+    if pieces > super::super::MAX_BANKS {
+        return Err(format!("{} 需要 {pieces} 条混合收集带", b.recipe));
+    }
+    Ok((n, pieces))
+}
+
+fn hands(
+    a: &mut Assembly,
+    links: &mut Links,
+    s: &Sorter<'_>,
+    spec: &BeltSpec,
+    stock: u32,
+    x: i32,
+    y: i32,
+) -> Result<()> {
+    for i in 0..s.loads.len() {
+        // Each delivery runs east into the same side of a straight
+        // vertical belt. One tile after the last junction keeps it straight.
+        let (ax, ay, dir, bx, by) = if s.buffer.is_none() {
+            (x, y, West, x, y + 1)
+        } else {
+            let (sx, sy, dir, bx, by) = match i {
+                0 => (x + 1, y, West, x + 1, y - 1),
+                1 => (x, y - 1, South, x + 1, y + 1),
+                _ => (x, y + 1, North, x + 2, y + 1),
+            };
+            let row = 2 * sy - y;
+            for col in (2 * sx - x)..=x + 2 {
+                belt(&mut a.grid, spec, col, row, East)?;
+            }
+            (sx, sy, dir, bx, by)
+        };
+        let hand = a
+            .grid
+            .place_rect(s.arm, ax, ay, 1, 1, Some(dir), |e| {
+                e.use_filters = Some(true);
+                e.override_stack_size = Some(s.hand);
+                e.control_behavior = Some(json!({"circuit_set_filters":true}));
+            })
+            .map_err(|e| e.to_string())?;
+        let bias = a
+            .grid
+            .place_rect("constant-combinator", bx, by, 1, 1, None, |e| {
+                e.control_behavior = Some(s.selector(i));
+            })
+            .map_err(|e| e.to_string())?;
+        links
+            .wires
+            .extend([[hand, 1, stock, 1], [hand, 2, bias, 2]]);
+    }
+    Ok(())
+}
+
+pub(super) fn place(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts<'_>,
+    block: &Block,
+    start: i32,
+    level: i32,
+) -> Result<(i32, i32)> {
+    let b = &block.branch;
+    let spec = parts.options.effective_belt_spec();
+    let (w, h) = b.footprint;
+    let center = (f64::from(w) / 2., f64::from(h) / 2.);
+    let (_, dy) = parts
+        .ports
+        .direct_drop_tile(&b.machine, center, East)
+        .filter(|&(col, row)| col == w && (0..h).contains(&row))
+        .ok_or("直排设备出口没有对齐东侧")?;
+    let n = b.machine_count;
+    let [(input, rate)] = b.item_inputs.as_slice() else {
+        return Err("直排机器必须有单独的进料带".into());
+    };
+    let (pickup, count) = towers::arms(parts, false, input, rate / n as f64)
+        .filter(|(_, c)| *c <= h)
+        .ok_or("直排设备进料臂不足")?;
+    let sorter = Sorter::new(b, parts.ports, parts.options);
+    let buffer = sorter.as_ref().and_then(|s| s.buffer);
+    let mut pitch = h.max(if buffer.is_some() { 6 } else { 2 });
+    let mut x = start + 2;
+    let mut top = level + 3;
+    let mut extent = top;
+    let mut towers = 0;
+    if let Some(t) = &b.beacon {
+        let mut g = t.geometry.ok_or("缺少直排设备的信标几何")?;
+        if g.dual_sided || g.radius < 3 || g.beacon_pitch <= 0 || g.machine_pitch <= 0 {
+            return Err("直排设备缺少独立信标面".into());
+        }
+        while g.machine_pitch < pitch {
+            g.machine_pitch += g.beacon_pitch;
+        }
+        pitch = g.machine_pitch;
+        let rows = g.tower_rows(h, n);
+        let (tw, th) = g.beacon_size;
+        x += tw;
+        top -= rows.first().copied().unwrap_or(0).min(0);
+        for r in rows {
+            let id = a
+                .grid
+                .place_rect(&t.beacon, start, top + r, tw, th, None, |e| {
+                    e.quality = super::super::quality(&t.quality);
+                    e.items =
+                        build_module_insert_plans(&t.modules_per_beacon, INVENTORY_BEACON_MODULES);
+                })
+                .map_err(|e| e.to_string())?;
+            extent = extent.max(top + r + th - 1);
+            a.machines.push((id, tw, th));
+            towers += 1;
+        }
+    }
+    let chute = x + w;
+    let col = chute
+        + if buffer.is_some() {
+            3
+        } else {
+            i32::from(sorter.is_some())
+        };
+    let bottom = top + pitch * (n as i32 - 1) + h - 1;
+    for j in 0..n as i32 {
+        let y = top + j * pitch;
+        machine(a, b, parts, x, y, East)?;
+        let stock = if let Some((name, _)) = buffer {
+            a.grid
+                .place_rect(name, chute, y + dy, 1, 1, None, |_| {})
+                .map_err(|e| e.to_string())?
+        } else {
+            let entity = a.grid.entities.last_mut().ok_or("缺少直排设备")?;
+            if sorter.is_some() {
+                entity.control_behavior = Some(json!({"read_contents":true}));
+            }
+            entity.entity_number
+        };
+        for k in 0..count {
+            let id = a
+                .grid
+                .place_rect(pickup, x - 1, y + k, 1, 1, Some(West), |e| {
+                    if let Some((_, stop)) = buffer {
+                        e.control_behavior = Some(stock_limit(stop));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            if buffer.is_some() {
+                links.wires.push([id, 1, stock, 1]);
+            }
+        }
+        if let Some(s) = &sorter {
+            hands(a, links, s, &spec, stock, chute, y + dy)?;
+        }
+    }
+    links.supply(a, &spec, block, input, x - 2, bottom)?;
+    let feed = bottom - h + 1 + dy + if buffer.is_some() { 3 } else { 0 };
+    collect_by(&mut a.grid, &spec, links, (col, feed), b, false, |key| {
+        block.lane(key)
+    })?;
+    record(a, b, x, top, bottom);
+    a.report.total_beacons += towers;
+    a.report.branch_layouts.last_mut().unwrap().beacon_count = towers;
+    Ok((
+        col + 5,
+        extent
+            .max(bottom)
+            .max(feed + i32::from(sorter.is_some() && buffer.is_none())),
+    ))
+}
+
+pub(super) fn search(
+    base: &FactoryPlan,
+    parts: &Parts<'_>,
+    minimum: usize,
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) -> bool {
+    if !base.branches.iter().any(|b| b.is_direct_drop)
+        || (parts.options.belt_stack_size <= 1
+            && !base
+                .external_items
+                .iter()
+                .any(|(_, r)| *r > 16. * parts.speed))
+    {
+        return false;
+    }
+    let Ok(steps) = ordered_rows(base, parts) else {
+        return false;
+    };
+    let mut seen = BTreeSet::new();
+    for paired in [true, false] {
+        let mut s = match banks::split(base, &steps, parts, paired) {
+            Ok(v) => v,
+            Err(reason) => {
+                consider(Err(reason));
+                continue;
+            }
+        };
+        if !seen.insert(s.0.len()) {
+            continue;
+        }
+        s.1.tight = false;
+        // A group of successive drops can be sorted before any of
+        // the fluid producers when its external inputs are known.
+        if s.0.iter().filter(|b| b.branch.is_direct_drop).all(|b| {
+            b.branch.item_inputs.iter().all(|(k, _)| {
+                base.branches
+                    .iter()
+                    .filter(|c| c.item_outputs.iter().any(|(key, _)| key == k))
+                    .all(|c| c.is_direct_drop)
+            })
+        }) {
+            s.0.sort_by_key(|b| !b.branch.is_direct_drop);
+        }
+        // Prefer stable cuts on the material axis. Reordering independent
+        // recovery machines can cause an early drain to win every merge.
+        // For high-flow pipes spanning a segment, keep a second order
+        // that groups consumers around fluid producers.
+        let mut sites = BTreeMap::<&str, (usize, usize, f64)>::new();
+        for (i, b) in s.0.iter().enumerate() {
+            for (k, r) in b.branch.fluid_inputs.iter().chain(&b.branch.fluid_outputs) {
+                let run = sites.entry(k).or_insert((i, i, 0.));
+                run.1 = i;
+                run.2 += r;
+            }
+        }
+        let cross_segment = sites.values().any(|(first, last, flow)| {
+            *flow > 2. * parts.ports.pump_capacity()
+                && (last - first) * 16 > parts.ports.pipeline_extent().max(0) as usize
+        });
+        if cross_segment {
+            banks::localize_fluids(&mut s.0, &s.1, true, parts);
+        }
+        towers::pair(&mut s.0);
+        for e in s.1.edges.values_mut() {
+            e.near = e.imports > 0.;
+        }
+        for service in [Some(Service::Paired), Some(Service::Separate), None] {
+            s.1.service = service;
+            for pad in [1, 3] {
+                let before = bound.get();
+                consider(layout(base, parts, pad, minimum, true, None, &s));
+                if bound.get() < before {
+                    return true;
+                }
+            }
+        }
+    }
+    true
+}

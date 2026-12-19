@@ -149,11 +149,7 @@ pub(in super::super) fn borrow(
         let edge = draft.get(product, block.lane(product));
         emit(&mut a.grid, &s, edge, x + w + 1, bottom)?;
         let end = (x + w + 2).max(edge.from.unwrap_or(0) + 1);
-        if draft
-            .edges
-            .values()
-            .any(|e| e.from.is_some_and(|i| !a.grid.belt_tile_is_free(i, e.y)))
-        {
+        if draft.edges.values().any(|e| e.head_blocked(&a.grid)) {
             return Err("未接续的带头被遮挡".into());
         }
         Ok(end)

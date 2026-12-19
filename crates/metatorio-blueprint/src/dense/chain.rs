@@ -26,6 +26,7 @@ mod perimeter;
 mod renewal;
 mod retune;
 mod share;
+mod sorting;
 mod towers;
 
 type Result<T> = std::result::Result<T, String>;
@@ -62,6 +63,12 @@ struct Edge {
 }
 
 impl Edge {
+    /// A north inlet still awaiting its first customer uses zero as
+    /// a sentinel. It does not reserve a tile on the western boundary.
+    fn head_blocked(&self, grid: &GridBuilder) -> bool {
+        self.from
+            .is_some_and(|p| !(self.near && p == 0) && !grid.belt_tile_is_free(p, self.y))
+    }
     /// A through connection has no pickups between its junctions.
     /// Find a least-entity sequence of straight tiles and buried spans.
     /// This leaves room for logic, power and pipes between adjacent
@@ -158,6 +165,8 @@ impl Service {
 #[derive(Default, Clone)]
 struct Links {
     fit_beacons: bool,
+    sorted: bool,
+    wires: Vec<[u32; 4]>,
     stream: network::Stream,
     tight: bool,
     contour: Option<banks::TrackOrder>,
@@ -255,9 +264,7 @@ impl Block {
 
 // Size independent banks for direct drops. Two half-width chutes may
 // share an inlet. Preserve solved material totals even with spare capacity.
-fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec<Block>, Links)> {
-    let mut links = Links::default();
-    let mut blocks = Vec::new();
+fn ordered_rows(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<Vec<BranchSpec>> {
     // Every row is an unsplit solved production column. Do not merge
     // different recipes, module sets, or fuel allocations.
     if plan.branches.iter().any(|b| {
@@ -371,6 +378,13 @@ fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec
         }
         ordered.push(b);
     }
+    Ok(ordered)
+}
+
+fn split(plan: &FactoryPlan, parts: &Parts<'_>, pair_spurs: bool) -> Result<(Vec<Block>, Links)> {
+    let mut links = Links::default();
+    let mut blocks = Vec::new();
+    let ordered = ordered_rows(plan, parts)?;
     if banks::needed(plan, parts) {
         return banks::split(plan, &ordered, parts, pair_spurs);
     }
@@ -637,12 +651,21 @@ fn take_segment(
 // Supplemental imports must yield to a local by-product. If an
 // ingredient keeps arriving while the consumer waits for its sibling,
 // a fair merger can back up the very machine producing that sibling.
-fn merge(g: &mut GridBuilder, s: &BeltSpec, x: i32, y: i32, edge: &mut Edge) -> Result<()> {
+fn merge(
+    g: &mut GridBuilder,
+    s: &BeltSpec,
+    x: i32,
+    y: i32,
+    edge: &mut Edge,
+    upstream_first: bool,
+) -> Result<()> {
     g.place_rect(&s.splitter_name, x, y, 1, 2, Some(East), |e| {
         e.output_priority = Some("left".into());
         if edge.imports > 0. {
             e.input_priority = Some("right".into());
             edge.supplements.push(x);
+        } else if upstream_first {
+            e.input_priority = Some("left".into());
         }
     })
     .map_err(|e| e.to_string())?;
@@ -658,7 +681,7 @@ fn emit(g: &mut GridBuilder, s: &BeltSpec, edge: &mut Edge, x: i32, bottom: i32)
         belt(g, s, x, y + 1, East)?;
         belt(g, s, x + 1, y + 1, East)?;
         edge.carry(g, s, from, x + 1)?;
-        merge(g, s, x + 2, y, edge)?;
+        merge(g, s, x + 2, y, edge, false)?;
     } else {
         run(g, s, (x, y + 1), bottom, North)?;
         belt(g, s, x, y, East)?;
@@ -672,19 +695,43 @@ fn collect(
     s: &BeltSpec,
     links: &mut Links,
     x: i32,
-    mut bottom: i32,
+    bottom: i32,
     b: &BranchSpec,
     both_sides: bool,
 ) -> Result<()> {
+    collect_by(g, s, links, (x, bottom), b, both_sides, |_| 0)
+}
+
+fn collect_by(
+    g: &mut GridBuilder,
+    s: &BeltSpec,
+    links: &mut Links,
+    (x, mut bottom): (i32, i32),
+    b: &BranchSpec,
+    both_sides: bool,
+    lane: impl Fn(&str) -> usize,
+) -> Result<()> {
+    // On the first channel with an external drain, a rounded-up recovery
+    // machine can process much more than its share. Let the machines
+    // draining closed channels unload first. A stopped tail can safely
+    // spill its unused feed instead of stalling the whole mixed collector.
+    let spill_tail = links.sorted
+        && b.is_direct_drop
+        && b.item_inputs.iter().any(|(k, _)| {
+            let j = lane(k);
+            j > 0
+                && links.index(k, j).exports.is_some_and(|r| r > EPS)
+                && links.index(k, j - 1).exports.is_none()
+        });
     let mut products = b.item_outputs.clone();
-    products.sort_by_key(|(k, _)| std::cmp::Reverse(links.index(k, 0).y));
+    products.sort_by_key(|(k, _)| std::cmp::Reverse(links.index(k, lane(k)).y));
     if !links.stream.keys.is_empty() {
         products.dedup_by(|a, b| links.stream.carries(&a.0) && links.stream.carries(&b.0));
     }
     let n = products.len();
     let mut tunnels = vec![];
     for (i, (k, _)) in products.into_iter().enumerate() {
-        let edge = links.get(&k, 0);
+        let edge = links.get(&k, lane(&k));
         let y = edge.y;
         let last = i + 1 == n;
         // A filter can extract only one product. The entire remaining
@@ -734,7 +781,7 @@ fn collect(
                 belt(g, s, c, y + 1, East)?;
             }
             tunnels.push((from, y, x + 2));
-            merge(g, s, x + 3, y, edge)?;
+            merge(g, s, x + 3, y, edge, spill_tail)?;
         } else {
             for c in turn..=x + 1 {
                 belt(g, s, c, y + 1, East)?
@@ -745,7 +792,11 @@ fn collect(
         }
     }
     for (from, y, end) in tunnels {
-        run(g, s, (from, y), end, East)?;
+        if let Some(edge) = links.edges.values().find(|e| e.y == y && e.buried) {
+            edge.carry(g, s, from, end)?;
+        } else {
+            run(g, s, (from, y), end, East)?;
+        }
     }
     Ok(())
 }
@@ -938,6 +989,9 @@ fn place(
     let b = &block.branch;
     let (w, h) = b.footprint;
     let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
+    if links.sorted && b.is_direct_drop {
+        return sorting::place(a, links, parts, block, start, level);
+    }
     if b.beacon.is_some() {
         return towers::place(a, links, parts, block, start, level, clearance, None);
     }
@@ -1327,7 +1381,7 @@ fn layout(
     skeleton: &(Vec<Block>, Links),
 ) -> Result<Candidate> {
     let (blocks, mut links) = skeleton.clone();
-    let multiple = banks::needed(base, parts) || links.contour.is_some();
+    let multiple = links.sorted || banks::needed(base, parts) || links.contour.is_some();
     if multiple && strategy.is_some() {
         return Err("独立带道需要按工序布置".into());
     }
@@ -1487,7 +1541,7 @@ fn layout(
         ..parts.options.clone()
     };
     let cell = Parts {
-        options: if base.branches.iter().any(|b| b.beacon.is_some()) {
+        options: if links.sorted || base.branches.iter().any(|b| b.beacon.is_some()) {
             parts.options
         } else {
             &local
@@ -1538,7 +1592,13 @@ fn layout(
             let (dx, clear) = links
                 .service
                 .map_or((0, pad), |mode| mode.clearance(parts, &block.branch));
-            let x0 = x0 + dx;
+            let x0 = x0
+                + dx
+                + if links.sorted && links.service == Some(Service::Separate) {
+                    parts.options.pole_size().0
+                } else {
+                    0
+                };
             let (end, bottom) = if peer.is_none()
                 && let Some(result) = towers::borrow(&mut a, &mut links, &cell, block, x0, top)
             {
@@ -1774,6 +1834,7 @@ fn layout(
         floor::fit_routed(&mut a, width, height)?;
     }
     let mut c = a.complete(minimum, parts.options, width, height)?;
+    c.blueprint.wires.extend(links.wires);
     for q in &c.layout.bank_quotas {
         q.wire(&mut c.blueprint);
     }
@@ -1806,7 +1867,10 @@ fn layout(
         );
     }
     if !c.layout.unmetered_inputs.is_empty() {
-        return Err("易腐输入缺少库存保护".into());
+        return Err(format!(
+            "无法接入库存传感器 {:?}",
+            c.layout.unmetered_inputs
+        ));
     }
     share::protect(&mut c, parts);
     crate::layout::pace::attach(
@@ -2076,10 +2140,13 @@ pub(super) fn search(
     {
         structured_routes(&data, parts, minimum, &grouped, bound, consider);
     }
+    let sorted = sorting::search(&data.plan, parts, minimum, bound, consider);
     let mut skeleton = match split(&data.plan, parts, false) {
         Ok(v) => Some(v),
         Err(e) => {
-            consider(Err(e));
+            if !sorted {
+                consider(Err(e));
+            }
             None
         }
     };

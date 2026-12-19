@@ -90,7 +90,10 @@ pub(super) fn split(
             materials.entry(key).or_default().export += rate;
         }
     }
-    let mut links = Links::default();
+    let mut links = Links {
+        sorted: steps.iter().any(|b| b.is_direct_drop),
+        ..Links::default()
+    };
     let mut channels = 0;
     for &key in &keys {
         let m = materials.get_mut(key).unwrap();
@@ -148,6 +151,16 @@ pub(super) fn split(
                 links.get(key, lane).exports = Some(excess);
                 exporting += 1;
             }
+        }
+        // A zero-rate relief is still a real outlet. Give it only the
+        // tail, without consuming a lane in the positive export pairs.
+        if m.export <= EPS
+            && base
+                .overflow_items
+                .iter()
+                .any(|(k, r)| k == key && *r <= EPS)
+        {
+            links.get(key, m.channels - 1).exports = Some(0.);
         }
         // Downstream taps leave a suffix of partial, single-sided channels.
         // Pair from the end, even when the first export shares its upstream
@@ -212,7 +225,16 @@ pub(super) fn split(
             let mid = (pair[0] + pair[1]) * 0.5;
             let fraction = pair[1] - pair[0];
             let count = (b.exact_machines * fraction - 1e-8).ceil().max(1.) as usize;
-            let count = towers::installed(b, parts, fraction, count)?;
+            let sorted = if b.is_direct_drop {
+                Some(sorting::partition(b, parts, fraction, count)?)
+            } else {
+                None
+            };
+            let count = if let Some((n, _)) = sorted {
+                n
+            } else {
+                towers::installed(b, parts, fraction, count)?
+            };
             let fresh = b
                 .item_inputs
                 .iter()
@@ -230,6 +252,7 @@ pub(super) fn split(
                     (height / b.footprint.1 as usize).max(1)
                 },
             );
+            let pieces = sorted.map_or(pieces, |(_, cuts)| cuts);
             let mut channels = BTreeMap::new();
             for &(key, pos, ends) in &contacts {
                 let lane = ends.partition_point(|end| *end < pos.start + pos.rate * mid);
@@ -238,8 +261,12 @@ pub(super) fn split(
                 }
             }
             for j in 0..pieces {
-                let installed = count / pieces + usize::from(j < count % pieces);
-                let share = fraction * installed as f64 / count as f64;
+                let (installed, share) = if sorted.is_some() {
+                    (count.div_ceil(pieces), fraction / pieces as f64)
+                } else {
+                    let n = count / pieces + usize::from(j < count % pieces);
+                    (n, fraction * n as f64 / count as f64)
+                };
                 let mut part = b.clone();
                 part.machine_count = installed;
                 part.exact_machines *= share;
@@ -385,7 +412,7 @@ pub(super) fn compact(blocks: &[Block], links: &mut Links, sparse: bool) -> Vec<
         }
         let edge = links.edges.get_mut(&k).unwrap();
         edge.y = y;
-        edge.buried = packed || contour.is_some();
+        edge.buried = links.sorted || packed || contour.is_some();
         if contour.is_some() {
             for i in from.max(1)..=to.min(blocks.len()) {
                 levels[i - 1] = levels[i - 1].max(y + 3);

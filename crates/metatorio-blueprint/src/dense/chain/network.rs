@@ -128,7 +128,7 @@ pub(super) fn tap(
     splitter(g, s, x - 2, y, East, Some("right"), Some(key))?;
     belt(g, s, x - 1, y, East)?;
     splitter(g, s, x - 1, y + 1, East, Some("right"), None)?;
-    merge(g, s, x, y, edge)?;
+    merge(g, s, x, y, edge, false)?;
     run(g, s, (x, y + 2), end, South)?;
     Ok(())
 }

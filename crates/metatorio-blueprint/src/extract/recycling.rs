@@ -89,8 +89,8 @@ pub(super) fn reserve(
         // Buffer random co-products with physical capacity, never by
         // increasing the solved rates. On an external recovery feed aim
         // for one spare per eight busy machines. Limit spare capacity to
-        // 20% above exact work and respect the unstacked chute even when
-        // the rest of the line uses stack inserters.
+        // 20% above exact work. The physical router budgets direct
+        // drops separately from inventory-controlled deliveries.
         let drop = b.is_direct_drop
             && b.machine_count >= 5
             && b.item_outputs.len() > 1

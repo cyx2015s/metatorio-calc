@@ -16,7 +16,12 @@ fn needs_gap(parts: &Parts<'_>, count: usize, height: i32) -> bool {
     count * height as usize > 2 * reach
 }
 
-fn arms<'a>(parts: &Parts<'a>, output: bool, item: &str, load: f64) -> Option<(&'a str, i32)> {
+pub(super) fn arms<'a>(
+    parts: &Parts<'a>,
+    output: bool,
+    item: &str,
+    load: f64,
+) -> Option<(&'a str, i32)> {
     let o = parts.options;
     let hand = parts.ports.hand_limit_for_item(item, None);
     let choice = |name: &'a str| -> Option<(&'a str, i32)> {
@@ -533,11 +538,7 @@ fn strip(
     // The first belt of each open track still has to be placed.
     // A nearby turn may otherwise consume that tile, only to surface
     // as a routing failure several machine banks further downstream.
-    if links
-        .edges
-        .values()
-        .any(|e| e.from.is_some_and(|p| !a.grid.belt_tile_is_free(p, e.y)))
-    {
+    if links.edges.values().any(|e| e.head_blocked(&a.grid)) {
         return Err("相邻机组占用了未接续的带头".into());
     }
     record(a, b, x, top, bottom);

@@ -788,6 +788,15 @@ pub(crate) fn place_banks(
         gates.push((i, item, rate, x, top, id, None));
     }
     for (i, item, rate, x, top, id, splitter) in gates {
+        // A shared-input inventory sensor already controls this exit.
+        // Overwriting its reader with a pulse clock invalidates both.
+        if layout
+            .metered_inputs
+            .iter()
+            .any(|m| m.gate == id || m.readers.contains(&id))
+        {
+            continue;
+        }
         let rates = BTreeMap::from([(item, rate)]);
         let mark = grid.placement_mark();
         // Preserve the narrow gaps between hands for power poles.

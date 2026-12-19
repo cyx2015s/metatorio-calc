@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::schema::Direction;
 
 mod assignment;
+mod sorting;
 use assignment::RecipeFluid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +121,7 @@ pub struct FluidPortRegistry {
     spoil_ticks: HashMap<String, u64>,
     spoil_results: HashMap<String, String>,
     cleanup_chest: bool,
+    sorting: sorting::Sorting,
     /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
     pub(crate) clock_lane_rates: HashMap<String, f64>,
     pub(crate) pulse_counter: bool,
@@ -451,6 +453,7 @@ impl FluidPortRegistry {
         }
         Self {
             clock_lane_rates,
+            sorting: sorting::Sorting::load(dump),
             pulse_counter: dump
                 .pointer("/decider-combinator/decider-combinator")
                 .is_some_and(|p| {
@@ -548,6 +551,13 @@ impl FluidPortRegistry {
                 .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
                 .map(|item| item.place_result.as_str())
                 .collect();
+            self.sorting.restrict(|name| {
+                placeable.contains(name)
+                    && (store.entity(name).is_none()
+                        || access.is_accessible(
+                            &metatorio_core::accessibility::Accessible::Entity(name.to_owned()),
+                        ))
+            });
             let clock = "arithmetic-combinator";
             self.pulse_counter &= ["constant-combinator", "decider-combinator"]
                 .into_iter()

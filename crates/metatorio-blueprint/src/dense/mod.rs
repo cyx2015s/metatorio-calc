@@ -534,6 +534,7 @@ pub fn build_with_budget(
                 && !feedback
                 && (placement_trials > 0
                     || demand.is_some_and(|d| {
+                        d.nodes.iter().any(|n| n.is_direct_drop) ||
                         d.nodes.len() >= 2 && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
                     })));
         if structured

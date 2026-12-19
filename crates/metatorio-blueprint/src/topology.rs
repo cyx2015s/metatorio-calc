@@ -287,15 +287,18 @@ fn network(
             }
         } else if let Some(tile) = ports.direct_drop_tile(&e.name, (e.position.x, e.position.y), d)
             && let Some(t) = tiles.get(&tile)
-            && belt(t, &spec)
         {
-            belts.link(
-                Port(id, RECYCLER_CHUTE),
-                Port(
-                    t.entity_number,
-                    RECYCLER_CHUTE + 4 * split_half(t, tile) + relative(d, dir(t)),
-                ),
-            );
+            if belt(t, &spec) {
+                belts.link(
+                    Port(id, RECYCLER_CHUTE),
+                    Port(
+                        t.entity_number,
+                        RECYCLER_CHUTE + 4 * split_half(t, tile) + relative(d, dir(t)),
+                    ),
+                );
+            } else if ports.buffer_slots(&t.name).is_some() {
+                belts.link(Port(id, RECYCLER_CHUTE), Port(t.entity_number, 0));
+            }
         }
         if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
             for face in [Direction::East, Direction::South] {
@@ -383,6 +386,7 @@ mod arms;
 mod dense;
 mod fluids;
 mod machines;
+mod sorting;
 
 pub use arms::ArmRateGap;
 
@@ -560,7 +564,11 @@ fn item_errors(
         }
     }
 
-    let lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec, ports);
+    let mut lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec, ports);
+    match sorting::check(bp, &by_id, &lanes, machines, ports, options) {
+        Ok(result) => lanes.sorting = result,
+        Err(e) => errors.push(e),
+    }
     if let Err(error) = dense::audit(
         bp,
         plan,
@@ -575,7 +583,7 @@ fn item_errors(
         errors.push(error);
     }
     for (item, terminals) in items {
-        let allows = |from, to| allows_item(item, from, to, &by_id);
+        let allows = |from, to| lanes.sorting.allows(item, from, to, &by_id);
         let mut delivered = HashSet::new();
         let mut forward = HashSet::new();
         let mut wrong_port = HashSet::new();
