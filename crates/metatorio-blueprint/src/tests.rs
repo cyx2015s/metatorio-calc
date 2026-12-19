@@ -353,6 +353,15 @@ fn test_cold_start_scc_detection_gleba_and_kovarex() {
         "quality variants must be primed separately"
     );
     assert_eq!(separate[1].suggested_seed, "pentapod-egg@rare");
+    let mut plan = FactoryPlan {
+        branches: supplied.clone(),
+        ..Default::default()
+    };
+    // An outside source can start the process. Its products still
+    // need a physical route back to each consumer during production.
+    plan.branches[3].fluid_outputs.push(("coolant".into(), 1.));
+    plan.branches[0].fluid_inputs.push(("coolant".into(), 1.));
+    assert_eq!(plan.item_cycles(), [vec![0, 1], vec![2], vec![5]]);
     supplied.push(mk(
         6,
         "no-free-lunch",

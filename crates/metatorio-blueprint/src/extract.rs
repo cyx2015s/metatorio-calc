@@ -236,6 +236,20 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
     }
     part
 }
+
+/// Return the solved production rows before physical partitioning. This
+/// is also useful when the router cannot make a complete blueprint.
+pub fn production_plan(
+    factory: &FactoryDocument,
+    status: &SolveStatus,
+    store: &PrototypeStore,
+    proto_meta: &FluidPortRegistry,
+    game: &GameState,
+    options: &crate::LayoutOptions,
+) -> Result<FactoryPlan, ExtractError> {
+    unsplit_plan(factory, status, store, proto_meta, game, options).map(|data| data.plan)
+}
+
 pub(crate) struct Extracted {
     pub plan: FactoryPlan,
     pub raw: Vec<BranchSpec>,
@@ -665,6 +679,97 @@ pub(crate) fn unsplit_plan(
     })
 }
 
+impl FactoryPlan {
+    /// Strongly connected groups of physical item flows. Unlike cold-start
+    /// loops, a return belt is still necessary if another producer can prime
+    /// the cycle. Pipe networks have no inherent direction. Indices refer to
+    /// unsplit branches and keep all quality and fuel alternatives distinct.
+    pub fn item_cycles(&self) -> Vec<Vec<usize>> {
+        let mut consumers = BTreeMap::<&str, Vec<usize>>::new();
+        for (i, b) in self.branches.iter().enumerate() {
+            for (key, _) in &b.item_inputs {
+                consumers.entry(key).or_default().push(i);
+            }
+        }
+        let adj: Vec<Vec<usize>> = self
+            .branches
+            .iter()
+            .map(|b| {
+                b.item_outputs
+                    .iter()
+                    .flat_map(|(key, _)| consumers.get(key.as_str()).into_iter().flatten().copied())
+                    .collect()
+            })
+            .collect();
+        let mut cycles = components(&adj);
+        cycles.retain(|c| c.len() > 1 || adj[c[0]].contains(&c[0]));
+        for c in &mut cycles {
+            c.sort_unstable();
+        }
+        cycles.sort_by_key(|c| (std::cmp::Reverse(c.len()), c[0]));
+        cycles
+    }
+}
+
+fn components(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = adj.len();
+    // Standard iterative/recursive Tarjan SCC.
+    struct Tarjan<'a> {
+        adj: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn dfs(&mut self, v: usize) {
+            self.indices[v] = Some(self.index);
+            self.lowlink[v] = self.index;
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.adj[v] {
+                if self.indices[w].is_none() {
+                    self.dfs(w);
+                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+                } else if self.on_stack[w] {
+                    self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap());
+                }
+            }
+            if self.lowlink[v] == self.indices[v].unwrap() {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.sccs.push(comp);
+            }
+        }
+    }
+
+    let mut t = Tarjan {
+        adj,
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if t.indices[v].is_none() {
+            t.dfs(v);
+        }
+    }
+
+    t.sccs
+}
+
 /// Detect strongly-connected recipe/resource feedback loops (self-loops like Kovarex or Pentapod Egg,
 /// or multi-recipe loops like Gleba `bioflux <-> nutrients-from-bioflux`) via Tarjan's SCC algorithm.
 /// Resources already supplied externally (`external > 0`) do not require a cold-start seed.
@@ -768,62 +873,8 @@ pub fn detect_cold_start_loops(
         }
     }
 
-    // Standard iterative/recursive Tarjan SCC.
-    struct Tarjan<'a> {
-        adj: &'a [Vec<usize>],
-        index: usize,
-        indices: Vec<Option<usize>>,
-        lowlink: Vec<usize>,
-        on_stack: Vec<bool>,
-        stack: Vec<usize>,
-        sccs: Vec<Vec<usize>>,
-    }
-    impl<'a> Tarjan<'a> {
-        fn dfs(&mut self, v: usize) {
-            self.indices[v] = Some(self.index);
-            self.lowlink[v] = self.index;
-            self.index += 1;
-            self.stack.push(v);
-            self.on_stack[v] = true;
-            for &w in &self.adj[v] {
-                if self.indices[w].is_none() {
-                    self.dfs(w);
-                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
-                } else if self.on_stack[w] {
-                    self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap());
-                }
-            }
-            if self.lowlink[v] == self.indices[v].unwrap() {
-                let mut comp = Vec::new();
-                while let Some(w) = self.stack.pop() {
-                    self.on_stack[w] = false;
-                    comp.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                self.sccs.push(comp);
-            }
-        }
-    }
-
-    let mut t = Tarjan {
-        adj: &adj,
-        index: 0,
-        indices: vec![None; n],
-        lowlink: vec![0; n],
-        on_stack: vec![false; n],
-        stack: Vec::new(),
-        sccs: Vec::new(),
-    };
-    for v in 0..n {
-        if t.indices[v].is_none() {
-            t.dfs(v);
-        }
-    }
-
     let mut loops = Vec::new();
-    for mut comp in t.sccs {
+    for mut comp in components(&adj) {
         if comp.len() < 2 && !(comp.len() == 1 && self_loop[comp[0]]) {
             continue;
         }
