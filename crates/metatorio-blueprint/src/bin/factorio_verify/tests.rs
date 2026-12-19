@@ -3464,6 +3464,21 @@ fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
             .count();
         assert_eq!(containers, if buffered { receivers } else { 0 });
         if buffered {
+            // The straight hand drops on the perpendicular collector,
+            // the two outboard hands side-load its other lane.
+            let landings = arms
+                .iter()
+                .filter(|a| a.direction == Some(12))
+                .filter(|a| {
+                    b.entities.iter().any(|e| {
+                        e.position.x == a.position.x + 1.
+                            && e.position.y == a.position.y
+                            && matches!(e.direction, Some(0 | 8))
+                            && e.name == "turbo-transport-belt"
+                    })
+                })
+                .count();
+            assert_eq!(landings, receivers);
             assert!(receivers >= 300);
             assert_eq!(layout.item_ports.iter().filter(|p| !p.output).count(), 4);
         }
@@ -3522,4 +3537,87 @@ fn partial_recovery_yields_to_closed_channels_in_a_stacked_scrap_plant() {
             && e.input_priority.as_deref() == Some("left")
             && e.output_priority.as_deref() == Some("left")
     }));
+}
+
+#[test]
+fn quality_discharge_distinguishes_normal_from_any_quality() {
+    let (store, ports) = data();
+    for prefix in ["x12_", "x13_"] {
+        let cfg = recovery::scenarios()
+            .into_iter()
+            .find(|c| c.slug.starts_with(prefix))
+            .unwrap();
+        let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
+        let mut bp = generate_case(prefix);
+        let targets = bp
+            .layout_report
+            .item_ports
+            .iter()
+            .filter(|p| p.output)
+            .map(|p| p.resource.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            targets,
+            std::collections::BTreeSet::from([
+                "iron-plate",
+                "iron-plate@uncommon",
+                "iron-plate@rare",
+                "iron-plate@epic",
+                "iron-plate@legendary",
+            ])
+        );
+        let b = &mut bp.blueprint;
+        let mut filters = 0;
+        for e in &b.entities {
+            if e.filter.is_some() {
+                let v = serde_json::to_value(e).unwrap();
+                assert!(v["filter"]["quality"].is_string());
+                assert_eq!(v["filter"]["comparator"], "=");
+                filters += 1;
+            }
+        }
+        assert_eq!(filters, 4);
+        if prefix == "x13_" {
+            let receivers = bp.layout_report.total_machines;
+            assert!(receivers > 1);
+            assert_eq!(
+                b.entities
+                    .iter()
+                    .filter(|e| e.name == "steel-chest")
+                    .count(),
+                receivers
+            );
+            assert_eq!(
+                b.entities
+                    .iter()
+                    .filter(|e| e
+                        .control_behavior
+                        .as_ref()
+                        .is_some_and(|v| v["circuit_set_filters"] == true))
+                    .count(),
+                3 * receivers
+            );
+        }
+        // One grade leaves via the unsorted tail. The direct drop
+        // filters normal first, the buffered bank filters it last by
+        // exclusion. A wildcard on the first splitter breaks both.
+        let first = b
+            .entities
+            .iter_mut()
+            .find_map(|e| e.filter.as_mut())
+            .unwrap();
+        if prefix == "x12_" {
+            assert_eq!(first.quality.as_deref(), Some("normal"));
+        }
+        first.quality = None;
+        let v = metatorio_blueprint::verify_generated(
+            b,
+            &options,
+            &bp.plan,
+            &bp.layout_report,
+            store,
+            ports,
+        );
+        assert!(!v.passed, "{prefix} a wildcard accepts other grades");
+    }
 }

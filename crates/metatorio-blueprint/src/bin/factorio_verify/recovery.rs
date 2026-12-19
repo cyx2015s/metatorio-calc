@@ -140,6 +140,35 @@ pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
     c.external_items = vec!["uranium-ore"];
     c.targets = vec![("uranium-238", 0.075)];
     cases.push(c);
+
+    // A quality roll on one product creates several distinct signals.
+    // None of their partial hands may lock up another quality's output.
+    for (slug, name, rate) in [
+        (
+            "x12_quality_discharge",
+            "Belt sorting with quality modules",
+            6.,
+        ),
+        // Exceed a single bare discharge lane to exercise the full-hand
+        // selectors when every grade is the same item prototype.
+        (
+            "x13_quality_buffer",
+            "Buffered recycling with quality modules",
+            66.,
+        ),
+    ] {
+        let mut c = ScenarioConfig::default_nauvis(slug, name);
+        c.planet = "fulgora";
+        c.fixed_recipes = vec![("iron-gear-wheel-recycling", "recycler")];
+        c.external_items = vec!["iron-gear-wheel"];
+        c.targets = vec![("iron-plate", rate)];
+        c.equipment_quality = "legendary";
+        c.modules = vec!["quality-module-3"; 4];
+        c.belt_tier = BeltTier::Turbo;
+        c.stack_size = 4;
+        c.pole_override = Some("substation");
+        cases.push(c);
+    }
     cases
 }
 

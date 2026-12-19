@@ -58,6 +58,8 @@ struct ScenarioConfig<'a> {
     electricity_penalty: f64,
     equipment_quality: &'a str,
     recipe_productivity: Option<&'a BTreeMap<String, f64>>,
+    /// For auto-planning these are choices. Fixed columns receive the
+    /// listed modules in order, one per occupied slot.
     modules: Vec<&'a str>,
     beacons: Vec<AutoBeaconPlan>,
     machine_prefs_override: Option<Vec<&'a str>>,
@@ -1218,6 +1220,10 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
                 mechanic: Mechanic::Recipe(RecipeMechanic {
                     recipe: IdWithQuality::new(recipe, "normal"),
                     machine: IdWithQuality::new(machine, cfg.equipment_quality),
+                    module_config: ModuleConfig {
+                        modules: planning.enumerate_modules.clone(),
+                        beacons: vec![],
+                    },
                     ..Default::default()
                 }),
             })
@@ -3147,18 +3153,18 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                     .iter()
                     .map(|t| {
                         format!(
-                            "{}:{:.1}%/{:.1}%{}{}",
+                            "{}:{:.2}%/{:.2}%{}{}",
                             t.name,
                             t.ratio_w1 * 100.0,
                             t.ratio_w2 * 100.0,
                             t.ratio_sustain
-                                .map(|r| format!("/sustained {:.1}%", r * 100.))
+                                .map(|r| format!("/sustained {:.2}%", r * 100.))
                                 .unwrap_or_default(),
                             t.sustained_windows
                                 .as_ref()
                                 .filter(|w| w.windows_below_min > 0)
                                 .map(|w| format!(
-                                    " (min {:.1}%, {}/{} low)",
+                                    " (min {:.2}%, {}/{} low)",
                                     w.worst_ratio * 100.,
                                     w.windows_below_min,
                                     w.full_windows

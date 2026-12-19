@@ -143,7 +143,10 @@ pub struct BlueprintEntity {
     pub input_priority: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_priority: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "splitter_filter"
+    )]
     pub filter: Option<SignalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_filters: Option<bool>,
@@ -157,6 +160,29 @@ pub struct BlueprintEntity {
     pub infinity_settings: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control_behavior: Option<serde_json::Value>,
+}
+
+// The same signal can appear in an icon and in a splitter. Only the
+// splitter expects an item condition: importing a qualified signal
+// without the comparison operator rejects the entire blueprint.
+fn splitter_filter<S: serde::Serializer>(
+    filter: &Option<SignalId>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Exact<'a> {
+        #[serde(flatten)]
+        signal: &'a SignalId,
+        comparator: &'static str,
+    }
+    match filter {
+        Some(signal) if signal.quality.is_some() => Exact {
+            signal,
+            comparator: "=",
+        }
+        .serialize(serializer),
+        _ => filter.serialize(serializer),
+    }
 }
 
 impl BlueprintEntity {
@@ -304,10 +330,24 @@ pub fn build_module_insert_plans(
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ItemFilter {
     pub index: u32,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+}
+
+impl Serialize for ItemFilter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer
+            .serialize_struct("ItemFilter", if self.quality.is_some() { 4 } else { 2 })?;
+        s.serialize_field("index", &self.index)?;
+        s.serialize_field("name", &self.name)?;
+        if let Some(q) = &self.quality {
+            s.serialize_field("quality", q)?;
+            s.serialize_field("comparator", "=")?;
+        }
+        s.end()
+    }
 }

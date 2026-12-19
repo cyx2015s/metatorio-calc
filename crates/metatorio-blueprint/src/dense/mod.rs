@@ -228,6 +228,28 @@ impl Assembly {
             grid.occupied_bounds()
                 .unwrap_or((0, 0, width - 1, height - 1));
         blueprint.entities = grid.entities;
+        // An unqualified Factorio filter means "any quality". When a
+        // material has graded flows, its plain key denotes normal only.
+        let graded: std::collections::BTreeSet<_> = plan
+            .branches
+            .iter()
+            .flat_map(|b| b.item_inputs.iter().chain(&b.item_outputs))
+            .filter_map(|(k, _)| k.split_once('@').map(|(name, _)| name))
+            .collect();
+        if !graded.is_empty() {
+            for e in &mut blueprint.entities {
+                if let Some(signal) = &mut e.filter
+                    && graded.contains(signal.name.as_str())
+                {
+                    signal.quality.get_or_insert_with(|| "normal".into());
+                }
+                for f in &mut e.filters {
+                    if graded.contains(f.name.as_str()) {
+                        f.quality.get_or_insert_with(|| "normal".into());
+                    }
+                }
+            }
+        }
         let access = power::approaches(&report);
         // A pole can replace the middle of a belt without increasing
         // the entity count. Include every appended pole in the bounds.
@@ -534,8 +556,9 @@ pub fn build_with_budget(
                 && !feedback
                 && (placement_trials > 0
                     || demand.is_some_and(|d| {
-                        d.nodes.iter().any(|n| n.is_direct_drop) ||
-                        d.nodes.len() >= 2 && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
+                        d.nodes.iter().any(|n| n.is_direct_drop)
+                            || d.nodes.len() >= 2
+                                && d.nodes.iter().all(|n| n.fluid_inputs.is_empty())
                     })));
         if structured
             || (placement_trials > 0

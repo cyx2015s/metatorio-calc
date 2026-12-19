@@ -1039,7 +1039,7 @@ local function finalize_run(run)
       sustained = (run.sustain_delivered[key] or 0) * 60 / cfg.sustain_ticks
       ratio = sustained / t.rate
       if ratio < cfg.min_ratio then
-        table.insert(reasons, string.format("target %s sustained %.3f/%.3f/s (%.1f%% < %.1f%%)",
+        table.insert(reasons, string.format("target %s sustained %.3f/%.3f/s (%.8g%% < %.8g%%)",
           t.name, sustained, t.rate, ratio * 100, cfg.min_ratio * 100))
       end
     end
@@ -1057,11 +1057,11 @@ local function finalize_run(run)
       ratio_sustain = ratio,
     })
     if r1 < cfg.min_ratio then
-      table.insert(reasons, string.format("target %s W1 %.3f/%.3f/s (%.1f%% < %.0f%%; crafted=%.3f/s)",
+      table.insert(reasons, string.format("target %s W1 %.3f/%.3f/s (%.8g%% < %.8g%%; crafted=%.3f/s)",
         t.name, d1, t.rate, r1 * 100.0, cfg.min_ratio * 100.0, c1))
     end
     if r2 < cfg.min_ratio then
-      table.insert(reasons, string.format("target %s W2 %.3f/%.3f/s (%.1f%% < %.0f%%; crafted=%.3f/s)",
+      table.insert(reasons, string.format("target %s W2 %.3f/%.3f/s (%.8g%% < %.8g%%; crafted=%.3f/s)",
         t.name, d2, t.rate, r2 * 100.0, cfg.min_ratio * 100.0, c2))
     end
   end

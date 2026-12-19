@@ -418,7 +418,7 @@ fn network(
 
 fn item_matches(item: &str, name: &str, quality: Option<&str>) -> bool {
     let (item_name, item_quality) = item.split_once('@').unwrap_or((item, "normal"));
-    item_name == name && item_quality == quality.unwrap_or("normal")
+    item_name == name && quality.is_none_or(|q| q == item_quality)
 }
 
 fn allows_item(item: &str, from: Port, to: Port, by_id: &HashMap<u32, &BlueprintEntity>) -> bool {
