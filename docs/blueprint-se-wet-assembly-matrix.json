@@ -1,0 +1,46 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "electric-engine-unit", "fast-inserter", "low-density-structure", "processing-unit",
+      "rocket-fuel", "se-aeroframe-scaffold", "se-bioelectrics-data", "se-heat-shielding",
+      "se-heavy-assembly", "se-heavy-bearing", "se-heavy-composite", "se-nanomaterial",
+      "se-naquium-crystal", "se-naquium-cube", "se-naquium-plate", "se-naquium-powder",
+      "se-naquium-refined", "se-quantum-processor", "se-space-assembling-machine",
+      "se-space-splitter", "se-space-supercomputer-2", "se-space-transport-belt",
+      "se-space-underground-belt", "se-superconductive-cable", "stone"
+    ],
+    "free_fluids": { "lubricant": [25, 25], "se-pyroflux": [50, 50], "se-methane-gas": [15, 15], "se-space-water": [15, 15], "se-neural-gel-2": [25, 25] },
+    "machine_preferences": [
+      "se-space-manufactory", "se-space-assembling-machine", "electric-furnace",
+      "se-space-thermodynamics-laboratory", "se-space-mechanical-laboratory"
+    ],
+    "demands": [
+      { "id": "sew01_se-deep-space-splitter-black", "targets": { "se-deep-space-splitter-black": 0.04 }, "se_orbit": true },
+      { "id": "sew02_se-deep-space-transport-belt-black", "targets": { "se-deep-space-transport-belt-black": 0.4 }, "se_orbit": true },
+      { "id": "sew03_se-deep-space-underground-belt-black", "targets": { "se-deep-space-underground-belt-black": 0.016 }, "se_orbit": true },
+      { "id": "sew04_se-naquium-ingot", "targets": { "se-naquium-ingot": 0.002667 } },
+      { "id": "sew05_se-space-manufactory", "targets": { "se-space-manufactory": 0.04 }, "se_orbit": true },
+      { "id": "sew06_se-space-supercomputer-3", "targets": { "se-space-supercomputer-3": 0.013333 }, "se_orbit": true },
+      { "id": "sew07_space-science-pack", "targets": { "space-science-pack": 0.026667 }, "se_orbit": true },
+      { "id": "sew08_se-deep-space-splitter-black", "targets": { "se-deep-space-splitter-black": 0.32 }, "se_orbit": true },
+      { "id": "sew09_se-deep-space-transport-belt-black", "targets": { "se-deep-space-transport-belt-black": 3.2 }, "se_orbit": true },
+      { "id": "sew10_se-deep-space-underground-belt-black", "targets": { "se-deep-space-underground-belt-black": 0.128 }, "se_orbit": true },
+      { "id": "sew11_se-naquium-ingot", "targets": { "se-naquium-ingot": 0.021333 } },
+      { "id": "sew12_se-space-manufactory", "targets": { "se-space-manufactory": 0.32 }, "se_orbit": true },
+      { "id": "sew13_se-space-supercomputer-3", "targets": { "se-space-supercomputer-3": 0.106667 }, "se_orbit": true },
+      { "id": "sew14_space-science-pack", "targets": { "space-science-pack": 0.213333 }, "se_orbit": true },
+      { "id": "sew15_se-deep-space-splitter-black", "targets": { "se-deep-space-splitter-black": 1.2 }, "se_orbit": true },
+      { "id": "sew16_se-deep-space-transport-belt-black", "targets": { "se-deep-space-transport-belt-black": 12.0 }, "se_orbit": true },
+      { "id": "sew17_se-deep-space-underground-belt-black", "targets": { "se-deep-space-underground-belt-black": 0.48 }, "se_orbit": true },
+      { "id": "sew18_se-naquium-ingot", "targets": { "se-naquium-ingot": 0.08 } },
+      { "id": "sew19_se-space-manufactory", "targets": { "se-space-manufactory": 1.2 }, "se_orbit": true },
+      { "id": "sew20_se-space-supercomputer-3", "targets": { "se-space-supercomputer-3": 0.4 }, "se_orbit": true },
+      { "id": "sew21_space-science-pack", "targets": { "space-science-pack": 0.8 }, "se_orbit": true }
+    ]
+  }
+}

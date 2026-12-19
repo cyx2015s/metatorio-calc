@@ -654,18 +654,44 @@ impl Face<'_> {
             self.legs.len() as i32 + 1
         }
     }
+    // Project pipe connections onto this face once in machine-local
+    // coordinates. Sizing a bank and installing its arms must agree.
+    fn slots(parts: &Parts<'_>, b: &BranchSpec, dir: Direction, right: bool) -> BTreeSet<i32> {
+        let (w, h) = b.footprint;
+        let column = if right { w } else { -1 };
+        let mut slots: BTreeSet<i32> = (0..h).collect();
+        for (input, fluids) in [(true, &b.fluid_inputs), (false, &b.fluid_outputs)] {
+            for (i, (k, _)) in fluids.iter().enumerate() {
+                let p = if input {
+                    parts
+                        .ports
+                        .input_port_for_recipe(&b.machine, &b.recipe, k, i)
+                } else {
+                    parts
+                        .ports
+                        .output_port_for_recipe(&b.machine, &b.recipe, k, i)
+                };
+                if let Some(p) = p {
+                    let ((u, v), _) = crate::fluid_ports::external_pipe_tile(0, 0, w, h, dir, p);
+                    if u == column {
+                        slots.remove(&v);
+                    }
+                }
+            }
+        }
+        slots
+    }
     /// The work of one LP column can require more arms than fit along
     /// the face of its rounded-up machine count. Check the actual belt
     /// order here, once short/long reaches are known.
-    fn fits(&self, parts: &Parts<'_>, machines: usize, height: i32) -> bool {
-        let mut free = height;
+    fn fits(&self, parts: &Parts<'_>, machines: usize, (mut free, interior): (i32, i32)) -> bool {
         for (i, &(key, rate, out)) in self.legs.iter().enumerate() {
             let reach = if i == 0 { 1 } else { 2 };
             let Some((_, count)) = parts.hands(reach, out, key, rate / machines as f64) else {
                 return false;
             };
             free -= count;
-            if free < 0 || (i == 2 && count > height - 2) {
+            if free < 0 || (i == 2 && count > interior) {
                 return false;
             }
         }
@@ -684,26 +710,7 @@ impl Face<'_> {
         let (w, h) = b.footprint;
         let dx = if right { 1 } else { -1 };
         let front = if right { x + w - 1 } else { x };
-        let mut slots: BTreeSet<i32> = (y..y + h).collect();
-        for (input, fluids) in [(true, &b.fluid_inputs), (false, &b.fluid_outputs)] {
-            for (i, (k, _)) in fluids.iter().enumerate() {
-                let p = if input {
-                    parts
-                        .ports
-                        .input_port_for_recipe(&b.machine, &b.recipe, k, i)
-                } else {
-                    parts
-                        .ports
-                        .output_port_for_recipe(&b.machine, &b.recipe, k, i)
-                };
-                if let Some(p) = p {
-                    let ((u, v), _) = crate::fluid_ports::external_pipe_tile(x, y, w, h, dir, p);
-                    if u == front + dx {
-                        slots.remove(&v);
-                    }
-                }
-            }
-        }
+        let mut slots = Self::slots(parts, b, dir, right);
         for (i, &(key, rate, out)) in self.legs.iter().enumerate().rev() {
             if b.is_direct_drop && !b.item_inputs.iter().any(|(k, _)| k == key) {
                 continue;
@@ -739,12 +746,12 @@ impl Face<'_> {
                 let v = slots
                     .iter()
                     .copied()
-                    .filter(|&v| dist == 1 || (v > y && v < y + h - 1))
+                    .filter(|&v| dist == 1 || (v > 0 && v < h - 1))
                     .min_by_key(|v| if last { -*v } else { *v })
                     .ok_or_else(|| format!("{} 臂位不足 {key} {right}", b.recipe))?;
                 slots.remove(&v);
                 a.grid
-                    .place_rect(arm, front + dx * dist, v, 1, 1, Some(side), |e| {
+                    .place_rect(arm, front + dx * dist, y + v, 1, 1, Some(side), |e| {
                         e.override_stack_size = hand;
                         if filter {
                             let item = parse_item_signal(key);
@@ -761,6 +768,51 @@ impl Face<'_> {
         }
         Ok(())
     }
+}
+
+// A third or fourth input can use a short arm next to the output.
+// Try assigning this spot to the most expensive long-arm load before
+// accepting extra machines. Only permute real inlets, keeping all
+// intermediate connections, channel IDs and output rows unchanged.
+fn reorder_inlets((blocks, links): &mut (Vec<Block>, Links), parts: &Parts<'_>) -> bool {
+    let mut busy = BTreeSet::new();
+    for block in blocks {
+        let b = &block.branch;
+        if !(3..=4).contains(&b.item_inputs.len())
+            || b.item_outputs.len() != 1
+            || b.beacon.is_some()
+            || b.is_direct_drop
+        {
+            continue;
+        }
+        let load = |key: &str, rate: f64| {
+            parts
+                .hands(2, false, key, rate / b.machine_count as f64)
+                .map_or(i32::MAX, |p| p.1)
+        };
+        if let Some((key, rate)) = b.item_inputs.iter().max_by_key(|(k, r)| load(k, *r))
+            && load(key, *rate) > 1
+        {
+            busy.insert(key.as_str());
+        }
+    }
+    if busy.is_empty() {
+        return false;
+    }
+    let mut inlets: Vec<_> = links
+        .edges
+        .iter_mut()
+        .filter(|(_, e)| e.imports > 0.)
+        .collect();
+    let mut rows = inlets.iter().map(|(_, e)| e.y).collect::<Vec<_>>();
+    rows.sort_unstable();
+    inlets.sort_by_key(|((k, _), e)| (busy.contains(k.as_str()), e.y));
+    let mut changed = false;
+    for ((_, edge), row) in inlets.into_iter().zip(rows) {
+        changed |= edge.y != row;
+        edge.y = row;
+    }
+    changed
 }
 
 // Arrange the vertical feeds so an inner turn always happens before
@@ -868,15 +920,24 @@ fn place(
     }
     // Only isolated banks can grow without changing the endpoint of a
     // direct handoff. Keep exact_machines and all solved rates unchanged.
+    let capacity = |right| {
+        if !wet {
+            return (h, h - 2);
+        }
+        let slots = Face::slots(parts, b, dir, right);
+        let interior = slots.iter().filter(|&&v| v > 0 && v < h - 1).count();
+        (slots.len() as i32, interior as i32)
+    };
+    let (near, far) = (capacity(false), capacity(true));
+    let fits = |n| left.fits(parts, n, near) && right.fits(parts, n, far);
     let expanded;
     let b = if !block.channels.is_empty()
         && block.rows.is_empty()
         && !b.is_direct_drop
-        && !wet
-        && (!left.fits(parts, b.machine_count, h) || !right.fits(parts, b.machine_count, h))
+        && !fits(b.machine_count)
     {
         let count = (b.machine_count + 1..=48)
-            .find(|&n| left.fits(parts, n, h) && right.fits(parts, n, h))
+            .find(|&n| fits(n))
             .ok_or_else(|| format!("{} 的机械臂无法在可用边长内完成供料和卸货", b.recipe))?;
         expanded = BranchSpec {
             machine_count: count,
@@ -1733,27 +1794,36 @@ pub(super) fn search(
     {
         structured_routes(&data, parts, minimum, &grouped, bound, consider);
     }
-    let skeleton = match split(&data.plan, parts, false) {
+    let mut skeleton = match split(&data.plan, parts, false) {
         Ok(v) => v,
         Err(e) => return consider(Err(e)),
     };
 
     structured_routes(&data, parts, minimum, &skeleton, bound, consider);
-    if bound.get() == super::MAX_AREA
-        && data.plan.branches.len() > 1
-        && let Some(alt) = perimeter::expand(&skeleton, parts)
-    {
+    let mut try_alternate = |alt: &(Vec<Block>, Links), first: i32| {
         for compact in [true, false] {
             if compact && alt.1.edges.values().any(|e| e.alternate) {
                 continue;
             }
-            for spacing in [1, 2, 3, 4] {
-                let candidate = layout(&data.plan, parts, spacing, minimum, compact, None, &alt);
+            for spacing in first..=4 {
+                let candidate = layout(&data.plan, parts, spacing, minimum, compact, None, alt);
+                let old = bound.get();
+                let skip = candidate.as_ref().is_ok_and(|c| c.layout.area() >= old);
                 consider(candidate);
-                if bound.get() < super::MAX_AREA {
-                    return;
+                if skip || bound.get() < old {
+                    break;
                 }
             }
+        }
+    };
+    let crowded = bound.get() == super::MAX_AREA && data.plan.branches.len() > 1;
+    if crowded && let Some(alt) = perimeter::expand(&skeleton, parts) {
+        try_alternate(&alt, 1);
+    }
+    if reorder_inlets(&mut skeleton, parts) {
+        try_alternate(&skeleton, 0);
+        if crowded && let Some(alt) = perimeter::expand(&skeleton, parts) {
+            try_alternate(&alt, 1);
         }
     }
 }

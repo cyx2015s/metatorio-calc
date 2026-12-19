@@ -1,0 +1,46 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "advanced-circuit", "artificial-jellynut-soil", "artificial-yumako-soil", "battery",
+      "biter-egg", "carbon-fiber", "electric-engine-unit", "electric-mining-drill",
+      "electronic-circuit", "holmium-plate", "jellynut-seed", "lithium-plate", "processing-unit",
+      "quantum-processor", "refined-concrete", "spoilage", "steel-plate", "stone", "superconductor",
+      "teslagun", "tungsten-carbide", "tungsten-plate", "yumako-seed"
+    ],
+    "free_fluids": { "molten-iron": [1500, 1500], "fluoroketone-cold": [-150, -150], "lubricant": [25, 25], "water": [15, 15], "electrolyte": [15, 15] },
+    "machine_preferences": [
+      "assembling-machine-3", "electromagnetic-plant", "foundry", "cryogenic-plant", "biochamber"
+    ],
+    "demands": [
+      { "id": "vaw01_big-mining-drill", "targets": { "big-mining-drill": 0.013333 }, "planet": "vulcanus" },
+      { "id": "vaw02_foundation", "targets": { "foundation": 0.013333 } },
+      { "id": "vaw03_foundry", "targets": { "foundry": 0.04 }, "planet": "vulcanus" },
+      { "id": "vaw04_overgrowth-jellynut-soil", "targets": { "overgrowth-jellynut-soil": 0.04 }, "planet": "gleba" },
+      { "id": "vaw05_overgrowth-yumako-soil", "targets": { "overgrowth-yumako-soil": 0.04 }, "planet": "gleba" },
+      { "id": "vaw06_railgun-turret", "targets": { "railgun-turret": 0.04 } },
+      { "id": "vaw07_supercapacitor", "targets": { "supercapacitor": 0.04 } },
+      { "id": "vaw08_tesla-turret", "targets": { "tesla-turret": 0.013333 } },
+      { "id": "vaw09_big-mining-drill", "targets": { "big-mining-drill": 0.106667 }, "planet": "vulcanus" },
+      { "id": "vaw10_foundation", "targets": { "foundation": 0.106667 } },
+      { "id": "vaw11_foundry", "targets": { "foundry": 0.32 }, "planet": "vulcanus" },
+      { "id": "vaw12_overgrowth-jellynut-soil", "targets": { "overgrowth-jellynut-soil": 0.32 }, "planet": "gleba" },
+      { "id": "vaw13_overgrowth-yumako-soil", "targets": { "overgrowth-yumako-soil": 0.32 }, "planet": "gleba" },
+      { "id": "vaw14_railgun-turret", "targets": { "railgun-turret": 0.32 } },
+      { "id": "vaw15_supercapacitor", "targets": { "supercapacitor": 0.32 } },
+      { "id": "vaw16_tesla-turret", "targets": { "tesla-turret": 0.106667 } },
+      { "id": "vaw17_big-mining-drill", "targets": { "big-mining-drill": 0.4 }, "planet": "vulcanus" },
+      { "id": "vaw18_foundation", "targets": { "foundation": 0.4 } },
+      { "id": "vaw19_foundry", "targets": { "foundry": 1.2 }, "planet": "vulcanus" },
+      { "id": "vaw20_overgrowth-jellynut-soil", "targets": { "overgrowth-jellynut-soil": 1.2 }, "planet": "gleba" },
+      { "id": "vaw21_overgrowth-yumako-soil", "targets": { "overgrowth-yumako-soil": 1.2 }, "planet": "gleba" },
+      { "id": "vaw22_railgun-turret", "targets": { "railgun-turret": 1.2 } },
+      { "id": "vaw23_supercapacitor", "targets": { "supercapacitor": 1.2 } },
+      { "id": "vaw24_tesla-turret", "targets": { "tesla-turret": 0.4 } }
+    ]
+  }
+}

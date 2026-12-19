@@ -2059,6 +2059,27 @@ fn crowded_intermediates_share_recovered_items_without_extra_ports() {
 }
 
 #[test]
+fn fluid_ports_and_high_rate_inlets_leave_space_for_perishable_pickups() {
+    use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
+    // Both recipes require the same inputs by volume. Lexical order
+    // would put spoilage on the short arm in just one of them.
+    for (slug, machines) in [
+        ("vaw12_overgrowth-jellynut-soil", 3),
+        ("vaw13_overgrowth-yumako-soil", 3),
+        ("vaw20_overgrowth-jellynut-soil", 10),
+        ("vaw21_overgrowth-yumako-soil", 10),
+    ] {
+        let (bp, options) = demand_with_trials("wet-assembly", slug, DEFAULT_PLACEMENT_TRIALS);
+        let layout = &bp.layout_report;
+        assert_eq!(layout.total_machines, machines, "{slug}");
+        assert_eq!(layout.additional_machines, 0);
+        assert!(layout.unmetered_inputs.is_empty());
+        assert!(layout.fluid_ports.iter().any(|p| !p.output));
+        assert!(measure(&bp.plan, layout, &options).is_minimal());
+    }
+}
+
+#[test]
 fn constrained_biological_recipe_is_planned_on_its_own_planet() {
     use metatorio_blueprint::{boundary::measure, dense::DEFAULT_PLACEMENT_TRIALS};
     let (bp, options) = demand_with_trials("wide", "vw05_biochamber", DEFAULT_PLACEMENT_TRIALS);
