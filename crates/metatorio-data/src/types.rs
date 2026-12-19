@@ -366,7 +366,9 @@ fn default_affected_by_quality() -> bool {
 pub struct FluidProduct {
     pub name: String,
     pub amount: Option<f64>,
+    #[serde(deserialize_with = "crate::lenient::de_scalar")]
     pub amount_min: Option<f64>,
+    #[serde(deserialize_with = "crate::lenient::de_scalar")]
     pub amount_max: Option<f64>,
     pub temperature: Option<f64>,
     pub ignored_by_stats: f64,

@@ -367,7 +367,7 @@ pub fn generate(schema: &Schema, config: &Config) -> (String, GenStats) {
     );
     for n in &all_components {
         out.push_str(&format!(
-            "        {n:?} => serde_json::from_value(value.clone()).map(ComponentValue::{n}),\n"
+            "        {n:?} => Deserialize::deserialize(value).map(ComponentValue::{n}),\n"
         ));
     }
     out.push_str("        _ => Err(serde::de::Error::custom(format!(\"未知组件名: {name}\"))),\n    }\n}\n\n");
@@ -597,6 +597,15 @@ fn emit_struct(
     let mut fields = String::new();
     let mut helpers = String::new();
 
+    // 复数字段的存在性在 Vec 的缺省值生效前判定，外部仍使用原有组件 API。
+    let alternative = match struct_name {
+        "MinableProperties" => Some(("results", "result", "count")),
+        "IconComponent" => Some(("icons", "icon", "icon_size")),
+        "ItemComponent" => Some(("dark_background_icons", "dark_background_icon", "dark_background_icon_size")),
+        "SpaceLocationComponent" => Some(("starmap_icons", "starmap_icon", "starmap_icon_size")),
+        _ => None,
+    };
+
     // 组合字段组命中：组内字段被替换为 flatten 引用
     let composite = composites.iter().find(|c| c.layers.contains(schema_name));
 
@@ -650,41 +659,26 @@ fn emit_struct(
             // 无 default 描述的数组字段：None 无语义（未设置 = 空数组），降为 Vec；
             // 有 default 描述（如 categories 默认 {"crafting"}）保留 Option 供 ext 回落。
             let optional = prop.optional && prop.default.is_some();
-            match elem {
-                // 元素被忽略 → 整个字段跳过
+            if alternative.is_some_and(|(plural, _, _)| plural == field_name) {
+                doc.push_str("    #[serde(skip_serializing_if = \"Vec::is_empty\")]\n");
+            }
+            let decoder = match elem {
                 Mapped::Skipped => {
                     stats.skipped_fields += 1;
                     continue;
                 }
-                // 整数元素数组：泛型宽松整数 Vec（serde 字面量替换）
-                Mapped::LenientInt(_) => {
-                    let fn_name = if optional {
-                        "crate::lenient::de_opt_vec_int"
-                    } else {
-                        "crate::lenient::de_vec_int"
-                    };
-                    let field_ty = ty_str(&mapped, optional);
-                    fields.push_str(&format!(
-                        "{doc}    #[serde(deserialize_with = \"{fn_name}\")]\n    pub {field_name}: {field_ty},\n"
-                    ));
-                    stats.lenient_vec_fields += 1;
-                    stats.fields += 1;
-                }
-                // 嵌套数组（Vec<Vec<X>>）或普通元素：泛型宽松 Vec（serde 字面量替换）
-                _ => {
-                    let fn_name = if optional {
-                        "crate::lenient::de_opt_vec_lenient"
-                    } else {
-                        "crate::lenient::de_vec_lenient"
-                    };
-                    let field_ty = ty_str(&mapped, optional);
-                    fields.push_str(&format!(
-                        "{doc}    #[serde(deserialize_with = \"{fn_name}\")]\n    pub {field_name}: {field_ty},\n"
-                    ));
-                    stats.lenient_vec_fields += 1;
-                    stats.fields += 1;
-                }
-            }
+                Mapped::LenientInt(_) if optional => "de_opt_vec_int",
+                Mapped::LenientInt(_) => "de_vec_int",
+                Mapped::Rust(pair) if !optional && pair == "(String, u16)" => "de_named_counts",
+                _ if optional => "de_opt_vec_lenient",
+                _ => "de_vec_lenient",
+            };
+            let field_ty = ty_str(&mapped, optional);
+            fields.push_str(&format!(
+                "{doc}    #[serde(deserialize_with = \"crate::lenient::{decoder}\")]\n    pub {field_name}: {field_ty},\n"
+            ));
+            stats.lenient_vec_fields += 1;
+            stats.fields += 1;
             continue;
         }
 
@@ -698,10 +692,13 @@ fn emit_struct(
             // 字典字段：BTreeMap<String, V>。无 default 描述的字典 None 无语义
             // （未设置 = 空 map，struct 级 #[serde(default)] 兜底），降为非 Option；
             // 有 default 描述保留 Option 供 ext 回落。
-            Mapped::Dict(_) => {
+            Mapped::Dict(ref inner) => {
                 let field_name = rust_field_name(&prop.base.name);
                 let optional = prop.optional && prop.default.is_some();
                 let field_ty = ty_str(&mapped, optional);
+                if !optional && matches!(**inner, Mapped::LenientInt(_)) {
+                    doc.push_str("    #[serde(deserialize_with = \"crate::lenient::de_int_map\")]\n");
+                }
                 fields.push_str(&format!("{doc}    pub {field_name}: {field_ty},\n"));
                 stats.fields += 1;
             }
@@ -732,15 +729,28 @@ fn emit_struct(
                 {
                     let plain = field_name.trim_start_matches("r#");
                     let default_fn = format!("default_{struct_name}_{plain}");
+                    let decoder = if prop.base.name == "maximum_productivity" {
+                        "crate::lenient::de_productivity_cap".to_owned()
+                    } else {
+                        let decoder = format!("de_{struct_name}_{plain}");
+                        helpers.push_str(&format!(
+                            "fn {decoder}<'de, D: serde::Deserializer<'de>>(d: D) -> Result<{ty}, D::Error> {{ crate::lenient::de_scalar_or(d, {default_fn}) }}\n"
+                        ));
+                        decoder
+                    };
                     fields.push_str(&format!(
-                        "{doc}    #[serde(default = \"{default_fn}\")]\n    pub {field_name}: {ty},\n"
+                        "{doc}    #[serde(default = \"{default_fn}\", deserialize_with = \"{decoder}\")]\n    pub {field_name}: {ty},\n"
                     ));
                     helpers.push_str(&format!("fn {default_fn}() -> {ty} {{ {expr} }}\n"));
                     stats.locked_defaults += 1;
                 } else {
-                    // 可选「表」字段：`null` / `false` / `0` 按游戏语义当作未设置
-                    // （真实样本：mod 用 `effect_receiver = 0` 关掉熔炉自带产能）。
-                    let lenient_opt_table = prop.optional && generated_structs.contains(&ty);
+                    // 仅表形状有效时才解析可选结构，保留表内字段的错误。
+                    let decoder = match ty.as_str() {
+                        "String" | "f64" | "f32" | "bool" if prop.optional => Some("de_scalar"),
+                        "crate::types::Effect" if prop.optional => Some("de_opt_struct_lenient"),
+                        _ if prop.optional && generated_structs.contains(&ty) => Some("de_opt_struct_lenient"),
+                        _ => None,
+                    };
                     let field_ty = if prop.optional {
                         format!("Option<{ty}>")
                     } else {
@@ -752,14 +762,13 @@ fn emit_struct(
                             prop.default.as_ref()
                         ));
                     }
-                    if lenient_opt_table {
-                        fields.push_str(&format!(
-                            "{doc}    #[serde(deserialize_with = \"crate::lenient::de_opt_struct_lenient\")]\n    pub {field_name}: {field_ty},\n"
-                        ));
-                        stats.lenient_struct_fields += 1;
-                    } else {
-                        fields.push_str(&format!("{doc}    pub {field_name}: {field_ty},\n"));
+                    if let Some(decoder) = decoder {
+                        doc.push_str(&format!("    #[serde(deserialize_with = \"crate::lenient::{decoder}\")]\n"));
+                        if decoder != "de_scalar" {
+                            stats.lenient_struct_fields += 1;
+                        }
                     }
+                    fields.push_str(&format!("{doc}    pub {field_name}: {field_ty},\n"));
                 }
                 stats.fields += 1;
             }
@@ -776,10 +785,21 @@ fn emit_struct(
     //     ));
     // }
 
-    let mut out = String::new();
-    out.push_str(&format!(
-        "#[derive(Debug, Clone, Default, Serialize, Deserialize)]\n#[serde(default)]\npub struct {struct_name} {{\n{fields}}}\n"
-    ));
+    // 未投影任何属性的类型只用于保留字典键，例如星球的 autoplace_controls。
+    if fields.is_empty() {
+        return format!(
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]\n#[serde(from = \"serde::de::IgnoredAny\")]\npub struct {struct_name} {{}}\nimpl From<serde::de::IgnoredAny> for {struct_name} {{ fn from(_: serde::de::IgnoredAny) -> Self {{ Self::default() }} }}\n"
+        );
+    }
+    let mut out = if let Some((plural, single, extra)) = alternative {
+        format!(
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]\n#[serde(default, remote = \"Self\")]\npub struct {struct_name} {{\n{fields}}}\ncrate::lenient::alternatives!({struct_name}, {plural}, {single}, {extra});\n"
+        )
+    } else {
+        format!(
+            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]\n#[serde(default)]\npub struct {struct_name} {{\n{fields}}}\n"
+        )
+    };
     if !helpers.is_empty() {
         out.push_str(&helpers);
     }

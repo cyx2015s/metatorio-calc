@@ -18,8 +18,10 @@
 //! ```
 
 use serde::Deserialize;
-use serde::de::value::MapAccessDeserializer;
+use serde::de::DeserializeOwned;
 use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -35,8 +37,8 @@ pub trait LenientInt: Sized {
 macro_rules! impl_lenient_int {
     ($($t:ty),*) => {
         $(impl LenientInt for $t {
-            fn from_i64(v: i64) -> Self { v as $t }
-            fn from_u64(v: u64) -> Self { v as $t }
+            fn from_i64(v: i64) -> Self { (v as i128).clamp(<$t>::MIN as i128, <$t>::MAX as i128) as $t }
+            fn from_u64(v: u64) -> Self { v.min(<$t>::MAX as u64) as $t }
             fn from_f64(v: f64) -> Self { v.trunc() as $t }
         })*
     };
@@ -70,23 +72,30 @@ pub fn de_int<'de, T: LenientInt, D: Deserializer<'de>>(d: D) -> Result<T, D::Er
 ///
 /// `#[serde(deserialize_with = "crate::lenient::de_opt_int::<u16, _>")]`
 pub fn de_opt_int<'de, T: LenientInt, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    struct V<T>(PhantomData<T>);
-    impl<'de, T: LenientInt> Visitor<'de> for V<T> {
-        type Value = Option<T>;
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("一个可选整数（浮点会被截断到零）")
-        }
-        fn visit_unit<E: Error>(self) -> Result<Option<T>, E> {
-            Ok(None)
-        }
-        fn visit_none<E: Error>(self) -> Result<Option<T>, E> {
-            Ok(None)
-        }
-        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Option<T>, D2::Error> {
-            de_int(d).map(Some)
-        }
+    Ok(de_int(Value::deserialize(d)?).ok())
+}
+
+/// 先消费完整 JSON 值，再回退，避免错误类型的嵌套表干扰下一个字段。
+pub fn de_scalar_or<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+    d: D,
+    fallback: impl FnOnce() -> T,
+) -> Result<T, D::Error> {
+    Ok(T::deserialize(Value::deserialize(d)?).unwrap_or_else(|_| fallback()))
+}
+
+pub fn de_scalar<'de, T: DeserializeOwned + Default, D: Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    de_scalar_or(d, T::default)
+}
+
+/// 仅产能上限接受 math.huge 的导出表示，不把无穷传给一般的速率或成本字段。
+pub fn de_productivity_cap<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let value = Value::deserialize(d)?;
+    if value == "inf" {
+        return Ok(f64::INFINITY);
     }
-    d.deserialize_option(V(PhantomData))
+    f64::deserialize(value).map_err(Error::custom)
 }
 
 // ── Vec（空 map → 空 Vec）────────────────────────────────────────
@@ -153,42 +162,38 @@ pub fn de_opt_vec_lenient<'de, T: serde::Deserialize<'de>, D: Deserializer<'de>>
 ///
 /// `#[serde(deserialize_with = "crate::lenient::de_vec_int::<u16, _>")]`
 pub fn de_vec_int<'de, T: LenientInt, D: Deserializer<'de>>(d: D) -> Result<Vec<T>, D::Error> {
-    struct V<T>(PhantomData<T>);
-    impl<'de, T: LenientInt> Visitor<'de> for V<T> {
-        type Value = Vec<T>;
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("一个整数数组，或空 map（Lua 空表）")
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-            struct Elem<T>(PhantomData<T>);
-            impl<'de, T: LenientInt> serde::de::DeserializeSeed<'de> for Elem<T> {
-                type Value = T;
-                fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<T, D::Error> {
-                    de_int(d)
-                }
-            }
-            let mut out = Vec::new();
-            while let Some(v) = seq.next_element_seed(Elem(PhantomData))? {
-                out.push(v);
-            }
-            Ok(out)
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Vec<T>, A::Error> {
-            if map.next_key::<IgnoredAny>()?.is_none() {
-                Ok(Vec::new())
-            } else {
-                Err(A::Error::custom(
-                    "期望空 map（Lua 空表）或数组，实际拿到非空 map",
-                ))
-            }
-        }
-    }
-    d.deserialize_any(V(PhantomData))
+    Ok(de_vec_lenient::<Int<T>, _>(d)?
+        .into_iter()
+        .map(|v| v.0)
+        .collect())
 }
 
-/// 可选的宽松整数 Vec。
-///
-/// `#[serde(deserialize_with = "crate::lenient::de_opt_vec_int::<u16, _>")]`
+/// 数组、字典与科技包元组共用同一种整数叶子，外部类型保持不变。
+#[derive(Deserialize)]
+#[serde(transparent, bound(deserialize = "T: LenientInt"))]
+struct Int<T>(#[serde(deserialize_with = "de_int")] T);
+
+pub fn de_named_counts<'de, T: LenientInt, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(String, T)>, D::Error> {
+    Ok(de_vec_lenient::<(String, Int<T>), _>(d)?
+        .into_iter()
+        .map(|(name, n)| (name, n.0))
+        .collect())
+}
+
+pub fn de_int_map<'de, T: LenientInt, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, T>, D::Error> {
+    let Value::Object(map) = Value::deserialize(d)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(map
+        .into_iter()
+        .filter_map(|(key, value)| de_int(value).ok().map(|n| (key, n)))
+        .collect())
+}
+
 pub fn de_opt_vec_int<'de, T: LenientInt, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Vec<T>>, D::Error> {
@@ -211,88 +216,81 @@ pub fn de_opt_vec_int<'de, T: LenientInt, D: Deserializer<'de>>(
     d.deserialize_option(V(PhantomData))
 }
 
-// ── 可选表（struct）─────────────────────────────────────────────
-
-/// 宽松「可选表」：`null` / `false` / `0` 一律当作**未设置**（`None`）。
-///
-/// 背景（游戏数据的事实）：Lua 里把可选表字段「关掉」的常见写法是直接赋 `0` 或 `false`。
-/// 实测样本（casting_ladle 0.2.1 的 `data-updates.lua` 第 6 行，注释写的是「关闭熔炉自带产能」）：
-/// ```lua
-/// data.raw["assembling-machine"]["foundry"].effect_receiver = 0
-/// ```
-/// 游戏本体照常加载（2.1.17 实测：该 mod 正常载入、日志无告警），并把这种**非表值**
-/// 当作「该字段没设置」——熔炉于是拿到 `effect_receiver` 的默认值（没有自带产能），
-/// 与该 mod 注释的意图一致。
-///
-/// serde 默认会在 `Option<EffectReceiver>` 上尝试把 `0` 解析成结构体，报
-/// `invalid type: integer 0, expected struct EffectReceiver`；而我们的加载器
-/// **任一字段失败即整体失败**，于是一个字段的写法差异拖垮全部 5024 个原型。
-/// 这里按游戏语义归一，只针对可选表字段。
-///
-/// 放宽的只有「零值」三兄弟（`null` / `false` / `0`）：`true`、非零数字、字符串、
-/// 数组仍然走严格解析并报出准确错误——不把真正的数据问题吞掉。
-///
-/// `#[serde(deserialize_with = "crate::lenient::de_opt_struct_lenient")]`
-pub fn de_opt_struct_lenient<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+/// 游戏已验证实际使用的表。残留的非对象值视作缺省，真实对象仍逐字段解析。
+pub fn de_opt_struct_lenient<'de, T: DeserializeOwned, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
-    struct V<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
-        type Value = Option<T>;
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("一个可选的表（null / false / 0 视为未设置）")
-        }
-        fn visit_unit<E: Error>(self) -> Result<Option<T>, E> {
-            Ok(None)
-        }
-        fn visit_none<E: Error>(self) -> Result<Option<T>, E> {
-            Ok(None)
-        }
-        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Option<T>, D2::Error> {
-            d.deserialize_any(V(PhantomData))
-        }
-        fn visit_bool<E: Error>(self, v: bool) -> Result<Option<T>, E> {
-            if v {
-                Err(E::custom(
-                    "期望一个表，实际是 true；只有 false / 0 / null 表示「未设置」",
-                ))
-            } else {
-                Ok(None)
-            }
-        }
-        fn visit_i64<E: Error>(self, v: i64) -> Result<Option<T>, E> {
-            if v == 0 {
-                Ok(None)
-            } else {
-                Err(E::custom(format!(
-                    "期望一个表，实际是整数 {v}；只有 0 表示「未设置」"
-                )))
-            }
-        }
-        fn visit_u64<E: Error>(self, v: u64) -> Result<Option<T>, E> {
-            if v == 0 {
-                Ok(None)
-            } else {
-                Err(E::custom(format!(
-                    "期望一个表，实际是整数 {v}；只有 0 表示「未设置」"
-                )))
-            }
-        }
-        fn visit_f64<E: Error>(self, v: f64) -> Result<Option<T>, E> {
-            if v == 0.0 {
-                Ok(None)
-            } else {
-                Err(E::custom(format!(
-                    "期望一个表，实际是数字 {v}；只有 0 表示「未设置」"
-                )))
-            }
-        }
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Option<T>, A::Error> {
-            T::deserialize(MapAccessDeserializer::new(map)).map(Some)
-        }
+    let value = Value::deserialize(d)?;
+    if !value.is_object() {
+        return Ok(None);
     }
-    d.deserialize_option(V(PhantomData))
+    T::deserialize(value).map(Some).map_err(Error::custom)
 }
+
+/// 在反序列化前选择变体，不能用 Vec::is_empty 判定，也不能在多项解析失败时回退。
+pub(crate) enum Alternative<T, N> {
+    Multiple(Vec<T>),
+    Single {
+        name: Option<String>,
+        extra: Option<N>,
+    },
+}
+
+impl<T: DeserializeOwned, N: LenientInt> Alternative<T, N> {
+    pub(crate) fn take(
+        value: &mut Value,
+        plural: &str,
+        single: &str,
+        extra: &str,
+    ) -> serde_json::Result<Self> {
+        let Some(map) = value.as_object_mut() else {
+            return Err(Error::custom("原型字段组应为对象"));
+        };
+        let name = map.remove(single);
+        let extra = map.remove(extra);
+        if let Some(items) = map.remove(plural) {
+            return de_vec_lenient(items).map(Self::Multiple);
+        }
+        Ok(Self::Single {
+            name: name.and_then(|v| String::deserialize(v).ok()),
+            extra: extra.and_then(|v| de_int(v).ok()),
+        })
+    }
+}
+
+/// 使用 serde 的 remote 派生保留字段默认值和现有的平铺格式。
+macro_rules! alternatives {
+    ($ty:ident, $plural:ident, $single:ident, $extra:ident) => {
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let mut value = serde_json::Value::deserialize(d)?;
+                use crate::lenient::Alternative;
+                let variant = Alternative::take(
+                    &mut value,
+                    stringify!($plural),
+                    stringify!($single),
+                    stringify!($extra),
+                )
+                .map_err(serde::de::Error::custom)?;
+                let mut parsed = Self::deserialize(value).map_err(serde::de::Error::custom)?;
+                match variant {
+                    Alternative::Multiple(items) => parsed.$plural = items,
+                    Alternative::Single { name, extra } => {
+                        parsed.$single = name;
+                        parsed.$extra = extra;
+                    }
+                }
+                Ok(parsed)
+            }
+        }
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, s)
+            }
+        }
+    };
+}
+pub(crate) use alternatives;
 
 #[cfg(test)]
 mod tests {
@@ -430,21 +428,15 @@ mod tests {
         assert_eq!((limits.low, limits.high), (-0.8, 1000.0));
     }
 
-    /// 非零值、`true`、字符串、数组仍必须报错：这些不是「未设置」的写法。
     #[test]
-    fn non_zero_values_still_fail_loudly() {
+    fn non_table_values_are_unset() {
         for json in [
             r#"{"limits": 5}"#,
             r#"{"limits": true}"#,
             r#"{"limits": "x"}"#,
             r#"{"limits": [1, 2]}"#,
         ] {
-            let err = parse_limits(json).expect_err(json);
-            let text = err.to_string();
-            assert!(
-                text.contains("表") || text.contains("expected"),
-                "{json} 的错误信息应说明期望一个表：{text}"
-            );
+            assert!(parse_limits(json).unwrap().is_none(), "{json}");
         }
     }
 }

@@ -1299,7 +1299,7 @@ mod tests {
                 "engine-unit": { "type": "item", "name": "engine-unit" },
                 "magic-item": { "type": "item", "name": "magic-item" },
                 "rail": { "type": "item", "name": "rail" },
-                "fish-food": { "type": "item", "name": "fish-food", "spoil_result": "spoilage-fish" },
+                "fish-food": { "type": "item", "name": "fish-food", "spoil_ticks": 60, "spoil_result": "spoilage-fish" },
                 "spoilage-fish": { "type": "item", "name": "spoilage-fish" },
                 "assembling-machine-1": { "type": "item", "name": "assembling-machine-1", "place_result": "assembling-machine-1" }
             },

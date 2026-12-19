@@ -652,7 +652,10 @@ fn enumerate_seed_and_groups(
             |r| {
                 r.component::<CraftingMachineComponent>()
                     .zip(r.component::<EntityComponent>())
-                    .map(|(m, e)| crafter_score(m, Some(e)))
+                    .map(|(m, e)| {
+                        let slots = crate::prototype::effective_module_slots(store, &r.name, &major_quality);
+                        crafter_score(m, Some(e), slots)
+                    })
                     .unwrap_or(0.0)
             },
         );
@@ -705,7 +708,8 @@ fn enumerate_seed_and_groups(
                     .and_then(|r| r.component::<ModuleComponent>())
                     .is_some_and(|module| module.effect.quality > 0.0)
             });
-            let module_slots = machine_component.module_slots.map(|s| s as usize).unwrap_or(0);
+            let module_slots =
+                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
             let raw_combos = cached_combinations(
                 &mut templates, allowed_modules.len(), module_slots, quality_involved,
             );
@@ -867,7 +871,10 @@ fn enumerate_seed_and_groups(
                     drill_record
                         .component::<MiningDrillComponent>()
                         .zip(drill_record.component::<EntityComponent>())
-                        .map(|(miner, entity)| miner_score(miner, Some(entity)))
+                        .map(|(miner, entity)| {
+                            let slots = crate::prototype::effective_module_slots(store, &drill_record.name, &major_quality);
+                            miner_score(miner, Some(entity), slots)
+                        })
                         .unwrap_or(0.0)
                 },
             );
@@ -916,7 +923,8 @@ fn enumerate_seed_and_groups(
                         .and_then(|r| r.component::<ModuleComponent>())
                         .is_some_and(|module| module.effect.quality > 0.0)
                 });
-                let module_slots = drill.module_slots.map(|s| s as usize).unwrap_or(0);
+                let module_slots =
+                    crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
                 let raw_combos = cached_combinations(
                     &mut templates, allowed_modules.len(), module_slots, quality_involved,
                 );

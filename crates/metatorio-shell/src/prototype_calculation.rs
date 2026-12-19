@@ -455,7 +455,7 @@ mod tests {
             "offshore-pump": {"pump":{"pumping_speed":0.5}},
             "resource": {"ore-node":{"minable":{"mining_time":2,"result":"ore","count":2,"required_fluid":"water","fluid_amount":10}}},
             "beacon": {"tower":{"module_slots":2,"quality_affects_module_slots":true,"energy_usage":"480kW","distribution_effectivity":0.5}},
-            "assembling-machine": {"assembler":{"crafting_speed":2,"crafting_speed_quality_multiplier":{"rare":9},"module_slots":3,"module_slots_quality_bonus":{"rare":2},"energy_usage":"60kW"}},
+            "assembling-machine": {"assembler":{"crafting_speed":2,"crafting_speed_quality_multiplier":{"rare":9},"module_slots":3,"quality_affects_module_slots":true,"module_slots_quality_bonus":{"rare":2},"energy_usage":"60kW"}},
             "module": {"speed":{"effect":{"speed":0.5}}},
             "recipe": {"ore":{"energy_required":2,"ingredients":[{"type":"item","name":"ore","amount":3}],"results":[{"type":"item","name":"red","amount":4,"probability":0.5}]}}
         })).unwrap()

@@ -503,7 +503,11 @@ where
 
 /// 机器打分（复刻原版 recipe.rs::measure_crafter）：
 /// 速度 / 碰撞箱面积 × (1+基础效果速度) × (1+基础效果产能×2) × 电动×8 × (1+插件槽)。
-pub(crate) fn crafter_score(machine: &CraftingMachineComponent, entity: Option<&EntityComponent>) -> f64 {
+pub(crate) fn crafter_score(
+    machine: &CraftingMachineComponent,
+    entity: Option<&EntityComponent>,
+    slots: usize,
+) -> f64 {
     let area = entity
         .and_then(|e| e.collision_box.as_ref())
         .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
@@ -517,12 +521,16 @@ pub(crate) fn crafter_score(machine: &CraftingMachineComponent, entity: Option<&
     if matches!(machine.energy_source, EnergySource::Electric(_)) {
         score *= 8.0;
     }
-    score *= 1.0 + machine.module_slots.unwrap_or(0) as f64;
+    score *= 1.0 + slots as f64;
     score
 }
 
 /// 采矿机打分（复刻原版 mining.rs::measure_miner）：mining_speed 同构。
-pub(crate) fn miner_score(miner: &MiningDrillComponent, entity: Option<&EntityComponent>) -> f64 {
+pub(crate) fn miner_score(
+    miner: &MiningDrillComponent,
+    entity: Option<&EntityComponent>,
+    slots: usize,
+) -> f64 {
     let area = entity
         .and_then(|e| e.collision_box.as_ref())
         .map_or(25.0, |bb| (bb.1.0 - bb.0.0).abs() * (bb.1.1 - bb.0.1).abs());
@@ -536,7 +544,7 @@ pub(crate) fn miner_score(miner: &MiningDrillComponent, entity: Option<&EntityCo
     if matches!(miner.energy_source, EnergySource::Electric(_)) {
         score *= 8.0;
     }
-    score *= 1.0 + miner.module_slots.unwrap_or(0) as f64;
+    score *= 1.0 + slots as f64;
     score
 }
 
@@ -698,7 +706,10 @@ fn enumerate_recipes(
                 record
                     .component::<CraftingMachineComponent>()
                     .zip(record.component::<EntityComponent>())
-                    .map(|(machine, entity)| crafter_score(machine, Some(entity)))
+                    .map(|(machine, entity)| {
+                        let slots = crate::prototype::effective_module_slots(store, &record.name, &major_quality);
+                        crafter_score(machine, Some(entity), slots)
+                    })
                     .unwrap_or(0.0)
             },
         );
@@ -743,10 +754,8 @@ fn enumerate_recipes(
                     .and_then(|record| record.component::<ModuleComponent>())
                     .is_some_and(|module| module.effect.quality > 0.0)
             });
-            let module_slots = machine_component
-                .module_slots
-                .map(|slots| slots as usize)
-                .unwrap_or(0);
+            let module_slots =
+                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
             let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
             let variants = beacon_variants(store, &beacons, &machine.id, Some(recipe), uses_beacons);
             for (comb, dup) in combos {
@@ -817,7 +826,10 @@ fn enumerate_mining(
                 drill_record
                     .component::<MiningDrillComponent>()
                     .zip(drill_record.component::<EntityComponent>())
-                    .map(|(miner, entity)| miner_score(miner, Some(entity)))
+                    .map(|(miner, entity)| {
+                        let slots = crate::prototype::effective_module_slots(store, &drill_record.name, &major_quality);
+                        miner_score(miner, Some(entity), slots)
+                    })
                     .unwrap_or(0.0)
             },
         );
@@ -860,7 +872,8 @@ fn enumerate_mining(
                     .and_then(|record| record.component::<ModuleComponent>())
                     .is_some_and(|module| module.effect.quality > 0.0)
             });
-            let module_slots = drill.module_slots.map(|slots| slots as usize).unwrap_or(0);
+            let module_slots =
+                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
             let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
             let variants = beacon_variants(store, &beacons, &machine.id, None, uses_beacons);
             for (comb, dup) in combos {

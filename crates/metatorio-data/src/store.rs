@@ -194,6 +194,11 @@ impl PrototypeStore {
                                 entity.collision_mask =
                                     default_collision_masks.get(*typename).cloned();
                             }
+                            if let ComponentValue::ItemComponent(item) = &mut cv
+                                && item.spoil_ticks.unwrap_or_default() == 0
+                            {
+                                item.spoil_result = None;
+                            }
                             components.insert(comp, cv);
                         }
                         Err(e) => {

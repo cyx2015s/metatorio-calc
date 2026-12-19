@@ -5,7 +5,7 @@
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{
-    CraftingMachineComponent, FluidComponent, ItemComponent, MiningDrillComponent, RecipeComponent,
+    CraftingMachineComponent, FluidComponent, ItemComponent, MiningDrillComponent, QualityComponent, RecipeComponent,
     ResourceEntityComponent,
 };
 
@@ -118,21 +118,32 @@ pub fn effective_module_slots(
     let Some(entity) = store.entity(machine_id) else {
         return 0;
     };
-    let base = entity
-        .component::<CraftingMachineComponent>()
-        .and_then(|machine| machine.module_slots)
-        .or_else(|| {
-            entity
-                .component::<MiningDrillComponent>()
-                .and_then(|drill| drill.module_slots)
-        })
-        .unwrap_or(0) as usize;
-    let bonus = entity
-        .component::<CraftingMachineComponent>()
-        .and_then(|machine| machine.module_slots_quality_bonus.get(machine_quality))
-        .copied()
-        .unwrap_or(0) as usize;
-    base + bonus
+    let quality = || {
+        store
+            .get(PrototypeGroup::Quality, machine_quality)?
+            .component::<QualityComponent>()
+    };
+    if let Some(machine) = entity.component::<CraftingMachineComponent>() {
+        let base = usize::from(machine.module_slots.unwrap_or(0));
+        if !machine.quality_affects_module_slots {
+            return base;
+        }
+        // 显式 0 也是机器覆盖值。只有缺键时才采用品质原型的加成。
+        let bonus = machine
+            .module_slots_quality_bonus
+            .get(machine_quality)
+            .copied()
+            .or_else(|| quality().map(QualityComponent::crafting_machine_module_slots_bonus));
+        return base + usize::from(bonus.unwrap_or(0));
+    }
+    if let Some(drill) = entity.component::<MiningDrillComponent>() {
+        let base = usize::from(drill.module_slots.unwrap_or(0));
+        if drill.quality_affects_module_slots && let Some(q) = quality() {
+            return base + usize::from(q.mining_drill_module_slots_bonus());
+        }
+        return base;
+    }
+    0
 }
 
 /// 有效产出概率 = 独立概率 × 共享概率区间宽（与 egui normalized_output 一致）。
