@@ -16,6 +16,55 @@ fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
     DATA.get_or_init(load_store_and_ports)
 }
 
+// A hand-built factory can solve against an unbound fuel balance. Keep the
+// real solver in this test so the watts are measured before rounding machines.
+#[test]
+fn unbound_burner_power_becomes_a_physical_item_inlet() {
+    let (store, ports) = data();
+    let mut cfg = ScenarioConfig::default_nauvis("burner", "burner");
+    cfg.fixed_recipes = vec![("iron-plate", "stone-furnace")];
+    cfg.targets = vec![("iron-plate", 4. / 27.)];
+    let mut doc = build_doc(&cfg);
+    doc.projects[0].factories[0].strict_source = false;
+    let mut rt = Runtime::from_document(doc);
+    rt.install_context("demo".into(), store.clone());
+    let solve = solve_case(&mut rt, &cfg).unwrap();
+    let metatorio_runtime::solve::SolveStatus::Solved { flows, .. } = &solve.status else {
+        panic!("{:?}", solve.status);
+    };
+    let watts = -flows
+        .iter()
+        .find(|b| matches!(&b.flow, DualVar::ItemFuel { .. }))
+        .unwrap()
+        .amount;
+    assert!((watts - 128_000. / 3.).abs() < 1e-5, "{flows:?}");
+    let project = &rt.state.document.projects[0];
+    let game = metatorio_runtime::solve::make_game_state(store, project);
+    let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
+    let bp = build_factory_blueprint(
+        &project.factories[0],
+        &solve.status,
+        store,
+        ports,
+        &game,
+        &options,
+    )
+    .unwrap();
+    assert!(bp.verification.passed);
+    let inputs = &bp.plan.external_items;
+    assert_eq!(bp.plan.inferred_fuels.len(), 1);
+    assert!(inputs.contains(&bp.plan.inferred_fuels[0]));
+    assert_eq!(inputs.len(), 2, "{inputs:?}");
+    assert!(
+        inputs
+            .iter()
+            .any(|(name, rate)| name == "coal" && (rate - watts / 4_000_000.).abs() < 1e-9)
+    );
+    assert!(
+        metatorio_blueprint::boundary::measure(&bp.plan, &bp.layout_report, &options).is_minimal()
+    );
+}
+
 fn generate_configured(
     prefix: &str,
     scale: f64,

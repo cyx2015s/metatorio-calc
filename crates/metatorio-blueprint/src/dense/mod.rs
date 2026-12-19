@@ -67,6 +67,7 @@ impl Assembly {
             branches: vec![],
             fluid_temperatures: demand.temperatures.clone(),
             external_items: demand.inputs.clone(),
+            inferred_fuels: demand.inferred_fuels.clone(),
             external_fluids: demand.fluids.clone(),
             target_outputs: demand
                 .outputs
@@ -707,6 +708,7 @@ mod tests {
         ];
         let outputs = vec![("automation-science-pack".into(), 2.5)];
         let demand = Demand {
+            inferred_fuels: vec![],
             surplus: vec![],
             fluids: vec![],
             temperatures: Default::default(),

@@ -1,9 +1,14 @@
 //! The solver uses virtual columns between fuel supplies and compatible burners.
 //! Reconstruct a feasible allocation in watts before materializing item ports.
-use std::collections::VecDeque;
+mod import;
 
-use metatorio_core::{DualVar, Flow, Mechanic};
-use metatorio_runtime::solve::MechanicSolution;
+use std::collections::{BTreeMap, VecDeque};
+
+use metatorio_core::{Context, DualVar, Flow, Mechanic};
+use metatorio_runtime::{
+    document::FactoryDocument,
+    solve::{FlowBalance, MechanicSolution},
+};
 
 use super::ExtractError;
 
@@ -14,15 +19,26 @@ pub(crate) struct ActiveRow<'a> {
 }
 
 #[derive(Debug)]
-struct Port<'a> {
-    row: usize,
+enum Source {
+    Row(usize),
+    Import { fuel: import::Import, exact: bool },
+}
+
+#[derive(Debug)]
+struct Port<'a, T = usize> {
+    row: T,
     categories: &'a [String],
     burnt: bool,
     watts: f64,
 }
 
 impl Port<'_> {
-    fn accepts(&self, fuel: &Self) -> bool {
+    fn accepts(&self, fuel: &Port<'_, Source>) -> bool {
+        // A negative ItemFuel balance is dedicated to that exact burner
+        // class. Overlapping classes cannot borrow it through transitivity.
+        if matches!(fuel.row, Source::Import { exact: true, .. }) {
+            return self.categories == fuel.categories && self.burnt == fuel.burnt;
+        }
         (!fuel.burnt || self.burnt) && self.categories.iter().any(|c| fuel.categories.contains(c))
     }
 }
@@ -30,7 +46,10 @@ impl Port<'_> {
 // Each row of the result contains one burner's draw from each supply.
 // A flexible burner may have to give up a previously assigned fuel so a
 // constrained burner can use it. A greedy first match loses that solution.
-fn allocate(supply: &[Port<'_>], demand: &[Port<'_>]) -> Result<Vec<Vec<f64>>, ExtractError> {
+fn allocate(
+    supply: &[Port<'_, Source>],
+    demand: &[Port<'_>],
+) -> Result<Vec<Vec<f64>>, (usize, f64)> {
     let mut free: Vec<_> = supply.iter().map(|s| s.watts).collect();
     let mut draw = vec![vec![0.0; supply.len()]; demand.len()];
     for (sink, d) in demand.iter().enumerate() {
@@ -60,12 +79,7 @@ fn allocate(supply: &[Port<'_>], demand: &[Port<'_>]) -> Result<Vec<Vec<f64>>, E
                 }
             }
             let Some(source) = found else {
-                return Err(ExtractError::Fuel(format!(
-                    "missing {need:.3} W of compatible fuel for burner row {} ({}, spent fuel slot: {})",
-                    d.row + 1,
-                    d.categories.join(", "),
-                    d.burnt
-                )));
+                return Err((sink, need));
             };
             let mut delta = need.min(free[source]);
             let mut j = source;
@@ -88,7 +102,55 @@ fn allocate(supply: &[Port<'_>], demand: &[Port<'_>]) -> Result<Vec<Vec<f64>>, E
     Ok(draw)
 }
 
-pub(super) fn assign(rows: &mut [ActiveRow<'_>]) -> Result<(), ExtractError> {
+/// The planner already accounts for an explicitly chosen fuel inside the
+/// recipe flow. Keep it out of the allocator, but check the physical burner
+/// (including old documents whose mod or machine may have changed).
+pub(super) fn check_recipe(
+    recipe: &metatorio_core::RecipeMechanic,
+    ctx: &Context<'_>,
+) -> Result<(), ExtractError> {
+    use metatorio_data::{
+        CraftingMachineComponent, ItemComponent, store::PrototypeGroup, types::EnergySource,
+    };
+    let Some(fuel) = &recipe.fuel else {
+        return Ok(());
+    };
+    let Some(EnergySource::Burner(source)) = ctx
+        .prototype
+        .entity(&recipe.machine.id)
+        .and_then(|p| p.component::<CraftingMachineComponent>())
+        .map(|m| &m.energy_source)
+    else {
+        return Ok(());
+    };
+    if let metatorio_core::Fuel::Item { item } = fuel
+        && let Some(p) = ctx
+            .prototype
+            .get(PrototypeGroup::Item, &item.id)
+            .and_then(|r| r.component::<ItemComponent>())
+        && p.fuel_value().amount.is_finite()
+        && p.fuel_value().amount > 0.
+        && (p.burnt_result.is_empty() || source.burnt_inventory_size.is_some_and(|s| s > 0))
+        && p.fuel_categories
+            .iter()
+            .any(|c| source.fuel_categories.contains(c))
+    {
+        return Ok(());
+    }
+    Err(ExtractError::Fuel(format!(
+        "{}（{}）不能使用所选燃料。请改选兼容的物品燃料（{}）后重新求解。",
+        recipe.recipe.id,
+        recipe.machine.id,
+        source.fuel_categories.join(" / ")
+    )))
+}
+
+pub(super) fn assign(
+    rows: &mut [ActiveRow<'_>],
+    factory: &FactoryDocument,
+    balances: &[FlowBalance],
+    ctx: &Context<'_>,
+) -> Result<Vec<(String, f64)>, ExtractError> {
     let mut supplies = Vec::new();
     let mut demands = Vec::new();
     for (row, active) in rows.iter().enumerate() {
@@ -100,7 +162,7 @@ pub(super) fn assign(rows: &mut [ActiveRow<'_>]) -> Result<(), ExtractError> {
                     has_burnt_result,
                 } if *value > 0.0 => {
                     supplies.push(Port {
-                        row,
+                        row: Source::Row(row),
                         categories: category,
                         burnt: *has_burnt_result,
                         watts,
@@ -121,7 +183,24 @@ pub(super) fn assign(rows: &mut [ActiveRow<'_>]) -> Result<(), ExtractError> {
             }
         }
     }
-    let draws = allocate(&supplies, &demands)?;
+    let draws = allocate(&supplies, &demands).or_else(|missing| {
+        let physical = supplies.len();
+        supplies.extend(balances.iter().filter_map(|b| import::resolve(b, factory, rows, ctx)));
+        if supplies.len() == physical { Err(missing) } else { allocate(&supplies, &demands) }
+    }).map_err(|(sink, need)| {
+        let d = &demands[sink];
+        let row = &rows[d.row];
+        let name = match row.mechanic {
+            Mechanic::Recipe(r) => format!("{}（{}）", r.recipe.id, r.machine.id),
+            _ => format!("机制 #{}", row.sol.mechanic.0),
+        };
+        let slot = if d.burnt { "" } else { "，不能使用有燃尽产物的燃料" };
+        ExtractError::Fuel(format!(
+            "{name} 缺少 {need:.3} W 兼容燃料（{}{}）。请在机器上指定燃料，或添加对应的物品燃料机制后重新求解。",
+            d.categories.join(" / "), slot
+        ))
+    })?;
+    let mut inferred = BTreeMap::new();
     let mut extra = Vec::new();
     for (d, draw) in demands.iter().zip(draws) {
         for (s, watts) in supplies.iter().zip(draw) {
@@ -130,7 +209,20 @@ pub(super) fn assign(rows: &mut [ActiveRow<'_>]) -> Result<(), ExtractError> {
             }
             // Keep both sides of the conversion, including the quality of
             // the spent fuel, even when one is also a recipe ingredient.
-            let source = &rows[s.row];
+            let source = match &s.row {
+                Source::Row(i) => &rows[*i],
+                Source::Import { fuel, .. } => {
+                    let rate = watts / fuel.joules;
+                    *inferred.entry(super::item_key(&fuel.item)).or_insert(0.0) += rate;
+                    let mut flow = Flow::default();
+                    flow.insert(
+                        DualVar::Item(fuel.item.clone()),
+                        -rate / rows[d.row].sol.amount,
+                    );
+                    extra.push((d.row, flow));
+                    continue;
+                }
+            };
             let scale = watts / s.watts * source.sol.amount / rows[d.row].sol.amount;
             for flow in &source.flows {
                 let items: Flow = flow
@@ -147,7 +239,7 @@ pub(super) fn assign(rows: &mut [ActiveRow<'_>]) -> Result<(), ExtractError> {
     for (i, items) in extra {
         rows[i].flows.push(items);
     }
-    Ok(())
+    Ok(inferred.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -161,13 +253,13 @@ mod tests {
         let both = vec!["b".to_owned(), "a".to_owned()];
         let supply = [
             Port {
-                row: 0,
+                row: Source::Row(0),
                 categories: &a,
                 burnt: false,
                 watts: 10.0,
             },
             Port {
-                row: 1,
+                row: Source::Row(1),
                 categories: &b,
                 burnt: true,
                 watts: 5.0,

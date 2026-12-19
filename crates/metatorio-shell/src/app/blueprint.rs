@@ -757,6 +757,11 @@ pub async fn generate_factory_blueprint(
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
+        for (item, rate) in &generated.plan.inferred_fuels {
+            warnings.push(format!(
+                "工程中有未指定物品的燃料需求。蓝图按 {item} 每秒 {rate:.6} 个安排进料。要改用其他燃料，请在机器上指定后重新求解。"
+            ));
+        }
             let budget = metatorio_blueprint::boundary::measure(
                 &generated.plan, &generated.layout_report, &options,
             );

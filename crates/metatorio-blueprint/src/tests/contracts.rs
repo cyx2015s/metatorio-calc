@@ -614,6 +614,171 @@ fn unpowered_burner_is_rejected_and_solved_fuel_preserves_quality() {
 }
 
 #[test]
+fn imported_fuel_is_limited_to_the_solved_class_and_energy() {
+    use metatorio_runtime::document::ExternalInput;
+    let (store, ports) = data();
+    let (mut doc, mut status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
+    let key = DualVar::ItemFuel {
+        category: vec!["chemical".into()],
+        has_burnt_result: false,
+    };
+    let balance = |flow, amount| FlowBalance {
+        flow,
+        amount,
+        rate: 1.,
+        scale: 1.,
+    };
+    let get = |doc: &FactoryDocument, status: &SolveStatus| {
+        crate::extract::unsplit_plan(
+            doc,
+            status,
+            store,
+            ports,
+            &GameState::default(),
+            &LayoutOptions::default(),
+        )
+        .map(|e| e.plan)
+    };
+    let set = |status: &mut SolveStatus, b| {
+        let SolveStatus::Solved { flows, .. } = status else {
+            unreachable!()
+        };
+        *flows = vec![b];
+    };
+    set(&mut status, balance(key.clone(), -89_000.));
+    let err = get(&doc, &status).unwrap_err().to_string();
+    assert!(
+        err.contains("iron-plate") && err.contains("stone-furnace") && err.contains("1000.000 W"),
+        "{err}"
+    );
+    set(
+        &mut status,
+        balance(
+            DualVar::ItemFuel {
+                category: vec!["chemical".into(), "other".into()],
+                has_burnt_result: false,
+            },
+            -90_000.,
+        ),
+    );
+    assert!(get(&doc, &status).is_err(), "no transitive loans");
+    set(&mut status, balance(key.clone(), -90_000.));
+    doc.external_inputs.push(ExternalInput {
+        flow: DualVar::Item(IdWithQuality::new("wood", "rare")),
+        ..Default::default()
+    });
+    let plan = get(&doc, &status).unwrap();
+    assert_eq!(plan.inferred_fuels, vec![("wood@rare".into(), 0.045)]);
+    assert!(plan.external_items.contains(&plan.inferred_fuels[0]));
+    doc.strict_source = true;
+    assert!(
+        get(&doc, &status).is_err(),
+        "external wood alone cannot fund a strict abstract balance"
+    );
+    doc.external_inputs.push(ExternalInput {
+        flow: key,
+        ..Default::default()
+    });
+    assert!(get(&doc, &status).is_ok());
+    let supply = DualVar::ItemFuelSupply {
+        category: vec!["chemical".into()],
+        has_burnt_result: false,
+    };
+    set(&mut status, balance(supply.clone(), -90_000.));
+    assert!(get(&doc, &status).is_err());
+    doc.external_inputs.push(ExternalInput {
+        flow: supply,
+        ..Default::default()
+    });
+    assert_eq!(
+        get(&doc, &status).unwrap().inferred_fuels,
+        plan.inferred_fuels
+    );
+}
+
+#[test]
+fn burner_never_invents_fuel_for_a_real_provider_or_uses_a_target_product() {
+    let (store, ports) = data();
+    let (mut doc, mut status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
+    let SolveStatus::Solved { flows, .. } = &mut status else {
+        unreachable!()
+    };
+    flows.push(FlowBalance {
+        flow: DualVar::ItemFuel {
+            category: vec!["chemical".into()],
+            has_burnt_result: false,
+        },
+        amount: -90_000.,
+        rate: -90_000.,
+        scale: 1.,
+    });
+    let get = |doc: &FactoryDocument| {
+        crate::extract::unsplit_plan(
+            doc,
+            &status,
+            store,
+            ports,
+            &GameState::default(),
+            &LayoutOptions::default(),
+        )
+    };
+    let mut fuel = MechanicEntry::default();
+    fuel.id.0 = 2;
+    fuel.mechanic = Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+        item: IdWithQuality::new("coal", "normal"),
+    });
+    doc.mechanics.push(fuel);
+    assert!(matches!(get(&doc), Err(crate::ExtractError::Fuel(_))));
+    doc.mechanics[1].enabled = false;
+    assert!(get(&doc).is_ok());
+    doc.targets.push(FlowTarget {
+        flow: item("coal"),
+        amount: 1.,
+        ..Default::default()
+    });
+    assert!(matches!(get(&doc), Err(crate::ExtractError::Fuel(_))));
+}
+
+#[test]
+fn explicit_machine_fuel_works_without_a_conversion_column() {
+    let (store, ports) = data();
+    let (mut doc, status) = solved(&[("iron-plate", "stone-furnace", 1.)]);
+    let options = LayoutOptions::default();
+    let get = |doc: &FactoryDocument| {
+        crate::dense::build_with_budget(
+            doc,
+            &status,
+            store,
+            ports,
+            &GameState::default(),
+            &options,
+            0,
+        )
+    };
+    let set = |doc: &mut FactoryDocument, name| {
+        let Mechanic::Recipe(r) = &mut doc.mechanics[0].mechanic else {
+            unreachable!()
+        };
+        r.fuel = Some(metatorio_core::Fuel::Item {
+            item: IdWithQuality::new(name, "normal"),
+        });
+    };
+    set(&mut doc, "solid-fuel");
+    let bp = get(&doc).unwrap();
+    assert!(bp.verification.passed);
+    assert!(bp.plan.inferred_fuels.is_empty());
+    assert!(
+        bp.plan
+            .external_items
+            .contains(&("solid-fuel".into(), 0.0075))
+    );
+    for bad in ["uranium-fuel-cell", "stone", "unknown"] {
+        set(&mut doc, bad);
+        assert!(get(&doc).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn dense_vertical_exits_keep_the_physical_label_loader_and_chest() {
     use crate::schema::{BlueprintEntity, Direction};
 

@@ -99,6 +99,7 @@ fn portion(d: &Demand, share: f64) -> Demand {
         .iter_mut()
         .chain(&mut sub.outputs)
         .chain(&mut sub.fluids)
+        .chain(&mut sub.inferred_fuels)
     {
         *rate *= share;
     }

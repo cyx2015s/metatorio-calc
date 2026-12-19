@@ -459,6 +459,7 @@ mod tests {
 
     fn demand(counts: &[usize]) -> Demand {
         Demand {
+            inferred_fuels: vec![],
             surplus: vec![],
             nodes: counts
                 .iter()

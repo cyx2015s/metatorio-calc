@@ -23,6 +23,7 @@ pub(super) struct Demand {
     /// Positive net production that was not requested, but must be drained.
     pub surplus: Ports,
     pub inputs: Ports,
+    pub inferred_fuels: Ports,
     pub fluids: Ports,
     pub temperatures: BTreeMap<String, [i32; 2]>,
     pub outputs: Ports,
@@ -201,12 +202,12 @@ pub(super) fn extract(
         return Err("工厂尚未求解".into());
     };
     let ctx = Context::new(store, game);
-    let active =
-        crate::extract::physical_rows(factory, mechanics, &ctx).map_err(|e| e.to_string())?;
+    let active = crate::extract::physical_rows(factory, mechanics, flows, &ctx)
+        .map_err(|e| e.to_string())?;
     let mut nodes = Vec::new();
     let mut fluids = BTreeMap::<String, f64>::new();
     let mut temperatures = Temperatures::default();
-    for row in active {
+    for row in active.rows {
         let sol = row.sol;
         if matches!(row.mechanic, Mechanic::ItemFuel(_)) {
             continue;
@@ -225,7 +226,9 @@ pub(super) fn extract(
         let direct = catalog::is_direct_drop_machine(store, machine);
         let catalysts = meta.recipe_catalysts(recipe).to_vec();
         if !matches!(entity.type_.as_str(), "assembling-machine" | "furnace")
-            || (catalog::is_electric_entity(store, machine) != Some(true) && row.flows.len() <= 2)
+            || (catalog::is_electric_entity(store, machine) != Some(true)
+                && row.flows.len() <= 2
+                && !matches!(rm.fuel, Some(metatorio_core::Fuel::Item { .. })))
             || rm.module_config.beacons.iter().any(|b| b.count > 0)
         {
             return Err(format!("暂不支持设备配置 {machine}"));
@@ -354,6 +357,7 @@ pub(super) fn extract(
         nodes,
         surplus,
         inputs,
+        inferred_fuels: active.inferred_fuels,
         fluids: fluids.into_iter().collect(),
         temperatures,
         outputs,

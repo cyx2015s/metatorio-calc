@@ -128,6 +128,10 @@ pub struct FactoryPlan {
     pub fluid_temperatures: BTreeMap<String, [i32; 2]>,
     /// External item inputs.
     pub external_items: Vec<(String, f64)>,
+    /// Fuel item rates (per second) resolved from imported watts, already
+    /// included in the material balance. Empty for fully specified fuels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inferred_fuels: Vec<(String, f64)>,
     /// External fluid inputs.
     pub external_fluids: Vec<(String, f64)>,
     /// Target final outputs.
@@ -262,7 +266,10 @@ pub(crate) fn unsplit_plan(
         return Err(ExtractError::InvalidBeltSpeed);
     }
     let ctx = Context::new(store, game);
-    let active = physical_rows(factory, mechanics, &ctx)?;
+    let PhysicalRows {
+        rows: active,
+        inferred_fuels,
+    } = physical_rows(factory, mechanics, balances, &ctx)?;
 
     let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
@@ -641,6 +648,7 @@ pub(crate) fn unsplit_plan(
         branches,
         fluid_temperatures,
         external_items: external_items_map.into_iter().collect(),
+        inferred_fuels,
         external_fluids: external_fluids_map.into_iter().collect(),
         target_outputs,
         overflow_items: overflow_items_map.into_iter().collect(),
@@ -858,13 +866,19 @@ pub fn detect_cold_start_loops(
     loops
 }
 
+pub(crate) struct PhysicalRows<'a> {
+    pub rows: Vec<fuel::ActiveRow<'a>>,
+    pub inferred_fuels: Vec<(String, f64)>,
+}
+
 /// Reconstruct gross recipe ports and allocate actual item fuel before
 /// choosing an engine. Net LP flows alone erase catalyst circulation.
 pub(crate) fn physical_rows<'a>(
     factory: &'a FactoryDocument,
     mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
+    balances: &[metatorio_runtime::solve::FlowBalance],
     ctx: &Context<'_>,
-) -> Result<Vec<fuel::ActiveRow<'a>>, ExtractError> {
+) -> Result<PhysicalRows<'a>, ExtractError> {
     let entry_by_id: BTreeMap<_, _> = factory
         .mechanics
         .iter()
@@ -888,6 +902,9 @@ pub(crate) fn physical_rows<'a>(
         let &mechanic = entry_by_id.get(&sol.mechanic).ok_or_else(|| {
             ExtractError::Mechanic(format!("missing solved mechanic {:?}", sol.mechanic))
         })?;
+        if let Mechanic::Recipe(rm) = mechanic {
+            fuel::check_recipe(rm, ctx)?;
+        }
         let flows = match mechanic {
             Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, ctx)
                 .map(|(inputs, products)| vec![inputs, products])
@@ -920,7 +937,9 @@ pub(crate) fn physical_rows<'a>(
             flows,
         });
     }
-    fuel::assign(&mut active)?;
-
-    Ok(active)
+    let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx)?;
+    Ok(PhysicalRows {
+        rows: active,
+        inferred_fuels,
+    })
 }
