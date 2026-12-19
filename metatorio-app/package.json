@@ -8,6 +8,7 @@
     "test:universe-sources-browser": "node tests/universe-sources-browser.cjs",
     "test:reorder-browser": "node tests/reorder-browser.cjs",
     "test:catalog-cache-browser": "node tests/catalog-cache-browser.cjs",
+    "test:planning-start-browser": "node tests/planning-start-browser.cjs",
     "test:planning-actions-browser": "node tests/planning-actions-browser.cjs",
     "test:project-edit-browser": "node tests/project-edit-browser.cjs",
     "benchmark:project-edit": "node tests/project-edit-benchmark.cjs",

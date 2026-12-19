@@ -37,7 +37,8 @@ withBrowser({ port: 5222 }, async (browser, url) => {
   await page.getByRole('button',{name:/添加机制/}).click();
   await page.getByRole('button',{name:'聚变反应堆',exact:true}).waitFor();
   await page.getByRole('button',{name:'聚变发电机',exact:true}).waitFor();
-  await page.locator('.menu-catcher').click({position:{x:1,y:1}});
+  await page.mouse.click(1,1);
+  await page.getByRole('dialog',{name:'选择要添加的机制'}).waitFor({state:'hidden'});
   const reactor=page.locator('[data-mechanic-editor="1"]'),generator=page.locator('[data-mechanic-editor="2"]');
   await reactor.getByRole('button',{name:/相邻 5/}).click();
   const neighbours=page.getByLabel('反应堆邻居数');await neighbours.fill('4');await neighbours.press('Tab');

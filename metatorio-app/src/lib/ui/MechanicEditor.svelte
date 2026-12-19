@@ -188,7 +188,7 @@
 <div class="identity" class:off={!entry.enabled} data-mechanic-editor={entry.id} aria-label={`${kindText}：${primaryLabel}`}>
     <div class="title-row">
       <span class="primary-title" title={displayTitle}>{displayTitle}</span>
-      <span class="kind-label">{kindText}</span>
+      <span class="kind-label" title={kindText}>{hasMachine && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
       {#if entry.location}<LocationPicker value={entry.location} planetsOnly={!!entry.transport} label="机制地点" onChange={location => actions.setLocation(entry.id, location).catch(() => {})} />{/if}
@@ -436,18 +436,19 @@
       {:else}<span class="unsolved">未求解 · 单位流量</span>{/if}
       <div class="actions">
         {#if onRevealInNetwork}
-          <button class="icon-btn" title="在网络定位" aria-label="在网络定位" onclick={() => onRevealInNetwork?.(entry.id)}>◎</button>
+          <button class="icon-btn" title="在网络定位" aria-label="在网络定位" onclick={() => onRevealInNetwork?.(entry.id)}>定位</button>
         {/if}
         <button class="icon-btn enabled" class:on={entry.enabled} role="switch" aria-checked={entry.enabled}
-          aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>{entry.enabled ? "✓" : "○"}</button>
-        <button class="icon-btn" title="克隆机制" aria-label="克隆机制" onclick={onClone}>⧉</button>
-        <button class="icon-btn danger" title="移除机制" aria-label="移除机制" onclick={onRemove}>×</button>
+          aria-label={entry.enabled ? "停用机制" : "启用机制"} title={entry.enabled ? "已启用，点击停用" : "已停用，点击启用"} onclick={onToggleEnabled}>{entry.enabled ? "停用" : "启用"}</button>
+        <button class="icon-btn" title="克隆机制" aria-label="克隆机制" onclick={onClone}>克隆</button>
+        <button class="icon-btn danger" title="移除机制" aria-label="移除机制" onclick={onRemove}>移除</button>
       </div>
     </div>
   </div>
 
 <style>
   .identity {
+    container: editor / inline-size;
     min-width: 0;
     display: grid;
     grid-template-rows: 16px minmax(24px, 1fr) 26px;
@@ -468,18 +469,31 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
-    font-size: 11.5px;
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 650;
     line-height: 1.25;
   }
   .configuration, .metadata { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
   .configuration :global(.location-picker) { width: 28px; height: 28px; padding: 2px; overflow: hidden; }
   .primary, .machine-button { flex: 0 0 auto; width: 28px; height: 28px; }
-  .kind-label { flex: 0 0 auto; color: var(--faint); font-size: 9.5px; font-weight: 600; white-space: nowrap; }
-  .actions { display: flex; align-items: center; flex: 0 0 auto; gap: 3px; margin-left: auto; }
-  .actions .icon-btn { width: 26px; height: 26px; font-size: 13px; }
-  .actions .icon-btn.danger { margin-left: 6px; }
-  .enabled.on { color: var(--ok); }
+  .kind-label {
+    flex: 0 0 auto;
+    color: var(--muted);
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .actions { display: flex; align-items: center; flex: 0 0 auto; gap: 1px; margin-left: auto; }
+  .actions .icon-btn { width: auto; min-width: 34px; padding: 0 4px; height: 26px; font-size: 11.5px; }
+  .enabled:not(.on) { color: var(--accent); }
+  @container editor (max-width: 295px) {
+    .cost { display: none; }
+  }
+  @container editor (max-width: 225px) {
+    .actions .icon-btn { min-width: 30px; padding: 0 2px; }
+  }
   .amount {
     flex: 1 1 auto;
     min-width: 0;
@@ -487,15 +501,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.1;
     font-variant-numeric: tabular-nums;
   }
-  .amount strong { font-size: 12px; font-weight: 700; color: var(--text); }
+  .amount strong { font-size: 13px; font-weight: 700; color: var(--text); }
   .amount.trace-amount { color: var(--muted); opacity: 0.72; }
   .amount.trace-amount strong { font-weight: 500; color: var(--muted); }
-  .cost { color: var(--muted); font-size: 10px; margin-left: 6px; }
-  .unsolved { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 10px; }
+  .cost { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .unsolved { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; }
   .config-preview, .settings-button {
     display: flex;
     align-items: center;
@@ -509,7 +523,7 @@
     color: var(--muted);
     background: var(--input-bg);
     cursor: pointer;
-    font-size: 10px;
+    font-size: 11px;
     transition: border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
@@ -520,9 +534,15 @@
     background: var(--card-hover);
   }
   .config-preview { flex: 0 1 auto; overflow: hidden; }
+  @container editor (max-width: 278px) {
+    .config-preview .tower-module { display: none; }
+  }
+  @container editor (max-width: 220px) {
+    .config-preview .preview-item:nth-of-type(n+3) { display: none; }
+  }
   .preview-empty { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .preview-item { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto; }
-  .preview-item small { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 10px; }
+  .preview-item small { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; }
   .settings-button { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .disclosure { margin-left: auto; }
   .row2, .row2b, .setting-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }

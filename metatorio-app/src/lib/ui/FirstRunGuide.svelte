@@ -1,9 +1,10 @@
 <script lang="ts">
-  let { hasData, hasFactory, paused, showFactory, finish, replay, dataDialog, projectDialog }: {
+  let { hasData, hasFactory, paused, showFactory, showPlan, finish, replay, dataDialog, projectDialog }: {
     hasData: boolean;
     hasFactory: boolean;
     paused: boolean;
     showFactory: () => void;
+    showPlan: () => void;
     finish: () => void;
     replay: boolean;
     dataDialog: boolean;
@@ -13,7 +14,7 @@
   const steps = [
     ["载入游戏数据", "点击右上角的「数据」，再选择「加载游戏数据」。"],
     ["创建项目", "打开「项目」菜单，选择「新建项目」。每个新项目都会自带一个空工厂。"],
-    ["设置生产目标", "点击「添加目标」选择产品，再修改数量。已有目标可点击图标更换产品，右侧数字表示当前时间单位内的产量。"],
+    ["设置生产目标", "点击「添加目标」选择产品，再修改数量。可直接输入 60/min 或 2/s。已有目标可点击图标更换产品。"],
     ["接入电力与热量", "暂时不规划能源生产时，点击「免费电力与热量」，即可无限使用零成本的外部电力和热量。"],
     ["自定义外部输入", "点击「添加外部输入」，选择从厂外供应的物品或流体，例如铁板。添加后可以调整成本。"],
     ["优先使用自动规划", "设置好目标和输入后，建议先点「自动规划」生成生产方案，再按需调整机器和配方。"],
@@ -47,6 +48,7 @@
 
   $effect(() => {
     if (step >= 2 && step <= 4) showFactory();
+    if (step === 5) showPlan();
   });
 
   $effect(() => {

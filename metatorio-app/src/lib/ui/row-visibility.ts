@@ -1,47 +1,29 @@
-// 所有行壳共用 IntersectionObserver：窄屏断点下由整体工作区滚动，桌面宽屏由中栏独立滚动。
-type Subscription = { root: Element | null; callback: (visible: boolean) => void };
-const subscriptions = new Map<HTMLElement, Subscription>();
-const roots = new Map<Element | null, { observer: IntersectionObserver; nodes: Set<HTMLElement> }>();
-function rootFor(node: HTMLElement) {
-  return node.closest(window.matchMedia("(max-width: 920px)").matches ? ".workspace" : ".center");
-}
-function attach(node: HTMLElement, subscription: Subscription) {
-  let shared = roots.get(subscription.root);
-  if (!shared) {
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) subscriptions.get(entry.target as HTMLElement)?.callback(entry.isIntersecting);
-    }, { root: subscription.root, rootMargin: "288px 0px" });
-    shared = { observer, nodes: new Set() };
-    roots.set(subscription.root, shared);
-  }
-  shared.nodes.add(node);
-  shared.observer.observe(node);
-}
-function detach(node: HTMLElement, subscription: Subscription) {
-  const shared = roots.get(subscription.root);
-  if (!shared) return;
-  shared.observer.unobserve(node);
-  shared.nodes.delete(node);
-  if (!shared.nodes.size) { shared.observer.disconnect(); roots.delete(subscription.root); }
-}
-function resize() {
-  for (const [node, subscription] of subscriptions) {
-    const root = rootFor(node);
-    if (root === subscription.root) continue;
-    detach(node, subscription);
-    subscription.root = root;
-    attach(node, subscription);
-  }
-}
-export function observeRow(node: HTMLElement, callback: (visible: boolean) => void) {
+// 宽屏与窄屏均由中栏滚动。按容器共享观察器，换栏或缩放时无需逐行重新绑定。
+type RowCallback = (visible: boolean) => void;
+type RowObserver = { observer: IntersectionObserver; rows: Map<Element, RowCallback> };
+const roots = new Map<Element | null, RowObserver>();
+
+export function observeRow(node: HTMLElement, callback: RowCallback) {
   if (typeof IntersectionObserver === "undefined") { callback(true); return () => {}; }
-  const subscription = { root: rootFor(node), callback };
-  if (!subscriptions.size) window.addEventListener("resize", resize);
-  subscriptions.set(node, subscription);
-  attach(node, subscription);
+  const root = node.closest(".center");
+  let shared = roots.get(root);
+  if (!shared) {
+    const rows = new Map<Element, RowCallback>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) rows.get(entry.target)?.(entry.isIntersecting);
+    }, { root, rootMargin: "288px 0px" });
+    shared = { observer, rows };
+    roots.set(root, shared);
+  }
+  const { observer, rows } = shared;
+  rows.set(node, callback);
+  observer.observe(node);
   return () => {
-    detach(node, subscription);
-    subscriptions.delete(node);
-    if (!subscriptions.size) window.removeEventListener("resize", resize);
+    observer.unobserve(node);
+    rows.delete(node);
+    if (!rows.size) {
+      observer.disconnect();
+      roots.delete(root);
+    }
   };
 }

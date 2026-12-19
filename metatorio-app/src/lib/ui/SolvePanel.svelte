@@ -1,3 +1,16 @@
+<script module lang="ts">
+  export const phaseLabels = {
+    empty: "待设置目标",
+    ready: "待规划",
+    planning: "规划中",
+    working: "求解中",
+    failed: "求解失败",
+    solved: "已求解",
+    idle: "待求解",
+  };
+  export type SolvePhase = keyof typeof phaseLabels;
+</script>
+
 <script lang="ts">
   import type { ActiveClusterZone } from "$lib/cluster";
   import { diagnosticFrom } from "$lib/diagnostic";
@@ -8,6 +21,7 @@
   import { runtime } from "$lib/runtime/store.svelte";
   import type {
     DualVar,
+    FlowTarget,
     Location,
     MechanicEntry,
     RuntimeDiagnostic,
@@ -17,6 +31,7 @@
   import BlueprintModal from "./BlueprintModal.svelte";
   import BuildingSummary, {
     aggregateBomBucket,
+    groupEntriesByLocation,
     unwrapBomEntries,
     type BomRawEntry,
   } from "./BuildingSummary.svelte";
@@ -29,6 +44,7 @@
 
   interface SolveFlowRow {
     key: string;
+    flowKey: string;
     flow: DualVar;
     location?: Location;
     amount: number;
@@ -40,6 +56,10 @@
     error = null,
     diagnostic = null,
     busy = false,
+    phase,
+    targets,
+    onStartTarget,
+    onPlan,
     onSuggest,
     mechanics,
     solutions,
@@ -61,6 +81,10 @@
     error?: string | null;
     diagnostic?: RuntimeDiagnostic | null;
     busy?: boolean;
+    phase: SolvePhase;
+    targets: FlowTarget[];
+    onStartTarget?: () => void;
+    onPlan?: () => void;
     onSuggest?: (flow: DualVar, location?: Location) => void;
     mechanics?: readonly BomRawEntry[];
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
@@ -97,6 +121,10 @@
     solve && "not-solved" in solve.status ? solve.status["not-solved"] : null,
   );
   const solved = $derived(!!status || !!located);
+  const failure = $derived(failed ?? ordinaryFailure);
+  const planning = $derived(phase === "planning");
+  const errorDetail = $derived(error ? diagnostic ??
+    (runtime.solveDiagnostic?.message === error ? runtime.solveDiagnostic : diagnosticFrom(error)) : null);
   const cost = $derived(located?.cost ?? status?.cost ?? 0);
   const timeScale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
   const solveKey = $derived(
@@ -129,12 +157,21 @@
     clusterZoneCount = null;
   });
 
-  const bomCount = $derived.by(() => {
-    if (!canShowBom || !mechanics) return 0;
-    const unwrapped = unwrapBomEntries(mechanics, effectiveSolutions);
-    const bucket = aggregateBomBucket(unwrapped);
-    return bucket.buildings.length || unwrapped.length;
+  const buildings = $derived.by(() => {
+    if (!mechanics?.length) return { count: 0, total: 0 };
+    const entries = unwrapBomEntries(mechanics, effectiveSolutions);
+    const rows = aggregateBomBucket(entries).buildings;
+    // 同种设备可以在同一地点合并后取整，不能用另一星球的剩余产能抵扣。
+    const groups = located ? groupEntriesByLocation(entries) : [];
+    const perSite = groups.length > 1
+      ? groups.flatMap((group) => aggregateBomBucket(group.entries).buildings)
+      : rows;
+    return {
+      count: rows.length || entries.length,
+      total: perSite.reduce((sum, row) => sum + row.ceil, 0),
+    };
   });
+  const bomCount = $derived(buildings.count);
 
   function isResidualFlow(flow: DualVar, amount: number): boolean {
     return isEnergyFlow(flow) ? Math.abs(amount) < 1e-3 : Math.abs(amount) < 1e-6;
@@ -165,6 +202,7 @@
       const dup = seen.get(base) ?? 0;
       seen.set(base, dup + 1);
       out.push({
+        flowKey: base,
         key: dup === 0 ? base : `${base}#${dup}`,
         flow: item.flow,
         location: item.location,
@@ -207,6 +245,27 @@
       effectiveCount: inputs.length + outputs.length + utilities.length,
     };
   });
+
+  const netPower = $derived(partitionedRows.utilities.reduce(
+    (net, row) => row.flow === "Electricity" ? net + row.amount : net, 0,
+  ));
+
+  // 只对同一地点、品质、温度范围完全一致的流展示净产出，避免误把兼容流当成实测值。
+  const targetRows = $derived.by(() => {
+    const net = new Map<string, number>();
+    for (const row of rawRows) {
+      net.set(row.flowKey, (net.get(row.flowKey) ?? 0) + row.amount);
+    }
+    return targets.map((target) => ({
+      ...target,
+      net: net.get(locationKey(target.location) + "|" + networkFlowKey(target.flow)),
+    }));
+  });
+
+  function signedRate(flow: DualVar, value: number | undefined | null) {
+    if (value == null) return "—";
+    return (value < 0 ? "−" : "") + networkRate(flow, value, timeScale);
+  }
 
   const utilitySummary = $derived.by(() => {
     const rows = partitionedRows.utilities;
@@ -306,21 +365,21 @@
           title="筛选产出此流的机制"
           aria-label="筛选产出机制"
           onclick={() => onTraceFlow(row.flow, "producers", row.location)}
-        >产</button>
+        >查产出</button>
         <button
           type="button"
           class="micro-btn"
           title="筛选消耗此流的机制"
           aria-label="筛选消耗机制"
           onclick={() => onTraceFlow(row.flow, "consumers", row.location)}
-        >耗</button>
+        >查消耗</button>
         <button
           type="button"
           class="micro-btn"
           title="在生产网络中定位"
           aria-label="在网络中定位"
           onclick={() => onTraceFlow(row.flow, "network", row.location)}
-        >图</button>
+        >网络定位</button>
         <button
           type="button"
           class="micro-btn"
@@ -345,20 +404,17 @@
 
 <section class="panel solve-panel">
   <div class="solve-head">
-    <div class="title">求解结果</div>
-    <span class="chip" class:ok={solved} class:warn={!!error || !!failed || !!ordinaryFailure || busy}>
-      {busy ? "求解中" : solved ? "已求解" : failed || ordinaryFailure ? "未求解" : "待求解"}
+    <div class="title">生产结果</div>
+    <span class="chip" role="status" class:ok={phase === "solved"} class:warn={phase === "failed"}>
+      {phaseLabels[phase]}
     </span>
   </div>
 
-  {#if error}
-    <div class="err-box">
-      <strong>求解失败</strong>
+  {#if errorDetail}
+    <div class="err-box" role="alert">
+      <strong>{errorDetail.code.startsWith("auto-plan") ? "自动规划失败" : "求解失败"}</strong>
       <DiagnosticView
-        diagnostic={diagnostic ??
-          (runtime.solveDiagnostic?.message === error
-            ? runtime.solveDiagnostic
-            : diagnosticFrom(error))}
+        diagnostic={errorDetail}
         onFlowClick={diagnosticFlowClick}
         {onAddExternalInput}
         {onAddTarget}
@@ -367,10 +423,40 @@
     </div>
   {/if}
 
-  {#if solved}
+  {#if phase === "empty" || phase === "ready"}
+    <div class="next-step">
+      {#if phase === "empty"}
+        <strong>先设置生产目标</strong>
+        <p>选择物品或流体并输入产量。规划完成后，这里会列出需要的设备、原料和净产出。</p>
+        {#if onStartTarget}
+          <button class="btn" onclick={onStartTarget}>选择目标产品</button>
+        {/if}
+      {:else}
+        <strong>接下来选择生产方式</strong>
+        <p>自动规划会按目标挑选配方和机器。也可以用「添加机制」手动搭建生产线。</p>
+        {#if onPlan}
+          <button class="btn primary" onclick={onPlan}>自动规划</button>
+        {/if}
+        {#if failure?.no_provider.length}
+          <details>
+            <summary>查看当前缺少的供给（{failure.no_provider.length}）</summary>
+            <DiagnosticView
+              diagnostic={{
+                code: "not-solved", message: "也可以从厂外提供这些物品。",
+                no_provider: ordinaryFailure?.no_provider ?? [], no_consumer: [],
+                located_no_provider: failed?.no_provider ?? [], flows: [],
+              }}
+              onFlowClick={diagnosticFlowClick}
+              {onAddExternalInput}
+            />
+          </details>
+        {/if}
+      {/if}
+    </div>
+  {:else if solved}
     <div class="cost-block">
       <div class="cost-head">
-        <span class="eyebrow">总成本</span>
+        <strong class="summary-title">{error || busy || planning ? "上次求解" : "生产概览"}</strong>
         {#if status && !located}
           <button
             type="button"
@@ -383,8 +469,35 @@
           </button>
         {/if}
       </div>
-      <strong class="mono cost-value">{cost.toFixed(3)}</strong>
-      <span class="cost-note">机制与外部输入成本之和 · 结果随编辑自动刷新</span>
+      <div class="metrics">
+        <div title="按地点、设备与品质合并后向上取整，不含插件塔和推荐蓄电器">
+          <span>预计设备</span>
+          <strong>{buildings.total.toLocaleString()} 台</strong>
+        </div>
+        <div>
+          <span>{netPower > 0 ? "净供电" : "净用电"}</span>
+          <strong>{networkRate("Electricity", netPower, timeScale)}</strong>
+        </div>
+      </div>
+      {#if targetRows.length && !error && !busy && !planning}
+        <div class="target-report">
+          {#each targetRows as target (target.id)}
+            <div class="target-result">
+              {#if target.location}<LocationIcon location={target.location} size={18} />{/if}
+              <FlowRef flow={target.flow} size={22} grow showQualifiers={false} />
+              <div class="rates">
+                <span>目标 {signedRate(target.flow, target.amount)}</span>
+                {#if target.net !== undefined}
+                  <strong>净产出 {signedRate(target.flow, target.net)}</strong>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div class="cost-note" title="机制与外部输入成本之和">
+        总成本 <span class="mono cost-value">{cost.toFixed(3)}</span>
+      </div>
     </div>
 
     {#if canShowBom || canShowClusters}
@@ -523,7 +636,9 @@
         {/if}
       </div>
     {/if}
-  {:else if failed}
+  {:else if planning || busy}
+    <div class="empty-hint" role="status">{planning ? "正在选择配方和机器…" : "正在更新生产结果…"}</div>
+  {:else if !error && failed}
     <div class="err-box">
       <strong>未求解</strong>
       <DiagnosticView
@@ -542,7 +657,7 @@
         {onDisableStrictSink}
       />
     </div>
-  {:else if ordinaryFailure}
+  {:else if !error && ordinaryFailure}
     <div class="err-box">
       <strong>未求解</strong>
       <DiagnosticView
@@ -559,8 +674,8 @@
         {onDisableStrictSink}
       />
     </div>
-  {:else}
-    <div class="empty-hint">改动目标或机制后会自动重新求解。</div>
+  {:else if !error}
+    <div class="empty-hint">改动后会用现有机制重新求解。需要重新选择配方时，请点「自动规划」。</div>
   {/if}
 </section>
 
@@ -595,7 +710,7 @@
   }
   .solve-head .title {
     margin-bottom: 0;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.04em;
   }
@@ -603,7 +718,7 @@
     margin-top: 4px;
     padding-bottom: 6px;
     border-bottom: 1px solid var(--line);
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 650;
     letter-spacing: 0.04em;
   }
@@ -624,16 +739,62 @@
     justify-content: space-between;
     gap: 8px;
   }
-  .cost-value {
-    font-size: 28px;
-    font-weight: 750;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
+  .next-step {
+    margin-top: 18px;
+    line-height: 1.65;
+    font-size: 13px;
   }
+  .next-step p { margin: 6px 0 12px; color: var(--muted); }
+  .next-step summary { cursor: pointer; color: var(--accent); }
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-block: 7px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .metrics strong {
+    display: block;
+    color: var(--text);
+    font-size: clamp(14px, 6cqw, 18px);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .target-report {
+    border-top: 1px solid var(--line);
+    max-height: 168px;
+    overflow-y: auto;
+  }
+  .target-result, .cost-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    padding-block: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .rates {
+    display: grid;
+    margin-left: auto;
+    text-align: right;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .rates strong { color: var(--text); font-size: 12px; }
   .cost-note, .empty-hint {
-    font-size: 10.5px;
-    color: var(--faint);
-    line-height: 1.4;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .cost-note {
+    justify-content: space-between;
+    padding-block: 4px 0;
+    border: 0;
+    overflow-wrap: anywhere;
   }
   .solve-tabs {
     display: grid;
@@ -654,8 +815,8 @@
     justify-content: center;
     gap: 4px;
     min-width: 0;
-    min-height: 26px;
-    padding: 3px 6px;
+    min-height: 32px;
+    padding: 3px 5px;
     color: var(--muted);
     background: transparent;
     border: 0;
@@ -670,7 +831,7 @@
   @container (max-width: 260px) {
     .solve-tabs.three-tabs .solve-tab {
       padding: 3px 4px;
-      font-size: 10.5px;
+      font-size: 12px;
     }
     .solve-tabs.three-tabs .tab-count {
       display: none;
@@ -680,8 +841,8 @@
     color: var(--text);
   }
   .solve-tab.active {
-    color: var(--text);
-    background: var(--card);
+    color: var(--accent);
+    background: var(--accent-dim);
     box-shadow: var(--shadow-sm, none);
   }
   .tab-count {
@@ -690,7 +851,7 @@
     background: var(--panel);
     border: 1px solid var(--line);
     color: var(--muted);
-    font-size: 9.5px;
+    font-size: 11px;
     line-height: 1.4;
   }
   .solve-tab.active .tab-count {
@@ -737,20 +898,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: 12.5px;
     font-weight: 650;
   }
   .group-summary {
     flex: 0 0 auto;
     color: var(--muted);
-    font-size: 10px;
+    font-size: 11px;
     white-space: nowrap;
   }
   .count {
     flex: 0 0 auto;
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
+    font-size: 11px;
     color: var(--faint);
     white-space: nowrap;
   }
@@ -771,7 +932,9 @@
     padding: 3px 0;
   }
   .result-row {
-    padding: 3px 4px;
+    flex-wrap: wrap;
+    padding: 6px 4px;
+    row-gap: 4px;
     border-radius: var(--radius-sm);
     transition: background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
   }
@@ -782,7 +945,7 @@
     opacity: 0.72;
   }
   .amount {
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
     flex: 0 0 auto;
@@ -792,17 +955,21 @@
   .trace-actions {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     flex: 0 0 auto;
   }
+  @container (max-width: 405px) {
+    .trace-actions { flex: 1 0 100%; }
+    .micro-btn { flex: 1 0 auto; }
+  }
   .micro-btn {
-    min-height: 19px;
+    min-height: 26px;
     padding: 0 4px;
     color: var(--muted);
     background: transparent;
     border: 1px solid var(--line);
     border-radius: 3px;
-    font-size: 9.5px;
+    font-size: 11px;
     line-height: 1.2;
     white-space: nowrap;
     cursor: pointer;
@@ -831,7 +998,7 @@
     background: var(--panel-elev);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
-    font-size: 10px;
+    font-size: 11px;
     cursor: pointer;
     transition: color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
@@ -842,7 +1009,7 @@
   }
   .residual-note {
     color: var(--faint);
-    font-size: 9.5px;
+    font-size: 11px;
     font-family: var(--mono);
   }
   .residual-list {

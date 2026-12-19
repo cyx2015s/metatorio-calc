@@ -281,6 +281,7 @@
   }
 
   .mech-list {
+    container: line-list / inline-size;
     /* 关键：机制列表必须按内容高度撑开，由 .center 负责滚动。
        若它作为可收缩 flex 项被压到剩余高度，内部的 .mech-group 会因
        overflow:hidden（自动最小尺寸为 0）被压成一条 2px 的横线。 */
@@ -290,6 +291,11 @@
     flex-direction: column;
     gap: 4px;
     padding-top: 6px;
+  }
+
+  /* 两侧栏同时展开时，中栏过窄就把流量放在配置下方，虚拟占位行沿用同一高度。 */
+  @container line-list (max-width: 425px) {
+    .mech-list :global(.mechanic-row) { --mechanic-row-height: 166px; }
   }
 
   .mech-group {
@@ -362,7 +368,7 @@
     min-width: 0;
     overflow: hidden;
     color: var(--text);
-    font-size: 10.5px;
+    font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.06em;
     text-overflow: ellipsis;

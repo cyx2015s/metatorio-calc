@@ -1,0 +1,164 @@
+const assert = require('node:assert/strict');
+const { withBrowser, waitFor } = require('./browser-harness.cjs');
+const { seed } = require('./mechanic-layout.cjs');
+
+withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, url) => {
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  const errors = [];
+  page.setDefaultTimeout(7000);
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const api = window.__TAURI_INTERNALS__;
+    const invoke = api.invoke, transform = api.transformCallback, callbacks = new Map();
+    const f = window.__layoutDocument.projects[0].factories[0];
+    const machines = f.mechanics;
+    f.mechanics = [];
+    f.targets = [];
+    let solve, nextId = 20;
+    window.plans = [];
+    api.transformCallback = fn => {
+      const id = transform(fn);
+      callbacks.set(id, fn);
+      return id;
+    };
+    api.invoke = async (command, args) => {
+      if (command === 'plugin:event|listen' && args.event === 'solve-result') {
+        solve = status => callbacks.get(args.handler)({payload: {project: 1, factory: 2, status}});
+        window.publishSolve = solve;
+        return 900;
+      }
+      const result = await invoke(command, args);
+      if (command !== 'dispatch') return result;
+      const action = args.message.action?.action;
+      const goal = action?.flow?.['add-to-target'];
+      const input = action?.['external-input']?.add?.input;
+      const edit = action?.target?.['set-amount'];
+      if (goal) f.targets.push({...JSON.parse(JSON.stringify(goal)), id: nextId++});
+      if (input) f.external_inputs.push({...JSON.parse(JSON.stringify(input)), id: nextId++});
+      if (edit) {
+        if (window.holdWrite) await new Promise(resolve => { window.resumeWrite = resolve; });
+        f.targets.find(t => t.id === edit.target).amount = edit.amount;
+      }
+      if (action?.solve === 'auto-plan') {
+        window.plans.push(f.targets[0].amount);
+        if (window.plans.length === 1) {
+          throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
+            no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
+        }
+        f.mechanics = machines;
+        setTimeout(() => solve({solved: {
+          cost: 100, mechanics: [{mechanic: 1, amount: 1.5, cost: 4, rate: 1.5, scale: 1}],
+          flows: [{flow: f.targets[0].flow, amount: 3}, {flow: 'Electricity', amount: -1200000}],
+        }}), 20);
+      } else if (goal || action?.solve === 'recompute') {
+        setTimeout(() => solve({'not-solved': {
+          description: goal ? '没有可用的配方' : '没有目标物品。', no_provider: [], no_consumer: [],
+        }}), 10);
+      }
+      return result;
+    };
+  });
+  await page.goto(url);
+  const start = page.getByRole('region', {name: '开始规划'});
+  const results = page.locator('.solve-panel');
+  const plan = start.getByRole('button', {name: '自动规划', exact: true});
+  const amount = start.getByLabel('目标数量').first();
+  const pick = page.getByRole('dialog', {name: '添加生产目标'});
+  const factory = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0]);
+  await results.getByText('待设置目标', {exact: true}).waitFor();
+  assert.ok(await plan.isDisabled());
+  await start.getByText('+ 选择物品或流体').click();
+  await pick.getByLabel('搜索原型').fill('铁板');
+  await pick.getByRole('button', {name: '铁板', exact: true}).click();
+  await waitFor(() => amount.evaluate(el => el === document.activeElement && el.selectionEnd === el.value.length));
+  assert.equal(await amount.inputValue(), '60');
+  assert.equal((await factory()).targets[0].flow.Item.quality, 'normal');
+  await page.setViewportSize({width: 534, height: 400});
+  const nav = page.getByRole('navigation', {name: '工作区'});
+  await nav.waitFor();
+  const mainAction = await plan.boundingBox();
+  assert.ok(mainAction.y >= 0 && mainAction.y + mainAction.height <= 400, JSON.stringify(mainAction));
+  await page.getByTitle('选择机制类型并添加到当前工厂').click();
+  const menu = page.getByRole('dialog', {name: '选择要添加的机制'});
+  await waitFor(async () => {
+    const rect = await menu.boundingBox();
+    return rect && rect.x >= 8 && rect.y >= 8 && rect.x + rect.width <= 526 && rect.y + rect.height <= 392;
+  });
+  await page.keyboard.press('Escape');
+  await menu.waitFor({state: 'detached'});
+  await nav.getByText('生产结果').click();
+  await results.getByRole('button', {name: '自动规划'}).waitFor();
+  // 仅缺初始供给可以先引导规划，严格消耗等真实诊断不能被起步提示覆盖。
+  await page.evaluate(() => {
+    const flow = window.__layoutDocument.projects[0].factories[0].targets[0].flow;
+    window.publishSolve({'not-solved': {description: '供需冲突', no_provider: [flow], no_consumer: ['Heat']}});
+  });
+  await results.getByText('求解失败', {exact: true}).waitFor();
+  await nav.getByText('需检查').waitFor();
+  await page.evaluate(() => window.publishSolve({'not-solved': {
+    description: '没有可用的配方', no_provider: [], no_consumer: [],
+  }}));
+  await nav.getByText('生产线').click();
+  await page.setViewportSize({width: 1280, height: 800});
+  await nav.waitFor({state: 'detached'});
+  await results.getByText('待规划', {exact: true}).waitFor();
+  assert.equal(await results.locator('.err-box').count(), 0);
+  for (const [expression, expected] of [['2/s', 2], ['45*4', 3], ['120/m', 2], ['3600/h', 1]]) {
+    await amount.fill(expression);
+    await amount.press('Enter');
+    await waitFor(async () => (await factory()).targets[0].amount === expected);
+    await waitFor(async () => await page.locator('.targets-panel [aria-label="目标数量"]').inputValue() === String(expected * 60));
+  }
+  await amount.fill('1/0');
+  await amount.press('Enter');
+  await start.getByText('算式无效，已恢复原值').waitFor();
+  assert.equal(await amount.inputValue(), '60');
+  await start.getByText('+ 添加其他目标').click();
+  await pick.getByRole('button', {name: '最近使用的铁板', exact: true}).waitFor();
+  await pick.locator('.quality-row').getByRole('button', {name: '稀有', exact: true}).click();
+  await pick.getByLabel('搜索原型').fill('铁板');
+  await pick.getByLabel('搜索原型').press('Enter');
+  await waitFor(async () => (await factory()).targets.length === 2);
+  assert.equal((await factory()).targets[1].flow.Item.quality, 'rare');
+  await start.getByText('接入免费电力与热量').click();
+  await waitFor(async () => (await factory()).external_inputs.length === 2);
+  assert.deepEqual((await factory()).external_inputs.map(i => i.penalty), [0, 0]);
+  await start.getByText('已设 2 项').waitFor();
+  await start.getByText('自定义外部输入').click();
+  await page.getByLabel('搜索原型').fill('铁矿石');
+  await page.getByLabel('搜索原型').press('Enter');
+  await start.getByText('已设 3 项').waitFor();
+  assert.equal((await factory()).external_inputs[2].flow.Item.id, 'iron-ore');
+
+  // 从输入框直接点击规划。即使写入比点击慢，也必须使用新目标。
+  await page.evaluate(() => { window.holdWrite = true; });
+  await amount.fill('180/min');
+  await plan.click();
+  await waitFor(() => page.evaluate(() => !!window.resumeWrite));
+  assert.deepEqual(await page.evaluate(() => window.plans), []);
+  await page.evaluate(() => window.resumeWrite());
+  await results.getByText('自动规划失败').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.plans), [3]);
+  await results.getByTitle('添加到外部输入').waitFor();
+  assert.equal(await page.getByText('测试缺少供给', {exact: true}).count(), 1);
+  await page.getByRole('button', {name: '折叠右栏'}).click();
+  await page.getByRole('button', {name: '查看原因与建议'}).click();
+  await results.getByTitle('添加到外部输入').waitFor();
+  await plan.click();
+  await results.getByText('生产概览').waitFor();
+  await results.getByText('2 台', {exact: true}).waitFor();
+  await results.locator('.metrics').getByText('1.2 MW', {exact: true}).waitFor();
+  assert.equal(await results.getByText('净产出 180/min').count(), 1, '普通品质的净产出不能重复归给稀有品质');
+  assert.equal(await start.count(), 0);
+
+  await page.setViewportSize({width: 534, height: 400});
+  await nav.getByText('目标与输入').click();
+  await page.locator('.targets-panel').waitFor();
+  await nav.getByText('生产结果').click();
+  await results.getByText('生产概览').waitFor();
+  await nav.getByText('生产线').click();
+  await page.locator('.mech-card').waitFor();
+  assert.deepEqual(errors, []);
+  console.log('Planning start passed: target focus, rates, quality, supply, delayed writes, diagnostics, result overview and narrow navigation.');
+}).catch(error => { console.error(error); process.exitCode = 1; });

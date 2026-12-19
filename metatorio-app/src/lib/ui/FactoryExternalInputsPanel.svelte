@@ -7,11 +7,12 @@
     FactoryDocument,
     ProjectDocument,
   } from "$lib/runtime/types";
+  import type { PlanningInputs } from "$lib/planning-inputs.svelte";
+  import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import {
     createExternalInputShortcuts,
     DISABLED_RESOURCE_PENALTY,
-    FREE_ENERGY_FLOWS,
   } from "$lib/external-input-shortcuts";
   import { flowSelectionInitial } from "$lib/mechanics/flow-selection";
   import type { MechanicFlowSelection } from "$lib/mechanics/actions";
@@ -21,7 +22,9 @@
     project,
     factory,
     selectFlow,
+    inputs,
   }: {
+    inputs: PlanningInputs;
     project: ProjectDocument;
     factory: FactoryDocument;
     selectFlow: (request: MechanicFlowSelection & { respectAccessibility?: boolean }) => void;
@@ -42,23 +45,6 @@
       { project: project.id, factory: factory.id },
     ),
   );
-
-  let addingFreeEnergy = $state(false);
-  const hasFreeEnergy = $derived(
-    FREE_ENERGY_FLOWS.every((flow) =>
-      externalInputs.some((input) => input.flow === flow && input.penalty === 0),
-    ),
-  );
-
-  async function addFreeEnergy() {
-    if (addingFreeEnergy || !inputShortcuts) return;
-    addingFreeEnergy = true;
-    try {
-      await inputShortcuts.addFreeEnergy();
-    } finally {
-      addingFreeEnergy = false;
-    }
-  }
 
   let implicitPromotions = $state<Record<string, boolean>>({});
   const implicitPromotionKey = (flow: DualVar) =>
@@ -144,12 +130,12 @@
     );
   }
 
-  function editExternalInput(input?: ExternalInput) {
+  function editExternalInput(input: ExternalInput) {
     const destination = { project: project.id, factory: factory.id };
     selectFlow({
-      title: input ? "更改外部输入流" : "添加外部输入流",
+      title: "更改外部输入流",
       respectAccessibility: false,
-      ...flowSelectionInitial(input?.flow),
+      ...flowSelectionInitial(input.flow),
       onSelectFlow: (flow) =>
         runtime
           .send({
@@ -157,9 +143,7 @@
             action: {
               ...destination,
               action: {
-                "external-input": input
-                  ? { "set-flow": { input: input.id, flow } }
-                  : { add: { input: { id: 0, flow, penalty: 1 } } },
+                "external-input": { "set-flow": { input: input.id, flow } },
               },
             },
           })
@@ -180,17 +164,7 @@
     </span>
   </button>
   {#if open}
-    <div class="external-shortcuts">
-      <button
-        data-guide="energy" class="btn" onclick={() => addFreeEnergy().catch(() => {})}
-        disabled={addingFreeEnergy || hasFreeEnergy || !runtime.activeContext}
-        title={hasFreeEnergy
-          ? "电力和热量已配置为零成本外部输入"
-          : "将电力和热量设为零成本外部输入，复用已有条目"}
-      >
-        + 免费电力与热量
-      </button>
-    </div>
+    <SupplyActions {inputs} />
     {#if externalInputs.length > 0}
       <div class="list-head" aria-hidden="true">
         <span>外部来源</span>
@@ -285,68 +259,59 @@
             >×</button>
           </span>
         </div>
-      {:else}
-        <div class="empty-hint">还没有外部输入</div>
       {/each}
     </div>
     {#if implicitInputs.length > 0}
-      <div class="implicit-hint">
-        <span>环境自带（隐式免费，改成本转手动）</span>
-        <span class="list-head-cost">成本</span>
-      </div>
-      <div class="rows">
-        {#each implicitInputs as flow (JSON.stringify(flow))}
-          <div class="row-item one-line implicit">
-            <FlowRef
-              {flow}
-              grow
-              showQualifiers={false}
-              size={24}
-              title="环境自带 · 严格供给下也免费"
-            />
-            <span class="implicit-tag" title="环境自带（隐式免费，编辑成本可转为手动输入）">隐</span>
-            <input
-              class="num"
-              type="number"
-              step="0.1"
-              min="0"
-              value="0"
-              aria-label={`外部成本：${flowLabel(flow)}`}
-              title="编辑成本后保存为手动外部输入"
-              disabled={implicitPromotions[implicitPromotionKey(flow)]}
-              onchange={(event) => {
-                const raw = event.currentTarget.value.trim();
-                const value = Number(raw);
-                if (raw === "" || !Number.isFinite(value) || value < 0) return;
-                const internal = isEnergyFlow(flow) ? value / 1e6 : value * currentTimeFactor();
-                promoteImplicitInput(flow, internal).catch(() => {});
-              }}
-            />
-            <span class="row-actions">
-              <button
-                class="icon-btn"
-                title={`以零成本把「${flowLabel(flow)}」保存为手动外部输入`}
-                aria-label="设为手动外部输入"
+      <details open={implicitInputs.length <= 6}>
+        <summary class="implicit-hint">环境免费提供（{implicitInputs.length}）</summary>
+        <div class="rows">
+          {#each implicitInputs as flow (JSON.stringify(flow))}
+            <div class="row-item one-line implicit">
+              <FlowRef
+                {flow}
+                grow
+                showQualifiers={false}
+                size={24}
+                title="环境自带 · 严格供给下也免费"
+              />
+              <input
+                class="num"
+                type="number"
+                step="0.1"
+                min="0"
+                value="0"
+                aria-label={`外部成本：${flowLabel(flow)}`}
+                title="编辑成本后保存为手动外部输入"
                 disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                onclick={() => promoteImplicitInput(flow, 0).catch(() => {})}
-              >+</button>
-              <button
-                class="icon-btn danger"
-                aria-label={`禁用环境资源：${flowLabel(flow)}`}
-                title="将外部输入成本设为 10¹²，优先使用其他来源"
-                disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                onclick={() => promoteImplicitInput(flow, DISABLED_RESOURCE_PENALTY).catch(() => {})}
-              >⊘</button>
-            </span>
-          </div>
-        {/each}
-      </div>
+                onchange={(event) => {
+                  const raw = event.currentTarget.value.trim();
+                  const value = Number(raw);
+                  if (raw === "" || !Number.isFinite(value) || value < 0) return;
+                  const internal = isEnergyFlow(flow) ? value / 1e6 : value * currentTimeFactor();
+                  promoteImplicitInput(flow, internal).catch(() => {});
+                }}
+              />
+              <span class="row-actions">
+                <button
+                  class="icon-btn"
+                  title={`以零成本把「${flowLabel(flow)}」保存为手动外部输入`}
+                  aria-label="设为手动外部输入"
+                  disabled={implicitPromotions[implicitPromotionKey(flow)]}
+                  onclick={() => promoteImplicitInput(flow, 0).catch(() => {})}
+                >+</button>
+                <button
+                  class="icon-btn danger"
+                  aria-label={`禁用环境资源：${flowLabel(flow)}`}
+                  title="将外部输入成本设为 10¹²，优先使用其他来源"
+                  disabled={implicitPromotions[implicitPromotionKey(flow)]}
+                  onclick={() => promoteImplicitInput(flow, DISABLED_RESOURCE_PENALTY).catch(() => {})}
+                >⊘</button>
+              </span>
+            </div>
+          {/each}
+        </div>
+      </details>
     {/if}
-    <button
-      data-guide="custom" class="btn block"
-      onclick={() => editExternalInput()}
-      disabled={!runtime.activeContext}
-    >+ 添加外部输入</button>
   {/if}
 </section>
 
@@ -355,20 +320,9 @@
     padding: 14px 16px;
     background: transparent;
     border: 0;
-    border-bottom: 0;
+    border-bottom: 1px solid var(--line);
     border-radius: 0;
     box-shadow: none;
-  }
-
-  .external-shortcuts {
-    display: flex;
-    gap: 6px;
-    margin: 0 0 8px;
-  }
-
-  .external-shortcuts .btn {
-    flex: 1;
-    font-size: 11px;
   }
 
   .panel-toggle {
@@ -384,6 +338,8 @@
     cursor: pointer;
   }
 
+  .panel-toggle[aria-expanded="false"] { margin-bottom: 0; }
+
   .panel-toggle:hover {
     color: var(--text);
   }
@@ -397,8 +353,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 13px;
+    font-weight: 650;
     letter-spacing: 0.06em;
   }
 
@@ -406,7 +362,7 @@
     width: 9px;
     flex: 0 0 auto;
     color: var(--faint);
-    font-size: 9px;
+    font-size: 11px;
     transition: color var(--transition-fast);
   }
 
@@ -414,11 +370,12 @@
     margin-left: auto;
     color: var(--faint);
     font-family: var(--mono);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 500;
     letter-spacing: 0;
   }
 
+  .rows:empty { display: none; }
   .rows {
     display: grid;
     gap: 1px;
@@ -476,15 +433,14 @@
     background: color-mix(in srgb, var(--panel) 92%, var(--accent) 4%);
   }
 
-  .list-head,
-  .implicit-hint {
+  .list-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding: 0 6px;
     color: var(--faint);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -495,7 +451,11 @@
   }
 
   .implicit-hint {
-    margin: 10px 0 4px;
+    margin: 8px 0;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .list-head-cost {
@@ -504,31 +464,11 @@
     color: var(--muted);
   }
 
-  .implicit-hint .list-head-cost {
-    padding-right: 52px;
-  }
-
   .cost-inline {
     color: var(--faint);
     font-size: 9.5px;
     font-weight: 600;
     white-space: nowrap;
-  }
-
-  .implicit-tag {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0 4px;
-    min-height: 18px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px dashed var(--line-strong);
-    border-radius: 3px;
-    font-size: 9.5px;
-    font-weight: 600;
-    line-height: 1.2;
   }
 
   .num {
@@ -540,7 +480,7 @@
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 12px;
     text-align: right;
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   }
@@ -565,14 +505,7 @@
 
   .temp-sep {
     color: var(--faint);
-    font-size: 9px;
-  }
-
-  .empty-hint {
-    padding: 14px 4px;
-    color: var(--faint);
     font-size: 11px;
-    line-height: 1.55;
   }
 
   @media (max-width: 1360px) {

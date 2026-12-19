@@ -1,8 +1,4 @@
-/* Metatorio 单色极简设计系统。
-   Pure black / pure white surfaces with a single neutral accent, crisp rules,
-   tabular numerals and tight vertical rhythm. Semantic colors (ok/warn/danger)
-   remain, but only for state — never for decoration. */
-
+/* 界面的主操作、当前选项与焦点共用蓝色，状态色只表示求解结果或警告。 */
 :root {
   color-scheme: dark;
 
@@ -13,7 +9,7 @@
   --mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Cascadia Mono", monospace;
   --sans: "Inter", "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
 
-  /* 深色：柔和深炭黑阶梯。面板只靠 1px 线分层，不靠彩色。 */
+  /* 深色 */
   --bg: #0b0c0e;
   --panel: #13161b;
   --panel-elev: #1b2028;
@@ -24,10 +20,10 @@
   --text: #f5f7fb;
   --muted: #c6ceda;
   --faint: #a6b3c5;
-  --accent: #eceff4;
-  --accent-ink: #0b0c0e;
-  --accent-dim: #303b4a;
-  --accent-line: #8798b0;
+  --accent: #82ceff;
+  --accent-ink: #082033;
+  --accent-dim: #1b3449;
+  --accent-line: #498db7;
   --ok: #5ee08f;
   --ok-dim: #0c1f14;
   --ok-line: #438d62;
@@ -44,11 +40,11 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.03);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
   --shadow-strong: 0 18px 48px rgba(0, 0, 0, 0.72);
-  --focus: #ffffff;
+  --focus: #82ceff;
   --backdrop: rgba(0, 0, 0, 0.76);
 }
 
-/* 浅色：柔化浅灰底 + 深炭灰文字，线用中性灰，禁止颜色污染主层级。 */
+/* 浅色 */
 :root[data-theme="light"] {
   color-scheme: light;
 
@@ -61,11 +57,11 @@
   --line-strong: #bcc4d0;
   --text: #14171c;
   --muted: #525b69;
-  --faint: #788294;
-  --accent: #14171c;
+  --faint: #53647a;
+  --accent: #105eb7;
   --accent-ink: #ffffff;
-  --accent-dim: #eceff4;
-  --accent-line: #8f99aa;
+  --accent-dim: #e6f1ff;
+  --accent-line: #79a9dd;
   --ok: #137a3d;
   --ok-dim: #eaf7ee;
   --ok-line: #a9d9b9;
@@ -82,7 +78,7 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   --shadow-strong: 0 18px 48px rgba(0, 0, 0, 0.14);
-  --focus: #000000;
+  --focus: #105eb7;
   --backdrop: rgba(255, 255, 255, 0.78);
 }
 
@@ -96,7 +92,7 @@ body {
   color: var(--text);
   background: var(--bg);
   font-family: var(--sans);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -178,13 +174,13 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 10px;
   color: var(--text);
   background: transparent;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 550;
   line-height: 1;
   white-space: nowrap;

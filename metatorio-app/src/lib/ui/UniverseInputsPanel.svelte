@@ -8,11 +8,13 @@
   import type { MechanicFlowSelection } from '$lib/mechanics/actions';
   import { locationKey } from '$lib/mechanics/located';
   import { isEnergyFlow, presentFlow } from '$lib/dual-var';
+  import type { PlanningInputs } from "$lib/planning-inputs.svelte";
+  import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
   import LocationIcon from './LocationIcon.svelte';
   import LocationPicker from './LocationPicker.svelte';
-  let {project, universe, selectFlow}: {project:number;universe:UniverseDocument;selectFlow:(request:MechanicFlowSelection)=>void}=$props();
+  let {project, universe, selectFlow, planningInputs}: {planningInputs:PlanningInputs;project:number;universe:UniverseDocument;selectFlow:(request:MechanicFlowSelection)=>void}=$props();
   let open=$state(true), sources=$state<LocatedDualVar[]>([]), loading=$state(false), error=$state('');
   let pending=$state<Record<string,boolean>>({});
   const key=(flow:LocatedDualVar)=>JSON.stringify([locationKey(flow.location),flow.flow]);
@@ -23,7 +25,6 @@
   const environmentKey=$derived(runtime.mechanicEnvironmentKey({project:projectId,factory:universeId,kind:'universe'}));
   let dragInputs=$state<typeof universe.external_inputs>([]);
   $effect(()=>{dragInputs=inputs;});
-  const hasFreeEnergy=$derived(["Electricity","Heat"].every(flow=>inputs.some(i=>key(i.flow)===key({location:runtime.universeAddLocation,flow:flow as DualVar})&&i.penalty===0)));
   const implicit=$derived(sources.filter(flow=>!inputKeys.has(key(flow))));
   const factor=$derived(runtime.selectedProject?.settings.time_scale==='minutes'?60:runtime.selectedProject?.settings.time_scale==='hours'?3600:1);
   $effect(()=>{
@@ -38,19 +39,18 @@
   const displayed=(flow:DualVar,penalty:number)=>isEnergyFlow(flow)?penalty*1e6:penalty/factor;
   const internal=(flow:DualVar,value:number)=>isEnergyFlow(flow)?value/1e6:value*factor;
   function setFlow(input:typeof inputs[number], flow:DualVar, location:Location=input.flow.location){return writer()({'set-external-input-flow':{input:input.id,flow:{location,flow}}}).catch(()=>{});}
-  function choose(input?:typeof inputs[number]){
-    const send=writer(),location=input?.flow.location??runtime.universeAddLocation;
-    selectFlow({...flowSelectionInitial(input?.flow.flow),title:input?'更改外部输入流':'添加外部输入流',onSelectFlow:flow=>send(input?{'set-external-input-flow':{input:input.id,flow:{location,flow}}}:{'add-external-input':{flow:{location,flow},penalty:1}}).catch(()=>{})});
+  function choose(input: typeof inputs[number]) {
+    const send = writer(), location = input.flow.location;
+    selectFlow({
+      ...flowSelectionInitial(input.flow.flow),
+      title: "更改外部输入流",
+      onSelectFlow: flow => send({ "set-external-input-flow": { input: input.id, flow: { location, flow } } }).catch(() => {}),
+    });
   }
   async function promote(flow:LocatedDualVar,penalty:number){
     const token=`${project}:${universe.id}:${key(flow)}`;
     if(pending[token]||inputKeys.has(key(flow)))return;
     pending[token]=true;try{await writer()({'add-external-input':{flow,penalty}});}finally{delete pending[token];}
-  }
-  async function freeEnergy(){
-    const send=writer(),location=runtime.universeAddLocation, snapshot=[...inputs];
-    const token=`energy:${project}:${universe.id}`;if(pending[token])return;pending[token]=true;
-    try{for(const flow of ['Electricity','Heat'] as DualVar[]){const old=snapshot.find(i=>key(i.flow)===key({location,flow}));await send(old?{'set-external-input-penalty':{input:old.id,penalty:0}}:{'add-external-input':{flow:{location,flow},penalty:0}});}}finally{delete pending[token];}
   }
 </script>
 <section class="inputs-panel" aria-label="外部输入" data-guide="inputs">
@@ -61,7 +61,7 @@
     </span>
   </button>
   {#if open}
-    <div class="shortcuts"><button data-guide="energy" class="btn" onclick={()=>freeEnergy().catch(()=>{})} disabled={hasFreeEnergy||!!pending[`energy:${project}:${universe.id}`]}>+ 免费电力与热量</button><LocationPicker value={runtime.universeAddLocation} label="外部输入默认地点" onChange={location=>runtime.universeAddLocation=location}/></div>
+    <SupplyActions inputs={planningInputs} />
     {#if dragInputs.length > 0}
       <div class="list-head" aria-hidden="true">
         <span>外部来源</span>
@@ -84,22 +84,25 @@
           <button class="icon-btn danger" aria-label="移除外部输入" title="移除覆盖；若环境提供该资源，将恢复免费输入" onclick={()=>writer()({'remove-external-input':{input:input.id}}).catch(()=>{})}>×</button>
         </span>
       </div>
-    {:else}<div class="empty-hint">还没有外部输入</div>{/each}
+    {/each}
     </div>
     {#if loading}<div class="empty-hint">读取环境来源…</div>{/if}
     {#if error}<div class="error" role="status">{error}</div>{/if}
-    {#if implicit.length}<div class="implicit-hint"><span>环境自带（隐式免费，改成本转手动）</span><span class="list-head-cost">成本</span></div>{/if}
-    {#each implicit as flow (key(flow))}
-      <div class="input-row implicit">
-        <LocationIcon location={flow.location} size={20}/><FlowRef flow={flow.flow} grow showQualifiers={false} size={22}/><span class="implicit-tag" title="环境自带（隐式免费，编辑成本可转为手动输入）">隐</span>
-        <input class="num" type="number" min="0" step="any" value="0" aria-label={`外部成本：${label(flow.flow)}`} title="编辑成本后保存为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onchange={e=>{const value=Number(e.currentTarget.value);if(e.currentTarget.value.trim()&&Number.isFinite(value)&&value>=0)promote(flow,internal(flow.flow,value)).catch(()=>{});}}/>
-        <span class="row-actions">
-          <button class="icon-btn" aria-label="设为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,0).catch(()=>{})}>+</button>
-          <button class="icon-btn danger" aria-label={`禁用环境资源：${label(flow.flow)}`} title="将该地点的外部输入成本设为 10¹²" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,1e12).catch(()=>{})}>⊘</button>
-        </span>
-      </div>
-    {/each}
-    <button data-guide="custom" class="btn block" onclick={()=>choose()}>+ 添加外部输入</button>
+    {#if implicit.length}
+      <details open={implicit.length <= 6}>
+        <summary class="implicit-hint">环境免费提供（{implicit.length}）</summary>
+        {#each implicit as flow (key(flow))}
+          <div class="input-row implicit">
+            <LocationIcon location={flow.location} size={20}/><FlowRef flow={flow.flow} grow showQualifiers={false} size={22}/>
+            <input class="num" type="number" min="0" step="any" value="0" aria-label={`外部成本：${label(flow.flow)}`} title="编辑成本后保存为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onchange={e=>{const value=Number(e.currentTarget.value);if(e.currentTarget.value.trim()&&Number.isFinite(value)&&value>=0)promote(flow,internal(flow.flow,value)).catch(()=>{});}}/>
+            <span class="row-actions">
+              <button class="icon-btn" aria-label="设为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,0).catch(()=>{})}>+</button>
+              <button class="icon-btn danger" aria-label={`禁用环境资源：${label(flow.flow)}`} title="将该地点的外部输入成本设为 10¹²" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,1e12).catch(()=>{})}>⊘</button>
+            </span>
+          </div>
+        {/each}
+      </details>
+    {/if}
   {/if}
 </section>
 <style>
@@ -123,6 +126,7 @@
     text-align: left;
     cursor: pointer;
   }
+  .panel-toggle[aria-expanded="false"] { margin-bottom: 0; }
   .panel-toggle:hover .chev {
     color: var(--text);
   }
@@ -131,34 +135,24 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 13px;
+    font-weight: 650;
     letter-spacing: 0.06em;
   }
   .chev {
     width: 9px;
     flex: 0 0 auto;
     color: var(--faint);
-    font-size: 9px;
+    font-size: 11px;
     transition: color var(--transition-fast);
   }
   .panel-toggle .count {
     margin-left: auto;
     color: var(--faint);
     font-family: var(--mono);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 500;
     letter-spacing: 0;
-  }
-  .shortcuts {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 0 0 8px;
-  }
-  .shortcuts .btn {
-    flex: 1;
-    font-size: 11px;
   }
   .rows {
     display: grid;
@@ -187,21 +181,6 @@
     border-color: var(--accent-line);
     background: color-mix(in srgb, var(--panel) 92%, var(--accent) 4%);
     margin: 2px 0;
-  }
-  .implicit-tag {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0 4px;
-    min-height: 18px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px dashed var(--line-strong);
-    border-radius: 3px;
-    font-size: 9.5px;
-    font-weight: 600;
-    line-height: 1.2;
   }
   .row-actions {
     display: inline-flex;
@@ -232,7 +211,7 @@
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: 12px;
     text-align: right;
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   }
@@ -241,15 +220,14 @@
     outline: none;
     box-shadow: 0 0 0 1px var(--accent);
   }
-  .list-head,
-  .implicit-hint {
+  .list-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding: 0 6px;
     color: var(--faint);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -258,15 +236,16 @@
     margin: 2px 0 4px;
   }
   .implicit-hint {
-    margin: 10px 0 4px;
+    margin: 8px 0;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
   }
   .list-head-cost {
     flex: 0 0 auto;
     padding-right: 28px;
     color: var(--muted);
-  }
-  .implicit-hint .list-head-cost {
-    padding-right: 52px;
   }
   .empty-hint {
     padding: 12px 4px;
@@ -278,9 +257,6 @@
     color: var(--danger);
     font-size: 11px;
     margin: 6px 0;
-  }
-  .inputs-panel > .btn.block {
-    margin-top: 8px;
   }
   @media (max-width: 1360px) {
     .input-row {

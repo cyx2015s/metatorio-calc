@@ -79,7 +79,7 @@
       </div>
     {/each}
     <SecondaryMenu title={`${primaryLabel} · 完整流量`} onOpenChange={(open) => flowsOpen = open}>
-      {#snippet trigger(toggle, open)}<button class="all-flows" title="查看完整输入输出及流名称" aria-label="查看完整输入输出及流名称" onclick={toggle} aria-expanded={open} aria-haspopup="dialog">↗</button>{/snippet}
+      {#snippet trigger(toggle, open)}<button class="all-flows" title="查看完整输入输出及流名称" aria-label="查看完整输入输出及流名称" onclick={toggle} aria-expanded={open} aria-haspopup="dialog">详情</button>{/snippet}
       <div class="full-flow-list">
         <p>{solution ? "当前求解用量下的流量" : "未求解：以下为单位机制流量"}</p>
         {#each [{ label: "输入", items: inputs }, { label: "输出", items: outputs }] as lane}
@@ -117,7 +117,7 @@
     background: var(--card-hover);
   }
   .mech-card > :global(.identity) { border-right: 1px solid var(--line); }
-  .flow-lanes { position: relative; min-width: 0; display: grid; grid-template-rows: 1fr 1fr; padding: 0 30px 0 8px; gap: 2px; }
+  .flow-lanes { position: relative; min-width: 0; display: grid; grid-template-rows: 1fr 1fr; padding: 0 45px 0 8px; gap: 2px; }
   .flow-lane { display: flex; align-items: center; min-width: 0; gap: 6px; }
   .lane-label {
     flex: 0 0 auto;
@@ -131,7 +131,7 @@
     background: var(--input-bg);
     border: 1px solid var(--line);
     border-radius: 3px;
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 600;
     line-height: 1.2;
     white-space: nowrap;
@@ -140,7 +140,7 @@
     color: var(--muted);
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 9.5px;
+    font-size: 11px;
   }
   .lane-label small:empty { display: none; }
   .flow-strip { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; height: 100%; min-height: 28px; overflow-x: auto; overflow-y: hidden; }
@@ -148,8 +148,8 @@
   .no-flow { color: var(--faint); font-size: 11px; }
   .flow-lanes :global(.menu-anchor) { position: absolute; top: 50%; transform: translateY(-50%); right: 4px; }
   .all-flows {
-    width: 22px;
-    height: 24px;
+    width: 36px;
+    height: 30px;
     padding: 0;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
@@ -178,5 +178,13 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
-  @media (max-width: 600px) { .mech-card { grid-template-columns: minmax(220px, 46%) minmax(0, 1fr); } }
+  @container line-list (max-width: 520px) {
+    .mech-card { grid-template-columns: minmax(220px, 46%) minmax(0, 1fr); }
+    .lane-label small { display: none; }
+    .flow-lanes { padding-left: 4px; }
+  }
+  @container line-list (max-width: 425px) {
+    .mech-card { grid-template-columns: minmax(0, 1fr); grid-template-rows: 84px minmax(0, 1fr); }
+    .mech-card > :global(.identity) { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
 </style>

@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // 只在本次运行中记住最近选择的原型名。每次展示仍使用当前目录与可达性过滤。
+  const recentFlows = new Map<string, string[]>();
+</script>
+
 <script lang="ts">
   // 原型/流选择器：
   // - 目录模式（flowMode=false）：复刻原始实现——大组分 tab、小组换行，
@@ -5,9 +10,7 @@
   // - 流模式（flowMode=true）：选择 DualVar 流（物品/流体/实体走目录，
   //   电/热/火箭运力直接添加，自定义/污染输入名称）。
   //
-  // 带品质的场景（物品/配方/实体类）支持"物品 + 品质"任意顺序选择：
-  // 点击条目只是选中（高亮，不退出），点品质 chips 设定品质，最后按
-  // 「确定」提交（双击条目 = 立即提交）；「取消」/Esc/点背景 = 提前退出。
+  // 新增流时沿用品质栏的当前选择，点击即添加。编辑已有条目时保留确认步骤。
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { createBackdropClose } from "./modal-backdrop";
   import {
@@ -247,6 +250,16 @@
   /** 编辑模式（更改目标/外部输入时预置了初始条目/品质）：
    *  预置不算"点过"，自动确认按"两个都没点过"判定。 */
   let presetMode = $derived(initialName != null || initialQuality != null);
+  const quickAdd = $derived(flowMode && !presetMode && initialTab == null);
+  const recentKey = $derived(runtime.effectiveContextId + "/" + flowTab);
+  const recent = $derived.by(() => {
+    if (!quickAdd || searching || activeGroup) return [];
+    const names = recentFlows.get(recentKey) ?? [];
+    return names.flatMap((name) => {
+      const entry = visible.find((item) => item.name === name);
+      return entry ? [entry] : [];
+    });
+  });
   let selectedEntry = $derived(
     selected ? visible.find((entry) => entry.name === selected) ?? null : null,
   );
@@ -308,6 +321,7 @@
   });
 
   function resetView() {
+    selectionVersion++;
     activeGroup = null;
     query = "";
     selected = null;
@@ -318,15 +332,13 @@
     return richTextPlain(entry.localized_name || entry.name, (kind, name) => runtime.localizedName(kind, name)).trim();
   }
 
-  /** 点击条目：无品质 → 点击即确认；有品质 → 仅选中（品质主动点过且
-   *  非编辑模式时"物品+品质"齐了直接确认）；编辑模式按"两个都没点过"。 */
   function toggleSelect(name: string) {
     if (selected === name) {
       selected = null;
       return;
     }
     selected = name;
-    if (!hasQuality || (!presetMode && qualityPicked)) {
+    if (quickAdd || !hasQuality || (!presetMode && qualityPicked)) {
       confirm();
     }
   }
@@ -341,15 +353,23 @@
     }
   }
 
-  /** 提交当前选择（条目 + 当前品质）。 */
+  // 流体的温度范围需要异步读取。关闭、换页或重复点击时丢弃过期的结果。
+  let selectionVersion = 0;
+  onDestroy(() => { selectionVersion++; });
+
   async function confirm() {
     if (!selected || !selectedEntry) return;
     if (flowMode && onSelectFlow) {
-      const flow = await buildCatalogFlow(selected);
-      if (flow) {
-        onSelectFlow(flow);
-        onClose();
+      const version = ++selectionVersion;
+      const name = selected;
+      const flow = await buildCatalogFlow(name);
+      if (!flow || version !== selectionVersion || name !== selected) return;
+      if (quickAdd) {
+        const previous = recentFlows.get(recentKey) ?? [];
+        recentFlows.set(recentKey, [name, ...previous.filter((item) => item !== name)].slice(0, 5));
       }
+      onSelectFlow(flow);
+      onClose();
       return;
     }
     if (onPickKind) {
@@ -604,7 +624,7 @@
         commitCustom();
       } else if (selected) {
         confirm();
-      } else if (!hasQuality && visible.length > 0) {
+      } else if ((quickAdd || !hasQuality) && visible.length > 0) {
         const hovered = hover && visible.some((entry) => entry.name === hover?.name);
         selected = hovered ? hover!.name : visible[0].name;
         confirm();
@@ -679,7 +699,7 @@
         bind:this={searchBox}
         bind:value={query}
         class="search"
-        placeholder="搜索内部 id 或中文名…"
+        placeholder="搜索名称或内部 ID，按 Enter 选择…"
         title="按内部 id 或中文名搜索原型"
         aria-label="搜索原型"
         spellcheck="false"
@@ -689,11 +709,12 @@
 
       {#if hasQuality}
         <div class="quality-row">
-          <span class="q-label">品质</span>
+          <span class="q-label">{quickAdd ? "按此品质添加" : "品质"}</span>
           {#each runtime.catalogIndex!.qualities as q (q)}
             <button
               class:active={quality === q}
               class="q-chip"
+              aria-pressed={quality === q}
               aria-label={runtime.localizedName("quality", q)}
               onclick={() => pickQuality(q)}
             >
@@ -705,8 +726,6 @@
       {/if}
 
       {#if !searching && groups.length > 1}
-        <!-- 大组用**物品大组图标**（2 倍于条目图标 34px）而不是文字：文字是内部 id
-             （`intermediate-products` 这种），图标才是游戏里那套。中文名放 tooltip。 -->
         <div class="group-tabs">
           {#each groups as group (group)}
             <button
@@ -722,9 +741,10 @@
               <Icon
                 type="item-group"
                 name={group}
-                size={68}
+                size={30}
                 title={runtime.localizedName("item-group", group)}
               />
+              <span>{runtime.localizedName("item-group", group)}</span>
             </button>
           {/each}
         </div>
@@ -790,6 +810,17 @@
           {/each}
         </div>
       {:else}
+        {#if recent.length}
+          <div class="recent" role="group" aria-label="最近使用">
+            <span>最近使用</span>
+            {#each recent as entry (entry.name)}
+              <button class="btn" aria-label={"最近使用的" + labelOf(entry)} onclick={() => commitFast(entry.name)}>
+                <Icon type={entry.icon_type} name={entry.name} size={22} suppressTitle />
+                <span>{labelOf(entry)}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
         {#each bySubgroup as section (section.subgroup)}
           <div class="subgroup">
             <div class="sg-label"><RichText text={runtime.richName("item-subgroup", section.subgroup)} /></div>
@@ -817,12 +848,12 @@
       {/if}
     </div>
 
-    {#if hasQuality}
+    {#if hasQuality && !quickAdd}
       <div class="modal-foot">
         <span class="foot-hint">
           {selectedEntry
             ? `已选：${labelOf(selectedEntry)}${qualityLabel ? `（${qualityLabel}）` : ""}`
-            : "点击条目选中；物品+品质选齐即确认；E 键确认"}
+            : presetMode ? "选择条目与品质后确认" : "选择条目与品质，或双击条目使用当前品质"}
         </span>
         <div class="foot-actions">
           <button class="btn ghost" onclick={onClose}>取消</button>
@@ -849,7 +880,7 @@
     x={hoverPos.x}
     y={hoverPos.y}
     {quality}
-    hint={hasQuality ? "点击选中 · 双击或 Enter 确认 · Alt+1~5 切换品质" : "点击选择 · Enter/E 确认"}
+    hint={quickAdd ? "单击添加 · Alt+1~5 切换品质" : hasQuality ? "点击选中 · 双击或 Enter 确认 · Alt+1~5 切换品质" : "点击选择 · Enter/E 确认"}
     onEnter={keepHover}
     onLeave={leaveHoverCard}
   />
@@ -873,6 +904,8 @@
 
   .modal {
     width: min(700px, 100%);
+    min-width: 0;
+    overflow-y: auto;
     max-height: min(760px, calc(100vh - 48px));
     display: flex;
     flex-direction: column;
@@ -883,6 +916,8 @@
     border-radius: var(--radius);
     box-shadow: var(--shadow-strong);
   }
+
+  .modal > :not(.body) { flex-shrink: 0; }
 
   .modal-head {
     display: flex;
@@ -940,7 +975,7 @@
     background: transparent;
     border: 1px solid transparent;
     border-radius: 3px;
-    font-size: 10.5px;
+    font-size: 12px;
     cursor: pointer;
     transition: color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
@@ -994,7 +1029,7 @@
   .q-label {
     margin-right: 4px;
     color: var(--faint);
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -1029,10 +1064,12 @@
   }
 
   .q-name {
-    font-size: 10.5px;
+    font-size: 12px;
   }
 
   .group-tabs {
+    max-height: 108px;
+    overflow-y: auto;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -1043,11 +1080,13 @@
   }
 
   .gtab {
-    width: 74px;
-    height: 74px;
-    display: grid;
-    place-items: center;
-    padding: 3px;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 3px 10px 3px 4px;
+    font-size: 12px;
     background: var(--input-bg);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
@@ -1055,6 +1094,12 @@
     transition: border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       box-shadow var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .gtab span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .gtab:hover {
@@ -1070,10 +1115,26 @@
 
   .body {
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: min(120px, 26vh);
     overflow-y: auto;
     padding-right: 2px;
   }
+
+  .recent {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-block: 6px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .recent .btn {
+    padding-inline: 4px 8px;
+    border-color: var(--line);
+    max-width: 10em;
+  }
+  .recent .btn span { overflow: hidden; text-overflow: ellipsis; }
 
   .subgroup {
     padding: 8px 0 10px;
@@ -1087,7 +1148,7 @@
     padding-bottom: 4px;
     border-bottom: 1px solid var(--line);
     color: var(--faint);
-    font-size: 9.5px;
+    font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -1183,7 +1244,7 @@
     overflow: hidden;
     color: var(--faint);
     font-family: var(--mono);
-    font-size: 9px;
+    font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1215,7 +1276,7 @@
 
   .direct-copy small {
     color: var(--muted);
-    font-size: 10.5px;
+    font-size: 12px;
   }
 
   .custom-panel {
@@ -1258,7 +1319,7 @@
     min-width: 0;
     overflow: hidden;
     color: var(--muted);
-    font-size: 10.5px;
+    font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -1270,6 +1331,14 @@
     gap: 6px;
   }
 
+  @media (max-height: 600px) {
+    .backdrop { padding: 8px; }
+    .modal { max-height: calc(100vh - 16px); padding: 10px; }
+    .modal-head, .quality-row { margin-bottom: 6px; padding-bottom: 5px; }
+    .group-tabs { max-height: 50px; padding-block: 4px; }
+    .kind-tabs { gap: 1px; }
+    .tab { min-height: 26px; padding-inline: 5px; }
+  }
   @media (max-width: 640px) {
     .custom-panel {
       grid-template-columns: 1fr;

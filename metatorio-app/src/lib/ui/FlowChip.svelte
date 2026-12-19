@@ -220,7 +220,7 @@
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
     font: inherit;
-    font-size: 10.5px;
+    font-size: 12px;
     white-space: nowrap;
     transition: border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1)),
       background-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
@@ -254,7 +254,7 @@
     color: var(--text);
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: -0.01em;
   }

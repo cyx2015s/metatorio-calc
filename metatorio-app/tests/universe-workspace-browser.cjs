@@ -70,6 +70,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   assert.equal(await page.locator('.universe-page').count(),0);
   assert.equal(await page.locator('.mech-card').count(),3);
   await waitFor(async()=>(await page.locator('.cost-value').textContent())==='12.345');
+  assert.equal(await page.locator('.solve-panel .metrics').getByText('2 台', {exact:true}).count(), 1,
+    '两个星球各使用 0.5 台同品质机器，需要准备两台');
   const inputsPanel=page.getByRole('region',{name:'外部输入',exact:true});
   await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===3);
   assert.equal(await inputsPanel.locator('select').count(),0);

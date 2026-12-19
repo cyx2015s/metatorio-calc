@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { runtime } from "$lib/runtime/store.svelte";
   import { MechanicWorkspaceState } from "$lib/mechanics/workspace.svelte";
@@ -22,6 +22,7 @@
   import type { MechanicScrollState } from '$lib/mechanics/view-scroll';
 
   let {
+    start,
     project,
     factory,
     entries,
@@ -45,6 +46,7 @@
     onSwitchView,
     searchFocusSeq = 0,
   }: {
+    start?: Snippet;
     project: number | null;
     factory: number | null;
     entries: MechanicEntry[];
@@ -229,7 +231,7 @@
   $effect(() => { onFilterActiveChange(filterActive); });
 </script>
 
-{#if project !== null && factory !== null && actions && view !== 'network'}
+{#if !start && project !== null && factory !== null && actions && view !== 'network'}
   {#key scope}
     <MechanicFilter
       {workspace}
@@ -262,9 +264,11 @@
     </div>
   </div>
 {/if}
-{#if (filterActive || effectiveLocationFilter != null || groupLocations || activeClusterZone != null) && view === 'list'}<div class="filter-order-note">筛选或分区视图下暂停手动排序，关闭后恢复原始顺序。</div>{/if}
+{#if !start && (filterActive || effectiveLocationFilter != null || groupLocations || activeClusterZone != null) && view === 'list'}<div class="filter-order-note">筛选或分区视图下暂停手动排序，关闭后恢复原始顺序。</div>{/if}
 
-{#if project !== null && factory !== null && actions && view === 'network'}
+{#if start}
+  {@render start()}
+{:else if project !== null && factory !== null && actions && view === 'network'}
   {#key scope}
     <MechanicNetworkView
       {project}
@@ -325,15 +329,6 @@
     {:else if effectiveLocationFilter && entries.length > 0}
       <strong>当前地点暂无机制</strong>
       <span>点击上方「全部」查看全部地点，或为当前地点添加机制。</span>
-    {:else if project !== null && factory !== null}
-      <strong>还没有机制</strong>
-      <span>从「+ 添加机制」开始，或让「自动规划」生成候选。</span>
-    {:else if project !== null}
-      <strong>选择一个工厂</strong>
-      <span>在顶部工厂栏切换，或点「+」新建工厂。</span>
-    {:else}
-      <strong>新建或打开一个项目</strong>
-      <span>项目栏在左上角；首次使用请先在「数据」里加载游戏数据。</span>
     {/if}
   </div>
 {/if}

@@ -8,6 +8,9 @@
     notice,
     noticeTone = "info",
     missingProjectContext,
+    solveError,
+    resultsHidden,
+    onShowResults,
     onOpenData,
     onSuggest,
     onNotice,
@@ -16,11 +19,17 @@
     notice: string | null;
     noticeTone?: "info" | "warn" | "danger";
     missingProjectContext: boolean;
+    solveError: string | null;
+    resultsHidden: boolean;
+    onShowResults: () => void;
     onOpenData: () => void;
     onSuggest: (flow: DualVar, location?: Location) => void;
     onNotice: (message: string) => void;
     onDismissNotice?: () => void;
   } = $props();
+
+  // 同一条自动规划诊断只在结果栏完整展示，保留独立的文件和上下文报错。
+  const operationError = $derived(runtime.lastError === solveError ? null : runtime.lastError);
 
   // 顶端报错条：最多 3 行，过长省略；被截断时给一个复制按钮把完整内容取回来。
   // 求解器的报错会把缺供给的物品全列出来，原文能把顶部撑满、挤掉下面的内容。
@@ -36,11 +45,11 @@
   function errorStripText(): string {
     return [
       runtime.contextError ? `数据：${runtime.contextError}` : "",
-      runtime.lastError
+      operationError
         ? `操作：${diagnosticText(
-            runtime.lastDiagnostic?.message === runtime.lastError
+            runtime.lastDiagnostic?.message === operationError
               ? runtime.lastDiagnostic
-              : diagnosticFrom(runtime.lastError),
+              : diagnosticFrom(operationError),
             (kind, name) => runtime.localizedName(kind, name),
           )}`
         : "",
@@ -63,7 +72,7 @@
   $effect(() => {
     const node = errLines;
     void runtime.contextError;
-    void runtime.lastError;
+    void operationError;
     if (!node) {
       errTruncated = false;
       return;
@@ -95,7 +104,14 @@
   </div>
 {/if}
 
-{#if runtime.contextError || runtime.lastError}
+{#if solveError && resultsHidden}
+  <div class="solve-alert" role="alert">
+    <span>{solveError}</span>
+    <button class="btn" onclick={onShowResults}>查看原因与建议</button>
+  </div>
+{/if}
+
+{#if runtime.contextError || operationError}
   <div class="err-strip">
     <div
       class="err-lines"
@@ -109,12 +125,12 @@
       {#if runtime.contextError}
         <span class="err-line" title={runtime.contextError}>数据：{runtime.contextError}</span>
       {/if}
-      {#if runtime.lastError}
+      {#if operationError}
         <div>
           <strong>操作失败</strong><DiagnosticView
-            diagnostic={runtime.lastDiagnostic?.message === runtime.lastError
+            diagnostic={runtime.lastDiagnostic?.message === operationError
               ? runtime.lastDiagnostic
-              : diagnosticFrom(runtime.lastError)}
+              : diagnosticFrom(operationError)}
             onFlowClick={onSuggest}
           />
         </div>
@@ -151,6 +167,21 @@
 {/if}
 
 <style>
+  .solve-alert {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    color: var(--danger);
+    background: var(--danger-dim);
+    border-bottom: 1px solid var(--danger-line);
+  }
+  .solve-alert span {
+    flex: 1;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
   .file-feedback {
     display: flex;
     align-items: center;

@@ -2,6 +2,7 @@
   // Metatorio 主界面：紧凑布局，圆角卡片分区；游戏内物品一律图标按钮，
   // 一般操作一律文字按钮。
   import { onMount, tick } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
@@ -16,10 +17,13 @@
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "$lib/ui/LocationIcon.svelte";
   import Selector from "$lib/ui/Selector.svelte";
+  import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
+  import { createPlanningInputs } from "$lib/planning-inputs.svelte";
+  import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
-  import SolvePanel from "$lib/ui/SolvePanel.svelte";
+  import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
   import AutoPlanProgress from "$lib/ui/AutoPlanProgress.svelte";
@@ -121,6 +125,10 @@
   let rightWidth = $state(RIGHT_RAIL_DEFAULT);
   let leftCollapsed = $state(false);
   let rightCollapsed = $state(false);
+  const compact = new MediaQuery("(max-width: 920px)");
+  let pane = $state<"inputs" | "line" | "results">("line");
+  const hideLeft = $derived(compact.current ? pane !== "inputs" : leftCollapsed);
+  const hideRight = $derived(compact.current ? pane !== "results" : rightCollapsed);
   let savedBeforeFullCanvas = $state<{ left: boolean; right: boolean } | null>(null);
   let resizing = $state<"left" | "right" | null>(null);
   let workspaceEl = $state<HTMLElement | null>(null);
@@ -154,9 +162,6 @@
   });
 
   // ── 弹窗与菜单状态 ──────────────────────────────────────────────
-  // 添加机制菜单用 fixed 定位（视口坐标），脱离滚动容器，避免开合时
-  // 改变机制列表滚动区域的高度。
-  let addMechMenuPos = $state<{ top: number; right: number } | null>(null);
   let mechMenuOpen = $state(false);
   let dataOpen = $state(false);
   let loadGameOpen = $state(false);
@@ -266,7 +271,6 @@
 
   function closeMenus() {
     mechMenuOpen = false;
-    addMechMenuPos = null;
   }
 
   let mechanics = $derived(factory?.mechanics ?? []);
@@ -274,6 +278,12 @@
   let targetExpressions = $derived(factory?.target_expressions ?? []);
   let mechanicProjectId = $derived(project?.id ?? null);
   let mechanicFactoryId = $derived(factory?.id ?? null);
+  const isUniverse = $derived(!!universe);
+  const hasGoals = $derived(targets.length + targetExpressions.length > 0);
+  const solveError = $derived(universe ? runtime.universeSolveError : runtime.solveError);
+  const autoPlanning = $derived(universeBusy || runtime.autoPlanning);
+  const canPlan = $derived(!!factory && !!projectContext && hasGoals && !autoPlanning);
+  let targetsOpen = $state(true);
   let actions = $derived(
     mechanicProjectId !== null && mechanicFactoryId !== null
       ? createMechanicActions(
@@ -281,7 +291,7 @@
           {
             project: mechanicProjectId,
             factory: mechanicFactoryId,
-            ...(universe ? { kind: "universe" as const } : {}),
+            ...(isUniverse ? { kind: "universe" as const } : {}),
           },
           {
             select: (request) => (selector = request),
@@ -292,11 +302,27 @@
       : null,
   );
 
+  const planningInputs = $derived(actions
+    ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request))
+    : null);
+
+  async function runPlan() {
+    const inputs = planningInputs;
+    if (!inputs || !canPlan) return;
+    const saved = await inputs.flush();
+    if (!saved || inputs !== planningInputs || !canPlan) return;
+    if (guiding) setGuide(false);
+    pane = "line";
+    if (universe) await autoPlanUniverse();
+    else await runtime.autoPlan().catch(() => {});
+  }
+
   // 机制列表：配方合并开关（同配方×机器合并成一张卡，品质变体并列）；
   // 其他机制类型始终单条展示，不额外嵌套。
   let mergeRecipes = $state(true);
   let groupLocations = $state(false);
   let mechanicView = $state<MechanicViewMode>(DEFAULT_MECHANIC_VIEW);
+  const startVisible = $derived(!factory || (mechanics.length === 0 && mechanicView === "list"));
   let filterOpen = $state(false);
   let filterActive = $state(false);
   let solveTab = $state<"flows" | "bom" | "clusters">("flows");
@@ -322,6 +348,26 @@
       ? runtime.universeSolve?.status.status === "solved"
       : solve != null && "solved" in solve.status,
   );
+
+  // 窄屏导航和结果栏共用状态，避免求解中继续显示上一次的成功标记。
+  const solveBusy = $derived(universe ? universeBusy || runtime.universeSolving : runtime.isSolvingCurrent);
+  const solvePhase = $derived.by((): SolvePhase => {
+    if (autoPlanning) return "planning";
+    if (solveError) return "failed";
+    const failure = universe
+      ? (runtime.universeSolve?.status.status === "not-solved" ? runtime.universeSolve.status : null)
+      : (solve && "not-solved" in solve.status ? solve.status["not-solved"] : null);
+    // 空工厂也会自动试算。初始缺配置可以引导下一步，严格消耗等诊断仍需完整展示。
+    if (!failure?.no_consumer.length) {
+      if (!hasGoals && (!failure || /没有目标物品|没有可用的配方/.test(failure.description))) return "empty";
+      if (hasGoals && !solved && !mechanics.length && (
+        !failure || failure.no_provider.length || failure.description === "没有可用的配方"
+      )) return "ready";
+    }
+    if (solveBusy) return "working";
+    if (failure) return "failed";
+    return solved ? "solved" : "idle";
+  });
 
   // ── 项目未保存 revision 追踪 ────────────────────────────────────
   type SavedProjectTracker = {
@@ -416,16 +462,28 @@
 
   // ── 栏宽拖拽与折展 ────────────────────────────────────────────
   function toggleLeftRail() {
+    if (compact.current) {
+      pane = pane === "inputs" ? "line" : "inputs";
+      return;
+    }
     savedBeforeFullCanvas = null;
     leftCollapsed = !leftCollapsed;
   }
 
   function toggleRightRail() {
+    if (compact.current) {
+      pane = pane === "results" ? "line" : "results";
+      return;
+    }
     savedBeforeFullCanvas = null;
     rightCollapsed = !rightCollapsed;
   }
 
   function toggleFullCanvas() {
+    if (compact.current) {
+      pane = "line";
+      return;
+    }
     if (leftCollapsed && rightCollapsed) {
       const restore = savedBeforeFullCanvas;
       savedBeforeFullCanvas = null;
@@ -530,6 +588,7 @@
     const nextTag = `${runtime.selectedProjectId ?? 0}:${runtime.selectedUniverseId ?? 0}:${runtime.selectedFactoryId ?? 0}`;
     if (nextTag !== lastScopeTag) {
       lastScopeTag = nextTag;
+      if (!guiding) pane = "line";
       universeLocationFilter = null;
       activeClusterZone = null;
     }
@@ -541,9 +600,14 @@
     }
   });
 
-  function openClusterPanel() {
+  function showResults() {
+    pane = "results";
     rightCollapsed = false;
     savedBeforeFullCanvas = null;
+  }
+
+  function openClusterPanel() {
+    showResults();
     solveTab = "clusters";
   }
 
@@ -597,6 +661,7 @@
   }
 
   function triggerSearchFocus() {
+    pane = "line";
     searchFocusSeq += 1;
     // Stage 1 fallback：若当前已有筛选/网络搜索输入框则直接聚焦。
     requestAnimationFrame(() => {
@@ -616,6 +681,7 @@
   }
 
   function handleRevealInList(mechanicId: number) {
+    pane = "line";
     if (universe && universeLocationFilter) {
       const entry = mechanics.find((m) => m.id === mechanicId);
       ensureUniverseLocationVisible(entry?.location);
@@ -633,6 +699,7 @@
   }
 
   function handleRevealInNetwork(mechanicId: number) {
+    pane = "line";
     if (universe && universeLocationFilter) {
       const entry = mechanics.find((m) => m.id === mechanicId);
       ensureUniverseLocationVisible(entry?.location);
@@ -650,6 +717,7 @@
       void openSuggestions(flow, location);
       return;
     }
+    pane = "line";
     if (location) ensureUniverseLocationVisible(location);
     if (mode === "network") {
       mechanicView = "network";
@@ -739,13 +807,36 @@
     await currentActions.pick(added.id, primary.kind);
   }
 
-  function jumpToTarget(index: number) {
+  function showFactoryInputs() {
+    pane = "inputs";
     leftCollapsed = false;
     leftTab = "factory";
+    targetsOpen = true;
+  }
+
+  function focusTarget(id: number, inStart: boolean) {
+    if (inStart) pane = "line";
+    else showFactoryInputs();
     void tick().then(() => {
-      const row = document.querySelectorAll<HTMLElement>(".targets-panel .rows > .row-item")[index];
-      row?.scrollIntoView({ behavior: "smooth", block: "center" });
-      row?.querySelector<HTMLInputElement>("input.num")?.focus();
+      const area = inStart ? ".start-wrap" : ".targets-panel";
+      const input = workspaceEl?.querySelector<HTMLInputElement>(
+        area + ' [data-target-id="' + id + '"] input',
+      );
+      input?.focus({ preventScroll: true });
+      input?.select();
+      input?.scrollIntoView({ block: "center", inline: "nearest" });
+    });
+  }
+
+  function jumpToTarget(index: number) {
+    const target = targets[index];
+    if (target) focusTarget(target.id, false);
+  }
+
+  function addTarget(inStart: boolean) {
+    const inputs = planningInputs;
+    inputs?.addTarget((id) => {
+      if (planningInputs === inputs && !hasOpenModal()) focusTarget(id, inStart && startVisible);
     });
   }
 
@@ -813,6 +904,7 @@
         badge: mechanicView === "list" ? "当前" : undefined,
         keywords: "list view 列表 视图",
         action: () => {
+          pane = "line";
           mechanicView = "list";
         },
       },
@@ -823,13 +915,14 @@
         badge: mechanicView === "network" ? "当前" : undefined,
         keywords: "network graph view 网络 视图 画布",
         action: () => {
+          pane = "line";
           mechanicView = "network";
         },
       },
       {
         id: "rail:left",
         group: "视图与布局",
-        label: leftCollapsed ? "展开左栏" : "折叠左栏",
+        label: compact.current ? "切换目标与输入" : leftCollapsed ? "展开左栏" : "折叠左栏",
         shortcut: "[",
         keywords: "left rail sidebar collapse 折叠 展开 左栏",
         action: toggleLeftRail,
@@ -837,7 +930,7 @@
       {
         id: "rail:right",
         group: "视图与布局",
-        label: rightCollapsed ? "展开右栏" : "折叠右栏",
+        label: compact.current ? "切换生产结果" : rightCollapsed ? "展开右栏" : "折叠右栏",
         shortcut: "]",
         keywords: "right rail solve collapse 折叠 展开 右栏",
         action: toggleRightRail,
@@ -864,9 +957,9 @@
         id: "plan:auto",
         group: "规划与设置",
         label: "执行自动规划",
-        disabled: !factory || universeBusy || runtime.autoPlanning,
+        disabled: !canPlan,
         keywords: "auto plan 自动规划",
-        action: () => (universe ? autoPlanUniverse() : runtime.autoPlan()),
+        action: runPlan,
       },
       {
         id: "plan:prefs",
@@ -1022,7 +1115,7 @@
   /** 全局快捷键：Ctrl/Cmd+K 命令面板；Ctrl/Cmd+S 保存；Ctrl/Cmd+F 或 / 搜索聚焦；
    *  [ / ] 折展左右栏；Ctrl/Cmd+Z 撤销；Ctrl/Cmd+Shift+Z 或 Ctrl+Y 重做。 */
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape" && (mechMenuOpen || addMechMenuPos)) {
+    if (event.key === "Escape" && mechMenuOpen) {
       closeMenus();
       return;
     }
@@ -1090,6 +1183,18 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
+{#snippet planButton()}
+  <button
+    class="btn"
+    class:primary={hasGoals}
+    data-guide="plan"
+    title={!hasGoals ? "先添加生产目标或目标表达式" : !projectContext ? "请先载入游戏数据" :
+      "按规划偏好挑选配方与机器，规划成功后启用严格供给"}
+    onclick={runPlan}
+    disabled={!canPlan}
+  >{autoPlanning ? "规划中…" : "自动规划"}</button>
+{/snippet}
+
 <div class="app">
   <!-- ══ 应用栏 ══ -->
   <AppTopBar
@@ -1112,8 +1217,8 @@
     onRequestConfirm={(state) => (confirmState = state)}
     onShowNotice={showNotice}
     onMenuOpen={closeMenus}
-    onToggleLeftRail={toggleLeftRail}
-    onToggleRightRail={toggleRightRail}
+    onToggleLeftRail={compact.current || !project ? undefined : toggleLeftRail}
+    onToggleRightRail={compact.current || !project ? undefined : toggleRightRail}
     onOpenCommandPalette={() => {
       closeMenus();
       commandPaletteOpen = true;
@@ -1126,6 +1231,9 @@
     {notice}
     {noticeTone}
     {missingProjectContext}
+    {solveError}
+    resultsHidden={hideRight}
+    onShowResults={showResults}
     onOpenData={() => (dataOpen = true)}
     onSuggest={openSuggestions}
     onNotice={showNotice}
@@ -1135,28 +1243,54 @@
     }}
   />
 
+  {#if compact.current && project}
+    <nav class="pane-nav" aria-label="工作区">
+      <button class="btn" aria-pressed={pane === "inputs"} onclick={() => (pane = "inputs")}>目标与输入</button>
+      <button class="btn" aria-pressed={pane === "line"} onclick={() => (pane = "line")}>生产线</button>
+      <button class="btn" aria-pressed={pane === "results"} onclick={() => (pane = "results")}>
+        生产结果
+        {#if solvePhase === "failed"}
+          <span class="status warn">需检查</span>
+        {:else if solvePhase === "solved" || solvePhase === "working" || solvePhase === "planning"}
+          <span class="status" class:ok={solvePhase === "solved"}>{phaseLabels[solvePhase]}</span>
+        {/if}
+      </button>
+    </nav>
+  {/if}
+
   <!-- ══ 工作区 ══ -->
   <main
     class="workspace"
+    class:welcome={!project}
+    class:starting={startVisible}
     class:left-collapsed={leftCollapsed}
     class:right-collapsed={rightCollapsed}
     class:is-resizing={resizing !== null}
     bind:this={workspaceEl}
     style={`--left-rail:${leftWidth}px;--right-rail:${rightWidth}px`}
   >
-    <!-- 左栏：生产目标 / 外部输入 / 目标表达式（低频设置收进右上角抽屉） -->
     <!-- 左栏：工厂 / 项目 双 tab -->
-    <aside class="col rail rail-left" class:collapsed={leftCollapsed} aria-hidden={leftCollapsed || undefined}>
+    <aside class="col rail rail-left" class:collapsed={hideLeft} aria-hidden={hideLeft || undefined}>
       <FactorySidebar
         bind:tab={leftTab}
         factoryName={factory?.name ?? "未选择工厂"}
         projectName={project?.name ?? "未选择项目"}
       >
         {#snippet factoryContent()}
-          {#if factory}
+          {#if factory && actions && planningInputs}
+            <FactoryTargetsPanel
+              bind:targetsOpen
+              scope={actions.commands.scope}
+              {targets}
+              expressions={targetExpressions}
+              selectFlow={(request) => (flowSelector = request)}
+              onSuggest={openSuggestions}
+              onAddTarget={() => addTarget(false)}
+              onAmount={planningInputs.setAmount}
+            />
             {#if universe}
-              <section class="panel universe-settings">
-                <div class="section-head"><span>环境与约束</span><span class="count">跨星球 · 太空</span></div>
+              <details class="panel universe-settings">
+                <summary>环境与约束 <span>跨星球 · 太空</span></summary>
                 <div class="env-row">
                   <span>新增条目地点</span>
                   <LocationPicker
@@ -1172,7 +1306,7 @@
                       runtime.dispatchUniverse(project!.id, universe.id, {
                         "set-strict-source": { strict: e.currentTarget.checked },
                       })}
-                  />严格供给（只允许环境资源作为外部来源）
+                  />严格供给（只允许环境资源与指定输入）
                 </label>
                 <label class="check">
                   <input
@@ -1184,13 +1318,13 @@
                       })}
                   />严格消耗（未出现在目标中的物品必须配平）
                 </label>
-              </section>
+              </details>
             {:else}
-              <section class="panel">
-                <div class="section-head">
-                  <span>环境与约束</span>
-                  <span class="count">星球 · 地表 · 品质</span>
-                </div>
+              <details class="panel">
+                <summary>
+                  环境与约束
+                  <span>{factory.settings.planet ? runtime.localizedName("planet", factory.settings.planet) : "未选择星球"}</span>
+                </summary>
                 <div class="env-row">
                   <button
                     class="icon-btn"
@@ -1268,7 +1402,7 @@
                         .setStrictSource((event.currentTarget as HTMLInputElement).checked)
                         .catch(() => {})}
                   />
-                  严格供给（只允许从外部输入获得未配平物品）
+                  严格供给（只允许环境资源与指定输入）
                 </label>
                 <label class="check">
                   <input
@@ -1281,29 +1415,20 @@
                   />
                   严格消耗（未出现在目标中的物品必须配平）
                 </label>
-              </section>
+              </details>
             {/if}
-            {#if actions}
-              <FactoryTargetsPanel
-                scope={actions.commands.scope}
-                {targets}
-                expressions={targetExpressions}
-                selectFlow={(request) => (flowSelector = request)}
-                onSuggest={openSuggestions}
-              />
-            {/if}
-
             {#if universe && project}
               <UniverseInputsPanel
                 project={project.id}
                 {universe}
+                {planningInputs}
                 selectFlow={(request) => (flowSelector = { ...request, respectAccessibility: false })}
               />
-            {/if}
-            {#if !universe && project}
+            {:else if project}
               <FactoryExternalInputsPanel
                 {project}
                 {factory}
+                inputs={planningInputs}
                 selectFlow={(request) => (flowSelector = request)}
               />
             {/if}
@@ -1348,60 +1473,48 @@
     {/if}
 
     <!-- 中栏：机制列表 -->
-    <section class="col center">
+    <section class="col center" class:collapsed={compact.current && !!project && pane !== "line"}>
+      {#if factory}
       <div class="center-header">
         <div class="toolbar">
           <div class="toolbar-group">
-            <button
-              class="btn primary"
-              data-guide="plan"
-              title="自动规划：按规划偏好的枚举列表生成候选机制 → 选优 → 回写机制列表。总是按严格供给求解，并在完成后自动开启严格供给"
-              onclick={() => {
-                if (guiding) setGuide(false);
-                if (universe) autoPlanUniverse();
-                else runtime.autoPlan().catch(() => {});
-              }}
-              disabled={universeBusy || runtime.autoPlanning || !factory}
-            >
-              {universeBusy || runtime.autoPlanning ? "规划中…" : "自动规划"}
-            </button>
+            {#if !startVisible}{@render planButton()}{/if}
             <button
               class="btn"
               title="打开规划偏好（机器偏好 / 替代数量 / 枚举插件与插件塔）"
               disabled={!project}
               onclick={() => (prefsOpen = true)}
             >
-              ⚙ 偏好
+              规划偏好
             </button>
-            {#if runtime.autoPlanning}
+            {#if autoPlanning}
               <AutoPlanProgress progress={runtime.autoPlanProgress} />
             {/if}
-            {#if factory}
-              <button
-                class="btn"
-                title="选择机制类型并添加到当前工厂"
-                onclick={(event) => {
-                  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                  if (addMechMenuPos) {
-                    addMechMenuPos = null;
-                    return;
-                  }
-                  // 下拉菜单：优先向下，底部空间不足时向上翻转。
-                  const estimate = 356;
-                  const below = window.innerHeight - rect.bottom - 8;
-                  const above = rect.top - 8;
-                  addMechMenuPos = {
-                    top:
-                      below >= estimate || below >= above
-                        ? rect.bottom + 4
-                        : Math.max(8, rect.top - estimate),
-                    right: Math.max(8, window.innerWidth - rect.right),
-                  };
-                }}
-              >
-                + 添加机制{addMechMenuPos ? " ▴" : " ▾"}
-              </button>
-            {/if}
+            <SecondaryMenu title="选择要添加的机制">
+              {#snippet trigger(toggle, open)}
+                <button class="btn" title="选择机制类型并添加到当前工厂" aria-haspopup="dialog"
+                  aria-expanded={open} onclick={toggle}>
+                  + 添加机制{open ? " ▴" : " ▾"}
+                </button>
+              {/snippet}
+              {#snippet children(close)}
+                <div class="mech-add-menu">
+                  {#each mechKindGroups as group (group.label)}
+                    <div class="mech-add-group">
+                      <div class="menu-label">{group.label}</div>
+                      <div class="mech-add-grid">
+                        {#each group.items as option (option.kind)}
+                          <button onclick={() => {
+                            close();
+                            addMechanicAndPick(option.kind).catch(() => {});
+                          }}>{option.label}</button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/snippet}
+            </SecondaryMenu>
             {#if universe}
               {#each ["rocket-export", "orbital-drop"] as direction}
                 <button
@@ -1440,14 +1553,15 @@
           <span class="toolbar-sep" aria-hidden="true"></span>
 
           <div class="toolbar-group">
-            <button
-              class="btn"
-              class:active={filterOpen || filterActive}
-              aria-expanded={filterOpen}
-              title="按消耗或产出对象筛选机制；仅影响显示，不改变工厂或求解"
-              onclick={() => (filterOpen = !filterOpen)}
-              disabled={!factory}
-            >筛选{filterActive ? " · 已启用" : ""}</button>
+            {#if !startVisible}
+              <button
+                class="btn"
+                class:active={filterOpen || filterActive}
+                aria-expanded={filterOpen}
+                title="按消耗或产出对象筛选机制，只影响显示"
+                onclick={() => (filterOpen = !filterOpen)}
+              >筛选{filterActive ? " · 已启用" : ""}</button>
+            {/if}
             <div class="view-switch" role="group" aria-label="机制展示方式">
               <button
                 class="btn"
@@ -1462,7 +1576,7 @@
                 onclick={() => (mechanicView = "network")}
               >网络</button>
             </div>
-            {#if mechanicView === "network"}
+            {#if mechanicView === "network" && !compact.current}
               {@const isFullCanvas = leftCollapsed && rightCollapsed}
               <button
                 class="btn"
@@ -1482,8 +1596,7 @@
           {/if}
           <span class="spacer"></span>
           <div class="toolbar-stats">
-            <span class="chip mono">{mechanics.length} 机制 · {targets.length} 目标</span>
-            {#if runtime.solveError}<span class="chip warn">求解错误</span>{/if}
+            {#if !startVisible}<span class="chip mono">{mechanics.length} 机制 · {targets.length} 目标</span>{/if}
           </div>
           <div class="menu-wrap">
             <button
@@ -1553,7 +1666,7 @@
           </div>
         </div>
 
-        {#if universe && universeLocations.length > 0}
+        {#if universe && !startVisible && universeLocations.length > 0}
           <div class="scope-strip" role="group" aria-label="宇宙星球快速筛选">
             <button
               class="scope-pill"
@@ -1592,8 +1705,24 @@
           </div>
         {/if}
       </div>
+      {/if}
 
+      {#snippet planningStart()}
+        <PlanningStart
+          inputs={planningInputs}
+          {targets}
+          expressions={targetExpressions.length}
+          supplyCount={factory?.external_inputs?.length ?? 0}
+          hasData={!!projectContext}
+          onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
+          onCreate={() => project ? (newFactoryOpen = true) : (newProjectOpen = true)}
+          onAddTarget={() => addTarget(true)}
+          onEdit={jumpToTarget}
+          plan={planButton}
+        />
+      {/snippet}
       <MechanicWorkspace
+        start={startVisible ? planningStart : undefined}
         project={project?.id ?? null}
         factory={factory?.id ?? null}
         entries={mechanics}
@@ -1619,30 +1748,6 @@
       />
     </section>
 
-    {#if addMechMenuPos}
-      <div class="menu-catcher" aria-hidden="true" onclick={() => (addMechMenuPos = null)}></div>
-      <div
-        class="menu fixed mech-add-menu"
-        style={`top:${addMechMenuPos.top}px;right:${addMechMenuPos.right}px`}
-      >
-        {#each mechKindGroups as group (group.label)}
-          <div class="mech-add-group">
-            <div class="menu-label">{group.label}</div>
-            <div class="mech-add-grid">
-              {#each group.items as option (option.kind)}
-                <button
-                  onclick={() => {
-                    addMechMenuPos = null;
-                    addMechanicAndPick(option.kind).catch(() => {});
-                  }}
-                >{option.label}</button>
-              {/each}
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-
     {#if !rightCollapsed}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1667,15 +1772,20 @@
     {/if}
 
     <!-- 右栏：求解结果（数据上下文移到顶部「数据」入口） -->
-    <aside class="col rail rail-right" class:collapsed={rightCollapsed} aria-hidden={rightCollapsed || undefined}>
+    <aside class="col rail rail-right" class:collapsed={hideRight} aria-hidden={hideRight || undefined}>
       <SolvePanel
         bind:activeTab={solveTab}
         bind:bpOpen={blueprintOpen}
         solve={universe ? null : solve}
         universeSolve={universe ? runtime.universeSolve : null}
-        error={universe ? runtime.universeSolveError : runtime.solveError}
+        error={solveError}
         diagnostic={universe ? runtime.universeSolveDiagnostic : null}
-        busy={universe ? universeBusy || runtime.universeSolving : !!runtime.solving}
+        busy={solveBusy}
+        phase={solvePhase}
+        {targets}
+        onStartTarget={factory && projectContext && (compact.current || !startVisible)
+          ? () => { showFactoryInputs(); addTarget(false); } : undefined}
+        onPlan={compact.current && canPlan ? runPlan : undefined}
         {mechanics}
         solutions={solveMap}
         {activeClusterZone}
@@ -1702,10 +1812,8 @@
     dataDialog={dataOpen || loadGameOpen}
     projectDialog={newProjectOpen}
     paused={hasOpenModal() && !dataOpen && !loadGameOpen && !newProjectOpen}
-    showFactory={() => {
-      leftCollapsed = false;
-      leftTab = "factory";
-    }}
+    showFactory={showFactoryInputs}
+    showPlan={() => (pane = "line")}
     finish={() => setGuide(false)}
   />
 {/if}
@@ -1842,7 +1950,7 @@
     text-transform: uppercase;
   }
 
-  .menu button {
+  .menu button, .mech-add-menu button {
     width: 100%;
     min-height: 30px;
     display: flex;
@@ -1860,7 +1968,7 @@
     transition: background var(--transition-fast), color var(--transition-fast);
   }
 
-  .menu button:hover {
+  .menu button:hover, .mech-add-menu button:hover {
     background: var(--card-hover);
   }
 
@@ -1903,21 +2011,9 @@
     font-size: 11px;
   }
 
-  /* 添加机制菜单：fixed 定位，脱离滚动容器。 */
-  .menu.fixed {
-    position: fixed;
-    z-index: 40;
-    left: auto;
-    width: max-content;
-    min-width: 248px;
-    max-width: min(360px, calc(100vw - 16px));
-    max-height: min(520px, 72vh);
-    overflow-y: auto;
-  }
-
   .mech-add-menu {
-    gap: 6px;
-    padding: 8px;
+    display: grid;
+    gap: 8px;
   }
 
   .mech-add-group + .mech-add-group {
@@ -1927,7 +2023,7 @@
 
   .mech-add-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(104px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
     gap: 2px;
   }
 
@@ -1979,7 +2075,7 @@
     background: var(--panel);
   }
 
-  .rail.collapsed {
+  .col.collapsed {
     display: none;
   }
 
@@ -2039,13 +2135,19 @@
     box-shadow: none;
   }
 
-  .rail .panel:last-child {
-    border-bottom: 0;
+  .rail details summary {
+    font-size: 13px;
+    font-weight: 650;
+    cursor: pointer;
+    overflow-wrap: anywhere;
   }
-
-  .rail .panel > .section-head:first-child {
-    margin-top: 0;
+  .rail details summary span {
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
   }
+  .rail details[open] summary { margin-bottom: 8px; }
 
   .rail-empty {
     display: grid;
@@ -2071,6 +2173,7 @@
   }
 
   .center-header {
+    container: center-tools / inline-size;
     position: sticky;
     top: 0;
     z-index: 5;
@@ -2127,6 +2230,12 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  @container center-tools (max-width: 600px) {
+    .toolbar .toolbar-stats { display: none; }
+    .toolbar .toolbar-sep { display: none; }
+    .toolbar .btn { padding-inline: 8px; }
   }
 
   .toolbar-sep {
@@ -2212,25 +2321,6 @@
     margin-left: 2px;
   }
 
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 14px 0 6px;
-    color: var(--faint);
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-  }
-
-  .section-head .count {
-    font-family: var(--mono);
-    font-weight: 500;
-    letter-spacing: 0;
-  }
-
   /* ── 工厂环境行 ─────────────────────────────────────────────── */
 
   .env-row {
@@ -2258,6 +2348,19 @@
 
   /* ── 响应式：窄窗口先压缩两侧栏 ──────────── */
 
+  .workspace.welcome {
+    display: block;
+    overflow-y: auto;
+  }
+  .workspace.welcome .rail, .workspace.welcome .rail-resizer {
+    display: none;
+  }
+  .workspace.welcome .center {
+    min-height: 100%;
+    justify-content: center;
+  }
+  .workspace.starting .center-header { position: relative; }
+
   @media (max-width: 1360px) {
     .workspace {
       --left-col: min(var(--left-rail, 324px), 292px);
@@ -2272,27 +2375,42 @@
     }
   }
 
+  .pane-nav {
+    display: flex;
+    flex: 0 0 auto;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .pane-nav .btn {
+    flex: 1;
+    border: 0;
+    border-radius: 0;
+    color: var(--muted);
+    min-height: 36px;
+    white-space: normal;
+  }
+  .pane-nav .btn[aria-pressed="true"] {
+    color: var(--accent);
+    background: var(--accent-dim);
+    box-shadow: inset 0 -2px var(--accent);
+  }
+  .pane-nav .status { font-size: 11px; }
+  .pane-nav .ok { color: var(--ok); }
+  .pane-nav .warn { color: var(--warn); }
+
   @media (max-width: 920px) {
     .workspace,
     .workspace.left-collapsed:not(.right-collapsed),
     .workspace.right-collapsed:not(.left-collapsed),
     .workspace.left-collapsed.right-collapsed {
       grid-template-columns: minmax(0, 1fr);
-      /* 放大后单列排列，避免三块面板平分剩余高度而挤掉目标编辑区。 */
-      grid-auto-rows: minmax(min(300px, 70vh), 1fr);
-      overflow-y: auto;
+      grid-template-rows: minmax(0, 1fr);
     }
-    .rail-resizer {
-      display: none;
-    }
-    .rail-left,
-    .rail-right {
-      overflow-y: visible;
-      border: 0;
-      border-top: 1px solid var(--line);
-    }
-    .center {
-      order: -1;
-    }
+    .rail-resizer, .toolbar-stats { display: none; }
+    .center { padding-inline: 10px; }
+    .toolbar { gap: 4px; padding-block: 6px; }
+    .toolbar-group { gap: 4px; }
+    .toolbar .btn { padding-inline: 8px; }
+    .rail-left, .rail-right { border: 0; }
   }
 </style>

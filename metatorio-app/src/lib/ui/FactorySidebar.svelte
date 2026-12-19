@@ -80,11 +80,6 @@
     overflow-y: auto;
     overflow-x: hidden;
   }
-  @media (max-width: 920px) {
-    .rail-scroll {
-      overflow-y: visible;
-    }
-  }
   .rail-tab {
     flex: 1;
     min-width: 0;
@@ -113,7 +108,7 @@
     background: color-mix(in srgb, var(--accent-dim) 55%, transparent);
   }
   .rail-tab-main {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 650;
     letter-spacing: 0.02em;
   }
@@ -121,7 +116,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 10px;
+    font-size: 11px;
     color: var(--faint);
   }
   .rail-tab.active .rail-tab-sub {
