@@ -20,10 +20,54 @@ fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
 // real solver in this test so the watts are measured before rounding machines.
 #[test]
 fn unbound_burner_power_becomes_a_physical_item_inlet() {
-    let (store, ports) = data();
     let mut cfg = ScenarioConfig::default_nauvis("burner", "burner");
-    cfg.fixed_recipes = vec![("iron-plate", "stone-furnace")];
-    cfg.targets = vec![("iron-plate", 4. / 27.)];
+    cfg.fixed_recipes.push(("iron-plate", "stone-furnace"));
+    cfg.targets.push(("iron-plate", 4. / 27.));
+    check_unbound_burner(cfg, 2);
+}
+
+// The old error used the position among active rows, not the mechanic ID.
+// Keep all 25 independent electric rows live before the only burner.
+#[test]
+fn implicit_fuel_for_the_twenty_sixth_active_row() {
+    let mut cfg = ScenarioConfig::default_nauvis("burner-26", "burner-26");
+    for item in [
+        "barrel",
+        "copper-cable",
+        "firearm-magazine",
+        "hazard-concrete",
+        "iron-chest",
+        "iron-gear-wheel",
+        "iron-stick",
+        "landfill",
+        "light-armor",
+        "pipe",
+        "refined-hazard-concrete",
+        "steel-chest",
+        "stone-furnace",
+        "tree-seed",
+        "wooden-chest",
+        "accumulator",
+        "assembling-machine-3",
+        "battery-equipment",
+        "battery-mk3-equipment",
+        "belt-immunity-equipment",
+        "construction-robot",
+        "display-panel",
+        "distractor-capsule",
+        "efficiency-module",
+        "energy-shield-equipment",
+    ] {
+        cfg.fixed_recipes.push((item, "assembling-machine-1"));
+        cfg.targets.push((item, 0.01));
+    }
+    cfg.fixed_recipes.push(("stone-brick", "stone-furnace"));
+    cfg.targets.push(("stone-brick", 4. / 27.));
+    check_unbound_burner(cfg, 17);
+}
+
+fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
+    let (store, ports) = data();
     let mut doc = build_doc(&cfg);
     doc.projects[0].factories[0].strict_source = false;
     let mut rt = Runtime::from_document(doc);
@@ -54,7 +98,8 @@ fn unbound_burner_power_becomes_a_physical_item_inlet() {
     let inputs = &bp.plan.external_items;
     assert_eq!(bp.plan.inferred_fuels.len(), 1);
     assert!(inputs.contains(&bp.plan.inferred_fuels[0]));
-    assert_eq!(inputs.len(), 2, "{inputs:?}");
+    assert_eq!(inputs.len(), inlets, "{inputs:?}");
+    assert_eq!(bp.plan.target_outputs.len(), cfg.targets.len());
     assert!(
         inputs
             .iter()
