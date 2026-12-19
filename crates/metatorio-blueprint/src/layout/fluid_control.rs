@@ -98,46 +98,69 @@ pub(crate) fn terminal_direction(plan: &FactoryPlan, fluid: &str, rate: f64) -> 
     }
 }
 
-fn terminal_pump(
+pub(crate) fn pump_count(rate: f64, ports: &FluidPortRegistry) -> usize {
+    crate::boundary::minimum(rate.abs(), ports.pump_capacity()).max(1)
+}
+
+fn terminal_pumps(
     bp: &Blueprint,
     report: &LayoutReport,
     plan: &FactoryPlan,
     ports: &FluidPortRegistry,
     fluid: &str,
-) -> Option<(usize, usize, FluidControl)> {
+) -> Option<Vec<(usize, usize, FluidControl)>> {
     let branch = local_source(plan, fluid)?;
     let lane = report.fluid_ports.iter().find(|l| l.resource == fluid)?;
     let rate = if lane.output { -lane.rate } else { lane.rate };
     let direction = terminal_direction(plan, fluid, rate)?;
     let (reach, volume) = ports.pipe_sensor?;
-    if reach.min(ports.pump_wire_reach?) < 1.5 || rate.abs() > ports.available_pump_capacity()? {
+    ports.available_pump_capacity()?;
+    let count = pump_count(rate, ports);
+    if reach.min(ports.pump_wire_reach?) < 1.5 || count > bp.entities.len() {
         return None;
     }
     let (x, y) = lane.tile();
-    let gate = bp.entities.iter().position(|e| {
-        e.name == "pump"
-            && dir(e) == direction
-            && e.position.x == f64::from(x) + 1.
-            && e.position.y == f64::from(y) + 0.5
-    })?;
-    let reader = bp.entities.iter().position(|e| {
-        e.name == "pipe" && e.position.x == f64::from(x) + 2.5 && e.position.y == f64::from(y) + 0.5
-    })?;
-    // The reader reports the entire segment inside the factory. For an
-    // outlet leave a threshold attainable even with just one pipe.
-    let control = FluidControl {
-        branch,
-        gate: bp.entities[gate].entity_number,
-        reader: bp.entities[reader].entity_number,
-        fluid: fluid.into(),
-        limit: if rate.is_sign_negative() {
-            (volume * 0.8).floor()
-        } else {
-            volume.floor()
-        } as u32,
-        reserve_input: rate.is_sign_negative(),
-    };
-    Some((gate, reader, control))
+    (0..count)
+        .map(|row| {
+            let y = y.checked_add(i32::try_from(row).ok()?)?;
+            if count > 1
+                && !bp.entities.iter().any(|e| {
+                    e.name == "pipe"
+                        && e.position.x == f64::from(x) + 0.5
+                        && e.position.y == f64::from(y) + 0.5
+                })
+            {
+                return None;
+            }
+            let x = x.checked_add(i32::from(count > 1))?;
+            let gate = bp.entities.iter().position(|e| {
+                e.name == "pump"
+                    && dir(e) == direction
+                    && e.position.x == f64::from(x) + 1.
+                    && e.position.y == f64::from(y) + 0.5
+            })?;
+            let reader = bp.entities.iter().position(|e| {
+                e.name == "pipe"
+                    && e.position.x == f64::from(x) + 2.5
+                    && e.position.y == f64::from(y) + 0.5
+            })?;
+            // The reader reports the entire segment inside the factory. For an
+            // outlet leave a threshold attainable even with just one pipe.
+            let control = FluidControl {
+                branch,
+                gate: bp.entities[gate].entity_number,
+                reader: bp.entities[reader].entity_number,
+                fluid: fluid.into(),
+                limit: if rate.is_sign_negative() {
+                    (volume * 0.8).floor()
+                } else {
+                    volume.floor()
+                } as u32,
+                reserve_input: rate.is_sign_negative(),
+            };
+            Some((gate, reader, control))
+        })
+        .collect()
 }
 
 pub(crate) fn attach_terminals(
@@ -150,15 +173,17 @@ pub(crate) fn attach_terminals(
         if terminal_direction(plan, &fluid, rate).is_none() {
             continue;
         }
-        let (gate, reader, control) = terminal_pump(bp, report, plan, ports, &fluid)
-            .ok_or_else(|| format!("{fluid} 共用管网缺少可控边界泵或读数管道"))?;
-        if bp.entities[reader].control_behavior.is_some() {
-            return Err(format!("{fluid} 边界泵读数管道已占用"));
+        for (gate, reader, control) in terminal_pumps(bp, report, plan, ports, &fluid)
+            .ok_or_else(|| format!("{fluid} 共用管网缺少可控边界泵或读数管道"))?
+        {
+            if bp.entities[reader].control_behavior.is_some() {
+                return Err(format!("{fluid} 边界泵读数管道已占用"));
+            }
+            bp.entities[reader].control_behavior = Some(sensor());
+            bp.entities[gate].control_behavior = Some(control.condition());
+            bp.wires.push([control.gate, RED, control.reader, RED]);
+            report.fluid_controls.push(control);
         }
-        bp.entities[reader].control_behavior = Some(sensor());
-        bp.entities[gate].control_behavior = Some(control.condition());
-        bp.wires.push([control.gate, RED, control.reader, RED]);
-        report.fluid_controls.push(control);
     }
     report.total_wires = bp.wires.len();
     Ok(())
@@ -409,8 +434,10 @@ pub(crate) fn verify(
         if terminal_direction(plan, &fluid, rate).is_none() {
             continue;
         }
-        if let Some((_, _, expected)) = terminal_pump(bp, report, plan, ports, &fluid) {
-            pumps.insert(expected.gate, expected);
+        if let Some(rows) = terminal_pumps(bp, report, plan, ports, &fluid) {
+            for (_, _, expected) in rows {
+                pumps.insert(expected.gate, expected);
+            }
         } else {
             errors.push(format!("{fluid} 共用管网缺少边界泵控制"));
         }

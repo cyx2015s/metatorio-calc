@@ -67,6 +67,7 @@ struct Board {
     vertical: bool,
     underground: Vec<(usize, usize, usize)>,
     pumps: Vec<(usize, Direction)>,
+    headers: Vec<usize>,
     inlet_floor: usize,
     // Horizontal bounds of each connected tree. Used as an admissible
     // distance bound for A* on wide factory floors.
@@ -94,6 +95,7 @@ impl Board {
                 || (meta.pipeline_extent() > 0 && width > meta.pipeline_extent() - 8),
             underground: Vec::new(),
             pumps: Vec::new(),
+            headers: Vec::new(),
             inlet_floor: 0,
             extent: vec![],
         };
@@ -119,38 +121,64 @@ impl Board {
         Some(base)
     }
 
-    // The west face of the pump is the terminal itself. The root of the
-    // shared network is a readable pipe immediately after its east face.
-    // The pump points into a shared supply or out of a shared product line.
-    fn pump_terminal(&mut self, fluid: usize, dir: Direction, reverse: bool) -> Option<()> {
-        if self.width < 3 {
+    // With one pump, its west face is the terminal. For a larger
+    // transfer, put all the pumps between a common header on the west
+    // edge and a line of sensors inside. Keep the two segments separate:
+    // the router may join the inner pipes but never the header.
+    fn pump_terminal(
+        &mut self,
+        fluid: usize,
+        dir: Direction,
+        count: usize,
+        reverse: bool,
+    ) -> Option<()> {
+        let shift = usize::from(count > 1);
+        let height = self.cells.len() / self.width;
+        if self.width < 3 + shift || count == 0 || count > height {
             return None;
         }
-        let height = self.cells.len() / self.width;
-        for i in self.inlet_floor..height {
+        let last = height - count;
+        for i in self.inlet_floor..=last {
             let y = if reverse {
-                height - 1 - i + self.inlet_floor
+                last - i + self.inlet_floor
             } else {
                 i
             };
             let p = y * self.width;
-            if self
-                .terminals
-                .iter()
-                .flatten()
-                .any(|&other| y.abs_diff(other / self.width) <= 1)
-                || self.cells[p..p + 2]
+            if self.terminals.iter().flatten().any(|&other| {
+                let v = other / self.width;
+                v + 1 >= y && v <= y + count
+            }) || (0..count).any(|j| {
+                let q = p + j * self.width;
+                self.cells[q..q + shift + 2]
                     .iter()
-                    .any(|cell| cell.blocked || cell.contact != [0; 4])
-                || !self.cells[p + 2].accepts(fluid, ALL)
-            {
+                    .any(|c| c.blocked || c.contact != [0; 4])
+                    || !self.cells[q + shift + 2].accepts(fluid, ALL)
+            }) {
                 continue;
             }
-            self.emit(p + 2, fluid, ALL)?;
-            self.cells[p].blocked = true;
-            self.cells[p + 1].blocked = true;
+            for j in 0..count {
+                let q = p + j * self.width;
+                if shift > 0 {
+                    self.headers.push(q);
+                    self.cells[q].blocked = true;
+                }
+                let at = q + shift;
+                self.emit(at + 2, fluid, ALL)?;
+                self.cells[at].blocked = true;
+                self.cells[at + 1].blocked = true;
+                self.pumps.push((at, dir));
+            }
+            if shift > 0 {
+                for guard in [y.checked_sub(1), Some(y + count)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&v| v < height)
+                {
+                    self.cells[guard * self.width].blocked = true;
+                }
+            }
             self.terminals[fluid - 1] = Some(p);
-            self.pumps.push((p, dir));
             return Some(());
         }
         None
@@ -216,6 +244,9 @@ impl Board {
             })
             .collect::<Option<Vec<_>>>()?;
         grid.place_belt_batch(|g| {
+            for &p in &board.headers {
+                g.place_pipe((p % board.width) as i32, (p / board.width) as i32)?;
+            }
             for &(at, dir) in &board.pumps {
                 g.place_pump((at % board.width) as i32, (at / board.width) as i32, dir)?;
             }
@@ -577,6 +608,11 @@ impl Search {
             self.relax(start, 0, usize::MAX, 0);
         }
         let root = board.cells.len() * 4;
+        // Preserve a surface tile for a later branch. A chain of
+        // adjacent underground hoods has no exposed junction.
+        let branch = needs_branch
+            && (board.terminals.get(fluid - 1).is_some_and(Option::is_none)
+                || self.root_span.is_some());
         loop {
             let Reverse((_, cost, state)) = self.queue.pop()?;
             if self.cost[state] != cost {
@@ -599,6 +635,9 @@ impl Search {
                         self.relax(next, cost + 2, state, p);
                     }
                 }
+            }
+            if branch && self.previous[state].0 == usize::MAX && cell.accepts(fluid, ALL) {
+                continue;
             }
             let axis = 1 << (face % 2);
             if cell.tunnels & axis != 0 || !cell.accepts(fluid, 1 << face) {
@@ -873,7 +912,13 @@ pub(super) fn route_network(
                     (*rate > 0. && crate::layout::duty::utility_inlet(plan, name, meta))
                         .then_some(Direction::East)
                 })
-                .map(|dir| (i + 1, dir))
+                .map(|dir| {
+                    (
+                        i + 1,
+                        dir,
+                        crate::layout::fluid_control::pump_count(*rate, meta),
+                    )
+                })
         })
         .collect();
     let mut failure = String::new();
@@ -897,10 +942,11 @@ pub(super) fn route_network(
         if attempt < 8 {
             board.inlet_floor = floor.max(0) as usize;
         }
-        if mixed
-            .iter()
-            .any(|&(f, dir)| board.pump_terminal(f, dir, attempt % 2 == 0).is_none())
-        {
+        if mixed.iter().any(|&(f, dir, count)| {
+            board
+                .pump_terminal(f, dir, count, attempt % 2 == 0)
+                .is_none()
+        }) {
             failure = "共用管网缺少边界泵及管道传感器空间".into();
             continue;
         }
@@ -1051,13 +1097,16 @@ mod tests {
         Some((a, bp))
     }
 
-    fn ice_and_sulfur(ice: f64) -> (Blueprint, crate::FactoryPlan, crate::LayoutReport) {
+    fn ice_and_sulfur(
+        ice: f64,
+        pumps: usize,
+    ) -> (Blueprint, crate::FactoryPlan, crate::LayoutReport) {
         let (store, meta) = &*DATA;
         let (factory, status) = scenario(
             "chemical-plant",
             &[("ice-melting", ice), ("sulfur", 2. / 3.)],
         );
-        let plan = crate::extract::unsplit_plan(
+        let mut plan = crate::extract::unsplit_plan(
             &factory,
             &status,
             store,
@@ -1070,7 +1119,26 @@ mod tests {
         let options = LayoutOptions::default();
         let mut grid = GridBuilder::new();
         let mut layout = crate::LayoutReport::default();
-        let (width, height) = (12, 7);
+        // Increase the water transfer without changing the geometry.
+        if pumps > 1 {
+            let rate = &mut plan
+                .external_fluids
+                .iter_mut()
+                .find(|(key, _)| key == "water")
+                .unwrap()
+                .1;
+            let target = meta.pump_capacity() * (pumps as f64 - 0.25);
+            let sink = &mut plan
+                .branches
+                .iter_mut()
+                .flat_map(|b| &mut b.fluid_inputs)
+                .find(|(key, _)| key == "water")
+                .unwrap()
+                .1;
+            *sink += target - *rate;
+            *rate = target;
+        }
+        let (width, height) = (12, if pumps > 1 { 14 } else { 7 });
         // A continuous belt wall separates the two machines. Both the
         // imported gas and the internal water must run underneath.
         for y in 0..height {
@@ -1108,7 +1176,7 @@ mod tests {
 
     #[test]
     fn internal_water_crosses_a_belt_without_creating_an_import() {
-        let (mut bp, plan, layout) = ice_and_sulfur(1.);
+        let (mut bp, plan, layout) = ice_and_sulfur(1., 0);
         let meta = &DATA.1;
         let options = LayoutOptions::default();
         assert!(layout.fluid_controls.is_empty());
@@ -1125,10 +1193,23 @@ mod tests {
 
     #[test]
     fn a_mixed_water_inlet_requires_a_pump_reading_its_downstream_segment() {
-        let (bp, plan, layout) = ice_and_sulfur(0.5);
+        for pumps in [1, 4] {
+            check_mixed_inlet(pumps);
+        }
+    }
+    fn check_mixed_inlet(pumps: usize) {
+        let (bp, plan, layout) = ice_and_sulfur(0.5, pumps);
+        assert_eq!(
+            layout
+                .fluid_ports
+                .iter()
+                .filter(|p| p.resource == "water")
+                .count(),
+            1
+        );
         let options = LayoutOptions::default();
         let meta = &DATA.1;
-        assert_eq!(layout.fluid_controls.len(), 1);
+        assert_eq!(layout.fluid_controls.len(), pumps);
         let control = &layout.fluid_controls[0];
         assert_eq!(control.fluid, "water");
         assert!(!control.reserve_input);
@@ -1158,8 +1239,24 @@ mod tests {
         };
         assert!(check(&bp, &layout).is_empty());
         let mut broken = bp.clone();
-        broken.wires.clear();
-        assert!(!check(&broken, &layout).is_empty());
+        for i in 0..bp.wires.len() {
+            broken.wires.clone_from(&bp.wires);
+            broken.wires.remove(i);
+            assert!(!check(&broken, &layout).is_empty());
+        }
+        if pumps > 1 {
+            let (x, y) = layout
+                .fluid_ports
+                .iter()
+                .find(|p| p.resource == "water")
+                .unwrap()
+                .tile();
+            let mut open = bp.clone();
+            open.entities.retain(|e| {
+                e.position.x != f64::from(x) + 0.5 || e.position.y != f64::from(y) + 1.5
+            });
+            assert!(!check(&open, &layout).is_empty());
+        }
         let mut reversed = bp.clone();
         reversed
             .entities
