@@ -206,6 +206,106 @@ pub(crate) fn underground_partner<'a>(
         .filter(|e| dir(e) == direction && e.io_type.as_deref() == Some("output"))
 }
 
+fn connect_pipes(
+    pipes: &mut Graph,
+    tiles: &HashMap<Tile, &BlueprintEntity>,
+    ports: &FluidPortRegistry,
+    e: &BlueprintEntity,
+    (x, y, w, h): (i32, i32, i32, i32),
+) {
+    let id = e.entity_number;
+    let d = dir(e);
+    for face in [Direction::East, Direction::South] {
+        let Some(a) = fluid_face(e, face) else {
+            continue;
+        };
+        let tile = if face == Direction::East {
+            (x + w, y)
+        } else {
+            (x, y + h)
+        };
+        if let Some(t) = tiles.get(&tile)
+            && let Some(b) = fluid_face(t, face.opposite())
+        {
+            pipes.pipe(Port(id, a), Port(t.entity_number, b));
+        }
+    }
+    if e.name == "pipe-to-ground" && matches!(d, Direction::West | Direction::North) {
+        for n in 1..=ports.underground_pipe_span() {
+            if let Some(t) = tiles.get(&step((x, y), d.opposite(), n))
+                && t.name == e.name
+                && dir(t) == d.opposite()
+            {
+                if !(1..n).any(|k| {
+                    tiles
+                        .get(&step((x, y), d.opposite(), k))
+                        .is_some_and(|p| p.name == e.name && dir(p) == d)
+                }) {
+                    pipes.pipe(Port(id, 4), Port(t.entity_number, 4));
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Capacity visible to a circuit reader. Stop at pumps and crafting-machine
+/// fluid boxes. Only real, connected pipes contribute to the lower bound.
+pub(crate) fn pipe_volumes(
+    bp: &Blueprint,
+    ports: &FluidPortRegistry,
+    volume: f64,
+) -> HashMap<u32, f64> {
+    let tiles: HashMap<_, _> = bp
+        .entities
+        .iter()
+        .filter(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
+        .map(|e| {
+            (
+                (e.position.x.floor() as i32, e.position.y.floor() as i32),
+                e,
+            )
+        })
+        .collect();
+    let mut pipes = Graph::default();
+    let mut ground = HashSet::new();
+    for (&(x, y), &e) in &tiles {
+        connect_pipes(&mut pipes, &tiles, ports, e, (x, y, 1, 1));
+        if e.name == "pipe-to-ground" {
+            ground.insert(e.entity_number);
+        }
+    }
+    let mut links: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (a, b) in pipes.edges {
+        links.entry(a.0).or_default().push(b.0);
+    }
+    let mut volumes = HashMap::new();
+    for e in tiles.values() {
+        if volumes.contains_key(&e.entity_number) {
+            continue;
+        }
+        let mut group = vec![e.entity_number];
+        volumes.insert(e.entity_number, 0.);
+        let mut i = 0;
+        while i < group.len() {
+            for &n in links.get(&group[i]).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(v) = volumes.entry(n) {
+                    v.insert(0.);
+                    group.push(n);
+                }
+            }
+            i += 1;
+        }
+        let buried = group.iter().filter(|id| ground.contains(id)).count();
+        let capacity =
+            volume * (group.len() - buried) as f64 + ports.underground_pipe_volume * buried as f64;
+        for id in group {
+            volumes.insert(id, capacity);
+        }
+    }
+    volumes
+}
+
 fn network(
     bp: &Blueprint,
     g: &Geometry,
@@ -301,38 +401,7 @@ fn network(
             }
         }
         if matches!(e.name.as_str(), "pipe" | "pipe-to-ground" | "pump") {
-            for face in [Direction::East, Direction::South] {
-                let Some(a) = fluid_face(e, face) else {
-                    continue;
-                };
-                let tile = if face == Direction::East {
-                    (x + w, y)
-                } else {
-                    (x, y + h)
-                };
-                if let Some(t) = tiles.get(&tile)
-                    && let Some(b) = fluid_face(t, face.opposite())
-                {
-                    pipes.pipe(Port(id, a), Port(t.entity_number, b));
-                }
-            }
-            if e.name == "pipe-to-ground" && matches!(d, Direction::West | Direction::North) {
-                for n in 1..=ports.underground_pipe_span() {
-                    if let Some(t) = tiles.get(&step((x, y), d.opposite(), n))
-                        && t.name == e.name
-                        && dir(t) == d.opposite()
-                    {
-                        if !(1..n).any(|k| {
-                            tiles
-                                .get(&step((x, y), d.opposite(), k))
-                                .is_some_and(|p| p.name == e.name && dir(p) == d)
-                        }) {
-                            pipes.pipe(Port(id, 4), Port(t.entity_number, 4));
-                        }
-                        break;
-                    }
-                }
-            }
+            connect_pipes(&mut pipes, &tiles, ports, e, (x, y, w, h));
         }
         for (i, port) in ports.ports_for(&e.name).iter().enumerate() {
             let (tile, face) =

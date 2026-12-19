@@ -111,6 +111,7 @@ pub struct FluidPortRegistry {
     port_boxes: HashMap<String, Vec<usize>>,
     inserters: Option<std::collections::BTreeMap<String, InserterSpec>>,
     underground_pipe_span: Option<i32>,
+    pub(crate) underground_pipe_volume: f64,
     pipeline_extent: Option<i32>,
     pump_capacity: Option<f64>,
     pub(crate) pump_wire_reach: Option<f64>,
@@ -494,6 +495,11 @@ impl FluidPortRegistry {
                 .and_then(|v| v.as_i64())
                 .and_then(|n| i32::try_from(n).ok())
                 .filter(|&n| n > 0),
+            underground_pipe_volume: dump
+                .pointer("/pipe-to-ground/pipe-to-ground/fluid_box/volume")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.)
+                .unwrap_or(0.),
             underground_pipe_span: dump
                 .pointer("/pipe-to-ground/pipe-to-ground/fluid_box/pipe_connections")
                 .and_then(|v| v.as_array())

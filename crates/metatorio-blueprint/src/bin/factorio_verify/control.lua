@@ -76,7 +76,7 @@ local function hook_drains(surf, case, reasons)
   for _, d in ipairs(case.drains) do
     bx, by = math.min(bx,d.x), math.min(by,d.y)
   end
-  local drains = {}
+  local drains, fluids = {}, {}
   local target_keys = {}
   for _, d in ipairs(case.drains) do
     local pos = (d.x - bx + x0) .. "," .. (d.y - by + y0)
@@ -90,6 +90,7 @@ local function hook_drains(surf, case, reasons)
         x=d.x, y=d.y, name=d.name, quality=d.quality, target=d.target,
         w1=0, w2=0, sustain=0, wrong_items=0,
       }})
+      if fluid then table.insert(fluids, drains[#drains]) end
     else
       table.insert(reasons, "missing drain " .. key .. " at (" .. d.x .. "," .. d.y .. ")")
     end
@@ -99,8 +100,8 @@ local function hook_drains(surf, case, reasons)
     local key = t.name .. "@" .. t.quality
     if not target_keys[key] then table.insert(reasons, "no target drain for " .. key) end
   end
-  if not next(drains) then return drains, 0, 0 end
-  return drains, x0-bx, y0-by
+  if not next(drains) then return drains, 0, 0, fluids end
+  return drains, x0-bx, y0-by, fluids
 end
 
 -- Finite stock, inserted only during construction. Nothing added in on_tick
@@ -297,7 +298,7 @@ local function prepare_logistics(surf, run, case)
   -- on the ground. Keep those arms as ghosts too. The stacked sandbox
   -- feeders, in contrast, need their own arms during prefill.
   revive_ghosts(surf, run, function(g) return not crafter(g) and g.ghost_type ~= "inserter" end)
-  run.drain_chests, run.dx, run.dy = hook_drains(surf, case, run.failure_reasons)
+  run.drain_chests, run.dx, run.dy, run.fluid_drains = hook_drains(surf, case, run.failure_reasons)
   revive_ghosts(surf, run, function(g)
     if g.ghost_type ~= "inserter" then return false end
     local x, y = math.floor(g.position.x) - run.dx, math.floor(g.position.y) - run.dy
@@ -545,7 +546,7 @@ local function init_all()
     else
       revive_ghosts(surf, run)
       run.proxies_fulfilled, run.proxies_remaining = fulfill_proxies(surf)
-      run.drain_chests, run.dx, run.dy = hook_drains(surf, case, failure_reasons)
+      run.drain_chests, run.dx, run.dy, run.fluid_drains = hook_drains(surf, case, failure_reasons)
     end
     if wait then
       prefill.begin(run, surf, case.inlets, deferred)
@@ -648,8 +649,11 @@ local function record_delivery(run, d, bucket, key, amount)
   end
 end
 
-local function drain_and_record(run, bucket)
-  for _, d in ipairs(run.drain_chests) do
+-- A terminal backed by a single 100-unit pipe would silently cap exports at
+-- 200/s if emptied every 30 ticks. Keep the sink open during both warmup
+-- and measurement. Item chests can accumulate multiple stacks between reads.
+local function drain_and_record(run, bucket, include_items)
+  for _, d in ipairs(include_items and run.drain_chests or run.fluid_drains) do
     local chest = d.chest
     if chest and chest.valid then
       if d.fluid then
@@ -1237,7 +1241,7 @@ local function measure(run, elapsed, case)
   end
 
   if elapsed < w1_start then
-    if elapsed % 30 == 0 then drain_and_record(run, nil) end
+    drain_and_record(run, nil, elapsed % 15 == 0)
   elseif elapsed == w1_start then
     -- The measured product may itself be the catalyst. Its one input
     -- batch must have been consumed before resetting the drain counters.
@@ -1246,21 +1250,21 @@ local function measure(run, elapsed, case)
         table.insert(run.failure_reasons, "starter batch still unconsumed after warmup")
       end
     end
-    drain_and_record(run, nil)
+    drain_and_record(run, nil, true)
     run.w0_crafted = snapshot_crafted(run)
   elseif elapsed <= w1_end then
-    if elapsed % 15 == 0 or elapsed == w1_end then drain_and_record(run, run.w1_delivered) end
+    drain_and_record(run, run.w1_delivered, elapsed % 15 == 0 or elapsed == w1_end)
     if elapsed == w1_end then
       run.w1_crafted = snapshot_crafted(run)
     end
   elseif elapsed <= w2_end then
-    if elapsed % 15 == 0 or elapsed == w2_end then drain_and_record(run, run.w2_delivered) end
+    drain_and_record(run, run.w2_delivered, elapsed % 15 == 0 or elapsed == w2_end)
     if elapsed == w2_end then
       run.w2_crafted = snapshot_crafted(run)
     end
   else
     local sample = (elapsed - w2_end) % cfg.window_ticks == 0 or elapsed == finish
-    if elapsed % 15 == 0 or sample then drain_and_record(run, run.sustain_delivered) end
+    drain_and_record(run, run.sustain_delivered, elapsed % 15 == 0 or sample)
     if sample then
       local counts = {}
       for _, t in ipairs(run.targets) do

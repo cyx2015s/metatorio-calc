@@ -1112,12 +1112,13 @@ mod tests {
 
     fn ice_and_sulfur(
         ice: f64,
+        sulfur: f64,
         pumps: usize,
     ) -> (Blueprint, crate::FactoryPlan, crate::LayoutReport) {
         let (store, meta) = &*DATA;
         let (factory, status) = scenario(
             "chemical-plant",
-            &[("ice-melting", ice), ("sulfur", 2. / 3.)],
+            &[("ice-melting", ice), ("sulfur", sulfur)],
         );
         let mut plan = crate::extract::unsplit_plan(
             &factory,
@@ -1189,7 +1190,7 @@ mod tests {
 
     #[test]
     fn internal_water_crosses_a_belt_without_creating_an_import() {
-        let (mut bp, plan, layout) = ice_and_sulfur(1., 0);
+        let (mut bp, plan, layout) = ice_and_sulfur(1., 2. / 3., 0);
         let meta = &DATA.1;
         let options = LayoutOptions::default();
         assert!(layout.fluid_controls.is_empty());
@@ -1205,13 +1206,36 @@ mod tests {
     }
 
     #[test]
+    fn shared_export_keeps_a_reserve_across_buried_pipes() {
+        let (bp, _, report) = ice_and_sulfur(1., 1. / 3., 1);
+        let meta = &DATA.1;
+        let (_, volume) = meta.pipe_sensor.unwrap();
+        let controls = &report.fluid_controls;
+        assert_eq!(controls.len(), 1);
+        let control = &controls[0];
+        assert!(control.reserve_input);
+        assert_eq!(control.fluid, "water");
+        let capacity = crate::topology::pipe_volumes(&bp, meta, volume)[&control.reader];
+        assert!(capacity > 4. * volume);
+        assert_eq!(control.limit, (capacity / 4.) as u32);
+        let mut without_buried = bp.clone();
+        without_buried
+            .entities
+            .retain(|e| e.name != "pipe-to-ground");
+        assert!(
+            crate::topology::pipe_volumes(&without_buried, meta, volume)[&control.reader]
+                < capacity
+        );
+    }
+
+    #[test]
     fn a_mixed_water_inlet_requires_a_pump_reading_its_downstream_segment() {
         for pumps in [1, 4] {
             check_mixed_inlet(pumps);
         }
     }
     fn check_mixed_inlet(pumps: usize) {
-        let (bp, plan, layout) = ice_and_sulfur(0.5, pumps);
+        let (bp, plan, layout) = ice_and_sulfur(0.5, 2. / 3., pumps);
         assert_eq!(
             layout
                 .fluid_ports

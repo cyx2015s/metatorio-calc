@@ -120,6 +120,9 @@ fn terminal_pumps(
         return None;
     }
     let (x, y) = lane.tile();
+    let volumes = lane
+        .output
+        .then(|| crate::topology::pipe_volumes(bp, ports, volume));
     (0..count)
         .map(|row| {
             let y = y.checked_add(i32::try_from(row).ok()?)?;
@@ -144,15 +147,18 @@ fn terminal_pumps(
                     && e.position.x == f64::from(x) + 2.5
                     && e.position.y == f64::from(y) + 0.5
             })?;
-            // The reader reports the entire segment inside the factory. For an
-            // outlet leave a threshold attainable even with just one pipe.
+            // The circuit reads the sum over the whole segment. A fixed
+            // one-pipe reserve lets a fast export pump starve consumers on
+            // a long line. Keep a quarter full, still attainable on one pipe.
             let control = FluidControl {
                 branch,
                 gate: bp.entities[gate].entity_number,
                 reader: bp.entities[reader].entity_number,
                 fluid: fluid.into(),
                 limit: if rate.is_sign_negative() {
-                    (volume * 0.8).floor()
+                    (volume * 0.8)
+                        .max(volumes.as_ref()?.get(&bp.entities[reader].entity_number)? * 0.25)
+                        .floor()
                 } else {
                     volume.floor()
                 } as u32,
