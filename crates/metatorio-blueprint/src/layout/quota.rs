@@ -401,7 +401,7 @@ type Pin = (u32, u32);
 fn within(a: &BlueprintEntity, b: &BlueprintEntity, options: &LayoutOptions) -> bool {
     let pole = |e: &BlueprintEntity| e.name == options.pole_name;
     let reach = if pole(a) || pole(b) {
-        options.pole_wire_reach.min(9.)
+        options.wire_reach().min(9.)
     } else {
         9.
     };

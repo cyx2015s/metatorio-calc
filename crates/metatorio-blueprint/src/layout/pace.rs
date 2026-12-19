@@ -258,7 +258,7 @@ fn find_slot(
                 .map(|&(id, tx, ty)| ((px - tx).pow(2) + (py - ty).pow(2), id))
                 .min();
             if let Some((d2, id)) = prior
-                && f64::from(d2) <= options.pole_wire_reach.powi(2)
+                && f64::from(d2) <= options.wire_reach().powi(2)
             {
                 return Some(Slot {
                     x,

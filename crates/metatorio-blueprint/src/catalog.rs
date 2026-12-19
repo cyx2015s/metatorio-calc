@@ -153,9 +153,21 @@ pub struct InserterSpec {
     pub estimated_items_per_sec: f64,
 }
 
+impl InserterSpec {
+    pub fn estimated_rate_at(&self, grade: &crate::LogisticsQuality) -> f64 {
+        arm_throughput(
+            self.rotation_speed * grade.inserter_speed_multiplier,
+            self.extension_speed * grade.inserter_speed_multiplier,
+            self.hand_capacity,
+        )
+    }
+}
+
 /// Complete prototype-driven logistics catalog for a project/context.
 #[derive(Debug, Clone, Default)]
 pub struct LogisticsCatalog {
+    /// Non-default grades unlocked for selectable equipment.
+    pub qualities: Vec<crate::LogisticsQuality>,
     pub tech_bonuses: TechBonuses,
     /// Accessible belt triples sorted from fastest to slowest.
     pub belts: Vec<BeltFamily>,
@@ -209,6 +221,14 @@ impl LogisticsCatalog {
         let poles = resolve_poles(store, &is_avail);
         let inserters = resolve_inserters(store, tech_bonuses, &is_avail);
         let buffer_container = resolve_buffer_container(store, &is_avail);
+        let qualities = store
+            .quality_order()
+            .iter()
+            .filter(|name| {
+                access.is_none_or(|a| a.is_accessible(&Accessible::Quality((*name).clone())))
+            })
+            .filter_map(|name| crate::LogisticsQuality::resolve(store, name))
+            .collect();
 
         Self {
             tech_bonuses,
@@ -218,6 +238,7 @@ impl LogisticsCatalog {
             pipes,
             poles,
             inserters,
+            qualities,
             buffer_container,
         }
     }

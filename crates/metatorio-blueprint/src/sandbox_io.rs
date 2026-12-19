@@ -117,6 +117,7 @@ pub fn attach_with_sources(
     catalog: Option<&LogisticsCatalog>,
     options: &LayoutOptions,
 ) -> (Vec<SandboxDrain>, Vec<SandboxSource>) {
+    let base = bp.entities.len();
     let mut drains = Vec::new();
     let mut sources = Vec::new();
     if !options.include_port_labels && !options.include_sandbox_io {
@@ -141,8 +142,8 @@ pub fn attach_with_sources(
 
     let pole_footprint = entity_footprint_from_store(store, &options.pole_name)
         .unwrap_or_else(|| options.pole_size());
-    let pole_wire_reach = options.pole_wire_reach;
-    let pole_supply_radius = (options.pole_supply_radius as f64).max(2.0);
+    let pole_wire_reach = options.wire_reach();
+    let pole_supply_radius = options.supply_distance().floor().max(2.);
 
     let spec = options.effective_belt_spec();
     for e in &bp.entities {
@@ -765,6 +766,9 @@ pub fn attach_with_sources(
             5,
         ));
     }
+    options.set_entity_qualities(&mut bp.entities[base..], |name| {
+        catalog.is_some_and(|c| c.inserters.iter().any(|a| a.name == name))
+    });
     report.total_entities = bp.entities.len();
     report.total_wires = bp.wires.len();
     report.total_poles = bp

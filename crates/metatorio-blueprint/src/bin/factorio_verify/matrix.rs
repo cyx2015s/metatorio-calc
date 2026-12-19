@@ -39,6 +39,10 @@ pub(super) struct Matrix {
     splitter: Option<String>,
     pole: String,
     inserter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inserter_quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pole_quality: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -189,6 +193,11 @@ impl Matrix {
         if self.no_research_bonuses() {
             options.tech_bonuses = Default::default();
         }
+        options.set_logistics_qualities(
+            catalog,
+            self.inserter_quality.as_deref(),
+            self.pole_quality.as_deref(),
+        )?;
         options.include_port_labels = false;
         options.include_sandbox_io = false;
         Ok(options)

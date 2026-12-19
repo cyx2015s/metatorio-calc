@@ -161,7 +161,7 @@ fn cover(
     // arm columns from the left so that a hole beside the end machine
     // can cover its neighbour too. Only accept a strict improvement that
     // needs no relays, keeping the original grid intact as a fallback.
-    let reach = options.pole_wire_reach;
+    let reach = options.wire_reach();
     choices.sort_unstable_by_key(|(i, ids)| (ids.len(), loads[*i]));
     let mut primary = sites.clone();
     let mut poles = select(&mut primary, &choices)?;

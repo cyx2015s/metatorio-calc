@@ -16,6 +16,79 @@ fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
     DATA.get_or_init(load_store_and_ports)
 }
 
+#[test]
+fn independent_logistics_grades_survive_export_and_detect_a_downgrade() {
+    let (store, ports) = data();
+    let mut cat = LogisticsCatalog::from_store(store, ports, None);
+    let mut options = LayoutOptions::default();
+    let built = generate_using(
+        "s01_",
+        1.,
+        |o| {
+            o.set_pole(cat.pole_by_name("substation").unwrap());
+            assert_eq!((o.supply_distance(), o.wire_reach()), (9., 18.));
+            o.set_logistics_qualities(&cat, Some("rare"), Some("legendary"))
+                .unwrap();
+            assert_eq!((o.supply_distance(), o.wire_reach()), (14., 28.));
+            options = o.clone();
+        },
+        Some(1),
+    );
+    let blueprint = metatorio_blueprint::decode_blueprint_string(&built.blueprint_string).unwrap();
+    let check = |bp: &metatorio_blueprint::Blueprint, o: &LayoutOptions| {
+        metatorio_blueprint::verify_generated(
+            bp,
+            o,
+            &built.plan,
+            &built.layout_report,
+            store,
+            ports,
+        )
+    };
+    assert!(check(&blueprint, &options).passed);
+    for (pole, grade) in [(false, "rare"), (true, "legendary")] {
+        let mut broken = blueprint.clone();
+        let e = broken
+            .entities
+            .iter_mut()
+            .find(|e| {
+                if pole {
+                    e.name == "substation"
+                } else {
+                    cat.inserters.iter().any(|a| a.name == e.name)
+                }
+            })
+            .unwrap();
+        assert_eq!(e.quality.as_deref(), Some(grade));
+        e.quality = None;
+        let v = check(&broken, &options);
+        assert!(!v.passed);
+        assert!(if pole {
+            !v.invalid_wires.is_empty()
+        } else {
+            !v.invalid_inserters.is_empty()
+        });
+    }
+    cat.qualities.retain(|q| q.name != "legendary");
+    assert!(
+        options
+            .set_logistics_qualities(&cat, None, Some("legendary"))
+            .is_err()
+    );
+    assert_eq!(options.inserter_quality.as_ref().unwrap().name, "rare");
+    options
+        .inserter_quality
+        .as_mut()
+        .unwrap()
+        .inserter_speed_multiplier += 0.1;
+    assert!(!check(&blueprint, &options).passed);
+    options
+        .set_logistics_qualities(&cat, Some("normal"), None)
+        .unwrap();
+    assert!(options.inserter_quality.is_none() && options.pole_quality.is_none());
+    assert_eq!((options.supply_distance(), options.wire_reach()), (9., 18.));
+}
+
 // A hand-built factory can solve against an unbound fuel balance. Keep the
 // real solver in this test so the watts are measured before rounding machines.
 #[test]

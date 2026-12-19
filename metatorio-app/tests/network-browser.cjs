@@ -41,15 +41,20 @@ async function verifyBlueprintEditor(page) {
   await blueprint.getByLabel('手动指定可用物流设备').check();
   await blueprint.locator('select option[value="modded-belt"]').waitFor({state: 'attached'});
   await blueprint.getByRole('combobox', {name:'传送带', exact:true}).selectOption('modded-belt');
+  await blueprint.getByLabel('电杆品质').selectOption('rare');
+  await blueprint.getByLabel('机械臂品质').selectOption('epic');
+  await blueprint.getByText('供电半径 4.5 格 · 接线距离 11.5 格').waitFor();
   await blueprint.getByLabel('回收产线定速').uncheck();
   await blueprint.getByRole('button', {name: '生成蓝图', exact: true}).click();
   await ready.waitFor();
   const opts = await page.evaluate(() => window.__layoutRequests.at(-1));
   assert.deepEqual([opts.max_width,opts.max_height,opts.max_extra_machines,opts.placement_trials,opts.layout_seed], [12,10,0,0,123]);
+  assert.deepEqual([opts.pole_quality, opts.inserter_quality], ['rare', 'epic']);
   assert.deepEqual([opts.belt_name,opts.manual_logistics,opts.pace_recovery], ['modded-belt',true,false]);
   assert.deepEqual(await page.evaluate(() => window.__logisticsCatalogs), [false,true]);
   await blueprint.getByRole('button', {name: '恢复默认'}).click();
   await waitFor(async () => (await page.evaluate(() => window.__logisticsCatalogs.length)) === 3);
+  assert.equal(await blueprint.getByLabel('机械臂品质').count(), 0);
   assert.equal(await copy.isDisabled(), true);
   await page.keyboard.press('Escape');
   await blueprint.waitFor({state: 'detached'});
@@ -83,6 +88,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               base_items_per_sec: 15, max_underground_gap: 4})),
             undergrounds: [{name: 'underground-belt', base_items_per_sec: 15, max_underground_gap: 4}],
             splitters: [{name: 'splitter', base_items_per_sec: 15}],
+            qualities: args.manual ? ['rare', 'epic'].map(name => ({name, inserter_speed_multiplier: 1.6,
+              supply_distance_bonus: 2, wire_reach_bonus: 4, inserter_rates: {inserter: 1.6}})) : [],
             poles: [{name: 'small-electric-pole', footprint_w: 1, footprint_h: 1, wire_reach: 7.5, supply_radius: 2.5}],
             inserters: [{name: 'inserter', reach: 1, hand_capacity: 1, estimated_items_per_sec: 1}],
             max_achievable_belt_stack_size: 1, tech_max_belt_stack_size: 1,

@@ -480,6 +480,8 @@ export type BlueprintEffectiveOptions_Deserialize = {
 	belt_items_per_sec: number | null,
 	stack_size: number,
 	pole_name: string,
+	pole_quality?: string | null,
+	inserter_quality?: string | null,
 	inserter_name: string,
 	long_inserter_name: string,
 	output_inserter_name?: string | null,
@@ -502,6 +504,8 @@ export type BlueprintEffectiveOptions_Serialize = {
 	belt_items_per_sec: number | null,
 	stack_size: number,
 	pole_name: string,
+	pole_quality: string | null,
+	inserter_quality: string | null,
 	inserter_name: string,
 	long_inserter_name: string,
 	output_inserter_name: string | null,
@@ -596,6 +600,8 @@ export type BlueprintGenerateOptions_Deserialize = {
 	splitter_name?: string | null,
 	stack_size?: number | null,
 	pole_name?: string | null,
+	pole_quality?: string | null,
+	inserter_quality?: string | null,
 	inserter_name?: string | null,
 	long_inserter_name?: string | null,
 	output_inserter_name?: string | null,
@@ -618,6 +624,8 @@ export type BlueprintGenerateOptions_Serialize = {
 	splitter_name: string | null,
 	stack_size: number | null,
 	pole_name: string | null,
+	pole_quality: string | null,
+	inserter_quality: string | null,
 	inserter_name: string | null,
 	long_inserter_name: string | null,
 	output_inserter_name: string | null,
@@ -687,6 +695,7 @@ export type BlueprintInserterOption = {
 export type BlueprintLogisticsCatalog = BlueprintLogisticsCatalog_Serialize | BlueprintLogisticsCatalog_Deserialize;
 
 export type BlueprintLogisticsCatalog_Deserialize = {
+	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
@@ -704,6 +713,7 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 };
 
 export type BlueprintLogisticsCatalog_Serialize = {
+	qualities: BlueprintLogisticsQuality[],
 	belts: BlueprintBeltOption[],
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
@@ -718,6 +728,14 @@ export type BlueprintLogisticsCatalog_Serialize = {
 	default_output_inserter_name: string | null,
 	default_placement_trials: number,
 	default_layout_seed: number,
+};
+
+export type BlueprintLogisticsQuality = {
+	name: string,
+	inserter_speed_multiplier: number | null,
+	supply_distance_bonus: number | null,
+	wire_reach_bonus: number | null,
+	inserter_rates: { [key in string]: number | null },
 };
 
 export type BlueprintPoleOption = {

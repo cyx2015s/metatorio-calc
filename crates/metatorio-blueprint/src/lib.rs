@@ -8,6 +8,8 @@ pub mod dense;
 pub mod extract;
 pub mod fluid_ports;
 pub mod layout;
+mod logistics_quality;
+pub use logistics_quality::LogisticsQuality;
 pub mod sandbox_io;
 pub mod schema;
 pub mod topology;

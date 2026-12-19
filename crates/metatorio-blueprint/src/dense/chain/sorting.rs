@@ -316,7 +316,7 @@ pub(super) fn search(
             let mut folded = s.clone();
             folded.1.contour = Some(banks::TrackOrder::Height);
             folded.1.service = Some(Service::Paired);
-            let reach = parts.options.pole_wire_reach.floor().clamp(4., 64.) as i32;
+            let reach = parts.options.wire_reach().floor().clamp(4., 64.) as i32;
             // Allow a pole gap or a whole service interval beside the
             // opposite bank. Keep a one-sided layout for tall collectors.
             let extra = 2 * parts.options.pole_size().1;

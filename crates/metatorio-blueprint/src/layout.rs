@@ -136,6 +136,13 @@ pub struct LayoutOptions {
     /// Optional custom belt specification (overrides `belt_tier` speed & underground span).
     pub belt_spec: Option<BeltSpec>,
     pub inserter_name: String,
+    /// One grade for machine, sorting and cleanup inserters. Hand
+    /// capacity and stack height remain tied to the researched bonuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserter_quality: Option<crate::LogisticsQuality>,
+    /// Supply and wire bonuses are added to the original pole prototype.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pole_quality: Option<crate::LogisticsQuality>,
     /// Optional dedicated belt-output inserter (e.g. `stack-inserter` when `belt_stack_size > 1`).
     #[serde(default)]
     pub output_inserter_name: Option<String>,
@@ -191,7 +198,15 @@ impl LayoutOptions {
             .unwrap_or_else(|| pole_footprint(&self.pole_name))
     }
 
-    pub(crate) fn supply_distance(&self) -> f64 {
+    pub fn supply_distance(&self) -> f64 {
+        self.base_supply_distance()
+            + self
+                .pole_quality
+                .as_ref()
+                .map_or(0., |q| q.supply_distance_bonus)
+    }
+
+    fn base_supply_distance(&self) -> f64 {
         let radius = self.pole_supply_radius;
         if let Some(p) = &self.pole_spec
             && p.name == self.pole_name
@@ -297,6 +312,8 @@ impl Default for LayoutOptions {
             belt_tier: BeltTier::Red,
             belt_spec: None,
             inserter_name: "fast-inserter".to_string(),
+            inserter_quality: None,
+            pole_quality: None,
             output_inserter_name: None,
             belt_stack_size: 1,
             tech_bonuses: crate::TechBonuses::default(),

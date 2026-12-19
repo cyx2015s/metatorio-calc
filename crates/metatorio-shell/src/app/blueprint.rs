@@ -52,7 +52,18 @@ pub struct BlueprintInserterOption {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+pub struct BlueprintLogisticsQuality {
+    pub name: String,
+    pub inserter_speed_multiplier: f64,
+    pub supply_distance_bonus: f64,
+    pub wire_reach_bonus: f64,
+    pub inserter_rates: std::collections::BTreeMap<String, f64>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct BlueprintLogisticsCatalog {
+    pub qualities: Vec<BlueprintLogisticsQuality>,
     pub belts: Vec<BlueprintBeltOption>,
     pub undergrounds: Vec<BlueprintUndergroundOption>,
     pub splitters: Vec<BlueprintSplitterOption>,
@@ -78,6 +89,8 @@ pub struct BlueprintGenerateOptions {
     pub splitter_name: Option<String>,
     pub stack_size: Option<u32>,
     pub pole_name: Option<String>,
+    pub pole_quality: Option<String>,
+    pub inserter_quality: Option<String>,
     pub inserter_name: Option<String>,
     pub long_inserter_name: Option<String>,
     pub output_inserter_name: Option<String>,
@@ -359,6 +372,8 @@ pub struct BlueprintEffectiveOptions {
     pub belt_items_per_sec: f64,
     pub stack_size: u32,
     pub pole_name: String,
+    pub pole_quality: Option<String>,
+    pub inserter_quality: Option<String>,
     pub inserter_name: String,
     pub long_inserter_name: String,
     pub output_inserter_name: Option<String>,
@@ -534,6 +549,21 @@ pub async fn get_blueprint_logistics_catalog(
         };
 
         Ok(BlueprintLogisticsCatalog {
+            qualities: catalog
+                .qualities
+                .iter()
+                .map(|q| BlueprintLogisticsQuality {
+                    name: q.name.clone(),
+                    inserter_speed_multiplier: q.inserter_speed_multiplier,
+                    supply_distance_bonus: q.supply_distance_bonus,
+                    wire_reach_bonus: q.wire_reach_bonus,
+                    inserter_rates: catalog
+                        .inserters
+                        .iter()
+                        .map(|arm| (arm.name.clone(), arm.estimated_rate_at(q)))
+                        .collect(),
+                })
+                .collect(),
             belts: catalog
                 .belts
                 .iter()
@@ -707,6 +737,12 @@ pub async fn generate_factory_blueprint(
                 ));
             }
         }
+
+        options.set_logistics_qualities(
+            &catalog,
+            opts.inserter_quality.as_deref(),
+            opts.pole_quality.as_deref(),
+        )?;
 
         if opts.max_width == Some(0) || opts.max_height == Some(0) {
             return Err("场地宽高必须大于 0，留空表示不限制。".into());
@@ -893,6 +929,8 @@ pub async fn generate_factory_blueprint(
             belt_items_per_sec: effective_spec.items_per_sec,
             stack_size: options.belt_stack_size,
             pole_name: options.pole_name.clone(),
+            pole_quality: options.pole_quality.as_ref().map(|q| q.name.clone()),
+            inserter_quality: options.inserter_quality.as_ref().map(|q| q.name.clone()),
             inserter_name: options.inserter_name.clone(),
             long_inserter_name: options.long_inserter_name.clone(),
             output_inserter_name: options.output_inserter_name.clone(),

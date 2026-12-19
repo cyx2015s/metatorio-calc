@@ -178,8 +178,8 @@
             <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
           {/if}
           <dt>带速</dt><dd>{entity(options.belt_name)} · {options.stack_size} 层 · {compactNumber(options.belt_items_per_sec)} 件/s</dd>
-          <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)} · {entity(options.pole_name)}</dd>
-          <dt>机械臂</dt><dd>{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
+          <dt>输送</dt><dd>{entity(options.underground_name)} · {entity(options.splitter_name)} · {entity(options.pole_name)}{#if options.pole_quality}（{runtime.localizedName("quality", options.pole_quality)}）{/if}</dd>
+          <dt>机械臂</dt><dd>{#if options.inserter_quality}{runtime.localizedName("quality", options.inserter_quality)} · {/if}{entity(options.inserter_name)} · {entity(options.long_inserter_name)}
             {#if options.output_inserter_name} · 出料 {entity(options.output_inserter_name)}{/if}</dd>
           <dt>导出</dt><dd>{data.bounding_box.width} × {data.bounding_box.height} 格 · {data.total_entities} 实体 · {data.total_poles} 电杆 · {data.total_wires} 接线</dd>
           <dt>静态校验</dt><dd>电网 {verification.power_grid_components} 个，最长管网 {verification.max_pipe_extent} / {verification.pipeline_limit} 格，蓝图回读{verification.roundtrip_ok ? "通过" : "失败"}</dd>

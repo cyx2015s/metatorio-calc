@@ -107,6 +107,7 @@ pub struct FluidPortRegistry {
     // Some control-stage mods disable a machine even when its ordinary
     // prototype profile would merely reduce the transmitted effect.
     receiver_limit: Option<usize>,
+    inserter_scale: Option<f64>,
     crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
     // A modded fluid box may have more than one physical connection. Recipe
@@ -485,6 +486,7 @@ impl FluidPortRegistry {
                 .filter(|p| p.is_object())
                 .map(|_| 1),
             inserters: Some(inserters.unwrap_or_default()),
+            inserter_scale: None,
             pipe_sensor: dump.pointer("/pipe/pipe").and_then(|pipe| {
                 let volume = pipe["fluid_box"]["volume"]
                     .as_f64()
@@ -617,6 +619,24 @@ impl FluidPortRegistry {
             Some(&size) => Some(requested.unwrap_or(size).min(size)),
             None => requested,
         }
+    }
+
+    /// Generation and verification share the same view. Entering the
+    /// verifier a second time must not multiply the speed again.
+    pub(crate) fn at_inserter_speed(&self, scale: f64) -> std::borrow::Cow<'_, Self> {
+        let old = self.inserter_scale.unwrap_or(1.);
+        if old == scale || self.inserters.is_none() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut scaled = self.clone();
+        if let Some(specs) = scaled.inserters.as_mut() {
+            for arm in specs.values_mut() {
+                arm.rotation *= scale / old;
+                arm.extension *= scale / old;
+            }
+        }
+        scaled.inserter_scale = Some(scale);
+        std::borrow::Cow::Owned(scaled)
     }
 
     pub(crate) fn arm_rate(&self, name: &str, tech: crate::TechBonuses) -> f64 {
@@ -1007,7 +1027,20 @@ mod tests {
                 .moving_lane_rate("test-arm", tech, limit, speed)
                 .unwrap()
         };
+        let boosted = ports.at_inserter_speed(1.75);
+        let checked = boosted.at_inserter_speed(1.75);
         let single = ports.arm_rate_with_limit("test-arm", tech, Some(1));
+        let faster = checked.arm_rate_with_limit("test-arm", tech, Some(1));
+        assert!(faster > single);
+        assert_eq!(
+            faster,
+            boosted.arm_rate_with_limit("test-arm", tech, Some(1))
+        );
+        assert_eq!(faster, crate::catalog::arm_throughput(0.035, 0.0875, 1));
+        assert_eq!(
+            checked.arm_rate("test-arm", tech),
+            crate::catalog::arm_throughput(0.035, 0.0875, 3)
+        );
         let cycle = 60. / single;
         assert_eq!(rate(Some(1), 15.), single);
         // A 15/s belt delivers a new item to either lane every eight ticks.

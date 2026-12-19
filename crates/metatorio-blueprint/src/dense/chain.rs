@@ -156,7 +156,7 @@ enum Service {
 impl Service {
     fn interval(self, parts: &Parts<'_>) -> i32 {
         // Reserve a third of the wire reach for a lateral offset.
-        (parts.options.pole_wire_reach * 2. / 3.)
+        (parts.options.wire_reach() * 2. / 3.)
             .floor()
             .clamp(1., 64.) as i32
     }

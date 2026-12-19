@@ -212,6 +212,8 @@ pub(crate) fn verify_layout(
     prototypes: Option<&crate::FluidPortRegistry>,
     store: Option<&PrototypeStore>,
 ) -> VerificationReport {
+    let registry = prototypes.map(|p| p.at_inserter_speed(options.inserter_multiplier()));
+    let prototypes = registry.as_deref();
     let arm_reach = |name: &str| {
         prototypes.and_then(|p| p.inserter_reach(name)).or_else(|| {
             (prototypes.is_none()
@@ -339,6 +341,25 @@ pub(crate) fn verify_layout(
 
     // Power wire length & connectivity check.
     let mut invalid_wires = Vec::new();
+    if let Some(store) = store
+        && let Err(err) = options.check_qualities(store)
+    {
+        invalid_wires.push(err);
+    }
+    if generated.is_some() || options.pole_quality.is_some() {
+        let grade = options
+            .pole_quality
+            .as_ref()
+            .map_or("normal", |q| q.name.as_str());
+        for e in bp.entities.iter().filter(|e| e.name == options.pole_name) {
+            if e.quality.as_deref().unwrap_or("normal") != grade {
+                invalid_wires.push(format!(
+                    "pole #{} expected quality {grade}",
+                    e.entity_number
+                ));
+            }
+        }
+    }
     if let Some((plan, layout)) = generated {
         if let Some(counter) = &layout.export_quota
             && !counter.verify(bp, &id_to_idx, plan, layout, options, arm_reach)
@@ -393,10 +414,12 @@ pub(crate) fn verify_layout(
         let p1 = bp.entities[i1].position;
         let p2 = bp.entities[i2].position;
         let dist = ((p1.x - p2.x).powi(2) + (p1.y - p2.y).powi(2)).sqrt();
-        if dist > options.pole_wire_reach + 1e-6 {
+        if dist > options.wire_reach() + 1e-6 {
             invalid_wires.push(format!(
                 "wire #{} <-> #{} length {dist:.2} > reach {:.1}",
-                w[0], w[2], options.pole_wire_reach
+                w[0],
+                w[2],
+                options.wire_reach()
             ));
         }
         adj.entry(w[0]).or_default().push(w[2]);
@@ -432,6 +455,20 @@ pub(crate) fn verify_layout(
     };
     // Inserter pickup/drop reach check.
     let mut invalid_inserters = Vec::new();
+    if generated.is_some() || options.inserter_quality.is_some() {
+        let grade = options
+            .inserter_quality
+            .as_ref()
+            .map_or("normal", |q| q.name.as_str());
+        for e in bp.entities.iter().filter(|e| arm_reach(&e.name).is_some()) {
+            if e.quality.as_deref().unwrap_or("normal") != grade {
+                invalid_inserters.push(format!(
+                    "inserter #{} expected quality {grade}",
+                    e.entity_number
+                ));
+            }
+        }
+    }
     let mut cleanup_bins = HashSet::new();
     for e in &bp.entities {
         let Some(reach) = arm_reach(&e.name) else {

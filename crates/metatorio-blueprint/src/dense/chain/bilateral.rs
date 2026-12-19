@@ -76,7 +76,7 @@ pub(super) fn search(
     draft.1.exposures = data.exposures.clone();
     draft.1.template = data.plan.branches.iter().find_map(|b| b.beacon.clone());
     draft.1.contour = Some(banks::TrackOrder::Height);
-    let reach = parts.options.pole_wire_reach.floor().clamp(4., 64.) as i32;
+    let reach = parts.options.wire_reach().floor().clamp(4., 64.) as i32;
     let gap = Service::Paired.interval(parts);
     for room in [
         reach + reach / 2,

@@ -28,6 +28,7 @@
       manual_logistics: false,
       belt_name: "auto", underground_name: "auto", splitter_name: "auto", pole_name: "auto",
       inserter_name: "auto", long_inserter_name: "auto", output_inserter_name: "auto",
+      inserter_quality: "normal", pole_quality: "normal",
       stack_size: 1,
       fixed_beacons: false,
       placement_trials: undefined as number | undefined,
@@ -58,6 +59,11 @@
   const selectedBelt = $derived(catalog?.belts.find(b =>
     b.belt_name === (draft.belt_name === "auto" ? catalog?.default_belt_name : draft.belt_name),
   ) ?? catalog?.belts[0]);
+  const armGrade = $derived(catalog?.qualities.find(q => q.name === draft.inserter_quality));
+  const poleGrade = $derived(catalog?.qualities.find(q => q.name === draft.pole_quality));
+  const selectedPole = $derived(catalog?.poles.find(p =>
+    p.name === (draft.pole_name === "auto" ? catalog?.default_pole_name : draft.pole_name),
+  ));
   const speed = $derived(Math.min(
     selectedBelt?.base_items_per_sec ?? 0,
     catalog?.undergrounds.find(b => b.name === (draft.underground_name === "auto" ?
@@ -109,6 +115,7 @@
   function resetEquipment() {
     draft.belt_name = draft.underground_name = draft.splitter_name = draft.pole_name = "auto";
     draft.inserter_name = draft.long_inserter_name = draft.output_inserter_name = "auto";
+    draft.inserter_quality = draft.pole_quality = "normal";
     draft.stack_size = 1;
   }
 
@@ -263,6 +270,33 @@
                   </select>
                 </label>
               </div>
+              {#if catalog.qualities.length}
+                <div class="fields grades">
+                  <label>电杆品质
+                    <select bind:value={draft.pole_quality}>
+                      <option value="normal">普通</option>
+                      {#each catalog.qualities as q}
+                        <option value={q.name}>{runtime.localizedName("quality", q.name)}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <label>机械臂品质
+                    <select bind:value={draft.inserter_quality}>
+                      <option value="normal">普通</option>
+                      {#each catalog.qualities as q}
+                        <option value={q.name}>{runtime.localizedName("quality", q.name)} · ×{compactNumber(q.inserter_speed_multiplier)}</option>
+                      {/each}
+                    </select>
+                  </label>
+                </div>
+                {#if selectedPole?.supply_radius != null && selectedPole.wire_reach != null
+                    && poleGrade?.supply_distance_bonus != null && poleGrade.wire_reach_bonus != null}
+                  <p>
+                    供电半径 {compactNumber(selectedPole.supply_radius + poleGrade.supply_distance_bonus)} 格 ·
+                    接线距离 {compactNumber(selectedPole.wire_reach + poleGrade.wire_reach_bonus)} 格
+                  </p>
+                {/if}
+              {/if}
               <details>
                 <summary>地下带、分流器和机械臂</summary>
                 <div class="parts">
@@ -289,7 +323,7 @@
                         <option value="auto">自动{def && (i !== 2 || draft.stack_size > 1) ? " · " + entity(def) : ""}</option>
                         {#if i === 2}<option value="none">沿用短臂</option>{/if}
                         {#each catalog.inserters.filter(arm => arm.reach === (i === 1 ? 2 : 1)) as arm}
-                          <option value={arm.name}>{entity(arm.name)} · {compactNumber(arm.estimated_items_per_sec)}/s</option>
+                          <option value={arm.name}>{entity(arm.name)} · {compactNumber(armGrade?.inserter_rates[arm.name] ?? arm.estimated_items_per_sec)}/s</option>
                         {/each}
                       </select>
                     </label>
@@ -378,6 +412,7 @@
     border-radius: var(--radius-sm); padding: 6px 7px; height: 32px;
   }
   input[type="number"] { font-variant-numeric: tabular-nums; }
+  .grades { margin-top: 8px; }
   .parts { margin-top: 10px; gap: 7px; }
   .parts label { align-items: center; grid-template-columns: 58px minmax(0,1fr); }
   .toggle { display: flex; align-items: center; gap: 8px; padding-block: 4px; color: var(--text); cursor: pointer; }

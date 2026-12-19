@@ -371,6 +371,9 @@ pub fn build_with_budget(
     options: &LayoutOptions,
     placement_trials: usize,
 ) -> Result<GeneratedBlueprint, String> {
+    options.check_qualities(store)?;
+    let registry = ports.at_inserter_speed(options.inserter_multiplier());
+    let ports = registry.as_ref();
     let assembly = demand::extract(factory, status, store, ports, game);
     let cross = chain::accepts(factory, status, store);
     let demand = match &assembly {
@@ -480,6 +483,9 @@ pub fn build_with_budget(
                     }
                 }
             }
+            clean.set_entity_qualities(&mut c.blueprint.entities, |name| {
+                ports.inserter_reach(name).is_some()
+            });
             let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
             if !v.passed {
                 reason = format!("紧凑布局未通过校验 {v:?}");
