@@ -33,6 +33,31 @@
 
 普通六色瓶、75 格接口和火箭物资预热 1,920 秒，两个 180 秒窗口后持续 900 秒。其余组预热 1,080 秒，两个 120 秒窗口后持续 600 秒。接口名称沿用展示库。75 格接口的结果不代表满足了宽度限制。
 
+## 按物料供需放置生产单元
+
+`ba61286e` 继续使用上述 14 个自动规划请求。参考 Factorithm 的[布局](https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/engine/placement.rs)和[布线](https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/engine/router.rs)思路，新增[供需图布局](../crates/metatorio-blueprint/src/dense/chain/cells.rs)。生产单元向外提供带方向和速率的端口。物料先按容量分组，布局器调整邻接、行数和翻转。分流器和汇流器靠近实际用户布置，布线器在地表、水平地下和垂直地下寻找通路，对互相争用的格子提高代价后重试。信标跨单元生效时，按每台机器的实际覆盖复核配方的投入和产出。多产物分类、易腐和回流等有专用约束的工况仍能使用各自的布局算法。
+
+三组六色瓶和火箭物资采用 1,920 秒预热、两个 180 秒窗口和 900 秒持续期。其余请求采用 1,080、120 和 600 秒。净蓝图和测试蓝图均与实机使用的蓝图逐字节比较，14/14 通过。下表的“最低”取所有成品中最小的持续期达成率，“最差窗口”还在持续期内按窗口切分取最低值。
+
+| 订单 | 外接矩形 | 面积 | 较 `cad40ac6` 节省 | 最低 | 最差窗口 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `science-legendary` | 306 × 175 | 53,550 | 60.3% | 99.14% | 99.04% |
+| `circuits-normal` | 68 × 120 | 8,160 | 14.9% | 100.06% | 99.72% |
+| `fulgora-scrap` | 1090 × 150 | 163,500 | 16.7% | 100.00% | 100.00% |
+| `green-circuits` | 15 × 22 | 330 | 0.0% | 112.00% | 111.92% |
+| `stone-smelting` | 51 × 11 | 561 | 0.0% | 100.00% | 100.00% |
+| `science-pair` | 57 × 124 | 7,068 | 15.0% | 99.98% | 99.58% |
+| `circuit-bus` | 60 × 98 | 5,880 | 20.5% | 100.20% | 99.67% |
+| `metallurgy` | 27 × 35 | 945 | 0.0% | 100.67% | 100.00% |
+| `science-75` | 318 × 174 | 55,332 | 63.4% | 99.81% | 99.59% |
+| `iron-smelting` | 99 × 11 | 1,089 | 0.0% | 100.00% | 100.00% |
+| `science-normal` | 239 × 229 | 54,731 | 34.6% | 100.00% | 99.81% |
+| `planet-vulcanus` | 90 × 98 | 8,820 | 42.6% | 100.00% | 100.00% |
+| `cryogenic` | 138 × 97 | 13,386 | 12.2% | 100.00% | 100.00% |
+| `rocket-supplies` | 167 × 135 | 22,545 | 54.2% | 100.00% | 100.00% |
+
+59 和 75 指参照物的接口宽度。两组各要六种科技包每种 240 个/秒，研究加成不同。普通设备组每种 24 个/秒。三组占地目前分别为参照物的 3.56、3.42 和 1.94 倍。以 59 格组为例，展示蓝图有传说品质机械臂和变电站，切向量化这轮用普通品质物流和供电。不同供给约束和设备会影响结果，倍数只用于定位优化方向。
+
 ## 本地复现
 
 依赖 Python 3.10+、Git、curl 和 nightly Rust。以下命令在工作区根目录的 PowerShell 中执行。下载目录和输出目录均可另选。首次使用需要联网，后续可以复用缓存。
@@ -48,14 +73,14 @@ python scripts/factorithm_gallery.py @source @verify --fetch --out target/galler
 
 打开输出目录的 `gallery.html`。可切换同尺度视图、缩放、平移、查看实体或导出切向量化的生产蓝图。每组都有规划矩阵、`suite_report.json`、生产蓝图、测试蓝图和布局数据。`comparison.json` 保存对照指标、基线和实收。`--report-only` 只重建对照，重新生成已有报告需加 `--force`。可以重复传入 `--case` 选择样例。
 
-将 `FACTORIO_EXE` 设为本机游戏可执行文件的绝对路径。下例按快照窗口运行。每个请求独用一个测试目录。这里的第二步会覆盖指定三组的短测报告。
+将 `FACTORIO_EXE` 设为本机游戏可执行文件的绝对路径。下例按快照窗口运行。每个请求独用一个测试目录。这里的第二步会覆盖指定四组的短测报告。
 
 ```powershell
 $test = @('--out', 'target/gallery-test', '--factorio-exe', $env:FACTORIO_EXE)
 python scripts/factorithm_gallery.py @source @verify @test --warmup-ticks 64800
 python scripts/factorithm_gallery.py @source @verify @test --force --warmup-ticks 115200 `
     --window-ticks 10800 --sustain-ticks 54000 `
-    --case science-normal --case science-75 --case rocket-supplies
+    --case science-normal --case science-legendary --case science-75 --case rocket-supplies
 python scripts/factorithm_gallery.py @source --report-only --out target/gallery-test --html
 ```
 
