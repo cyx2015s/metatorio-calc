@@ -302,12 +302,12 @@ pub(super) fn cuts(f: &Floor) -> Vec<Floor> {
 
 /// Nets already reflect the physical belt cuts. Two copies of the same
 /// recipe can therefore belong to different groups.
-pub(super) fn contact_masks(problem: &Problem<'_>) -> Vec<u64> {
+pub(super) fn contact_masks(problem: &Problem<'_>) -> Vec<ContactMask> {
     let n = problem.units.len();
-    let mut masks = vec![0_u64; n];
+    let mut masks: Vec<ContactMask> = vec![0; n];
     for (i, net) in problem.nets.iter().enumerate() {
         for p in net.pins() {
-            masks[p.machine] |= 1_u64 << i;
+            masks[p.machine] |= 1 << i;
         }
     }
     masks
@@ -326,17 +326,13 @@ pub(super) fn grouped(
 ) -> Floor {
     let n = problem.units.len();
     let masks = contact_masks(problem);
-    let links = problem
-        .nets
-        .iter()
-        .enumerate()
-        .fold(0u64, |mask, (i, net)| {
-            if bridge && net.sources.iter().any(|p| p.shared) && !net.sinks.is_empty() {
-                mask | (1u64 << i)
-            } else {
-                mask
-            }
-        });
+    let links: ContactMask = problem.nets.iter().enumerate().fold(0, |mask, (i, net)| {
+        if bridge && net.sources.iter().any(|p| p.shared) && !net.sinks.is_empty() {
+            mask | (1 << i)
+        } else {
+            mask
+        }
+    });
     let body = problem
         .units
         .iter()
@@ -406,7 +402,7 @@ pub(super) fn grouped(
         widest.max((f64::from(total).sqrt() * [0.66, 0.8, 1., 1.25, 1.6][rng.index(5)]) as i32);
     let mut skyline = vec![0; target as usize];
     let mut rects = vec![Rect::default(); n];
-    let mut used: Vec<(Point, u64)> = vec![];
+    let mut used: Vec<(Point, ContactMask)> = vec![];
     let mut width = 0;
     let mut height: i32 = 0;
     for (a, b, vertical, w, h) in runs {

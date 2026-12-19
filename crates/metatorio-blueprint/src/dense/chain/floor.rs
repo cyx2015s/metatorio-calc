@@ -22,6 +22,11 @@ mod runs;
 const DIRS: [Direction; 4] = [North, East, South, West];
 use super::super::MAX_FLOOR_MACHINES;
 
+// Each bit represents a physical channel, not an ingredient category.
+// An external item may occupy multiple channels on a large machine.
+type ContactMask = u128;
+const MAX_CHANNELS: usize = ContactMask::BITS as usize;
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Point(i32, i32);
 impl Point {
@@ -93,7 +98,7 @@ impl<'a> Net<'a> {
             out.push(self);
             return Some(());
         }
-        if count > 40 || self.sinks.is_empty() || !self.sources.is_empty() {
+        if count > MAX_CHANNELS || self.sinks.is_empty() || !self.sources.is_empty() {
             return None;
         }
         let uniform = self
@@ -236,7 +241,7 @@ impl<'a> Net<'a> {
     /// Differently boosted machines can have unequal drops. When each
     /// fits its own lane, avoid racing two arms for the same inventory.
     fn exchanges(self, count: usize, width: f64, side: f64, out: &mut Vec<Self>) -> Option<()> {
-        if count > 40
+        if count > MAX_CHANNELS
             || (self.export > EPS && (!self.sinks.is_empty() || count % 2 != 0))
             || self.spill
             || self.supply > EPS
@@ -510,6 +515,10 @@ impl<'a> Problem<'a> {
             } else {
                 net.imports(parts.speed, &mut all)?;
             }
+            // Apply the limit after slicing, including adaptive proposals.
+            if all.len() > MAX_CHANNELS {
+                return None;
+            }
         }
         let nets = all;
         let stream = if nets
@@ -667,9 +676,16 @@ pub(super) fn search(
         .iter()
         .map(|b| i64::from(b.footprint.0 * b.footprint.1))
         .sum();
-    if n == 0 || area + (problem.nets.len() as i64) > bound.get() || problem.nets.len() > 40 {
+    if n == 0 || area + (problem.nets.len() as i64) > bound.get() {
         return;
     }
+    // Wide proposals incur more searches per placement. Bound their
+    // cost without truncating the set of reachable channel identifiers.
+    let trials = if problem.nets.len() > 40 {
+        trials.min(40 * 80 / problem.nets.len())
+    } else {
+        trials
+    };
     let mut late = Finalists::default();
     let trials = adaptive::explore(
         &problem, curves, minimum, bound, trials, consider, &mut late,
@@ -1048,6 +1064,37 @@ impl Replay {
             break;
         }
     }
+}
+
+#[test]
+fn physical_channels_keep_the_top_bit_and_reject_an_extra_belt() {
+    use crate::dense::demand::{
+        extract,
+        tests::{DATA, scenario},
+    };
+    let (store, ports) = &*DATA;
+    let (factory, solve) = scenario("assembling-machine-3", &[("copper-cable", 1.)]);
+    let options = crate::LayoutOptions::default();
+    let mut d = extract(&factory, &solve, store, ports, &Default::default()).unwrap();
+    let parts = Parts {
+        options: &options,
+        ports,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    // A single output, then one belt per import. The final material
+    // will require a second physical channel without changing its key.
+    d.inputs = (1..MAX_CHANNELS)
+        .map(|i| (format!("part-{i}"), 0.1))
+        .collect();
+    d.nodes[0].inputs.clone_from(&d.inputs);
+    let mut plan = Assembly::new("wide", &d).plan;
+    plan.branches.push(d.nodes[0].branch(0));
+    let problem = Problem::new(&plan, &parts).unwrap();
+    assert_eq!(problem.nets.len(), MAX_CHANNELS);
+    assert_eq!(placement::contact_masks(&problem), vec![ContactMask::MAX]);
+    plan.external_items[0].1 = parts.speed + 0.1;
+    plan.branches[0].item_inputs[0].1 = parts.speed + 0.1;
+    assert!(Problem::new(&plan, &parts).is_none());
 }
 
 #[test]

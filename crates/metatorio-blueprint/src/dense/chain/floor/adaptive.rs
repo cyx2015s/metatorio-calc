@@ -358,9 +358,6 @@ fn search(
         let Some(actual) = Problem::new(&plan, p.parts) else {
             continue;
         };
-        if actual.nets.len() > 40 {
-            continue;
-        }
         pressure.resize(actual.nets.len() + 1, 0);
         attempts += 1;
         if let Some(mut t) = route_trial(
@@ -448,9 +445,6 @@ pub(super) fn repack(
             let Some(problem) = Problem::new(&plan, p.parts) else {
                 continue;
             };
-            if problem.nets.len() > 40 {
-                continue;
-            }
             let mut pressure = replay.pressure.clone();
             pressure.resize(problem.nets.len() + 1, 0);
             let mut seed = replay.seed;

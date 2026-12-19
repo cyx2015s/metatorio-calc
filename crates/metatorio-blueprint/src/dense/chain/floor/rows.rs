@@ -9,10 +9,10 @@ use placement::Random;
 struct Run {
     first: usize,
     len: usize,
-    nets: u64,
+    nets: ContactMask,
 }
 
-fn groups(p: &Problem<'_>) -> (Vec<Run>, u64) {
+fn groups(p: &Problem<'_>) -> (Vec<Run>, ContactMask) {
     let nets = placement::contact_masks(p);
     let mut internal = 0;
     for (i, net) in p.nets.iter().enumerate() {
@@ -40,7 +40,7 @@ fn groups(p: &Problem<'_>) -> (Vec<Run>, u64) {
 
 // Grow from a long face, following intermediate materials before
 // common imports. A little variety at either end helps crossing nets.
-fn walk(mut pool: Vec<Run>, internal: u64, rng: &mut Random, t: usize) -> Vec<Run> {
+fn walk(mut pool: Vec<Run>, internal: ContactMask, rng: &mut Random, t: usize) -> Vec<Run> {
     rng.shuffle(&mut pool);
     if t % 5 == 4 {
         return pool;

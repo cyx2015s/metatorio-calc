@@ -200,6 +200,11 @@ pub(super) fn partition(p: &mut Problem<'_>) {
         .map(|n| n.key)
         .collect();
     for id in 0..p.nets.len() {
+        // A separate export consumes another bit in the contact mask.
+        // The original, unsplit net remains valid if the mask is full.
+        if p.nets.len() >= MAX_CHANNELS {
+            break;
+        }
         let net = &p.nets[id];
         if net.export <= EPS
             || net.sources.len() < 2
