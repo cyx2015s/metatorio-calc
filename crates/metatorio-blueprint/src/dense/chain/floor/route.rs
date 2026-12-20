@@ -820,13 +820,14 @@ impl<'a> Board<'a> {
     }
     pub fn pipes(&mut self, rotation: usize) -> Result<()> {
         let mut a = self.machines(rotation)?;
-        a.report.fluid_ports = pipes::route_network(
+        a.report.fluid_ports = pipes::connect_network(
             &mut a.grid,
             &a.plan,
             &a.report,
             self.shape.w,
             self.shape.h,
             self.problem.parts.ports,
+            false,
         )?;
         for ((x, y), _) in a.grid.belt_obstacles() {
             self.surface[self.shape.index(Point(x, y))] = Space::Solid;

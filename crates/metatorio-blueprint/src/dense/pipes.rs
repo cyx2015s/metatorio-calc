@@ -881,6 +881,23 @@ pub(super) fn route_network(
     height: i32,
     meta: &FluidPortRegistry,
 ) -> Result<Vec<ProductionPort>, String> {
+    connect_network(grid, plan, report, width, height, meta, true)
+}
+
+// Individual machine placement tries pipes before belts. During those
+// probes a failed route feeds back into the next placement. Reserving
+// turns in that phase can make the first feasible but loose layout
+// stop the search before a smaller, routable arrangement is sampled.
+// Keep the extra retries for fixed banks with a restricted set of poses.
+pub(super) fn connect_network(
+    grid: &mut GridBuilder,
+    plan: &crate::FactoryPlan,
+    report: &crate::LayoutReport,
+    width: i32,
+    height: i32,
+    meta: &FluidPortRegistry,
+    protect_turns: bool,
+) -> Result<Vec<ProductionPort>, String> {
     use FluidPortKind::{Input, Output};
     let terminals = plan.fluid_terminals();
     let mut names: Vec<_> = terminals.iter().map(|(s, _)| s.as_str()).collect();
@@ -1015,7 +1032,7 @@ pub(super) fn route_network(
     // after the ordinary orders fail. Do not discard a working route
     // that depends on an immediate underground connection.
     let ordinary = if alternatives { 24 } else { 12 };
-    let extra = if alternatives && names.len() > 1 {
+    let extra = if protect_turns && alternatives && names.len() > 1 {
         4
     } else {
         0
