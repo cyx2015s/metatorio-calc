@@ -1163,7 +1163,9 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     });
     ext_id += 1;
 
-    if cfg.free_imports {
+    // Fixed-variant tests measure logistics on a lab pad. The selected
+    // prototype can also require external heating on its native planet.
+    if cfg.free_imports || cfg.probe.is_some() {
         external_inputs.push(ExternalInput {
             id: ExternalInputId(ext_id),
             flow: DualVar::Heat,
@@ -1204,7 +1206,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         name: cfg.name.to_string(),
         settings: FactorySettings {
             planet: (!cfg.plan_without_planet).then(|| cfg.planet.to_string()),
-            surface: None,
+            surface: cfg.probe.and_then(matrix::Case::surface).map(str::to_owned),
             ..FactorySettings::default()
         },
         strict_source: true,
@@ -1946,6 +1948,7 @@ struct PreparedCase {
     slug: String,
     ignore_productivity: bool,
     planet: String,
+    lab_properties: Option<std::collections::BTreeMap<String, f64>>,
     blueprint_string: String,
     expected_entities: usize,
     bp_width: i32,
@@ -2116,6 +2119,13 @@ fn write_factorio_mod(
             data_lua.push_str("},\n");
         }
         data_lua.push_str(&format!("      planet = {:?},\n", c.planet));
+        if let Some(props) = &c.lab_properties {
+            data_lua.push_str("      lab_properties = {");
+            for (key, value) in props {
+                data_lua.push_str(&format!("[{key:?}]={value},"));
+            }
+            data_lua.push_str("},\n");
+        }
         data_lua.push_str(&format!(
             "      expected_entities = {},\n",
             c.expected_entities
@@ -2779,6 +2789,14 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     let mut prepared: Vec<PreparedCase> = Vec::new();
 
     for cfg in &scenarios {
+        if cfg.probe.is_some_and(|case| case.site.is_none()) {
+            metrics.push(ScenarioMetrics::failed(
+                cfg,
+                0,
+                "no matching planet or surface for recipe and machine".to_owned(),
+            ));
+            continue;
+        }
         let doc = build_doc(cfg);
         let mut rt = Runtime::from_document(doc);
         rt.install_context("demo".to_string(), store.clone());
@@ -2999,6 +3017,13 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         ignore_productivity: project.settings.ignore_productivity,
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
+                        lab_properties: cfg.probe.and_then(|_| {
+                            metatorio_core::planet::surface_properties_of(
+                                &store,
+                                factory.settings.planet.as_deref(),
+                                factory.settings.surface.as_deref(),
+                            )
+                        }),
                         blueprint_string: io_bp_str,
                         seeds,
                         sources,

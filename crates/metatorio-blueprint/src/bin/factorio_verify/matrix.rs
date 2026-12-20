@@ -68,7 +68,58 @@ pub(super) struct Topology {
     min_output_belts: usize,
 }
 
+// Fixed variants bypass the auto-planner's environmental filter. Find
+// a matching lab pad without changing the set of recipes under test.
+#[derive(Debug, PartialEq)]
+pub(super) enum LabSite {
+    Planet(String),
+    Surface(String),
+}
+
+fn lab_site(store: &PrototypeStore, recipe: &str, machine: &str) -> Option<LabSite> {
+    use metatorio_core::planet::{surface_condition_satisfied, surface_properties_of};
+    use metatorio_data::{EntityComponent, RecipeComponent, store::PrototypeGroup};
+
+    let recipe = store
+        .get(PrototypeGroup::Recipe, recipe)?
+        .component::<RecipeComponent>()?;
+    let machine = store.entity(machine)?.component::<EntityComponent>()?;
+    let accepts = |properties: &BTreeMap<String, f64>| {
+        surface_condition_satisfied(store, &recipe.surface_conditions, properties)
+            && surface_condition_satisfied(store, &machine.surface_conditions, properties)
+    };
+    // Some mods define no planets. In that case an ordinary lab still
+    // has the surface-property defaults.
+    let default = surface_properties_of(store, Some("nauvis"), None).unwrap_or_default();
+    if accepts(&default) {
+        return Some(LabSite::Planet("nauvis".into()));
+    }
+    for group in [PrototypeGroup::Planet, PrototypeGroup::Surface] {
+        let name = store
+            .group(group)
+            .map(|r| &r.name)
+            .filter(|name| {
+                let props = if group == PrototypeGroup::Planet {
+                    surface_properties_of(store, Some(name), None)
+                } else {
+                    surface_properties_of(store, None, Some(name))
+                };
+                props.as_ref().is_some_and(accepts)
+            })
+            .min();
+        if let Some(name) = name {
+            return Some(if group == PrototypeGroup::Planet {
+                LabSite::Planet(name.to_string())
+            } else {
+                LabSite::Surface(name.to_string())
+            });
+        }
+    }
+    None
+}
+
 pub(super) struct Case {
+    pub site: Option<LabSite>,
     slug: String,
     inputs: BTreeMap<String, f64>,
     fluids: Vec<(String, i32, f64)>,
@@ -105,8 +156,19 @@ impl Case {
         }
     }
 
+    pub fn surface(&self) -> Option<&str> {
+        match &self.site {
+            Some(LabSite::Surface(name)) => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn config(&self) -> ScenarioConfig<'_> {
         let mut cfg = ScenarioConfig::default_nauvis(&self.slug, &self.recipe);
+        if let Some(LabSite::Planet(name) | LabSite::Surface(name)) = &self.site {
+            cfg.planet = name;
+        }
+        cfg.plan_without_planet = self.surface().is_some();
         cfg.fixed_recipes.push((&self.recipe, &self.machine));
         cfg.targets.push((&self.product, self.target));
         cfg.external_items = self.inputs.keys().map(String::as_str).collect();
@@ -307,6 +369,7 @@ impl Matrix {
                     })
                     .collect();
                 cases.push(Case {
+                    site: lab_site(store, name, &variant.machine),
                     slug,
                     machine: variant.machine.clone(),
                     product: product.to_owned(),
@@ -360,6 +423,17 @@ mod tests {
         let store = PrototypeStore::load(&dump).unwrap();
         let cases = spec.cases(&dump, &store).unwrap();
         assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].config().planet, "nauvis");
+        let site = |r| lab_site(&store, r, "assembling-machine-3");
+        assert_eq!(site("biochamber"), Some(LabSite::Planet("gleba".into())));
+        assert_eq!(
+            site("electromagnetic-plant"),
+            Some(LabSite::Planet("fulgora".into()))
+        );
+        assert_eq!(
+            site("space-science-pack"),
+            Some(LabSite::Surface("space-platform".into()))
+        );
         assert_eq!(cases[0].config().external_items, ["iron-plate"]);
         assert_eq!(
             cases[0].config().fixed_recipes,
@@ -390,6 +464,59 @@ mod tests {
         recipe["results"][0]["probability"] = json!(1.);
         recipe["ingredients"][0] = json!({"name":"y","type":"item"});
         assert!(!eligible(&recipe, false));
+    }
+
+    #[test]
+    fn fixed_variants_supply_utilities_and_empty_a_short_hatching_input() {
+        let dump =
+            super::super::environment::read_json(Path::new(super::super::DEFAULT_DUMP)).unwrap();
+        let store = PrototypeStore::load(&dump).unwrap();
+        let ports = super::super::FluidPortRegistry::from_raw_dump(&dump);
+        let catalog = LogisticsCatalog::from_store(&store, &ports, None);
+        for (recipe, location) in [
+            ("cryogenic-plant", "aquilo"),
+            ("biolab", "nauvis"),
+            ("space-science-pack", "space-platform"),
+        ] {
+            let spec: Matrix = serde_json::from_value(json!({
+                "recipe_prefix": recipe, "belt": "express-transport-belt", "pole": "medium-electric-pole",
+                "inserter": "fast-inserter",
+                "variants": [{"id":"fixed","machine":"assembling-machine-3","load":1.}]
+            })).unwrap();
+            let mut fixed = vec![];
+            let cases = spec.scenarios(&dump, &store, &mut fixed).unwrap();
+            let cfg = cases.iter().find(|case| case.name == recipe).unwrap();
+            assert_eq!(cfg.planet, location);
+            let mut rt = super::super::Runtime::from_document(super::super::build_doc(cfg));
+            rt.install_context("demo".into(), store.clone());
+            let solve = super::super::solve_case(&mut rt, cfg).unwrap();
+            let project = &rt.state.document.projects[0];
+            let factory = &project.factories[0];
+            let mut game = metatorio_runtime::solve::make_game_state(&store, project);
+            metatorio_runtime::solve::apply_environment_to_game_state(
+                &store,
+                &mut game,
+                factory.settings.planet.as_deref(),
+                factory.settings.surface.as_deref(),
+            );
+            let bp = super::super::build_factory_blueprint(
+                factory,
+                &solve.status,
+                &store,
+                &ports,
+                &game,
+                &spec.logistics(&catalog).unwrap(),
+            )
+            .unwrap();
+            assert!(bp.verification.passed);
+            if recipe == "biolab" {
+                let meters = &bp.layout_report.metered_inputs;
+                assert_eq!(meters.len(), 1);
+                assert_eq!(meters[0].item, "biter-egg");
+                assert!(meters[0].terminal);
+                assert_eq!(meters[0].limit, 1);
+            }
+        }
     }
 
     #[test]

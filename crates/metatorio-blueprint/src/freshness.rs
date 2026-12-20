@@ -362,6 +362,7 @@ pub(crate) fn limit_inputs(
     let mut unprotected: BTreeSet<_> = std::mem::take(&mut report.unmetered_inputs)
         .into_iter()
         .collect();
+    let first_inlet = meters.len();
     let mut add = |key: &str, gate, reader, limit: f64| {
         let (Some(&i), Some(&j)) = (by_tile.get(&gate), by_tile.get(&reader)) else {
             return false;
@@ -424,12 +425,27 @@ pub(crate) fn limit_inputs(
             unprotected.insert(key.to_owned());
         }
     }
+    let end_inlet = meters.len();
     // An inserter can keep choosing fresh arrivals while the leading
     // stack at a dead end ages indefinitely. Clear the pickup completely
     // before the next pulse, including on single-machine and split lines.
     for (item, gate, reader) in
         crate::topology::pickup_tips(bp, plan, report, ports, options, &perishable)
     {
+        // On a two- or three-tile feed the entrance meter occupies
+        // the pickup gate itself. Its whole-line budget can exceed the
+        // length of the entire lane. Move that gate to the penultimate
+        // tile and read the pickup only. A queue behind the gate moves
+        // in FIFO order; a stack on the pickup can be skipped forever.
+        if let Some(inlet) = meters[first_inlet..end_inlet].iter_mut().find(|m| {
+            m.item == item && (m.readers == [gate] || (m.gate == gate && m.readers == [reader]))
+        }) {
+            inlet.gate = gate;
+            inlet.readers = vec![reader];
+            inlet.terminal = true;
+            inlet.limit = 1;
+            continue;
+        }
         if meters.iter().any(|m| {
             [gate, reader]
                 .into_iter()

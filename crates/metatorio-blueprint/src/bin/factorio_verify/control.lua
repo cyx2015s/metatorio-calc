@@ -445,7 +445,11 @@ local function init_all()
     surf.always_day = true
 
     local planet = not case.se_orbit and game.planets and game.planets[case.planet]
-    if planet and planet.prototype and planet.prototype.surface_properties then
+    if case.lab_properties then
+      -- Fixed variants may require a named surface (e.g. zero gravity)
+      -- even when no planet supports the recipe. Keep the test flooring.
+      for prop, val in pairs(case.lab_properties) do surf.set_property(prop, val) end
+    elseif planet and planet.prototype and planet.prototype.surface_properties then
       for prop, val in pairs(planet.prototype.surface_properties) do
         pcall(function() surf.set_property(prop, val) end)
       end
