@@ -27,6 +27,7 @@ pub(super) fn arms<'a>(
     let choice = |name: &'a str| -> Option<(&'a str, i32)> {
         if parts.ports.inserter_reach(name) != Some(1)
             || output
+                && !hand.is_some_and(|n| n < o.belt_stack_size)
                 && parts.ports.arm_delivery_stack(name, o.tech_bonuses, hand) < o.belt_stack_size
         {
             return None;

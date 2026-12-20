@@ -3785,3 +3785,125 @@ fn quality_discharge_distinguishes_normal_from_any_quality() {
         assert!(!v.passed, "{prefix} a wildcard accepts other grades");
     }
 }
+
+#[test]
+fn stacked_collectors_share_full_hands_without_changing_signal_ownership() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "sort-bulk",
+        "stacked-bulk",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    let l = &bp.layout_report;
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &options).is_minimal());
+    assert!(l.area() < 30_000, "{:?}", l.bounding_box);
+    let hands: Vec<_> = bp
+        .blueprint
+        .entities
+        .iter()
+        .filter(|e| {
+            e.control_behavior
+                .as_ref()
+                .is_some_and(|c| c["circuit_set_filters"] == true)
+        })
+        .collect();
+    assert_eq!(hands.len(), l.total_machines);
+    assert!(
+        hands
+            .iter()
+            .all(|h| h.use_filters == Some(true) && h.override_stack_size == Some(16))
+    );
+    let hand = hands[0].entity_number;
+    let selector = bp
+        .blueprint
+        .wires
+        .iter()
+        .find(|w| w[0] == hand && w[1] == 2)
+        .unwrap()[2];
+    let mut cut = bp.blueprint.clone();
+    cut.wires.retain(|w| w[0] != hand || w[1] != 1);
+    let mut mixed = bp.blueprint.clone();
+    let control = mixed
+        .entities
+        .iter_mut()
+        .find(|e| e.entity_number == selector)
+        .unwrap()
+        .control_behavior
+        .as_mut()
+        .unwrap();
+    let owned = control["sections"]["sections"][0]["filters"]
+        .as_array_mut()
+        .unwrap();
+    assert!(owned.iter().filter(|f| f["count"] == -15).count() > 1);
+    owned.pop();
+    for broken in [cut, mixed] {
+        let check =
+            metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, l, store, ports);
+        assert!(!check.passed && !check.item_transport_errors.is_empty());
+    }
+}
+
+#[test]
+fn strict_recovery_keeps_real_closed_receivers_and_no_surplus_outlet() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials(
+        "sort-closed",
+        "pink10k-4",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+    );
+    let l = &bp.layout_report;
+    assert!(bp.plan.overflow_items.is_empty() && bp.plan.overflow_fluids.is_empty());
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &options).is_minimal());
+    assert_eq!(l.item_ports.len(), 8);
+    assert_eq!(l.item_ports.iter().filter(|p| p.output).count(), 1);
+    assert!(
+        l.item_ports
+            .iter()
+            .all(|p| !p.relief() && (!p.output || p.resource == "electromagnetic-science-pack"))
+    );
+    assert!(!l.recovery_loops.is_empty());
+    assert_eq!(
+        l.total_machines,
+        bp.plan
+            .branches
+            .iter()
+            .map(|b| b.machine_count)
+            .sum::<usize>()
+            + 2 * l.recovery_loops.len()
+    );
+    let q = &l.recovery_loops[0];
+    let reject = |b: &metatorio_blueprint::schema::Blueprint,
+                  layout: &metatorio_blueprint::LayoutReport| {
+        let v = metatorio_blueprint::verify_generated(b, &options, &bp.plan, layout, store, ports);
+        assert!(!v.passed);
+    };
+    let mut cut = bp.blueprint.clone();
+    cut.wires.retain(|w| w[0] != q.feed && w[2] != q.feed);
+    reject(&cut, l);
+    let mut wrong = bp.blueprint.clone();
+    wrong
+        .entities
+        .iter_mut()
+        .find(|z| z.entity_number == q.units[0])
+        .unwrap()
+        .direction = Some(0);
+    reject(&wrong, l);
+    let mut wrong = l.clone();
+    wrong.recovery_loops[0].item = bp.plan.target_outputs[0].0.clone();
+    reject(&bp.blueprint, &wrong);
+    let mut early = bp.blueprint.clone();
+    early
+        .entities
+        .iter_mut()
+        .find(|z| z.entity_number == q.feed)
+        .unwrap()
+        .control_behavior = None;
+    reject(&early, l);
+    let mut reversed = bp.blueprint.clone();
+    for e in &mut reversed.entities {
+        if e.name.ends_with("splitter") && e.filter.is_none() {
+            e.output_priority = None;
+        }
+    }
+    reject(&reversed, l);
+}

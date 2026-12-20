@@ -210,6 +210,51 @@ pub(crate) fn output_buffer(
         .min(i32::MAX as u32)
 }
 
+/// Locate the first wired tile on a straight run out of a merger. A
+/// tunnel can start directly under the splitter's output. Follow its
+/// actual partner, never a surface crossing over the buried lane.
+pub(crate) fn supplement_reader(
+    grid: &super::GridBuilder,
+    options: &LayoutOptions,
+    merger: crate::topology::Tile,
+    rate: f64,
+    reserve: u32,
+) -> Option<(u32, u32, u32)> {
+    use crate::belt_routing::BeltPort;
+    use crate::schema::Direction::East;
+    use crate::topology::{step, underground_partner};
+    let spec = options.effective_belt_spec();
+    let at = |(x, y)| grid.entity_at(x, y);
+    let gate = at(step(merger, East, -1))?;
+    if gate.name != spec.belt_name || dir(gate) != East {
+        return None;
+    }
+    let start = step(merger, East, 1);
+    let mut pos = start;
+    let reader = loop {
+        if f64::from(pos.0 - merger.0 + 1) > BELT_WIRE_REACH {
+            return None;
+        }
+        let e = at(pos)?;
+        match BeltPort::from_entity(e, &spec)? {
+            BeltPort::UndergroundInput if dir(e) == East => {
+                let exit = underground_partner(e, pos, spec.max_underground_span(), at)?;
+                pos = (exit.position.x.floor() as i32 + 1, pos.1);
+            }
+            _ if e.name == spec.belt_name && dir(e) == East => break e,
+            _ => return None,
+        }
+    };
+    // A delivery may traverse hundreds of tiles before the first
+    // pickup. Keep the in-flight stock separate from the pickup tail.
+    let span = delivery_span(grid, &spec, start);
+    let travel = travel_seconds(span, &spec, options);
+    let limit = reserve
+        .saturating_add((rate * travel.max(2.)).ceil() as u32)
+        .min(i32::MAX as u32);
+    Some((gate.entity_number, reader.entity_number, limit))
+}
+
 fn travel_seconds(length: u32, spec: &crate::BeltSpec, options: &LayoutOptions) -> f64 {
     f64::from(length) * 8. * f64::from(options.belt_stack_size.max(1)) / spec.items_per_sec
 }
@@ -283,7 +328,20 @@ pub(crate) fn limit_inputs(
             .then_some(key.as_str())
         })
         .collect();
-    if items.is_empty() && report.metered_inputs.is_empty() {
+    let perishable: BTreeSet<_> = plan
+        .external_items
+        .iter()
+        .filter_map(|(k, r)| {
+            (*r > 0.
+                && ports.spoil_ticks(k).is_some()
+                && !plan
+                    .branches
+                    .iter()
+                    .any(|b| b.item_outputs.iter().any(|(item, _)| item == k)))
+            .then_some(k.as_str())
+        })
+        .collect();
+    if perishable.is_empty() && report.metered_inputs.is_empty() {
         return;
     }
     let spec = options.effective_belt_spec();
@@ -330,7 +388,7 @@ pub(crate) fn limit_inputs(
     };
     for lane in &report.item_ports {
         let key = lane.resource.as_str();
-        if !items.contains(key) || lane.output {
+        if !perishable.contains(key) || lane.output {
             continue;
         }
         // Free routes report a terminal tile, not a centreline down
@@ -353,11 +411,41 @@ pub(crate) fn limit_inputs(
         // demand accommodates short lanes and batch crafting.
         let seconds = travel_seconds(length as u32, &spec, options);
         let travel = (2. * seconds).max(30.) * lane.rate + 2.;
-        let limit = travel.max(allowance(key, lane.rate, 30. * lane.rate + 1.));
+        // A whole-line reader also sees the stacks queued at the gate.
+        // Leave enough credit for both inlet tiles to start moving.
+        let limit = travel
+            .max(allowance(key, lane.rate, 30. * lane.rate + 1.))
+            .max(16. * f64::from(options.belt_stack_size.max(1)) + 1.);
         let (dx, dy) = lane.travel().delta();
-        if !add(key, (lane.x, lane.y), (lane.x + dx, lane.y + dy), limit) {
+        // Products with no solid spoil result (e.g. hatching eggs)
+        // require a working regulator at every entry. For other ageing
+        // imports use a free straight segment when one exists.
+        if !add(key, (lane.x, lane.y), (lane.x + dx, lane.y + dy), limit) && items.contains(key) {
             unprotected.insert(key.to_owned());
         }
+    }
+    // An inserter can keep choosing fresh arrivals while the leading
+    // stack at a dead end ages indefinitely. Clear the pickup completely
+    // before the next pulse, including on single-machine and split lines.
+    for (item, gate, reader) in
+        crate::topology::pickup_tips(bp, plan, report, ports, options, &perishable)
+    {
+        if meters.iter().any(|m| {
+            [gate, reader]
+                .into_iter()
+                .any(|id| m.gate == id || m.readers.contains(&id))
+        }) {
+            continue;
+        }
+        meters.push(MeteredFeed {
+            item,
+            terminal: true,
+            gate,
+            readers: vec![reader],
+            limit: 1,
+            output_arm: None,
+            outlet: None,
+        });
     }
     for mut meter in meters {
         let Some(&i) = indices.get(&meter.gate) else {
@@ -536,6 +624,40 @@ mod tests {
             .unwrap();
         assert_eq!(delivery_span(&g, &s, (6, 2)), 1);
         assert_eq!(output_buffer(&g, &o, (0, 0), 2., 120), 60);
+    }
+
+    #[test]
+    fn supplemental_input_reads_past_a_tunnel_and_reserves_material_in_flight() {
+        use crate::schema::Direction::*;
+        let options = LayoutOptions::default();
+        let spec = options.effective_belt_spec();
+        let mut g = crate::layout::GridBuilder::new();
+        let gate = g.place_belt_spec(&spec, 0, 0, East).unwrap();
+        g.place_rect(&spec.splitter_name, 1, 0, 1, 2, Some(East), |_| {})
+            .unwrap();
+        g.place_underground_spec(&spec, 2, 0, East, "input")
+            .unwrap();
+        g.place_belt_spec(&spec, 3, 0, South).unwrap();
+        g.place_underground_spec(&spec, 4, 0, East, "output")
+            .unwrap();
+        let read = |g: &crate::layout::GridBuilder| supplement_reader(g, &options, (1, 0), 1., 20);
+        assert_eq!(read(&g), None);
+        let regular = g.place_belt_spec(&spec, 5, 0, East).unwrap();
+        for x in 6..202 {
+            g.place_belt_spec(&spec, x, 0, East).unwrap();
+        }
+        let expected = travel_seconds(200, &spec, &options).ceil() as u32;
+        assert_eq!(read(&g), Some((gate, regular, 20 + expected)));
+        let mut far = crate::layout::GridBuilder::new();
+        far.place_belt_spec(&spec, 0, 0, East).unwrap();
+        for i in [2, 5, 8] {
+            far.place_underground_spec(&spec, i, 0, East, "input")
+                .unwrap();
+            far.place_underground_spec(&spec, i + 2, 0, East, "output")
+                .unwrap();
+        }
+        far.place_belt_spec(&spec, 11, 0, East).unwrap();
+        assert_eq!(read(&far), None);
     }
 
     #[test]

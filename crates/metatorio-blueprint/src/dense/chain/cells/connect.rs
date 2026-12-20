@@ -3,7 +3,19 @@
 //! outlet needs two opposed side loads only at the outside edge.
 use super::*;
 
+/// Switch on perimeter routing only for material collectors. Simple
+/// production chains keep their existing north/east terminal strategy.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Routing {
+    pub collectors: bool,
+    pub circulate: bool,
+    pub clearance: i32,
+    pub straight: bool,
+}
+
 struct Space {
+    routing: Routing,
+    scars: Vec<Point>,
     shape: Point,
     taken: Vec<bool>,
     keep: Vec<Point>,
@@ -37,6 +49,203 @@ fn center(ps: &[End]) -> Point {
         ps.iter().map(|p| p.p.0).sum::<i32>() / n,
         ps.iter().map(|p| p.p.1).sum::<i32>() / n,
     )
+}
+
+// Emergency sinks for unplanned bursts. Neither a factory outlet nor
+// a share of the nominal flow. Use the solved machine and a real
+// two-furnace loop so the transient stock cannot accumulate forever.
+fn dispose(
+    a: &mut Assembly,
+    links: &mut Links,
+    s: &BeltSpec,
+    space: &mut Space,
+    parts: &Parts<'_>,
+    b: &BranchSpec,
+    k: &str,
+    target: Point,
+) -> Result<End> {
+    let ports = parts.ports;
+    let (w, h) = b.footprint;
+    let arm = ports.cleanup_arm(1).ok_or("缺少回流机械臂")?;
+    let bin = ports.buffer(16).ok_or("缺少中转箱")?;
+    if h != 2
+        || ports.direct_drop_tile(&b.machine, (w as f64 * 0.5, 1.), East) != Some((w, 0))
+        || ports.direct_drop_tile(&b.machine, (1. + w as f64 * 0.5, 3.), West) != Some((0, 3))
+    {
+        return Err(format!("{} 不支持换向中转", b.machine));
+    }
+    let width = w + 1;
+    let mut best = None;
+    for y in 4..space.shape.1 - 5 {
+        for x in 4..space.shape.0 - width - 2 {
+            let cost = dist((x - 1, y - 2), target);
+            if best.is_some_and(|(v, _, _)| v <= cost) {
+                continue;
+            }
+            if (x - 3..x + width + 1).all(|tx| (y - 3..y + 5).all(|ty| space.free((tx, ty)))) {
+                best = Some((cost, x, y));
+            }
+        }
+    }
+    let (_, x, y) = best.ok_or("回流端没有位置")?;
+    for tx in x - 2..=x + width {
+        for ty in y - 2..y + 4 {
+            space.mark((tx, ty))?;
+        }
+    }
+    space.keep.push((x + width, y - 2));
+    run(&mut a.grid, s, (x, y - 2), x + width - 1, East)?;
+    let start = a.machines.len();
+    machine(a, b, parts, x, y, East)?;
+    machine(a, b, parts, x + 1, y + 2, West)?;
+    let mut bins = [0; 2];
+    let mut hands = [0; 2];
+    for (j, (tx, ty, dir)) in [(x + w, y, North), (x, y + 3, South)]
+        .into_iter()
+        .enumerate()
+    {
+        bins[j] = a
+            .grid
+            .place_rect(bin, tx, ty, 1, 1, None, |_| {})
+            .map_err(|e| e.to_string())?;
+        hands[j] = a
+            .grid
+            .place_rect(arm, tx, ty - dir.delta().1, 1, 1, Some(dir), |_| {})
+            .map_err(|e| e.to_string())?;
+    }
+    let feed = a
+        .grid
+        .place_rect(arm, x + w, y - 1, 1, 1, Some(North), |e| {
+            e.control_behavior = Some(crate::layout::sorting::stock_limit(32))
+        })
+        .map_err(|e| e.to_string())?;
+    for chest in bins {
+        links.wires.push([feed, 1, chest, 1]);
+    }
+    a.report.recovery_loops.push(crate::layout::RecoveryLoop {
+        item: k.into(),
+        feed,
+        bins,
+        hands,
+        units: [a.machines[start].0, a.machines[start + 1].0],
+    });
+    Ok(End {
+        p: (x - 1, y - 2),
+        dir: East,
+    })
+}
+
+// A multi-face field may export far more co-products than the final
+// demand. Terminate each net on the closest available edge. A paired
+// export owns the two orthogonal side loads leading to its last tile.
+fn perimeter(
+    g: &Graph,
+    a: &mut Assembly,
+    s: &BeltSpec,
+    space: &mut Space,
+    src: &mut [Vec<End>],
+    dst: &mut [Vec<(End, usize)>],
+    links: &mut Links,
+    parts: &Parts<'_>,
+) -> Result<()> {
+    let (width, height) = space.shape;
+    let edge = |space: &Space, c: Point, r: i32, secondary: Option<Point>| {
+        let mut best = None;
+        for (side, len) in [
+            (East, height),
+            (North, width),
+            (South, width),
+            (West, height),
+        ] {
+            let normal = if matches!(side, East | West) {
+                South
+            } else {
+                East
+            };
+            for u in 3..len - 3 {
+                let p = match side {
+                    East => (width - 1, u),
+                    West => (0, u),
+                    South => (u, height - 1),
+                    North => (u, 0),
+                };
+                if !(-r..=r)
+                    .all(|j| (0..4).all(|k| space.free(advance(advance(p, normal, j), side, -k))))
+                {
+                    continue;
+                }
+                let cost = dist(c, p) + dist(secondary.unwrap_or(c), p);
+                if best.is_none_or(|(v, _, _, _)| cost < v) {
+                    best = Some((cost, p, side, normal));
+                }
+            }
+        }
+        best.ok_or_else(|| "分拣缺少物料边界".to_owned())
+    };
+    for (k, n) in g.nets.iter().enumerate() {
+        if n.imports > 0. {
+            let c = center(&dst[k].iter().map(|a| a.0).collect::<Vec<_>>());
+            let (_, p, side, _) = edge(space, c, 0, None)?;
+            let next = advance(p, side, -1);
+            space.mark(p)?;
+            space.mark(next)?;
+            let d = side.opposite();
+            belt(&mut a.grid, s, p.0, p.1, d)?;
+            a.connector(&n.item, n.imports, false, p, d);
+            src[k].push(End { p: next, dir: d });
+        }
+        if let Some(index) = n.standby {
+            let model = g
+                .cells
+                .iter()
+                .flat_map(|cell| cell.sources.iter().zip(&cell.a.plan.branches))
+                .find_map(|(&source, b)| (source == index).then_some(b))
+                .ok_or("回流缺少已校验的生产机器")?;
+            let c = center(&dst[k].iter().map(|v| v.0).collect::<Vec<_>>());
+            let end = dispose(a, links, s, space, parts, model, &n.item, c)?;
+            dst[k].push((end, usize::MAX));
+            continue;
+        }
+        let Some(mut amount) = n.exports else {
+            continue;
+        };
+        if n.pair.is_some_and(|j| j < k) {
+            continue;
+        }
+        let c = center(&src[k]);
+        let (_, p, d, normal) = edge(
+            space,
+            c,
+            i32::from(n.pair.is_some()),
+            n.pair.map(|j| center(&src[j])),
+        )?;
+        let joint = advance(p, d, -1);
+        space.mark(p)?;
+        space.mark(joint)?;
+        belt(&mut a.grid, s, p.0, p.1, d)?;
+        if let Some(j) = n.pair {
+            let c2 = center(&src[j]);
+            let mut ns = [k, j];
+            let pa = advance(joint, normal, -1);
+            let pb = advance(joint, normal, 1);
+            if dist(pa, c) + dist(pb, c2) > dist(pb, c) + dist(pa, c2) {
+                ns.reverse();
+            }
+            amount += g.nets[j].exports.ok_or("缺少另一侧产物")?;
+            belt(&mut a.grid, s, joint.0, joint.1, d)?;
+            for (index, q, side) in [(ns[0], pa, normal), (ns[1], pb, normal.opposite())] {
+                let last = advance(q, d, -1);
+                space.mark(q)?;
+                space.mark(last)?;
+                belt(&mut a.grid, s, q.0, q.1, side)?;
+                dst[index].push((End { p: last, dir: d }, usize::MAX));
+            }
+        } else {
+            dst[k].push((End { p: joint, dir: d }, usize::MAX));
+        }
+        a.connector(&n.item, amount, true, p, d);
+    }
+    Ok(())
 }
 
 fn terminals(
@@ -192,6 +401,13 @@ fn tap(
     Ok(None)
 }
 
+fn junction_distance(start: End, end: End, directed: bool) -> i32 {
+    if !directed {
+        return dist(start.p, end.p);
+    }
+    dist(advance(start.p, start.dir, 1), advance(end.p, end.dir, -1)) + 2
+}
+
 fn junction(
     a: &mut Assembly,
     s: &BeltSpec,
@@ -201,6 +417,9 @@ fn junction(
 ) -> Result<[End; 3]> {
     // The first two ends form the main path. The third is the extra
     // inlet for a merge or the second outlet for a fork.
+    let directed = space.routing.collectors;
+    let room = space.routing.clearance;
+    let straight = space.routing.straight;
     let (cx, cy) = points[2].p;
     let mut best = None;
     let mut cost = i32::MAX;
@@ -236,9 +455,62 @@ fn junction(
                         if positions.iter().chain(&clear).any(|&p| !space.free(p)) {
                             continue;
                         }
-                        let value = dist(positions[0], points[0].p)
-                            + dist(positions[1], points[1].p)
-                            + 2 * dist(positions[2], points[2].p);
+                        if straight
+                            && [
+                                advance(p, dir, -3),
+                                advance(p, dir, 3),
+                                advance(q, dir, 3 * sign),
+                            ]
+                            .iter()
+                            .any(|&p| !space.free(p))
+                        {
+                            continue;
+                        }
+                        let side = End {
+                            p: positions[2],
+                            dir,
+                        };
+                        let value = junction_distance(
+                            points[0],
+                            End {
+                                p: positions[0],
+                                dir,
+                            },
+                            directed,
+                        ) + dist(positions[1], points[1].p)
+                            + 2 * if merge {
+                                junction_distance(points[2], side, directed)
+                            } else {
+                                junction_distance(side, points[2], directed)
+                            };
+                        let value = if room > 0 {
+                            let mut extra = 0;
+                            for (pos, n) in
+                                [(positions[0], -1), (positions[1], 1), (positions[2], sign)]
+                            {
+                                let escape = advance(pos, dir, n);
+                                if !space.free(advance(escape, dir, n)) {
+                                    extra += 2;
+                                }
+                                for j in [-1, 1] {
+                                    if !space.free(advance(escape, normal, j)) {
+                                        extra += 1;
+                                    }
+                                }
+                            }
+                            value + room * extra
+                        } else {
+                            value
+                        };
+                        let value = value
+                            + space
+                                .scars
+                                .iter()
+                                .map(|&point| {
+                                    let distance = dist(p, point).min(dist(q, point));
+                                    4 * (5 - distance).max(0)
+                                })
+                                .sum::<i32>();
                         if value < cost {
                             cost = value;
                             best = Some((p, q, dir, positions, clear));
@@ -259,6 +531,15 @@ fn junction(
     space.mark(unused)?;
     for t in &clear[2..] {
         space.mark(*t)?;
+    }
+    if straight {
+        for z in [
+            advance(p, dir, -3),
+            advance(p, dir, 3),
+            advance(q, dir, if merge { -3 } else { 3 }),
+        ] {
+            space.mark(z)?;
+        }
     }
     let left = match dir {
         East => p.1 < q.1,
@@ -282,6 +563,58 @@ fn junction(
     Ok(positions.map(|p| End { p, dir }))
 }
 
+fn prefer_other(a: &mut Assembly, tail: End) -> Result<()> {
+    let (x, y) = advance(tail.p, tail.dir, -1);
+    let split = a.grid.entity_at(x, y).ok_or("缺少泄压口的分流器")?;
+    let id = split.entity_number;
+    let left = match tail.dir {
+        East => y < split.position.y.floor() as i32,
+        West => y == split.position.y.floor() as i32,
+        North => x < split.position.x.floor() as i32,
+        South => x == split.position.x.floor() as i32,
+    };
+    a.grid.entities[id as usize - 1].output_priority =
+        Some(if left { "right" } else { "left" }.into());
+    Ok(())
+}
+fn reduce(
+    a: &mut Assembly,
+    s: &BeltSpec,
+    space: &mut Space,
+    wires: &mut Vec<Wire>,
+    inputs: &mut Vec<End>,
+    goal: Point,
+) -> Result<End> {
+    while inputs.len() > 1 {
+        let last = inputs
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, p)| dist(p.p, goal))
+            .unwrap()
+            .0;
+        let head = inputs.swap_remove(last);
+        let parent = inputs
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, p)| dist(p.p, head.p))
+            .unwrap()
+            .0;
+        let input = inputs.swap_remove(parent);
+        let [main, tail, side] =
+            junction(a, s, space, [head, End { p: goal, dir: East }, input], true)?;
+        wires.push(Wire {
+            from: head,
+            to: main,
+        });
+        wires.push(Wire {
+            from: input,
+            to: side,
+        });
+        inputs.push(tail);
+    }
+    Ok(inputs[0])
+}
+
 pub(super) fn make(
     g: &Graph,
     a: &mut Assembly,
@@ -289,8 +622,13 @@ pub(super) fn make(
     s: &BeltSpec,
     poses: &[Pose],
     size: Point,
+    parts: &Parts<'_>,
+    scars: &[Point],
+    routing: Routing,
 ) -> Result<(Vec<Wire>, Vec<Point>)> {
     let mut space = Space {
+        routing,
+        scars: scars.to_vec(),
         shape: size,
         taken: vec![false; (size.0 * size.1) as usize],
         keep: vec![],
@@ -300,6 +638,7 @@ pub(super) fn make(
     }
     let mut src = vec![Vec::new(); g.nets.len()];
     let mut dst = vec![Vec::new(); g.nets.len()];
+    let mut pooled = BTreeSet::new();
     let mut allowed = BTreeSet::new();
     let mut first = 0;
     for (c, p) in g.cells.iter().zip(poses) {
@@ -310,7 +649,15 @@ pub(super) fn make(
                 allowed.insert(end.p);
                 src[pin.net].push(end);
             } else {
-                dst[pin.net].push((end, first + pin.branch));
+                let id = first + pin.branch;
+                if a.plan.branches[id]
+                    .item_inputs
+                    .iter()
+                    .any(|(item, rate)| item == &g.nets[pin.net].item && pin.rate > (*rate + EPS))
+                {
+                    pooled.insert((pin.net, id));
+                }
+                dst[pin.net].push((end, id));
             }
         }
         first += c.sources.len();
@@ -333,7 +680,30 @@ pub(super) fn make(
             space.rim(point);
         }
     }
-    terminals(g, a, s, &mut space, &mut src, &mut dst)?;
+    if routing.collectors {
+        pipes::reserve_ports(&a.grid, &a.plan, &a.report, parts.ports, |p| {
+            if space.free(p) {
+                let _ = space.mark(p);
+            }
+        });
+    }
+    if routing.collectors {
+        perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?;
+        // Leave two tiles of escape room at each source. These
+        // reservations only constrain new junctions, not the router.
+        let len = 2;
+        for p in src.iter().flatten() {
+            for step in 1..=len {
+                let q = advance(p.p, p.dir, step);
+                if space.free(q) {
+                    space.mark(q)?;
+                }
+            }
+        }
+    }
+    if !routing.collectors {
+        terminals(g, a, s, &mut space, &mut src, &mut dst)?;
+    }
     let mut wires = vec![];
     let mut pending = vec![];
     let mut order: Vec<_> = g.nets.iter().enumerate().collect();
@@ -342,6 +712,46 @@ pub(super) fn make(
             .unwrap_or(f64::INFINITY)
             .total_cmp(&b.first_pick.unwrap_or(f64::INFINITY))
     });
+    // For parallel material cuts, surplus crosses to the next one
+    // after local demand. Only the last channel can reach the drain.
+    // Walk adjacent channels only. Two repeated fields can contain
+    // the same keys but their solids are deliberately independent.
+    let mut next_channel = vec![None; g.nets.len()];
+    if routing.collectors {
+        for (i, n) in g.nets.iter().enumerate() {
+            if n.has_tail() || n.sources.is_empty() || n.sinks.is_empty() {
+                continue;
+            }
+            let transit = routing.circulate
+                && n.imports <= EPS
+                && g.nets.get(i + 1).is_some_and(|q| q.item == n.item)
+                && (n.sources.iter().any(|&j| {
+                    g.cells[j]
+                        .a
+                        .plan
+                        .branches
+                        .iter()
+                        .any(|b| b.is_direct_drop && b.item_outputs.len() > 1)
+                }));
+            if !transit
+                && !g.nets[i + 1..]
+                    .iter()
+                    .take_while(|q| q.item == n.item)
+                    .any(Net::has_tail)
+            {
+                continue;
+            }
+            next_channel[i] = Some(i + 1);
+        }
+        order.sort_by_key(|(i, _)| {
+            std::cmp::Reverse(
+                g.nets[*i..]
+                    .iter()
+                    .take_while(|q| q.item == g.nets[*i].item)
+                    .count(),
+            )
+        });
+    }
     for (i, n) in order {
         if src[i].is_empty() || dst[i].is_empty() {
             return Err(format!("{} 的供需端不完整", n.item));
@@ -350,8 +760,13 @@ pub(super) fn make(
         let destinations = &mut dst[i];
         let goal = center(&destinations.iter().map(|p| p.0).collect::<Vec<_>>());
         incoming.sort_by_key(|e| -dist(e.p, goal));
-        let mut head = incoming[0];
-        for &input in &incoming[1..] {
+        let mut head = if routing.collectors {
+            reduce(a, s, &mut space, &mut wires, incoming, goal)?
+        } else {
+            incoming[0]
+        };
+        for j in 1..incoming.len() {
+            let input = incoming[j];
             let [main, tail, side] = junction(
                 a,
                 s,
@@ -369,11 +784,28 @@ pub(super) fn make(
             });
             head = tail;
         }
+        let rank = |id: usize| -> i64 {
+            if id == usize::MAX {
+                return i64::MAX;
+            }
+            let b = &a.plan.branches[id];
+            let flow = b
+                .item_inputs
+                .iter()
+                .find(|t| t.0 == n.item)
+                .map_or(0., |t| t.1);
+            let rate = (flow * 1e4).round() as i64;
+            if routing.circulate && sorting::return_rate(b).is_some() {
+                return i64::MAX / 2 + rate;
+            }
+            if routing.collectors { rate } else { 0 }
+        };
+        let ranks: BTreeMap<_, _> = destinations.iter().map(|&(_, id)| (id, rank(id))).collect();
         while destinations.len() > 1 {
             let j = destinations
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (e, id))| (*id == usize::MAX, dist(e.p, head.p)))
+                .min_by_key(|(_, (e, id))| (ranks[id], dist(e.p, head.p)))
                 .unwrap()
                 .0;
             let (p, id) = destinations.remove(j);
@@ -390,11 +822,62 @@ pub(super) fn make(
                     wires.push(Wire { from: side, to: p });
                     (main, tail)
                 };
+            if (pooled.contains(&(i, id))
+                || routing.circulate && sorting::return_rate(&a.plan.branches[id]).is_some())
+                && links
+                    .contacts
+                    .taps
+                    .last()
+                    .is_some_and(|t| t.branch == id && t.item == n.item)
+            {
+                links.contacts.taps.pop();
+            }
+            if routing.collectors
+                && destinations.len() == 1
+                && destinations[0].1 == usize::MAX
+                && (n.relief_only() || a.plan.overflow_items.iter().any(|(k, _)| k == &n.item))
+                && !a.plan.target_outputs.iter().any(|(k, _)| k == &n.item)
+            {
+                if links
+                    .contacts
+                    .taps
+                    .last()
+                    .is_some_and(|t| t.branch == id && t.item == n.item)
+                {
+                    links.contacts.taps.pop();
+                }
+            }
+            if destinations.len() == 1
+                && ((n.relief_only() || routing.collectors) && destinations[0].1 == usize::MAX
+                    || routing.circulate
+                        && destinations[0].1 != usize::MAX
+                        && sorting::return_rate(&a.plan.branches[destinations[0].1]).is_some()
+                        && sorting::return_rate(&a.plan.branches[id]).is_none())
+            {
+                // The tail of the final fork leads only to a relief port.
+                // It may take surplus, never an equal share of the feed.
+                prefer_other(a, tail)?;
+            }
             wires.push(Wire {
                 from: head,
                 to: main,
             });
             head = tail;
+        }
+        if let Some(next) = next_channel[i] {
+            let target = End {
+                p: center(&src[next]),
+                dir: East,
+            };
+            let dest = destinations[0].0;
+            let [main, spill, side] = junction(a, s, &mut space, [head, target, dest], false)?;
+            prefer_other(a, spill)?;
+            src[next].push(spill);
+            wires.push(Wire {
+                from: head,
+                to: main,
+            });
+            head = side;
         }
         pending.push(Wire {
             from: head,

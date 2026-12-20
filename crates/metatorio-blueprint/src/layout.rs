@@ -410,10 +410,23 @@ pub struct LayoutReport {
     pub fluid_controls: Vec<FluidControl>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_clocks: Vec<duty::WorkClock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_loops: Vec<RecoveryLoop>,
     /// At least one required gate or reader could not be placed for this item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmetered_inputs: Vec<String>,
 }
+/// Physical IDs for a low-priority, inventory-limited disposal route.
+/// Its units are auxiliary machines. No LP production is attributed to them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryLoop {
+    pub item: String,
+    pub feed: u32,
+    pub units: [u32; 2],
+    pub bins: [u32; 2],
+    pub hands: [u32; 2],
+}
+
 /// One physical connection on a clean blueprint. The side faces out
 /// of the installation regardless of the direction of the material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

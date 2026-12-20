@@ -253,6 +253,8 @@ pub fn production_plan(
 
 pub(crate) struct Extracted {
     pub plan: FactoryPlan,
+    /// Products with a proven internal outlet for stochastic excursions.
+    pub standby: BTreeMap<String, usize>,
     pub raw: Vec<BranchSpec>,
     pub curves: Vec<Option<capacity::Curve>>,
     pub exposures: std::sync::Arc<[Option<capacity::Exposure>]>,
@@ -703,8 +705,28 @@ pub(crate) fn unsplit_plan(
         converted_terrain_mechanics: converted_terrain,
         cold_start_loops,
     };
+    let mut standby = BTreeMap::new();
+    if factory.strict_sink && plan.cold_start_loops.is_empty() && !plan.item_cycles().is_empty() {
+        for b in &plan.branches {
+            if !b.is_direct_drop || b.item_outputs.len() < 2 {
+                continue;
+            }
+            for (k, _) in &b.item_outputs {
+                if plan.target_outputs.iter().chain(&plan.external_items).chain(&plan.terrain_demand_items).any(|(key,_)|key==k)
+                || plan.branches.iter().any(|other|other.is_direct_drop&&matches!((other.item_inputs.as_slice(),other.item_outputs.as_slice()), ([(x,r)],[(y,q)]) if x==k&&x==y&&r>q)){
+                    continue;
+                }
+                if proto_meta.can_reclaim(b, k, |name| {
+                    game.recipe_productivity.get(name).copied().unwrap_or(0.)
+                }) {
+                    standby.entry(k.clone()).or_insert(b.index);
+                }
+            }
+        }
+    }
     Ok(Extracted {
         plan,
+        standby,
         raw: raw_branches,
         curves,
         exposures,

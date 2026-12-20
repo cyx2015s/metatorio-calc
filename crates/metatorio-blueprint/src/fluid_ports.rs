@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::schema::Direction;
 
 mod assignment;
+mod reclamation;
 mod sorting;
 use assignment::RecipeFluid;
 
@@ -127,6 +128,7 @@ pub struct FluidPortRegistry {
     spoil_results: HashMap<String, String>,
     cleanup_chest: bool,
     sorting: sorting::Sorting,
+    reclamation: std::sync::Arc<reclamation::Catalog>,
     /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
     pub(crate) clock_lane_rates: HashMap<String, f64>,
     pub(crate) pulse_counter: bool,
@@ -163,8 +165,9 @@ fn output_distribution(results: &[serde_json::Value]) -> RecipeOutputStats {
             .as_f64()
             .unwrap_or(0.0)
             .clamp(0.0, 1.0);
-        let p = result["probability"]
+        let p = result["independent_probability"]
             .as_f64()
+            .or_else(|| result["probability"].as_f64())
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
         let interval = &result["shared_probability"];
@@ -459,6 +462,7 @@ impl FluidPortRegistry {
         Self {
             clock_lane_rates,
             sorting: sorting::Sorting::load(dump),
+            reclamation: std::sync::Arc::new(reclamation::Catalog::load(dump)),
             pulse_counter: dump
                 .pointer("/decider-combinator/decider-combinator")
                 .is_some_and(|p| {
@@ -574,6 +578,11 @@ impl FluidPortRegistry {
                 .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
                 .map(|item| item.place_result.as_str())
                 .collect();
+            std::sync::Arc::make_mut(&mut self.reclamation).restrict(|name| {
+                access.is_accessible(&metatorio_core::accessibility::Accessible::Recipe(
+                    name.to_owned(),
+                ))
+            });
             self.sorting.restrict(|name| {
                 placeable.contains(name)
                     && (store.entity(name).is_none()

@@ -188,6 +188,9 @@ struct Links {
     online: bool,
     fit_beacons: bool,
     sorted: bool,
+    /// A cell has a dedicated discharge. It may drop an unused hand if
+    /// every owned signal still fits the remaining arm and belt lanes.
+    compact_discharge: bool,
     wires: Vec<[u32; 4]>,
     stream: network::Stream,
     tight: bool,
@@ -290,7 +293,7 @@ impl Links {
                 join: None,
                 mixed: false,
                 interleaved: false,
-                supplements: vec![],
+                supplements: Vec::new(),
             }
         });
     }
@@ -315,7 +318,7 @@ impl Block {
 
 // Size independent banks for direct drops. Two half-width chutes may
 // share an inlet. Preserve solved material totals even with spare capacity.
-fn ordered_rows(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<Vec<BranchSpec>> {
+fn validate_banks(plan: &FactoryPlan) -> Result<()> {
     // Every row is an unsplit solved production column. Do not merge
     // different recipes, module sets, or fuel allocations.
     if plan.branches.iter().any(|b| {
@@ -328,6 +331,10 @@ fn ordered_rows(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<Vec<BranchSpec>
     }) {
         return Err("超过机器组搜索预算".into());
     }
+    Ok(())
+}
+fn ordered_rows(plan: &FactoryPlan, parts: &Parts<'_>) -> Result<Vec<BranchSpec>> {
+    validate_banks(plan)?;
     let mut grouped = plan.branches.clone();
     let mut producers = BTreeMap::<String, usize>::new();
     let mut refineries = BTreeMap::<String, usize>::new();
@@ -732,7 +739,12 @@ fn merge(
     g.place_rect(&s.splitter_name, x, y, 1, 2, Some(East), |e| {
         e.output_priority = Some("left".into());
         if edge.imports > 0. {
-            e.input_priority = Some("right".into());
+            // Only the first merger receives pure external supply. At
+            // later mergers the left lane must drain local products too.
+            // Sense stock after every merger to propagate backpressure.
+            if edge.supplements.is_empty() {
+                e.input_priority = Some("right".into());
+            }
             edge.supplements.push(x);
         } else if upstream_first {
             e.input_priority = Some("left".into());
@@ -1164,7 +1176,16 @@ fn place(
         }
         let leg = left.legs.pop().unwrap();
         // Both belts are parallel and travel in opposite directions.
-        right.legs.insert(0, leg);
+        if parts.options.belt_stack_size > 1
+            && matches!(links.index(leg.0, block.lane(leg.0)).track, Track::Pin(_))
+        {
+            // Independent sockets have no fixed order. A long hand
+            // can take the outside ingredient but cannot build a stack
+            // at the discharge, so reserve the short reach for output.
+            right.legs.push(leg);
+        } else {
+            right.legs.insert(0, leg);
+        }
     }
     if left.legs.len() > 3 || right.legs.len() > 3 {
         return Err("物料端口超过工序面容量".into());
@@ -1176,7 +1197,10 @@ fn place(
         && parts.ports.spoil_ticks(key).is_some()
         && parts
             .hands(2, false, key, *rate / b.machine_count as f64)
-            .is_some()
+            // A slower arm can force a second machine just to feed a
+            // single ingredient. The first then takes all other inputs
+            // and the perishable spoils inside the second machine.
+            .is_some_and(|(_, count)| count == 1)
     {
         left.legs.swap(0, 1);
     }
@@ -1814,7 +1838,27 @@ fn layout(
         // Whole-belt readers include the dead end beyond the final
         // pickup arm. Reserve both lanes of that tail before setting
         // a low-stock threshold, especially on tall machines.
-        for &x in &e.supplements {
+        if !e.supplements.is_empty() {
+            // Once co-products of *different* recipes have joined the
+            // line, throttling the whole upstream belt may stop the only
+            // supplier of another ingredient. Subsequent gates are safe
+            // only when all these sources are interchangeable.
+            let mut producers = a
+                .plan
+                .branches
+                .iter()
+                .filter(|b| b.item_outputs.iter().any(|(item, _)| item == &k))
+                .map(|b| (&b.recipe, &b.recipe_quality));
+            let first = producers.next();
+            let interchangeable = producers.all(|recipe| Some(recipe) == first);
+            let local = a
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.item_outputs)
+                .filter(|(item, _)| item == &k)
+                .map(|(_, rate)| rate)
+                .sum::<f64>();
             let tail = a
                 .plan
                 .branches
@@ -1823,25 +1867,37 @@ fn layout(
                 .map(|b| b.footprint.1.saturating_sub(1) as u32)
                 .max()
                 .unwrap_or(0);
-            if let (Some(gate), Some(reader)) =
-                (a.grid.entity_at(x - 1, e.y), a.grid.entity_at(x + 1, e.y))
-                && gate.name == s.belt_name
-                && reader.name == s.belt_name
-                && gate.direction == Some(East.as_u8())
-                && reader.direction == Some(East.as_u8())
-            {
-                a.report
-                    .metered_inputs
-                    .push(crate::layout::freshness::MeteredFeed {
-                        terminal: false,
-                        item: k.clone(),
-                        gate: gate.entity_number,
-                        readers: vec![reader.entity_number],
-                        output_arm: None,
-                        outlet: None,
-                        limit: 8 * tail * parts.options.belt_stack_size.max(1)
-                            + ((e.imports * 2.).ceil() as u32).max(4),
-                    });
+            let reserve = 8 * tail * parts.options.belt_stack_size.max(1) + 4;
+            for (i, &x) in e.supplements.iter().enumerate() {
+                if i > 0 && !interchangeable {
+                    break;
+                }
+                // Beyond the first merge local production travels on
+                // this belt as well. Reserve its in-flight inventory.
+                let rate = if i == 0 {
+                    e.imports
+                } else {
+                    (e.imports + local).min(s.items_per_sec)
+                };
+                if let Some((gate, reader, limit)) = crate::layout::freshness::supplement_reader(
+                    &a.grid,
+                    parts.options,
+                    (x, e.y),
+                    rate,
+                    reserve,
+                ) {
+                    a.report
+                        .metered_inputs
+                        .push(crate::layout::freshness::MeteredFeed {
+                            terminal: false,
+                            item: k.clone(),
+                            gate,
+                            readers: vec![reader],
+                            output_arm: None,
+                            outlet: None,
+                            limit,
+                        });
+                }
             }
         }
         if e.imports > 0. {
@@ -1957,6 +2013,7 @@ fn finish(
         &a.plan,
         &mut a.report,
         parts.ports,
+        parts.options,
         (width, height),
     )?;
     if links.fit_beacons {
@@ -1985,7 +2042,7 @@ fn finish(
         || c.plan
             .external_items
             .iter()
-            .any(|(k, _)| parts.ports.spoils_without_item(k))
+            .any(|(k, _)| parts.ports.spoil_ticks(k).is_some())
     {
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
@@ -2257,6 +2314,21 @@ pub(super) fn search(
     // Preserve the fine-grained search on smaller factories. Its pruning
     // decisions use the incumbent, so injecting a loose upper bound early
     // could suppress an existing, tighter solution.
+    // With no independent placements requested, try the fixed-bank
+    // sorter first. A closed plan with no strip route can still use
+    // its local collection field as a feasibility fallback.
+    if search.structured
+        && search.placement_trials == 0
+        && parts.options.belt_stack_size > 1
+        && data.plan.branches.iter().any(|b| b.is_direct_drop)
+    {
+        let before = search.bound.get();
+        strips(&data, parts, minimum, search.bound, consider);
+        if search.bound.get() == before && before == super::MAX_AREA {
+            cells::search(&data, parts, minimum, search.bound, consider);
+        }
+        return;
+    }
     let large = minimum > super::MAX_FLOOR_MACHINES;
     if large && search.structured && cells::search(&data, parts, minimum, search.bound, consider) {
         return;
@@ -2281,7 +2353,12 @@ pub(super) fn search(
         return;
     }
     strips(&data, parts, minimum, bound, consider);
-    if !large && data.plan.branches.iter().any(|b| b.beacon.is_some()) {
+    if !large
+        && data.plan.branches.iter().any(|b| {
+            b.beacon.is_some()
+                || b.is_direct_drop && b.item_outputs.len() > 1 && parts.options.belt_stack_size > 1
+        })
+    {
         cells::search(&data, parts, minimum, bound, consider);
     }
 }

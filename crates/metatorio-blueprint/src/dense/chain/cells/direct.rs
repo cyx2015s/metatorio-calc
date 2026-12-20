@@ -8,7 +8,7 @@ pub(super) fn fold(g: &mut Graph, data: &Extracted, parts: &Parts<'_>) -> bool {
     let mut consumed = BTreeSet::new();
     let mut internal = BTreeSet::new();
     for (i, net) in g.nets.iter().enumerate() {
-        if net.imports > EPS || net.exports.is_some() || net.pair.is_some() {
+        if net.imports > EPS || net.has_tail() || net.pair.is_some() {
             continue;
         }
         let ([u], [v]) = (net.sources.as_slice(), net.sinks.as_slice()) else {
@@ -179,7 +179,7 @@ fn couple(
                     }
                 };
                 pins.push(Pin {
-                    x: x - trim,
+                    offset: x - trim,
                     branch: j,
                     ..*p
                 });
@@ -202,6 +202,7 @@ fn couple(
         }
         return Some(Cell {
             a: assembled,
+            wires: vec![],
             pins,
             origin: (trim, 0),
             size: (width - trim, height),

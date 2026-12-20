@@ -80,20 +80,8 @@ impl<'a> Sorter<'a> {
         if buffer.is_none() && !direct {
             return None;
         }
-        let mut loads = vec![0.; if buffer.is_some() { n.min(3) } else { 1 }];
-        let mut owners = BTreeMap::new();
-        let mut outputs = b.item_outputs.iter().collect::<Vec<_>>();
-        outputs.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
-        for (k, r) in outputs {
-            let (i, v) = loads
-                .iter_mut()
-                .enumerate()
-                .min_by(|a, b| f64::total_cmp(a.1, b.1))?;
-            *v += r;
-            if owners.insert(k.as_str(), i).is_some() {
-                return None;
-            }
-        }
+        let count = if buffer.is_some() { n.min(3) } else { 1 };
+        let (loads, mut owners) = Self::assign(b, count)?;
         if buffer.is_none() {
             // A machine also reports its ingredients. Never allow a
             // positive input signal to select a product.
@@ -108,6 +96,64 @@ impl<'a> Sorter<'a> {
             loads,
             owners,
         })
+    }
+    /// Place the heaviest remaining product on the least loaded arm.
+    /// Each signal has only one owner even if the machine is buffered.
+    fn assign(b: &'a BranchSpec, count: usize) -> Option<(Vec<f64>, BTreeMap<&'a str, usize>)> {
+        let mut loads = vec![0.; count];
+        let mut owners = BTreeMap::new();
+        let mut outputs = b.item_outputs.iter().collect::<Vec<_>>();
+        outputs.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
+        for (k, r) in outputs {
+            let (i, v) = loads
+                .iter_mut()
+                .enumerate()
+                .min_by(|a, b| f64::total_cmp(a.1, b.1))?;
+            *v += r;
+            if owners.insert(k.as_str(), i).is_some() {
+                return None;
+            }
+        }
+        Some((loads, owners))
+    }
+
+    /// Reassign the same filtered signals to a smaller set of hands.
+    /// Recompute from per-bank loads: after a cut neither an even item
+    /// split nor a simple multiple of the arm rating is sufficient.
+    pub fn resize(
+        &mut self,
+        b: &'a BranchSpec,
+        ports: &FluidPortRegistry,
+        o: &LayoutOptions,
+        count: usize,
+        duty: f64,
+    ) -> bool {
+        if count == 0 || count >= self.loads.len() || self.buffer.is_none() {
+            return false;
+        }
+        let speed = o.effective_belt_spec().items_per_sec;
+        let arm = ports.stacked_arm_rate(
+            self.arm,
+            o.tech_bonuses,
+            Some(self.hand),
+            o.belt_stack_size,
+            speed,
+        );
+        let Some((loads, owners)) = Self::assign(b, count) else {
+            return false;
+        };
+        if !arm.is_finite() || arm <= 0. {
+            return false;
+        }
+        if loads
+            .iter()
+            .any(|&load| load > speed * 0.46 || load > arm * b.machine_count as f64 * duty)
+        {
+            return false;
+        }
+        self.loads = loads;
+        self.owners = owners;
+        true
     }
     pub fn selector(&self, i: usize) -> Value {
         let filters: Vec<_> = self

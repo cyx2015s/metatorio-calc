@@ -68,7 +68,7 @@ pub(super) fn check(
             continue;
         }
         let error = || format!("invalid controlled discharge at {} #{machine}", b.recipe);
-        let s = Sorter::new(b, ports, options).ok_or_else(error)?;
+        let mut s = Sorter::new(b, ports, options).ok_or_else(error)?;
         let mut expected = HashSet::new();
         let stock = if let Some((name, stop)) = s.buffer {
             let [(p, (port, _))] = edges else {
@@ -107,7 +107,7 @@ pub(super) fn check(
         };
         let arms = outgoing(stock);
         let mut assigned = HashSet::new();
-        if arms.len() != s.loads.len() {
+        if arms.len() != s.loads.len() && !s.resize(b, ports, options, arms.len(), 0.94) {
             return Err(error());
         }
         for (p, _) in arms {

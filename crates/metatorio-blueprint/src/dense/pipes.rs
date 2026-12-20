@@ -792,6 +792,56 @@ fn tree(
     Ok(())
 }
 
+pub(super) fn reserve_ports(
+    grid: &GridBuilder,
+    plan: &crate::FactoryPlan,
+    report: &crate::LayoutReport,
+    meta: &FluidPortRegistry,
+    mut reserve: impl FnMut((i32, i32)),
+) {
+    use FluidPortKind::{Input, Output};
+    for (b, area) in plan.branches.iter().zip(&report.branch_layouts) {
+        if b.fluid_inputs.is_empty() && b.fluid_outputs.is_empty() {
+            continue;
+        }
+        for e in grid
+            .entities
+            .iter()
+            .filter(|e| e.name == b.machine && area.contains_machine(e.position.x, e.position.y))
+        {
+            let dir = e
+                .direction
+                .and_then(Direction::from_u8)
+                .unwrap_or(Direction::North);
+            let (w, h) = b.footprint;
+            let size = if matches!(dir, Direction::East | Direction::West) {
+                (h, w)
+            } else {
+                (w, h)
+            };
+            let (x, y, w, h) = crate::verify::top_left(e, size);
+            for (kind, list) in [(Input, &b.fluid_inputs), (Output, &b.fluid_outputs)] {
+                for (slot, (name, _)) in list.iter().enumerate() {
+                    if let [id] = meta
+                        .recipe_ports(&e.name, &b.recipe, name, kind, slot)
+                        .as_slice()
+                    {
+                        let (p, _) = external_pipe_tile_mirrored(
+                            x,
+                            y,
+                            w,
+                            h,
+                            dir,
+                            e.mirror.unwrap_or(false),
+                            &meta.ports_for(&e.name)[*id],
+                        );
+                        reserve(p);
+                    }
+                }
+            }
+        }
+    }
+}
 /// Build one shared tree per material for both producers and consumers.
 /// Only imported fluids get an external connector. The grid isn't touched
 /// until all trees have succeeded together.
@@ -929,7 +979,10 @@ pub(super) fn route_network(
     // unboosted floor, but leave no junction between nearby towers.
     // Preserve both alternatives for a net with multiple contacts.
     let boosted = plan.branches.iter().any(|b| b.beacon.is_some());
-    let alternatives = base.cells.len() < 32768 && taps.iter().any(|t| t.len() > 1);
+    // Even on a large field, a closed process may have a single
+    // viable port between two towers. Try the underground approach too.
+    let alternatives = (base.cells.len() < 32768 || !plan.item_cycles().is_empty())
+        && taps.iter().any(|t| t.len() > 1);
     for trial in 0..if alternatives { 24 } else { 12 } {
         search.surface_taps = boosted != (trial >= 12);
         let attempt = trial % 12;

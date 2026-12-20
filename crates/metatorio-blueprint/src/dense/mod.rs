@@ -253,7 +253,12 @@ impl Assembly {
         let access = power::approaches(&report);
         // A pole can replace the middle of a belt without increasing
         // the entity count. Include every appended pole in the bounds.
-        report.total_poles = power::power(&mut blueprint, options, &machines, &access)?;
+        report.total_poles = power::power(
+            &mut blueprint,
+            options,
+            &power::loads(&machines, &report),
+            &access,
+        )?;
         for control in &report.work_clocks {
             blueprint.wires.extend(control.wires());
         }

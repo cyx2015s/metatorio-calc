@@ -13,6 +13,10 @@ pub(super) struct Shape {
 }
 
 pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
+    place(g, s, 0)
+}
+
+pub(super) fn place(g: &Graph, s: Shape, fluid_weight: i32) -> (Vec<Pose>, Point) {
     let n = g.cells.len();
     let skirt = |i: usize| {
         let b = &g.cells[i].a.plan.branches[0];
@@ -81,12 +85,33 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
             if net.imports > 0. {
                 inlet[i] += 12;
             }
-            if net.exports.is_some() {
+            if net.has_tail() {
                 outlet[i] += 16;
             }
             for &j in &nodes {
                 if i != j {
                     near[i].push((j, (64 / (nodes.len() as i32 - 1)).max(3)));
+                }
+            }
+        }
+    }
+    // The shortest item-only placement can leave a large fluid
+    // manifold outside pipeline range. Treat each fluid as a shared net.
+    if fluid_weight > 0 {
+        let mut pipes = BTreeMap::new();
+        for (i, c) in g.cells.iter().enumerate() {
+            for b in &c.a.plan.branches {
+                for (f, _) in b.fluid_inputs.iter().chain(&b.fluid_outputs) {
+                    pipes.entry(f).or_insert_with(BTreeSet::new).insert(i);
+                }
+            }
+        }
+        for sets in pipes.values() {
+            for &i in sets {
+                for &j in sets {
+                    if i != j {
+                        near[i].push((j, (fluid_weight / sets.len() as i32).max(1)));
+                    }
                 }
             }
         }
@@ -160,7 +185,8 @@ pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
             x: x[row] + pad + skirt(id) / 2 + g.cells[id].margin,
             y: faces[row] - if flip { h(id) } else { 0 },
             flip,
-            mirror: false,
+            // A half-turn preserves the side of an off-centre machine chute.
+            mirror: flip && g.cells[id].a.plan.branches[0].is_direct_drop,
         };
         x[row] += w(id);
     }
@@ -214,6 +240,9 @@ pub(super) fn orient(g: &Graph, poses: &mut [Pose], (w, _): Point) {
         for j in 0..g.cells.len() {
             let i = if pass == 1 { g.cells.len() - j - 1 } else { j };
             let c = &g.cells[i];
+            if c.a.plan.branches[0].is_direct_drop {
+                continue;
+            }
             let score = |mirror| {
                 let pose = Pose { mirror, ..poses[i] };
                 c.pins
@@ -222,7 +251,7 @@ pub(super) fn orient(g: &Graph, poses: &mut [Pose], (w, _): Point) {
                         let u = pose.pin(c, p);
                         let net = &g.nets[p.net];
                         let mut reach = i32::MAX;
-                        if p.out && net.exports.is_some() {
+                        if p.out && net.has_tail() {
                             reach = w - u.p.0;
                         }
                         if !p.out && net.imports > 0. {

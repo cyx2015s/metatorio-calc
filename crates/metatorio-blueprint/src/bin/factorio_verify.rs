@@ -1527,6 +1527,9 @@ struct MachineSample {
     blueprint_y: f64,
     #[serde(default)]
     branch_index: Option<usize>,
+    /// Standby reclamation furnaces have no fixed recipe or LP branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_loop_index: Option<usize>,
     #[serde(default)]
     first_craft_tick: Option<u32>,
     #[serde(default)]
@@ -1956,6 +1959,7 @@ struct PreparedCase {
     seeds: Vec<ColdStartSeed>,
     perishables: std::collections::BTreeSet<String>,
     branches: Vec<metatorio_blueprint::layout::BranchLayoutSummary>,
+    recovery_units: Vec<(usize, String, f64, f64)>,
     crafting_machines: usize,
     drains: Vec<sandbox_io::SandboxDrain>,
     requested_modules: u64,
@@ -2512,12 +2516,23 @@ fn check_measurements(
                 case.crafting_machines
             ));
         }
+        let mut standby = case.recovery_units.clone();
         for d in &mut result.diagnostics {
             d.branch_index = case.branches.iter().position(|b| {
                 b.machine == d.blueprint_machine.as_ref().unwrap_or(&d.machine).as_str()
                     && b.contains_machine(d.blueprint_x, d.blueprint_y)
             });
+            d.recovery_loop_index = None;
             if d.branch_index.is_none()
+                && let Some(i) = standby.iter().position(|(_, name, x, y)| {
+                    name == d.blueprint_machine.as_ref().unwrap_or(&d.machine)
+                        && (*x - d.blueprint_x).abs() < 1e-6
+                        && (*y - d.blueprint_y).abs() < 1e-6
+                })
+            {
+                d.recovery_loop_index = Some(standby.swap_remove(i).0);
+            }
+            if (d.branch_index.is_none() && d.recovery_loop_index.is_none())
                 || !d.valid_statuses(options)
                 || d.crafted_w1 + d.crafted_w2 + d.crafted_sustain != d.crafted
             {
@@ -2526,6 +2541,12 @@ fn check_measurements(
                     d.blueprint_x, d.blueprint_y
                 ));
             }
+        }
+        if !standby.is_empty() {
+            reasons.push(format!(
+                "missing {} recovery furnace samples",
+                standby.len()
+            ));
         }
         if options.trace_inserters && !result.diagnostics.iter().any(|d| d.arm_flow.is_some()) {
             reasons.push("missing inserter trace".into());
@@ -2962,6 +2983,18 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             rate: *rate,
                         })
                         .collect();
+                    let mut recovery_units = Vec::new();
+                    for (i, q) in generated.layout_report.recovery_loops.iter().enumerate() {
+                        for id in q.units {
+                            let e = generated
+                                .blueprint
+                                .entities
+                                .iter()
+                                .find(|e| e.entity_number == id)
+                                .ok_or("missing recovery furnace in sandbox")?;
+                            recovery_units.push((i, e.name.clone(), e.position.x, e.position.y));
+                        }
+                    }
                     prepared.push(PreparedCase {
                         ignore_productivity: project.settings.ignore_productivity,
                         slug: cfg.slug.to_string(),
@@ -3008,7 +3041,9 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             .iter()
                             .filter(|b| !b.is_spoil_buffer)
                             .map(|b| b.machine_count)
-                            .sum(),
+                            .sum::<usize>()
+                            + recovery_units.len(),
+                        recovery_units,
                         expected_entities: generated.blueprint.entities.len(),
                         drains,
                         receivers: receivers::targets(&generated)?,

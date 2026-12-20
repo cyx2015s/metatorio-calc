@@ -232,6 +232,21 @@ pub(super) fn approaches(report: &crate::LayoutReport) -> Vec<Rect> {
     reserved
 }
 
+// Auxiliary transfer arms need power even when they differ from both
+// ordinary and stacked inserters selected for the rest of the factory.
+pub(super) fn loads<'a>(
+    machines: &'a [(u32, i32, i32)],
+    report: &crate::LayoutReport,
+) -> std::borrow::Cow<'a, [(u32, i32, i32)]> {
+    let mut loads = std::borrow::Cow::Borrowed(machines);
+    for q in &report.recovery_loops {
+        loads
+            .to_mut()
+            .extend([q.feed, q.hands[0], q.hands[1]].map(|id| (id, 1, 1)));
+    }
+    loads
+}
+
 /// Machines have explicit footprints. Account for multi-tile logistics
 /// entities before searching for free pole positions.
 pub(super) fn power(

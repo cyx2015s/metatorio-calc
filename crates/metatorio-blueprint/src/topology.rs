@@ -455,6 +455,7 @@ mod arms;
 mod dense;
 mod fluids;
 mod machines;
+mod reclamation;
 mod sorting;
 
 pub use arms::ArmRateGap;
@@ -514,6 +515,86 @@ pub(crate) fn verify_item_transport(
     options: &LayoutOptions,
 ) -> Vec<String> {
     verify_transport(bp, Some((plan, layout)), ports, options).items
+}
+
+/// Find the last surface pickup of each dedicated perishable feed.
+/// Follow the actual tunnels and both halves of splitters. A turn,
+/// another load or a merge at the last tile cannot use a straight gate.
+pub(crate) fn pickup_tips(
+    bp: &Blueprint,
+    plan: &FactoryPlan,
+    layout: &crate::LayoutReport,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    items: &std::collections::BTreeSet<&str>,
+) -> Vec<(String, u32, u32)> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let geometry = Geometry::new(plan, options);
+    let Ok(net) = network(bp, &geometry, ports, options) else {
+        return Vec::new();
+    };
+    let spec = options.effective_belt_spec();
+    let by_id: HashMap<_, _> = bp.entities.iter().map(|e| (e.entity_number, e)).collect();
+    let mut inputs = HashMap::new();
+    let mut next = HashMap::<_, Vec<_>>::new();
+    let mut previous = HashMap::<_, Vec<_>>::new();
+    let mut ends = std::collections::BTreeSet::new();
+    for e in &bp.entities {
+        if e.name == spec.belt_name {
+            let (x, y, _, _) = geometry.rect(e);
+            inputs.insert((x, y), e.entity_number);
+        }
+    }
+    for (a, b) in net.belts.edges {
+        if belt(by_id[&b.0], &spec) {
+            previous.entry(b.0).or_default().push(a.0);
+            next.entry(a.0).or_default().push(b.0);
+        } else if ports.inserter_reach(&by_id[&b.0].name).is_some() {
+            ends.insert(a.0);
+        }
+    }
+    let mut owners = HashMap::<_, std::collections::BTreeSet<_>>::new();
+    for port in &layout.item_ports {
+        if port.output {
+            continue;
+        }
+        let Some(&start) = inputs.get(&port.tile()) else {
+            continue;
+        };
+        let mut todo = vec![start];
+        while let Some(id) = todo.pop() {
+            if owners.entry(id).or_default().insert(port.resource.as_str()) {
+                todo.extend(next.get(&id).into_iter().flatten().copied());
+            }
+        }
+    }
+    ends.into_iter()
+        .filter_map(|last| {
+            let b = by_id[&last];
+            if b.name != spec.belt_name || next.contains_key(&last) {
+                return None;
+            }
+            let own = owners.get(&last)?;
+            let key = *own.first()?;
+            if own.len() != 1 || !items.contains(key) {
+                return None;
+            }
+            let &[gate] = previous.get(&last)?.as_slice() else {
+                return None;
+            };
+            let a = by_id[&gate];
+            let (dx, dy) = dir(b).delta();
+            (a.name == b.name
+                && dir(a) == dir(b)
+                && a.control_behavior.is_none()
+                && b.control_behavior.is_none()
+                && (b.position.x - a.position.x, b.position.y - a.position.y)
+                    == (f64::from(dx), f64::from(dy)))
+                .then(|| (key.to_owned(), gate, last))
+        })
+        .collect()
 }
 
 fn item_errors(
@@ -633,6 +714,9 @@ fn item_errors(
         }
     }
 
+    if !reclamation::isolated(layout, &network.belts, &by_id, &spec) {
+        errors.push("回流设备缺少生产优先分流，或内部回路有额外接驳".to_owned());
+    }
     let mut lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec, ports);
     match sorting::check(bp, &by_id, &lanes, machines, ports, options) {
         Ok(result) => lanes.sorting = result,
@@ -699,6 +783,15 @@ fn item_errors(
                     ));
                 }
                 queue.push_back(next);
+            }
+        }
+        for q in &layout.recovery_loops {
+            let reaches = lanes.points(q.feed).any(|p| forward.contains(&p));
+            if reaches != (item == q.item) {
+                errors.push(format!(
+                    "{} 回流臂 #{} 的 {} 来源异常",
+                    q.item, q.feed, item
+                ));
             }
         }
         // A gate may turn several times between a splitter and a

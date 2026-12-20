@@ -51,7 +51,7 @@ pub(super) fn split(
     parts: &Parts<'_>,
     pair_spurs: bool,
 ) -> Result<(Vec<Block>, Links)> {
-    partition(base, steps, parts, pair_spurs, false)
+    partition(base, steps, parts, pair_spurs, false, None)
 }
 
 pub(super) fn flexible(
@@ -59,7 +59,22 @@ pub(super) fn flexible(
     steps: &[BranchSpec],
     parts: &Parts<'_>,
 ) -> Result<(Vec<Block>, Links)> {
-    partition(base, steps, parts, true, true)
+    partition(base, steps, parts, true, true, None)
+}
+
+pub(super) fn circulations(
+    base: &FactoryPlan,
+    steps: &[BranchSpec],
+    parts: &Parts<'_>,
+) -> Result<(Vec<Block>, Links)> {
+    let mut net = steps.to_vec();
+    for b in &mut net {
+        if let Some(back) = sorting::return_rate(b) {
+            b.item_inputs[0].1 -= back;
+            b.item_outputs.clear();
+        }
+    }
+    partition(base, &net, parts, true, false, Some(steps))
 }
 
 fn partition(
@@ -68,6 +83,7 @@ fn partition(
     parts: &Parts<'_>,
     pair_spurs: bool,
     local: bool,
+    physical: Option<&[BranchSpec]>,
 ) -> Result<(Vec<Block>, Links)> {
     let mut materials = BTreeMap::<&str, Material>::new();
     let mut keys = Vec::new();
@@ -246,8 +262,9 @@ fn partition(
             let mid = (pair[0] + pair[1]) * 0.5;
             let fraction = pair[1] - pair[0];
             let count = (b.exact_machines * fraction - 1e-8).ceil().max(1.) as usize;
+            let source = physical.map_or(b, |steps| &steps[step]);
             let sorted = if b.is_direct_drop {
-                Some(sorting::partition(b, parts, fraction, count)?)
+                Some(sorting::partition(source, parts, fraction, count)?)
             } else {
                 None
             };
@@ -288,7 +305,7 @@ fn partition(
                     let n = count / pieces + usize::from(j < count % pieces);
                     (n, fraction * n as f64 / count as f64)
                 };
-                let mut part = b.clone();
+                let mut part = source.clone();
                 part.machine_count = installed;
                 part.exact_machines *= share;
                 for (_, rate) in part

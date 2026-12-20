@@ -1,4 +1,4 @@
-//! Meter competing recipes on a shared fluid segment. A full-strength
+//! Meter competing recipes on a shared supply. A full-strength
 //! pump can preserve local stock but cannot distinguish a fast fractional
 //! consumer from one that really needs an entire machine.
 use super::{
@@ -140,22 +140,100 @@ struct Load {
     threshold: i32,
 }
 
+// A raw input can be just as contested as a locally made intermediate.
+// A long run past fractional consumers can feed their installed capacity
+// rather than their planned share. Bound those consumers when the line
+// cannot meet the peak and a downstream target needs more than a fair
+// share. Keep margin for machine startup and discrete batches.
+fn competing_imports(
+    plan: &FactoryPlan,
+    ports: &FluidPortRegistry,
+    options: &super::LayoutOptions,
+) -> BTreeSet<usize> {
+    let mut controls = BTreeSet::new();
+    if !options.pace_recovery
+        || ports.clock_lane_rates.is_empty()
+        || plan.target_outputs.len() < 2
+        || plan.branches.iter().any(|b| {
+            b.beacon.is_some()
+                || !b.fluid_inputs.is_empty()
+                || !b.fluid_outputs.is_empty()
+                || !b.is_direct_drop
+                    && (b.item_outputs.len() != 1
+                        || !plan
+                            .target_outputs
+                            .iter()
+                            .any(|(k, _)| k == &b.item_outputs[0].0))
+        })
+    {
+        return controls;
+    }
+    let speed = options.effective_belt_spec().items_per_sec;
+    for (k, rate) in &plan.external_items {
+        let consumers: Vec<_> = plan
+            .branches
+            .iter()
+            .filter_map(|b| {
+                let (_, r) = b.item_inputs.iter().find(|(key, _)| key == k)?;
+                Some((b, *r))
+            })
+            .collect();
+        let supply = crate::boundary::minimum(*rate, speed) as f64 * speed;
+        // A supplemental inlet is metered against the planned demand,
+        // not a full belt. Its headroom belongs to local co-products.
+        let supplemented = plan
+            .branches
+            .iter()
+            .any(|b| b.is_direct_drop && b.item_outputs.iter().any(|(item, _)| item == k));
+        if consumers.len() < 2
+            || (!supplemented
+                && (consumers
+                    .iter()
+                    .all(|(_, r)| *r * consumers.len() as f64 <= supply)
+                    || consumers
+                        .iter()
+                        .map(|(b, r)| r * b.machine_count as f64 / b.exact_machines)
+                        .sum::<f64>()
+                        <= supply))
+        {
+            continue;
+        }
+        for (b, _) in consumers {
+            if b.is_direct_drop {
+                continue;
+            }
+            if b.exact_machines * 1.25 < b.machine_count as f64
+                && ports
+                    .crafting_entity(&b.machine)
+                    .is_some_and(|m| m.wire_reach.is_some())
+                && ports.is_furnace(&b.machine) != Some(true)
+            {
+                controls.insert(b.index);
+            }
+        }
+    }
+    controls
+}
+
 fn loads(
     entities: &[BlueprintEntity],
     plan: &FactoryPlan,
     report: &LayoutReport,
     ports: &FluidPortRegistry,
+    options: &super::LayoutOptions,
 ) -> Result<Vec<Load>, String> {
     let mut loads = vec![];
-    if !plan
+    let solids = competing_imports(plan, ports, options);
+    let fluids = plan
         .target_outputs
         .iter()
-        .any(|(k, _)| k.starts_with("fluid:"))
-    {
+        .any(|(k, _)| k.starts_with("fluid:"));
+    if !fluids && solids.is_empty() {
         return Ok(loads);
     }
     for (b, row) in plan.branches.iter().zip(&report.branch_layouts) {
-        if !metered(plan, b, ports) {
+        let solid = solids.contains(&b.index);
+        if !solid && !(fluids && metered(plan, b, ports)) {
             continue;
         }
         if let Some((fluid, fraction)) = utility(plan, b, ports) {
@@ -213,7 +291,8 @@ fn loads(
                         scheduled
                             .get(&(loads.len() - before))
                             .copied()
-                            .unwrap_or(b.exact_machines / b.machine_count as f64),
+                            .unwrap_or(b.exact_machines / b.machine_count as f64)
+                            * if solid { 1.25 } else { 1. },
                     ),
                 });
             }
@@ -245,9 +324,10 @@ pub(crate) fn place(
     plan: &FactoryPlan,
     report: &mut LayoutReport,
     ports: &FluidPortRegistry,
+    options: &super::LayoutOptions,
     bounds: (i32, i32),
 ) -> Result<(), String> {
-    let mut pending = loads(&grid.entities, plan, report, ports)?;
+    let mut pending = loads(&grid.entities, plan, report, ports, options)?;
     while let Some(first) = pending.first() {
         if ports.clock_lane_rates.is_empty() {
             return Err("共用流体出口缺少算术运算器".into());
@@ -329,9 +409,10 @@ pub(crate) fn verify(
     report: &LayoutReport,
     plan: &FactoryPlan,
     ports: &FluidPortRegistry,
+    options: &super::LayoutOptions,
     indices: &HashMap<u32, usize>,
 ) -> bool {
-    let Ok(required) = loads(&bp.entities, plan, report, ports) else {
+    let Ok(required) = loads(&bp.entities, plan, report, ports, options) else {
         return false;
     };
     let mut needs: BTreeMap<_, _> = required.into_iter().map(|l| (l.id, l)).collect();
@@ -375,6 +456,100 @@ pub(crate) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contested_import_clocks_are_required_and_wires_are_verified() {
+        let ports = FluidPortRegistry::from_raw_dump(&json!({
+            "virtual-signal":{"signal-T":{}},
+            "assembling-machine":{"press":{"circuit_connector":{},"circuit_wire_max_distance":9}},
+            "arithmetic-combinator":{"arithmetic-combinator":{"collision_box":[[-0.4,-0.9],[0.4,0.9]],
+                "energy_source":{"type":"electric"},"circuit_wire_max_distance":9}},
+            "transport-belt":{"carrier":{"circuit_wire_max_distance":9,"speed":0.03125}}
+        }));
+        let mut options = crate::LayoutOptions {
+            pace_recovery: true,
+            ..Default::default()
+        };
+        let speed = options.effective_belt_spec().items_per_sec;
+        let mut plan = FactoryPlan {
+            external_items: vec![("feed".into(), 0.8 * speed)],
+            ..Default::default()
+        };
+        let mut grid = GridBuilder::new();
+        let mut layout = LayoutReport::default();
+        for (i, rate) in [0.7, 0.1].into_iter().enumerate() {
+            let item = format!("target-{i}");
+            let row:BranchSpec=serde_json::from_value(json!({
+                "index":i,"recipe":item,"recipe_quality":"normal","machine":"press","machine_quality":"normal",
+                "exact_machines":rate,"machine_count":1,"footprint":[3,3],"machine_modules":[],
+                "item_inputs":[["feed",rate*speed]],"item_outputs":[[item,rate]],"fluid_inputs":[],"fluid_outputs":[]
+            })).unwrap();
+            let x = 2 + 4 * i as i32;
+            grid.place_rect("press", x, 2, 3, 3, None, |e| e.recipe = Some(item.clone()))
+                .unwrap();
+            plan.target_outputs.push((item.clone(), rate));
+            layout
+                .branch_layouts
+                .push(crate::layout::BranchLayoutSummary {
+                    recipe: item,
+                    machine: "press".into(),
+                    machine_count: 1,
+                    exact_machines: rate,
+                    beacon_count: 0,
+                    x_start: x,
+                    x_end: x + 2,
+                    rotated: false,
+                    machine_rows: Some((2, 4)),
+                    is_double_row: false,
+                    used_free_routing: false,
+                });
+            plan.branches.push(row);
+        }
+        place(&mut grid, &plan, &mut layout, &ports, &options, (12, 8)).unwrap();
+        assert_eq!(layout.work_clocks.len(), 1);
+        assert_eq!(layout.work_clocks[0].gates.len(), 2);
+        let mut bp = Blueprint::new("", None, vec![]);
+        bp.entities = grid.entities;
+        bp.wires = layout.work_clocks[0].wires().collect();
+        let indices = bp
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.entity_number, i))
+            .collect();
+        let ok =
+            |bp: &Blueprint, l: &LayoutReport| verify(bp, l, &plan, &ports, &options, &indices);
+        assert!(ok(&bp, &layout));
+        let mut stripped = layout.clone();
+        stripped.work_clocks.clear();
+        assert!(!ok(&bp, &stripped));
+        let mut altered = bp.clone();
+        altered.entities[1].control_behavior = Some(gate(threshold(0.4)));
+        assert!(!ok(&altered, &layout));
+        bp.wires.pop();
+        assert!(!ok(&bp, &layout));
+        options.pace_recovery = false;
+        assert!(competing_imports(&plan, &ports, &options).is_empty());
+        options.pace_recovery = true;
+        // A balanced share on a belt with room to spare needs no clock.
+        for b in &mut plan.branches {
+            b.item_inputs[0].1 = b.exact_machines * speed * 0.4;
+        }
+        plan.external_items[0].1 = 0.32 * speed;
+        assert!(competing_imports(&plan, &ports, &options).is_empty());
+        // A second, local source has to be allowed to drain.
+        let mut local = plan.branches[0].clone();
+        local.index = 2;
+        local.is_direct_drop = true;
+        local.item_inputs = vec![("scrap".into(), speed * 0.1)];
+        local.item_outputs = vec![("feed".into(), speed * 0.1)];
+        plan.external_items[0].1 -= speed * 0.1;
+        plan.branches.push(local);
+        assert_eq!(
+            competing_imports(&plan, &ports, &options),
+            BTreeSet::from([0, 1])
+        );
+    }
+
     #[test]
     fn one_accumulator_approximates_partial_loads_without_long_pauses() {
         for load in [0.01, 0.125, 0.5, 0.764705882, 0.998] {

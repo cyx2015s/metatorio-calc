@@ -23,7 +23,7 @@ struct Path {
 pub(super) struct Effort {
     pub rounds: usize,
     pub rise: u32,
-    pub weighted: bool,
+    pub distance_bias: u32,
 }
 
 struct Board {
@@ -382,7 +382,12 @@ impl Board {
     // Keep paths which own all of their resources. A competing path
     // sees both the current occupants and a persistent price for each
     // repeatedly contested tile. Never publish a partially routed board.
-    fn solve(&mut self, links: &[Wire], (rounds, rise): (usize, u32)) -> Result<Vec<Path>> {
+    fn solve(
+        &mut self,
+        links: &[Wire],
+        (rounds, rise): (usize, u32),
+        scars: &mut Vec<Point>,
+    ) -> Result<Vec<Path>> {
         let mut paths: Vec<_> = links.iter().map(|_| Path::default()).collect();
         let mut queue = (0..links.len()).collect::<Vec<_>>();
         queue.sort_by_key(|&i| dist(links[i].from.p, links[i].to.p));
@@ -393,7 +398,23 @@ impl Board {
             let price = 12 + pass as u32 * rise;
             for j in queue.drain(..) {
                 self.apply(&paths[j], false);
-                let p = self.find(links[j], price)?;
+                let p = match self.find(links[j], price) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        let old = self.guidance;
+                        self.guidance = old + 32;
+                        let result = self.find(links[j], price);
+                        self.guidance = old;
+                        match result {
+                            Ok(p) => p,
+                            Err(_) if pass > 0 => {
+                                self.apply(&paths[j], true);
+                                continue;
+                            }
+                            Err(_) => return Err(format!("{err} pass {pass} id {j}")),
+                        }
+                    }
+                };
                 let p = if pass >= 6 {
                     self.resolve(links[j], price, p)
                 } else {
@@ -423,27 +444,49 @@ impl Board {
             if pass % 2 == 0 {
                 queue.reverse();
             }
+            if congested < best && congested <= 24 && pass > 3 {
+                scars.clear();
+                for &i in &queue {
+                    for &k in &paths[i].uses {
+                        let p = self.point(k % self.area);
+                        if self.cost[k].count > 1 && !scars.contains(&p) {
+                            scars.push(p);
+                        }
+                    }
+                }
+            }
             best = best.min(congested);
         }
         Err(format!("{} 条路径仍有争用 (最少 {best} 处)", queue.len()))
     }
 }
 
-pub(super) fn route(
+#[cfg(test)]
+fn route(
+    grid: &mut GridBuilder,
+    s: &BeltSpec,
+    size: Point,
+    links: &[Wire],
+    skip: &[Point],
+    effort: Effort,
+) -> Result<()> {
+    run(grid, s, size, links, skip, effort, &mut vec![])
+}
+
+pub(super) fn run(
     grid: &mut GridBuilder,
     belt_spec: &BeltSpec,
     size: Point,
     links: &[Wire],
     excluded: &[Point],
     effort: Effort,
+    scars: &mut Vec<Point>,
 ) -> Result<()> {
     let mut b = Board::new(grid, size, belt_spec, links, excluded)?;
     // A slight distance bias breaks ties between long detours
     // differently on alternative poses. The primary search remains A*.
-    if effort.weighted {
-        b.guidance += 1;
-    }
-    let paths = b.solve(links, (effort.rounds, effort.rise))?;
+    b.guidance += effort.distance_bias;
+    let paths = b.solve(links, (effort.rounds, effort.rise), scars)?;
     for p in paths {
         for (i, d, kind) in p.tiles {
             let (x, y) = b.point(i);
@@ -466,7 +509,7 @@ mod tests {
         Effort {
             rounds,
             rise: 3,
-            weighted: false,
+            distance_bias: 0,
         }
     }
 

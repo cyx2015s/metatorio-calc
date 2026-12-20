@@ -388,6 +388,9 @@ pub(super) fn audit(
     // of how many paths reach it. Keep both pickup sides on a single hand.
     while let Some((point, outputs)) = queue.pop_front() {
         let item = flow.item[outputs[0]];
+        let single = ports
+            .hand_limit_for_item(item, None)
+            .is_some_and(|n| n < options.belt_stack_size);
         if let Some(&sink) = exits.get(&point.0) {
             if flow.item[sink] != item {
                 return Err(format!(
@@ -414,6 +417,7 @@ pub(super) fn audit(
             if to.1.is_some()
                 && point.1.is_none()
                 && !unstacked
+                && !single
                 && options.belt_stack_size > 1
                 && !machines.get(&point.0).is_some_and(|b| b.is_direct_drop)
             {
@@ -481,7 +485,7 @@ pub(super) fn audit(
                             &e.name,
                             options.tech_bonuses,
                             ports.hand_limit_for_item(item, e.override_stack_size),
-                            if unstacked || !controlled && chute_items.contains(item) {
+                            if single || unstacked || !controlled && chute_items.contains(item) {
                                 1
                             } else {
                                 options.belt_stack_size
@@ -495,7 +499,11 @@ pub(super) fn audit(
                     || e.name == spec.splitter_name
                 {
                     (
-                        if chute_items.contains(item)
+                        if single {
+                            lane_capacity(
+                                spec.items_per_sec / f64::from(options.belt_stack_size.max(1)),
+                            )
+                        } else if chute_items.contains(item)
                             || unstacked && !plan.external_items.iter().any(|p| p.0 == item)
                         {
                             chute_cap

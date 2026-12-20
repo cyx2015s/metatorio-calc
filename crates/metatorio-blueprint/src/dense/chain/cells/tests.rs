@@ -52,6 +52,7 @@ fn net(name: &str, sources: Vec<usize>, sinks: Vec<usize>) -> Net {
         item: name.into(),
         imports: 0.,
         exports: None,
+        standby: None,
         pair: None,
         first_pick: None,
         sources,
@@ -66,7 +67,7 @@ fn sample(height: i32) -> (Graph, Extracted) {
     };
     let pin = |net, x, out| Pin {
         net,
-        x,
+        offset: x,
         branch: 0,
         out,
         rate: 1.,
@@ -77,6 +78,7 @@ fn sample(height: i32) -> (Graph, Extracted) {
         record(&mut a, b, 4, 0, 5);
         cells.push(Cell {
             a,
+            wires: vec![],
             origin: (0, 0),
             size: (12, 10),
             wet: false,
@@ -98,6 +100,7 @@ fn sample(height: i32) -> (Graph, Extracted) {
     nets[2].exports = Some(1.);
     let data = Extracted {
         raw: plan.branches.clone(),
+        standby: Default::default(),
         plan,
         curves: vec![],
         exposures: Default::default(),
@@ -269,4 +272,65 @@ fn counter_yields_the_only_connected_substation_site() {
         .find(|e| e.name == "substation")
         .unwrap();
     assert_eq!((pole.position.x, pole.position.y), (10., 10.));
+}
+
+#[test]
+fn repeat_preserves_boundary_rounding_and_independent_solids() {
+    use super::collectors::{can_repeat, half_plan, repeat};
+    let (mut g, mut data) = sample(3);
+    let plan = &mut data.plan;
+    plan.external_items = vec![("feed".into(), 46.)];
+    plan.target_outputs = vec![("product".into(), 30.)];
+    plan.external_fluids = vec![("water".into(), 1.)];
+    plan.branches[0].fluid_inputs = plan.external_fluids.clone();
+    assert!(can_repeat(plan, 15.));
+    let half = half_plan(plan);
+    assert_eq!(half.external_items[0].1, 23.);
+    assert_eq!(half.target_outputs[0].1, 15.);
+    assert_eq!(half.branches[0].fluid_inputs, half.external_fluids);
+    assert_eq!(half.branches[0].machine_count, 1);
+    assert_eq!(half.branches[0].exact_machines, 0.9);
+    assert_eq!(half.branches[0].index, plan.branches[0].index);
+    plan.external_items[0].1 = 45.5;
+    assert!(can_repeat(plan, 15.));
+    plan.external_items[0].1 = 30.;
+    assert!(can_repeat(plan, 15.));
+    plan.external_items[0].1 = 45.;
+    assert!(!can_repeat(plan, 15.));
+    plan.external_items[0].1 = 30.;
+    plan.overflow_items.push(("leftover".into(), 0.));
+    assert!(!can_repeat(plan, 15.));
+    let mut poses = vec![
+        Pose {
+            x: 3,
+            y: 1,
+            flip: true,
+            mirror: false,
+        },
+        Pose {
+            x: 18,
+            y: 1,
+            flip: false,
+            mirror: false,
+        },
+    ];
+    let mut dims = (36, 14);
+    g.nets[1].standby = Some(0);
+    repeat(&mut g, &mut poses, &mut dims);
+    assert_eq!(g.nets.len(), 6);
+    assert_eq!(g.nets[1].sinks, [1]);
+    assert_eq!(g.nets[4].sources, [2]);
+    assert_eq!(g.nets[4].sinks, [3]);
+    assert_eq!(g.nets[4].standby, Some(0));
+    assert_eq!(g.nets[4].exports, None);
+    assert!(g.cells[..2].iter().flat_map(|c| &c.pins).all(|p| p.net < 3));
+    assert!(
+        g.cells[2..]
+            .iter()
+            .flat_map(|c| &c.pins)
+            .all(|p| p.net >= 3)
+    );
+    assert!(poses[0].mirror && !poses[0].flip);
+    assert!(!poses[2].mirror && poses[2].flip && poses[2].x > 36);
+    assert_eq!(g.cells[0].sources, g.cells[2].sources);
 }

@@ -1037,6 +1037,7 @@ fn complete_controls(
         &a.plan,
         &mut a.report,
         problem.parts.ports,
+        options,
         (shape.w, shape.h),
     )?;
     let mut c = a.complete(minimum, options, shape.w, shape.h)?;

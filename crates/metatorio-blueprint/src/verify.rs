@@ -1,6 +1,7 @@
 //! Independent physical & topological verifier for generated Factorio 2.1 blueprints.
 
 mod receivers;
+mod reclamation;
 mod sandbox;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -377,8 +378,8 @@ pub(crate) fn verify_layout(
             }
         }
         if let Some(ports) = prototypes {
-            if !crate::layout::duty::verify(bp, layout, plan, ports, &id_to_idx) {
-                invalid_wires.push("流体分配的机器负荷、时钟设置或连线异常".into());
+            if !crate::layout::duty::verify(bp, layout, plan, ports, options, &id_to_idx) {
+                invalid_wires.push("供料分配的机器负荷、时钟设置或连线异常".into());
             }
             crate::layout::fluid_control::verify(
                 bp,
@@ -470,6 +471,15 @@ pub(crate) fn verify_layout(
         }
     }
     let mut cleanup_bins = HashSet::new();
+    let closed = match generated {
+        Some((plan, layout)) if !layout.recovery_loops.is_empty() => prototypes
+            .and_then(|p| reclamation::check(bp, plan, layout, p, &id_to_idx, &tile_map))
+            .unwrap_or_else(|| {
+                invalid_inserters.push("回收环路的机器、接驳或库存控制无效".into());
+                Default::default()
+            }),
+        _ => reclamation::Checked::default(),
+    };
     for e in &bp.entities {
         let Some(reach) = arm_reach(&e.name) else {
             continue;
@@ -487,6 +497,13 @@ pub(crate) fn verify_layout(
         let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
         let is_endpoint = |n: &str| is_machine(n) || matches!(n, "steel-chest" | "infinity-chest");
         let valid = match (p_ent, d_ent) {
+            (Some(p), Some(_)) if closed.transfers.contains_key(&e.entity_number) => {
+                let (from, to) = closed.transfers[&e.entity_number];
+                from.map_or_else(
+                    || is_belt_like(p),
+                    |id| bp.entities[tile_map[&pickup]].entity_number == id,
+                ) && bp.entities[tile_map[&drop]].entity_number == to
+            }
             (Some(p), Some("steel-chest")) if generated.is_some() => {
                 let i = tile_map[&drop];
                 cleanup_bins.insert(i);
@@ -648,6 +665,16 @@ pub(crate) fn verify_layout(
             .collect();
         for (m, hits) in placed_machines.into_iter().zip(effects) {
             let actual = hits.len();
+            if closed.units.contains(&m.entity_number) {
+                if prototypes
+                    .and_then(crate::FluidPortRegistry::receiver_limit)
+                    .is_some_and(|n| actual > n)
+                {
+                    beacon_count_mismatches
+                        .push(format!("回流设备 #{} 超出信标限制", m.entity_number));
+                }
+                continue;
+            }
             let Some(i) = layout.branch_layouts.iter().position(|b| {
                 b.machine == m.name && b.contains_machine(m.position.x, m.position.y)
             }) else {

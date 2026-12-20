@@ -76,7 +76,7 @@ fn join(l: &Cell, r: &Cell, a: &Face, b: &Face) -> Option<Cell> {
     cell.wet |= r.wet;
     cell.pins.extend(r.pins.iter().map(|p| Pin {
         branch: 1,
-        x: cell.size.0 - 1 - p.x,
+        offset: cell.size.0 - 1 - p.offset,
         ..*p
     }));
     Some(cell)

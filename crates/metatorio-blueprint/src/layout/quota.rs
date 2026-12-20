@@ -232,10 +232,31 @@ fn competing(plan: &FactoryPlan) -> Quotas<'_> {
                 .sum();
             if demand > 0. {
                 diversions.insert(key.clone());
-                rates.insert(key.as_str(), demand);
+                // A stochastic secondary recipe needs to catch up after
+                // short batches. Borrow only from its own *positive*
+                // surplus, never from a target or a closed balance.
+                let spare = if limited.contains(key.as_str())
+                    && !plan.target_outputs.iter().any(|(k, _)| k == key)
+                {
+                    (demand * (crate::extract::RECOVERY_RESERVE - 1.)).min(*rate)
+                } else {
+                    0.
+                };
+                rates.insert(key.as_str(), demand + spare);
             }
         } else if shared.contains(key.as_str()) {
-            rates.insert(key.as_str(), *rate * ceiling);
+            // The same product may be a requested export and an input
+            // to another target. Keep reserve for the downstream line:
+            // over-delivering its ingredient at the boundary consumes
+            // shared feed twice (upstream and in the replacement batch).
+            let intermediate = plan
+                .branches
+                .iter()
+                .any(|b| b.item_inputs.iter().any(|(k, _)| k == key));
+            rates.insert(
+                key.as_str(),
+                *rate * if intermediate { 1. } else { ceiling },
+            );
         }
     }
     // If there is already a drain for the common product, a fast
@@ -681,6 +702,17 @@ pub struct BankQuota {
 }
 fn bank_rate(plan: &FactoryPlan, index: usize) -> Option<(&str, f64)> {
     let b = plan.branches.get(index)?;
+    // Parallel copies delivering the same final product do not compete
+    // for separate targets. Throttling their common discharge can leave
+    // the last machines idle with a full inventory of perishable inputs.
+    if plan.target_outputs.len() == 1
+        && plan
+            .branches
+            .iter()
+            .all(|q| q.recipe == b.recipe && q.recipe_quality == b.recipe_quality)
+    {
+        return None;
+    }
     let [(item, rate)] = b.item_outputs.as_slice() else {
         return None;
     };
@@ -1031,5 +1063,38 @@ impl BankQuota {
                             && e.direction == Some(Direction::South.as_u8()))
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recovery_may_only_borrow_positive_unrequested_spill() {
+        let mut plan = FactoryPlan::default();
+        for (index, feed, product, rate) in [(0, "raw", "part", 2.), (1, "part", "dust", 1.)] {
+            plan.branches.push(
+                serde_json::from_value(json!({
+                    "index":index,"recipe":product,"recipe_quality":"normal",
+                    "machine":"mill","machine_quality":"normal","machine_modules":[],
+                    "machine_count":1,"exact_machines":0.5,"footprint":[4,2],"is_direct_drop":true,
+                    "item_inputs":[[feed,rate]],"item_outputs":[[product,rate]],
+                    "fluid_inputs":[],"fluid_outputs":[]
+                }))
+                .unwrap(),
+            );
+        }
+        plan.overflow_items.push(("part".into(), 1.));
+        assert_eq!(
+            competing(&plan).rates["part"],
+            crate::extract::RECOVERY_RESERVE
+        );
+        plan.overflow_items[0].1 = 0.01;
+        assert_eq!(competing(&plan).rates["part"], 1.01);
+        plan.overflow_items[0].1 = 0.;
+        assert!(!competing(&plan).rates.contains_key("part"));
+        plan.overflow_items.clear();
+        plan.target_outputs.push(("part".into(), 1.));
+        assert_eq!(competing(&plan).rates["part"], 1.);
     }
 }

@@ -680,6 +680,30 @@ fn quality_changing_outputs_need_storage_before_full_hand_sorting() {
                 .any(|v| v["quality"] == q && v["count"] == -15)
         );
     }
+    // One controlled hand can pick both signals only when their sum
+    // fits its actual stroke rate and the side of the receiving belt.
+    let mut shared = Sorter::new(&b, &ports, &options).unwrap();
+    assert!(!shared.resize(&b, &ports, &options, 0, 0.85));
+    assert!(shared.resize(&b, &ports, &options, 1, 0.85));
+    assert_eq!(shared.loads.len(), 1);
+    assert!(shared.owners.values().all(|&hand| hand == 0));
+    let selector = shared.selector(0);
+    let signals = selector["sections"]["sections"][0]["filters"]
+        .as_array()
+        .unwrap();
+    assert_eq!(signals.len(), 2);
+    assert!(signals.iter().all(|signal| signal["count"] == -15));
+    assert_ne!(signals[0]["quality"], signals[1]["quality"]);
+    let mut busy = b.clone();
+    busy.item_outputs[0].1 = options.effective_belt_spec().items_per_sec;
+    let mut separate = Sorter::new(&busy, &ports, &options).unwrap();
+    let before = separate.loads.clone();
+    assert!(!separate.resize(&busy, &ports, &options, 1, 0.85));
+    assert_eq!(separate.loads, before);
+    assert_ne!(
+        separate.owners["iron-plate"],
+        separate.owners["iron-plate@uncommon"]
+    );
     b.item_outputs = (0..25)
         .map(|i| (format!("iron-plate@grade-{i}"), 0.1))
         .collect();

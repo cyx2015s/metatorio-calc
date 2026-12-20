@@ -6,6 +6,21 @@ use crate::layout::sorting::{Sorter, stock_limit};
 use crate::schema::INVENTORY_BEACON_MODULES;
 use serde_json::json;
 
+pub(super) fn return_rate(b: &BranchSpec) -> Option<f64> {
+    let ([(item, input)], [(returned, output)]) =
+        (b.item_inputs.as_slice(), b.item_outputs.as_slice())
+    else {
+        return None;
+    };
+    (b.is_direct_drop
+        && item == returned
+        && *output > EPS
+        && *input > *output + EPS
+        && b.fluid_inputs.is_empty()
+        && b.fluid_outputs.is_empty())
+    .then_some(*output)
+}
+
 pub(super) fn partition(
     b: &BranchSpec,
     parts: &Parts<'_>,
@@ -86,6 +101,8 @@ fn hands(
     s: &Sorter<'_>,
     spec: &BeltSpec,
     stock: u32,
+    compact: bool,
+    dy: i32,
     x: i32,
     y: i32,
 ) -> Result<()> {
@@ -98,11 +115,12 @@ fn hands(
         } else {
             let (sx, sy, dir, bx, by) = match i {
                 0 => (x + 1, y, West, x + 1, y - 1),
+                1 if compact => (x, y - 1, South, x - 1, if dy == 0 { y - 1 } else { y + 1 }),
                 1 => (x, y - 1, South, x + 1, y + 1),
                 _ => (x, y + 1, North, x + 3, y + 1),
             };
             let row = 2 * sy - y;
-            let collector = x + 3 - i32::from(both_lanes(s));
+            let collector = x + 3 - i32::from(both_lanes(s) || compact);
             for col in (2 * sx - x)..collector {
                 belt(&mut a.grid, spec, col, row, East)?;
             }
@@ -125,6 +143,26 @@ fn hands(
         links
             .wires
             .extend([[hand, 1, stock, 1], [hand, 2, bias, 2]]);
+    }
+    Ok(())
+}
+
+fn outlet(
+    grid: &mut GridBuilder,
+    spec: &BeltSpec,
+    links: &mut Links,
+    block: &Block,
+    x: i32,
+    bottom: i32,
+) -> Result<()> {
+    run(grid, spec, (x, 0), bottom, North)?;
+    for (key, _) in &block.branch.item_outputs {
+        let channel = links.track(key, block.lane(key));
+        links
+            .edges
+            .get_mut(&channel)
+            .ok_or("分拣机缺少物料出口")?
+            .track = Track::Pin(x);
     }
     Ok(())
 }
@@ -154,11 +192,32 @@ pub(super) fn place(
     let (pickup, count) = towers::arms(parts, false, input, rate / n as f64)
         .filter(|(_, c)| *c <= h)
         .ok_or("直排设备进料臂不足")?;
-    let sorter = Sorter::new(b, parts.ports, parts.options);
+    let pins = matches!(
+        links.edges[&links.track(input, block.lane(input))].track,
+        Track::Pin(_)
+    );
+    let mut sorter = Sorter::new(b, parts.ports, parts.options);
+    let mut compact = false;
+    if pins
+        && links.compact_discharge
+        && b.item_outputs.len() >= 4
+        && let Some(s) = sorter.as_mut()
+    {
+        // Multi-way collectors use the same conservative arm duty as
+        // the rest of the bank. A second side feed needs an edge chute.
+        const BUFFERED_DUTY: f64 = 0.84;
+        compact = s.resize(b, parts.ports, parts.options, 1, BUFFERED_DUTY)
+            || (dy == 0 || dy == h - 1)
+                && s.resize(b, parts.ports, parts.options, 2, BUFFERED_DUTY);
+    }
     let buffer = sorter.as_ref().and_then(|s| s.buffer);
-    let mut pitch = h.max(if buffer.is_some() { 6 } else { 2 });
+    let mut pitch = if compact && sorter.as_ref().is_some_and(both_lanes) {
+        (h + 1).max(3)
+    } else {
+        h.max(if buffer.is_some() && !compact { 6 } else { 2 })
+    };
     let mut x = start + 2;
-    let mut top = level + 3;
+    let mut top = if compact { level + 1 } else { level + 3 };
     let mut extent = top;
     let mut towers = 0;
     if let Some(t) = &b.beacon {
@@ -192,7 +251,7 @@ pub(super) fn place(
     let dual = sorter.as_ref().is_some_and(both_lanes);
     let col = chute
         + if buffer.is_some() {
-            3 - i32::from(dual)
+            3 - i32::from(dual || compact)
         } else {
             i32::from(sorter.is_some())
         };
@@ -225,14 +284,34 @@ pub(super) fn place(
             }
         }
         if let Some(s) = &sorter {
-            hands(a, links, s, &spec, stock, chute, y + dy)?;
+            hands(a, links, s, &spec, stock, compact, dy, chute, y + dy)?;
         }
     }
-    links.supply(a, &spec, block, input, x - 2, bottom)?;
-    let feed = bottom - h + 1 + dy + if buffer.is_some() { 3 } else { 0 };
-    collect_by(&mut a.grid, &spec, links, (col, feed), b, dual, |key| {
-        block.lane(key)
-    })?;
+    let feed = bottom - h + 1 + dy + if buffer.is_some() && !compact { 3 } else { 0 };
+    if pins && return_rate(b).is_some() {
+        let u = x - 2;
+        if top < 4 || rate > &(parts.speed + EPS) {
+            return Err("返料列需独立入口".into());
+        }
+        // Return on the near side, where the feeding hands collect
+        // first. The other side remains available to the net supply.
+        links.get(input, block.lane(input)).track = Track::Pin(u - 1);
+        run(&mut a.grid, &spec, (u - 1, 0), 1, South)?;
+        belt(&mut a.grid, &spec, u - 1, 2, East)?;
+        belt(&mut a.grid, &spec, u, 2, South)?;
+        run(&mut a.grid, &spec, (col, 3), feed, North)?;
+        run(&mut a.grid, &spec, (u + 1, 2), col, West)?;
+        run(&mut a.grid, &spec, (u, 3), bottom, South)?;
+    } else {
+        links.supply(a, &spec, block, input, x - 2, bottom)?;
+        if pins {
+            outlet(&mut a.grid, &spec, links, block, col, feed)?;
+        } else {
+            collect_by(&mut a.grid, &spec, links, (col, feed), b, dual, |key| {
+                block.lane(key)
+            })?;
+        }
+    }
     record(a, b, x, top, bottom);
     a.report.total_beacons += towers;
     a.report.branch_layouts.last_mut().unwrap().beacon_count = towers;

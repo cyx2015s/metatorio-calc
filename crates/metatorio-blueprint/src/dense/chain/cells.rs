@@ -5,6 +5,8 @@ use super::*;
 use crate::extract::Extracted;
 
 mod arrange;
+mod bundle;
+mod collectors;
 mod connect;
 mod coverage;
 mod direct;
@@ -36,7 +38,7 @@ fn dist((x, y): Point, (u, v): Point) -> i32 {
 struct Pin {
     branch: usize,
     net: usize,
-    x: i32,
+    offset: i32,
     out: bool,
     rate: f64,
 }
@@ -44,6 +46,7 @@ struct Pin {
 #[derive(Clone)]
 struct Cell {
     a: Assembly,
+    wires: Vec<[u32; 4]>,
     pins: Vec<Pin>,
     origin: Point,
     size: Point,
@@ -62,17 +65,16 @@ struct Pose {
 
 impl Pose {
     fn pin(self, c: &Cell, p: Pin) -> End {
-        let outside = if self.flip { South } else { North };
+        let (w, h) = c.size;
+        let x = if self.mirror {
+            w - 1 - p.offset
+        } else {
+            p.offset
+        };
+        let (y, dir) = if self.flip { (h, South) } else { (-1, North) };
         End {
-            p: (
-                self.x + if self.mirror { c.size.0 - 1 - p.x } else { p.x },
-                if self.flip {
-                    self.y + c.size.1
-                } else {
-                    self.y - 1
-                },
-            ),
-            dir: if p.out { outside } else { outside.opposite() },
+            p: (self.x + x, self.y + y),
+            dir: if p.out { dir } else { dir.opposite() },
         }
     }
 }
@@ -82,10 +84,22 @@ struct Net {
     item: String,
     imports: f64,
     exports: Option<f64>,
+    /// Original production row of the certified internal receiver. It
+    /// has no boundary rate and cannot be paired with an export lane.
+    standby: Option<usize>,
     pair: Option<usize>,
     first_pick: Option<f64>,
     sources: Vec<usize>,
     sinks: Vec<usize>,
+}
+
+impl Net {
+    fn has_tail(&self) -> bool {
+        self.exports.is_some() || self.standby.is_some()
+    }
+    fn relief_only(&self) -> bool {
+        self.exports == Some(0.) || self.standby.is_some()
+    }
 }
 
 #[derive(Clone)]
@@ -99,8 +113,9 @@ impl Graph {
         data: &Extracted,
         parts: &Parts<'_>,
         (mut blocks, links): (Vec<Block>, Links),
+        compact_discharge: bool,
     ) -> Result<Self> {
-        if links.sorted || blocks.is_empty() || blocks.len() > super::super::MAX_BANKS {
+        if blocks.is_empty() || blocks.len() > super::super::MAX_BANKS {
             return Err("需要独立输入输出的生产单元".into());
         }
         let id: BTreeMap<_, _> = links
@@ -117,6 +132,7 @@ impl Graph {
                 item: key.clone(),
                 imports: edge.imports,
                 exports: edge.exports,
+                standby: None,
                 pair: None,
                 first_pick: None,
                 sources: vec![],
@@ -138,7 +154,7 @@ impl Graph {
                 continue;
             }
             let peer = blocks.get(i + 1).filter(|b| {
-                towers::twins(block, b)
+                !block.branch.is_direct_drop && !b.branch.is_direct_drop && towers::twins(block, b)
                     // With several machines feeding both lanes, pairs of
                     // hands contend for the last gaps on the fuller belt.
                     // Keep the two streams independent near saturation.
@@ -157,6 +173,8 @@ impl Graph {
             let b = &block.branch;
             let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
             let mut patch = Links {
+                sorted: b.is_direct_drop,
+                compact_discharge,
                 opposite: 1,
                 service: Some(Service::Paired),
                 template: template.clone(),
@@ -168,6 +186,10 @@ impl Graph {
                 let branch = &other.branch;
                 for (out, terms) in [(false, &branch.item_inputs), (true, &branch.item_outputs)] {
                     for (key, rate) in terms {
+                        let returned = sorting::return_rate(branch);
+                        if out && returned.is_some() {
+                            continue;
+                        }
                         let channel = links.track(key, other.lane(key));
                         let net = *id.get(&channel).ok_or("无效物料分区")?;
                         let mut edge = links.edges[&channel].clone();
@@ -178,7 +200,7 @@ impl Graph {
                         if patch.edges.insert(channel.clone(), edge).is_some() {
                             return Err("机组的端口重复".into());
                         }
-                        sockets.push((channel, net, out, *rate));
+                        sockets.push((channel, net, out, *rate - returned.unwrap_or(0.)));
                     }
                 }
             }
@@ -199,7 +221,7 @@ impl Graph {
             .map_err(|e| format!("{} 单元: {e}", b.recipe))?;
             if !a.report.metered_inputs.is_empty()
                 || a.plan.branches.len() != 1
-                || !patch.wires.is_empty()
+                || (!b.is_direct_drop && !patch.wires.is_empty())
             {
                 return Err("单元已有专用控制线路".into());
             }
@@ -215,7 +237,7 @@ impl Graph {
                 pins.push(Pin {
                     branch: 0,
                     net,
-                    x: x - l,
+                    offset: x - l,
                     out,
                     rate,
                 });
@@ -231,6 +253,7 @@ impl Graph {
                 sources: vec![b.index],
                 margin: 0,
                 a,
+                wires: patch.wires,
                 pins,
                 origin: (l, t),
                 size: (r - l + 1, d - t + 1),
@@ -389,6 +412,11 @@ impl Graph {
                 &c.a.grid
             };
             let offset = a.grid.stamp(grid, dx, dy).map_err(|e| e.to_string())?;
+            links.wires.extend(
+                c.wires
+                    .iter()
+                    .map(|&[a, ap, b, bp]| [a + offset, ap, b + offset, bp]),
+            );
             a.machines
                 .extend(c.a.machines.iter().map(|&(id, w, h)| (id + offset, w, h)));
             for (branch, row) in c.a.plan.branches.iter().zip(&c.a.report.branch_layouts) {
@@ -491,12 +519,12 @@ pub(super) fn search(
     bound: &std::cell::Cell<i64>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) -> bool {
-    if data.plan.branches.len() < 2
+    if data.plan.branches.len() < 2 && !(data.plan.branches.first().is_some_and(|b|b.is_direct_drop&&b.item_outputs.len()>1))
         || data
             .plan
             .branches
             .iter()
-            .any(|b| b.is_direct_drop || b.is_spoil_buffer)
+            .any(|b| b.is_spoil_buffer || (b.is_direct_drop && parts.options.belt_stack_size<=1))
         // The last hand on an ageing stream needs a dedicated stock
         // sensor. Keep the metered layout until both the tap and tail
         // can be carried through the cell transforms.
@@ -507,12 +535,16 @@ pub(super) fn search(
     {
         return false;
     }
+    let before = bound.get();
+    if data.plan.branches.iter().any(|b| b.is_direct_drop) {
+        collectors::search(data, parts, minimum, bound, consider);
+        return bound.get() < before;
+    }
     let Ok(steps) = ordered_rows(&data.plan, parts) else {
         return false;
     };
-    let before = bound.get();
     let raw = banks::split(&data.plan, &steps, parts, true)
-        .and_then(|s| Graph::build(data, parts, s))
+        .and_then(|s| Graph::build(data, parts, s, false))
         .ok();
     let pole = parts.options.pole_size().0.clamp(1, 4);
     let span = 2 * parts.options.supply_distance().floor() as i32 - pole - 1;
@@ -521,7 +553,7 @@ pub(super) fn search(
     // serving a particular receiver. Try the local partition even if
     // materializing the minimum-channel one failed.
     if let Ok(mut local) =
-        banks::flexible(&data.plan, &steps, parts).and_then(|s| Graph::build(data, parts, s))
+        banks::flexible(&data.plan, &steps, parts).and_then(|s| Graph::build(data, parts, s, false))
     {
         let changed = raw.as_ref().is_none_or(|old| {
             local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
@@ -595,7 +627,7 @@ pub(super) fn search(
             let effort = route::Effort {
                 rounds: 58,
                 rise,
-                weighted: *strategy == Strategy::Tall,
+                distance_bias: u32::from(*strategy == Strategy::Tall),
             };
             let oriented = matches!(
                 (*strategy, aisle),
@@ -613,7 +645,7 @@ pub(super) fn search(
                         other,
                         size,
                         route::Effort {
-                            weighted: true,
+                            distance_bias: 1,
                             ..effort
                         },
                     ));
@@ -640,6 +672,12 @@ pub(super) fn search(
     bound.get() < before
 }
 
+#[derive(Clone, Copy, Default)]
+struct Routing {
+    junctions: connect::Routing,
+    pipes_first: bool,
+}
+
 fn candidate(
     g: &Graph,
     data: &Extracted,
@@ -649,6 +687,30 @@ fn candidate(
     size: Point,
     effort: route::Effort,
 ) -> Result<Candidate> {
+    proposal(
+        g,
+        data,
+        parts,
+        minimum,
+        poses,
+        size,
+        effort,
+        Routing::default(),
+        &mut vec![],
+    )
+}
+
+fn proposal(
+    g: &Graph,
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    poses: Vec<Pose>,
+    size: Point,
+    effort: route::Effort,
+    routing: Routing,
+    scars: &mut Vec<Point>,
+) -> Result<Candidate> {
     let base = &data.plan;
     let (width, height) = size;
     if (width as i64) * (height as i64) > super::super::MAX_AREA {
@@ -657,7 +719,37 @@ fn candidate(
     let (mut a, mut links) = g.place(base, &poses)?;
     coverage::certify(g, &mut a, data)?;
     let spec = parts.options.effective_belt_spec();
-    let (wires, tails) = connect::make(g, &mut a, &mut links, &spec, &poses, size)?;
+    // A repeated field can require a common fluid trunk before its
+    // two banks are joined. Protect the actual belt contacts on both.
+    if routing.pipes_first {
+        let mut marks = vec![];
+        for (c, pose) in g.cells.iter().zip(&poses) {
+            for &pin in &c.pins {
+                let hook = pose.pin(c, pin);
+                let (x, y) = hook.p;
+                if x >= 0 && x < width && y >= 0 && y < height && a.grid.belt_tile_is_free(x, y) {
+                    a.grid.reserve_unused_outlet(x, y);
+                    marks.push((x, y));
+                }
+            }
+        }
+        a.report.fluid_ports =
+            pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
+        for (x, y) in marks {
+            a.grid.release_outlet(x, y);
+        }
+    }
+    let (wires, tails) = connect::make(
+        g,
+        &mut a,
+        &mut links,
+        &spec,
+        &poses,
+        size,
+        parts,
+        scars,
+        routing.junctions,
+    )?;
     // Keep approaches to pins and junctions clear while routing the
     // fluids. Then reserve one feasible network of pole sites for the
     // belt solver. The final pole selection still runs with all loads.
@@ -678,13 +770,20 @@ fn candidate(
             }
         }
     }
-    a.report.fluid_ports =
-        pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
+    if !routing.pipes_first {
+        a.report.fluid_ports =
+            pipes::route_network(&mut a.grid, &a.plan, &a.report, width, height, parts.ports)?;
+    }
     let mut bp = crate::Blueprint::new("", None, vec![]);
     bp.entities = a.grid.entities.clone();
     let mut blocked = super::super::power::approaches(&a.report);
     blocked.extend(masks.iter().map(|&(x, y)| (x, y, 1, 1)));
-    let count = super::super::power::power(&mut bp, parts.options, &a.machines, &blocked)?;
+    let count = super::super::power::power(
+        &mut bp,
+        parts.options,
+        &super::super::power::loads(&a.machines, &a.report),
+        &blocked,
+    )?;
     let mut avoid = tails;
     let first_pole = avoid.len();
     for e in bp.entities.iter().rev().take(count) {
@@ -700,7 +799,14 @@ fn candidate(
     for (x, y) in masks {
         a.grid.release_outlet(x, y);
     }
-    route::route(&mut a.grid, &spec, size, &wires, &avoid, effort)?;
+    let mut hot = vec![];
+    let routed = route::run(&mut a.grid, &spec, size, &wires, &avoid, effort, &mut hot);
+    if !hot.is_empty() {
+        scars.extend(hot);
+    } else {
+        scars.clear();
+    }
+    routed?;
     finish_routed(a, links, parts, base, minimum, size, &avoid[first_pole..])
 }
 
