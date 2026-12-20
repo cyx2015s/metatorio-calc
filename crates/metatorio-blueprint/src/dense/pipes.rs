@@ -213,6 +213,34 @@ impl Board {
         (!candidates.is_empty()).then_some(candidates)
     }
 
+    // Leaving a machine's only port empty does not preserve its
+    // connectivity. A foreign pipe on an adjacent tile can forbid the
+    // surface junction needed to turn away from an obstacle. Reserve
+    // just the facing openings. A hood facing away, a crossing below,
+    // or another connection to the same fluid remains legal.
+    fn reserve_turns(&mut self, taps: &[Vec<Vec<usize>>]) {
+        for (i, group) in taps.iter().enumerate() {
+            let fluid = i + 1;
+            for choices in group {
+                let [start] = choices.as_slice() else {
+                    continue;
+                };
+                let tile = start / 4;
+                if !self.cells[tile].accepts(fluid, ALL) {
+                    continue;
+                }
+                for d in 0..4 {
+                    if let Some(q) = self.step(tile, d)
+                        && self.cells[q].required == 0
+                        && self.cells[q].contact[d ^ 2] == 0
+                    {
+                        self.cells[q].contact[d ^ 2] = fluid;
+                    }
+                }
+            }
+        }
+    }
+
     fn finish(
         &self,
         grid: &mut GridBuilder,
@@ -983,9 +1011,23 @@ pub(super) fn route_network(
     // viable port between two towers. Try the underground approach too.
     let alternatives = (base.cells.len() < 32768 || !plan.item_cycles().is_empty())
         && taps.iter().any(|t| t.len() > 1);
-    for trial in 0..if alternatives { 24 } else { 12 } {
-        search.surface_taps = boosted != (trial >= 12);
-        let attempt = trial % 12;
+    // Retry the compact trees with the machine turns protected only
+    // after the ordinary orders fail. Do not discard a working route
+    // that depends on an immediate underground connection.
+    let ordinary = if alternatives { 24 } else { 12 };
+    let extra = if alternatives && names.len() > 1 {
+        4
+    } else {
+        0
+    };
+    for trial in 0..ordinary + extra {
+        let protected = trial >= ordinary;
+        let attempt = if protected {
+            8 + trial - ordinary
+        } else {
+            trial % 12
+        };
+        search.surface_taps = boosted != (!protected && trial >= 12);
         if attempt == 0 {
             order.sort_unstable();
         }
@@ -1004,6 +1046,9 @@ pub(super) fn route_network(
         // of the external manifold on the last routing attempts.
         for &tile in &sensors {
             board.cells[tile].required = ALL;
+        }
+        if protected {
+            board.reserve_turns(&taps);
         }
         if attempt < 8 {
             board.inlet_floor = floor.max(0) as usize;
@@ -1104,6 +1149,33 @@ mod tests {
         schema::BlueprintEntity,
         topology::verify_transport,
     };
+
+    #[test]
+    fn reserve_only_faces_that_would_join_a_unique_machine_port() {
+        let (_, meta) = &*DATA;
+        let mut board = Board::new(&GridBuilder::new(), 9, 6, 0, false, meta).unwrap();
+        let unique = board
+            .register(1, [((2, 2), Direction::East)].into_iter())
+            .unwrap();
+        let options = board
+            .register(
+                2,
+                [((6, 2), Direction::East), ((6, 4), Direction::East)].into_iter(),
+            )
+            .unwrap();
+        let east = 2 * 9 + 3;
+        let north = 9 + 2;
+        let mut conflict = board.clone();
+        conflict.emit(east, 2, ALL).unwrap();
+        assert!(!conflict.cells[2 * 9 + 2].accepts(1, ALL));
+        board.reserve_turns(&[vec![unique], vec![options]]);
+        assert!(!board.cells[east].accepts(2, ALL));
+        assert!(!board.cells[north].accepts(2, 1 << 2));
+        assert!(board.cells[east].accepts(2, 1 << 1));
+        assert!(board.cells[east].accepts(1, ALL));
+        assert!(board.cells[2 * 9 + 7].accepts(1, ALL));
+        assert!(board.cells.iter().all(|c| c.owner == 0 && c.tunnels == 0));
+    }
 
     // West-facing chemical plants expose water and petroleum gas at
     // opposite corners. Alternate the mirror to share each inner pair.
