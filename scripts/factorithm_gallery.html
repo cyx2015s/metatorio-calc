@@ -17,7 +17,8 @@ details{margin:12px 0;border:1px solid var(--line);border-radius:9px;background:
 <div class="panel"><div class="row"><h2 class="accent">切向量化 <small>· 从空工厂自动规划</small></h2><span id="our"></span></div><canvas id="b"></canvas></div>
 <details id="measured" hidden><summary id="verdict"></summary>
 <table><thead><tr><th>成品</th><th>目标 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续实收 / 秒</th><th>持续期最差窗口</th><th>展示库按需取货 / 秒</th></tr></thead><tbody id="deliveries"></tbody></table>
-<table id="consumption"><thead><tr><th>原料</th><th>规划 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续净消耗 / 秒</th><th>与规划偏差</th></tr></thead><tbody id="inputs"></tbody></table>
+<section id="consumption" hidden><table><thead><tr><th>原料</th><th>规划 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续净消耗 / 秒</th><th>与规划偏差</th></tr></thead><tbody id="inputs"></tbody></table>
+<p class="hint">原料净消耗按游戏生产统计中的消耗量减去产出量计算。库存变化和配方中不计入统计的产物会使它与入口实收量不同。</p></section>
 <section id="loops" hidden><table><thead><tr><th>厂内余料</th><th>持续期工作过的辅助设备 / 安装数</th><th>持续期加工次数</th></tr></thead><tbody id="recovery"></tbody></table>
 <p class="hint">这里只统计计划外的波动缓冲。返料可能再次加工，加工次数不等于净销毁件数。</p></section>
 <p class="hint" id="timing"></p><p class="hint" id="reference-timing"></p><p id="reason"></p></details>

@@ -60,7 +60,7 @@ fn net(name: &str, sources: Vec<usize>, sinks: Vec<usize>) -> Net {
     }
 }
 
-fn sample(height: i32) -> (Graph, Extracted) {
+pub(super) fn sample(height: i32) -> (Graph, Extracted) {
     let plan = FactoryPlan {
         branches: vec![branch(0, height), branch(1, height)],
         ..Default::default()

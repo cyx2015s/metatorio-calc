@@ -3,6 +3,16 @@
 //! outlet needs two opposed side loads only at the outside edge.
 use super::*;
 
+/// Keep junctions away from the first bend of a pin. A short inline
+/// fork can claim its own approach, or use an independent side branch.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Approach {
+    #[default]
+    Open,
+    Inline,
+    Separate,
+}
+
 /// Switch on perimeter routing only for material collectors. Simple
 /// production chains keep their existing north/east terminal strategy.
 #[derive(Default, Clone, Copy)]
@@ -11,6 +21,7 @@ pub(super) struct Routing {
     pub circulate: bool,
     pub clearance: i32,
     pub straight: bool,
+    pub approach: Approach,
 }
 
 struct Space {
@@ -19,6 +30,8 @@ struct Space {
     shape: Point,
     taken: Vec<bool>,
     keep: Vec<Point>,
+    // A shared or occupied tile may not be reclaimed by either end.
+    inlet: BTreeMap<Point, Option<Point>>,
 }
 impl Space {
     fn free(&self, (x, y): Point) -> bool {
@@ -27,6 +40,31 @@ impl Space {
             && y >= 0
             && y < self.shape.1
             && !self.taken[(y * self.shape.0 + x) as usize]
+    }
+    // Reserve landing tiles for a bend or tunnel mouth. Only a new
+    // junction is excluded. The belt router can still use these tiles.
+    fn approach(&mut self, end: End, sign: i32) -> Result<()> {
+        for step in 1..=2 {
+            let q = advance(end.p, end.dir, sign * step);
+            if self.free(q) {
+                self.mark(q)?;
+                if sign < 0 && self.routing.approach == Approach::Inline {
+                    self.inlet.insert(q, Some(end.p));
+                }
+            } else if let Some(owner) = self.inlet.get_mut(&q) {
+                *owner = None;
+            }
+        }
+        Ok(())
+    }
+    fn release_inlet(&mut self, end: End) {
+        for step in 1..=2 {
+            let q = advance(end.p, end.dir, -step);
+            if self.inlet.get(&q) == Some(&Some(end.p)) {
+                self.taken[(q.1 * self.shape.0 + q.0) as usize] = false;
+                self.inlet.remove(&q);
+            }
+        }
     }
     fn mark(&mut self, p: Point) -> Result<()> {
         if !self.free(p) {
@@ -632,6 +670,7 @@ pub(super) fn make(
         shape: size,
         taken: vec![false; (size.0 * size.1) as usize],
         keep: vec![],
+        inlet: BTreeMap::new(),
     };
     for (p, _) in a.grid.belt_obstacles() {
         space.mark(p)?;
@@ -665,7 +704,9 @@ pub(super) fn make(
     // Keep the last pickup belt from feeding a foreign route. A tile
     // behind the last hand can still carry an underground crossing.
     for e in &a.grid.entities {
-        if e.name != s.belt_name {
+        if e.name != s.belt_name
+            && !(e.name == s.underground_name && e.io_type.as_deref() == Some("output"))
+        {
             continue;
         }
         let Some(d) = e.direction.and_then(Direction::from_u8) else {
@@ -686,19 +727,20 @@ pub(super) fn make(
                 let _ = space.mark(p);
             }
         });
-    }
-    if routing.collectors {
-        perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?;
-        // Leave two tiles of escape room at each source. These
-        // reservations only constrain new junctions, not the router.
-        let len = 2;
-        for p in src.iter().flatten() {
-            for step in 1..=len {
-                let q = advance(p.p, p.dir, step);
-                if space.free(q) {
-                    space.mark(q)?;
-                }
+        if routing.approach != Approach::Open {
+            // An overflow branch or perimeter transfer placed first can
+            // otherwise make an adjacent machine pin impossible to enter.
+            for &source in src.iter().flatten() {
+                space.approach(source, 1)?;
             }
+            for &(sink, _) in dst.iter().flatten() {
+                space.approach(sink, -1)?;
+            }
+        }
+        perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?;
+        // Include perimeter sources introduced by this step.
+        for &p in src.iter().flatten() {
+            space.approach(p, 1)?;
         }
     }
     if !routing.collectors {
@@ -814,6 +856,9 @@ pub(super) fn make(
                 .min_by_key(|(e, _)| dist(e.p, p.p))
                 .unwrap()
                 .0;
+            if id != usize::MAX && routing.approach == Approach::Inline {
+                space.release_inlet(p);
+            }
             let (main, tail) =
                 if let Some(pair) = tap(a, s, links, &mut space, &n.item, id, [head, p, next])? {
                     pair
@@ -886,4 +931,61 @@ pub(super) fn make(
     }
     wires.extend(pending);
     Ok((wires, space.keep))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn releasing_a_tap_cannot_steal_a_neighbour_or_a_tunnel_landing() {
+        let mut space = Space {
+            routing: Routing {
+                approach: Approach::Inline,
+                ..Default::default()
+            },
+            scars: vec![],
+            shape: (7, 6),
+            taken: vec![false; 42],
+            keep: vec![],
+            inlet: BTreeMap::new(),
+        };
+        let upper = End {
+            p: (2, 0),
+            dir: North,
+        };
+        let lower = End {
+            p: (2, 4),
+            dir: South,
+        };
+        space.approach(upper, -1).unwrap();
+        space.approach(lower, -1).unwrap();
+        space.release_inlet(upper);
+        assert!(space.free((2, 1)));
+        assert!(!space.free((2, 2)));
+        assert!(!space.free((2, 3)));
+        space.release_inlet(lower);
+        assert!(!space.free((2, 2)));
+        assert!(space.free((2, 3)));
+
+        let inlet = End {
+            p: (4, 0),
+            dir: North,
+        };
+        space.rim((4, 1));
+        space.approach(inlet, -1).unwrap();
+        space
+            .approach(
+                End {
+                    p: (4, 4),
+                    dir: North,
+                },
+                1,
+            )
+            .unwrap();
+        space.release_inlet(inlet);
+        assert!(!space.free((4, 1)));
+        assert!(!space.free((4, 2)));
+        assert_eq!(space.keep, [(4, 1)]);
+    }
 }

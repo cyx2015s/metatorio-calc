@@ -3861,6 +3861,9 @@ fn strict_recovery_keeps_real_closed_receivers_and_no_surplus_outlet() {
             .iter()
             .all(|p| !p.relief() && (!p.output || p.resource == "electromagnetic-science-pack"))
     );
+    // Include the disposal pairs, fluid production and both rows of
+    // collectors. Keeping all dry consumers on one side used >64k tiles.
+    assert!(l.area() < 60_000, "{:?}", l.bounding_box);
     assert!(!l.recovery_loops.is_empty());
     assert_eq!(
         l.total_machines,

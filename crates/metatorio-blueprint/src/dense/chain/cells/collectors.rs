@@ -5,6 +5,9 @@
 use super::*;
 use crate::layout::sorting::Sorter;
 use std::cell::Cell as Bound;
+use std::rc::Rc;
+
+const SEAM: i32 = 8;
 
 impl Cell {
     pub(super) fn high_fanout(&self) -> bool {
@@ -57,8 +60,7 @@ pub(super) fn half_plan(plan: &FactoryPlan) -> FactoryPlan {
 /// the coverage proof but give every physical belt its own net number.
 pub(super) fn repeat(g: &mut Graph, poses: &mut Vec<Pose>, size: &mut Point) {
     let (w, h) = *size;
-    let seam = 8;
-    let offset = w + seam;
+    let offset = w + SEAM;
     let mut second = g.clone();
     for c in &mut second.cells {
         for p in &mut c.pins {
@@ -120,6 +122,7 @@ struct Field {
     columns: usize,
     seam: i32,
     packing: bundle::Packing,
+    side_rows: bool,
     routing: Routing,
     rounds: usize,
     rise: u32,
@@ -141,23 +144,14 @@ impl Field {
         if banks.len() < outer.rows || factory.len() < inner.rows {
             return arrange::place(g, outer, gravity);
         }
-        let mut sub = Graph {
-            cells: factory.iter().map(|&i| g.cells[i].clone()).collect(),
-            nets: g.nets.clone(),
-        };
-        sub.reindex(&BTreeSet::new());
-        let (some, (w, h)) = arrange::place(&sub, inner, gravity);
         let mut poses = vec![Pose::default(); g.cells.len()];
-        for (&i, p) in factory.iter().zip(some) {
-            poses[i] = p;
-        }
         let mut top = outer.border;
-        let mut right = 0;
+        let mut width = 0;
         // Stagger the paired faces so opposite sorters share an aisle.
         for row in 0..outer.rows {
             let ids = &banks[row * banks.len() / outer.rows..(row + 1) * banks.len() / outer.rows];
             let height = ids.iter().map(|&i| g.cells[i].size.1).max().unwrap();
-            let mut x = w + self.seam;
+            let mut x = 0;
             let flip = row % 2 == 0;
             for &i in ids {
                 let c = &g.cells[i];
@@ -169,17 +163,91 @@ impl Field {
                 };
                 x += c.size.0 + outer.gap;
             }
-            right = right.max(x - outer.gap);
+            width = width.max(x - outer.gap);
             top += height + if flip { outer.aisle } else { outer.gap };
         }
-        let high = top - outer.gap + outer.border;
-        for i in factory {
-            poses[i].y += (high - h).max(0) / 2;
+        let height = top - outer.gap + outer.border;
+        let mut factory = factory;
+        let mut ends = [Vec::new(), Vec::new()];
+        let mut extra = [0; 2];
+        if self.side_rows {
+            // A single pair of collectors is often far shorter than
+            // production. Use its two exposed backs for local dry users
+            // and keep connected fluid machinery on the same side.
+            let mut affinity = vec![[0; 2]; g.cells.len()];
+            for net in &g.nets {
+                for &i in &net.sources {
+                    if g.cells[i].high_fanout() {
+                        let side = usize::from(poses[i].y * 2 >= height);
+                        for &consumer in &net.sinks {
+                            affinity[consumer][side] += 1;
+                        }
+                    }
+                }
+            }
+            let depth = inner.aisle + outer.aisle;
+            let mut dry: Vec<_> = factory
+                .iter()
+                .copied()
+                .filter(|&i| !g.cells[i].wet && g.cells[i].size.1 <= depth)
+                .collect();
+            // Move the tallest cells first to reduce the heights of the
+            // remaining shelves. A direct feed is worth up to one depth
+            // of lateral displacement when choosing the nearer side.
+            dry.sort_by_key(|&i| (-g.cells[i].size.1, i));
+            let mut used = [0; 2];
+            for i in dry {
+                if ends[0].len() + ends[1].len() + inner.rows >= factory.len() {
+                    break;
+                }
+                let c = &g.cells[i];
+                let w = c.size.0 + c.margin;
+                if let Some(side) = (0..2)
+                    .filter(|&k| used[k] + w <= width)
+                    .min_by_key(|&k| used[k] - depth * affinity[i][k])
+                {
+                    used[side] += w + inner.gap;
+                    ends[side].push(i);
+                    extra[side] = extra[side].max(c.size.1 + inner.aisle);
+                }
+            }
+            factory.retain(|i| !ends.iter().any(|row| row.contains(i)));
         }
+        let mut sub = Graph {
+            cells: factory.iter().map(|&i| g.cells[i].clone()).collect(),
+            nets: g.nets.clone(),
+        };
+        sub.reindex(&BTreeSet::new());
+        let (some, (w, h)) = arrange::place(&sub, inner, gravity);
+        let extent = height + extra[0] + extra[1];
+        for (&i, mut p) in factory.iter().zip(some) {
+            p.y += (extent - h).max(0) / 2;
+            poses[i] = p;
+        }
+        let offset = w + self.seam;
         for i in banks {
-            poses[i].y += (h - high).max(0) / 2;
+            poses[i].x += offset;
+            poses[i].y += (h - extent).max(0) / 2 + extra[0];
         }
-        (poses, (right + outer.border, high.max(h)))
+        for (side, row) in ends.iter().enumerate() {
+            let mut x = offset;
+            for &i in row {
+                let c = &g.cells[i];
+                let flip = side == 0;
+                poses[i] = Pose {
+                    x: x + c.margin,
+                    y: if flip {
+                        outer.border + extra[0] - inner.aisle - c.size.1
+                    } else {
+                        extent.max(h) - outer.border - extra[1] + inner.aisle
+                    },
+                    flip,
+                    mirror: flip,
+                };
+                x += c.size.0 + c.margin + inner.gap;
+            }
+        }
+        (poses, (offset + width + outer.border, extent.max(h)))
     }
 }
 
@@ -254,6 +322,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
         } else {
             bundle::Packing::Full
         },
+        side_rows: false,
         routing: Routing {
             pipes_first: repeat,
             junctions: connect::Routing {
@@ -261,6 +330,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
                 circulate: closed,
                 clearance: if closed || bulk { 2 } else { 0 },
                 straight: closed,
+                approach: connect::Approach::Open,
             },
         },
         rounds: 45,
@@ -333,8 +403,79 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
         wide.retries = 1;
     }
     let mut fields = Vec::new();
+    let width = g
+        .cells
+        .iter()
+        .map(|c| c.pins.len().saturating_sub(1))
+        .max()
+        .unwrap_or_default()
+        .max(3);
+    if closed && !bulk && wet && !repeat && columns <= width {
+        // A short collector bank can stay in one pair of rows if
+        // neighbouring taps keep their approaches. Try routing pipes
+        // first, then give belt junctions the extra room in a wider aisle.
+        let mut pair = f;
+        pair.columns = columns;
+        pair.collectors = shape(2, 4, 16, 8);
+        pair.production = shape(6, 5, 16, 8);
+        pair.seam = 0;
+        pair.routing.pipes_first = true;
+        pair.routing.junctions.approach = connect::Approach::Separate;
+        pair.routing.junctions.straight = true;
+        pair.routing.junctions.clearance = 2;
+        pair.retries = 0;
+        pair.rounds = 72;
+        pair.rise = 4;
+        let mut fringe = Field {
+            production: shape(6, 4, 14, 8),
+            side_rows: true,
+            retries: 1,
+            rounds: 51,
+            rise: 3,
+            ..pair
+        };
+        fields.push(fringe);
+        fringe.routing.junctions.approach = connect::Approach::Inline;
+        fields.push(fringe);
+        fields.push(pair);
+        pair.collectors = shape(2, 4, 21, 10);
+        pair.production.border = 10;
+        pair.seam = 2;
+        pair.routing.pipes_first = false;
+        pair.routing.junctions.straight = false;
+        pair.routing.junctions.clearance = 1;
+        pair.rounds = 68;
+        pair.rise = 3;
+        fields.push(pair);
+    }
     if closed && !bulk && fan >= 16 {
-        fields.push(folded(f, fan, ordinary, wet, paired));
+        let fold = folded(f, fan, ordinary, wet, paired);
+        fields.push(fold);
+        if !wet && !repeat {
+            // A dry field needs no manifold. Narrower aisles and a
+            // shallower production shelf can sit next to the sorters.
+            let mut plain = fold;
+            plain.collectors = shape(4, 3, 13, 6);
+            plain.production = shape(5, 3, 12, 6);
+            plain.routing.junctions.approach = connect::Approach::Separate;
+            plain.rounds = 62;
+            fields.push(plain);
+        }
+        if wet && !repeat && columns > width {
+            // As the production side grows, favour one more row over
+            // a very long set of transfers across the collectors.
+            let mut dense = fold;
+            dense.routing.junctions.approach = connect::Approach::Separate;
+            dense.retries = 0;
+            dense.rounds = 80;
+            fields.push(dense);
+            dense.production = shape(fold.production.rows.max(7) + 1, 6, 19, 12);
+            dense.collectors = shape(4, 4, 22, 12);
+            dense.columns += 1;
+            dense.seam = 2;
+            dense.rise = 3;
+            fields.push(dense);
+        }
     } else if !closed && !bulk && rows >= 4 {
         // A short last row can put all of its transfer junctions on
         // the same side. Equalise the collector loads before widening.
@@ -360,13 +501,6 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
         fold.retries = 1;
         let rows = rows.max(4);
         let floor_rows = floor_rows.max(6);
-        let width = g
-            .cells
-            .iter()
-            .map(|c| c.pins.len().saturating_sub(1))
-            .max()
-            .unwrap_or_default()
-            .max(3);
         if fan <= 30 {
             fold.columns = width - 1;
             fold.collectors = shape(rows, 4, 19, 10);
@@ -391,12 +525,18 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
     fields
 }
 
-fn search_part(
+struct Trial {
+    graph: Rc<Graph>,
+    repeated: bool,
+    poses: Vec<Pose>,
+    size: Point,
+    field: Field,
+}
+
+fn prepare(
     data: &Extracted,
     parts: &Parts<'_>,
-    minimum: usize,
-    bound: &Bound<i64>,
-    consider: &mut impl FnMut(Result<Candidate>),
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
     repeated: bool,
     closed: bool,
 ) -> Result<()> {
@@ -440,38 +580,80 @@ fn search_part(
         let separate = !fast && !repeated && raw.cells.iter().any(|c| c.wet);
         standby(&mut raw, data, separate);
     }
-    let before = bound.get();
+    let mut groups: Vec<(usize, bundle::Packing, Rc<Graph>)> = vec![];
     for f in fields(&raw, closed, repeated, fast) {
-        let mut g = match bundle::group(&raw, base, parts, f.columns, f.packing) {
-            Ok(g) => g,
-            Err(e) => {
-                consider(Err(e));
-                continue;
-            }
+        // Different aisle widths and approaches often share the exact
+        // same grouping. Keep one copy until the last board is routed.
+        let graph = if let Some((_, _, g)) = groups
+            .iter()
+            .find(|(columns, packing, _)| (*columns, *packing) == (f.columns, f.packing))
+        {
+            Rc::clone(g)
+        } else {
+            let g = match bundle::group(&raw, base, parts, f.columns, f.packing) {
+                Ok(g) => Rc::new(g),
+                Err(e) => {
+                    visit(Err(e));
+                    continue;
+                }
+            };
+            groups.push((f.columns, f.packing, Rc::clone(&g)));
+            g
         };
-        if f.collectors.rows > g.cells.len() {
+        if f.collectors.rows > graph.cells.len() {
             continue;
         }
-        let (mut poses, mut size) = f.place(&g);
-        if repeated {
-            repeat(&mut g, &mut poses, &mut size);
+        let (poses, size) = f.place(&graph);
+        if visit(Ok(Trial {
+            graph,
+            poses,
+            size,
+            field: f,
+            repeated,
+        })) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+impl Trial {
+    fn area(&self) -> i64 {
+        let (w, h) = self.size;
+        let width = if self.repeated { 2 * w + SEAM } else { w };
+        i64::from(width) * i64::from(h)
+    }
+
+    fn route(
+        mut self,
+        data: &Extracted,
+        parts: &Parts<'_>,
+        minimum: usize,
+        consider: &mut impl FnMut(Result<Candidate>),
+    ) {
+        if self.repeated {
+            repeat(
+                Rc::make_mut(&mut self.graph),
+                &mut self.poses,
+                &mut self.size,
+            );
         }
         let effort = route::Effort {
-            rounds: f.rounds,
-            rise: f.rise,
+            rounds: self.field.rounds,
+            rise: self.field.rise,
             distance_bias: 6,
         };
         let mut scars = vec![];
-        for _ in 0..=f.retries {
+        for _ in 0..=self.field.retries {
             let result = proposal(
-                &g,
+                &self.graph,
                 data,
                 parts,
                 minimum,
-                poses.clone(),
-                size,
+                self.poses.clone(),
+                self.size,
                 effort,
-                f.routing,
+                self.field.routing,
                 &mut scars,
             );
             let retry = result.is_err() && !scars.is_empty();
@@ -480,11 +662,7 @@ fn search_part(
                 break;
             }
         }
-        if bound.get() < before {
-            break;
-        }
     }
-    Ok(())
 }
 
 pub(super) fn search(
@@ -495,16 +673,79 @@ pub(super) fn search(
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     let closed = !data.plan.item_cycles().is_empty();
-    if closed && can_repeat(&data.plan, parts.speed) {
-        let before = bound.get();
-        if let Err(e) = search_part(data, parts, minimum, bound, consider, true, true) {
+    let before = bound.get();
+    let mut trials = vec![];
+    for repeated in [true, false] {
+        if repeated && !(closed && can_repeat(&data.plan, parts.speed)) {
+            continue;
+        }
+        let mut visit = |result: Result<Trial>| {
+            match result {
+                Ok(t) if closed => trials.push(t),
+                Ok(t) => t.route(data, parts, minimum, consider),
+                Err(e) => consider(Err(e)),
+            }
+            bound.get() < before
+        };
+        if let Err(e) = prepare(data, parts, &mut visit, repeated, closed) {
             consider(Err(e));
         }
+    }
+    // Repetition duplicates sinks and utilities. Compare the actual
+    // boards of both supply graphs before committing to either. Open
+    // lines already ran in order and stopped at their first success.
+    trials.sort_by_key(Trial::area);
+    for t in trials {
+        t.route(data, parts, minimum, consider);
         if bound.get() < before {
-            return;
+            break;
         }
     }
-    if let Err(e) = search_part(data, parts, minimum, bound, consider, false, closed) {
-        consider(Err(e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_consumers_can_use_both_backs_without_splitting_the_wet_rows() {
+        let (mut g, _) = super::super::tests::sample(3);
+        let mut collector = g.cells[0].clone();
+        collector.a.plan.branches[0].is_direct_drop = true;
+        collector.pins.resize(12, collector.pins[1]);
+        let dry = g.cells[1].clone();
+        let mut wet = dry.clone();
+        wet.wet = true;
+        g.cells = vec![
+            collector.clone(),
+            collector,
+            dry.clone(),
+            dry,
+            wet.clone(),
+            wet,
+        ];
+        g.reindex(&BTreeSet::new());
+        let field = Field {
+            production: shape(2, 4, 14, 8),
+            ..fields(&g, true, false, false)
+                .into_iter()
+                .find(|f| f.side_rows)
+                .unwrap()
+        };
+        let (poses, (w, h)) = field.place(&g);
+        assert!(poses[2].y < poses[0].y && poses[3].y > poses[1].y);
+        assert!(poses[4].x < poses[0].x && poses[5].x < poses[0].x);
+        for (i, a) in poses.iter().enumerate() {
+            let (aw, ah) = g.cells[i].size;
+            assert!(a.x >= 0 && a.y >= 0 && a.x + aw <= w && a.y + ah <= h);
+            for (b, c) in poses.iter().zip(&g.cells).take(i) {
+                assert!(
+                    a.x + aw <= b.x
+                        || b.x + c.size.0 <= a.x
+                        || a.y + ah <= b.y
+                        || b.y + c.size.1 <= a.y
+                );
+            }
+        }
     }
 }
