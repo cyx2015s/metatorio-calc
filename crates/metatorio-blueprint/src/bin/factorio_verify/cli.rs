@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir DIR] [--filter SUBSTR,...]
   [--prefill-timeout-ticks N] [--warmup-ticks N] [--window-ticks N] [--sustain-ticks N] [--min-ratio RATE]
   [--map-gen-seed N] [--diagnose] [--trace-inserters] [--free-output] [--compare REPORT]
+  [--flow-audit ITEM[@QUALITY],...] Project internal item losses at fixed raw budgets.
+    In game, sample inventory every 30 s and track receiver and disposal hands every tick.
+    Implies --diagnose. Use --filter to select a matching case.
+    A single quoted '*' selects all eligible internal items.
   [--lab-surface] Create a 50x50 main map and lab-generated test surfaces.
     Use for mods that explicitly support lab environments, such as SE.
     The platform tile and the dimensions of each factory are unchanged.
@@ -58,6 +62,7 @@ impl Default for SuiteOptions {
             sustain_ticks: 0,
             diagnose: false,
             trace_inserters: false,
+            flow_audit: vec![],
             map_gen_seed: default_seed(),
             lab_surface: false,
             skip_factorio: false,
@@ -140,6 +145,14 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--renewal" => options.renewal = true,
             "--high-throughput" => options.high_throughput = true,
             "--diagnose" => options.diagnose = true,
+            "--flow-audit" => {
+                if !options.flow_audit.is_empty() {
+                    return Err("pass --flow-audit once with comma-separated items".into());
+                }
+                options.flow_audit =
+                    super::dynamics::selection(&value::<String>(&mut args, &arg)?)?;
+                options.diagnose = true;
+            }
             "--trace-inserters" => options.trace_inserters = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -316,6 +329,33 @@ mod tests {
             serde_json::to_value(cmd.options).unwrap()["lab_surface"],
             true
         );
+    }
+
+    #[test]
+    fn flow_audit_requires_distinct_internal_item_keys() {
+        let opt = cli("--flow-audit ore,ore@rare,copper")
+            .unwrap()
+            .unwrap()
+            .options;
+        assert!(opt.diagnose && !opt.trace_inserters);
+        assert_eq!(
+            cli("--flow-audit *").unwrap().unwrap().options.flow_audit,
+            ["*"]
+        );
+        assert!(cli("--flow-audit ore --min-ratio 1.1").is_err());
+        assert!(cli("--flow-audit *,ore").is_err());
+        assert_eq!(opt.flow_audit, ["copper@normal", "ore@normal", "ore@rare"]);
+        for s in [
+            "ore,ore@normal",
+            "ore@",
+            "@rare",
+            "ore@@rare",
+            "ore,",
+            "fluid:water",
+            "ore --flow-audit ice",
+        ] {
+            assert!(cli(&format!("--flow-audit {s}")).is_err(), "{s}");
+        }
     }
 
     #[test]

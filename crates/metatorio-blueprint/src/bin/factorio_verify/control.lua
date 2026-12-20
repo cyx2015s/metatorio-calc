@@ -1,5 +1,6 @@
 local cfg = require("blueprints_data")
 local prefill = require("prefill")
+local flow = require("dynamics")
 
 local status_names = {}
 for name, value in pairs(defines.entity_status) do
@@ -327,6 +328,10 @@ local function start_factory(run, case)
   -- production tick. Do not age the seed during the construction wait.
   run.bootstrap = {}
   run.seeds = seed_machines(surf, case, run.failure_reasons, run.bootstrap)
+  if case.flow then
+    flow.start(run, case.flow)
+    if run.flow then flow.sample(run, 0, prefill.stock(run, case.sandbox_tiles)) end
+  end
 end
 
 -- Lab tiles only relax collision checks. Mods can still select a
@@ -1102,6 +1107,8 @@ local function finalize_run(run)
     inputs = cfg.diagnose and run.start_tick and run.inputs or {},
     sustain_samples = run.samples,
     intermediate_counts = run.intermediate_counts,
+    flow_samples = run.flow and run.flow.frames or nil,
+    flow_error = run.flow_error,
     storage_samples = run.storage_samples,
     belt_samples = run.belt_samples,
     proxies_remaining = run.proxies_remaining,
@@ -1206,6 +1213,14 @@ end
 
 local function measure(run, elapsed, case)
   local boundary = elapsed == w1_start or elapsed == w1_end or elapsed == w2_end or elapsed == finish
+  local belt_items
+  if run.flow then
+    flow.advance(run)
+    if run.flow and (boundary or elapsed % case.flow.step == 0) then
+      belt_items = prefill.stock(run, case.sandbox_tiles)
+      flow.sample(run, elapsed, belt_items)
+    end
+  end
   if boundary and case.receivers then sample_receivers(run, case.receivers) end
   if #run.feeders > 0 and (elapsed % 12 == 0 or elapsed == finish) then
     refill(run, elapsed)
@@ -1227,7 +1242,7 @@ local function measure(run, elapsed, case)
         sample_storage(run, elapsed)
         run.belt_samples = run.belt_samples or {}
         table.insert(run.belt_samples, {
-          tick=elapsed, items=prefill.stock(run, case.sandbox_tiles),
+          tick=elapsed, items=belt_items or prefill.stock(run, case.sandbox_tiles),
         })
       end
       -- One rotating sample per block plus the exact production counters.

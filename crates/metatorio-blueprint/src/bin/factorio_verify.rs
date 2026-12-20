@@ -1422,6 +1422,14 @@ struct FactorioCaseResult {
         deserialize_with = "de_lua_vec",
         skip_serializing_if = "Vec::is_empty"
     )]
+    flow_samples: Vec<dynamics::Frame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flow_error: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "de_lua_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     storage_samples: Vec<StorageSample>,
     #[serde(
         default,
@@ -1819,6 +1827,8 @@ struct SuiteOptions {
     diagnose: bool,
     #[serde(default)]
     trace_inserters: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    flow_audit: Vec<String>,
     #[serde(default = "default_seed")]
     map_gen_seed: u32,
     // Keep default reports compatible with pre-lab-surface comparisons.
@@ -1859,6 +1869,11 @@ impl SuiteOptions {
         }
         if !self.min_ratio.is_finite() || self.min_ratio <= 0.0 {
             return Err("--min-ratio must be finite and positive");
+        }
+        if !self.flow_audit.is_empty() && self.min_ratio > 1. {
+            return Err(
+                "--flow-audit uses planned loads as ceilings and requires --min-ratio <= 1",
+            );
         }
         if self.window_ticks == 0
             || self.warmup_ticks == 0
@@ -1957,6 +1972,7 @@ struct PreparedCase {
     sources: Vec<sandbox_io::SandboxSource>,
     inlets: Vec<prefill::Inlet>,
     intermediates: Vec<String>,
+    flow: Option<dynamics::Audit>,
     sandbox_tiles: Vec<(i32, i32)>,
     targets: Vec<TargetExpectation>,
     seeds: Vec<ColdStartSeed>,
@@ -2169,6 +2185,9 @@ fn write_factorio_mod(
             ));
         }
         data_lua.push_str("      },\n");
+        if let Some(audit) = &c.flow {
+            audit.configure(&mut data_lua);
+        }
         if !c.intermediates.is_empty() {
             data_lua.push_str("      intermediates = {\n");
             for key in &c.intermediates {
@@ -2252,6 +2271,10 @@ fn write_factorio_mod(
     std::fs::write(
         pkg_dir.join("prefill.lua"),
         include_str!("factorio_verify/prefill.lua"),
+    )?;
+    std::fs::write(
+        pkg_dir.join("dynamics.lua"),
+        include_str!("factorio_verify/dynamics.lua"),
     )?;
     let control_lua = include_str!("factorio_verify/control.lua");
 
@@ -2635,6 +2658,8 @@ mod autoplanning;
 mod cli;
 #[path = "factorio_verify/comparison.rs"]
 mod comparison;
+#[path = "factorio_verify/dynamics.rs"]
+mod dynamics;
 #[path = "factorio_verify/environment.rs"]
 mod environment;
 #[path = "factorio_verify/intermediates.rs"]
@@ -2937,6 +2962,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             serde_json::to_vec_pretty(&generated.layout_report)?,
                         )?;
                     }
+                    let flow = dynamics::Audit::new(&generated, &fluid_ports, &suite_options)?;
+                    if let Some(audit) = &flow {
+                        audit.offline(&out_dir, cfg.slug)?;
+                    }
                     let mut seeds = Vec::new();
                     for component in &generated.plan.cold_start_loops {
                         if component.seeds.is_empty() {
@@ -3028,6 +3057,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         seeds,
                         sources,
                         inlets: prefill::inlets(&generated)?,
+                        flow,
                         intermediates: if suite_options.diagnose {
                             intermediates::watched(&generated.plan, &fluid_ports)
                         } else {
@@ -3206,6 +3236,20 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         );
                     }
                     check_measurements(case, &suite_options, &mut res);
+                    if !timed_out
+                        && let Some(audit) = &case.flow
+                        && let Err(e) = match &res.flow_error {
+                            Some(reason) => Err(reason.clone()),
+                            None => audit.analyse(
+                                &res.flow_samples,
+                                &suite_options,
+                                &out_dir,
+                                &case.slug,
+                            ),
+                        }
+                    {
+                        errors.push(format!("{}: {e}", case.slug));
+                    }
                     res.passed &= res.failure_reasons.is_empty();
                 } else {
                     errors.push(format!("unexpected Factorio result: {}", m.slug));
