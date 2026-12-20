@@ -3,12 +3,19 @@
 //! join across capacity cuts or between qualities is permitted.
 use super::*;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Packing {
+    Full,
+    Narrow,
+    Balanced,
+}
+
 pub(super) fn group(
     g: &Graph,
     base: &FactoryPlan,
     parts: &Parts<'_>,
     limit: usize,
-    narrow: bool,
+    packing: Packing,
 ) -> Result<Graph> {
     let mut cells = vec![];
     let mut i = 0;
@@ -40,18 +47,28 @@ pub(super) fn group(
                 .count()
                 .min(limit);
             if fit >= 2 {
-                let n = span.div_ceil(span.div_ceil(fit));
+                let n = balanced_prefix(span, fit);
                 cells.push(sparse(&g.cells[i..i + n], &g.nets, base, parts)?);
                 i += n;
                 continue;
             }
         }
-        let n = g.cells[i..]
+        let count = g.cells[i..]
             .iter()
-            .take(limit)
             .take_while(|z| z.sources == c.sources)
             .count();
-        cells.push(collect(&g.cells[i..i + n], &g.nets, base, parts, narrow)?);
+        let n = if packing == Packing::Balanced && c.high_fanout() {
+            balanced_prefix(count, limit)
+        } else {
+            count.min(limit)
+        };
+        cells.push(collect(
+            &g.cells[i..i + n],
+            &g.nets,
+            base,
+            parts,
+            packing == Packing::Narrow,
+        )?);
         i += n;
     }
     let mut graph = Graph {
@@ -60,6 +77,12 @@ pub(super) fn group(
     };
     graph.reindex(&BTreeSet::new());
     Ok(graph)
+}
+
+/// Keep the minimum number of groups. Repeating this on the suffix
+/// leaves the shortest group at most one column behind the longest.
+fn balanced_prefix(count: usize, limit: usize) -> usize {
+    count.div_ceil(count.div_ceil(limit))
 }
 
 // Batch neighbouring slow outlets before filtering. All drops have the
@@ -377,4 +400,22 @@ fn collect(
         size: (r + 1, d + 1),
         wet: false,
     })
+}
+
+#[test]
+fn balancing_keeps_the_fewest_collectors_without_a_short_tail() {
+    for count in 1_usize..=128 {
+        for limit in 1..=count {
+            let mut left = count;
+            let mut groups = vec![];
+            while left > 0 {
+                let n = balanced_prefix(left, limit);
+                assert!((1..=limit.min(left)).contains(&n));
+                groups.push(n);
+                left -= n;
+            }
+            assert_eq!(groups.len(), count.div_ceil(limit));
+            assert!(groups.iter().max().unwrap() - groups.iter().min().unwrap() <= 1);
+        }
+    }
 }

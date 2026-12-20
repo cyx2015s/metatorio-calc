@@ -6,7 +6,11 @@ use super::*;
 use crate::layout::sorting::Sorter;
 use std::cell::Cell as Bound;
 
-const FAN_PINS: usize = 11;
+impl Cell {
+    pub(super) fn high_fanout(&self) -> bool {
+        self.pins.len() >= 11 && self.a.plan.branches[0].is_direct_drop
+    }
+}
 const FLUID_WEIGHT: i32 = 184;
 
 /// Two independent solid networks can share the same pipework. Splitting
@@ -115,7 +119,7 @@ struct Field {
     production: arrange::Shape,
     columns: usize,
     seam: i32,
-    narrow: bool,
+    packing: bundle::Packing,
     routing: Routing,
     rounds: usize,
     rise: u32,
@@ -131,7 +135,7 @@ impl Field {
         } = self;
         let (banks, factory): (Vec<_>, Vec<_>) = (0..g.cells.len()).partition(|&i| {
             let c = &g.cells[i];
-            c.a.plan.branches[0].is_direct_drop && c.pins.len() >= FAN_PINS
+            c.high_fanout()
         });
         let gravity = FLUID_WEIGHT + i32::from(self.routing.pipes_first);
         if banks.len() < outer.rows || factory.len() < inner.rows {
@@ -189,15 +193,45 @@ fn shape(rows: usize, gap: i32, aisle: i32, border: i32) -> arrange::Shape {
     }
 }
 
+/// After one local collector per row, the number of primary sources
+/// sets the width, and the rest of the plant sets the target height.
+/// In a closed field the sinks form additional rows. Fold the source
+/// bank alongside them so return paths do not span a long empty strip.
+fn folded(mut f: Field, fan: usize, ordinary: usize, wet: bool, paired: bool) -> Field {
+    let rows = 4;
+    let columns = fan.div_ceil(rows);
+    let inner = ordinary.div_ceil(15).max(6);
+    // Dry banks have no pipe crossings. With more collectors per row
+    // or deeper production, leave additional room at the facing turns.
+    let (aisle, gap, passage, border, seam) = if !wet {
+        (14, 4, 13, 7, 0)
+    } else if inner > 6 {
+        (21, 5, 18, 11, 1)
+    } else if columns > inner {
+        (19, 5, 16, 10, 0)
+    } else if paired {
+        (18, 4, 15, 9, 1)
+    } else {
+        (16, 5, 16, 8, 0)
+    };
+    f.collectors = shape(rows, 4, aisle, border);
+    f.production = shape(inner, gap, passage, border);
+    f.seam = seam;
+    f.columns = columns;
+    f.routing.pipes_first = true;
+    f.routing.junctions.clearance = 2;
+    f.routing.junctions.straight = true;
+    f.retries = 1;
+    f.rounds = 96;
+    f.rise = if wet && inner == 6 && !paired { 4 } else { 3 };
+    f
+}
+
 /// Start from the number of independent high-fanout cuts. A pair of
 /// facing rows shares one working aisle. Repeated fields reserve a
 /// larger centre for pipework and keep their inlets on the outside.
 fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
-    let fan = g
-        .cells
-        .iter()
-        .filter(|c| c.pins.len() >= FAN_PINS && c.a.plan.branches[0].is_direct_drop)
-        .count();
+    let fan = g.cells.iter().filter(|c| c.high_fanout()).count();
     let ordinary = g.cells.len() - fan;
     let bulk = ordinary == 0;
     let narrow = !closed && !bulk && fan <= 16;
@@ -209,12 +243,17 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
     let floor_rows = 2 * ordinary.div_ceil(18).max(2);
     let columns = fan.div_ceil(rows).max(2);
     let paired = repeat && fast;
+    let wet = g.cells.iter().any(|c| c.wet);
     let mut f = Field {
         collectors: shape(rows, 4, 19, 10),
         production: shape(floor_rows, 3, 14, 10),
         columns,
         seam: 2,
-        narrow,
+        packing: if narrow {
+            bundle::Packing::Narrow
+        } else {
+            bundle::Packing::Full
+        },
         routing: Routing {
             pipes_first: repeat,
             junctions: connect::Routing {
@@ -249,7 +288,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
             f.collectors = shape(2, 4, 25, 12);
             f.production = shape(6, 6, 20, 12);
             f.columns = columns.min(9);
-            if g.cells.iter().any(|c| c.wet) {
+            if wet {
                 f.routing.junctions.straight = false;
                 f.routing.junctions.clearance = 1;
             }
@@ -293,12 +332,27 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
         wide.rounds += 12;
         wide.retries = 1;
     }
-    let mut fields = vec![f, wide];
+    let mut fields = Vec::new();
+    if closed && !bulk && fan >= 16 {
+        fields.push(folded(f, fan, ordinary, wet, paired));
+    } else if !closed && !bulk && rows >= 4 {
+        // A short last row can put all of its transfer junctions on
+        // the same side. Equalise the collector loads before widening.
+        fields.push(Field {
+            collectors: shape(rows, 4, 16, 8),
+            production: shape(floor_rows, 3, 12, 8),
+            seam: 1,
+            packing: bundle::Packing::Balanced,
+            rounds: 76,
+            ..f
+        });
+    }
+    fields.extend([f, wide]);
     // A long bank can strand a fluid port behind a run of sorters.
     // Fold it into two pairs of rows and connect pipes before placing
     // the individual junctions. Bias the larger cut toward more columns
     // to keep routes from crossing the full width of the production area.
-    if !closed && !bulk && !narrow && g.cells.iter().any(|c| c.wet) {
+    if !closed && !bulk && !narrow && wet {
         let mut fold = f;
         fold.routing.pipes_first = true;
         fold.routing.junctions.clearance = 2;
@@ -388,7 +442,7 @@ fn search_part(
     }
     let before = bound.get();
     for f in fields(&raw, closed, repeated, fast) {
-        let mut g = match bundle::group(&raw, base, parts, f.columns, f.narrow) {
+        let mut g = match bundle::group(&raw, base, parts, f.columns, f.packing) {
             Ok(g) => g,
             Err(e) => {
                 consider(Err(e));
