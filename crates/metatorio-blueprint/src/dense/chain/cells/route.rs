@@ -5,6 +5,8 @@
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+mod repair;
+
 const D: [Direction; 4] = [North, East, South, West];
 const STEP: u32 = 10;
 const BLOCK: u32 = u32::MAX / 8;
@@ -14,7 +16,7 @@ struct Resource {
     count: u16,
     history: u32,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Path {
     tiles: Vec<(usize, Direction, Option<&'static str>)>,
     uses: Vec<usize>,
@@ -387,11 +389,15 @@ impl Board {
         links: &[Wire],
         (rounds, rise): (usize, u32),
         scars: &mut Vec<Point>,
+        grid: &GridBuilder,
+        spec: &BeltSpec,
     ) -> Result<Vec<Path>> {
         let mut paths: Vec<_> = links.iter().map(|_| Path::default()).collect();
         let mut queue = (0..links.len()).collect::<Vec<_>>();
         queue.sort_by_key(|&i| dist(links[i].from.p, links[i].to.p));
         let mut best = usize::MAX;
+        let mut near = None;
+        let mut near_count = usize::MAX;
         for pass in 0..rounds {
             // A gradual price increase lets two short paths move as a
             // pair before a long route permanently occupies their exit.
@@ -444,7 +450,9 @@ impl Board {
             if pass % 2 == 0 {
                 queue.reverse();
             }
-            if congested < best && congested <= 24 && pass > 3 {
+            if congested <= 24 && pass > 3 && congested < near_count {
+                near_count = congested;
+                near = Some(paths.clone());
                 scars.clear();
                 for &i in &queue {
                     for &k in &paths[i].uses {
@@ -456,6 +464,19 @@ impl Board {
                 }
             }
             best = best.min(congested);
+        }
+        if let Some(mut candidate) = near {
+            for path in &paths {
+                self.apply(path, false);
+            }
+            for path in &candidate {
+                self.apply(path, true);
+            }
+            if self.repair(links, &mut candidate, rounds)
+                || self.uncross(links, &mut candidate, rounds, grid, spec)
+            {
+                return Ok(candidate);
+            }
         }
         Err(format!("{} 条路径仍有争用 (最少 {best} 处)", queue.len()))
     }
@@ -486,7 +507,7 @@ pub(super) fn run(
     // A slight distance bias breaks ties between long detours
     // differently on alternative poses. The primary search remains A*.
     b.guidance += effort.distance_bias;
-    let paths = b.solve(links, (effort.rounds, effort.rise), scars)?;
+    let paths = b.solve(links, (effort.rounds, effort.rise), scars, grid, belt_spec)?;
     for p in paths {
         for (i, d, kind) in p.tiles {
             let (x, y) = b.point(i);
@@ -518,6 +539,120 @@ mod tests {
             from: End { p: a, dir: d },
             to: End { p: b, dir: d },
         }
+    }
+
+    #[test]
+    fn a_shared_tile_can_move_to_a_tunnel_and_failed_repairs_are_atomic() {
+        let grid = GridBuilder::new();
+        let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        let links = [line((0, 2), (4, 2), East), line((2, 0), (2, 4), South)];
+        let mut b = Board::new(&grid, (5, 5), &spec, &links, &[]).unwrap();
+        let mut paths: Vec<_> = links.iter().map(|&w| b.find(w, 0).unwrap()).collect();
+        for p in &paths {
+            b.apply(p, true);
+        }
+        let disputed = b.slot((2, 2)).unwrap();
+        assert_eq!(b.cost[disputed].count, 2);
+        let span = b.span;
+        b.span = 0;
+        let all = |b: &Board| {
+            b.cost
+                .iter()
+                .map(|r| (r.count, r.history))
+                .collect::<Vec<_>>()
+        };
+        let before = all(&b);
+        let saved = paths.iter().map(|p| p.uses.clone()).collect::<Vec<_>>();
+        // Both pairs end on opposite boundaries. On a single plane
+        // there is no route that avoids an intersection.
+        assert!(!b.repair(&links, &mut paths, 16));
+        assert_eq!(before, all(&b));
+        assert!(paths.iter().zip(saved).all(|(p, q)| p.uses == q));
+        b.span = span;
+        assert!(b.repair(&links, &mut paths, 16));
+        assert!(b.cost.iter().all(|r| r.count <= 1));
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.tiles.iter().any(|t| t.2 == Some("input")))
+        );
+        for p in &paths {
+            b.apply(p, false);
+        }
+        assert!(b.cost.iter().all(|r| r.count == 0));
+    }
+
+    #[test]
+    fn a_crossing_can_swap_neutral_inlets_but_cannot_reverse_priority_or_a_filter() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        let links = [line((0, 0), (4, 1), East), line((0, 1), (4, 0), East)];
+        for mode in ["neutral", "priority", "filtered"] {
+            let mut grid = GridBuilder::new();
+            splitter(
+                &mut grid,
+                &spec,
+                5,
+                0,
+                East,
+                Some("right"),
+                (mode == "filtered").then_some("iron-plate"),
+            )
+            .unwrap();
+            if mode == "priority" {
+                grid.entities[0].input_priority = Some("left".into());
+            }
+            let mut b = Board::new(&grid, (6, 2), &spec, &links, &[]).unwrap();
+            b.span = 0;
+            let result = b.solve(&links, (9, 3), &mut vec![], &grid, &spec);
+            if mode == "neutral" {
+                let paths = result.unwrap();
+                assert!(b.cost.iter().all(|r| r.count <= 1));
+                for (y, p) in paths.iter().enumerate() {
+                    assert_eq!(p.tiles.len(), 5);
+                    assert!(p.tiles.iter().all(|&(i, _, _)| b.point(i).1 == y as i32));
+                }
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_second_crossing_undoes_the_first_island_too() {
+        let mut grid = GridBuilder::new();
+        grid.place_rect("wall", 5, 0, 2, 5, None, |_| {}).unwrap();
+        let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        let links = [
+            line((0, 2), (4, 2), East),
+            line((2, 0), (2, 4), South),
+            line((7, 2), (11, 2), East),
+            line((9, 0), (9, 4), South),
+        ];
+        let mut b = Board::new(&grid, (12, 5), &spec, &links, &[]).unwrap();
+        let mut paths: Vec<_> = links.iter().map(|&w| b.find(w, 0).unwrap()).collect();
+        let saved = paths.iter().map(|p| p.uses.clone()).collect::<Vec<_>>();
+        for p in &paths {
+            b.apply(p, true);
+        }
+        let first = b.slot((2, 2)).unwrap();
+        b.cost[first].history = 100;
+        // First intersection can tunnel. Both planes are blocked at
+        // the second crossing, where the paths span all four edges.
+        let planes: Vec<_> = (b.area..3 * b.area)
+            .filter(|&i| b.point(i % b.area).0 >= 7 && b.cost[i].history < BLOCK)
+            .collect();
+        for &i in &planes {
+            b.cost[i].history = BLOCK;
+        }
+
+        assert!(!b.repair(&links, &mut paths, 24));
+        assert!(paths.iter().zip(saved).all(|(p, uses)| p.uses == uses));
+        assert_eq!(b.cost[first].count, 2);
+        for i in planes {
+            b.cost[i].history = 0;
+        }
+        assert!(b.repair(&links, &mut paths, 24));
+        assert!(b.cost.iter().all(|r| r.count <= 1));
     }
 
     #[test]
