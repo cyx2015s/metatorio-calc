@@ -867,6 +867,33 @@ impl ForkPaths {
     }
 }
 
+// Prefer the transport side to leave room for poles. When the counter
+// won't fit there, power coverage can also be solved with it beside
+// the machines. Roll back each failed partial placement in full.
+fn bank_components(
+    grid: &mut GridBuilder,
+    rates: &BTreeMap<&str, f64>,
+    center: Tile,
+    size: Tile,
+    ceiling: i32,
+) -> Result<[u32; 3], String> {
+    let mount = |grid: &mut GridBuilder, h| {
+        let mark = grid.placement_mark();
+        let result = components(grid, rates, &[center], (size.0, h), true);
+        if result.is_err() {
+            grid.undo_placement(mark);
+        }
+        result
+    };
+    mount(grid, ceiling).or_else(|err| {
+        if ceiling < size.1 {
+            mount(grid, size.1)
+        } else {
+            Err(err)
+        }
+    })
+}
+
 pub(crate) fn place_banks(
     contacts: &Contacts,
     grid: &mut GridBuilder,
@@ -1002,7 +1029,6 @@ pub(crate) fn place_banks(
             continue;
         }
         let rates = BTreeMap::from([(item, rate)]);
-        let mark = grid.placement_mark();
         // Preserve the narrow gaps between hands for power poles.
         // Prefer the transport side of the bank for additional logic.
         let ceiling = layout.branch_layouts[i].machine_rows.map_or(size.1, |r| {
@@ -1021,9 +1047,8 @@ pub(crate) fn place_banks(
             }
         });
         let Ok([multiply, balance, constant]) =
-            components(grid, &rates, &[(x, top)], (size.0, ceiling), true)
+            bank_components(grid, &rates, (x, top), size, ceiling)
         else {
-            grid.undo_placement(mark);
             continue;
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
@@ -1271,6 +1296,24 @@ mod tests {
                 assert_eq!(fork_side(split, &gate), None);
             }
         }
+    }
+
+    #[test]
+    fn full_transport_side_can_still_meter_the_bank_without_leaking_partial_circuits() {
+        let mut grid = GridBuilder::new();
+        grid.place_rect("reader", 1, 1, 1, 1, Some(Direction::North), |_| {})
+            .unwrap();
+        let rates = BTreeMap::from([("part", 0.25)]);
+        // A single row fits one arithmetic combinator, but not its
+        // balance and rate. A failed retry must leave the site empty.
+        assert!(bank_components(&mut grid, &rates, (1, 1), (2, 2), 1).is_err());
+        assert_eq!(grid.entities.len(), 1);
+        assert!(grid.belt_tile_is_free(0, 0));
+        let ids = bank_components(&mut grid, &rates, (1, 1), (3, 3), 1).unwrap();
+        assert_eq!(ids, [2, 3, 4]);
+        assert_eq!(grid.entities.len(), 4);
+        assert_eq!(grid.entity_at(1, 1).unwrap().name, "reader");
+        assert_eq!(grid.entities[ids[2] as usize - 1].name, RATES);
     }
 
     #[test]
