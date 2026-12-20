@@ -15,6 +15,8 @@ pub(super) struct Reading {
     min_speed: f64,
     required_speed: Option<f64>,
     samples: usize,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    mode_ticks: std::collections::BTreeMap<String, u64>,
 }
 
 pub(super) struct Target {
@@ -27,6 +29,7 @@ pub(super) struct Target {
     recipe: String,
     coverage: usize,
     input: Option<(String, &'static str, f64)>,
+    modes: Vec<(String, String, f64)>,
 }
 
 pub(super) fn targets(bp: &GeneratedBlueprint) -> Result<Vec<Target>, &'static str> {
@@ -75,7 +78,57 @@ pub(super) fn targets(bp: &GeneratedBlueprint) -> Result<Vec<Target>, &'static s
                 machine: b.machine.clone(),
                 quality: b.machine_quality.clone(),
                 recipe: b.recipe.clone(),
+                modes: vec![],
             });
+        }
+    }
+    // A furnace can switch even when its beacon coverage never changed.
+    for (branch, b) in bp
+        .plan
+        .branches
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !b.furnace_modes.is_empty())
+    {
+        let row = bp
+            .layout_report
+            .branch_layouts
+            .get(branch)
+            .ok_or("missing shared bank")?;
+        let modes: Vec<_> = b
+            .furnace_modes
+            .iter()
+            .map(|m| {
+                (
+                    m.recipe.clone(),
+                    m.input.0.split('@').next().unwrap().to_string(),
+                    m.input.1 / b.machine_count as f64,
+                )
+            })
+            .collect();
+        let mut count = 0;
+        for e in bp
+            .blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == b.machine && row.contains_machine(e.position.x, e.position.y))
+        {
+            result.push(Target {
+                branch,
+                ordinal: count,
+                x: e.position.x,
+                y: e.position.y,
+                machine: b.machine.clone(),
+                quality: b.machine_quality.clone(),
+                recipe: b.recipe.clone(),
+                coverage: b.beacon.as_ref().map_or(0, |t| t.count_per_machine),
+                modes: modes.clone(),
+                input: None,
+            });
+            count += 1;
+        }
+        if count != b.machine_count {
+            return Err("inconsistent shared machine count");
         }
     }
     Ok(result)
@@ -96,9 +149,19 @@ pub(super) fn write_lua(out: &mut String, targets: &[Target]) {
         if let Some((name, kind, rate)) = &t.input {
             write!(out, ", input={name:?}, kind={kind:?}, rate={rate:?}").unwrap();
         }
+        if !t.modes.is_empty() {
+            out.push_str(", modes={");
+            for (recipe, item, rate) in &t.modes {
+                write!(out, "[{recipe:?}]={{item={item:?}, rate={rate:?}}},").unwrap();
+            }
+            out.push('}');
+        }
         out.push_str("},\n");
     }
     out.push_str("      },\n");
+    if targets.iter().any(|t| !t.modes.is_empty()) {
+        out.push_str("      shared_furnaces = true,\n");
+    }
 }
 
 pub(super) fn check(
@@ -121,7 +184,7 @@ pub(super) fn check(
                 t.branch, t.recipe, t.coverage, samples, r.coverage, r.samples
             ));
         }
-        if t.input.is_some() && r.required_speed.is_none() {
+        if (t.input.is_some() || !t.modes.is_empty()) && r.required_speed.is_none() {
             errors.push(format!(
                 "missing recipe speed for {} ({})",
                 t.branch, t.recipe
@@ -152,6 +215,7 @@ mod tests {
             recipe: "cable".into(),
             coverage: 2,
             input: Some(("plate".into(), "item", 2.)),
+            modes: vec![],
         }];
         let errors = |readings: &[Reading]| {
             let mut errors = vec![];
@@ -165,6 +229,7 @@ mod tests {
             samples: 4,
             min_speed: 1.5,
             required_speed: Some(1.5),
+            mode_ticks: Default::default(),
         }];
         assert!(errors(&readings).is_empty());
         assert!(!errors(&[]).is_empty());

@@ -521,6 +521,7 @@ mod tests {
                             is_direct_drop: true,
                             can_mirror: false,
                             is_spoil_buffer: false,
+                            furnace_modes: vec![],
                             machine_modules: vec![],
                             beacon: None,
                             item_inputs: vec![(input, 1.)],

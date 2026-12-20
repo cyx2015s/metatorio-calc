@@ -1191,7 +1191,19 @@ local function sample_receivers(run, receivers)
       if not r then
         r = {branch=t.branch, ordinal=t.ordinal, coverage=e.beacons_count, min_speed=e.crafting_speed, samples=0}
         run.receiver_checks[i] = r
-        if t.input then
+        if t.modes then
+          r.mode_ticks = run.shared[i].seen
+          r.required_speed = 0
+          for name, mode in pairs(t.modes) do
+            local recipe = e.force.recipes[name]
+            if not recipe or #recipe.ingredients ~= 1 or recipe.ingredients[1].name ~= mode.item
+                or recipe.ingredients[1].amount ~= 1 then
+              table.insert(run.failure_reasons, "incompatible furnace recipe " .. name)
+            else
+              r.required_speed = r.required_speed + mode.rate * recipe.energy
+            end
+          end
+        elseif t.input then
           local recipe, amount = e.force.recipes[t.recipe] or prototypes.recipe[t.recipe], 0
           for _, ingredient in pairs(recipe and recipe.ingredients or {}) do
             if ingredient.type == t.kind and ingredient.name == t.input then
@@ -1202,7 +1214,7 @@ local function sample_receivers(run, receivers)
         end
       end
       local actual = e.get_recipe()
-      if actual and actual.name ~= t.recipe then
+      if actual and actual.name ~= t.recipe and not (t.modes and t.modes[actual.name]) then
         table.insert(run.failure_reasons, "receiver " .. t.branch .. " has recipe " .. actual.name)
       end
       r.samples = r.samples + 1
@@ -1211,7 +1223,37 @@ local function sample_receivers(run, receivers)
   end
 end
 
+-- Read the live selected recipe. Tick counts include waiting and are
+-- deliberately kept separate from item throughput and duty.
+local function observe_modes(run, receivers)
+  if not run.shared then
+    run.shared = {}
+    local surf = game.surfaces[run.surface_name]
+    for i, t in ipairs(receivers) do
+      if t.modes then
+        local e = surf.find_entity({name=t.machine,quality=t.quality}, {t.x + run.dx, t.y + run.dy})
+        local seen = {}
+        for name in pairs(t.modes) do seen[name] = 0 end
+        run.shared[i] = {entity=e, seen=seen}
+      end
+    end
+  end
+  for i, p in pairs(run.shared) do
+    if p.entity and p.entity.valid then
+      local actual = p.entity.get_recipe()
+      if actual then
+        local name = actual.name
+        if not p.seen[name] then
+          table.insert(run.failure_reasons, "unexpected recipe at shared furnace " .. receivers[i].branch .. " " .. name)
+        end
+        p.seen[name] = (p.seen[name] or 0) + 1
+      end
+    end
+  end
+end
+
 local function measure(run, elapsed, case)
+  if case.shared_furnaces then observe_modes(run, case.receivers) end
   local boundary = elapsed == w1_start or elapsed == w1_end or elapsed == w2_end or elapsed == finish
   local belt_items
   if run.flow then

@@ -70,7 +70,20 @@ struct Projection {
 }
 
 #[derive(Debug, Serialize)]
+struct Disposal {
+    machine: String,
+    /// Zero for standby-only outlets. This is not the observed drain rate.
+    overflow_per_sec: f64,
+    per_item: metatorio_blueprint::fluid_ports::ReclamationWork,
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct Audit {
+    /// Prototype load estimate. No physical capacity is inferred from it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    disposal: BTreeMap<String, Disposal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    absorption: Option<metatorio_blueprint::extract::Absorption>,
     items: BTreeMap<String, Projection>,
     #[serde(skip)]
     exclude: Vec<Point>,
@@ -132,6 +145,7 @@ impl Audit {
         generated: &GeneratedBlueprint,
         ports: &FluidPortRegistry,
         options: &SuiteOptions,
+        productivity: impl Fn(&str) -> f64,
     ) -> Result<Option<Self>, String> {
         if options.flow_audit.is_empty() {
             return Ok(None);
@@ -232,7 +246,37 @@ impl Audit {
                 },
             );
         }
+        let mut disposal = BTreeMap::new();
+        for (key, rate) in plan
+            .overflow_items
+            .iter()
+            .map(|(k, r)| (k, *r))
+            .chain(layout.recovery_loops.iter().map(|q| (&q.item, 0.)))
+        {
+            let item = signal(key);
+            if disposal.contains_key(&item) {
+                continue;
+            }
+            for b in &plan.branches {
+                if b.is_direct_drop
+                    && b.item_outputs.iter().any(|(k, _)| k == key)
+                    && let Some(per_item) = ports.reclamation_work(b, key, &productivity)
+                {
+                    disposal.insert(
+                        item,
+                        Disposal {
+                            machine: b.machine.clone(),
+                            overflow_per_sec: rate,
+                            per_item,
+                        },
+                    );
+                    break;
+                }
+            }
+        }
         Ok(Some(Self {
+            disposal,
+            absorption: plan.absorption(layout.recovery_loops.iter().map(|q| q.item.as_str())),
             items,
             exclude,
             plan: plan.clone(),

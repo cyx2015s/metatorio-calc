@@ -258,6 +258,7 @@ impl Links {
                     x,
                     y,
                     splitter: e.entity_number,
+                    detached: false,
                 });
             }
         }

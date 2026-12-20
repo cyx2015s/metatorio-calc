@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug)]
 struct Rule {
     recipe: String,
-    children: Vec<String>,
-    returned: f64,
+    products: BTreeMap<String, f64>,
+    seconds: f64,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -86,8 +86,7 @@ impl Catalog {
                     {
                         return None;
                     }
-                    let mut returned = 0.;
-                    let mut children = BTreeSet::new();
+                    let mut products = BTreeMap::new();
                     for r in v["results"].as_array()? {
                         if r["type"].as_str().is_some_and(|t| t != "item")
                             || !r["quality"].is_null()
@@ -103,16 +102,14 @@ impl Catalog {
                         if !n.is_finite() || n < 0. {
                             return None;
                         }
-                        if child == item {
-                            returned += n;
-                        } else if n > 0. {
-                            children.insert(child.to_owned());
+                        if n > 0. {
+                            *products.entry(child.to_owned()).or_default() += n;
                         }
                     }
                     Some(Rule {
                         recipe: recipe.clone(),
-                        children: children.into_iter().collect(),
-                        returned,
+                        products,
+                        seconds: v["energy_required"].as_f64().unwrap_or(0.5),
                     })
                 })();
                 rules
@@ -134,17 +131,121 @@ impl Catalog {
     }
 }
 
+/// Expected service per incoming item in a pair of automatic furnaces.
+/// Only the first one takes external feed. Each product crosses to the
+/// opposite furnace. Values bound the work from above when a recipe
+/// ignores part of the productivity bonus. No queue stability is implied.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct ReclamationWork {
+    /// Craft counts at the feed side and the opposite side, respectively.
+    pub crafts: [f64; 2],
+    /// Recipe time at unit crafting speed, excluding transport and switching.
+    pub seconds: [f64; 2],
+}
+
+impl ReclamationWork {
+    fn add(&mut self, q: f64, other: Self) {
+        for i in 0..2 {
+            self.crafts[i] += q * other.crafts[i];
+            self.seconds[i] += q * other.seconds[i];
+        }
+    }
+
+    fn scale(&mut self, q: f64) {
+        for v in self.crafts.iter_mut().chain(&mut self.seconds) {
+            *v *= q;
+        }
+    }
+}
+
+// W_i = t_i + sum_j M_ij W_j. Eliminate one material at a time using
+// only positive terms. A pivot >= 1 is a non-decaying return, including
+// returns through all previously eliminated materials. Test a witness
+// against the original rows as well, so an unstable solve cannot turn
+// a closed or amplifying component into an accepted disposal path.
+fn finite_work(
+    mut rows: Vec<BTreeMap<usize, f64>>,
+    mut cost: Vec<ReclamationWork>,
+) -> Option<ReclamationWork> {
+    let original = rows.clone();
+    for i in 0..rows.len() {
+        let pivot = rows[i].remove(&i).unwrap_or(0.);
+        if !pivot.is_finite() || pivot >= 1. - 1e-9 {
+            return None;
+        }
+        let scale = 1. / (1. - pivot);
+        cost[i].scale(scale);
+        for v in rows[i].values_mut() {
+            *v *= scale;
+        }
+        let known = cost[i];
+        let (left, right) = rows.split_at_mut(i + 1);
+        let reduced = &left[i];
+        for (row, c) in right.iter_mut().zip(&mut cost[i + 1..]) {
+            if let Some(coeff) = row.remove(&i) {
+                c.add(coeff, known);
+                for (&j, &v) in reduced {
+                    *row.entry(j).or_default() += coeff * v;
+                }
+            }
+        }
+    }
+    for i in (0..rows.len()).rev() {
+        for (&j, &q) in &rows[i] {
+            let w = cost[j];
+            cost[i].add(q, w);
+        }
+    }
+    for (i, row) in original.iter().enumerate() {
+        let w = cost[i].crafts.iter().sum::<f64>();
+        let future = row
+            .iter()
+            .map(|(&j, v)| v * cost[j].crafts.iter().sum::<f64>())
+            .sum::<f64>();
+        if !cost[i]
+            .seconds
+            .iter()
+            .chain(&cost[i].crafts)
+            .all(|n| n.is_finite() && *n >= 0.)
+            || !(w >= 1. && future >= 0. && future + 1e-10 * w < w)
+        {
+            return None;
+        }
+    }
+    cost.first().copied()
+}
+
 impl FluidPortRegistry {
-    /// Ignoring self edges, each transfer descends a finite DAG. Each
-    /// diagonal coefficient is strictly less than one, so the expected
-    /// number of passes is finite. This says nothing about belt queues
-    /// or finite-window service rates, which still require measurement.
+    pub(crate) fn automatic_recipe(&self, machine: &str, key: &str) -> Option<&str> {
+        let name = key.split('@').next()?;
+        let rule = self
+            .reclamation
+            .machines
+            .get(machine)?
+            .get(name)?
+            .as_ref()?;
+        Some(&rule.recipe)
+    }
+
     pub(crate) fn can_reclaim(
         &self,
         b: &BranchSpec,
         key: &str,
         bonus: impl Fn(&str) -> f64,
     ) -> bool {
+        self.reclamation_work(b, key, bonus).is_some()
+    }
+
+    /// Follow every reachable solid output through the same automatic
+    /// machine, accounting for technology productivity on every recipe.
+    /// Returns no certificate for ambiguous, unavailable or non-decaying
+    /// transfers. A certificate does not certify belt or inserter capacity.
+    pub fn reclamation_work(
+        &self,
+        b: &BranchSpec,
+        key: &str,
+        bonus: impl Fn(&str) -> f64,
+    ) -> Option<ReclamationWork> {
         if !b.is_direct_drop
             || !b.fluid_inputs.is_empty()
             || !b.fluid_outputs.is_empty()
@@ -155,42 +256,47 @@ impl FluidPortRegistry {
             || key.contains('@')
             || b.recipe_quality != "normal"
         {
-            return false;
+            return None;
         }
-        let Some(rules) = self.reclamation.machines.get(&b.machine) else {
-            return false;
-        };
-        let Some(slots) = self.buffer(16).and_then(|x| self.buffer_slots(x)) else {
-            return false;
-        };
-        let mut visited = BTreeMap::new();
-        let mut stack = vec![(key, false)];
-        while let Some((item, leaving)) = stack.pop() {
-            if leaving {
-                visited.insert(item, true);
-                continue;
+        let rules = self.reclamation.machines.get(&b.machine)?;
+        let slots = self.buffer_slots(self.buffer(16)?)?;
+        let mut keys = vec![key];
+        let mut indices = BTreeMap::from([(key, 0)]);
+        let mut rows = Vec::new();
+        let mut cost = Vec::new();
+        while rows.len() / 2 < keys.len() {
+            let item = keys[rows.len() / 2];
+            if self.spoil_ticks(item).is_some() || keys.len() > slots / 2 {
+                return None;
             }
-            if let Some(&closed) = visited.get(item) {
-                if !closed {
-                    return false;
-                }
-                continue;
-            }
-            if self.spoil_ticks(item).is_some() || visited.len() >= slots / 2 {
-                return false;
-            }
-            let Some(Some(r)) = rules.get(item) else {
-                return false;
-            };
+            let r = rules.get(item)?.as_ref()?;
             let productivity = bonus(&r.recipe);
-            if !productivity.is_finite() || r.returned * (1. + productivity.max(0.)) >= 1. - 1e-9 {
-                return false;
+            if !productivity.is_finite() {
+                return None;
             }
-            visited.insert(item, false);
-            stack.push((item, true));
-            stack.extend(r.children.iter().map(|k| (k.as_str(), false)));
+            let mut row = BTreeMap::new();
+            for (name, amount) in &r.products {
+                let id = *indices.entry(name).or_insert_with(|| {
+                    keys.push(name);
+                    keys.len() - 1
+                });
+                row.insert(id, amount * (1. + productivity.max(0.)));
+            }
+            // Keep the two sides distinct even for self-returns. The
+            // first machine must process fresh feed plus even returns.
+            for side in 0..2 {
+                rows.push(
+                    row.iter()
+                        .map(|(&id, &n)| (2 * id + (1 - side), n))
+                        .collect(),
+                );
+                let mut load = ReclamationWork::default();
+                load.crafts[side] = 1.;
+                load.seconds[side] = r.seconds;
+                cost.push(load);
+            }
         }
-        true
+        finite_work(rows, cost)
     }
 }
 
@@ -233,6 +339,9 @@ mod tests {
     fn automatic_furnace_must_close_every_descendant_after_productivity() {
         let (d, b) = fixture();
         let p = FluidPortRegistry::from_raw_dump(&d);
+        let load = p.reclamation_work(&b, "dust", |_| 0.).unwrap();
+        assert!((load.crafts[0] - 1. / (1. - 0.25 * 0.25)).abs() < 1e-10);
+        assert!((load.crafts[1] - 0.25 * load.crafts[0]).abs() < 1e-10);
         assert!(p.can_reclaim(&b, "part", |r| if r == "abrade" { 0.99 } else { 0. }));
         assert!(!p.can_reclaim(&b, "part", |r| if r == "abrade" { 1. } else { 0. }));
         assert!(!p.can_reclaim(&b, "part", |r| if r == "fines" { 3. } else { 0. }));
@@ -241,6 +350,39 @@ mod tests {
         let mut p = p;
         std::sync::Arc::make_mut(&mut p.reclamation).restrict(|r| r != "fines");
         assert!(!p.can_reclaim(&b, "part", |_| 0.));
+    }
+
+    #[test]
+    fn multi_item_returns_must_shrink_jointly_even_when_a_step_expands() {
+        let (mut d, b) = fixture();
+        // The names bear no relation to the entities or recipes in the game.
+        d["recipe"]["split"]["results"] = json!([{"name":"flake","amount":2}]);
+        d["recipe"]["split"]["energy_required"] = json!(2.);
+        d["recipe"]["abrade"]["results"] = json!([{"name":"part","amount":1,"probability":0.2}]);
+        d["recipe"]["abrade"]["energy_required"] = json!(1.);
+        let p = FluidPortRegistry::from_raw_dump(&d);
+        let work = p.reclamation_work(&b, "part", |_| 0.).unwrap();
+        assert!((work.crafts.iter().sum::<f64>() - 5.).abs() < 1e-8);
+        assert!((work.seconds.iter().sum::<f64>() - 4. / 0.6).abs() < 1e-8);
+        assert!(!p.can_reclaim(&b, "part", |s| if s == "split" { 1.5 } else { 0. }));
+        // Independent return paths can each shrink and still amplify in sum.
+        d["recipe"]["split"]["results"] =
+            json!([{"name":"flake","amount":2},{"name":"dust","amount":1}]);
+        d["recipe"]["fines"]["results"] = json!([{"name":"part","amount":1,"probability":0.65}]);
+        assert!(!FluidPortRegistry::from_raw_dump(&d).can_reclaim(&b, "part", |_| 0.));
+        d["recipe"]["fines"]["results"][0]["probability"] = json!(0.55);
+        assert!(FluidPortRegistry::from_raw_dump(&d).can_reclaim(&b, "part", |_| 0.));
+    }
+
+    #[test]
+    fn only_unique_enabled_single_item_recipes_can_switch() {
+        let (mut d, _) = fixture();
+        let p = FluidPortRegistry::from_raw_dump(&d);
+        assert_eq!(p.automatic_recipe("mill", "part"), Some("split"));
+        assert_eq!(p.automatic_recipe("assembler", "part"), None);
+        d["recipe"]["also-split"] = d["recipe"]["split"].clone();
+        let p = FluidPortRegistry::from_raw_dump(&d);
+        assert_eq!(p.automatic_recipe("mill", "part"), None);
     }
 
     #[test]

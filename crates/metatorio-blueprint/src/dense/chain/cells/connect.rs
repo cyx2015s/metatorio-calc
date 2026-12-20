@@ -19,6 +19,7 @@ pub(super) enum Approach {
 pub(super) struct Routing {
     pub collectors: bool,
     pub circulate: bool,
+    pub feedback: feedback::Scope,
     pub clearance: i32,
     pub straight: bool,
     pub approach: Approach,
@@ -237,7 +238,10 @@ fn perimeter(
                 .cells
                 .iter()
                 .flat_map(|cell| cell.sources.iter().zip(&cell.a.plan.branches))
-                .find_map(|(&source, b)| (source == index).then_some(b))
+                .find_map(|(&source, b)| {
+                    (source == index || b.furnace_modes.iter().any(|m| m.source == index))
+                        .then_some(b)
+                })
                 .ok_or("回流缺少已校验的生产机器")?;
             let c = center(&dst[k].iter().map(|v| v.0).collect::<Vec<_>>());
             let end = dispose(a, links, s, space, parts, model, &n.item, c)?;
@@ -373,12 +377,11 @@ fn advance((x, y): Point, dir: Direction, n: i32) -> Point {
 fn tap(
     a: &mut Assembly,
     s: &BeltSpec,
-    links: &mut Links,
     space: &mut Space,
     k: &str,
     id: usize,
     [head, p, next]: [End; 3],
-) -> Result<Option<(End, End)>> {
+) -> Result<Option<(End, End, crate::layout::quota::Tap)>> {
     if id == usize::MAX {
         return Ok(None);
     }
@@ -420,19 +423,21 @@ fn tap(
                 .grid
                 .place_rect(&s.splitter_name, x - dx, z.min(v), 1, 2, Some(d), |_| {})
                 .map_err(|e| e.to_string())?;
-            links.contacts.taps.push(crate::layout::quota::Tap {
+            let gate = crate::layout::quota::Tap {
                 branch: id,
                 item: k.to_owned(),
                 x,
                 y: v,
                 splitter: split,
-            });
+                detached: false,
+            };
             return Ok(Some((
                 End {
                     p: (x - 2 * dx, z),
                     dir: d,
                 },
                 End { p: (x, z), dir: d },
+                gate,
             )));
         }
     }
@@ -446,13 +451,28 @@ fn junction_distance(start: End, end: End, directed: bool) -> i32 {
     dist(advance(start.p, start.dir, 1), advance(end.p, end.dir, -1)) + 2
 }
 
+/// In a closed material network, combining a split and a merge can
+/// give *both* sources access to the final relief consumer. An overflow
+/// link by itself cannot carry an excess in the opposite direction.
+#[derive(Clone, Copy)]
+enum Junction {
+    Split,
+    Merge,
+    Exchange(End),
+}
+
 fn junction(
     a: &mut Assembly,
     s: &BeltSpec,
     space: &mut Space,
     points: [End; 3],
-    merge: bool,
-) -> Result<[End; 3]> {
+    kind: Junction,
+) -> Result<[End; 4]> {
+    let merge = matches!(kind, Junction::Merge);
+    let other = match kind {
+        Junction::Exchange(e) => Some(e),
+        _ => None,
+    };
     // The first two ends form the main path. The third is the extra
     // inlet for a merge or the second outlet for a fork.
     let directed = space.routing.collectors;
@@ -490,7 +510,11 @@ fn junction(
                             advance(p, dir, 2),
                             advance(q, dir, 2 * sign),
                         ];
-                        if positions.iter().chain(&clear).any(|&p| !space.free(p)) {
+                        if positions.iter().chain(&clear).any(|&p| !space.free(p))
+                            || other.is_some()
+                                && (!space.free(advance(q, dir, -2))
+                                    || straight && !space.free(advance(q, dir, -3)))
+                        {
                             continue;
                         }
                         if straight
@@ -521,6 +545,10 @@ fn junction(
                             } else {
                                 junction_distance(side, points[2], directed)
                             };
+                        let value = value
+                            + other.map_or(0, |from| {
+                                junction_distance(from, End { p: clear[1], dir }, directed)
+                            });
                         let value = if room > 0 {
                             let mut extra = 0;
                             for (pos, n) in
@@ -565,8 +593,14 @@ fn junction(
     for t in [p, q].into_iter().chain(positions) {
         space.mark(t)?;
     }
-    let unused = clear[1];
-    space.mark(unused)?;
+    let fourth = clear[1];
+    space.mark(fourth)?;
+    if other.is_some() {
+        space.mark(advance(q, dir, -2))?;
+        if straight {
+            space.mark(advance(q, dir, -3))?;
+        }
+    }
     for t in &clear[2..] {
         space.mark(*t)?;
     }
@@ -596,9 +630,10 @@ fn junction(
         None,
     )?;
     if merge {
-        a.grid.reserve_unused_outlet(unused.0, unused.1);
+        a.grid.reserve_unused_outlet(fourth.0, fourth.1);
     }
-    Ok(positions.map(|p| End { p, dir }))
+    let [x, y, z] = positions;
+    Ok([x, y, z, fourth].map(|p| End { p, dir }))
 }
 
 fn prefer_other(a: &mut Assembly, tail: End) -> Result<()> {
@@ -615,6 +650,129 @@ fn prefer_other(a: &mut Assembly, tail: End) -> Result<()> {
         Some(if left { "right" } else { "left" }.into());
     Ok(())
 }
+
+/// A high-throughput recipe can be stopped by a small coproduct. Trace
+/// the inlet through the merge tree, including its depth, before deciding
+/// whether it can get its scheduled discharge under contention.
+struct PriorityPath {
+    head: Point,
+    required: f64,
+    fair: f64,
+    forks: Vec<(u32, bool)>,
+}
+
+impl PriorityPath {
+    fn join(&mut self, first: End, second: End, out: End, id: u32) {
+        if self.head == first.p || self.head == second.p {
+            self.forks.push((id, self.head == first.p));
+            self.head = out.p;
+            self.fair *= 0.5;
+        }
+    }
+
+    fn protect(self, a: &mut Assembly) {
+        // With both inputs continuously queued and one outlet, an
+        // unprioritised h-level merge can grant only D / 2^h. This is a
+        // contention test at scheduled draw, not a simulated throughput.
+        if self.fair + EPS >= self.required {
+            return;
+        }
+        for (id, main) in self.forks {
+            let e = &mut a.grid.entities[id as usize - 1];
+            // A merge has just one outlet, aligned with the main input.
+            let left = (e.output_priority.as_deref() == Some("left")) == main;
+            e.input_priority = Some(if left { "left" } else { "right" }.into());
+        }
+    }
+}
+
+// Protect an unshared co-product source only if the receiving process
+// is entirely in the verified absorption set. In particular, do not let
+// a side branch displace an essential input of a second product.
+fn priority_paths(
+    g: &Graph,
+    poses: &[Pose],
+    plan: &FactoryPlan,
+    absorb: &crate::extract::Absorption,
+) -> BTreeMap<usize, PriorityPath> {
+    if absorb.branches.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut providers = BTreeMap::<&str, Vec<usize>>::new();
+    let mut needed = BTreeSet::new();
+    for (i, b) in plan.branches.iter().enumerate() {
+        for (k, out) in &b.item_outputs {
+            let own = b
+                .item_inputs
+                .iter()
+                .filter(|(p, _)| p == k)
+                .map(|(_, r)| r)
+                .sum::<f64>();
+            if *out > own + EPS {
+                providers.entry(k).or_default().push(i);
+            }
+        }
+        if !absorb.branches.contains(&i) && sorting::return_rate(b).is_none() {
+            needed.extend(b.item_inputs.iter().map(|(k, _)| k.as_str()));
+        }
+    }
+    needed.extend(plan.target_outputs.iter().map(|(k, _)| k.as_str()));
+    for (k, _) in &plan.external_items {
+        needed.remove(k.as_str());
+    }
+    let mut paths = BTreeMap::new();
+    let mut skipped = BTreeSet::new();
+    let mut demand = vec![0.; g.nets.len()];
+    let mut first = 0;
+    for (c, &pose) in g.cells.iter().zip(poses) {
+        for &pin in &c.pins {
+            let i = first + pin.branch;
+            let n = &g.nets[pin.net];
+            if !pin.out {
+                demand[pin.net] += pin.rate;
+                if !absorb.branches.contains(&i) {
+                    skipped.insert(pin.net);
+                }
+                continue;
+            }
+            let b = &plan.branches[i];
+            if !b.is_direct_drop
+                || b.item_outputs.len() < 2
+                || absorb.branches.contains(&i)
+                || !absorb.withdrawals_per_sec.contains_key(&n.item)
+                || !b
+                    .item_outputs
+                    .iter()
+                    .any(|(k, r)| k == &n.item && (*r - pin.rate).abs() <= EPS)
+                || !b.item_outputs.iter().any(|(k, _)| {
+                    k != &n.item
+                        && needed.contains(k.as_str())
+                        && providers
+                            .get(k.as_str())
+                            .is_some_and(|ids| ids.as_slice() == [i])
+                })
+            {
+                continue;
+            }
+            let path = PriorityPath {
+                head: pose.pin(c, pin).p,
+                required: pin.rate,
+                fair: 0.,
+                forks: vec![],
+            };
+            if paths.insert(pin.net, path).is_some() {
+                skipped.insert(pin.net);
+            }
+        }
+        first += c.sources.len();
+    }
+    paths.retain(|&i, p| {
+        p.fair = demand[i];
+        demand[i] > EPS && !skipped.contains(&i)
+    });
+    paths
+}
+
 fn reduce(
     a: &mut Assembly,
     s: &BeltSpec,
@@ -622,6 +780,7 @@ fn reduce(
     wires: &mut Vec<Wire>,
     inputs: &mut Vec<End>,
     goal: Point,
+    mut reserve: Option<PriorityPath>,
 ) -> Result<End> {
     while inputs.len() > 1 {
         let last = inputs
@@ -638,8 +797,13 @@ fn reduce(
             .unwrap()
             .0;
         let input = inputs.swap_remove(parent);
-        let [main, tail, side] =
-            junction(a, s, space, [head, End { p: goal, dir: East }, input], true)?;
+        let [main, tail, side, _] = junction(
+            a,
+            s,
+            space,
+            [head, End { p: goal, dir: East }, input],
+            Junction::Merge,
+        )?;
         wires.push(Wire {
             from: head,
             to: main,
@@ -648,9 +812,58 @@ fn reduce(
             from: input,
             to: side,
         });
+        if let Some(path) = &mut reserve {
+            let (x, y) = advance(main.p, main.dir, 1);
+            path.join(
+                head,
+                input,
+                tail,
+                a.grid.entity_at(x, y).ok_or("缺少汇流口")?.entity_number,
+            );
+        }
         inputs.push(tail);
     }
+    if let Some(path) = reserve {
+        path.protect(a);
+    }
     Ok(inputs[0])
+}
+
+/// A single-input converter can eat the next partition's share while
+/// its own product is going to waste. Other copies of the same converter
+/// are interchangeable here. A later multi-input process is not: if it
+/// loses this feed, its other inputs can back up to a common producer.
+fn competes_downstream(
+    plan: &FactoryPlan,
+    terminal: usize,
+    next_channel: &[Option<usize>],
+    dst: &[Vec<(End, usize)>],
+    mut next: usize,
+) -> bool {
+    let Some(b) = plan.branches.get(terminal) else {
+        return false;
+    };
+    if !matches!((b.item_inputs.as_slice(),b.item_outputs.as_slice()),
+        ([(x,_)],[(y,_)]) if x!=y)
+        || !b.fluid_inputs.is_empty()
+        || !b.fluid_outputs.is_empty()
+        || b.exact_machines >= b.machine_count as f64 - EPS
+    {
+        return false;
+    }
+    loop {
+        if dst[next].iter().any(|&(_, j)| {
+            plan.branches
+                .get(j)
+                .is_some_and(|other| other.item_inputs.len() > 1 || !other.fluid_inputs.is_empty())
+        }) {
+            return true;
+        }
+        let Some(after) = next_channel[next] else {
+            return false;
+        };
+        next = after;
+    }
 }
 
 pub(super) fn make(
@@ -748,6 +961,24 @@ pub(super) fn make(
     }
     let mut wires = vec![];
     let mut pending = vec![];
+    let mut transitions = vec![];
+    let absorb = a
+        .plan
+        .absorption(a.report.recovery_loops.iter().map(|q| q.item.as_str()))
+        .unwrap_or_default();
+    let mut reservations = priority_paths(g, poses, &a.plan, &absorb);
+    let mut feedback = if routing.circulate {
+        feedback::returns(g, poses, routing.feedback)
+    } else {
+        BTreeMap::new()
+    };
+    for (&(i, _), turn) in &feedback {
+        let position = src[i]
+            .iter()
+            .position(|t| t.p == turn.p)
+            .ok_or("回流缺少供给端")?;
+        src[i].remove(position);
+    }
     let mut order: Vec<_> = g.nets.iter().enumerate().collect();
     order.sort_by(|(_, a), (_, b)| {
         a.first_pick
@@ -803,18 +1034,26 @@ pub(super) fn make(
         let goal = center(&destinations.iter().map(|p| p.0).collect::<Vec<_>>());
         incoming.sort_by_key(|e| -dist(e.p, goal));
         let mut head = if routing.collectors {
-            reduce(a, s, &mut space, &mut wires, incoming, goal)?
+            reduce(
+                a,
+                s,
+                &mut space,
+                &mut wires,
+                incoming,
+                goal,
+                reservations.remove(&i),
+            )?
         } else {
             incoming[0]
         };
         for j in 1..incoming.len() {
             let input = incoming[j];
-            let [main, tail, side] = junction(
+            let [main, tail, side, _] = junction(
                 a,
                 s,
                 &mut space,
                 [head, End { p: goal, dir: East }, input],
-                true,
+                Junction::Merge,
             )?;
             wires.push(Wire {
                 from: head,
@@ -859,48 +1098,60 @@ pub(super) fn make(
             if id != usize::MAX && routing.approach == Approach::Inline {
                 space.release_inlet(p);
             }
-            let (main, tail) =
-                if let Some(pair) = tap(a, s, links, &mut space, &n.item, id, [head, p, next])? {
-                    pair
-                } else {
-                    let [main, tail, side] = junction(a, s, &mut space, [head, next, p], false)?;
-                    wires.push(Wire { from: side, to: p });
-                    (main, tail)
-                };
-            if (pooled.contains(&(i, id))
-                || routing.circulate && sorting::return_rate(&a.plan.branches[id]).is_some())
-                && links
-                    .contacts
-                    .taps
-                    .last()
-                    .is_some_and(|t| t.branch == id && t.item == n.item)
+            let back = feedback.remove(&(i, p.p));
+            let (main, tail, gate) = if back.is_none()
+                && let Some((m, t, gate)) = tap(a, s, &mut space, &n.item, id, [head, p, next])?
             {
-                links.contacts.taps.pop();
-            }
-            if routing.collectors
-                && destinations.len() == 1
-                && destinations[0].1 == usize::MAX
-                && (n.relief_only() || a.plan.overflow_items.iter().any(|(k, _)| k == &n.item))
-                && !a.plan.target_outputs.iter().any(|(k, _)| k == &n.item)
-            {
-                if links
-                    .contacts
-                    .taps
-                    .last()
-                    .is_some_and(|t| t.branch == id && t.item == n.item)
-                {
-                    links.contacts.taps.pop();
+                (m, t, Some(gate))
+            } else {
+                let kind = back.map_or(Junction::Split, Junction::Exchange);
+                let [main, tail, side, extra] = junction(a, s, &mut space, [head, next, p], kind)?;
+                if let Some(from) = back {
+                    wires.push(Wire { from, to: extra });
                 }
-            }
-            if destinations.len() == 1
-                && ((n.relief_only() || routing.collectors) && destinations[0].1 == usize::MAX
-                    || routing.circulate
-                        && destinations[0].1 != usize::MAX
-                        && sorting::return_rate(&a.plan.branches[destinations[0].1]).is_some()
-                        && sorting::return_rate(&a.plan.branches[id]).is_none())
+                wires.push(Wire { from: side, to: p });
+                // A routed fork competes for the same finite material as
+                // one beside a bank. Record the actual outgoing port.
+                let gate = if routing.circulate && id != usize::MAX && n.imports <= EPS {
+                    let (x, y) = advance(side.p, side.dir, -1);
+                    let split = a.grid.entity_at(x, y).ok_or("缺少支路分流器")?;
+                    Some(crate::layout::quota::Tap {
+                        branch: id,
+                        item: n.item.clone(),
+                        x: side.p.0,
+                        y: side.p.1,
+                        splitter: split.entity_number,
+                        detached: true,
+                    })
+                } else {
+                    None
+                };
+                (main, tail, gate)
+            };
+            let is_loss = |j: usize| {
+                routing.circulate
+                    && j != usize::MAX
+                    && sorting::return_rate(&a.plan.branches[j]).is_some()
+            };
+            let last = destinations.len() == 1;
+            let boundary = last && destinations[0].1 == usize::MAX;
+            let disposal = last && is_loss(destinations[0].1) && !is_loss(id);
+            let excess = boundary
+                && routing.collectors
+                && (n.relief_only() || a.plan.overflow_items.iter().any(|(k, _)| k == &n.item))
+                && !a.plan.target_outputs.iter().any(|(k, _)| k == &n.item);
+            // If the only remaining receiver irreversibly loses the
+            // material, throttling the producer has no beneficiary.
+            // A later parallel cut may still supply a real consumer.
+            if let Some(tap) = gate
+                && !pooled.contains(&(i, id))
+                && !is_loss(id)
+                && !excess
+                && !(disposal && next_channel[i].is_none())
             {
-                // The tail of the final fork leads only to a relief port.
-                // It may take surplus, never an equal share of the feed.
+                links.contacts.taps.push(tap);
+            }
+            if boundary && (n.relief_only() || routing.collectors) || disposal {
                 prefer_other(a, tail)?;
             }
             wires.push(Wire {
@@ -909,14 +1160,88 @@ pub(super) fn make(
             });
             head = tail;
         }
+        let (dest, terminal) = destinations[0];
+        if let Some(local) = feedback.remove(&(i, dest.p)) {
+            let [main, out, side, _] =
+                junction(a, s, &mut space, [head, dest, local], Junction::Merge)?;
+            wires.push(Wire {
+                from: head,
+                to: main,
+            });
+            wires.push(Wire {
+                from: local,
+                to: side,
+            });
+            head = out;
+        }
         if let Some(next) = next_channel[i] {
-            let target = End {
-                p: center(&src[next]),
-                dir: East,
+            // Let the nominal rates through independently, including
+            // after a burst. If a self-return comes *before* a productive
+            // consumer, either source must be able to supply that consumer
+            // or drain to the return. A one-way spill cannot do both.
+            let exchange = routing.circulate
+                && terminal != usize::MAX
+                && sorting::return_rate(&a.plan.branches[terminal]).is_some()
+                && g.nets[next].imports <= EPS
+                && !src[next].is_empty()
+                && dst[next].iter().any(|&(_, id)| {
+                    id != usize::MAX && sorting::return_rate(&a.plan.branches[id]).is_none()
+                });
+            let (target, kind) = if exchange {
+                let goal = center(&dst[next].iter().map(|p| p.0).collect::<Vec<_>>());
+                let other = reduce(
+                    a,
+                    s,
+                    &mut space,
+                    &mut wires,
+                    &mut src[next],
+                    goal,
+                    reservations.remove(&next),
+                )?;
+                src[next].clear();
+                (goal, Junction::Exchange(other))
+            } else {
+                (center(&src[next]), Junction::Split)
             };
-            let dest = destinations[0].0;
-            let [main, spill, side] = junction(a, s, &mut space, [head, target, dest], false)?;
-            prefer_other(a, spill)?;
+            let [main, spill, side, fourth] = junction(
+                a,
+                s,
+                &mut space,
+                [
+                    head,
+                    End {
+                        p: target,
+                        dir: East,
+                    },
+                    dest,
+                ],
+                kind,
+            )?;
+            if let Junction::Exchange(other) = kind {
+                wires.push(Wire {
+                    from: other,
+                    to: fourth,
+                });
+                prefer_other(a, side)?;
+            } else {
+                prefer_other(a, spill)?;
+                if routing.circulate
+                    && n.imports <= EPS
+                    && !pooled.contains(&(i, terminal))
+                    && competes_downstream(&a.plan, terminal, &next_channel, &dst, next)
+                {
+                    let (x, y) = advance(side.p, side.dir, -1);
+                    let split = a.grid.entity_at(x, y).ok_or("缺少跨分区接点")?;
+                    transitions.push(crate::layout::quota::Tap {
+                        branch: terminal,
+                        item: n.item.clone(),
+                        x: side.p.0,
+                        y: side.p.1,
+                        splitter: split.entity_number,
+                        detached: true,
+                    });
+                }
+            }
             src[next].push(spill);
             wires.push(Wire {
                 from: head,
@@ -926,9 +1251,13 @@ pub(super) fn make(
         }
         pending.push(Wire {
             from: head,
-            to: destinations[0].0,
+            to: dest,
         });
     }
+    if !feedback.is_empty() {
+        return Err("回流缺少本地取料端".into());
+    }
+    links.contacts.taps.extend(transitions);
     wires.extend(pending);
     Ok((wires, space.keep))
 }
@@ -936,6 +1265,130 @@ pub(super) fn make(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exchange_keeps_two_independent_entrances_and_two_destinations() {
+        let mut a = Assembly {
+            grid: GridBuilder::new(),
+            machines: vec![],
+            report: LayoutReport::default(),
+            plan: FactoryPlan::default(),
+        };
+        let spec = BeltSpec::from_tier(crate::BeltTier::Turbo);
+        let mut space = Space {
+            routing: Routing {
+                collectors: true,
+                circulate: true,
+                straight: true,
+                ..Default::default()
+            },
+            scars: vec![],
+            shape: (29, 29),
+            taken: vec![false; 29 * 29],
+            keep: vec![],
+            inlet: BTreeMap::new(),
+        };
+        let end = |x, y| End {
+            p: (x, y),
+            dir: East,
+        };
+        let [one, service, disposal, two] = junction(
+            &mut a,
+            &spec,
+            &mut space,
+            [end(3, 12), end(25, 12), end(15, 17)],
+            Junction::Exchange(end(4, 18)),
+        )
+        .unwrap();
+        assert_ne!(one.p, two.p);
+        assert_eq!(advance(one.p, one.dir, 2), service.p);
+        assert_eq!(advance(two.p, two.dir, 2), disposal.p);
+        for (mouth, sign) in [(one, -1), (two, -1), (service, 1), (disposal, 1)] {
+            assert!(a.grid.belt_tile_is_free(mouth.p.0, mouth.p.1));
+            for t in 0..=2 {
+                assert!(!space.free(advance(mouth.p, mouth.dir, t * sign)));
+            }
+        }
+        prefer_other(&mut a, disposal).unwrap();
+        assert_eq!(a.grid.entities.len(), 1);
+        let priority = a.grid.entities[0].output_priority.clone().unwrap();
+        prefer_other(&mut a, service).unwrap();
+        assert_ne!(a.grid.entities[0].output_priority, Some(priority));
+    }
+
+    #[test]
+    fn a_local_converter_can_take_the_feed_of_a_later_assembly() {
+        let (_, d) = super::super::tests::sample(3);
+        let mut plan = d.plan;
+        let e = End {
+            p: (0, 0),
+            dir: East,
+        };
+        // Two copies of a feed-to-part converter precede a consumer
+        // that also needs a second ingredient.
+        let mut dst = vec![vec![(e, 0)], vec![(e, 0)], vec![(e, 1), (e, usize::MAX)]];
+        let next = [Some(1), Some(2), None];
+        assert!(competes_downstream(&plan, 0, &next, &dst, 1));
+        assert!(!competes_downstream(&plan, usize::MAX, &next, &dst, 1));
+        assert!(!competes_downstream(
+            &plan,
+            0,
+            &[Some(1), None, None],
+            &dst,
+            1
+        ));
+        dst[2].remove(0);
+        assert!(!competes_downstream(&plan, 0, &next, &dst, 1));
+        dst[2].push((e, 1));
+        plan.branches[0].item_outputs = vec![("feed".into(), 0.3)];
+        assert!(!competes_downstream(&plan, 0, &next, &dst, 1));
+    }
+
+    #[test]
+    fn only_a_shortfall_on_the_traced_path_can_request_merge_priority() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Turbo);
+        let end = |x| End {
+            p: (x, 0),
+            dir: East,
+        };
+        for (needed, expected) in [(3., false), (3.1, true)] {
+            let mut a = Assembly {
+                grid: GridBuilder::new(),
+                machines: vec![],
+                report: LayoutReport::default(),
+                plan: FactoryPlan::default(),
+            };
+            for x in [1, 5, 9] {
+                splitter(&mut a.grid, &spec, x, 0, East, Some("left"), None).unwrap();
+            }
+            let mut path = PriorityPath {
+                head: end(1).p,
+                required: needed,
+                fair: 12.,
+                forks: vec![],
+            };
+            path.join(end(0), end(1), end(2), 1);
+            path.join(end(3), end(4), end(5), 2);
+            path.join(end(2), end(5), end(6), 3);
+            assert_eq!(path.fair, 3.);
+            path.protect(&mut a);
+            assert_eq!(
+                a.grid.entities[0].input_priority.as_deref(),
+                expected.then_some("right")
+            );
+            assert!(a.grid.entities[1].input_priority.is_none());
+            assert_eq!(
+                a.grid.entities[2].input_priority.as_deref(),
+                expected.then_some("left")
+            );
+            assert!(
+                a.grid
+                    .entities
+                    .iter()
+                    .all(|e| e.output_priority.as_deref() == Some("left"))
+            );
+        }
+    }
 
     #[test]
     fn releasing_a_tap_cannot_steal_a_neighbour_or_a_tunnel_landing() {

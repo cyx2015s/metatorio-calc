@@ -27,8 +27,10 @@ pub(super) fn partition(
     fraction: f64,
     minimum: usize,
 ) -> Result<(usize, usize)> {
-    let [(key, input)] = b.item_inputs.as_slice() else {
-        return Err(format!("{} 直排需要一条原料带", b.recipe));
+    let (key, input) = match b.item_inputs.as_slice() {
+        [one] => one,
+        [one, _] if b.furnace_modes.len() == 2 => one,
+        _ => return Err(format!("{} 直排需要一条原料带", b.recipe)),
     };
     if b.item_outputs.is_empty() || !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty() {
         return Err(format!("{} 缺少独立出料面", b.recipe));
@@ -186,12 +188,19 @@ pub(super) fn place(
         .ok_or("直排设备出口没有对齐东侧")?;
     let dy = if links.reflected { h - 1 - dy } else { dy };
     let n = b.machine_count;
-    let [(input, rate)] = b.item_inputs.as_slice() else {
-        return Err("直排机器必须有单独的进料带".into());
+    let paired = !b.furnace_modes.is_empty();
+    let (input, rate) = match b.item_inputs.as_slice() {
+        [one] if !paired => one,
+        [one, _] if paired && h >= 2 => one,
+        _ => return Err("直排机器缺少独立进料端".into()),
     };
-    let (pickup, count) = towers::arms(parts, false, input, rate / n as f64)
-        .filter(|(_, c)| *c <= h)
-        .ok_or("直排设备进料臂不足")?;
+    let (pickup, count) = if paired {
+        (parts.options.inserter_name.as_str(), 2)
+    } else {
+        towers::arms(parts, false, input, rate / n as f64)
+            .filter(|(_, c)| *c <= h)
+            .ok_or("直排设备进料臂不足")?
+    };
     let pins = matches!(
         links.edges[&links.track(input, block.lane(input))].track,
         Track::Pin(_)
@@ -218,6 +227,9 @@ pub(super) fn place(
     };
     let mut x = start + 2;
     let mut top = if compact { level + 1 } else { level + 3 };
+    if paired {
+        top += 2;
+    }
     let mut extent = top;
     let mut towers = 0;
     if let Some(t) = &b.beacon {
@@ -271,9 +283,26 @@ pub(super) fn place(
             entity.entity_number
         };
         for k in 0..count {
+            let choice = if paired {
+                let (key, r) = &b.item_inputs[k as usize];
+                let hand =
+                    cells::furnace::hand(parts, key, *r / n as f64).ok_or("混合炉组进料臂不足")?;
+                Some((parse_item_signal(key), hand))
+            } else {
+                None
+            };
             let id = a
                 .grid
                 .place_rect(pickup, x - 1, y + k, 1, 1, Some(West), |e| {
+                    if let Some((item, hand)) = choice {
+                        e.use_filters = Some(true);
+                        e.override_stack_size = Some(hand);
+                        e.filters = vec![ItemFilter {
+                            index: 1,
+                            name: item.name,
+                            quality: item.quality,
+                        }];
+                    }
                     if let Some((_, stop)) = buffer {
                         e.control_behavior = Some(stock_limit(stop));
                     }
@@ -303,7 +332,20 @@ pub(super) fn place(
         run(&mut a.grid, &spec, (u + 1, 2), col, West)?;
         run(&mut a.grid, &spec, (u, 3), bottom, South)?;
     } else {
-        links.supply(a, &spec, block, input, x - 2, bottom)?;
+        if paired {
+            if !pins {
+                return Err("混合炉需要独立给料口".into());
+            }
+            let mid = x - 2;
+            for ((key, _), (dx, d)) in b.item_inputs.iter().zip([(-1, East), (1, West)]) {
+                links.get(key, block.lane(key)).track = Track::Pin(mid + dx);
+                belt(&mut a.grid, &spec, mid + dx, 0, South)?;
+                belt(&mut a.grid, &spec, mid + dx, 1, d)?;
+            }
+            run(&mut a.grid, &spec, (mid, 1), bottom, South)?;
+        } else {
+            links.supply(a, &spec, block, input, x - 2, bottom)?;
+        }
         if pins {
             outlet(&mut a.grid, &spec, links, block, col, feed)?;
         } else {

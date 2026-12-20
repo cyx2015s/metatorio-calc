@@ -140,9 +140,10 @@ impl Field {
             let c = &g.cells[i];
             c.high_fanout()
         });
+        let scope = self.routing.junctions.feedback;
         let gravity = FLUID_WEIGHT + i32::from(self.routing.pipes_first);
         if banks.len() < outer.rows || factory.len() < inner.rows {
-            return arrange::place(g, outer, gravity);
+            return arrange::place(g, outer, gravity, scope);
         }
         let mut poses = vec![Pose::default(); g.cells.len()];
         let mut top = outer.border;
@@ -186,7 +187,7 @@ impl Field {
                 }
             }
             let depth = inner.aisle + outer.aisle;
-            let mut dry: Vec<_> = factory
+            let dry: Vec<_> = factory
                 .iter()
                 .copied()
                 .filter(|&i| !g.cells[i].wet && g.cells[i].size.1 <= depth)
@@ -194,21 +195,50 @@ impl Field {
             // Move the tallest cells first to reduce the heights of the
             // remaining shelves. A direct feed is worth up to one depth
             // of lateral displacement when choosing the nearer side.
-            dry.sort_by_key(|&i| (-g.cells[i].size.1, i));
-            let mut used = [0; 2];
-            for i in dry {
-                if ends[0].len() + ends[1].len() + inner.rows >= factory.len() {
-                    break;
-                }
-                let c = &g.cells[i];
-                let w = c.size.0 + c.margin;
-                if let Some(side) = (0..2)
-                    .filter(|&k| used[k] + w <= width)
-                    .min_by_key(|&k| used[k] - depth * affinity[i][k])
+            // When a private return fits on either fringe, put both
+            // sides on the same one. Otherwise keep them together in
+            // the interior rather than exiling one end of the arc.
+            let dry_set: BTreeSet<_> = dry.iter().copied().collect();
+            let mut assigned = BTreeSet::new();
+            let mut packs = vec![];
+            for group in feedback::families(g, scope) {
+                if group
+                    .iter()
+                    .all(|i| dry_set.contains(i) && !assigned.contains(i))
                 {
+                    assigned.extend(group.iter().copied());
+                    packs.push(group);
+                }
+            }
+            packs.extend(
+                dry.into_iter()
+                    .filter(|i| !assigned.contains(i))
+                    .map(|i| vec![i]),
+            );
+            packs.sort_by_key(|group| {
+                (
+                    -group.iter().map(|&i| g.cells[i].size.1).max().unwrap(),
+                    group[0],
+                )
+            });
+            let mut used = [0; 2];
+            for group in packs {
+                if ends[0].len() + ends[1].len() + inner.rows + group.len() > factory.len() {
+                    continue;
+                }
+                let w = group
+                    .iter()
+                    .map(|&i| g.cells[i].size.0 + g.cells[i].margin + inner.gap)
+                    .sum::<i32>()
+                    - inner.gap;
+                if let Some(side) = (0..2).filter(|&k| used[k] + w <= width).min_by_key(|&k| {
+                    used[k] - depth * group.iter().map(|&i| affinity[i][k]).sum::<i32>()
+                }) {
                     used[side] += w + inner.gap;
-                    ends[side].push(i);
-                    extra[side] = extra[side].max(c.size.1 + inner.aisle);
+                    for i in group {
+                        ends[side].push(i);
+                        extra[side] = extra[side].max(g.cells[i].size.1 + inner.aisle);
+                    }
                 }
             }
             factory.retain(|i| !ends.iter().any(|row| row.contains(i)));
@@ -218,7 +248,7 @@ impl Field {
             nets: g.nets.clone(),
         };
         sub.reindex(&BTreeSet::new());
-        let (some, (w, h)) = arrange::place(&sub, inner, gravity);
+        let (some, (w, h)) = arrange::place(&sub, inner, gravity, scope);
         let extent = height + extra[0] + extra[1];
         for (&i, mut p) in factory.iter().zip(some) {
             p.y += (extent - h).max(0) / 2;
@@ -328,6 +358,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
             junctions: connect::Routing {
                 collectors: true,
                 circulate: closed,
+                feedback: feedback::Scope::Common,
                 clearance: if closed || bulk { 2 } else { 0 },
                 straight: closed,
                 approach: connect::Approach::Open,
@@ -572,7 +603,35 @@ fn prepare(
     } else {
         banks::split(base, &steps, parts, true)?
     };
-    let mut raw = Graph::build(data, parts, banks, fast || closed || steps.len() == 1)?;
+    // A single automatic furnace is an alternative realization of the
+    // very same plan. It may need a longer input belt or block the only
+    // escape for a pipe. Keep the independent realization in the search.
+    let compact = fast || closed || steps.len() == 1;
+    if closed {
+        let mut mixed = banks.clone();
+        if furnace::share(&mut mixed.0, parts, base) > 0
+            && let Ok(raw) = Graph::build(data, parts, mixed, compact)
+            && let Err(e) =
+                prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, true)
+        {
+            visit(Err(e));
+        }
+    }
+    let raw = Graph::build(data, parts, banks, compact)?;
+    prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)
+}
+
+fn prepare_fields(
+    data: &Extracted,
+    parts: &Parts<'_>,
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
+    base: &FactoryPlan,
+    mut raw: Graph,
+    repeated: bool,
+    closed: bool,
+    fast: bool,
+    shared: bool,
+) -> Result<()> {
     if repeated && raw.cells.len() > super::super::super::MAX_BANKS / 2 {
         return Err("成对布置超过机器组搜索预算".into());
     }
@@ -581,7 +640,7 @@ fn prepare(
         standby(&mut raw, data, separate);
     }
     let mut groups: Vec<(usize, bundle::Packing, Rc<Graph>)> = vec![];
-    for f in fields(&raw, closed, repeated, fast) {
+    for mut f in fields(&raw, closed, repeated, fast) {
         // Different aisle widths and approaches often share the exact
         // same grouping. Keep one copy until the last board is routed.
         let graph = if let Some((_, _, g)) = groups
@@ -603,15 +662,50 @@ fn prepare(
         if f.collectors.rows > graph.cells.len() {
             continue;
         }
-        let (poses, size) = f.place(&graph);
-        if visit(Ok(Trial {
-            graph,
-            poses,
-            size,
-            field: f,
-            repeated,
-        })) {
-            break;
+        use feedback::Scope;
+        let modes: &[Scope] = if !closed || feedback::families(&graph, Scope::Shared).is_empty() {
+            &[Scope::Common]
+        } else if shared {
+            &[Scope::Shared, Scope::Private]
+        } else {
+            &[Scope::Private, Scope::Common]
+        };
+        for &scope in modes {
+            f.routing.junctions.feedback = scope;
+            if f.production.rows.is_multiple_of(2)
+                && !f.side_rows
+                && closed
+                && f.collectors.rows >= 4
+                && graph.cells.iter().any(|c| c.wet)
+            {
+                let pole = parts.options.pole_size().0.clamp(1, 4);
+                let span = 2 * parts.options.supply_distance().floor() as i32 - pole - 1;
+                let mut nested = f;
+                nested.production.power = Some((pole, span));
+                nested.production.gap = pole;
+                nested.production.border = (pole * 2 + 2).min(f.production.border);
+                nested.collectors.border = nested.production.border;
+                let (poses, size) = nested.place(&graph);
+                if visit(Ok(Trial {
+                    graph: Rc::clone(&graph),
+                    poses,
+                    size,
+                    field: nested,
+                    repeated,
+                })) {
+                    return Ok(());
+                }
+            }
+            let (poses, size) = f.place(&graph);
+            if visit(Ok(Trial {
+                graph: Rc::clone(&graph),
+                poses,
+                size,
+                field: f,
+                repeated,
+            })) {
+                return Ok(());
+            }
         }
     }
     Ok(())

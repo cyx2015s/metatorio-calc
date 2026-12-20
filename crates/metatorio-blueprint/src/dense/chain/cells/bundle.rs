@@ -46,7 +46,7 @@ pub(super) fn group(
                 })
                 .count()
                 .min(limit);
-            if fit >= 2 {
+            if fit >= 2 && c.pins.iter().filter(|q| !q.out).count() == 1 {
                 let n = balanced_prefix(span, fit);
                 cells.push(sparse(&g.cells[i..i + n], &g.nets, base, parts)?);
                 i += n;
@@ -284,23 +284,30 @@ fn collect(
     let mut holes = vec![];
     let mut taps = vec![];
     for (i, (c, p)) in rows.iter().zip(placement).enumerate() {
-        let inlet = c.pins.iter().find(|p| !p.out).ok_or("分类列无输入")?;
-        let u = p.x + inlet.offset;
+        let mut last = None;
+        for &inlet in c.pins.iter().filter(|p| !p.out) {
+            let u = p.x + inlet.offset;
+            run(grid, spec, (u, 0), depth - 1, South)?;
+            pins.push(Pin {
+                branch: i,
+                offset: u,
+                ..inlet
+            });
+            last = Some(last.map_or(u, |q: i32| q.max(u)));
+        }
+        let u = last.ok_or("分类列无输入")?;
         let x = p.x + c.pins.iter().find(|p| p.out).ok_or("分类列无输出")?.offset;
-        run(grid, spec, (u, 0), depth - 1, South)?;
-        pins.push(Pin {
-            branch: i,
-            offset: u,
-            ..*inlet
-        });
-        let mut count = c.pins.len() - 1;
+        let mut count = c.pins.iter().filter(|p| p.out).count();
         for (j, pair) in pairs.iter().enumerate() {
             let y = y_at(j);
             let d = hand(j);
             let dir = if d > 0 { East } else { West };
             // Bury the collector across the vertical feed, leaving a
             // power pocket between that feed and the sorting column.
-            if x - u >= 7 && spec.max_underground_gap >= x - 4 - u {
+            if c.pins.iter().filter(|p| !p.out).count() == 1
+                && x - u >= 7
+                && spec.max_underground_gap >= x - 4 - u
+            {
                 for col in u + 1..x - 4 {
                     grid.reserve_unused_outlet(col, y);
                     holes.push((col, y));

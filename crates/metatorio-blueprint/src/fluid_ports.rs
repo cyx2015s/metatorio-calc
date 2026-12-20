@@ -12,6 +12,7 @@ use crate::schema::Direction;
 
 mod assignment;
 mod reclamation;
+pub use reclamation::ReclamationWork;
 mod sorting;
 use assignment::RecipeFluid;
 

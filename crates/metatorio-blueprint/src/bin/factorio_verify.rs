@@ -1978,6 +1978,7 @@ struct PreparedCase {
     seeds: Vec<ColdStartSeed>,
     perishables: std::collections::BTreeSet<String>,
     branches: Vec<metatorio_blueprint::layout::BranchLayoutSummary>,
+    furnace_recipes: Vec<String>,
     recovery_units: Vec<(usize, String, f64, f64)>,
     crafting_machines: usize,
     drains: Vec<sandbox_io::SandboxDrain>,
@@ -2127,6 +2128,7 @@ fn write_factorio_mod(
                 .branches
                 .iter()
                 .map(|branch| branch.recipe.as_str())
+                .chain(c.furnace_recipes.iter().map(String::as_str))
                 .collect();
             data_lua.push_str("      recipes = {");
             for recipe in recipes {
@@ -2962,7 +2964,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             serde_json::to_vec_pretty(&generated.layout_report)?,
                         )?;
                     }
-                    let flow = dynamics::Audit::new(&generated, &fluid_ports, &suite_options)?;
+                    let flow =
+                        dynamics::Audit::new(&generated, &fluid_ports, &suite_options, |recipe| {
+                            game.recipe_productivity.get(recipe).copied().unwrap_or(0.)
+                        })?;
                     if let Some(audit) = &flow {
                         audit.offline(&out_dir, cfg.slug)?;
                     }
@@ -3090,6 +3095,12 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             )
                             .collect(),
                         branches: generated.layout_report.branch_layouts.clone(),
+                        furnace_recipes: generated
+                            .plan
+                            .branches
+                            .iter()
+                            .flat_map(|b| b.furnace_modes.iter().map(|m| m.recipe.clone()))
+                            .collect(),
                         crafting_machines: generated
                             .plan
                             .branches

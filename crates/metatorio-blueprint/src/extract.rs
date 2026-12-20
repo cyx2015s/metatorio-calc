@@ -1,6 +1,8 @@
 //! Recover physical inputs, products, catalysts and external flows
 //! from the solved document. Counts and allocations stay independent
 //! of any particular placement or routing strategy.
+mod absorption;
+pub use absorption::Absorption;
 pub(crate) mod capacity;
 pub(crate) mod cold_start;
 pub(crate) mod fuel;
@@ -25,7 +27,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::fluid_ports::FluidPortRegistry;
 
-/// A physical group of machines working the same recipe and loadout.
+/// One independent input stream on a furnace with automatic recipe selection.
+/// Rates are for the whole physical bank. Each mode has a separate LP origin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FurnaceMode {
+    pub source: usize,
+    pub recipe: String,
+    pub exact_machines: f64,
+    pub input: (String, f64),
+    pub outputs: Vec<(String, f64)>,
+}
+
+/// A physical group of machines working the same loadout. A shared
+/// furnace retains all modes, including the representative recipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchSpec {
     pub index: usize,
@@ -49,6 +63,8 @@ pub struct BranchSpec {
     /// True for dedicated spoilage aging buffer (`steel-chest` bank with filtered output inserters).
     #[serde(default)]
     pub is_spoil_buffer: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub furnace_modes: Vec<FurnaceMode>,
     /// Modules inserted into each machine: `(module_name, quality)`.
     pub machine_modules: Vec<(String, String)>,
     /// Optional beacon configuration (beacon prototype, quality, target beacons per machine, modules).
@@ -444,6 +460,7 @@ pub(crate) fn unsplit_plan(
                     is_direct_drop,
                     can_mirror,
                     is_spoil_buffer: false,
+                    furnace_modes: vec![],
                     machine_modules,
                     beacon,
                     item_inputs,
@@ -475,6 +492,7 @@ pub(crate) fn unsplit_plan(
                     is_direct_drop: false,
                     can_mirror: false,
                     is_spoil_buffer: true,
+                    furnace_modes: vec![],
                     machine_modules: Vec::new(),
                     beacon: None,
                     item_inputs,

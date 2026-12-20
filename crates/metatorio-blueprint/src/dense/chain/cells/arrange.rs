@@ -13,10 +13,15 @@ pub(super) struct Shape {
 }
 
 pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
-    place(g, s, 0)
+    place(g, s, 0, feedback::Scope::Common)
 }
 
-pub(super) fn place(g: &Graph, s: Shape, fluid_weight: i32) -> (Vec<Pose>, Point) {
+pub(super) fn place(
+    g: &Graph,
+    s: Shape,
+    fluid_weight: i32,
+    feedback: feedback::Scope,
+) -> (Vec<Pose>, Point) {
     let n = g.cells.len();
     let skirt = |i: usize| {
         let b = &g.cells[i].a.plan.branches[0];
@@ -94,6 +99,9 @@ pub(super) fn place(g: &Graph, s: Shape, fluid_weight: i32) -> (Vec<Pose>, Point
                 }
             }
         }
+    }
+    if fluid_weight > 0 && g.nets.iter().any(|n| n.standby.is_some()) {
+        feedback::affinity(g, &mut near, feedback);
     }
     // The shortest item-only placement can leave a large fluid
     // manifold outside pipeline range. Treat each fluid as a shared net.

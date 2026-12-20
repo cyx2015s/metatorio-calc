@@ -79,6 +79,7 @@ impl Node {
             is_direct_drop: self.is_direct_drop,
             can_mirror: false,
             is_spoil_buffer: false,
+            furnace_modes: vec![],
             beacon: None,
             catalyst_items: self.catalyst_items.clone(),
             fluid_inputs: self.fluid_inputs.clone(),

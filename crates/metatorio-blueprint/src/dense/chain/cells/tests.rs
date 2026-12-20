@@ -17,6 +17,7 @@ fn branch(i: usize, height: i32) -> BranchSpec {
         is_direct_drop: false,
         can_mirror: false,
         is_spoil_buffer: false,
+        furnace_modes: vec![],
         machine_modules: vec![],
         catalyst_items: vec![],
         beacon: Some(BranchBeaconSpec {

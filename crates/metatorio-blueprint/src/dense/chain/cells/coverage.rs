@@ -60,6 +60,9 @@ pub(super) fn certify(g: &Graph, a: &mut Assembly, data: &Extracted) -> Result<(
         if hits.iter().all(|&n| n == old) {
             continue;
         }
+        if !b.furnace_modes.is_empty() {
+            return Err("混合炉组需要保持原定信标覆盖".into());
+        }
         let original = &data.plan.branches[source];
         let planned = original
             .beacon

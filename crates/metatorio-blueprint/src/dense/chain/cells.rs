@@ -10,6 +10,8 @@ mod collectors;
 mod connect;
 mod coverage;
 mod direct;
+mod feedback;
+pub(super) mod furnace;
 mod route;
 mod sharing;
 #[cfg(test)]
