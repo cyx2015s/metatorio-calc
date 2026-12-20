@@ -80,6 +80,23 @@ struct Label {
 /// Edges never exceed physical capacity, and the current partition
 /// is always available as a complete path.
 fn best(m: &Material, spans: &[Range]) -> Option<Vec<f64>> {
+    // Internal producers unload onto one side. At the boundary each
+    // physical export can accept at most two such tails, even if three
+    // partially consumed channels would fit by their combined rate.
+    let internal = if m.import <= EPS && m.export > EPS {
+        m.channels
+            .saturating_sub(2 * crate::boundary::minimum(m.export, 2. * m.capacity))
+    } else {
+        0
+    };
+    let cuts = optimize(m, spans, 0)?;
+    if internal > 0 && cuts[internal - 1] > m.consumed + EPS {
+        return optimize(m, spans, internal);
+    }
+    Some(cuts)
+}
+
+fn optimize(m: &Material, spans: &[Range], internal: usize) -> Option<Vec<f64>> {
     let total = m.produced + m.import;
     let mean = total / m.channels as f64;
     let mut levels = vec![vec![Label {
@@ -124,6 +141,21 @@ fn best(m: &Material, spans: &[Range]) -> Option<Vec<f64>> {
                 }
             }
             points.extend([equal, m.boundaries[j - 1]]);
+            if internal > 0 {
+                // Keep a complete feasible path through the DP. The
+                // prefix can never exceed its capacity; the suffix
+                // has two half-belts for each planned output port.
+                let cut = m.consumed.min(internal as f64 * m.capacity);
+                let at = if j <= internal {
+                    cut * j as f64 / internal as f64
+                } else {
+                    cut + (total - cut) * (j - internal) as f64 / (m.channels - internal) as f64
+                };
+                points.push(at);
+                if j == internal {
+                    points.retain(|&p| p <= m.consumed + EPS);
+                }
+            }
             points
         };
         positions.sort_by(f64::total_cmp);
@@ -279,6 +311,35 @@ pub(super) fn relax(steps: &[BranchSpec], materials: &mut BTreeMap<&str, Materia
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_tail_respects_the_two_sides_of_each_port() {
+        for (total, consumed, channels) in [(300., 75., 3), (534., 295., 5), (590., 114., 5)] {
+            let m = Material {
+                produced: total,
+                consumed,
+                export: total - consumed,
+                capacity: 120.,
+                channels,
+                boundaries: (1..channels)
+                    .map(|j| total * j as f64 / channels as f64)
+                    .collect(),
+                ..Default::default()
+            };
+            let result = best(&m, &[]).unwrap();
+            assert_eq!(result.len(), channels - 1);
+            let mut last = 0.;
+            let mut tails = 0;
+            for right in result.into_iter().chain([total]) {
+                assert!(right > last + EPS && right - last <= m.capacity + EPS);
+                if right > consumed + EPS {
+                    tails += 1;
+                }
+                last = right;
+            }
+            assert!(tails <= 2 * crate::boundary::minimum(m.export, 240.));
+        }
+    }
+
     #[test]
     fn an_extra_internal_lane_can_avoid_splitting_both_ends() {
         let m = Material {
