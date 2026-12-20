@@ -47,6 +47,7 @@ struct ScenarioConfig<'a> {
     /// Optional planner mode for runtime surfaces without a PlanetPrototype.
     /// The game test surface is selected independently of the LP fixture.
     plan_without_planet: bool,
+    strict_sink: bool,
     targets: Vec<(&'a str, f64)>,
     external_items: Vec<&'a str>,
     external_fluids: Vec<(&'a str, [i32; 2])>,
@@ -79,6 +80,7 @@ impl<'a> ScenarioConfig<'a> {
             name,
             planet: "nauvis",
             plan_without_planet: false,
+            strict_sink: false,
             targets: Vec::new(),
             external_items: Vec::new(),
             external_fluids: Vec::new(),
@@ -1206,7 +1208,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
             ..FactorySettings::default()
         },
         strict_source: true,
-        strict_sink: false,
+        strict_sink: cfg.strict_sink,
         targets,
         target_expressions: Vec::new(),
         external_inputs,

@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub(super) struct Suite {
     free_items: Vec<String>,
+    /// Apply the desktop factory's strict output balance to the
+    /// planner. Surplus materials require actual consumers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    strict_sink: bool,
     #[serde(default)]
     free_fluids: BTreeMap<String, [i32; 2]>,
     machine_preferences: Option<Vec<String>>,
@@ -244,6 +248,7 @@ impl Suite {
             cfg.equipment_quality = quality;
             cfg.modules = self.modules.iter().map(String::as_str).collect();
             cfg.recipe_productivity = self.recipe_productivity.as_ref();
+            cfg.strict_sink = self.strict_sink;
             cfg.plan_without_planet = self.plan_without_planet && demand.se_orbit;
             cfg.no_research_bonuses = self.no_research_bonuses;
             cfg.external_items = self.free_items.iter().map(String::as_str).collect();
@@ -270,6 +275,8 @@ impl Suite {
 /// Keep solver evidence even when the selected chain cannot be laid out.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Report {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    strict_sink: bool,
     targets_per_sec: BTreeMap<String, f64>,
     candidates_total: usize,
     candidates_used: usize,
@@ -302,6 +309,7 @@ impl Report {
             })
             .collect();
         Self {
+            strict_sink: factory.strict_sink,
             targets_per_sec: cfg
                 .targets
                 .iter()
@@ -565,6 +573,28 @@ mod tests {
                     assert!(!check(&bp.blueprint, &bp.layout_report));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn strict_sink_is_an_opt_in_planning_constraint() {
+        let (store, _) = load_store_and_ports();
+        for requested in [None, Some(false), Some(true)] {
+            let mut spec = json!({
+                "free_items": ["iron-plate"],
+                "demands": [{"id":"strict", "targets":{"steel-plate":1.}}]
+            });
+            if let Some(flag) = requested {
+                spec["strict_sink"] = json!(flag);
+            }
+            let suite: Suite = serde_json::from_value(spec).unwrap();
+            let cases = suite.scenarios(&store).unwrap();
+            let document = build_doc(&cases[0]);
+            let factory = &document.projects[0].factories[0];
+            assert!(factory.strict_source);
+            assert_eq!(factory.strict_sink, requested.unwrap_or(false));
+            let saved = serde_json::to_value(suite).unwrap();
+            assert_eq!(saved.get("strict_sink").is_some(), factory.strict_sink);
         }
     }
 

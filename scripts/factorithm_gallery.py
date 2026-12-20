@@ -182,6 +182,8 @@ def prepare(args, data, sizes):
         ref = reference(args, key, registry[key])
         source = read(args.source / "examples" / f"{key}.json")
         spec = job(key, source, ref, data)
+        if args.strict_sink:
+            spec["auto_plan"]["strict_sink"] = True
         if args.match_logistics:
             match_logistics(spec, ref, source, data)
         # Width caps, construction and obstacles are reference-side metadata.
@@ -246,6 +248,8 @@ def inspect(directory, name, expected, sizes):
     planner = row["auto_plan"]
     check(planner and planner["targets_per_sec"] == expected["auto_plan"]["demands"][0]["targets"],
           f"{name}: missing planner record or different targets")
+    strict = expected["auto_plan"].get("strict_sink", False)
+    check(planner.get("strict_sink", False) == strict, f"{name}: output balance mode differs")
     info = {"recipes": len(planner["recipes"]), "planner": planner,
             "error": row["build_error"], "ok": False, "layout_hash": row["layout_hash"]}
     if not row["build_error"]:
@@ -253,6 +257,12 @@ def inspect(directory, name, expected, sizes):
         check(row["static_verify_passed"] and not row["static_verify_errors"]
               and budget["complete"] and not budget["extra_belts"], f"{name}: invalid layout")
         layout = read(folder / f"{name}.layout.json")
+        if strict:
+            plan = read(folder / f"{name}.plan.json")
+            check(not plan.get("overflow_items") and not plan.get("overflow_fluids"),
+                  f"{name}: strict plan contains a surplus outlet")
+            check(all(port["rate"] > 0 for port in layout["item_ports"]),
+                  f"{name}: strict plan contains a relief outlet")
         encoded = (folder / f"{name}.clean.bp.txt").read_text().strip()
         check(layout_hash(encoded) == row["layout_hash"], f"{name}: report belongs to a different blueprint")
         tiles = physical(encoded, sizes)
@@ -305,7 +315,7 @@ def write_viewer(args, rows, sizes):
         published = read(args.gallery / f"{key}.json")["blueprint"]
         old = ref.get("baseline", {})
         table.append({
-            "id": key, "name": name, "title": ref["title"],
+            "id": key, "name": name, "title": ref["title"] + (" · 严格输出" if args.strict_sink else ""),
             "targets": current["planner"]["targets_per_sec"],
             "logistics": ref["logistics"],
             "our": {k: v for k, v in current.items() if k != "planner"},
@@ -330,6 +340,8 @@ def main():
     parser.add_argument("--baseline", type=Path, help="previous --out directory, same planning conditions")
     parser.add_argument("--force", action="store_true", help="replace reports in this directory")
     parser.add_argument("--report-only", action="store_true")
+    parser.add_argument("--strict-sink", action="store_true",
+                        help="plan all surplus consumption internally using strict output balance")
     parser.add_argument("--match-logistics", action="store_true",
                         help="use the reference electric inserter and pole grades, prefer bulk arms where present")
     parser.add_argument("--factorio-exe", type=Path, help="also measure in the isolated game verifier")
