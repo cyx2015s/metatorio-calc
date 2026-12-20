@@ -235,6 +235,26 @@ def run(args, key):
         raise RuntimeError(completed.stdout.decode(errors="replace")[-1000:])
 
 
+def recovery_activity(layout, game):
+    """Report work at the physical overflow receivers, never credit it to the LP."""
+    loops = layout.get("recovery_loops", [])
+    # Two machines can process the same item repeatedly. A craft is not
+    # necessarily a destroyed unit, even on a pure self-return recipe.
+    by_item = {}
+    for branch in loops:
+        row = by_item.setdefault(branch["item"], {"units": 0, "active": 0, "crafts": 0})
+        row["units"] += len(branch["units"])
+    for d in game.get("diagnostics", []):
+        i = d.get("recovery_loop_index")
+        if i is None:
+            continue
+        check(0 <= i < len(loops), "unknown recovery receiver")
+        row = by_item[loops[i]["item"]]
+        row["active"] += int(d["crafted_sustain"] > 0)
+        row["crafts"] += d["crafted_sustain"]
+    return by_item
+
+
 def inspect(directory, name, expected, sizes):
     folder = directory / name
     suite = read(folder / "suite_report.json")
@@ -250,7 +270,7 @@ def inspect(directory, name, expected, sizes):
           f"{name}: missing planner record or different targets")
     strict = expected["auto_plan"].get("strict_sink", False)
     check(planner.get("strict_sink", False) == strict, f"{name}: output balance mode differs")
-    info = {"recipes": len(planner["recipes"]), "planner": planner,
+    info = {"recipes": len(planner["recipes"]), "planner": planner, "strict": strict,
             "error": row["build_error"], "ok": False, "layout_hash": row["layout_hash"]}
     if not row["build_error"]:
         budget = row["port_budget"]
@@ -261,8 +281,11 @@ def inspect(directory, name, expected, sizes):
             plan = read(folder / f"{name}.plan.json")
             check(not plan.get("overflow_items") and not plan.get("overflow_fluids"),
                   f"{name}: strict plan contains a surplus outlet")
-            check(all(port["rate"] > 0 for port in layout["item_ports"]),
-                  f"{name}: strict plan contains a relief outlet")
+            for family in ("item_ports", "fluid_ports"):
+                for port in layout[family]:
+                    if port["output"]:
+                        check(port["rate"] > 0 and port["resource"] in planner["targets_per_sec"],
+                              f"{name}: strict plan contains a non-target or relief outlet")
         encoded = (folder / f"{name}.clean.bp.txt").read_text().strip()
         check(layout_hash(encoded) == row["layout_hash"], f"{name}: report belongs to a different blueprint")
         tiles = physical(encoded, sizes)
@@ -293,6 +316,8 @@ def inspect(directory, name, expected, sizes):
                 "warmup": opts["warmup_ticks"] / 60, "window": opts["window_ticks"] / 60,
                 "sustain": opts["sustain_ticks"] / 60, "min_ratio": opts["min_ratio"],
                 "failures": game["failure_reasons"],
+                "inputs": game.get("inputs", []),
+                "recovery": recovery_activity(layout, game) if opts["sustain_ticks"] and game.get("diagnostics") else {},
                 "targets": [{k: target[k] for k in ("name", "expected_rate", "delivered_w1_rate",
                             "delivered_w2_rate", "delivered_sustain_rate")} | {
                     "worst": (target.get("sustained_windows") or {}).get("worst_ratio")

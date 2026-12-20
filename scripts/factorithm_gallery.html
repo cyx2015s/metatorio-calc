@@ -17,6 +17,9 @@ details{margin:12px 0;border:1px solid var(--line);border-radius:9px;background:
 <div class="panel"><div class="row"><h2 class="accent">切向量化 <small>· 从空工厂自动规划</small></h2><span id="our"></span></div><canvas id="b"></canvas></div>
 <details id="measured" hidden><summary id="verdict"></summary>
 <table><thead><tr><th>成品</th><th>目标 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续实收 / 秒</th><th>持续期最差窗口</th><th>展示库按需取货 / 秒</th></tr></thead><tbody id="deliveries"></tbody></table>
+<table id="consumption"><thead><tr><th>原料</th><th>规划 / 秒</th><th>窗口一</th><th>窗口二</th><th>持续净消耗 / 秒</th><th>与规划偏差</th></tr></thead><tbody id="inputs"></tbody></table>
+<section id="loops" hidden><table><thead><tr><th>厂内余料</th><th>持续期工作过的辅助设备 / 安装数</th><th>持续期加工次数</th></tr></thead><tbody id="recovery"></tbody></table>
+<p class="hint">这里只统计计划外的波动缓冲。返料可能再次加工，加工次数不等于净销毁件数。</p></section>
 <p class="hint" id="timing"></p><p class="hint" id="reference-timing"></p><p id="reason"></p></details>
 <div id="hover" hidden></div><div class="row"><div class="legend" id="legend"></div><small>滚轮缩放 · 拖动平移 · 双击复位 · 悬停查看实体</small></div>
 <footer><p id="scope"></p>按成品目标、供料候选和科技重新规划。面积包含实体、分流、汇流和供电，按外接矩形计，去除测试供料和卸料设施。展示库的建设网、供暖、接口宽度和机械臂品质约束可能不同。切向量化实收来自独立测试世界，展示库的按需取货量来自 <a href="https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/web/measurements.json">Factorithm 公开记录</a>。两种实测方式不同。静态检查不保证吞吐。<a href="https://github.com/komonad/factorithm/blob/b1373202bb9f9e6f9f06d5da1db0ab148ffb83ff/web/gallery.json">展示库版本</a></footer>
@@ -89,7 +92,7 @@ function deliveries(g){
  if(!g)return
  let pct=n=>n==null?'—':(100*n).toFixed(1)+'%', rate=n=>n==null?'—':num(+n.toFixed(3))
  let ok=g.passed
- set('verdict','切向量化 · '+(ok?'实机通过':'实机未通过')+'　'+num(g.entities)+' / '+num(g.expected_entities)+' 个实体建成　·　展开查看各成品实收')
+ set('verdict','切向量化 · '+(ok?'实机通过':'实机未通过')+'　'+num(g.entities)+' / '+num(g.expected_entities)+' 个实体建成　·　展开查看实收和消耗')
  el('verdict').className=ok?'accent':'bad'
  let rec=current.reference.measurement
  let body=el('deliveries')
@@ -105,6 +108,25 @@ function deliveries(g){
   }
   let published=rec.products.find(p=>p.product===t.name)
   row.insertCell().textContent=rate(published.withdrawn/rec.window_s)
+ }
+ let inputs=el('inputs'), recovery=el('recovery')
+ inputs.replaceChildren()
+ recovery.replaceChildren()
+ el('consumption').hidden=!g.inputs.length
+ for(let i of g.inputs){
+  let row=inputs.insertRow()
+  row.insertCell().textContent=i.resource
+  for(let r of [i.expected_rate,i.net_use_w1_rate,i.net_use_w2_rate,i.net_use_sustain_rate])
+   row.insertCell().textContent=rate(r)
+  let diff=i.net_use_sustain_rate==null||!i.expected_rate?null:(i.net_use_sustain_rate/i.expected_rate-1)*100
+  row.insertCell().textContent=diff==null?'—':(diff>=0?'+':'')+diff.toFixed(2)+'%'
+ }
+ el('loops').hidden=!Object.keys(g.recovery).length
+ for(let [name,record] of Object.entries(g.recovery)){
+  let row=recovery.insertRow()
+  row.insertCell().textContent=name
+  row.insertCell().textContent=record.active+' / '+record.units
+  row.insertCell().textContent=num(record.crafts)
  }
  set('reference-timing','Factorithm 公开记录使用 '+rec.game+' 版，预热 '+num(rec.warmup_s)+' 秒后按目标取货 '+num(rec.window_s)+' 秒。按需取货量封顶于目标，无法用它推断满负荷极限。')
  set('timing','切向量化保持出口畅通，预热 '+num(g.warmup)+' 秒，接着两个 '+num(g.window)+' 秒窗口，再持续收货 '+num(g.sustain)+' 秒。验收线 '+pct(g.min_ratio)+'。')
@@ -123,7 +145,7 @@ function select(i){
  let area=ref.dimensions[0]*ref.dimensions[1]
  set('before',before===null?num(area)+' 格':before?num(before)+' 格':(our.ok?'新增可行解':'—'))
  set('change',before===null?'展示库占地':!before?'原基线未生成蓝图':!our.ok?'原占地 · 本次未生成蓝图':before===our.area?'原占地 · 本次持平':'原占地 · 本次 '+(our.area<before?'减少 ':'增加 ')+(Math.abs(1-our.area/before)*100).toFixed(1)+'%')
- set('scope','展示库 '+current.id+'  ·  规划组 '+name+'  ·  '+our.recipes+' 个配方  ·  参考设备品质 '+ref.quality.machines+'  ·  本图机械臂 '+current.logistics.inserter+' / '+(current.logistics.inserter_quality||'normal')+'  ·  电杆 '+current.logistics.pole+' / '+(current.logistics.pole_quality||'normal')+(current.id==='fulgora-scrap'?'。展示库在厂内消纳副产物，切向量化需要持续接走多余物料。':'')+(our.reliefs?.length?'　泄压带也需接走 '+our.reliefs.join('、')+'。':''))
+ set('scope','展示库 '+current.id+'  ·  规划组 '+name+'  ·  '+our.recipes+' 个配方  ·  参考设备品质 '+ref.quality.machines+'  ·  本图机械臂 '+current.logistics.inserter+' / '+(current.logistics.inserter_quality||'normal')+'  ·  电杆 '+current.logistics.pole+' / '+(current.logistics.pole_quality||'normal')+(current.id==='fulgora-scrap'?(our.strict?'。严格模式下，切向量化只引出目标产物，副产物在厂内回收。':'。展示库在厂内消纳副产物，切向量化需要持续接走多余物料。'):'')+(our.reliefs?.length?'　泄压带也需接走 '+our.reliefs.join('、')+'。':''))
  el('save').disabled=!our.ok
  views=[make('a',ref,current.tiles),make('b',our,L?.tiles)];fit()
 }
