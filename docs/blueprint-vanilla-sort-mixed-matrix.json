@@ -1,0 +1,59 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 4,
+  "pole": "substation",
+  "inserter": "bulk-inserter",
+  "auto_plan": {
+    "free_items": [
+      "scrap"
+    ],
+    "free_fluids": {
+      "heavy-oil": [
+        25,
+        25
+      ]
+    },
+    "machine_preferences": [],
+    "equipment_quality": "legendary",
+    "modules": [
+      "productivity-module-3",
+      "speed-module-3"
+    ],
+    "recipe_productivity": {
+      "carbonic-asteroid-crushing": 1.0,
+      "oxide-asteroid-crushing": 1.0,
+      "metallic-asteroid-crushing": 1.0,
+      "advanced-carbonic-asteroid-crushing": 1.0,
+      "advanced-oxide-asteroid-crushing": 1.0,
+      "advanced-metallic-asteroid-crushing": 1.0,
+      "low-density-structure": 1.0,
+      "casting-low-density-structure": 1.0,
+      "plastic-bar": 1.0,
+      "bioplastic": 1.0,
+      "processing-unit": 1.0,
+      "rocket-fuel": 1.0,
+      "rocket-fuel-from-jelly": 1.0,
+      "ammonia-rocket-fuel": 1.0,
+      "rocket-part": 1.0,
+      "scrap-recycling": 1.0,
+      "steel-plate": 1.0,
+      "casting-steel": 1.0
+    },
+    "demands": [
+      {
+        "id": "closed-M130",
+        "planet": "fulgora",
+        "targets": {
+          "electromagnetic-science-pack": 130
+        },
+        "beacon": {
+          "name": "beacon",
+          "module": "speed-module-3",
+          "strategy": "single-column-dense"
+        }
+      }
+    ],
+    "strict_sink": true
+  },
+  "inserter_quality": "legendary"
+}

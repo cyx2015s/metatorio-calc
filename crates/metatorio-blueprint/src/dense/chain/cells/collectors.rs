@@ -740,6 +740,19 @@ impl Trial {
         i64::from(width) * i64::from(h)
     }
 
+    // A board estimate doesn't include the cost of carrying a private
+    // product and its returns across the factory. When the estimated
+    // areas are within 2%, try closing the cycle locally first. Only
+    // the order of trials changes, never the measured footprint.
+    fn priority(&self) -> i64 {
+        let local = self
+            .graph
+            .cells
+            .iter()
+            .any(|cell| !cell.a.report.mixed_loops.is_empty());
+        self.area() * if local { 100 } else { 102 }
+    }
+
     fn route(
         mut self,
         data: &Extracted,
@@ -810,7 +823,7 @@ pub(super) fn search(
     // Repetition duplicates sinks and utilities. Compare the actual
     // boards of both supply graphs before committing to either. Open
     // lines already ran in order and stopped at their first success.
-    trials.sort_by_key(Trial::area);
+    trials.sort_by_key(Trial::priority);
     for t in trials {
         t.route(data, parts, minimum, consider);
         if bound.get() < before {
