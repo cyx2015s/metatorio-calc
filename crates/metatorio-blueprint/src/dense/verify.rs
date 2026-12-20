@@ -273,45 +273,46 @@ pub(super) fn audit(
         };
         let id = belt.entity_number;
         let face = Direction::from_u8(belt.direction.unwrap_or_default());
-        let outward = match face {
-            Some(Direction::East) => true,
-            Some(dir @ (Direction::North | Direction::South)) => {
-                let dir = if inlet { dir.opposite() } else { dir };
-                // The sandbox and power poles can enlarge the bounding box.
-                // A vertical port must still be the outermost belt in its
-                // column and point away from the production network.
-                if inlet
-                    && dir == Direction::North
-                    && options.include_sandbox_io
-                    && options.belt_stack_size > 1
-                {
-                    // A stacked fixture turns south above this inlet.
-                    // Require the entire run, including its corner.
-                    let aligned = |x, y, dir| {
-                        tiles
-                            .get(&(x, y))
-                            .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == dir)
-                    };
-                    let mut start = y;
-                    while aligned(x, start - 1, Direction::South) {
-                        start -= 1;
-                    }
-                    start < y && aligned(x - 1, start, Direction::East)
-                } else {
-                    !tiles.keys().any(|&(tx, ty)| {
-                        tx == x
-                            && if dir == Direction::North {
-                                ty < y
-                            } else {
-                                ty > y
-                            }
-                    })
+        let (dx, dy) = lane.side.delta();
+        let outward = if options.include_sandbox_io && options.belt_stack_size > 1 && inlet {
+            // A stacked fixture must lead back to its own corner. Other
+            // fixtures can cross the same column farther outside.
+            let aligned = |x, y, dir| {
+                tiles
+                    .get(&(x, y))
+                    .is_some_and(|e| e.name == spec.belt_name && super::dir(e) == dir)
+            };
+            let mut start = (x, y);
+            while aligned(start.0 + dx, start.1 + dy, lane.travel()) {
+                start = (start.0 + dx, start.1 + dy);
+            }
+            let tangent = match lane.side {
+                Direction::North => Direction::East,
+                Direction::East => Direction::South,
+                Direction::South => Direction::West,
+                Direction::West => Direction::North,
+            };
+            let (u, v) = tangent.delta();
+            start != (x, y) && aligned(start.0 - u, start.1 - v, tangent)
+        } else if options.include_sandbox_io && !inlet {
+            // A drain physically terminates this belt. An unrelated feeder
+            // beyond the drain is outside the production boundary.
+            bp.entities.iter().any(|e| {
+                e.io_type.as_deref() == Some("input")
+                    && super::dir(e) == lane.side
+                    && e.position.x == f64::from(x) + 0.5 + 1.5 * f64::from(dx)
+                    && e.position.y == f64::from(y) + 0.5 + 1.5 * f64::from(dy)
+            })
+        } else {
+            match lane.side {
+                Direction::East | Direction::West if face == Some(Direction::East) => true,
+                Direction::North | Direction::South => {
+                    !tiles.keys().any(|&(tx, ty)| tx == x && (ty - y) * dy > 0)
+                }
+                Direction::East | Direction::West => {
+                    !tiles.keys().any(|&(tx, ty)| ty == y && (tx - x) * dx > 0)
                 }
             }
-            Some(Direction::West) => !tiles
-                .keys()
-                .any(|&(tx, ty)| ty == y && if inlet { tx > x } else { tx < x }),
-            _ => false,
         };
         if belt.name != spec.belt_name || !outward || face != Some(lane.travel()) {
             return Err(format!("dense: unexpected {item} terminal belt #{id}"));

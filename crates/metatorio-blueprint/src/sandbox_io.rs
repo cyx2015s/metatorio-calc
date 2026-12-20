@@ -232,39 +232,17 @@ pub fn attach_with_sources(
         .map(|i| i.estimated_items_per_sec)
         .unwrap_or(28.0);
 
-    // Pre-count stacked external item feeds so all feeder banks sit strictly West of every
-    // vertical `route_x` lane (eliminating cross-item belt collisions) with 7-tile vertical pitch
-    // and top+bottom pole rows (100% power coverage on both inserter rows!).
-    let total_stacked_feeds = if options.include_sandbox_io && eff_stack > 1 {
-        report.item_ports.iter().filter(|p| !p.output).count() as i32
-    } else {
-        0
-    };
-    // A folded return can extend west of the input (x = 0). Its
-    // machines, power lines and west-facing drains must all be east
-    // of the vertical supply runs. A drain and label need four tiles.
-    let rightmost_route_x = report.bounding_box.0.min(0) - 5;
-    let stacked_banks_x_right = rightmost_route_x - 1 - total_stacked_feeds * 2;
-    let mut next_stacked_y = report.bounding_box.1.min(-4) - 7;
-    let mut stacked_feeder_idx = 0i32;
-    let mut local = std::collections::BTreeMap::new();
     let mut feeder_poles = Vec::new();
-    let mut lanes: Vec<_> = report.item_ports.iter().collect();
-    if total_stacked_feeds > 0 {
-        let north = lanes
-            .iter()
-            .filter(|p| !p.output && p.side == Direction::North)
-            .map(|p| p.tile());
-        local.extend(banks::north(north, next_stacked_y, pole_footprint.1));
-        // With deeper terminals first, each Eastbound tail passes below later
-        // feeders instead of crossing their Southbound belts.
-        lanes.sort_by_key(|p| std::cmp::Reverse(p.y));
-    }
+    let banks = if options.include_sandbox_io && eff_stack > 1 {
+        banks::feeders(report, pole_footprint)
+    } else {
+        Default::default()
+    };
 
-    for lane in lanes {
+    for lane in &report.item_ports {
         let base_item = lane.resource.split('@').next().unwrap_or(&lane.resource);
         let quality = lane.resource.split('@').nth(1).unwrap_or("normal");
-        // 2A. External item feed. Stacked fixtures can use west or north entries.
+        // 2A. External item feed.
         let rate = lane.rate;
         if !lane.output {
             let (sx, sy) = lane.tile();
@@ -331,28 +309,18 @@ pub fn attach_with_sources(
                     );
                 } else {
                     // Stacked belt (`eff_stack > 1`): vanilla loaders only output 1 layer!
-                    // Build a dedicated West feeder bank using `infinity-chest` + `stack-inserter` pairs
-                    // conservatively sized from `InserterSpec.estimated_items_per_sec` feeding BOTH lanes,
-                    // with a properly bridged pole chain powering every arm!
+                    // Determine capacity for each lane before rotating the bank.
                     let needed_per_lane = (rate / 2.0).max(base_belt_ips * 0.5);
                     let arms_per_lane =
                         ((needed_per_lane / (stack_arm_rate * 0.65)).ceil() as i32).clamp(2, 6);
-                    let bank = local.get(&(sx, sy)).copied().unwrap_or_else(|| {
-                        let turn = rightmost_route_x
-                            - (total_stacked_feeds - 1 - stacked_feeder_idx).max(0) * 2;
-                        let b = banks::Bank {
-                            y: next_stacked_y,
-                            turn,
-                            right: stacked_banks_x_right.min(turn - 2),
-                        };
-                        next_stacked_y -= 5 + 2 * pole_footprint.1;
-                        stacked_feeder_idx += 1;
-                        b
-                    });
+                    let face = banks::Face(lane.side);
+                    let bank = banks[&(sx, sy)];
                     let bank_x0 = bank.start(arms_per_lane);
                     let bank_y = bank.y;
-                    stacked_label_pos = Some((bank_x0 - 1, bank_y));
-                    bank.path(arms_per_lane, (sx, sy), |(x, y), dir| {
+                    stacked_label_pos = Some(face.tile((bank_x0 - 1, bank_y)));
+                    bank.path(arms_per_lane, face.to_local((sx, sy)), |tile, dir| {
+                        let (x, y) = face.tile(tile);
+                        let dir = face.dir(dir);
                         let _ = push_ent(
                             bp,
                             &mut occupied,
@@ -365,16 +333,18 @@ pub fn attach_with_sources(
                             Box::new(|_| {}),
                         );
                     });
-                    // North & South rows of `infinity-chest` + `stack-inserter` dropping onto `bank_y` belt!
+                    // The two rows of inserters load opposite lanes.
                     for i in 0..arms_per_lane {
                         let ax = bank_x0 + i;
                         for (chest_y, ins_y, ins_dir) in [
                             (bank_y - 2, bank_y - 1, Direction::North),
                             (bank_y + 2, bank_y + 1, Direction::South),
                         ] {
+                            let (cx, cy) = face.tile((ax, chest_y));
+                            let (ix, iy) = face.tile((ax, ins_y));
                             sources.push(SandboxSource {
-                                x: ax,
-                                y: chest_y,
+                                x: cx,
+                                y: cy,
                                 resource: format!("item:{}", lane.resource),
                                 temperature: None,
                                 rate: rate / f64::from(2 * arms_per_lane),
@@ -385,8 +355,8 @@ pub fn attach_with_sources(
                                 bp,
                                 &mut occupied,
                                 "infinity-chest",
-                                ax,
-                                chest_y,
+                                cx,
+                                cy,
                                 1,
                                 1,
                                 None,
@@ -407,35 +377,36 @@ pub fn attach_with_sources(
                                 bp,
                                 &mut occupied,
                                 &stack_arm_name,
-                                ax,
-                                ins_y,
+                                ix,
+                                iy,
                                 1,
                                 1,
-                                Some(ins_dir),
+                                Some(face.dir(ins_dir)),
                                 Box::new(|_| {}),
                             );
                         }
                     }
-                    // Power BOTH North (`bank_y - 1`) and South (`bank_y + 1`) inserter rows + bridge to grid!
+                    // Power both inserter rows before bridging them to the main grid.
                     let (pw, ph) = pole_footprint;
                     let pole_step = ((pole_supply_radius * 2.0).floor() as i32 - 1).max(3);
-                    for &pole_y in &[bank_y - 2 - ph, bank_y + 3] {
+                    for &pole_y in &[bank_y - 2 - face.dimensions(pole_footprint).1, bank_y + 3] {
                         let mut px = bank_x0;
                         while px <= bank_x0 + arms_per_lane {
+                            let (x, y) = face.pole((px, pole_y), pole_footprint);
                             if let Some(pid) = push_ent(
                                 bp,
                                 &mut occupied,
                                 &options.pole_name,
-                                px,
-                                pole_y,
+                                x,
+                                y,
                                 pw,
                                 ph,
                                 None,
                                 Box::new(|_| {}),
                             ) {
-                                let cx = px as f64 + pw as f64 / 2.0;
-                                let cy = pole_y as f64 + ph as f64 / 2.0;
-                                feeder_poles.push((pid, cx, cy, px, pole_y));
+                                let cx = x as f64 + pw as f64 / 2.0;
+                                let cy = y as f64 + ph as f64 / 2.0;
+                                feeder_poles.push((pid, cx, cy, x, y));
                             }
                             px += pole_step;
                         }
