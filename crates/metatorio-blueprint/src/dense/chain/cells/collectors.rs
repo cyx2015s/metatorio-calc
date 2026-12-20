@@ -598,6 +598,28 @@ fn prepare(
             ) * 6.
                 >= parts.speed
         });
+    if closed {
+        // Collapsing the local feedback edges changes which banks and
+        // corridors can be shared. Compare their actual footprints with
+        // the original supply graph before investing in routing.
+        for share in [true, false] {
+            let Some((projection, pairs)) = sushi::project(base, parts, share) else {
+                break;
+            };
+            let grouped = pairs.values().any(|p| p.len() > 1);
+            let result = banks::circulations(base, &projection, parts)
+                .and_then(|banks| Graph::projected(data, parts, banks, true, &pairs))
+                .and_then(|raw| {
+                    prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)
+                });
+            if let Err(e) = result {
+                visit(Err(e));
+            }
+            if !grouped {
+                break;
+            }
+        }
+    }
     let banks = if closed {
         banks::circulations(base, &steps, parts)?
     } else {

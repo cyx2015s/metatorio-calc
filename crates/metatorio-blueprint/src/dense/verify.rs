@@ -229,6 +229,20 @@ pub(super) fn audit(
         .filter(|b| b.is_direct_drop || b.item_outputs.len() > 1 && options.belt_stack_size == 1)
         .flat_map(|b| b.item_outputs.iter().map(|(item, _)| item.as_str()))
         .collect();
+    // Local products can be released in partially filled stacks.
+    // They occupy a full belt slot and must be charged as such even
+    // when the surrounding ingredients are stacked.
+    let singles: std::collections::HashSet<_> = layout
+        .mixed_loops
+        .iter()
+        .flat_map(|m| &m.makers)
+        .map(|m| m.release.item.as_str())
+        .collect();
+    let rings: std::collections::HashSet<_> = layout
+        .mixed_loops
+        .iter()
+        .flat_map(|m| m.tiles.iter().copied())
+        .collect();
     let shared = chute_items.len() > 1;
     let controlled = lanes.sorting.all_controlled;
     let unstacked = !controlled && shared && plan.branches.iter().any(|b| !b.is_direct_drop);
@@ -388,9 +402,10 @@ pub(super) fn audit(
     // of how many paths reach it. Keep both pickup sides on a single hand.
     while let Some((point, outputs)) = queue.pop_front() {
         let item = flow.item[outputs[0]];
-        let single = ports
-            .hand_limit_for_item(item, None)
-            .is_some_and(|n| n < options.belt_stack_size);
+        let single = singles.contains(item)
+            || ports
+                .hand_limit_for_item(item, None)
+                .is_some_and(|n| n < options.belt_stack_size);
         if let Some(&sink) = exits.get(&point.0) {
             if flow.item[sink] != item {
                 return Err(format!(
@@ -452,6 +467,7 @@ pub(super) fn audit(
                 if intake
                     || sorter
                     || buffer
+                    || rings.contains(&to.0)
                     || shared && to.1.is_some() && chute_items.contains(item)
                 {
                     item
@@ -552,7 +568,7 @@ pub(super) fn audit(
             ));
         }
     }
-    if shared {
+    if shared || !rings.is_empty() {
         let mut loads = HashMap::new();
         for (&(point, item), ch) in &channels {
             if item.is_empty() || point.1.is_none() {
@@ -570,7 +586,18 @@ pub(super) fn audit(
                         continue;
                     }
                     let load = loads.entry((point, role, half)).or_insert(0.);
-                    *load += flow.received(node);
+                    let weight = if controlled
+                        && rings.contains(&point.0)
+                        && (singles.contains(item)
+                            || ports
+                                .hand_limit_for_item(item, None)
+                                .is_some_and(|n| n < options.belt_stack_size))
+                    {
+                        f64::from(options.belt_stack_size)
+                    } else {
+                        1.
+                    };
+                    *load += weight * flow.received(node);
                     if *load > chute_cap + EPS {
                         return Err(format!(
                             "dense: mixed belt #{} carries {load:.4}/s on a {chute_cap:.4}/s lane",

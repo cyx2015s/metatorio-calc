@@ -649,6 +649,13 @@ impl FluidPortRegistry {
         std::borrow::Cow::Owned(scaled)
     }
 
+    pub(crate) fn hand_capacity(&self, name: &str, tech: crate::TechBonuses) -> Option<u32> {
+        self.inserters
+            .as_ref()?
+            .get(name)
+            .map(|arm| arm.hand(tech, None))
+    }
+
     pub(crate) fn arm_rate(&self, name: &str, tech: crate::TechBonuses) -> f64 {
         self.arm_rate_with_limit(name, tech, None)
     }
@@ -818,6 +825,12 @@ impl FluidPortRegistry {
         self.recipe_stats.get(recipe).copied()
     }
 
+    pub(crate) fn filter_count(&self, name: &str) -> usize {
+        self.inserters
+            .as_ref()
+            .and_then(|a| a.get(name))
+            .map_or(0, |a| a.filters)
+    }
     pub(crate) fn can_filter(&self, name: &str) -> bool {
         self.inserters
             .as_ref()

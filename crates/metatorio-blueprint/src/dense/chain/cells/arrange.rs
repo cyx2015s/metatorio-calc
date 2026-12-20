@@ -194,7 +194,7 @@ pub(super) fn place(
             y: faces[row] - if flip { h(id) } else { 0 },
             flip,
             // A half-turn preserves the side of an off-centre machine chute.
-            mirror: flip && g.cells[id].a.plan.branches[0].is_direct_drop,
+            mirror: flip && g.cells[id].a.plan.branches.iter().any(|b| b.is_direct_drop),
         };
         x[row] += w(id);
     }

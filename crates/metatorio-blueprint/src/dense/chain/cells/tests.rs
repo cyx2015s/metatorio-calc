@@ -335,3 +335,194 @@ fn repeat_preserves_boundary_rounding_and_independent_solids() {
     assert!(!poses[2].mirror && poses[2].flip && poses[2].x > 36);
     assert_eq!(g.cells[0].sources, g.cells[2].sources);
 }
+
+// Invented machines and item names keep physical compatibility separate
+// from stock recipes. The second press shares just one input with the first.
+fn remelt() -> (Extracted, FluidPortRegistry, LayoutOptions) {
+    let mut ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+      "item":{
+        "ceramic":{"stack_size":40},"glass":{"stack_size":80},"wire":{"stack_size":40},
+        "red":{"stack_size":8},"blue":{"stack_size":8},
+        "box":{"place_result":"vault"},"bias":{"place_result":"constant-combinator"}
+      },
+      "constant-combinator":{"constant-combinator":{
+          "collision_box":[[-0.35,-0.35],[0.35,0.35]],"circuit_wire_max_distance":9}},
+      "container":{"vault":{"circuit_connector":{},"circuit_wire_max_distance":9,
+          "collision_box":[[-0.35,-0.35],[0.35,0.35]],"inventory_size":16}},
+      "inserter":{"scoop":{"pickup_position":[0,-1],"insert_position":[0,1],
+         "rotation_speed":0.04,"extension_speed":0.1,"energy_source":{"type":"electric"},
+         "filter_count":4, "wait_for_full_hand":true, "max_belt_stack_size":4,"stack_size_bonus":7,
+         "circuit_connector":{},"circuit_wire_max_distance":9}},
+      "assembling-machine":{"press":{}},
+      "furnace":{"kiln":{"crafting_categories":["remelt"],"allowed_effects":[],"energy_source":{"type":"electric"},
+        "vector_to_place_result":[0,-3],"result_inventory_size":6,
+        "circuit_connector":{},"circuit_wire_max_distance":9}},
+      "recipe":{
+        "red-melt":{"category":"remelt","ingredients":[{"name":"red","amount":1}],
+          "results":[{"name":"ceramic","amount":1},{"name":"glass","amount":1}]},
+        "blue-melt":{"category":"remelt","ingredients":[{"name":"blue","amount":1}],
+          "results":[{"name":"wire","amount":1},{"name":"glass","amount":1}]}
+      }
+    }));
+    ports.pulse_counter = true;
+    let mut options = LayoutOptions::default();
+    options.inserter_name = "scoop".into();
+    options.output_inserter_name = None;
+    options.belt_stack_size = 4;
+    options.tech_bonuses.belt_stack_size_bonus = 3;
+    options.pace_recovery = true;
+    let mut plan = FactoryPlan::default();
+    for (item, base) in [("red", "ceramic"), ("blue", "wire")] {
+        let mut a = branch(plan.branches.len(), 3);
+        a.footprint = (4, 3);
+        a.beacon = None;
+        a.machine_count = 1;
+        a.exact_machines = 1.;
+        a.item_inputs = vec![(base.to_string(), 2.), ("glass".into(), 3.)];
+        a.item_outputs = vec![(item.to_string(), 0.5)];
+        let mut b = a.clone();
+        b.index += 1;
+        b.recipe = format!("{item}-melt");
+        b.footprint = (4, 2);
+        b.machine = "kiln".into();
+        b.exact_machines = 0.16;
+        b.is_direct_drop = true;
+        b.item_inputs = a.item_outputs.clone();
+        b.item_outputs = vec![(base.into(), 0.5), ("glass".into(), 0.5)];
+        plan.branches.extend([a, b]);
+    }
+    plan.external_items = vec![
+        ("ceramic".into(), 1.5),
+        ("wire".into(), 1.5),
+        ("glass".into(), 5.),
+    ];
+    let data = Extracted {
+        raw: plan.branches.clone(),
+        plan,
+        curves: vec![],
+        standby: Default::default(),
+        exposures: Default::default(),
+    };
+    (data, ports, options)
+}
+
+#[test]
+fn mixed_ring_keeps_gross_duties_and_replenishes_only_net_use() {
+    let (data, ports, options) = remelt();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    let (steps, pairs) = sushi::project(&data.plan, &parts, true).unwrap();
+    assert_eq!(pairs[&0], [(0, 1), (2, 3)]);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        steps[0].item_inputs,
+        [
+            ("ceramic".into(), 1.5),
+            ("glass".into(), 5.),
+            ("wire".into(), 1.5)
+        ]
+    );
+    assert!(steps[0].item_outputs.is_empty());
+    let banks = banks::circulations(&data.plan, &steps, &parts).unwrap();
+    let g = Graph::projected(&data, &parts, banks, true, &pairs).unwrap();
+    assert_eq!(g.cells.len(), 1);
+    let cell = &g.cells[0];
+    assert_eq!(cell.pins.len(), 3);
+    assert_eq!(cell.a.plan.branches.len(), 3);
+    assert_eq!(
+        cell.a.plan.branches[0].item_inputs,
+        data.plan.branches[0].item_inputs
+    );
+    let furnace = &cell.a.plan.branches[2];
+    assert_eq!(furnace.furnace_modes.len(), 2);
+    assert!((furnace.exact_machines - 0.32).abs() < 1e-7);
+    assert_eq!(furnace.machine_count, 1);
+    for flipped in [false, true] {
+        let (a, links) = g
+            .place(
+                &data.plan,
+                &[Pose {
+                    x: 4,
+                    y: 8,
+                    flip: flipped,
+                    mirror: flipped,
+                }],
+            )
+            .unwrap();
+        let ring = &a.report.mixed_loops[0];
+        assert_eq!(ring.net_input(&a.plan, "glass"), Some(5.));
+        assert_eq!(ring.net_input(&a.plan, "blue"), None);
+        let mut bp = crate::Blueprint::new("test", None, vec![]);
+        bp.entities = a.grid.entities.clone();
+        bp.wires = links.wires;
+        let mut tiles = std::collections::HashMap::new();
+        let indices = bp
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.entity_number, i))
+            .collect::<std::collections::HashMap<_, _>>();
+        for x in 0..cell.size.0 + 5 {
+            for y in 0..cell.size.1 + 9 {
+                if let Some(e) = a.grid.entity_at(x, y) {
+                    tiles.insert((x, y), indices[&e.entity_number]);
+                }
+            }
+        }
+        let valid = |b: &crate::Blueprint, l: &LayoutReport| {
+            crate::layout::mixed::verify(b, &a.plan, l, &options, Some(&ports), &indices, &tiles)
+                .is_some()
+        };
+        assert!(valid(&bp, &a.report));
+        let mut broken = bp.clone();
+        broken.wires.remove(0);
+        assert!(!valid(&broken, &a.report));
+        let mut broken = bp.clone();
+        broken.entities[indices[&ring.feeds[0].gate]].control_behavior = None;
+        assert!(!valid(&broken, &a.report));
+        let mut broken = bp.clone();
+        broken.entities[indices[&ring.tiles[0]]].direction = broken.entities
+            [indices[&ring.tiles[0]]]
+            .direction
+            .and_then(Direction::from_u8)
+            .map(|d| d.opposite().as_u8());
+        assert!(!valid(&broken, &a.report));
+        let mut leak = bp.clone();
+        leak.wires
+            .push([ring.tiles[0], 1, ring.makers[0].product_belt, 1]);
+        assert!(!valid(&leak, &a.report));
+        let mut broken = a.report.clone();
+        broken.mixed_loops[0].makers.swap(0, 1);
+        assert!(!valid(&bp, &broken));
+    }
+}
+
+#[test]
+fn public_or_amplifying_products_cannot_vanish_inside_a_mixed_ring() {
+    let (mut data, ports, options) = remelt();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    let before = data.plan.clone();
+    data.plan.target_outputs.push(("red".into(), 0.25));
+    let (_, pairs) = sushi::project(&data.plan, &parts, true).unwrap();
+    assert_eq!(pairs.keys().copied().collect::<Vec<_>>(), [2]);
+    data.plan.branches[3].item_outputs[0].1 = 2.;
+    assert!(sushi::project(&data.plan, &parts, true).is_none());
+    data.plan = before;
+    data.plan.branches[3].exact_machines = 0.84;
+    let (_, pairs) = sushi::project(&data.plan, &parts, true).unwrap();
+    assert_eq!(
+        pairs.len(),
+        2,
+        "the switch time alone overloads a shared kiln"
+    );
+    data.plan.branches[1].recipe = "different".into();
+    data.plan.branches[3].item_inputs[0].1 = 0.2;
+    assert!(sushi::project(&data.plan, &parts, true).is_none());
+}

@@ -1996,8 +1996,9 @@ fn finish(
     (width, height): (i32, i32),
     multiple: bool,
 ) -> Result<Candidate> {
-    if multiple
-        && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
+    if !a.report.mixed_loops.is_empty()
+        || multiple
+            && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
     {
         crate::layout::quota::place_banks(
             &links.contacts,

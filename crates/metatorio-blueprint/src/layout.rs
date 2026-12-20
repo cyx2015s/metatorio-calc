@@ -412,10 +412,80 @@ pub struct LayoutReport {
     pub work_clocks: Vec<duty::WorkClock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_loops: Vec<RecoveryLoop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixed_loops: Vec<MixedLoop>,
     /// At least one required gate or reader could not be placed for this item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmetered_inputs: Vec<String>,
 }
+/// A monitored recirculating belt. Material flows on the branches are
+/// gross rates, while the external pins carry only net replenishment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixedLoop {
+    pub makers: Vec<MixedMaker>,
+    pub receiver: usize,
+    pub tiles: Vec<u32>,
+    pub feeds: Vec<MixedFeed>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixedMaker {
+    pub branch: usize,
+    pub release: MixedFeed,
+    pub product_belt: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixedFeed {
+    pub item: String,
+    pub gate: u32,
+    pub limit: u32,
+}
+impl MixedLoop {
+    pub(crate) fn stamped(&self, first: usize, offset: u32) -> Self {
+        let mut m = self.clone();
+        for a in &mut m.makers {
+            a.branch += first;
+            a.product_belt += offset;
+            a.release.gate += offset;
+        }
+        m.receiver += first;
+        for t in &mut m.tiles {
+            *t += offset;
+        }
+        for f in &mut m.feeds {
+            f.gate += offset;
+        }
+        m
+    }
+    pub(crate) fn owns(&self, branch: usize) -> bool {
+        self.makers.iter().any(|a| a.branch == branch)
+    }
+    pub(crate) fn net_input(&self, plan: &FactoryPlan, item: &str) -> Option<f64> {
+        let mut rate = 0.;
+        for a in &self.makers {
+            if let Some((_, r)) = plan
+                .branches
+                .get(a.branch)?
+                .item_inputs
+                .iter()
+                .find(|(k, _)| k == item)
+            {
+                rate += r;
+            }
+        }
+        if let Some((_, r)) = plan
+            .branches
+            .get(self.receiver)?
+            .item_outputs
+            .iter()
+            .find(|(k, _)| k == item)
+        {
+            rate -= r;
+        }
+        (rate > 0.).then_some(rate)
+    }
+}
+
 /// Physical IDs for a low-priority, inventory-limited disposal route.
 /// Its units are auxiliary machines. No LP production is attributed to them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,6 +558,7 @@ impl BranchLayoutSummary {
 pub(crate) mod duty;
 pub(crate) mod fluid_control;
 mod intakes;
+pub(crate) mod mixed;
 pub(crate) mod power;
 pub use fluid_control::FluidControl;
 #[path = "freshness.rs"]

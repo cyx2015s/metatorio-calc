@@ -367,8 +367,16 @@ pub(crate) fn verify_layout(
         {
             invalid_wires.push("共享出口计数电路设置或连线异常".into());
         }
+        if crate::layout::mixed::verify(
+            bp, plan, layout, options, prototypes, &id_to_idx, &tile_map,
+        )
+        .is_none()
+        {
+            invalid_wires.push("混带库存、流量、过滤或计数电路异常".into());
+        }
+        let paths = crate::layout::quota::ForkPaths::new(&bp.entities, arm_reach);
         for q in &layout.bank_quotas {
-            if !q.verify(bp, &id_to_idx, plan, layout, options) {
+            if !q.verify(bp, &id_to_idx, plan, layout, options, &paths, &tile_map) {
                 invalid_wires.push(format!("第 {} 组机器的过带计数电路异常", q.branch + 1));
             }
         }

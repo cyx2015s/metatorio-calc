@@ -46,8 +46,11 @@ pub(in crate::dense::chain) fn hand(parts: &Parts<'_>, item: &str, rate: f64) ->
     })
 }
 
-fn join(x: &Block, y: &Block, parts: &Parts<'_>) -> Option<(usize, Block)> {
-    let (a, b) = (&x.branch, &y.branch);
+pub(super) fn combine(
+    a: &BranchSpec,
+    b: &BranchSpec,
+    parts: &Parts<'_>,
+) -> Option<(usize, BranchSpec)> {
     let first = input(a, parts)?;
     let other = input(b, parts)?;
     if first == other
@@ -61,8 +64,7 @@ fn join(x: &Block, y: &Block, parts: &Parts<'_>) -> Option<(usize, Block)> {
     {
         return None;
     }
-    let mut joined = x.clone();
-    let out = &mut joined.branch;
+    let mut out = a.clone();
     let mut yields = BTreeMap::new();
     let mut overlap = 0;
     for src in [a, b] {
@@ -88,6 +90,26 @@ fn join(x: &Block, y: &Block, parts: &Parts<'_>) -> Option<(usize, Block)> {
     if overlap == 0 {
         return None;
     }
+    out.item_inputs.extend_from_slice(&b.item_inputs);
+    out.item_outputs = yields.into_iter().collect();
+    out.exact_machines += b.exact_machines;
+    // Allow a switch tick per individual craft, including alternating
+    // arrivals. A chest isolates the automatic result chute.
+    if out.exact_machines + out.item_inputs.iter().map(|x| x.1).sum::<f64>() / 60. > 1.
+        || crate::layout::sorting::Sorter::new(&out, parts.ports, parts.options)?
+            .buffer
+            .is_none()
+        || sorting::partition(&out, parts, 1., 1).ok()? != (1, 1)
+    {
+        return None;
+    }
+    Some((overlap, out))
+}
+
+fn join(x: &Block, y: &Block, parts: &Parts<'_>) -> Option<(usize, Block)> {
+    let (overlap, branch) = combine(&x.branch, &y.branch, parts)?;
+    let mut joined = x.clone();
+    joined.branch = branch;
     for (k, lane) in &y.channels {
         if joined
             .channels
@@ -96,19 +118,6 @@ fn join(x: &Block, y: &Block, parts: &Parts<'_>) -> Option<(usize, Block)> {
         {
             return None;
         }
-    }
-    out.item_inputs.extend_from_slice(&b.item_inputs);
-    out.item_outputs = yields.into_iter().collect();
-    out.exact_machines += b.exact_machines;
-    // Allow a switch tick per individual craft, including alternating
-    // arrivals. A chest isolates the automatic result chute.
-    if out.exact_machines + out.item_inputs.iter().map(|x| x.1).sum::<f64>() / 60. > 1.
-        || crate::layout::sorting::Sorter::new(out, parts.ports, parts.options)?
-            .buffer
-            .is_none()
-        || sorting::partition(out, parts, 1., 1).ok()? != (1, 1)
-    {
-        return None;
     }
     Some((overlap, joined))
 }

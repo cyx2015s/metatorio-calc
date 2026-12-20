@@ -700,7 +700,7 @@ pub struct BankQuota {
     pub splitter: Option<u32>,
     pub counter: ExportQuota,
 }
-fn bank_rate(plan: &FactoryPlan, index: usize) -> Option<(&str, f64)> {
+pub(super) fn bank_rate(plan: &FactoryPlan, index: usize) -> Option<(&str, f64)> {
     let b = plan.branches.get(index)?;
     // Parallel copies delivering the same final product do not compete
     // for separate targets. Throttling their common discharge can leave
@@ -754,10 +754,15 @@ pub(crate) struct Tap {
     /// or enter a tunnel, so never search down the same column for it.
     pub detached: bool,
 }
-fn tap_rate(plan: &FactoryPlan, index: usize, item: &str) -> Option<f64> {
+fn tap_rate(plan: &FactoryPlan, layout: &LayoutReport, index: usize, item: &str) -> Option<f64> {
     let b = plan.branches.get(index)?;
     let (_, value) = b.item_inputs.iter().find(|(k, _)| k == item)?;
-    let pace = value * 1.002;
+    let net = if let Some(m) = layout.mixed_loops.iter().find(|m| m.owns(index)) {
+        m.net_input(plan, item)?
+    } else {
+        *value
+    };
+    let pace = net * 1.002;
     (0.0001..=120.).contains(&pace).then_some(pace)
 }
 
@@ -791,6 +796,77 @@ fn fork_side(split: &BlueprintEntity, gate: &BlueprintEntity) -> Option<&'static
     }
 }
 
+type Tile = (i32, i32);
+
+// A fork can lead straight into a tunnel. Only a surface belt can read
+// pulses, and a hand on either hood could remove material before the
+// count. Keep the side of the original fork even if the reader turns.
+pub(crate) struct ForkPaths {
+    touched: std::collections::HashSet<Tile>,
+}
+impl ForkPaths {
+    pub(crate) fn new(entities: &[BlueprintEntity], reach: impl Fn(&str) -> Option<i32>) -> Self {
+        let mut touched = std::collections::HashSet::new();
+        for e in entities {
+            let Some(n) = reach(&e.name) else { continue };
+            let (dx, dy) = e
+                .direction
+                .and_then(Direction::from_u8)
+                .unwrap_or(Direction::North)
+                .delta();
+            let (x, y) = (e.position.x.floor() as i32, e.position.y.floor() as i32);
+            for k in [-n, n] {
+                touched.insert((x + k * dx, y + k * dy));
+            }
+        }
+        Self { touched }
+    }
+    fn reader<'a>(
+        &self,
+        split: &BlueprintEntity,
+        side: &str,
+        belt: &super::BeltSpec,
+        at: impl Fn(Tile) -> Option<&'a BlueprintEntity>,
+    ) -> Option<&'a BlueprintEntity> {
+        let d = split.direction.and_then(Direction::from_u8)?;
+        let (dx, dy) = d.delta();
+        let offset = match side {
+            "left" => -0.5,
+            "right" => 0.5,
+            _ => return None,
+        };
+        let mut pos = (
+            (split.position.x + f64::from(dx) - offset * f64::from(dy)).floor() as i32,
+            (split.position.y + f64::from(dy) + offset * f64::from(dx)).floor() as i32,
+        );
+        loop {
+            let e = at(pos)?;
+            let dir = e.direction.and_then(Direction::from_u8)?;
+            if e.name == belt.belt_name {
+                return (dir != d.opposite()).then_some(e);
+            }
+            if e.name != belt.underground_name
+                || e.io_type.as_deref() != Some("input")
+                || dir != d
+                || self.touched.contains(&pos)
+            {
+                return None;
+            }
+            let advance = |n: i32| (pos.0 + n * dx, pos.1 + n * dy);
+            let (exit, q) = (1..=belt.max_underground_span()).find_map(|n| {
+                let p = advance(n);
+                let e = at(p)?;
+                (e.name == belt.underground_name && e.direction == Some(d.as_u8()))
+                    .then_some((p, e))
+            })?;
+            if q.io_type.as_deref() != Some("output") || self.touched.contains(&exit) {
+                return None;
+            }
+            pos = (exit.0 + dx, exit.1 + dy);
+        }
+    }
+}
+
 pub(crate) fn place_banks(
     contacts: &Contacts,
     grid: &mut GridBuilder,
@@ -808,8 +884,9 @@ pub(crate) fn place_banks(
         return;
     }
     let mut gates = vec![];
+    let paths = ForkPaths::new(&grid.entities, |name| ports.inserter_reach(name));
     for tap in &contacts.taps {
-        let Some(rate) = tap_rate(plan, tap.branch, &tap.item) else {
+        let Some(rate) = tap_rate(plan, layout, tap.branch, &tap.item) else {
             continue;
         };
         let Some((top, bottom)) = layout.branch_layouts[tap.branch].machine_rows else {
@@ -817,21 +894,21 @@ pub(crate) fn place_banks(
         };
         if tap.detached {
             let split = &grid.entities[tap.splitter as usize - 1];
-            if let Some(e) = grid.entity_at(tap.x, tap.y)
-                && e.name == belt.belt_name
-                && e.control_behavior.is_none()
-                && split.name == belt.splitter_name
+            if split.name == belt.splitter_name
                 && split.filter.is_none()
-                && fork_side(split, e).is_some()
+                && let Some(first) = grid.entity_at(tap.x, tap.y)
+                && let Some(side) = fork_side(split, first)
+                && let Some(e) = paths.reader(split, side, &belt, |(x, y)| grid.entity_at(x, y))
+                && e.control_behavior.is_none()
             {
                 gates.push((
                     tap.branch,
                     tap.item.as_str(),
                     rate,
-                    tap.x,
-                    tap.y,
+                    e.position.x.floor() as i32,
+                    e.position.y.floor() as i32,
                     e.entity_number,
-                    Some(tap.splitter),
+                    Some((tap.splitter, side)),
                 ));
             }
             continue;
@@ -860,13 +937,36 @@ pub(crate) fn place_banks(
             tap.x,
             y,
             id,
-            Some(tap.splitter),
+            Some((tap.splitter, {
+                let west = grid.entities[tap.splitter as usize - 1].direction
+                    == Some(Direction::West.as_u8());
+                if north != west { "left" } else { "right" }
+            })),
         ));
     }
     for (i, row) in layout.branch_layouts.iter().enumerate() {
         let Some((item, rate)) = bank_rate(plan, i) else {
             continue;
         };
+        if let Some(m) = layout
+            .mixed_loops
+            .iter()
+            .flat_map(|m| &m.makers)
+            .find(|m| m.branch == i)
+        {
+            let id = m.product_belt;
+            let e = &grid.entities[id as usize - 1];
+            gates.push((
+                i,
+                item,
+                rate,
+                e.position.x.floor() as i32,
+                e.position.y.floor() as i32,
+                id,
+                None,
+            ));
+            continue;
+        }
         let Some((top, bottom)) = row.machine_rows else {
             continue;
         };
@@ -906,7 +1006,15 @@ pub(crate) fn place_banks(
         // Preserve the narrow gaps between hands for power poles.
         // Prefer the transport side of the bank for additional logic.
         let ceiling = layout.branch_layouts[i].machine_rows.map_or(size.1, |r| {
-            if contacts.north.contains(&i) {
+            if splitter.is_some_and(|(fork, _)| {
+                fork_side(
+                    &grid.entities[fork as usize - 1],
+                    &grid.entities[id as usize - 1],
+                )
+                .is_none()
+            }) || layout.mixed_loops.iter().any(|m| m.owns(i))
+                || contacts.north.contains(&i)
+            {
                 size.1
             } else {
                 r.0
@@ -919,15 +1027,10 @@ pub(crate) fn place_banks(
             continue;
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
-        if let Some(fork) = splitter {
-            let gate = &grid.entities[id as usize - 1];
-            let above = gate.direction == Some(Direction::North.as_u8());
-            let split = &grid.entities[fork as usize - 1];
-            let west = split.direction == Some(Direction::West.as_u8());
-            let side =
-                fork_side(split, gate).unwrap_or(if above != west { "left" } else { "right" });
+        if let Some((fork, side)) = splitter {
             grid.entities[fork as usize - 1].output_priority = Some(side.into());
         }
+        let splitter = splitter.map(|(fork, _)| fork);
         layout.bank_quotas.push(BankQuota {
             branch: i,
             splitter,
@@ -1003,6 +1106,8 @@ impl BankQuota {
         plan: &FactoryPlan,
         layout: &LayoutReport,
         options: &LayoutOptions,
+        paths: &ForkPaths,
+        tiles: &HashMap<Tile, usize>,
     ) -> bool {
         let q = &self.counter;
         if !q.supplies.is_empty() {
@@ -1037,14 +1142,13 @@ impl BankQuota {
                     },
                 );
         }
-        let quota =
-            if self.splitter.is_some() {
-                self.counter.gates.keys().next().and_then(|key| {
-                    tap_rate(plan, self.branch, key).map(|rate| (key.as_str(), rate))
-                })
-            } else {
-                bank_rate(plan, self.branch)
-            };
+        let quota = if self.splitter.is_some() {
+            self.counter.gates.keys().next().and_then(|key| {
+                tap_rate(plan, layout, self.branch, key).map(|rate| (key.as_str(), rate))
+            })
+        } else {
+            bank_rate(plan, self.branch)
+        };
         let Some((item, rate)) = quota else {
             return false;
         };
@@ -1071,13 +1175,21 @@ impl BankQuota {
                     let Some(s) = indices.get(&id).and_then(|&n| bp.entities.get(n)) else {
                         return false;
                     };
-                    if s.filter.is_some() {
+                    let belt = options.effective_belt_spec();
+                    if s.filter.is_some() || s.name != belt.splitter_name {
                         return false;
                     }
-                    if let Some(side) = fork_side(s, e) {
-                        return s.name == options.effective_belt_spec().splitter_name
-                            && s.output_priority.as_deref() == Some(side);
+                    let Some(side) = s.output_priority.as_deref() else {
+                        return false;
+                    };
+                    if paths
+                        .reader(s, side, &belt, |p| bp.entities.get(*tiles.get(&p)?))
+                        .is_some_and(|gate| gate.entity_number == e.entity_number)
+                    {
+                        return true;
                     }
+                    // Older bank-aligned spurs can run along the edge
+                    // of the row for several tiles before counting.
                     let above = if e.direction == Some(Direction::North.as_u8())
                         && e.position.y > f64::from(bottom + 1)
                         && e.position.y < s.position.y
@@ -1104,6 +1216,14 @@ impl BankQuota {
                     return s.name == options.effective_belt_spec().splitter_name
                         && s.output_priority.as_deref() == Some(toward)
                         && s.position.x + f64::from(d.delta().0) == e.position.x;
+                }
+                if layout
+                    .mixed_loops
+                    .iter()
+                    .flat_map(|m| &m.makers)
+                    .any(|m| m.branch == self.branch && m.product_belt == e.entity_number)
+                {
+                    return true;
                 }
                 // Side may be mirrored. The independent transport audit
                 // below follows both physical lanes back to their sources.
@@ -1151,6 +1271,44 @@ mod tests {
                 assert_eq!(fork_side(split, &gate), None);
             }
         }
+    }
+
+    #[test]
+    fn count_at_the_first_accessible_tile_of_a_tunnelled_fork() {
+        use Direction::*;
+        let belt = super::super::BeltSpec::from_tier(super::super::BeltTier::Yellow);
+        let mut g = GridBuilder::new();
+        g.place_rect(&belt.splitter_name, 10, 15, 2, 1, Some(North), |_| {})
+            .unwrap();
+        for (y, end) in [(14, "input"), (9, "output"), (8, "input"), (6, "output")] {
+            g.place_rect(&belt.underground_name, 10, y, 1, 1, Some(North), |e| {
+                e.io_type = Some(end.into())
+            })
+            .unwrap();
+        }
+        g.place_rect(&belt.belt_name, 10, 5, 1, 1, Some(East), |_| {})
+            .unwrap();
+        let read = |grid: &GridBuilder, side: &str| {
+            let view = ForkPaths::new(&grid.entities, |n| (n == "hand").then_some(2));
+            view.reader(&grid.entities[0], side, &belt, |(x, y)| {
+                grid.entity_at(x, y)
+            })
+            .map(|e| e.entity_number)
+        };
+        assert_eq!(read(&g, "left"), Some(6));
+        assert_eq!(read(&g, "right"), None);
+        g.entities[5].direction = Some(South.as_u8());
+        assert_eq!(read(&g, "left"), None);
+        g.entities[5].direction = Some(East.as_u8());
+        g.entities[2].io_type = Some("input".into());
+        assert_eq!(read(&g, "left"), None);
+        g.entities[2].io_type = Some("output".into());
+        g.entities[2].direction = Some(East.as_u8());
+        assert_eq!(read(&g, "left"), None);
+        g.entities[2].direction = Some(North.as_u8());
+        g.place_rect("hand", 8, 9, 1, 1, Some(East), |_| {})
+            .unwrap();
+        assert_eq!(read(&g, "left"), None);
     }
 
     #[test]

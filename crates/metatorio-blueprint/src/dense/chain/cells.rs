@@ -14,6 +14,7 @@ mod feedback;
 pub(super) mod furnace;
 mod route;
 mod sharing;
+mod sushi;
 #[cfg(test)]
 mod tests;
 
@@ -114,8 +115,17 @@ impl Graph {
     fn build(
         data: &Extracted,
         parts: &Parts<'_>,
+        banks: (Vec<Block>, Links),
+        compact_discharge: bool,
+    ) -> Result<Self> {
+        Self::projected(data, parts, banks, compact_discharge, &sushi::Pairs::new())
+    }
+    fn projected(
+        data: &Extracted,
+        parts: &Parts<'_>,
         (mut blocks, links): (Vec<Block>, Links),
         compact_discharge: bool,
+        pairs: &sushi::Pairs,
     ) -> Result<Self> {
         if blocks.is_empty() || blocks.len() > super::super::MAX_BANKS {
             return Err("需要独立输入输出的生产单元".into());
@@ -153,6 +163,14 @@ impl Graph {
         for (i, block) in blocks.iter().enumerate() {
             if skip {
                 skip = false;
+                continue;
+            }
+            if let Some(receiver) = pairs.get(&block.branch.index) {
+                let cell = sushi::cell(data, parts, block, receiver, &links, &id)?;
+                for pin in &cell.pins {
+                    nets[pin.net].sinks.push(cells.len());
+                }
+                cells.push(cell);
                 continue;
             }
             let peer = blocks.get(i + 1).filter(|b| {
@@ -414,6 +432,12 @@ impl Graph {
                 &c.a.grid
             };
             let offset = a.grid.stamp(grid, dx, dy).map_err(|e| e.to_string())?;
+            a.report.mixed_loops.extend(
+                c.a.report
+                    .mixed_loops
+                    .iter()
+                    .map(|m| m.stamped(first, offset)),
+            );
             links.wires.extend(
                 c.wires
                     .iter()
