@@ -198,15 +198,29 @@ impl<'a> Board<'a> {
                     }
                     continue;
                 }
-                let count = [1, 2]
-                    .into_iter()
-                    .filter_map(|reach| {
-                        self.problem
-                            .parts
-                            .hands(reach, out, net.key, pin.rate)
-                            .map(|h| h.1)
-                    })
-                    .min()?;
+                let hands = |load| {
+                    [1, 2]
+                        .into_iter()
+                        .filter_map(|reach| {
+                            self.problem
+                                .parts
+                                .hands(reach, out, net.key, load)
+                                .map(|h| h.1)
+                        })
+                        .min()
+                };
+                let mut count = hands(pin.rate)?;
+                // A lone unloader on a shared belt can start its swing
+                // before a full hand accumulates. Leave a duty-cycle
+                // margin here. Parallel unloaders already overlap swings.
+                if out
+                    && count == 1
+                    && net.sinks.len() > 1
+                    && net.sources.len() == 1
+                    && net.supply <= EPS
+                {
+                    count = hands(pin.rate / 0.9)?;
+                }
                 if count > 16 {
                     return None;
                 }

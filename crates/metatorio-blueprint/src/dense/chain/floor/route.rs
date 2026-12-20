@@ -959,13 +959,37 @@ impl<'a> Board<'a> {
                 .ok_or("缺少补料方向")?;
             let tap = arm.step(d, -reach);
             let reader = a.grid.entity_at(tap.0, tap.1).ok_or("缺少补料传送带")?;
+            let shared = limit == 1 && net.sinks.len() > 1;
+            // With an external make-up source a priority splitter separates
+            // all local drops from the pickups. Watch the entire approach:
+            // a continuously refilled first tile would block later mandatory
+            // co-products. Allow a lane tile and the load in transit so
+            // external feed cannot displace the local production in turn.
+            let limit = if shared && net.supply > EPS {
+                let rate = net
+                    .sources
+                    .iter()
+                    .filter(|p| net.supplement.contains(&p.machine))
+                    .map(|p| p.rate)
+                    .sum();
+                let options = problem.parts.options;
+                crate::layout::freshness::output_buffer(
+                    &a.grid,
+                    options,
+                    (tap.0, tap.1),
+                    rate,
+                    4_u32.saturating_mul(options.belt_stack_size.max(1)),
+                )
+            } else {
+                limit
+            };
             a.report
                 .metered_inputs
                 .push(crate::layout::freshness::MeteredFeed {
                     // A downstream pickup can hold the end of a shared belt
                     // indefinitely while an earlier pickup is still hungry.
                     // Refill the drop tile as soon as the last batch moves.
-                    terminal: limit == 1 && net.sinks.len() > 1,
+                    terminal: shared && net.supply <= EPS,
                     item: net.key.to_owned(),
                     gate: e.entity_number,
                     readers: vec![reader.entity_number],
