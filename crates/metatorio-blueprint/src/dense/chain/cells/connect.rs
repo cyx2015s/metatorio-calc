@@ -869,6 +869,10 @@ fn competes_downstream(
     }
 }
 
+fn tap_rank(flow: f64) -> i64 {
+    (flow * 1e4).round() as i64
+}
+
 pub(super) fn make(
     g: &Graph,
     a: &mut Assembly,
@@ -1079,7 +1083,7 @@ pub(super) fn make(
                 .iter()
                 .find(|t| t.0 == n.item)
                 .map_or(0., |t| t.1);
-            let rate = (flow * 1e4).round() as i64;
+            let rate = tap_rank(flow);
             if routing.circulate && sorting::return_rate(b).is_some() {
                 return i64::MAX / 2 + rate;
             }

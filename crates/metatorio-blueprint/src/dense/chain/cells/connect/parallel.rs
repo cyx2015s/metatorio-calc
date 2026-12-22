@@ -62,7 +62,7 @@ pub(super) fn upstream(
         let exit = *c.pins.iter().find(|p| p.out)?;
         let n = &g.nets[feed.net];
         if n.item != *raw
-            || n.sinks.as_slice() != [i]
+            || !n.sinks.contains(&i)
             || n.sources.is_empty()
             || n.imports > EPS
             || exit.net != product
@@ -78,7 +78,12 @@ pub(super) fn upstream(
     }
     cuts.sort_unstable_by_key(|v| v.0);
     let (first, origin, gain, i, exit) = cuts[0];
-    if next.contains(&Some(first))
+    // Incoming spill before the first cut is unchanged by the move.
+    // Only the interval across which the material moves must be private.
+    if !lead_is_safe(g, first, i, origin)
+        || cuts[1..]
+            .iter()
+            .any(|&(n, _, _, j, _)| g.nets[n].sinks.as_slice() != [j])
         || !cuts.windows(2).all(|q| next[q[0].0] == Some(q[1].0))
         || !cuts
             .iter()
@@ -93,6 +98,39 @@ pub(super) fn upstream(
         fair: demand,
         forks: vec![],
     })
+}
+
+/// A cut can straddle two product belts. A smaller sibling on the
+/// first feed takes the first tap (see the ordering in connect::make).
+/// Even a fair fork grants that sibling at least its planned fraction.
+/// The priority change only draws from what continues past that tap.
+fn lead_is_safe(g: &Graph, feed: usize, head: usize, origin: usize) -> bool {
+    let sinks = &g.nets[feed].sinks;
+    if sinks.as_slice() == [head] {
+        return true;
+    }
+    let [a, b] = sinks.as_slice() else {
+        return false;
+    };
+    let other = if *a == head { *b } else { *a };
+    let rate = |id: usize| {
+        let c = g.cells.get(id)?;
+        if c.sources.as_slice() != [origin] || c.pins.len() != 2 {
+            return None;
+        }
+        let pin = c.pins.iter().find(|p| !p.out && p.net == feed)?;
+        let [branch] = c.a.plan.branches.as_slice() else {
+            return None;
+        };
+        let [(raw, demand)] = branch.item_inputs.as_slice() else {
+            return None;
+        };
+        if *raw != g.nets[feed].item || (*demand - pin.rate).abs() > EPS || pin.rate <= EPS {
+            return None;
+        }
+        Some(tap_rank(*demand))
+    };
+    matches!((rate(other),rate(head)),(Some(sibling),Some(lead)) if sibling < lead)
 }
 
 #[cfg(test)]
@@ -150,6 +188,33 @@ mod tests {
         let mut competing = g.clone();
         competing.nets[1].sinks.push(5);
         assert!(trace(&competing).is_none());
+        // Spill from a previous partition of the same item is upstream
+        // of every move in this suffix. A shared *interior* cut is not.
+        let mut offset = g.clone();
+        offset.nets.insert(0, g.nets[0].clone());
+        for c in &mut offset.cells {
+            for p in &mut c.pins {
+                p.net += 1;
+            }
+        }
+        let chain = [Some(1), Some(2), Some(3), None, None];
+        assert!(upstream(&offset, &poses, 4, &chain, &ports).is_some());
+
+        let mut later = g.clone();
+        later.nets.push(later.nets[3].clone());
+        let mut sibling = g.cells[0].clone();
+        sibling.pins[0].net = 0;
+        sibling.pins[1].net = 4;
+        later.cells.push(sibling);
+        later.nets[0].sinks.push(3);
+        assert!(trace(&later).is_some());
+        later.cells[3].pins[0].rate = 14.;
+        later.cells[3].a.plan.branches[0].item_inputs[0].1 = 14.;
+        assert!(trace(&later).is_none());
+        later.cells[3].pins[0].rate = 2.;
+        later.cells[3].a.plan.branches[0].item_inputs[0].1 = 2.;
+        later.cells[3].sources[0] += 1;
+        assert!(trace(&later).is_none());
         g.nets[2].exports = Some(0.);
         assert!(trace(&g).is_none());
     }
