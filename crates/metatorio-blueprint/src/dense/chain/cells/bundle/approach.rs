@@ -7,6 +7,8 @@ use super::*;
 pub(in super::super) enum Access {
     Front,
     Rear,
+    /// Rear feed with the opposite order of lateral outlets.
+    Opposite,
     Separate,
     Facing,
 }

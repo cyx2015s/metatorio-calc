@@ -88,7 +88,13 @@ impl Model<'_> {
                     x: s.border + current + slack + slot.pad,
                     y: 0,
                     flip,
-                    mirror: field.mirror[i],
+                    // Moving a sorter across an aisle must rotate its
+                    // off-centre chute with the rest of the bank.
+                    mirror: if g.cells[i].a.plan.branches.iter().any(|b| b.is_direct_drop) {
+                        flip
+                    } else {
+                        field.mirror[i]
+                    },
                 };
                 current += slot.width;
             }

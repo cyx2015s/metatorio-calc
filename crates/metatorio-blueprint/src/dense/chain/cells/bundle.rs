@@ -25,7 +25,11 @@ pub(super) fn group(
     // Consecutive banks face one another after a half turn. Alternate
     // the local lateral exit so the outer lane needn't turn back into
     // the factory. The router still decides how it reaches its sink.
-    let mut flank = West;
+    let mut flank = if access == Access::Opposite {
+        East
+    } else {
+        West
+    };
     let mut shared = false;
     let mut cells = vec![];
     let mut i = 0;

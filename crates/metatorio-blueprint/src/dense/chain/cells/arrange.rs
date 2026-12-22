@@ -220,7 +220,9 @@ pub(super) fn place(
             }
             saved += (heights[r - 1] + heights[r] + 3 - required - margin).max(0);
             shifts[r] = saved;
-            shifts[r + 1] = saved;
+            if r + 1 < s.rows {
+                shifts[r + 1] = saved;
+            }
         }
         for (i, p) in xy.iter_mut().enumerate() {
             p.y -= shifts[slots[at[i]].0];

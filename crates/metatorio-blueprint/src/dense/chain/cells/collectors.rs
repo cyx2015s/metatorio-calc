@@ -8,6 +8,8 @@ use crate::layout::sorting::Sorter;
 use std::cell::Cell as Bound;
 use std::rc::Rc;
 
+mod open;
+
 const SEAM: i32 = 8;
 
 impl Cell {
@@ -153,6 +155,10 @@ struct Field {
 
 impl Field {
     fn place(self, g: &Graph) -> (Vec<Pose>, Point) {
+        self.arrange(g, None)
+    }
+
+    fn arrange(self, g: &Graph, polish: Option<&LayoutOptions>) -> (Vec<Pose>, Point) {
         let Self {
             collectors: outer,
             production: inner,
@@ -270,7 +276,9 @@ impl Field {
             nets: g.nets.clone(),
         };
         sub.reindex(&BTreeSet::new());
-        let (some, (w, h)) = arrange::place(&sub, inner, gravity, scope);
+        let (some, (w, h)) = polish
+            .and_then(|options| refine::polish(&sub, inner, options))
+            .unwrap_or_else(|| arrange::place(&sub, inner, gravity, scope));
         let extent = height + extra[0] + extra[1];
         for (&i, mut p) in factory.iter().zip(some) {
             p.y += (extent - h).max(0) / 2;
@@ -675,177 +683,14 @@ fn prepare(
     .then(|| banks.clone());
     let raw = Graph::build(data, parts, banks, compact)?;
     if parts.options.belt_stack_size <= 1 {
-        return open_banks(&raw, base, parts, visit);
+        return open::search(&raw, base, parts, visit);
     }
     prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)?;
     if let Some(short) = short {
         let raw = Graph::build(data, parts, short, Discharge::Short)?;
-        open_banks(&raw, base, parts, visit)?;
+        open::search(&raw, base, parts, visit)?;
     }
     Ok(())
-}
-
-/// Try an independent feed on the opposite edge of the filters. A
-/// single-layer belt uses the actual drop positions. A stacked belt
-/// must still be loaded by a qualifying hand or inventory.
-fn open_banks(
-    raw: &Graph,
-    base: &FactoryPlan,
-    parts: &Parts<'_>,
-    visit: &mut impl FnMut(Result<Trial>) -> bool,
-) -> Result<()> {
-    // When there are enough ordinary cells to interleave with every
-    // sorter, keep the existing mixed arrangement in contention.
-    let fan = raw
-        .cells
-        .iter()
-        .filter(|c| c.primary(Partition::Products))
-        .count();
-    let changed = raw
-        .cells
-        .iter()
-        .any(|c| c.high_fanout() != c.primary(Partition::Products));
-    let modes: &[Partition] = if changed && fan * 2 <= raw.cells.len() {
-        &[Partition::Pins, Partition::Products]
-    } else {
-        &[Partition::Products]
-    };
-    for &partition in modes {
-        let Some(field) = fields(raw, false, false, false, partition)
-            .into_iter()
-            .next()
-        else {
-            continue;
-        };
-        open_field(raw, base, parts, visit, field)?;
-    }
-    Ok(())
-}
-
-fn open_field(
-    raw: &Graph,
-    base: &FactoryPlan,
-    parts: &Parts<'_>,
-    visit: &mut impl FnMut(Result<Trial>) -> bool,
-    field: Field,
-) -> Result<()> {
-    use bundle::Access;
-    let mut pooled = false;
-    for access in [
-        Access::Front,
-        Access::Rear,
-        Access::Separate,
-        Access::Facing,
-    ] {
-        if access == Access::Separate && !pooled {
-            continue;
-        }
-        if access == Access::Facing
-            && !raw.cells.windows(2).any(|w| {
-                w[0].sources == w[1].sources
-                    && w[0].a.plan.branches[0].beacon.is_none()
-                    && w[0].primary(field.partition)
-            })
-        {
-            continue;
-        }
-        let mut f = field;
-        let extra = 2 * parts.options.pole_size().0;
-        if access == Access::Front {
-            f.collectors.aisle += extra;
-        }
-        let graph = match bundle::group(raw, base, parts, f.columns, f.packing, access) {
-            Ok(g) => Rc::new(g),
-            Err(e) => {
-                if access != Access::Facing {
-                    visit(Err(e));
-                }
-                continue;
-            }
-        };
-        if f.collectors.rows > graph.cells.len() {
-            continue;
-        }
-        pooled |= bundle::pooled(&graph);
-        let rear = graph
-            .cells
-            .iter()
-            .any(|c| c.pins.iter().any(|p| !p.out && p.face == South));
-        let wet = graph.cells.iter().any(|c| c.wet);
-        offer_open(&graph, f, rear && !wet, visit);
-        if wet && rear && access == Access::Rear {
-            // A new inlet can change which pipe corridors are needed.
-            // Keep the independent layout above and verify the common
-            // feed both with and without shared transmitter columns.
-            let mut shared = graph.as_ref().clone();
-            if sharing::inlets(&mut shared, parts) {
-                offer_open(&Rc::new(shared.clone()), f, true, visit);
-            }
-            if sharing::supported(&mut shared, parts.options) {
-                offer_open(&Rc::new(shared), f, true, visit);
-            }
-        }
-        // Reuse the same sockets with a pole-width approach on both
-        // sides. Empty strips can disappear after routing.
-        if access == Access::Rear && f.packing == bundle::Packing::Narrow && rear {
-            f.collectors.aisle += extra;
-            offer_open(&graph, f, false, visit);
-        }
-    }
-    Ok(())
-}
-
-fn offer_open(
-    graph: &Rc<Graph>,
-    f: Field,
-    fit: bool,
-    visit: &mut impl FnMut(Result<Trial>) -> bool,
-) {
-    let place = |field: Field| {
-        let (poses, size) = field.place(graph);
-        Trial {
-            graph: Rc::clone(graph),
-            field,
-            poses,
-            size,
-            repeated: false,
-        }
-    };
-    let primary = place(f);
-    let area = primary.area();
-    visit(Ok(primary));
-    if !fit {
-        return;
-    }
-    // Select the production shelf count against the complete rectangle.
-    // One more shelf can be free beside a tall bank, or stretch the
-    // entire factory to fit a few very deep cells.
-    let n = graph
-        .cells
-        .iter()
-        .filter(|c| !c.primary(f.partition))
-        .count();
-    // Without both collector shelves, Field::place uses one common
-    // arrangement. A different production count would route that same
-    // arrangement again and evict a distinct compaction candidate.
-    if graph.cells.len() - n < f.collectors.rows {
-        return;
-    }
-    // Facing shelves share one aisle. A single shelf only makes sense
-    // for a solitary production cell.
-    let mut fitted = (n.clamp(1, 2)..=n.min(f.production.rows + 2))
-        .filter(|&rows| rows != f.production.rows)
-        .map(|rows| {
-            let mut q = f;
-            q.production.rows = rows;
-            place(q)
-        })
-        .filter(|t| t.area() < area || n < f.production.rows)
-        .collect::<Vec<_>>();
-    fitted.sort_by_key(Trial::area);
-    for t in fitted.into_iter().take(2) {
-        visit(Ok(t));
-    }
 }
 
 fn prepare_fields(

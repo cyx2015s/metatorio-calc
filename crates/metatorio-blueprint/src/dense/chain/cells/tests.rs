@@ -377,6 +377,25 @@ fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
         );
         assert!(cell.pins.iter().any(|p| p.face == flank));
     }
+    let reversed = bundle::group(
+        &g,
+        &data.plan,
+        &parts,
+        2,
+        bundle::Packing::Full,
+        bundle::Access::Opposite,
+    )
+    .unwrap();
+    for ((cell, old), flank) in reversed.cells.iter().zip(&rear.cells).zip([East, West]) {
+        assert!(cell.pins.iter().any(|p| p.face == flank));
+        let rates = |c: &Cell| {
+            c.pins
+                .iter()
+                .map(|p| (p.out, p.net, p.rate))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rates(cell), rates(old));
+    }
     // A mixed import/production network must keep its front feed.
     g.nets[0].sources.push(1);
     let front = build(&g).unwrap();

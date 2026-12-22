@@ -193,6 +193,24 @@ impl Trial {
     }
 }
 
+/// Use the same socket and pipe objective for a collector field or
+/// just its production side. Each shape gets one bounded refinement,
+/// independent of the subsequent routing retries.
+pub(super) fn polish(
+    g: &Graph,
+    shape: arrange::Shape,
+    options: &LayoutOptions,
+) -> Option<(Vec<Pose>, Point)> {
+    if !(1..=g.cells.len()).contains(&shape.rows) || options.search.placement_trials == 0 {
+        return None;
+    }
+    let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
+    let moves = (options.search.placement_trials.min(350) * 20).min(4_000_000 / pins.max(1));
+    let objective = Objective::new(g, 18);
+    let back = options.pole_size().0.clamp(1, 4) + 1;
+    let p = packing::refine(&objective, shape, options.search.seed, back, moves)?;
+    Some((p.poses, p.size))
+}
 pub(super) fn search(
     variants: &[(Graph, Strategy)],
     data: &Extracted,

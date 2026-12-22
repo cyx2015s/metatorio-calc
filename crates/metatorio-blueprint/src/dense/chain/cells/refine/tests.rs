@@ -48,6 +48,34 @@ fn shape() -> arrange::Shape {
 }
 
 #[test]
+fn odd_shelves_move_a_discharge_only_by_a_half_turn() {
+    let mut g = banks();
+    for cell in g.cells.iter_mut().step_by(2) {
+        cell.a.plan.branches[0].is_direct_drop = true;
+    }
+    let s = arrange::Shape { rows: 3, ..shape() };
+    let mut opt = LayoutOptions::default();
+    opt.search.placement_trials = 0;
+    assert!(polish(&g, s, &opt).is_none());
+    opt.search.placement_trials = 50;
+    for seed in 0..8 {
+        opt.search.seed = seed;
+        let (poses, size) = polish(&g, s, &opt).unwrap();
+        for p in poses.iter().step_by(2) {
+            assert_eq!(p.flip, p.mirror);
+        }
+        legal(
+            &g,
+            &Proposal {
+                poses,
+                size,
+                score: 0,
+            },
+        );
+    }
+}
+
+#[test]
 fn swaps_with_unequal_footprints_reflow_before_scoring() {
     let g = banks();
     let f = Objective::new(&g, 12);
