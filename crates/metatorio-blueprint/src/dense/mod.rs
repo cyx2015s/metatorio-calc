@@ -441,8 +441,8 @@ pub fn build_with_budget(
         let bound = std::cell::Cell::new(MAX_AREA);
         let mut guide = None;
         let comparing_faces = std::cell::Cell::new(false);
-        // An open sorter can lose a whole aisle after routing. Compare
-        // its compressed geometry before discarding it. Keep just the
+        // An open sorter or a machine fed on several faces can lose a
+        // whole aisle after routing. Compare compressed layouts. Keep the
         // best verified result, without changing the route search bound.
         let mut tighter: Option<(Candidate, crate::VerificationReport)> = None;
         let mut compact = |candidate: &Candidate| {
@@ -491,14 +491,13 @@ pub fn build_with_budget(
             let behind = best
                 .as_ref()
                 .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score());
-            let sorter = c
-                .plan
-                .branches
-                .iter()
-                .any(|b| b.is_direct_drop && b.item_outputs.len() >= 4);
+            let compare_compaction =
+                c.plan.branches.iter().any(|b| {
+                    b.is_direct_drop && b.item_outputs.len() >= 4 || b.item_inputs.len() >= 5
+                });
             if behind
                 && (outside
-                    || !sorter
+                    || !compare_compaction
                     || feedback
                     || !c.layout.branch_layouts.iter().any(|b| b.used_free_routing)
                     || !c.plan.item_cycles().is_empty())
@@ -539,7 +538,7 @@ pub fn build_with_budget(
             }
             bound.set(bound.get().min(c.layout.area()));
             if !outside {
-                if (comparing_faces.replace(false) || sorter)
+                if (comparing_faces.replace(false) || compare_compaction)
                     && let Some((old, _)) = &best
                 {
                     compact(old);

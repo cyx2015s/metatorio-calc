@@ -12,6 +12,7 @@ mod coverage;
 mod direct;
 mod feedback;
 pub(super) mod furnace;
+pub(super) mod radial;
 mod refine;
 mod route;
 mod sharing;
@@ -177,11 +178,11 @@ impl Graph {
                 continue;
             }
             if let Some(receiver) = pairs.get(&block.branch.index) {
-                let cell = sushi::cell(data, parts, block, receiver, &links, &id)?;
-                for pin in &cell.pins {
-                    nets[pin.net].sinks.push(cells.len());
-                }
-                cells.push(cell);
+                cells.push(sushi::cell(data, parts, block, receiver, &links, &id)?);
+                continue;
+            }
+            if block.branch.machine_count == 1 && radial::applies(&block.branch) {
+                cells.push(radial::build(data, parts, block, &links, &id)?);
                 continue;
             }
             let peer = blocks.get(i + 1).filter(|b| {
@@ -273,13 +274,6 @@ impl Graph {
                     out,
                     rate,
                 });
-                let obj = &mut nets[net];
-                (if out {
-                    &mut obj.sources
-                } else {
-                    &mut obj.sinks
-                })
-                .push(cells.len());
             }
             cells.push(Cell {
                 sources: vec![b.index],
@@ -291,6 +285,16 @@ impl Graph {
                 size: (r - l + 1, d - t + 1),
                 wet,
             });
+        }
+        for (i, c) in cells.iter().enumerate() {
+            for pin in &c.pins {
+                let net = &mut nets[pin.net];
+                if pin.out {
+                    net.sources.push(i);
+                } else {
+                    net.sinks.push(i);
+                }
+            }
         }
         for (i, n) in nets.iter_mut().enumerate() {
             let total = |cells_in: &[usize], out| {
@@ -384,6 +388,19 @@ impl Graph {
             }
         }
         i64::from(right - left) * i64::from(bottom - top)
+    }
+
+    // Face-to-face pairs need both socket tiles and somewhere to
+    // turn the incoming belts out of the way of adjacent lanes.
+    fn side_space(&self) -> Option<i32> {
+        self.cells
+            .iter()
+            .flat_map(|c| {
+                [West, East].map(|face| c.pins.iter().filter(|pin| pin.face == face).count() as i32)
+            })
+            .max()
+            .filter(|n| *n > 0)
+            .map(|peak| 2 * peak.clamp(2, 6))
     }
 
     fn fluid_groups(&self) -> Vec<Vec<usize>> {
@@ -564,6 +581,16 @@ impl Strategy {
             return vec![(rows, pole, 9, 3)];
         }
         let rows = ((n as f64 / 10.).sqrt().round().max(1.) as usize) * 2;
+        if let Some(d) = g.side_space() {
+            return vec![
+                (rows, d - 1, d + 3, d),
+                (rows, d + 1, d + 4, d + 1),
+                (rows + 2, d, d + 3, d + 2),
+                (rows + 2, d + 2, d + 4, d + 3),
+                (rows, d + 4, d + 6, d + 4),
+                (rows, d + 6, d + 8, d + 6),
+            ];
+        }
         if self == Self::Coupled {
             return vec![
                 (rows, 1, 9, 4),
@@ -654,13 +681,21 @@ pub(super) fn search(
     // serving a particular receiver. Try the local partition even if
     // materializing the minimum-channel one failed.
     let mut depths = banks::Depths::default();
-    if let Ok(local) = banks::flexible(&data.plan, &steps, parts, &mut depths)
-        .and_then(|s| Graph::build(data, parts, s, sorting::Discharge::Full))
-    {
-        let changed = raw.as_ref().is_none_or(|old| {
-            local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
-        });
-        local.local_variants(data, parts, span, changed, &mut variants);
+    if let Ok(cuts) = banks::flexible(&data.plan, &steps, parts, &mut depths) {
+        if parts.options.search.placement_trials > 0
+            && let Some(joined) = radial::linked(&cuts, parts)
+            && let Ok(bank) = Graph::build(data, parts, joined, sorting::Discharge::Full)
+        {
+            let mut grouped = vec![];
+            bank.local_variants(data, parts, span, true, &mut grouped);
+            refine::search(&grouped, data, parts, minimum, bound, consider);
+        }
+        if let Ok(local) = Graph::build(data, parts, cuts, sorting::Discharge::Full) {
+            let changed = raw.as_ref().is_none_or(|old| {
+                local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
+            });
+            local.local_variants(data, parts, span, changed, &mut variants);
+        }
     }
     // Eliminating an intermediate restricts space for adjacent forks.
     // Keep separate rows in the race until a powered, verified plan wins.

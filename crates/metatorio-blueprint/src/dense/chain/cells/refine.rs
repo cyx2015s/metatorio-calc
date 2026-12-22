@@ -281,7 +281,8 @@ fn field(
     let limits = &parts.options.search;
     let n = g.cells.len();
     let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
-    let small = n < 8 || pins < 24;
+    let side = g.side_space();
+    let small = side.is_none() && (n < 8 || pins < 24);
     if n < 2 || pins < 3 {
         return;
     }
@@ -323,7 +324,13 @@ fn field(
     }
     // Trade pockets for poles against space in front of the sockets.
     // Densely connected banks need more room for junctions.
-    let shapes = if large {
+    let shapes = if let Some(d) = side {
+        [
+            (d, d + 1, d - 1, d),
+            (d + 3, d + 3, d, d + 3),
+            (d + 5, d + 6, d + 3, d + 4),
+        ]
+    } else if large {
         [
             (pole, 9, border, 2),
             (pole - 1, 10, border, 2),
@@ -367,7 +374,14 @@ fn field(
     // Reserve a few attempts for exposed pipe-column layouts first.
     trials.sort_by_key(rank);
     columns.sort_by_key(rank);
-    let mut remaining = columns.len().min(4) + if large || small { 8 } else { 6 };
+    let mut remaining = columns.len().min(4)
+        + if side.is_some() {
+            12
+        } else if large || small {
+            8
+        } else {
+            6
+        };
     for Trial { field, effort } in columns.into_iter().take(4).chain(trials) {
         if remaining == 0 {
             break;

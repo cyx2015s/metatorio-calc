@@ -2364,11 +2364,11 @@ pub(super) fn search(
     }
     strips(&data, parts, minimum, bound, consider);
     if (!large || plain_drop)
-        && data
-            .plan
-            .branches
-            .iter()
-            .any(|b| b.beacon.is_some() || b.is_direct_drop && b.item_outputs.len() > 1)
+        && data.plan.branches.iter().any(|b| {
+            b.beacon.is_some()
+                || b.is_direct_drop && b.item_outputs.len() > 1
+                || cells::radial::applies(b)
+        })
     {
         cells::search(&data, parts, minimum, bound, consider);
     }

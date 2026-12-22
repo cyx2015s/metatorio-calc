@@ -42,34 +42,69 @@ impl<'a> Tap<'a> {
 
 type Faces<'a> = [Vec<Tap<'a>>; 4];
 
-// The east face also has to unload. Never assume a larger footprint
-// implies a larger arm; the item stack and researched bonuses matter.
-fn distribute<'a>(
-    taps: &[Tap<'a>],
+// A material needs consecutive sites on one face. The drawn header
+// prefers to fill the near edge first. Independent routed sockets
+// prefer to spread out to leave space for their incoming turns.
+#[derive(Clone, Copy)]
+pub(super) enum Order {
+    Near,
+    Spread,
+}
+
+pub(super) fn distribute(
+    hands: impl Iterator<Item = i32>,
     free: [i32; 4],
-    faces: &mut Faces<'a>,
-    probes: &mut usize,
-) -> bool {
-    let Some((&tap, rest)) = taps.split_first() else {
-        return true;
+    order: Order,
+) -> Option<Vec<usize>> {
+    struct Search {
+        order: Order,
+        probes: usize,
+        failed: std::collections::BTreeSet<[i32; 4]>,
+    }
+    impl Search {
+        fn fit(&mut self, hands: &[i32], left: [i32; 4], faces: &mut [usize]) -> bool {
+            let Some((&need, rest)) = hands.split_first() else {
+                return true;
+            };
+            if self.probes == 0 || self.failed.contains(&left) {
+                return false;
+            }
+            self.probes -= 1;
+            let mut order = [0, 1, 2, 3];
+            if matches!(self.order, Order::Spread) {
+                order.sort_by_key(|&j| std::cmp::Reverse(left[j]));
+            }
+            for (i, &side) in order.iter().enumerate() {
+                if left[side] < need || order[..i].iter().any(|&j| left[j] == left[side]) {
+                    continue;
+                }
+                let mut next = left;
+                next[side] -= need;
+                if self.fit(rest, next, &mut faces[1..]) {
+                    faces[0] = side;
+                    return true;
+                }
+            }
+            // Positive run lengths make the remaining sum identify
+            // which prefix we have placed, independent of face order.
+            self.failed.insert(left);
+            false
+        }
+    }
+    let hands: Vec<_> = hands.collect();
+    if hands.iter().any(|&n| n <= 0)
+        || hands.iter().copied().map(i64::from).sum::<i64>()
+            > free.iter().copied().map(i64::from).sum::<i64>()
+    {
+        return None;
+    }
+    let mut faces = vec![0; hands.len()];
+    let mut search = Search {
+        order,
+        probes: 4096,
+        failed: Default::default(),
     };
-    if *probes == 0 {
-        return false;
-    }
-    *probes -= 1;
-    for i in 0..4 {
-        if free[i] < tap.hands || free[..i].contains(&free[i]) {
-            continue;
-        }
-        let mut next = free;
-        next[i] -= tap.hands;
-        faces[i].push(tap);
-        if distribute(rest, next, faces, probes) {
-            return true;
-        }
-        faces[i].pop();
-    }
-    false
+    search.fit(&hands, free, &mut faces).then_some(faces)
 }
 
 #[derive(Default)]
@@ -358,14 +393,13 @@ pub(super) fn pattern<'a>(
     taps.sort_by_key(|t| std::cmp::Reverse(t.hands));
     let corners = corners::take(&mut taps, &pairs, parts, extra as i32)?;
     let mut faces = Faces::default();
-    let mut probes = 4096;
-    if !distribute(
-        &taps,
+    let slots = distribute(
+        taps.iter().map(|t| t.hands),
         [h - extra as i32, w, w, h - out.hands],
-        &mut faces,
-        &mut probes,
-    ) {
-        return None;
+        Order::Near,
+    )?;
+    for (tap, slot) in taps.into_iter().zip(slots) {
+        faces[slot].push(tap);
     }
     let mut p = Pattern::draw((w, h), faces, out, corners);
     p.pairs = pairs;

@@ -179,6 +179,9 @@ fn couple(
                     }
                 };
                 pins.push(Pin {
+                    // Rebuilding the pair creates a new north-facing
+                    // header even when the previous pickup was lateral.
+                    face: North,
                     offset: x - trim,
                     branch: j,
                     ..*p

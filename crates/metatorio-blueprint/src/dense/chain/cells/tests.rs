@@ -1180,3 +1180,149 @@ fn public_or_amplifying_products_cannot_vanish_inside_a_mixed_ring() {
     data.plan.branches[3].item_inputs[0].1 = 0.2;
     assert!(sushi::project(&data.plan, &parts, true).is_none());
 }
+
+fn four_face_parts() -> FluidPortRegistry {
+    FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "assembling-machine":{"press":{}},
+        "inserter":{"fast-inserter":{"filter_count":2,"pickup_position":[0,-1],"insert_position":[0,1],
+            "energy_source":{"type":"electric"},"rotation_speed":0.04,"extension_speed":0.1}}
+    }))
+}
+
+#[test]
+fn corner_pair_keeps_two_inlets_and_one_hand_across_reflections() {
+    let ports = four_face_parts();
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 12.,
+    };
+    for (w, h) in [(3, 3), (2, 4), (4, 2), (4, 5)] {
+        let cap = (2 * (w + h)) as usize;
+        let mut b = branch(0, 2);
+        b.machine_count = 1;
+        b.exact_machines = 0.75;
+        b.footprint = (w, h);
+        b.item_inputs = (0..cap).map(|i| (format!("feed-{i}"), 0.05)).collect();
+        let spec = b.beacon.as_mut().unwrap();
+        spec.count_per_machine = 3;
+        let geo = spec.geometry.as_mut().unwrap();
+        geo.count = 3;
+        geo.beacon_size = (2, 2);
+        geo.radius = 1;
+        let (_, mut data) = sample(3);
+        data.plan.external_items = b.item_inputs.clone();
+        data.plan.target_outputs = b.item_outputs.clone();
+        data.plan.branches = vec![b.clone()];
+        data.raw = data.plan.branches.clone();
+        let make = |data: &Extracted| {
+            let bank = banks::flexible(
+                &data.plan,
+                &data.plan.branches,
+                &parts,
+                &mut banks::Depths::default(),
+            )?;
+            Graph::build(data, &parts, bank, sorting::Discharge::Full)
+        };
+        let g = make(&data).unwrap();
+        let c = &g.cells[0];
+        assert_eq!(c.pins.len(), cap + 1);
+        assert_eq!(
+            c.a.grid
+                .entities
+                .iter()
+                .filter(|e| e.name == "fast-inserter")
+                .count(),
+            cap
+        );
+        assert_eq!(c.a.report.total_beacons, 3);
+        assert_eq!(c.pins.iter().filter(|p| p.out).count(), 1);
+        for flip in [true, false] {
+            for mirror in [true, false] {
+                let pose = Pose {
+                    x: 10,
+                    y: 11,
+                    flip,
+                    mirror,
+                };
+                let (mut a, _) = g.place(&data.plan, &[pose]).unwrap();
+                coverage::certify(&g, &mut a, &data).unwrap();
+                let mut sites = BTreeSet::new();
+                for pin in &c.pins {
+                    let end = pose.pin(c, *pin);
+                    assert!(sites.insert(end.p));
+                    let (x, y) = end.p;
+                    let (dx, dy) = end.dir.delta();
+                    let sign = if pin.out { -1 } else { 1 };
+                    let e = a.grid.entity_at(x + sign * dx, y + sign * dy).unwrap();
+                    assert_eq!(e.name, options.effective_belt_spec().belt_name);
+                    assert_eq!(e.direction.unwrap_or(0), end.dir.as_u8());
+                }
+            }
+        }
+        // No exposure curve means no authority to drop a tower.
+        data.plan.branches[0]
+            .beacon
+            .as_mut()
+            .unwrap()
+            .count_per_machine = 4;
+        assert!(make(&data).is_err());
+        b.item_inputs.push(("extra".into(), 0.01));
+        assert!(radial::count(&b, &parts, 1., 1).is_err());
+    }
+}
+
+#[test]
+fn inset_strip_tests_the_phase_and_keeps_both_discharge_mouths() {
+    let ports = four_face_parts();
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 12.,
+    };
+    let mut b = branch(0, 2);
+    b.machine_count = 6;
+    b.exact_machines = 5.9;
+    let spec = b.beacon.as_mut().unwrap();
+    spec.count_per_machine = 1;
+    let geo = spec.geometry.as_mut().unwrap();
+    geo.count = 1;
+    geo.beacon_size = (2, 2);
+    geo.beacon_pitch = 9;
+    geo.radius = 2;
+    let (_, mut data) = sample(3);
+    data.plan.external_items = b.item_inputs.clone();
+    data.plan.target_outputs = b.item_outputs.clone();
+    data.plan.branches = vec![b.clone()];
+    data.raw = data.plan.branches.clone();
+    let bank = banks::flexible(
+        &data.plan,
+        &data.plan.branches,
+        &parts,
+        &mut banks::Depths::default(),
+    )
+    .unwrap();
+    assert_eq!(bank.0.len(), 6);
+    let joined = radial::linked(&bank, &parts).unwrap();
+    assert_eq!(joined.0.len(), 1);
+    let g = Graph::build(&data, &parts, joined, sorting::Discharge::Full).unwrap();
+    let c = &g.cells[0];
+    assert_eq!(c.a.report.total_beacons, 2);
+    assert_eq!(c.pins.len(), 2);
+    let (mut a, _) = g.place(&data.plan, &[Pose::default()]).unwrap();
+    coverage::certify(&g, &mut a, &data).unwrap();
+    let spec = options.effective_belt_spec();
+    assert_eq!(
+        a.grid
+            .entities
+            .iter()
+            .filter(|e| e.name == spec.underground_name)
+            .count(),
+        4
+    );
+    let geo = b.beacon.as_mut().unwrap().geometry.as_mut().unwrap();
+    geo.beacon_size.1 = spec.max_underground_gap + 1;
+    assert!(towers::inset::choose(&b, &parts).is_none());
+}

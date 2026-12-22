@@ -6,6 +6,7 @@
 use super::*;
 use crate::schema::INVENTORY_BEACON_MODULES;
 mod borrowed;
+pub(super) mod inset;
 pub(super) use borrowed::borrow;
 
 pub(super) const ARM_DUTY: f64 = 0.94;
@@ -72,6 +73,27 @@ fn contested(parts: &Parts<'_>, name: &str, item: &str, total: f64, per_hand: f6
         .ports
         .moving_lane_rate(name, parts.options.tech_bonuses, limit, 2. * openings)
         .is_some_and(|cap| cap * ARM_DUTY + EPS < per_hand)
+}
+
+// Keep the same discharge budget in strip construction and while
+// selecting a phase that leaves each hand a reachable belt tile.
+fn unload<'a>(
+    parts: &Parts<'a>,
+    b: &BranchSpec,
+    key: &str,
+    total: f64,
+    first: bool,
+) -> Option<(&'a str, i32)> {
+    let n = b.machine_count;
+    let rate = total / n as f64;
+    let (name, count) = arms(parts, true, key, rate)?;
+    // The discharge travels north. Only the last hand to join the
+    // belt has to interleave with all the receivers downstream.
+    let extra = first
+        && n > 1
+        && count < b.footprint.1
+        && contested(parts, name, key, total, rate / f64::from(count));
+    Some((name, count + i32::from(extra)))
 }
 
 /// The fourth ingredient can occupy the free lane at the third
@@ -414,7 +436,17 @@ fn strip(
         g.machine_pitch += g.beacon_pitch;
     }
     let (tw, th) = g.beacon_size;
-    let ys = g.tower_rows(h, n);
+    let inset = if trim && g.radius < 3 {
+        if shared || other_output.is_some() {
+            return Err("短程信标需要独立出料面".into());
+        }
+        Some(inset::choose(b, parts).ok_or("出料口避不开信标")?)
+    } else {
+        None
+    };
+    let ys = inset
+        .as_ref()
+        .map_or_else(|| g.tower_rows(h, n), |p| p.offsets.clone());
     let rise = ys.first().ok_or("无有效塔位")?.min(&0);
     let top = if trim {
         let input = if m >= 4 && n == 1 {
@@ -427,7 +459,13 @@ fn strip(
         // A second column covers the outer feed. Both its socket and
         // its turn must clear the first tower, even when that tower
         // starts several tiles before the first machine.
-        let leading = if g.dual_sided { input } else { 0 };
+        let leading = if inset.is_some() {
+            1
+        } else if g.dual_sided {
+            input
+        } else {
+            0
+        };
         (leading - *rise).max(input).max(i32::from(wet) * 2)
     } else {
         level + 2 - *rise
@@ -485,7 +523,7 @@ fn strip(
     let mut towers = 0;
     let left = x - tw - 2;
     for col in [
-        right.then_some(x + w + 2),
+        right.then_some(x + w + if inset.is_some() { g.radius - 1 } else { 2 }),
         (shared || g.dual_sided).then_some(left),
     ]
     .into_iter()
@@ -563,20 +601,10 @@ fn strip(
                     .chain(other_output.map(|(_, flow)| (x - 1, East, flow)))
             {
                 let rate = total / n as f64;
-                let (name, count) = arms(parts, true, key, rate).ok_or("缺少卸料臂")?;
-                // Discharge travels north. Only the machine at the
-                // exit has to interleave with *all* the other hands.
-                let count = if i == 0
-                    && n > 1
-                    && count < h
-                    && contested(parts, name, key, total, rate / f64::from(count))
-                {
-                    count + 1
-                } else {
-                    count
-                };
+                let (name, count) = unload(parts, b, key, total, i == 0).ok_or("缺少卸料臂")?;
                 let hand = parts.hand_limit(name, true, count, rate);
-                for row in 0..count {
+                for j in 0..count {
+                    let row = inset.as_ref().map_or(j, |q| q.unload[i][j as usize]);
                     a.grid
                         .place_rect(name, col, y + row, 1, 1, Some(dir), |e| {
                             e.override_stack_size = hand
@@ -663,7 +691,19 @@ fn strip(
             emit(&mut a.grid, s, links.get(key, lane), x - 2, bottom)?;
         }
         let edge = links.get(key, block.lane(key));
-        emit(&mut a.grid, s, edge, output, bottom)?;
+        // Stop on the final exposed drop. Extending the belt past
+        // it might force the last tunnel to end under a beacon.
+        let last = if let Some(p) = inset {
+            bottom - h
+                + 1
+                + p.unload
+                    .last()
+                    .and_then(|v| v.last())
+                    .ok_or("缺少末端卸料位")?
+        } else {
+            bottom
+        };
+        emit(&mut a.grid, s, edge, output, last)?;
         end = end.max(edge.from.unwrap_or(output) + 1);
     }
     // The first belt of each open track still has to be placed.

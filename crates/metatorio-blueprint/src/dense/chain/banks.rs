@@ -301,7 +301,8 @@ fn partition(
         // the physical boundary at full belt capacity.
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() < EPS);
-        if b.beacon.is_some() && b.item_inputs.len() >= 2 {
+        let corners = local.is_some() && cells::radial::applies(b);
+        if !corners && b.beacon.is_some() && b.item_inputs.len() >= 2 {
             let paired = if pair_spurs && b.item_inputs.len() == 4 {
                 4
             } else {
@@ -330,7 +331,9 @@ fn partition(
             } else {
                 None
             };
-            let count = if let Some((n, _)) = sorted {
+            let count = if corners {
+                cells::radial::count(b, parts, fraction, count)?
+            } else if let Some((n, _)) = sorted {
                 n
             } else {
                 towers::installed(b, parts, fraction, count)?
@@ -343,7 +346,7 @@ fn partition(
                 && !fresh
                 && towers::shared_arm(parts, b, fraction / count as f64).is_some();
             let pieces = count.div_ceil(
-                if b.beacon.is_some() && b.item_inputs.len() >= 4 && !shared {
+                if corners || b.beacon.is_some() && b.item_inputs.len() >= 4 && !shared {
                     1
                 } else if fresh {
                     32
