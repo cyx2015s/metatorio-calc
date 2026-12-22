@@ -396,7 +396,7 @@ impl Graph {
             sharing::share(&mut relieved, span);
             variants.push((relieved, Strategy::Local));
         }
-        sharing::share(&mut paired, i32::MAX);
+        sharing::supported(&mut paired, parts.options);
         variants.push((paired, Strategy::Coupled));
     }
 
@@ -597,7 +597,7 @@ pub(super) fn search(
             .then(|| local.clone());
         let shared = sharing::share(&mut local, span);
         if let Some(mut g) = tall
-            && sharing::share(&mut g, i32::MAX)
+            && sharing::supported(&mut g, parts.options)
             && g.cells.len() < local.cells.len()
         {
             variants.push((g, Strategy::Tall));
@@ -811,9 +811,10 @@ fn proposal(
         &blocked,
     )?;
     let mut avoid = tails;
-    let first_pole = avoid.len();
+    let mut poles = Vec::with_capacity(count);
     for e in bp.entities.iter().rev().take(count) {
         let (x, y, w, h) = crate::verify::top_left(e, parts.options.pole_size());
+        poles.push((e.entity_number as usize, x, y));
         for u in x..x + w {
             for v in y..y + h {
                 if u >= 0 && v >= 0 && u < width && v < height && a.grid.belt_tile_is_free(u, v) {
@@ -833,20 +834,20 @@ fn proposal(
         scars.clear();
     }
     routed?;
-    finish_routed(a, links, parts, base, minimum, size, &avoid[first_pole..])
+    finish_routed(a, links, parts, base, minimum, size, &poles)
 }
 
 fn finish_routed(
     mut a: Assembly,
-    links: Links,
+    mut links: Links,
     parts: &Parts<'_>,
     base: &FactoryPlan,
     minimum: usize,
     size: Point,
-    pole_sites: &[Point],
+    poles: &[(usize, i32, i32)],
 ) -> Result<Candidate> {
     let complete = |a, links| finish(a, links, parts, base, minimum, size, true);
-    if !parts.options.pace_recovery || !parts.ports.pulse_counter || pole_sites.is_empty() {
+    if !parts.options.pace_recovery || !parts.ports.pulse_counter || poles.is_empty() {
         return complete(a, links);
     }
 
@@ -858,9 +859,24 @@ fn finish_routed(
     match complete(a.clone(), links.clone()) {
         Ok(c) => Ok(c),
         Err(original) => {
-            for &(x, y) in pole_sites {
-                a.grid.reserve_unused_outlet(x, y);
+            let (w, h) = parts.options.pole_size();
+            for &(_, x, y) in poles {
+                for u in x..x + w {
+                    for v in y..y + h {
+                        a.grid.reserve_unused_outlet(u, v);
+                    }
+                }
             }
+            if let Ok(c) = complete(a.clone(), links.clone()) {
+                return Ok(c);
+            }
+            // A free slot beside a tap can be out of reach of *all*
+            // the substations that still fit. Reuse the preliminary
+            // coverage to prefer a powered slot, then solve power afresh.
+            links.contacts.power = Some(std::sync::Arc::new(crate::layout::power::Coverage::new(
+                poles,
+                parts.options,
+            )));
             complete(a, links).map_err(|_| original)
         }
     }

@@ -1040,6 +1040,7 @@ fn complete_controls(
         problem.parts.ports,
         options,
         (shape.w, shape.h),
+        None,
     )?;
     let mut c = a.complete(minimum, options, shape.w, shape.h)?;
     crate::layout::fluid_control::attach(

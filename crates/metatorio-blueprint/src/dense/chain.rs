@@ -2019,6 +2019,7 @@ fn finish(
         parts.ports,
         parts.options,
         (width, height),
+        links.contacts.power.as_deref(),
     )?;
     if links.fit_beacons {
         floor::fit_routed(&mut a, width, height)?;

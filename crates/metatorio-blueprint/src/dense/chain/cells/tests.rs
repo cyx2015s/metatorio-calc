@@ -171,6 +171,45 @@ fn direct_groups_keep_both_external_demands_and_the_receiver_mapping() {
 }
 
 #[test]
+fn check_the_central_beacons_before_joining_tall_faces() {
+    let mut options = LayoutOptions::default();
+    options.set_pole(&crate::PoleSpec {
+        name: "substation".into(),
+        footprint: (2, 2),
+        supply_radius: 9.,
+        wire_reach: 18.,
+    });
+    // Each face by itself can be powered from the outside. After the
+    // join, only an internal pocket can reach the middle transmitter.
+    for opening in [1, 2] {
+        let (mut graph, _) = sample(3);
+        for c in &mut graph.cells {
+            c.size.1 = 21;
+            let a = &mut c.a;
+            for y in (0..21).step_by(3) {
+                let id = a
+                    .grid
+                    .place_rect("field", 9, y, 3, 3, None, |_| {})
+                    .unwrap();
+                a.machines.push((id, 3, 3));
+            }
+            a.report.total_beacons = 7;
+            a.report.branch_layouts[0].beacon_count = 7;
+            for y in 0..21 {
+                for x in 0..9 {
+                    if (1..1 + opening).contains(&x) && (9..11).contains(&y) {
+                        continue;
+                    }
+                    a.grid.place_rect("wall", x, y, 1, 1, None, |_| {}).unwrap();
+                }
+            }
+        }
+        assert_eq!(sharing::supported(&mut graph, &options), opening == 2);
+        assert_eq!(graph.cells.len(), if opening == 2 { 1 } else { 2 });
+    }
+}
+
+#[test]
 fn mirrored_beacon_faces_keep_power_ids_and_splitter_priorities() {
     let (mut g, data) = sample(3);
     for c in &mut g.cells {
@@ -264,7 +303,7 @@ fn counter_yields_the_only_connected_substation_site() {
         )
         .is_err()
     );
-    let c = finish_routed(a, links, &parts, &data.plan, 0, (23, 23), &sites).unwrap();
+    let c = finish_routed(a, links, &parts, &data.plan, 0, (23, 23), &[(0, 9, 9)]).unwrap();
     assert_eq!(c.layout.bank_quotas.len(), 1);
     let pole = c
         .blueprint

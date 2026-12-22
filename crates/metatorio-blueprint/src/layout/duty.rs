@@ -441,7 +441,7 @@ impl WorkClock {
 }
 
 struct Slot {
-    cost: (usize, u32),
+    cost: (bool, usize, u32),
     tile: (i32, i32),
     dimensions: (i32, i32),
     dir: Direction,
@@ -455,6 +455,7 @@ pub(crate) fn place(
     ports: &FluidPortRegistry,
     options: &super::LayoutOptions,
     bounds: (i32, i32),
+    power: Option<&super::power::Coverage>,
 ) -> Result<(), String> {
     let mut pending = loads(&grid.entities, plan, report, ports, options)?;
     while let Some(first) = pending.first() {
@@ -463,13 +464,20 @@ pub(crate) fn place(
         }
         let (cx, cy) = (first.x.floor() as i32, first.y.floor() as i32);
         let mut best: Option<Slot> = None;
+        let free = |x, y| {
+            if power.is_some() {
+                grid.belt_tile_is_free(x, y)
+            } else {
+                grid.is_free(x, y)
+            }
+        };
         for y in (cy - 9).max(0)..=(cy + 9).min(bounds.1 - 1) {
             for x in (cx - 9).max(0)..=(cx + 9).min(bounds.0 - 1) {
-                if !grid.is_free(x, y) {
+                if !free(x, y) {
                     continue;
                 }
                 for (w, h, dir) in [(2, 1, Direction::East), (1, 2, Direction::North)] {
-                    if x + w > bounds.0 || y + h > bounds.1 || !grid.is_free(x + w - 1, y + h - 1) {
+                    if x + w > bounds.0 || y + h > bounds.1 || !free(x + w - 1, y + h - 1) {
                         continue;
                     }
                     let distance = |m: &Load| {
@@ -491,7 +499,8 @@ pub(crate) fn place(
                         cost += distance(m);
                         gates.insert(m.id, m.threshold);
                     }
-                    let key = (4 - gates.len(), (cost * 1000.).round() as u32);
+                    let remote = power.is_some_and(|p| p.suppliers((x, y, w, h)).next().is_none());
+                    let key = (remote, 4 - gates.len(), (cost * 1000.).round() as u32);
                     if best.as_ref().is_none_or(|s| key < s.cost) {
                         best = Some(Slot {
                             cost: key,
@@ -633,7 +642,16 @@ mod tests {
                 });
             plan.branches.push(row);
         }
-        place(&mut grid, &plan, &mut layout, &ports, &options, (12, 8)).unwrap();
+        place(
+            &mut grid,
+            &plan,
+            &mut layout,
+            &ports,
+            &options,
+            (12, 8),
+            None,
+        )
+        .unwrap();
         assert_eq!(layout.work_clocks.len(), 1);
         assert_eq!(layout.work_clocks[0].gates.len(), 2);
         let mut bp = Blueprint::new("", None, vec![]);

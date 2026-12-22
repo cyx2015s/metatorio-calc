@@ -406,7 +406,7 @@ pub(crate) fn place(
         centers.push((x, y));
         grid.entities[id as usize - 1].control_behavior = Some(gate(key, rate));
     }
-    let ids = components(grid, &rates, &centers, (w, h), false)?;
+    let ids = components(grid, &rates, &centers, (w, h), false, None)?;
     layout.export_quota = Some(ExportQuota {
         multiply: ids[0],
         balance: ids[1],
@@ -621,6 +621,7 @@ fn components(
     centers: &[(i32, i32)],
     (w, h): (i32, i32),
     local: bool,
+    power: Option<&super::power::Coverage>,
 ) -> Result<[u32; 3], String> {
     let mut pos = vec![];
     let mut ids = [0; 3];
@@ -661,14 +662,19 @@ fn components(
                     }
                     let cost = centers.iter().map(dist).sum::<i32>()
                         + pos.iter().map(dist).sum::<i32>() * 5;
-                    let candidate = (cost, x, y, *a, *b);
+                    // Only the first two components need electricity.
+                    // Final power can still find a different pole for
+                    // an uncovered alternative when no such site fits.
+                    let remote = i != 2
+                        && power.is_some_and(|p| p.suppliers((x, y, *a, *b)).next().is_none());
+                    let candidate = (remote, cost, x, y, *a, *b);
                     if best.is_none_or(|prev| candidate < prev) {
                         best = Some(candidate);
                     }
                 }
             }
         }
-        let (_, x, y, a, b) = best.ok_or("共享计数器缺少空间")?;
+        let (_, _, x, y, a, b) = best.ok_or("共享计数器缺少空间")?;
         pos.push((x, y));
         ids[i] = grid
             .place_rect(
@@ -768,6 +774,8 @@ fn tap_rate(plan: &FactoryPlan, layout: &LayoutReport, index: usize, item: &str)
 
 #[derive(Clone, Default)]
 pub(crate) struct Contacts {
+    /// A hint for retrying counter placement after final power failed.
+    pub power: Option<std::sync::Arc<super::power::Coverage>>,
     pub taps: Vec<Tap>,
     /// On a routed floor an adjacent column may be a through belt for
     /// another producer. A direct handoff or a two-port bank has no single
@@ -876,15 +884,20 @@ fn bank_components(
     center: Tile,
     size: Tile,
     ceiling: i32,
+    power: Option<&super::power::Coverage>,
 ) -> Result<[u32; 3], String> {
     let mount = |grid: &mut GridBuilder, h| {
         let mark = grid.placement_mark();
-        let result = components(grid, rates, &[center], (size.0, h), true);
+        let result = components(grid, rates, &[center], (size.0, h), true, power);
         if result.is_err() {
             grid.undo_placement(mark);
         }
         result
     };
+    if power.is_some() {
+        // A powered slot can be just beyond the machine face.
+        return mount(grid, size.1);
+    }
     mount(grid, ceiling).or_else(|err| {
         if ceiling < size.1 {
             mount(grid, size.1)
@@ -1046,9 +1059,14 @@ pub(crate) fn place_banks(
                 r.0
             }
         });
-        let Ok([multiply, balance, constant]) =
-            bank_components(grid, &rates, (x, top), size, ceiling)
-        else {
+        let Ok([multiply, balance, constant]) = bank_components(
+            grid,
+            &rates,
+            (x, top),
+            size,
+            ceiling,
+            contacts.power.as_deref(),
+        ) else {
             continue;
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
@@ -1090,7 +1108,7 @@ pub(crate) fn pace_intake(
     }
     let xy = (e.position.x.floor() as i32, e.position.y.floor() as i32);
     let rates = BTreeMap::from([(item, rate)]);
-    let [multiply, balance, constant] = components(grid, &rates, &[xy], size, false)?;
+    let [multiply, balance, constant] = components(grid, &rates, &[xy], size, false, None)?;
     grid.entities[id as usize - 1].control_behavior = Some(hands::gate(item, rate, true));
     layout.bank_quotas.push(BankQuota {
         branch,
@@ -1299,6 +1317,37 @@ mod tests {
     }
 
     #[test]
+    fn a_meter_can_move_away_from_the_reader_to_reach_power() {
+        let mut grid = GridBuilder::new();
+        grid.place_rect("reader", 2, 4, 1, 1, Some(Direction::North), |_| {})
+            .unwrap();
+        let mut options = crate::LayoutOptions::default();
+        options.set_pole(&crate::PoleSpec {
+            name: "test-post".into(),
+            footprint: (1, 1),
+            supply_radius: 1.5,
+            wire_reach: 9.,
+        });
+        let power = crate::layout::power::Coverage::new(&[(0, 7, 4)], &options);
+        grid.reserve_unused_outlet(7, 4);
+        let rates = BTreeMap::from([("part", 0.25)]);
+        let place = |g: &mut GridBuilder, hint| {
+            bank_components(g, &rates, (2, 4), (12, 10), 10, hint).unwrap()
+        };
+        let supplied = |g: &GridBuilder, id: u32| {
+            let e = &g.entities[id as usize - 1];
+            let r = crate::verify::top_left(e, crate::verify::entity_size(e));
+            power.suppliers(r).next().is_some()
+        };
+        let mut first = grid.clone();
+        let [near, _, _] = place(&mut first, None);
+        assert!(!supplied(&first, near));
+        let [multiply, balance, _] = place(&mut grid, Some(&power));
+        assert!(supplied(&grid, multiply) && supplied(&grid, balance));
+        assert!(grid.is_free(7, 4));
+    }
+
+    #[test]
     fn full_transport_side_can_still_meter_the_bank_without_leaking_partial_circuits() {
         let mut grid = GridBuilder::new();
         grid.place_rect("reader", 1, 1, 1, 1, Some(Direction::North), |_| {})
@@ -1306,10 +1355,10 @@ mod tests {
         let rates = BTreeMap::from([("part", 0.25)]);
         // A single row fits one arithmetic combinator, but not its
         // balance and rate. A failed retry must leave the site empty.
-        assert!(bank_components(&mut grid, &rates, (1, 1), (2, 2), 1).is_err());
+        assert!(bank_components(&mut grid, &rates, (1, 1), (2, 2), 1, None).is_err());
         assert_eq!(grid.entities.len(), 1);
         assert!(grid.belt_tile_is_free(0, 0));
-        let ids = bank_components(&mut grid, &rates, (1, 1), (3, 3), 1).unwrap();
+        let ids = bank_components(&mut grid, &rates, (1, 1), (3, 3), 1, None).unwrap();
         assert_eq!(ids, [2, 3, 4]);
         assert_eq!(grid.entities.len(), 4);
         assert_eq!(grid.entity_at(1, 1).unwrap().name, "reader");

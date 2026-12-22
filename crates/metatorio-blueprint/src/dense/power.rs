@@ -90,6 +90,46 @@ fn span(p: i32, radius: f64) -> (i32, i32) {
     )
 }
 
+/// A joined bank can trap a receiver even if every tile outside the
+/// bank is empty. Reject that pairing before committing either face.
+/// This is only a necessary condition. Sharing sites, connecting the
+/// poles, and leaving room for neighbouring banks come later.
+pub(super) fn accessible(a: &super::Assembly, options: &LayoutOptions) -> bool {
+    let (pw, ph) = options.pole_size();
+    if (pw, ph) == (1, 1) {
+        // A small pole can still replace a belt tile via passage::openings.
+        return true;
+    }
+    let Some((l, t, r, b)) = a.grid.occupied_bounds() else {
+        return true;
+    };
+    let radius = options.supply_distance();
+    let (x0, x1) = span(pw, radius);
+    let (y0, y1) = span(ph, radius);
+    let possible = |(x, y, w, h): Rect| {
+        let (left, right) = (x + x0, x + w + x1);
+        let (top, bottom) = (y + y0, y + h + y1);
+        if left + pw <= l || right - 1 > r || top + ph <= t || bottom - 1 > b {
+            return true;
+        }
+        (top..bottom).any(|v| {
+            (left..right).any(|u| (v..v + ph).all(|j| (u..u + pw).all(|i| a.grid.is_free(i, j))))
+        })
+    };
+    a.machines
+        .iter()
+        .all(|&(id, w, h)| possible(top_left(&a.grid.entities[id as usize - 1], (w, h))))
+        && a.grid
+            .entities
+            .iter()
+            .filter(|e| {
+                e.name == options.inserter_name
+                    || e.name == options.long_inserter_name
+                    || options.output_inserter_name.as_ref() == Some(&e.name)
+            })
+            .all(|e| possible(top_left(e, (1, 1))))
+}
+
 fn cover(
     bounds: Rect,
     obstacles: &[Rect],

@@ -83,6 +83,16 @@ fn join(l: &Cell, r: &Cell, a: &Face, b: &Face) -> Option<Cell> {
 }
 
 pub(super) fn share(g: &mut Graph, span: i32) -> bool {
+    pair(g, span, |_| true)
+}
+
+pub(super) fn supported(g: &mut Graph, options: &LayoutOptions) -> bool {
+    pair(g, i32::MAX, |c| {
+        super::super::super::power::accessible(&c.a, options)
+    })
+}
+
+fn pair(g: &mut Graph, span: i32, accepts: impl Fn(&Cell) -> bool) -> bool {
     let mut faces = g
         .cells
         .iter()
@@ -125,6 +135,7 @@ pub(super) fn share(g: &mut Graph, span: i32) -> bool {
     for (_, i, j) in options {
         if let (Some(a), Some(b)) = (&faces[i], &faces[j])
             && let Some(cell) = join(&g.cells[i], &g.cells[j], a, b)
+            && accepts(&cell)
         {
             g.cells[i] = cell;
             consumed.insert(j);
