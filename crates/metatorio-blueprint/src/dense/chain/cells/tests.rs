@@ -456,6 +456,55 @@ fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
 }
 
 #[test]
+fn opposed_feeds_clear_the_leading_tower_on_both_sides() {
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "assembling-machine":{"press":{}},
+        "inserter":{"fast-inserter":{"filter_count":2,"pickup_position":[0,-1],"insert_position":[0,1],
+            "energy_source":{"type":"electric"},"rotation_speed":0.04,"extension_speed":0.1}}
+    }));
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    for (w, h, radius, offset) in [(3, 3, 3, 1), (2, 5, 4, 2), (4, 4, 5, 0)] {
+        let mut b = branch(1, h);
+        b.index = 0;
+        let spec = b.beacon.as_mut().unwrap();
+        let geo = spec.geometry.as_mut().unwrap();
+        geo.dual_sided = true;
+        geo.beacon_size = (w, h);
+        geo.machine_pitch = h;
+        geo.radius = radius;
+        geo.offset = offset;
+        geo.count = 2 * geo.tower_rows(3, 1).len();
+        spec.count_per_machine = geo.count;
+        let (_, mut data) = sample(h);
+        data.plan.external_items = b.item_inputs.clone();
+        data.plan.target_outputs = b.item_outputs.clone();
+        data.plan.branches = vec![b];
+        data.raw = data.plan.branches.clone();
+        let banks = banks::split(&data.plan, &data.plan.branches, &parts, true).unwrap();
+        let g = Graph::build(&data, &parts, banks, sorting::Discharge::Full).unwrap();
+        let c = &g.cells[0];
+        assert_eq!(c.pins.len(), 3);
+        assert_eq!(c.origin.1, 0);
+        let top =
+            c.a.grid
+                .entities
+                .iter()
+                .filter(|e| e.name == "field")
+                .map(|e| crate::verify::top_left(e, (w, h)).1)
+                .min()
+                .unwrap();
+        assert_eq!(top, 2);
+        let (mut a, _) = g.place(&data.plan, &[Pose::default()]).unwrap();
+        coverage::certify(&g, &mut a, &data).unwrap();
+    }
+}
+
+#[test]
 fn direct_groups_keep_both_external_demands_and_the_receiver_mapping() {
     let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
         "assembling-machine":{"press":{}},

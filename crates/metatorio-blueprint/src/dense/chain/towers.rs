@@ -406,7 +406,11 @@ fn strip(
         } else {
             0
         };
-        (*rise).abs().max(input).max(i32::from(wet) * 2)
+        // A second column covers the outer feed. Both its socket and
+        // its turn must clear the first tower, even when that tower
+        // starts several tiles before the first machine.
+        let leading = if g.dual_sided { input } else { 0 };
+        (leading - *rise).max(input).max(i32::from(wet) * 2)
     } else {
         level + 2 - *rise
     };
