@@ -1,0 +1,28 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "fast-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "stone",
+      "iron-stick",
+      "steel-plate",
+      "stone-brick",
+      "advanced-circuit",
+      "productivity-module"
+    ],
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "demands": [
+      {"id": "w01_production-science-pack", "targets": {"production-science-pack": 0.1}},
+      {"id": "w04_production-science-pack", "targets": {"production-science-pack": 0.5}},
+      {"id": "w07_production-science-pack", "targets": {"production-science-pack": 0.9}},
+      {"id": "w08_production-science-pack", "targets": {"production-science-pack": 1}},
+      {"id": "w10_production-science-pack", "targets": {"production-science-pack": 1.25}},
+      {"id": "w12_production-science-pack", "targets": {"production-science-pack": 1.75}}
+    ]
+  }
+}

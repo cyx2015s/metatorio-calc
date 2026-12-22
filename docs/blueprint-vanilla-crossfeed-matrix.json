@@ -1,0 +1,50 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "plan_without_planet": true,
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "free_items": [
+      "advanced-circuit",
+      "biter-egg",
+      "carbon-fiber",
+      "electronic-circuit",
+      "engine-unit",
+      "exoskeleton-equipment",
+      "fission-reactor-equipment",
+      "fusion-power-cell",
+      "iron-gear-wheel",
+      "pipe",
+      "processing-unit",
+      "productivity-module-2",
+      "quantum-processor",
+      "radar",
+      "raw-fish",
+      "rocket-launcher",
+      "speed-module-2",
+      "steel-plate",
+      "stone-brick",
+      "supercapacitor",
+      "tungsten-carbide",
+      "tungsten-plate"
+    ],
+    "demands": [
+      {"id": "m01_speed-module-3_1", "targets": {"speed-module-3": 0.011}},
+      {"id": "m02_speed-module-3_2", "targets": {"speed-module-3": 0.022}},
+      {"id": "m04_speed-module-3_8", "targets": {"speed-module-3": 0.088}},
+      {"id": "m10_rocket-turret_2", "targets": {"rocket-turret": 0.132}},
+      {"id": "m12_rocket-turret_8", "targets": {"rocket-turret": 0.528}},
+      {"id": "m13_oil-refinery_1", "targets": {"oil-refinery": 0.0825}},
+      {"id": "m15_oil-refinery_4", "targets": {"oil-refinery": 0.33}},
+      {"id": "m16_oil-refinery_8", "targets": {"oil-refinery": 0.66}},
+      {"id": "m25_fusion-reactor-equipment_1", "targets": {"fusion-reactor-equipment": 0.022}},
+      {"id": "m26_fusion-reactor-equipment_2", "targets": {"fusion-reactor-equipment": 0.044}},
+      {"id": "m28_fusion-reactor-equipment_8", "targets": {"fusion-reactor-equipment": 0.176}}
+    ]
+  }
+}

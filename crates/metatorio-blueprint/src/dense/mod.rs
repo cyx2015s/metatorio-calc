@@ -18,6 +18,7 @@ mod duplex;
 mod faces;
 mod feed;
 pub(crate) mod feedback;
+mod header;
 mod inset;
 mod manifold;
 mod pack;
@@ -29,6 +30,7 @@ mod repeat;
 mod rim;
 mod serial;
 mod slide;
+mod weave;
 
 use crate::{
     Blueprint, FactoryPlan, FluidPortRegistry, GeneratedBlueprint, LayoutOptions, LayoutReport,
@@ -437,6 +439,8 @@ pub fn build_with_budget(
     for allow_guides in [true, false] {
         let bound = std::cell::Cell::new(MAX_AREA);
         let mut guide = None;
+        let comparing_faces = std::cell::Cell::new(false);
+        let mut ordinary = None;
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,
@@ -503,6 +507,9 @@ pub fn build_with_budget(
 
             bound.set(bound.get().min(c.layout.area()));
             if !outside {
+                if comparing_faces.replace(false) {
+                    ordinary = best.take().map(|(c, _)| c);
+                }
                 best = Some((c, v));
             } else if dm == 0 {
                 guide = Some(c);
@@ -599,7 +606,6 @@ pub fn build_with_budget(
             && !feedback
         {
             rim::search(&factory.name, demand, &parts, &bound, &mut consider);
-            duplex::facing::search(&factory.name, demand, &parts, &mut consider);
             if let [node] = demand.nodes.as_slice() {
                 let base = Assembly::new(&factory.name, demand).plan;
                 chain::stagger::search(&base, &node.branch(0), None, &parts, &bound, &mut consider);
@@ -612,6 +618,16 @@ pub fn build_with_budget(
                 offer_row(demand, shape, &mut consider)
             });
         }
+        // Interlocking faces leave very little slack. Keep the ordinary
+        // winner as well: a slightly larger routed layout can still win
+        // after the independent compaction pass.
+        if let Some(demand) = demand
+            && !feedback
+        {
+            comparing_faces.set(true);
+            duplex::facing::search(&factory.name, demand, &parts, &mut consider);
+            weave::search(&factory.name, demand, &parts, &bound, &mut consider);
+        }
         // Preserve the search and its pruning bounds. A verified guide
         // that missed a dimension may fit after the same final pass.
         let mut tighter = None;
@@ -619,6 +635,7 @@ pub fn build_with_budget(
             .as_ref()
             .map(|p| &p.0)
             .into_iter()
+            .chain(ordinary.as_ref())
             .chain(guide.as_ref())
         {
             if let Some((q, v)) = slide::compact(c, &clean, store, ports) {

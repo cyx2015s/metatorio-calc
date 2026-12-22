@@ -1,0 +1,24 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "advanced-circuit",
+      "electronic-circuit",
+      "se-heat-shielding",
+      "solid-fuel",
+      "steel-furnace",
+      "steel-plate",
+      "se-satellite-telemetry"
+    ],
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "demands": [
+      {"id": "w11_se-rocket-science-pack", "targets": {"se-rocket-science-pack": 1.275}}
+    ]
+  }
+}

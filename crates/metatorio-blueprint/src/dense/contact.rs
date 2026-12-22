@@ -1,6 +1,23 @@
 //! Minimum-width registration of fixed-order rows with direct transfers.
 use super::pack::Row;
 
+/// Require a nonempty transfer window between intervals of possibly
+/// different widths. Each right edge must extend k tiles past the
+/// other interval's left edge.
+pub(super) fn overlap(
+    arcs: &mut [Vec<(usize, i32)>],
+    (u, wa): (usize, i32),
+    (v, wb): (usize, i32),
+    k: i32,
+) -> Option<()> {
+    if !(1..=wa.min(wb)).contains(&k) {
+        return None;
+    }
+    arcs[u].push((v, k - wb));
+    arcs[v].push((u, k - wa));
+    Some(())
+}
+
 /// Each contact (r, i, j, k) needs at least k common columns between
 /// machine i of row r and machine j of row r+1. Positions are left edges.
 pub(super) fn place(rows: &mut [Row<'_>], edges: &[(usize, usize, usize, i32)]) -> Option<i32> {
@@ -39,12 +56,11 @@ pub(super) fn place(rows: &mut [Row<'_>], edges: &[(usize, usize, usize, i32)]) 
         let a = rows.get(r)?;
         let b = rows.get(r + 1)?;
         let (wa, wb) = (a.node.footprint.0, b.node.footprint.0);
-        if i >= a.x.len() || j >= b.x.len() || !(1..=wa.min(wb)).contains(&k) {
+        if i >= a.x.len() || j >= b.x.len() {
             return None;
         }
         let (u, v) = (start[r] + i, start[r + 1] + j);
-        arcs[u].push((v, k - wb));
-        arcs[v].push((u, k - wa));
+        overlap(&mut arcs, (u, wa), (v, wb), k)?;
     }
 
     let x = super::constraints::least(&arcs)?;

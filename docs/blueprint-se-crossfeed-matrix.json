@@ -1,0 +1,56 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "plan_without_planet": true,
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "free_items": [
+      "accumulator",
+      "energy-shield-equipment",
+      "glass",
+      "low-density-structure",
+      "processing-unit",
+      "rocket-control-unit",
+      "rocket-fuel",
+      "se-antimatter-canister",
+      "se-arcosphere-a",
+      "se-deep-catalogue-2",
+      "se-dynamic-emitter",
+      "se-forcefield-data",
+      "se-heat-shielding",
+      "se-heavy-assembly",
+      "se-holmium-solenoid",
+      "se-iridium-plate",
+      "se-lattice-pressure-vessel",
+      "se-nanomaterial",
+      "se-naquium-cube",
+      "se-naquium-plate",
+      "se-naquium-processor",
+      "se-self-sealing-gel",
+      "se-space-pipe",
+      "se-spaceship-ion-engine",
+      "se-superconductive-cable",
+      "se-thruster-suit-3",
+      "solar-panel"
+    ],
+    "demands": [
+      {"id": "m01_se-thruster-suit-4_1", "targets": {"se-thruster-suit-4": 0.022}},
+      {"id": "m02_se-thruster-suit-4_2", "targets": {"se-thruster-suit-4": 0.044}},
+      {"id": "m03_se-thruster-suit-4_3", "targets": {"se-thruster-suit-4": 0.066}},
+      {"id": "m04_se-thruster-suit-4_5", "targets": {"se-thruster-suit-4": 0.11}},
+      {"id": "m10_se-space-capsule_2", "targets": {"se-space-capsule": 0.022}},
+      {"id": "m12_se-space-capsule_5", "targets": {"se-space-capsule": 0.055}},
+      {"id": "m14_se-big-turbine_2", "targets": {"se-big-turbine": 0.022}},
+      {"id": "m16_se-big-turbine_5", "targets": {"se-big-turbine": 0.055}},
+      {"id": "m20_se-spaceship-antimatter-engine_5", "targets": {"se-spaceship-antimatter-engine": 0.11}},
+      {"id": "m22_energy-shield-mk2-equipment_2", "targets": {"energy-shield-mk2-equipment": 0.132}},
+      {"id": "m23_energy-shield-mk2-equipment_3", "targets": {"energy-shield-mk2-equipment": 0.198}},
+      {"id": "m24_energy-shield-mk2-equipment_5", "targets": {"energy-shield-mk2-equipment": 0.33}}
+    ]
+  }
+}

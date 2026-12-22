@@ -1,0 +1,32 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "copper-cable",
+      "iron-plate",
+      "steel-plate",
+      "stone-tablet",
+      "stone-brick",
+      "copper-plate",
+      "firearm-magazine",
+      "grenade",
+      "piercing-rounds-magazine",
+      "burner-inserter",
+      "electric-motor",
+      "motor"
+    ],
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "demands": [
+      {"id": "w03_jetpack-1", "targets": {"jetpack-1": 0.225}},
+      {"id": "w04_jetpack-1", "targets": {"jetpack-1": 0.3}},
+      {"id": "w07_jetpack-1", "targets": {"jetpack-1": 0.675}},
+      {"id": "w08_jetpack-1", "targets": {"jetpack-1": 0.9}}
+    ]
+  }
+}

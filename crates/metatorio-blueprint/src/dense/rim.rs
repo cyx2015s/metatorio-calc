@@ -13,6 +13,7 @@ use crate::schema::Direction::{self, East, North, South, West};
 use super::{
     Assembly, Candidate, Demand, MAX_AREA, Parts,
     demand::Node,
+    header::{Header, Inlet},
     manifold::Side,
     pack::{Port, Row},
 };
@@ -264,7 +265,7 @@ impl<'a> Pattern<'a> {
         mut a: Assembly,
         node: &Node,
         count: usize,
-        sides: (&Side<'_>, &Side<'_>, &header::Header<'_>),
+        sides: (&Side<'_>, &Side<'_>, &Header<'_>),
         parts: &Parts<'_>,
     ) -> Result<Candidate, String> {
         let (left, right, header) = sides;
@@ -291,7 +292,7 @@ impl<'a> Pattern<'a> {
             )?;
             self.stamp(&mut a.grid, &spec, (start, dy), false)?;
         }
-        header.place(&mut a, &spec, width, count)?;
+        header.place(&mut a, &spec, width)?;
         left.place(&mut a.grid, &spec, start)
             .map_err(|e| e.to_string())?;
         right
@@ -431,7 +432,7 @@ pub(super) fn search(
             let (Some(left), Some(right)) = (side(false), side(true)) else {
                 continue;
             };
-            let header = header::Header::plan(&left, &p.pairs, parts);
+            let header = header::plan(&left, &p.pairs, parts, count);
             if i64::from(left.width + right.width + p.width + header.width)
                 * i64::from((p.height * count as i32).max(header.height))
                 > bound.get()

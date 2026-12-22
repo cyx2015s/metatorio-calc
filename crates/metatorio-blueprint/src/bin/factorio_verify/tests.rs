@@ -2068,6 +2068,87 @@ fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
 }
 
 #[test]
+fn alternating_suppliers_feed_both_inputs_of_every_receiver() {
+    let (store, ports) = data();
+    let (bp, options) = demand_with_trials("interlock", "w08_production-science-pack", 0);
+    let r = &bp.layout_report;
+    assert!(r.area() <= 518, "{:?}", r.bounding_box);
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+    assert_eq!((r.item_ports.len(), r.additional_machines), (7, 4));
+    let (finish, suppliers) = bp.plan.branches.split_last().unwrap();
+    assert_eq!(finish.machine_count, 10);
+    assert_eq!(suppliers.len(), finish.machine_count + 1);
+    for pair in suppliers.windows(2) {
+        assert_ne!(pair[0].recipe, pair[1].recipe);
+    }
+    for (i, source) in suppliers.iter().enumerate() {
+        let receivers = if i == 0 || i + 1 == suppliers.len() {
+            1.
+        } else {
+            2.
+        };
+        let (item, sent) = &source.item_outputs[0];
+        let (_, required) = finish.item_inputs.iter().find(|(k, _)| k == item).unwrap();
+        assert!((*sent - receivers * required / finish.machine_count as f64).abs() < 1e-8);
+        assert!(source.exact_machines <= 1. + 1e-8);
+    }
+    let y = r.branch_layouts.last().unwrap().machine_rows.unwrap().0;
+    let mut broken = bp.blueprint.clone();
+    let direct: Vec<_> = broken
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            (e.name == options.inserter_name && e.position.y == f64::from(y) - 0.5).then_some(i)
+        })
+        .collect();
+    assert_eq!(direct.len(), 20);
+    broken.entities.remove(direct[0]);
+    let v = metatorio_blueprint::verify_generated(&broken, &options, &bp.plan, r, store, ports);
+    assert!(!v.passed && !v.item_transport_errors.is_empty(), "{v:?}");
+}
+
+#[test]
+fn extra_machine_limit_still_allows_the_ordinary_route() {
+    let (bp, _) = demand_configured("interlock", "w08_production-science-pack", 0, |o| {
+        o.search.max_extra_machines = Some(0);
+    });
+    assert_eq!(bp.layout_report.additional_machines, 0);
+    assert_eq!(bp.layout_report.total_machines, 17);
+    assert_eq!(bp.layout_report.item_ports.len(), 7);
+}
+
+#[test]
+fn independent_tracks_use_both_mouths_without_an_external_mixer() {
+    let (bp, options) = demand_with_trials("crossfeed", "m12_rocket-turret_8", 0);
+    let r = &bp.layout_report;
+    assert!(r.area() <= 243, "{:?}", r.bounding_box);
+    assert_eq!((r.total_machines, r.additional_machines), (8, 0));
+    assert_eq!(r.item_ports.len(), 6);
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+    let spec = options.effective_belt_spec();
+    let count = |name: &str| {
+        bp.blueprint
+            .entities
+            .iter()
+            .filter(|e| e.name == name)
+            .count()
+    };
+    assert!(count(&spec.underground_name) >= 2);
+    assert!(count(&options.long_inserter_name) >= 8);
+    assert!(
+        r.item_ports
+            .iter()
+            .any(|p| !p.output && p.x == r.bounding_box.0)
+    );
+    assert!(
+        r.item_ports
+            .iter()
+            .any(|p| !p.output && p.x == r.bounding_box.2)
+    );
+}
+
+#[test]
 fn full_ore_belt_supports_internal_processing_and_a_separate_plate_export() {
     for (slug, machines, ports, area, plates, gears) in [
         ("or21_gears", 56, 3, 845, 0., 7.5),

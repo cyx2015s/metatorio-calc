@@ -1,0 +1,44 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "plan_without_planet": true,
+    "machine_preferences": [
+      "se-space-manufactory"
+    ],
+    "free_items": [
+      "low-density-structure",
+      "processing-unit",
+      "rocket-fuel",
+      "se-aeroframe-bulkhead",
+      "se-antimatter-canister",
+      "se-arcosphere-a",
+      "se-astronomic-catalogue-1",
+      "se-biological-catalogue-1",
+      "se-dynamic-emitter",
+      "se-energy-catalogue-3",
+      "se-heat-shielding",
+      "se-heavy-assembly",
+      "se-holmium-solenoid",
+      "se-lattice-pressure-vessel",
+      "se-material-catalogue-3",
+      "se-nanomaterial",
+      "se-naquium-cube",
+      "se-naquium-processor",
+      "se-self-sealing-gel",
+      "se-space-pipe",
+      "se-spaceship-rocket-booster-tank",
+      "se-superconductive-cable",
+      "se-thruster-suit-2"
+    ],
+    "demands": [
+      {"id": "m02_se-thruster-suit-3_2", "targets": {"se-thruster-suit-3": 0.5866667}},
+      {"id": "m06_se-linked-container_4", "targets": {"se-linked-container": 0.0586667}},
+      {"id": "m08_se-big-turbine_2", "targets": {"se-big-turbine": 0.2933333}},
+      {"id": "m09_se-big-turbine_4", "targets": {"se-big-turbine": 0.5866667}}
+    ]
+  }
+}

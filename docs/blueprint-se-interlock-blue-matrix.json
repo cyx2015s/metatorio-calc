@@ -1,0 +1,26 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "copper-cable",
+      "electronic-circuit",
+      "iron-gear-wheel",
+      "motor",
+      "plastic-bar",
+      "steel-plate",
+      "sulfur"
+    ],
+    "machine_preferences": [
+      "assembling-machine-2"
+    ],
+    "demands": [
+      {"id": "w05_chemical-science-pack", "targets": {"chemical-science-pack": 0.375}},
+      {"id": "w08_chemical-science-pack", "targets": {"chemical-science-pack": 0.625}},
+      {"id": "w11_chemical-science-pack", "targets": {"chemical-science-pack": 1}}
+    ]
+  }
+}
