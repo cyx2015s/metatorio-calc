@@ -117,19 +117,19 @@ impl<'a> Sorter<'a> {
         Some((loads, owners))
     }
 
-    /// Reassign the same filtered signals to a smaller set of hands.
-    /// Recompute from per-bank loads: after a cut neither an even item
-    /// split nor a simple multiple of the arm rating is sufficient.
-    pub fn resize(
-        &mut self,
+    /// Return the proposed assignment and the least number of
+    /// parallel receivers needed by its busiest hand. The physical
+    /// belt limit is per lane and does not grow with the machine count.
+    pub fn reduced(
+        &self,
         b: &'a BranchSpec,
         ports: &FluidPortRegistry,
         o: &LayoutOptions,
         count: usize,
         duty: f64,
-    ) -> bool {
+    ) -> Option<(Self, usize)> {
         if count == 0 || count >= self.loads.len() || self.buffer.is_none() {
-            return false;
+            return None;
         }
         let speed = o.effective_belt_spec().items_per_sec;
         let arm = ports.stacked_arm_rate(
@@ -138,22 +138,45 @@ impl<'a> Sorter<'a> {
             Some(self.hand),
             o.belt_stack_size,
             speed,
-        );
-        let Some((loads, owners)) = Self::assign(b, count) else {
-            return false;
-        };
-        if !arm.is_finite() || arm <= 0. {
-            return false;
-        }
-        if loads
-            .iter()
-            .any(|&load| load > speed * 0.46 || load > arm * b.machine_count as f64 * duty)
+        ) * duty;
+        let (loads, owners) = Self::assign(b, count)?;
+        if !arm.is_finite()
+            || arm <= 0.
+            || !speed.is_finite()
+            || loads
+                .iter()
+                .any(|&v| !v.is_finite() || v < 0. || v > speed * 0.46)
         {
-            return false;
+            return None;
         }
-        self.loads = loads;
-        self.owners = owners;
-        true
+        let busiest = loads.iter().copied().fold(0., f64::max);
+        let receivers = (busiest / arm).ceil().max(1.) as usize;
+        Some((
+            Self {
+                loads,
+                owners,
+                ..*self
+            },
+            receivers,
+        ))
+    }
+
+    pub fn resize(
+        &mut self,
+        b: &'a BranchSpec,
+        ports: &FluidPortRegistry,
+        o: &LayoutOptions,
+        count: usize,
+        duty: f64,
+    ) -> bool {
+        if let Some((new, required)) = self.reduced(b, ports, o, count, duty)
+            && required <= b.machine_count
+        {
+            *self = new;
+            true
+        } else {
+            false
+        }
     }
     pub fn selector(&self, i: usize) -> Value {
         let filters: Vec<_> = self

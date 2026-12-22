@@ -6,6 +6,58 @@ use crate::layout::sorting::{Sorter, stock_limit};
 use crate::schema::INVENTORY_BEACON_MODULES;
 use serde_json::json;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Discharge {
+    #[default]
+    Full,
+    Compact,
+    Short,
+}
+
+fn stride(b: &BranchSpec, buffered: bool, hands: usize) -> Option<i32> {
+    let height = b.footprint.1;
+    let free = match (buffered, hands) {
+        (true, 2) => (height + 1).max(3),
+        (true, 3..) => height.max(6),
+        _ => height.max(2),
+    };
+    let Some(g) = b.beacon.as_ref().and_then(|t| t.geometry) else {
+        return Some(free);
+    };
+    if g.machine_pitch <= 0 || g.beacon_pitch <= 0 {
+        return None;
+    }
+    let extra = (free - g.machine_pitch).max(0) as u32;
+    let steps = extra.div_ceil(g.beacon_pitch as u32);
+    g.machine_pitch
+        .checked_add((steps as i32).checked_mul(g.beacon_pitch)?)
+}
+
+/// A heavily loaded belt can be shared by several lightly loaded
+/// receivers. Compare the real axial spans before adding a receiver.
+/// Advancing by a whole beacon pitch keeps the phase and the exposure.
+pub(super) fn shorter<'a>(
+    b: &'a BranchSpec,
+    s: &Sorter<'a>,
+    parts: &Parts<'_>,
+    side: bool,
+) -> Option<(Sorter<'a>, usize)> {
+    if b.machine_count == 0 || !b.furnace_modes.is_empty() {
+        return None;
+    }
+    let span = |hands: usize, n: usize| Some(i64::from(stride(b, true, hands)?) * (n as i64 - 1));
+    let old = span(s.loads.len(), b.machine_count)?;
+    (1..=if side { 2 } else { 1 })
+        .filter_map(|hands| {
+            // The final transport audit is independent of this allowance.
+            // Keep ten percent spare stroke time for multiplexed stock.
+            let (reduced, required) = s.reduced(b, parts.ports, parts.options, hands, 0.90)?;
+            let n = required.max(b.machine_count);
+            (n <= 1024 && (n == b.machine_count || span(hands, n)? < old)).then_some((reduced, n))
+        })
+        .min_by_key(|(s, n)| (*n, s.loads.len()))
+}
+
 pub(super) fn return_rate(b: &BranchSpec) -> Option<f64> {
     let ([(item, input)], [(returned, output)]) =
         (b.item_inputs.as_slice(), b.item_outputs.as_slice())
@@ -187,12 +239,43 @@ pub(super) fn place(
         .filter(|&(col, row)| col == w && (0..h).contains(&row))
         .ok_or("直排设备出口没有对齐东侧")?;
     let dy = if links.reflected { h - 1 - dy } else { dy };
-    let n = b.machine_count;
     let paired = !b.furnace_modes.is_empty();
     let (input, rate) = match b.item_inputs.as_slice() {
         [one] if !paired => one,
         [one, _] if paired && h >= 2 => one,
         _ => return Err("直排机器缺少独立进料端".into()),
+    };
+    let pins = matches!(
+        links.edges[&links.track(input, block.lane(input))].track,
+        Track::Pin(_)
+    );
+    let mut sorter = Sorter::new(b, parts.ports, parts.options);
+    let mut compact = false;
+    let mut n = b.machine_count;
+    let short = pins && b.item_outputs.len() >= 4 && links.discharge == Discharge::Short;
+    if pins
+        && b.item_outputs.len() >= 4
+        && let Some(s) = sorter.as_mut()
+    {
+        let side = dy == 0 || dy == h - 1;
+        if short && let Some((smaller, receivers)) = shorter(b, s, parts, side) {
+            *s = smaller;
+            n = receivers;
+            compact = true;
+        } else if links.discharge == Discharge::Compact {
+            compact = s.resize(b, parts.ports, parts.options, 1, 0.84)
+                || side && s.resize(b, parts.ports, parts.options, 2, 0.84);
+        }
+    }
+    // Only the installed count changes. Exact machines, per-material
+    // rates, module loadout and assigned channels stay on the LP branch.
+    let mut adjusted;
+    let b = if n != b.machine_count {
+        adjusted = b.clone();
+        adjusted.machine_count = n;
+        &adjusted
+    } else {
+        b
     };
     let (pickup, count) = if paired {
         (parts.options.inserter_name.as_str(), 2)
@@ -201,30 +284,17 @@ pub(super) fn place(
             .filter(|(_, c)| *c <= h)
             .ok_or("直排设备进料臂不足")?
     };
-    let pins = matches!(
-        links.edges[&links.track(input, block.lane(input))].track,
-        Track::Pin(_)
-    );
-    let mut sorter = Sorter::new(b, parts.ports, parts.options);
-    let mut compact = false;
-    if pins
-        && links.compact_discharge
-        && b.item_outputs.len() >= 4
-        && let Some(s) = sorter.as_mut()
-    {
-        // Multi-way collectors use the same conservative arm duty as
-        // the rest of the bank. A second side feed needs an edge chute.
-        const BUFFERED_DUTY: f64 = 0.84;
-        compact = s.resize(b, parts.ports, parts.options, 1, BUFFERED_DUTY)
-            || (dy == 0 || dy == h - 1)
-                && s.resize(b, parts.ports, parts.options, 2, BUFFERED_DUTY);
-    }
     let buffer = sorter.as_ref().and_then(|s| s.buffer);
-    let mut pitch = if compact && sorter.as_ref().is_some_and(both_lanes) {
-        (h + 1).max(3)
-    } else {
-        h.max(if buffer.is_some() && !compact { 6 } else { 2 })
-    };
+    let pitch = stride(
+        b,
+        buffer.is_some(),
+        if compact {
+            sorter.as_ref().map_or(0, |s| s.loads.len())
+        } else {
+            3
+        },
+    )
+    .ok_or("直排设备信标节距无效")?;
     let mut x = start + 2;
     let mut top = if compact { level + 1 } else { level + 3 };
     if paired {
@@ -237,14 +307,17 @@ pub(super) fn place(
         if g.dual_sided || g.radius < 3 || g.beacon_pitch <= 0 || g.machine_pitch <= 0 {
             return Err("直排设备缺少独立信标面".into());
         }
-        while g.machine_pitch < pitch {
-            g.machine_pitch += g.beacon_pitch;
-        }
-        pitch = g.machine_pitch;
+        g.machine_pitch = pitch;
         let rows = g.tower_rows(h, n);
         let (tw, th) = g.beacon_size;
         x += tw;
-        top -= rows.first().copied().unwrap_or(0).min(0);
+        let overhang = -rows.first().copied().unwrap_or(0).min(0);
+        // The first beacon can already reserve the headroom needed
+        // by the north-facing hand. Avoid paying for this space twice.
+        if short && !paired && overhang + dy >= 2 {
+            top = level;
+        }
+        top += overhang;
         for r in rows {
             let id = a
                 .grid

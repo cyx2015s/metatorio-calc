@@ -446,6 +446,60 @@ fn remelt() -> (Extracted, FluidPortRegistry, LayoutOptions) {
 }
 
 #[test]
+fn buffered_chutes_trade_installations_only_for_a_shorter_span() {
+    let (data, ports, mut options) = remelt();
+    options.belt_tier = crate::BeltTier::Turbo;
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    let mut b = data.plan.branches[1].clone();
+    b.beacon = branch(0, 3).beacon;
+    b.machine_count = 3;
+    let arm = ports.stacked_arm_rate("scoop", options.tech_bonuses, Some(8), 4, parts.speed) * 0.90;
+    // Each of two balanced groups needs slightly over three hands.
+    b.item_outputs = ["glass", "wire", "ceramic", "blue"]
+        .map(|key| (key.to_string(), arm * 1.6))
+        .into();
+    let check = |b: &BranchSpec, side| {
+        let s = crate::layout::sorting::Sorter::new(b, &ports, &options).unwrap();
+        let (s, n) = sorting::shorter(b, &s, &parts, side)?;
+        Some((s.loads.len(), n))
+    };
+    assert_eq!(check(&b, true), Some((2, 4)));
+    assert_eq!(check(&b, false), None);
+    assert_eq!(b.machine_count, 3);
+    // A 6-tile beacon pitch eliminates the saving.
+    b.beacon
+        .as_mut()
+        .unwrap()
+        .geometry
+        .as_mut()
+        .unwrap()
+        .machine_pitch = 6;
+    assert_eq!(check(&b, true), None);
+    // With the original pitch the next column would only tie.
+    b.beacon
+        .as_mut()
+        .unwrap()
+        .geometry
+        .as_mut()
+        .unwrap()
+        .machine_pitch = 3;
+    b.machine_count = 2;
+    for (_, load) in &mut b.item_outputs {
+        *load = arm * 1.2;
+    }
+    assert_eq!(check(&b, true), None);
+    // Overloading one material cannot be repaired by splitting its
+    // peers among other arms, even if the total still fits the belt.
+    b.machine_count = 3;
+    b.item_outputs[0].1 = parts.speed * 0.51;
+    assert_eq!(check(&b, true), None);
+}
+
+#[test]
 fn mixed_ring_keeps_gross_duties_and_replenishes_only_net_use() {
     let (data, ports, options) = remelt();
     let parts = Parts {
@@ -466,7 +520,7 @@ fn mixed_ring_keeps_gross_duties_and_replenishes_only_net_use() {
     );
     assert!(steps[0].item_outputs.is_empty());
     let banks = banks::circulations(&data.plan, &steps, &parts).unwrap();
-    let g = Graph::projected(&data, &parts, banks, true, &pairs).unwrap();
+    let g = Graph::projected(&data, &parts, banks, sorting::Discharge::Compact, &pairs).unwrap();
     assert_eq!(g.cells.len(), 1);
     let cell = &g.cells[0];
     assert_eq!(cell.pins.len(), 3);

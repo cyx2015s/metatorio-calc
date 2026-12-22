@@ -117,15 +117,15 @@ impl Graph {
         data: &Extracted,
         parts: &Parts<'_>,
         banks: (Vec<Block>, Links),
-        compact_discharge: bool,
+        discharge: sorting::Discharge,
     ) -> Result<Self> {
-        Self::projected(data, parts, banks, compact_discharge, &sushi::Pairs::new())
+        Self::projected(data, parts, banks, discharge, &sushi::Pairs::new())
     }
     fn projected(
         data: &Extracted,
         parts: &Parts<'_>,
         (mut blocks, links): (Vec<Block>, Links),
-        compact_discharge: bool,
+        discharge: sorting::Discharge,
         pairs: &sushi::Pairs,
     ) -> Result<Self> {
         if blocks.is_empty() || blocks.len() > super::super::MAX_BANKS {
@@ -195,7 +195,7 @@ impl Graph {
             let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
             let mut patch = Links {
                 sorted: b.is_direct_drop,
-                compact_discharge,
+                discharge,
                 opposite: 1,
                 service: Some(Service::Paired),
                 template: template.clone(),
@@ -592,7 +592,7 @@ pub(super) fn search(
         return false;
     };
     let raw = banks::split(&data.plan, &steps, parts, true)
-        .and_then(|s| Graph::build(data, parts, s, false))
+        .and_then(|s| Graph::build(data, parts, s, sorting::Discharge::Full))
         .ok();
     let pole = parts.options.pole_size().0.clamp(1, 4);
     let span = 2 * parts.options.supply_distance().floor() as i32 - pole - 1;
@@ -600,8 +600,8 @@ pub(super) fn search(
     // A cut that fits the belts can still leave nowhere for the hands
     // serving a particular receiver. Try the local partition even if
     // materializing the minimum-channel one failed.
-    if let Ok(mut local) =
-        banks::flexible(&data.plan, &steps, parts).and_then(|s| Graph::build(data, parts, s, false))
+    if let Ok(mut local) = banks::flexible(&data.plan, &steps, parts)
+        .and_then(|s| Graph::build(data, parts, s, sorting::Discharge::Full))
     {
         let changed = raw.as_ref().is_none_or(|old| {
             local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()

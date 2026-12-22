@@ -193,7 +193,7 @@ struct Links {
     sorted: bool,
     /// A cell has a dedicated discharge. It may drop an unused hand if
     /// every owned signal still fits the remaining arm and belt lanes.
-    compact_discharge: bool,
+    discharge: sorting::Discharge,
     wires: Vec<[u32; 4]>,
     stream: network::Stream,
     tight: bool,

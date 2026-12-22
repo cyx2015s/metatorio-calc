@@ -2,6 +2,7 @@
 //! cut fixes capacity, not coordinates. The wide side of the field is
 //! formed by local sorters. Ordinary machines are packed by affinity
 //! (including shared pipes) and all connections are made afterwards.
+use super::sorting::Discharge;
 use super::*;
 use crate::layout::sorting::Sorter;
 use std::cell::Cell as Bound;
@@ -608,7 +609,7 @@ fn prepare(
             };
             let grouped = pairs.values().any(|p| p.len() > 1);
             let result = banks::circulations(base, &projection, parts)
-                .and_then(|banks| Graph::projected(data, parts, banks, true, &pairs))
+                .and_then(|banks| Graph::projected(data, parts, banks, Discharge::Compact, &pairs))
                 .and_then(|raw| {
                     prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)
                 });
@@ -628,7 +629,11 @@ fn prepare(
     // A single automatic furnace is an alternative realization of the
     // very same plan. It may need a longer input belt or block the only
     // escape for a pipe. Keep the independent realization in the search.
-    let compact = fast || closed || steps.len() == 1;
+    let compact = if fast || closed || steps.len() == 1 {
+        Discharge::Compact
+    } else {
+        Discharge::Full
+    };
     if closed {
         let mut mixed = banks.clone();
         if furnace::share(&mut mixed.0, parts, base) > 0
@@ -639,8 +644,35 @@ fn prepare(
             visit(Err(e));
         }
     }
+    let short = (compact == Discharge::Full
+        && steps.iter().any(|b| {
+            b.is_direct_drop
+                && b.item_outputs.len() >= 4
+                && Sorter::new(b, parts.ports, parts.options).is_some_and(|s| s.buffer.is_some())
+        }))
+    .then(|| banks.clone());
     let raw = Graph::build(data, parts, banks, compact)?;
-    prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)
+    prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)?;
+    if let Some(short) = short {
+        let raw = Graph::build(data, parts, short, Discharge::Short)?;
+        // Reclaim the depth of the receivers. Where facing banks are
+        // separated by a shared aisle, reserve a pole-width approach
+        // for each side. Keep the ordinary routing trial independent.
+        let Some(mut f) = fields(&raw, closed, repeated, fast).into_iter().next() else {
+            return Ok(());
+        };
+        f.collectors.aisle += 2 * parts.options.pole_size().0;
+        let graph = Rc::new(bundle::group(&raw, base, parts, f.columns, f.packing)?);
+        let (poses, size) = f.place(&graph);
+        visit(Ok(Trial {
+            graph,
+            field: f,
+            poses,
+            size,
+            repeated,
+        }));
+    }
+    Ok(())
 }
 
 fn prepare_fields(
