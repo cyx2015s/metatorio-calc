@@ -177,7 +177,7 @@ pub(crate) fn relative(a: Direction, b: Direction) -> u16 {
 fn belt(e: &BlueprintEntity, spec: &crate::BeltSpec) -> bool {
     crate::belt_routing::BeltPort::from_entity(e, spec).is_some()
 }
-fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
+pub(crate) fn fluid_face(e: &BlueprintEntity, face: Direction) -> Option<u16> {
     match e.name.as_str() {
         "pipe" => Some(0),
         "pipe-to-ground" if dir(e) == face => Some(1),

@@ -4,6 +4,7 @@
 use super::*;
 use Direction::{East, North, South, West};
 
+pub(super) mod facing;
 mod handoff;
 mod parallel;
 

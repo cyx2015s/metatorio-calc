@@ -28,6 +28,7 @@ mod recovery;
 mod repeat;
 mod rim;
 mod serial;
+mod slide;
 
 use crate::{
     Blueprint, FactoryPlan, FluidPortRegistry, GeneratedBlueprint, LayoutOptions, LayoutReport,
@@ -46,6 +47,7 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{document::FactoryDocument, solve::SolveStatus};
 use pack::{Design, Parts};
 
+#[derive(Clone)]
 struct Candidate {
     blueprint: Blueprint,
     plan: FactoryPlan,
@@ -434,6 +436,7 @@ pub fn build_with_budget(
     // without those area bounds. Spend the placement budget only once.
     for allow_guides in [true, false] {
         let bound = std::cell::Cell::new(MAX_AREA);
+        let mut guide = None;
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,
@@ -501,6 +504,8 @@ pub fn build_with_budget(
             bound.set(bound.get().min(c.layout.area()));
             if !outside {
                 best = Some((c, v));
+            } else if dm == 0 {
+                guide = Some(c);
             }
         };
         let mut overloaded = None;
@@ -594,6 +599,7 @@ pub fn build_with_budget(
             && !feedback
         {
             rim::search(&factory.name, demand, &parts, &bound, &mut consider);
+            duplex::facing::search(&factory.name, demand, &parts, &mut consider);
             if let [node] = demand.nodes.as_slice() {
                 let base = Assembly::new(&factory.name, demand).plan;
                 chain::stagger::search(&base, &node.branch(0), None, &parts, &bound, &mut consider);
@@ -605,6 +611,31 @@ pub fn build_with_budget(
             pack::overflow(demand, &parts, &bound, |shape| {
                 offer_row(demand, shape, &mut consider)
             });
+        }
+        // Preserve the search and its pruning bounds. A verified guide
+        // that missed a dimension may fit after the same final pass.
+        let mut tighter = None;
+        for c in best
+            .as_ref()
+            .map(|p| &p.0)
+            .into_iter()
+            .chain(guide.as_ref())
+        {
+            if let Some((q, v)) = slide::compact(c, &clean, store, ports) {
+                let (w, h) = q.layout.dimensions();
+                if w <= limits.max_width.unwrap_or(u32::MAX)
+                    && h <= limits.max_height.unwrap_or(u32::MAX)
+                    && best
+                        .iter()
+                        .chain(&tighter)
+                        .all(|(other, _)| q.layout.compact_score() < other.layout.compact_score())
+                {
+                    tighter = Some((q, v));
+                }
+            }
+        }
+        if tighter.is_some() {
+            best = tighter;
         }
         if best.is_some() || bound.get() == MAX_AREA {
             break;

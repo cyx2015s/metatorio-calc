@@ -215,6 +215,124 @@ fn competing_imports(
     controls
 }
 
+// A fast direct-drop producer can fill its output inventory with
+// co-products behind a saturated port. The requested product then
+// arrives in bursts even while crafting continues. If a closed product
+// is topped up from a metered import, its total internal use is L + I,
+// where L is planned local supply and I the supplemental inlet. Allow
+// every local source at most 1 + I / (2 L) times its planned rate.
+// Even if all reach that ceiling together, half of I remains available
+// for fluctuations. The gate never cuts into the original LP rate.
+fn source_margin(
+    plan: &FactoryPlan,
+    report: &LayoutReport,
+    b: &BranchSpec,
+    ports: &FluidPortRegistry,
+) -> Option<f64> {
+    if !b.is_direct_drop
+        || b.item_outputs.len() < 2
+        || b.beacon.is_some()
+        || !b.furnace_modes.is_empty()
+        || !b.fluid_inputs.is_empty()
+        || !b.fluid_outputs.is_empty()
+        || !b.catalyst_items.is_empty()
+        || !b
+            .item_outputs
+            .iter()
+            .any(|(item, _)| plan.target_outputs.iter().any(|(k, _)| k == item))
+        || b.item_inputs
+            .iter()
+            .chain(&b.item_outputs)
+            .any(|(k, _)| ports.spoil_ticks(k).is_some())
+    {
+        return None;
+    }
+    let [(raw, _)] = b.item_inputs.as_slice() else {
+        return None;
+    };
+    if !plan.external_items.iter().any(|(k, _)| k == raw)
+        || plan
+            .branches
+            .iter()
+            .any(|p| p.item_outputs.iter().any(|(k, _)| k == raw))
+    {
+        return None;
+    }
+    ports.crafting_entity(&b.machine)?.wire_reach?;
+    let mut factor = f64::INFINITY;
+    for (key, _) in &b.item_outputs {
+        if report
+            .item_ports
+            .iter()
+            .any(|p| p.output && p.resource == *key)
+        {
+            continue;
+        }
+        if !report.metered_inputs.iter().any(|p| p.item == *key) {
+            return None;
+        }
+        let (_, import) = plan.external_items.iter().find(|(k, _)| k == key)?;
+        let local = plan
+            .branches
+            .iter()
+            .flat_map(|unit| &unit.item_outputs)
+            .filter(|(k, _)| k == key)
+            .map(|p| p.1)
+            .sum::<f64>();
+        if local <= 0. || *import <= 0. {
+            return None;
+        }
+        factor = factor.min(1. + 0.5 * import / local);
+    }
+    (factor >= 1.25 && factor * b.exact_machines < b.machine_count as f64).then_some(factor)
+}
+
+// The bound above only holds if *all* fractional contributors to a
+// closed product are bounded. Removing one source can invalidate the
+// guarantee for a different product, so propagate exclusions to a fixed
+// point. Whole, unboosted loads cannot exceed their planned capacity.
+fn source_margins(
+    plan: &FactoryPlan,
+    report: &LayoutReport,
+    ports: &FluidPortRegistry,
+) -> BTreeMap<usize, f64> {
+    let mut factors = plan
+        .branches
+        .iter()
+        .filter_map(|b| Some((b.index, source_margin(plan, report, b, ports)?)))
+        .collect::<BTreeMap<_, _>>();
+    let closed = |key: &str| {
+        !report
+            .item_ports
+            .iter()
+            .any(|p| p.output && p.resource == key)
+    };
+    while !factors.is_empty() {
+        let unbounded: BTreeSet<_> = plan
+            .branches
+            .iter()
+            .filter(|b| {
+                !factors.contains_key(&b.index)
+                    && (b.exact_machines < b.machine_count as f64 - 1e-8
+                        || b.beacon.is_some()
+                        || !b.furnace_modes.is_empty())
+            })
+            .flat_map(|b| b.item_outputs.iter().map(|(k, _)| k))
+            .filter(|k| closed(k))
+            .collect();
+        let before = factors.len();
+        for b in &plan.branches {
+            if b.item_outputs.iter().any(|(k, _)| unbounded.contains(k)) {
+                factors.remove(&b.index);
+            }
+        }
+        if factors.len() == before {
+            break;
+        }
+    }
+    factors
+}
+
 fn loads(
     entities: &[BlueprintEntity],
     plan: &FactoryPlan,
@@ -228,12 +346,23 @@ fn loads(
         .target_outputs
         .iter()
         .any(|(k, _)| k.starts_with("fluid:"));
-    if !fluids && solids.is_empty() {
+    let sources = if options.pace_recovery
+        && !ports.clock_lane_rates.is_empty()
+        && !report.metered_inputs.is_empty()
+        && plan.cold_start_loops.is_empty()
+        && report.mixed_loops.is_empty()
+    {
+        source_margins(plan, report, ports)
+    } else {
+        BTreeMap::new()
+    };
+    if !fluids && solids.is_empty() && sources.is_empty() {
         return Ok(loads);
     }
     for (b, row) in plan.branches.iter().zip(&report.branch_layouts) {
         let solid = solids.contains(&b.index);
-        if !solid && !(fluids && metered(plan, b, ports)) {
+        let source = sources.get(&b.index).copied();
+        if source.is_none() && !solid && !(fluids && metered(plan, b, ports)) {
             continue;
         }
         if let Some((fluid, fraction)) = utility(plan, b, ports) {
@@ -278,7 +407,7 @@ fn loads(
             .collect::<BTreeMap<_, _>>();
         for (index, e) in entities.iter().enumerate() {
             if e.name == b.machine
-                && e.recipe.as_ref() == Some(&b.recipe)
+                && (e.recipe.as_ref() == Some(&b.recipe) || source.is_some() && e.recipe.is_none())
                 && row.contains_machine(e.position.x, e.position.y)
             {
                 loads.push(Load {
@@ -292,7 +421,7 @@ fn loads(
                             .get(&(loads.len() - before))
                             .copied()
                             .unwrap_or(b.exact_machines / b.machine_count as f64)
-                            * if solid { 1.25 } else { 1. },
+                            * source.unwrap_or(if solid { 1.25 } else { 1. }),
                     ),
                 });
             }
@@ -548,6 +677,60 @@ mod tests {
             competing_imports(&plan, &ports, &options),
             BTreeSet::from([0, 1])
         );
+    }
+
+    #[test]
+    fn shared_direct_drops_need_headroom_on_every_closed_product() {
+        let ports = FluidPortRegistry::from_raw_dump(&json!({
+            "furnace":{"extractor":{"circuit_connector":{},"circuit_wire_max_distance":9}}
+        }));
+        let mut plan = FactoryPlan {
+            external_items: vec![("feed".into(), 3.), ("a".into(), 4.), ("b".into(), 2.)],
+            target_outputs: vec![("sale".into(), 3.)],
+            ..Default::default()
+        };
+        let mut layout = LayoutReport::default();
+        for k in ["a", "b"] {
+            layout.metered_inputs.push(
+                serde_json::from_value(json!({
+                    "item":k,"gate":4,"readers":[5],"limit":8
+                }))
+                .unwrap(),
+            );
+        }
+        layout.item_ports.push(crate::layout::ProductionPort {
+            resource: "sale".into(),
+            x: 0,
+            y: 0,
+            side: Direction::West,
+            output: true,
+            rate: 3.,
+        });
+        for (i, outputs) in [vec!["sale", "a"], vec!["sale", "a", "b"], vec!["sale", "b"]]
+            .into_iter()
+            .enumerate()
+        {
+            let products = outputs.into_iter().map(|k| (k, 1.)).collect::<Vec<_>>();
+            plan.branches.push(serde_json::from_value(json!({
+                "index":i,"recipe":format!("separate-{i}"),"recipe_quality":"normal",
+                "machine":"extractor","machine_quality":"normal","is_direct_drop":true,
+                "exact_machines":0.2,"machine_count":1,"footprint":[3,2],"machine_modules":[],
+                "item_inputs":[["feed",1.]],"item_outputs":products,"fluid_inputs":[],"fluid_outputs":[]
+            })).unwrap());
+        }
+        let margins = |p: &FactoryPlan| source_margins(p, &layout, &ports);
+        assert_eq!(
+            margins(&plan),
+            BTreeMap::from([(0, 2.), (1, 1.5), (2, 1.5)])
+        );
+        // If the last source can run at five times its planned rate,
+        // neither the b nor the a group can certify its headroom.
+        plan.branches[2].is_direct_drop = false;
+        assert!(margins(&plan).is_empty());
+        plan.branches[2].exact_machines = 1.;
+        assert_eq!(margins(&plan), BTreeMap::from([(0, 2.), (1, 1.5)]));
+        layout.metered_inputs.pop();
+        assert!(source_margins(&plan, &layout, &ports).is_empty());
     }
 
     #[test]

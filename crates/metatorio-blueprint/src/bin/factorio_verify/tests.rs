@@ -1992,14 +1992,16 @@ fn reducing_transmission_and_adding_a_receiver_preserves_gross_flows() {
 }
 
 #[test]
-fn dual_lane_smelting_scales_from_one_row_to_a_full_yellow_belt() {
+fn dual_lane_smelting_still_fills_a_yellow_belt_when_long_arms_are_unavailable() {
     for (slug, n, limit, splits) in [
         ("sf04_iron", 4, 54, 0),
         ("sf24_iron", 24, 286, 0),
         ("sf48_iron", 48, 561, 2),
         ("sf24_bricks", 24, 297, 2),
     ] {
-        let (bp, options) = demand_with_trials("smelting", slug, 0);
+        let (bp, options) = demand_configured("smelting", slug, 0, |o| {
+            o.long_inserter_name.clear();
+        });
         let r = &bp.layout_report;
         assert!(r.area() <= limit, "{slug} {:?}", r.bounding_box);
         assert_eq!((r.total_machines, r.additional_machines), (n, 0));
@@ -2028,6 +2030,39 @@ fn dual_lane_smelting_scales_from_one_row_to_a_full_yellow_belt() {
                     .iter()
                     .any(|p| p.output && p.resource == "iron-plate" && (p.rate - 15.).abs() < 1e-9)
             );
+        }
+    }
+}
+
+#[test]
+fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
+    for (slug, n, limit, splits) in [
+        ("sf24_iron", 24, 208, 0),
+        ("sf48_iron", 48, 448, 2),
+        ("sf48_copper", 48, 448, 2),
+        ("sf24_bricks", 24, 256, 2),
+    ] {
+        let (bp, options) = demand_with_trials("smelting", slug, 0);
+        let r = &bp.layout_report;
+        assert!(r.area() <= limit, "{slug} {:?}", r.bounding_box);
+        assert_eq!((r.total_machines, r.additional_machines), (n, 0));
+        assert_eq!(r.item_ports.len(), 3);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+        let count = |name: &str| {
+            bp.blueprint
+                .entities
+                .iter()
+                .filter(|e| e.name == name)
+                .count()
+        };
+        assert_eq!(count("stone-furnace"), n);
+        assert_eq!(count("inserter"), n);
+        assert_eq!(count("long-handed-inserter"), n);
+        assert_eq!(count("splitter"), splits);
+        assert!(count("underground-belt") >= n / 2);
+        assert!(r.total_poles <= n.div_ceil(2));
+        if n == 48 {
+            assert_eq!(r.item_ports.iter().find(|p| p.output).unwrap().rate, 15.);
         }
     }
 }
@@ -2455,24 +2490,35 @@ fn raw_ore_chains_keep_minimal_imports_and_count_after_converging_drops() {
 
 #[test]
 fn two_ingredients_on_one_pickup_cannot_spend_the_same_arm_time_twice() {
+    for long_arms in [false, true] {
+        check_shared_arm_capacity(long_arms);
+    }
+}
+
+fn check_shared_arm_capacity(long_arms: bool) {
     let (store, ports) = data();
-    let (mut bp, options) = demand_with_trials("smelting", "sf04_iron", 0);
+    let (mut bp, options) = demand_configured("smelting", "sf04_iron", 0, |o| {
+        if !long_arms {
+            o.long_inserter_name.clear();
+        }
+    });
     let spec = options.effective_belt_spec();
     let mut changed = 0;
     for e in &mut bp.blueprint.entities {
-        if e.name == options.inserter_name {
+        if e.name == options.inserter_name || e.name == options.long_inserter_name {
             e.override_stack_size = Some(1);
             changed += 1;
         }
     }
     assert_eq!(changed, 8);
-    let row = &mut bp.plan.branches[0];
     // One ordinary inserter can serve either 0.6/s stream with a hand
     // size of one. Together they need 1.2 pickups/s, beyond its limit.
-    let demand = 0.6 * row.machine_count as f64;
+    let demand = 0.6 * bp.layout_report.total_machines as f64;
     assert!(demand < spec.items_per_sec / 2.);
-    for (_, r) in &mut row.item_inputs {
-        *r = demand;
+    for row in &mut bp.plan.branches {
+        for (_, r) in &mut row.item_inputs {
+            *r = 0.6 * row.machine_count as f64;
+        }
     }
     for (_, r) in &mut bp.plan.external_items {
         *r = demand;
