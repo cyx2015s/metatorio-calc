@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 mod hands;
+pub(crate) mod intakes;
+
+const TAP_MARGIN: f64 = 1.002;
 
 const SCALE: i32 = 6_000_000;
 const INPUT_RED: u32 = 1;
@@ -31,7 +34,7 @@ pub struct ExportQuota {
     /// For a mixed drop the gate is on the internal branch. The
     /// corresponding external output is always allowed to drain.
     pub diversions: BTreeSet<String>,
-    /// Foreign input to a dedicated make-up source in a closed merge.
+    /// Dedicated feed to a make-up arm or a stochastic input belt.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub supplies: BTreeSet<String>,
 }
@@ -768,7 +771,7 @@ fn tap_rate(plan: &FactoryPlan, layout: &LayoutReport, index: usize, item: &str)
     } else {
         *value
     };
-    let pace = net * 1.002;
+    let pace = net * TAP_MARGIN;
     (0.0001..=120.).contains(&pace).then_some(pace)
 }
 
@@ -1155,6 +1158,7 @@ impl BankQuota {
         options: &LayoutOptions,
         paths: &ForkPaths,
         tiles: &HashMap<Tile, usize>,
+        supply: Option<(&str, f64)>,
     ) -> bool {
         let q = &self.counter;
         if !q.supplies.is_empty() {
@@ -1167,27 +1171,45 @@ impl BankQuota {
             let Some((key, &id)) = q.gates.first_key_value() else {
                 return false;
             };
+            if self.splitter.is_some()
+                || q.gates.len() != 1
+                || !q.diversions.is_empty()
+                || q.supplies.len() != 1
+                || !q.supplies.contains(key)
+            {
+                return false;
+            }
+            if let Some((item, rate)) = supply
+                && indices.get(&id).is_some_and(|&i| {
+                    bp.entities[i].name == options.effective_belt_spec().belt_name
+                })
+            {
+                return item == key
+                    && q.verify_circuit(
+                        bp,
+                        indices,
+                        options,
+                        &BTreeMap::from([(item, rate)]),
+                        &BTreeMap::new(),
+                        |_, _| true,
+                    );
+            }
             let Some(rate) = intake_rate(plan, self.branch, key) else {
                 return false;
             };
-            return self.splitter.is_none()
-                && q.gates.len() == 1
-                && q.diversions.is_empty()
-                && q.supplies.len() == 1
-                && q.supplies.contains(key)
-                && q.verify_circuit(
-                    bp,
-                    indices,
-                    options,
-                    &BTreeMap::from([(key.as_str(), rate)]),
-                    &BTreeMap::from([(key.as_str(), id)]),
-                    |_, e| {
-                        e.name == options.inserter_name
-                            && e.direction == Some(Direction::South.as_u8())
-                            && (row.x_start..=row.x_end).contains(&(e.position.x.floor() as i32))
-                            && e.position.y.floor() as i32 == bottom + 1
-                    },
-                );
+            return q.verify_circuit(
+                bp,
+                indices,
+                options,
+                &BTreeMap::from([(key.as_str(), rate)]),
+                &BTreeMap::from([(key.as_str(), id)]),
+                |_, e| {
+                    e.name == options.inserter_name
+                        && e.direction == Some(Direction::South.as_u8())
+                        && (row.x_start..=row.x_end).contains(&(e.position.x.floor() as i32))
+                        && e.position.y.floor() as i32 == bottom + 1
+                },
+            );
         }
         let quota = if self.splitter.is_some() {
             self.counter.gates.keys().next().and_then(|key| {

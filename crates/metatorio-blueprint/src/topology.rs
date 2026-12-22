@@ -473,6 +473,7 @@ mod arms;
 #[path = "dense/verify.rs"]
 mod dense;
 mod fluids;
+pub(crate) mod intakes;
 mod machines;
 mod reclamation;
 mod sorting;
@@ -530,6 +531,14 @@ pub(crate) fn verify_transport(
             let (paths, gaps) =
                 item_errors(bp, plan, layout, options, &geometry, &net, &assigned, ports);
             items.extend(paths);
+            intakes::verify(
+                bp,
+                layout,
+                &net.belts,
+                &assigned,
+                &options.effective_belt_spec(),
+                &mut items,
+            );
             arm_rate_gaps = gaps;
             assigned
         })

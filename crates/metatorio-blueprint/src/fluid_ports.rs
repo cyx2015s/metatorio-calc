@@ -126,6 +126,7 @@ pub struct FluidPortRegistry {
     /// Usable circuit range and fluid volume of an ordinary pipe.
     pub(crate) pipe_sensor: Option<(f64, f64)>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
+    variable_results: HashMap<String, HashMap<String, RecipeOutputStats>>,
     item_stacks: HashMap<String, u32>,
     spoil_ticks: HashMap<String, u64>,
     spoil_results: HashMap<String, String>,
@@ -145,7 +146,9 @@ pub struct FluidPortRegistry {
 // Each shared interval tests the same uniform random draw. Intersecting
 // intervals can covary. The extra item is a separate Bernoulli trial even
 // when the main roll fails, as in ItemProduct::normalized_output.
-fn output_distribution(results: &[serde_json::Value]) -> RecipeOutputStats {
+fn output_distribution<'a>(
+    results: impl IntoIterator<Item = &'a serde_json::Value>,
+) -> RecipeOutputStats {
     let mut mean = 0.0;
     let mut variance = 0.0;
     let mut shared: Vec<(f64, f64, f64)> = Vec::new();
@@ -273,12 +276,38 @@ impl FluidPortRegistry {
         // Parse exact per-craft solid item output (mean, variance) from recipe results
         // (supports both independent `probability` and Factorio 2.1 `shared_probability`!).
         let mut recipe_stats = HashMap::new();
+        let mut variable_results = HashMap::new();
         if let Some(recipes) = dump.get("recipe").and_then(|v| v.as_object()) {
             for (rname, rproto) in recipes {
                 let Some(results) = rproto.get("results").and_then(|v| v.as_array()) else {
                     continue;
                 };
-                recipe_stats.insert(rname.clone(), output_distribution(results));
+                let total = output_distribution(results);
+                recipe_stats.insert(rname.clone(), total);
+                // Mutually exclusive, equally sized rolls have constant
+                // belt load but variable supply of each individual item.
+                // Keep repeated entries of the *same* item together so
+                // their shared-probability intervals still covary.
+                if results.len() < 2 && total.var_per_craft <= 1e-9 {
+                    continue;
+                }
+                let mut grouped = HashMap::<_, Vec<_>>::new();
+                for result in results {
+                    if let Some(name) = result["name"].as_str() {
+                        grouped.entry(name).or_default().push(result);
+                    }
+                }
+                let random: HashMap<_, _> = grouped
+                    .into_iter()
+                    .filter_map(|(key, rows)| {
+                        let stats = output_distribution(rows);
+                        (stats.var_per_craft > 1e-9 && stats.mean_per_craft > 0.)
+                            .then(|| (key.to_owned(), stats))
+                    })
+                    .collect();
+                if !random.is_empty() {
+                    variable_results.insert(rname.clone(), random);
+                }
             }
         }
 
@@ -534,6 +563,7 @@ impl FluidPortRegistry {
             ports,
             port_boxes,
             recipe_stats,
+            variable_results,
             item_stacks,
             spoil_ticks,
             spoil_results,
@@ -820,6 +850,20 @@ impl FluidPortRegistry {
 
     pub fn recipe_output_stats(&self, recipe: &str) -> Option<RecipeOutputStats> {
         self.recipe_stats.get(recipe).copied()
+    }
+
+    pub(crate) fn variable_results(
+        &self,
+        recipe: &str,
+    ) -> Option<&HashMap<String, RecipeOutputStats>> {
+        self.variable_results.get(recipe)
+    }
+
+    pub(crate) fn stochastic(&self, recipe: &str) -> bool {
+        self.variable_results.contains_key(recipe)
+            || self
+                .recipe_output_stats(recipe)
+                .is_some_and(|s| s.var_per_craft > 1e-9)
     }
 
     pub(crate) fn filter_count(&self, name: &str) -> usize {
@@ -1112,6 +1156,29 @@ mod tests {
         assert!(rate(None, 15.) < rate(None, 30.));
         assert!(rate(None, 30.) < ports.arm_rate("test-arm", tech));
         assert_eq!(ports.moving_lane_rate("unavailable", tech, None, 15.), None);
+    }
+
+    #[test]
+    fn constant_belt_load_does_not_imply_constant_supply() {
+        let roll = |a, b| {
+            json!({"results":[
+                {"name":a,"amount":1,"shared_probability":{"min":0.0,"max":0.5}},
+                {"name":b,"amount":1,"shared_probability":{"min":0.5,"max":1.0}}
+            ]})
+        };
+        let ports = FluidPortRegistry::from_raw_dump(&json!({"recipe":{
+            "separate":roll("dark","light"),"same":roll("ore","ore")
+        }}));
+        assert_eq!(
+            ports.recipe_output_stats("separate").unwrap().var_per_craft,
+            0.
+        );
+        assert!(ports.stochastic("separate"));
+        let stats = ports.variable_results("separate").unwrap();
+        assert_eq!(stats["dark"].var_per_craft, 0.25);
+        assert_eq!(stats["light"].mean_per_craft, 0.5);
+        assert!(!ports.stochastic("same"));
+        assert!(!ports.stochastic("absent"));
     }
 
     #[test]

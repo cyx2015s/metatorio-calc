@@ -395,8 +395,21 @@ pub(crate) fn verify_layout(
             invalid_wires.push("混带库存、流量、过滤或计数电路异常".into());
         }
         let paths = crate::layout::quota::ForkPaths::new(&bp.entities, arm_reach);
+        let mut supplies = None;
         for q in &layout.bank_quotas {
-            if !q.verify(bp, &id_to_idx, plan, layout, options, &paths, &tile_map) {
+            let supply = if !q.counter.supplies.is_empty()
+                && let Some(ports) = prototypes
+            {
+                let requests = supplies.get_or_insert_with(|| {
+                    crate::layout::quota::intakes::requests(plan, layout, ports, options)
+                });
+                requests.get(&q.branch).copied()
+            } else {
+                None
+            };
+            if !q.verify(
+                bp, &id_to_idx, plan, layout, options, &paths, &tile_map, supply,
+            ) {
                 invalid_wires.push(format!("第 {} 组机器的过带计数电路异常", q.branch + 1));
             }
         }

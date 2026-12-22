@@ -122,6 +122,8 @@
 
 复现时将下方模组命令的矩阵改成 `sieve-wet-plain.json` 或 `sieve-wet.json`，各用一个输出目录。实机使用充足供料并持续接走副产品。先跑两个完整矩阵，筛选顺序调整后再按生产蓝图、沙盒蓝图和计划文件逐一比对，重跑有变化的两张四层蓝图。
 
+后续的[随机多产物计量与合流](blueprint-stochastic-intakes.md)记录了同一批订单的进料消耗、短期波动和修改模组概率分布的对照结果。
+
 ## 复现
 
 在仓库根目录构建 `cargo +nightly build --release -p metatorio-blueprint --bin factorio_verify`。设置 `FACTORIO_EXE` 指向本机 Factorio 2.1.25。每次选择一个新输出目录。

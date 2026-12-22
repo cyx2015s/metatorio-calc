@@ -17,11 +17,7 @@ pub struct RecoveryInput {
 }
 
 fn variable_recycler(b: &BranchSpec, ports: &FluidPortRegistry) -> bool {
-    b.is_direct_drop
-        && b.item_outputs.len() > 1
-        && ports
-            .recipe_output_stats(&b.recipe)
-            .is_some_and(|s| s.var_per_craft > 1e-9)
+    b.is_direct_drop && b.item_outputs.len() > 1 && ports.stochastic(&b.recipe)
 }
 
 impl super::FactoryPlan {

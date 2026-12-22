@@ -123,10 +123,7 @@ impl<'a> Cycle<'a> {
                     || b.machine_count != 1
                     || !b.fluid_inputs.is_empty()
             })
-            || parts
-                .ports
-                .recipe_output_stats(&propagate.recipe)
-                .is_some_and(|s| s.var_per_craft > 0.)
+            || parts.ports.stochastic(&propagate.recipe)
             || rate(&propagate.item_outputs, catalyst)
                 <= rate(&propagate.item_inputs, catalyst) + EPS
         {

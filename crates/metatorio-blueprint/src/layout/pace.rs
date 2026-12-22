@@ -430,11 +430,7 @@ pub(crate) fn attach(
     let (key, rate) = match plan.target_outputs.as_slice() {
         [target]
             if plan.branches.iter().any(|b| {
-                b.is_direct_drop
-                    && b.item_outputs.len() > 1
-                    && ports
-                        .recipe_output_stats(&b.recipe)
-                        .is_some_and(|s| s.var_per_craft > 1e-9)
+                b.is_direct_drop && b.item_outputs.len() > 1 && ports.stochastic(&b.recipe)
             }) =>
         {
             target

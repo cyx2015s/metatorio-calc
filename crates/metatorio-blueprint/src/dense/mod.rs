@@ -700,7 +700,17 @@ pub fn build_with_budget(
             "当前搜索未在限制内找到可用布局。最接近限制的布线占 {w} × {h} 格，额外机器 {extra} 台。"
         ));
     }
-    let (mut c, v) = best.ok_or(reason)?;
+    let (mut c, mut v) = best.ok_or(reason)?;
+    if let Some((blueprint, layout)) =
+        crate::layout::quota::intakes::attach(&c.blueprint, &c.layout, &c.plan, &clean, ports)
+    {
+        let verified = verify_generated(&blueprint, &clean, &c.plan, &layout, store, ports);
+        if verified.passed {
+            c.blueprint = blueprint;
+            c.layout = layout;
+            v = verified;
+        }
+    }
     c.layout.routed_candidates = routed;
     c.layout.rejected_by_limits = excluded;
     export(c, v, store, ports, options)

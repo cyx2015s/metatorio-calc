@@ -332,11 +332,7 @@ pub(super) fn build(name: &str, demand: &Demand, parts: &Parts<'_>) -> Result<Ca
     let (item, gross) = &p.outputs[0];
     let recycle = p.inputs.iter().find(|i| &i.0 == item).unwrap().1;
     let net = gross - recycle;
-    if parts
-        .ports
-        .recipe_output_stats(&p.recipe)
-        .is_some_and(|s| s.var_per_craft > 0.)
-    {
+    if parts.ports.stochastic(&p.recipe) {
         return Err("随机产物不能保证每轮保留启动物料".into());
     }
     if net <= EPS
