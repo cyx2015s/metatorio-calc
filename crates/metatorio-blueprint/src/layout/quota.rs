@@ -953,7 +953,10 @@ pub(crate) fn place_banks(
             }
             continue;
         }
-        let north = contacts.north.contains(&tap.branch);
+        // An inline feed can enter from the opposite end of a bank.
+        // Walk from its splitter to the first machine, independently
+        // of the direction in which that bank discharges.
+        let north = tap.y > bottom;
         let dir = if north {
             Direction::North
         } else {
@@ -1052,6 +1055,7 @@ pub(crate) fn place_banks(
                 )
                 .is_none()
             }) || layout.mixed_loops.iter().any(|m| m.owns(i))
+                || top > r.1
                 || contacts.north.contains(&i)
             {
                 size.1

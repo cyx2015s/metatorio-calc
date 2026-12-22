@@ -442,6 +442,11 @@ pub fn build_with_budget(
         let mut guide = None;
         let comparing_faces = std::cell::Cell::new(false);
         let mut ordinary = None;
+        // One batched bank can be replaced by both a rear-fed and a
+        // separately sorted variant. Their routed area can rank in the
+        // opposite order after sliding. Bound the extra memory to the
+        // two displaced leaders, without changing routing cutoffs.
+        let mut displaced = [None, None];
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,
@@ -510,6 +515,14 @@ pub fn build_with_budget(
             if !outside {
                 if comparing_faces.replace(false) {
                     ordinary = best.take().map(|(c, _)| c);
+                } else if c
+                    .plan
+                    .branches
+                    .iter()
+                    .any(|b| b.is_direct_drop && b.item_outputs.len() >= 4)
+                {
+                    displaced.rotate_right(1);
+                    displaced[0] = best.take().map(|(c, _)| c);
                 }
                 best = Some((c, v));
             } else if dm == 0 {
@@ -652,6 +665,7 @@ pub fn build_with_budget(
             .map(|p| &p.0)
             .into_iter()
             .chain(ordinary.as_ref())
+            .chain(displaced.iter().flatten())
             .chain(guide.as_ref())
         {
             if let Some((q, v)) = slide::compact(c, &clean, store, ports) {

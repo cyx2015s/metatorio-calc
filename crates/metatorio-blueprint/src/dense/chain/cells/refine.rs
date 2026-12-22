@@ -50,15 +50,16 @@ impl<'a> Objective<'a> {
             let (mut south, mut north) = (-1, h + 1);
             for &(i, pin) in pins {
                 let p = poses[i];
-                let (x, y) = p.pin(&self.g.cells[i], pin).p;
+                let end = p.pin(&self.g.cells[i], pin);
+                let (x, y) = end.p;
                 l = l.min(x);
                 t = t.min(y);
                 r = r.max(x);
                 b = b.max(y);
-                if p.flip {
-                    south = south.max(y)
-                } else {
-                    north = north.min(y)
+                match if pin.out { end.dir } else { end.dir.opposite() } {
+                    South => south = south.max(y),
+                    North => north = north.min(y),
+                    East | West => {}
                 }
             }
             let mut length = r - l + b - t;

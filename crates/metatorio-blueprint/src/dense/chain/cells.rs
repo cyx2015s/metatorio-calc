@@ -42,6 +42,9 @@ fn dist((x, y): Point, (u, v): Point) -> i32 {
 struct Pin {
     branch: usize,
     net: usize,
+    /// Outward normal in cell coordinates. The offset runs east on
+    /// horizontal edges and south on vertical edges, even for inlets.
+    face: Direction,
     offset: i32,
     out: bool,
     rate: f64,
@@ -70,12 +73,19 @@ struct Pose {
 impl Pose {
     fn pin(self, c: &Cell, p: Pin) -> End {
         let (w, h) = c.size;
-        let x = if self.mirror {
-            w - 1 - p.offset
-        } else {
-            p.offset
+        let (x, y) = match p.face {
+            North => (p.offset, -1),
+            South => (p.offset, h),
+            West => (-1, p.offset),
+            East => (w, p.offset),
         };
-        let (y, dir) = if self.flip { (h, South) } else { (-1, North) };
+        let x = if self.mirror { w - 1 - x } else { x };
+        let y = if self.flip { h - 1 - y } else { y };
+        let reflected = match p.face {
+            North | South => self.flip,
+            West | East => self.mirror,
+        };
+        let dir = if reflected { p.face.opposite() } else { p.face };
         End {
             p: (self.x + x, self.y + y),
             dir: if p.out { dir } else { dir.opposite() },
@@ -258,6 +268,7 @@ impl Graph {
                 pins.push(Pin {
                     branch: 0,
                     net,
+                    face: North,
                     offset: x - l,
                     out,
                     rate,
@@ -430,7 +441,9 @@ impl Graph {
             for local in 0..c.sources.len() {
                 let mut pins = c.pins.iter().filter(|u| u.out && u.branch == local);
                 let column = match (pins.next(), pins.next()) {
-                    (Some(&pin), None) => Some(p.pin(c, pin).p.0),
+                    (Some(&pin), None) if matches!(pin.face, North | South) => {
+                        Some(p.pin(c, pin).p.0)
+                    }
                     _ => None,
                 };
                 links.contacts.outlets.insert(first + local, column);

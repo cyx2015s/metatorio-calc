@@ -383,7 +383,7 @@ fn tap(
     id: usize,
     [head, p, next]: [End; 3],
 ) -> Result<Option<(End, End, crate::layout::quota::Tap)>> {
-    if id == usize::MAX {
+    if id == usize::MAX || !matches!(p.dir, North | South) {
         return Ok(None);
     }
     let (x, y) = p.p;

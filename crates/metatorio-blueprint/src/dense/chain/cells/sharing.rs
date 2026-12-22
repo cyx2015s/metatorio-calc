@@ -12,7 +12,7 @@ struct Face {
 }
 
 fn face(c: &Cell) -> Option<Face> {
-    if c.sources.len() != 1 {
+    if c.sources.len() != 1 || c.pins.iter().any(|p| p.face != North) {
         return None;
     }
     let b = &c.a.plan.branches[0];

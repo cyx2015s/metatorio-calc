@@ -655,22 +655,39 @@ fn prepare(
     prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)?;
     if let Some(short) = short {
         let raw = Graph::build(data, parts, short, Discharge::Short)?;
-        // Reclaim the depth of the receivers. Where facing banks are
-        // separated by a shared aisle, reserve a pole-width approach
-        // for each side. Keep the ordinary routing trial independent.
-        let Some(mut f) = fields(&raw, closed, repeated, fast).into_iter().next() else {
+        let Some(field) = fields(&raw, closed, repeated, fast).into_iter().next() else {
             return Ok(());
         };
-        f.collectors.aisle += 2 * parts.options.pole_size().0;
-        let graph = Rc::new(bundle::group(&raw, base, parts, f.columns, f.packing)?);
-        let (poses, size) = f.place(&graph);
-        visit(Ok(Trial {
-            graph,
-            field: f,
-            poses,
-            size,
-            repeated,
-        }));
+        // Front-fed banks need a pole-width approach on each side of
+        // the aisle. A separate back feed frees that space and allows
+        // lateral outlets. Keep failures local to each proposed bank.
+        use bundle::Access;
+        let mut pooled = false;
+        for access in [Access::Front, Access::Rear, Access::Separate] {
+            if access == Access::Separate && !pooled {
+                break;
+            }
+            let mut f = field;
+            if access == Access::Front {
+                f.collectors.aisle += 2 * parts.options.pole_size().0;
+            }
+            let graph = match bundle::group(&raw, base, parts, f.columns, f.packing, access) {
+                Ok(g) => Rc::new(g),
+                Err(e) => {
+                    visit(Err(e));
+                    continue;
+                }
+            };
+            pooled |= bundle::pooled(&graph);
+            let (poses, size) = f.place(&graph);
+            visit(Ok(Trial {
+                graph,
+                field: f,
+                poses,
+                size,
+                repeated,
+            }));
+        }
     }
     Ok(())
 }
@@ -703,7 +720,14 @@ fn prepare_fields(
         {
             Rc::clone(g)
         } else {
-            let g = match bundle::group(&raw, base, parts, f.columns, f.packing) {
+            let g = match bundle::group(
+                &raw,
+                base,
+                parts,
+                f.columns,
+                f.packing,
+                bundle::Access::Front,
+            ) {
                 Ok(g) => Rc::new(g),
                 Err(e) => {
                     visit(Err(e));

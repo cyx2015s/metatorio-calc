@@ -383,6 +383,7 @@ pub(super) fn cell(
                 .position(|a| a.item_inputs.iter().any(|(k, _)| k == item))
                 .ok_or("混带缺少原料消耗者")?,
             net,
+            face: North,
             offset: px,
             out: false,
             rate: *amount,

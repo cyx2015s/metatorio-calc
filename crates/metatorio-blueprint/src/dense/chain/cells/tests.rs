@@ -68,6 +68,7 @@ pub(super) fn sample(height: i32) -> (Graph, Extracted) {
     };
     let pin = |net, x, out| Pin {
         net,
+        face: North,
         offset: x,
         branch: 0,
         out,
@@ -107,6 +108,208 @@ pub(super) fn sample(height: i32) -> (Graph, Extracted) {
         exposures: Default::default(),
     };
     (Graph { cells, nets }, data)
+}
+
+#[test]
+fn four_edges_transform_the_inward_and_outward_normal_with_the_socket() {
+    let (g, _) = sample(3);
+    let cell = &g.cells[0];
+    for (face, x, y) in [(North, 2, -1), (South, 2, 10), (West, -1, 2), (East, 12, 2)] {
+        for mirror in [false, true] {
+            for flip in [false, true] {
+                let pose = Pose {
+                    x: 21,
+                    y: 17,
+                    mirror,
+                    flip,
+                };
+                let (dx, dy) = face.delta();
+                for out in [false, true] {
+                    let e = pose.pin(
+                        cell,
+                        Pin {
+                            face,
+                            offset: 2,
+                            out,
+                            ..cell.pins[0]
+                        },
+                    );
+                    assert_eq!(
+                        e.p,
+                        (
+                            21 + if mirror { 11 - x } else { x },
+                            17 + if flip { 9 - y } else { y }
+                        )
+                    );
+                    assert_eq!(
+                        e.dir.delta(),
+                        (
+                            if mirror == out { -dx } else { dx },
+                            if flip == out { -dy } else { dy }
+                        )
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_inline_meter_follows_the_actual_feed_even_from_the_back() {
+    use crate::layout::quota::{self, Contacts, Tap};
+    let options = LayoutOptions {
+        pace_recovery: true,
+        ..Default::default()
+    };
+    let belt = options.effective_belt_spec();
+    let mut ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    ports.pulse_counter = true;
+    ports.clock_lane_rates.insert(belt.belt_name.clone(), 15.);
+    for (y, dir, priority) in [(7, South, "right"), (19, North, "left")] {
+        let mut a = empty_assembly(&FactoryPlan::default());
+        let mut b = branch(0, 3);
+        b.is_direct_drop = true;
+        record(&mut a, &b, 11, 10, 15);
+        let split = a
+            .grid
+            .place_rect(
+                &belt.splitter_name,
+                8,
+                y - i32::from(dir == South),
+                1,
+                2,
+                Some(East),
+                |_| {},
+            )
+            .unwrap();
+        let gate = a.grid.place_belt_spec(&belt, 9, y, dir).unwrap();
+        let mut contacts = Contacts::default();
+        if dir == South {
+            contacts.north.insert(0);
+        }
+        contacts.taps.push(Tap {
+            branch: 0,
+            item: "feed".into(),
+            x: 9,
+            y,
+            splitter: split,
+            detached: false,
+        });
+        quota::place_banks(
+            &contacts,
+            &mut a.grid,
+            &mut a.report,
+            &a.plan,
+            &options,
+            &ports,
+            (25, 27),
+        );
+        assert_eq!(a.report.bank_quotas.len(), 1);
+        assert_eq!(a.report.bank_quotas[0].counter.gates["feed"], gate);
+        assert_eq!(
+            a.grid.entities[split as usize - 1]
+                .output_priority
+                .as_deref(),
+            Some(priority)
+        );
+    }
+}
+
+#[test]
+fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
+    let (mut g, data) = sample(3);
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    let options = LayoutOptions {
+        belt_tier: crate::layout::BeltTier::Turbo,
+        ..Default::default()
+    };
+    let spec = options.effective_belt_spec();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: spec.items_per_sec,
+    };
+    let mut c = g.cells.remove(0);
+    c.size = (10, 6);
+    let b = &mut c.a.plan.branches[0];
+    b.is_direct_drop = true;
+    b.beacon = None;
+    let feed = c.pins[0];
+    c.pins = vec![Pin { offset: 0, ..feed }];
+    g.nets.truncate(1);
+    g.nets[0].imports = 4.;
+    b.item_outputs.clear();
+    for i in 1..=5 {
+        // The two cuts of the same item must never share a collector.
+        let item = format!("product-{}", i.min(4));
+        g.nets.push(net(&item, vec![], vec![]));
+        if i <= 4 {
+            c.pins.push(Pin {
+                out: true,
+                net: i,
+                offset: 9,
+                ..feed
+            });
+            b.item_outputs.push((item, 1.));
+        }
+    }
+    run(&mut c.a.grid, &spec, (0, 0), 5, South).unwrap();
+    run(&mut c.a.grid, &spec, (9, 0), 5, North).unwrap();
+    g.cells = vec![c; 4];
+    g.cells[1].pins[4].net = 5;
+    g.cells[3].pins[4].net = 5;
+    g.reindex(&BTreeSet::new());
+    let build = |g: &Graph| {
+        bundle::group(
+            g,
+            &data.plan,
+            &parts,
+            2,
+            bundle::Packing::Full,
+            bundle::Access::Rear,
+        )
+    };
+    let rear = build(&g).unwrap();
+    assert_eq!(rear.cells.len(), 2);
+    for (cell, flank) in rear.cells.iter().zip([West, East]) {
+        let mut rates = BTreeMap::new();
+        for p in &cell.pins {
+            if p.out {
+                *rates.entry(p.net).or_insert(0.) += p.rate;
+            } else {
+                assert_eq!(p.face, South);
+                let x = cell.origin.0 + p.offset;
+                let mut y = cell.size.1 - 1;
+                while let Some(e) = cell.a.grid.entity_at(x, y) {
+                    assert_eq!(e.name, spec.belt_name);
+                    assert_eq!(e.direction, Some(North.as_u8()));
+                    y -= 1;
+                }
+                assert_eq!(y, cell.size.1 - 7);
+            }
+        }
+        assert_eq!(
+            rates,
+            BTreeMap::from([(1, 2.), (2, 2.), (3, 2.), (4, 1.), (5, 1.)])
+        );
+        assert!(cell.pins.iter().any(|p| p.face == flank));
+    }
+    // A mixed import/production network must keep its front feed.
+    g.nets[0].sources.push(1);
+    let front = build(&g).unwrap();
+    assert!(
+        front
+            .cells
+            .iter()
+            .flat_map(|c| &c.pins)
+            .all(|p| p.face == North)
+    );
+    g.nets[0].sources.clear();
+    // The rear alternative cannot rewrite an inline controller.
+    g.cells[0].a.grid.entities[0].control_behavior =
+        Some(serde_json::json!({"read_contents":true}));
+    assert!(build(&g).is_err());
+    assert_eq!(g.cells[0].a.grid.entities[0].direction, Some(South.as_u8()));
 }
 
 #[test]

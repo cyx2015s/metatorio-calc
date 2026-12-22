@@ -2,6 +2,10 @@
 //! collector carries one material *and one flow partition*. No arbitrary
 //! join across capacity cuts or between qualities is permitted.
 use super::*;
+mod approach;
+
+pub(super) use approach::Access;
+use approach::Span;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Packing {
@@ -16,7 +20,12 @@ pub(super) fn group(
     parts: &Parts<'_>,
     limit: usize,
     packing: Packing,
+    access: Access,
 ) -> Result<Graph> {
+    // Consecutive banks face one another after a half turn. Alternate
+    // the local lateral exit so the outer lane needn't turn back into
+    // the factory. The router still decides how it reaches its sink.
+    let mut flank = West;
     let mut cells = vec![];
     let mut i = 0;
     while i < g.cells.len() {
@@ -26,7 +35,7 @@ pub(super) fn group(
             i += 1;
             continue;
         }
-        {
+        if access != Access::Separate || !approach::independent(c, &g.nets) {
             let mut rate = 0.;
             let span = g.cells[i..]
                 .iter()
@@ -62,12 +71,20 @@ pub(super) fn group(
         } else {
             count.min(limit)
         };
+        let rows = &g.cells[i..i + n];
+        let outside = (access != Access::Front
+            && rows.iter().all(|r| approach::independent(r, &g.nets)))
+        .then_some(flank);
+        if outside.is_some() {
+            flank = flank.opposite();
+        }
         cells.push(collect(
-            &g.cells[i..i + n],
+            rows,
             &g.nets,
             base,
             parts,
             packing == Packing::Narrow,
+            outside,
         )?);
         i += n;
     }
@@ -77,6 +94,14 @@ pub(super) fn group(
     };
     graph.reindex(&BTreeSet::new());
     Ok(graph)
+}
+
+/// Only spend the extra routing trial when a batch actually hid
+/// the independent inlet of at least one eligible column.
+pub(super) fn pooled(g: &Graph) -> bool {
+    g.cells
+        .iter()
+        .any(|c| c.sources.len() > 1 && approach::independent(c, &g.nets))
 }
 
 /// Keep the minimum number of groups. Repeating this on the suffix
@@ -179,6 +204,7 @@ fn sparse(rows: &[Cell], nets: &[Net], base: &FactoryPlan, parts: &Parts<'_>) ->
         run(grid, s, (offset, 0), 1, North)?;
         pins.push(Pin {
             branch: 0,
+            face: North,
             offset,
             out: true,
             net,
@@ -211,6 +237,7 @@ fn collect(
     base: &FactoryPlan,
     parts: &Parts<'_>,
     narrow: bool,
+    flank: Option<Direction>,
 ) -> Result<Cell> {
     let spec = &parts.options.effective_belt_spec();
     let mut arcs = BTreeMap::new();
@@ -266,7 +293,10 @@ fn collect(
             mirror: false,
         });
         let outlet = c.pins.iter().find(|p| p.out).ok_or("缺少出料带")?.offset;
-        let gap = if tight { 5 } else { 2 };
+        // A rear feed ends before the filters. Its last belt must
+        // still miss the neighbour's first splitter, including its
+        // otherwise unused second inlet.
+        let gap = if tight && flank.is_none() { 5 } else { 2 };
         let pad = rows
             .get(placement.len())
             .and_then(|next| next.pins.iter().find(|p| !p.out))
@@ -280,16 +310,24 @@ fn collect(
     let (mut a, links) = group.place(base, &placement)?;
     let grid = &mut a.grid;
     let mut pins = vec![];
-    let mut exits = vec![[-1, -1]; pairs.len()];
+    let mut spans = vec![[None; 2]; pairs.len()];
+    let last_y = grid.occupied_bounds().ok_or("空分拣单元")?.3;
     let mut holes = vec![];
     let mut taps = vec![];
     for (i, (c, p)) in rows.iter().zip(placement).enumerate() {
         let mut last = None;
         for &inlet in c.pins.iter().filter(|p| !p.out) {
             let u = p.x + inlet.offset;
-            run(grid, spec, (u, 0), depth - 1, South)?;
+            let face = if flank.is_some() {
+                approach::reverse(grid, spec, u, depth, last_y)?;
+                South
+            } else {
+                run(grid, spec, (u, 0), depth - 1, South)?;
+                North
+            };
             pins.push(Pin {
                 branch: i,
+                face,
                 offset: u,
                 ..inlet
             });
@@ -303,10 +341,15 @@ fn collect(
             // Bury the collector across the vertical feed, leaving a
             // power pocket between that feed and the sorting column.
             if c.pins.iter().filter(|p| !p.out).count() == 1
+                && (flank.is_none() || c.a.plan.branches[0].beacon.is_some())
                 && x - u >= 7
                 && spec.max_underground_gap >= x - 4 - u
             {
-                for col in u + 1..x - 4 {
+                // A filter can extend through x + 1. If the tunnel
+                // starting just before the inlet cannot also span the
+                // filter, keep two adjacent mouths before its left tap.
+                let end = x - 4 - i32::from(x - u + 2 > spec.max_underground_gap);
+                for col in u + 1..end {
                     grid.reserve_unused_outlet(col, y);
                     holes.push((col, y));
                 }
@@ -322,16 +365,23 @@ fn collect(
                 let filter = (count > 0).then_some(nets[key].item.as_str());
                 let col = sorting::tap(grid, spec, (x, y), hand(j), pitch, filter)?;
                 taps.push((col, y));
-                if side == 0 || exits[j][1] < 0 {
-                    exits[j][side] = col;
-                }
+                Span::tap(&mut spans[j][side], side, col);
             } else {
                 run(grid, spec, (x, y + 3 - pitch), y + 2, North)?;
             }
         }
     }
+    if pins
+        .iter()
+        .any(|p| p.face == South && !grid.belt_tile_is_free(p.offset, depth - 1))
+    {
+        return Err("背面给料带末端接入了分拣器".into());
+    }
     let side_pad = if tight && !narrow { 4 } else { 1 };
     let right = left + side_pad + mr;
+    let turns_at = flank
+        .map(|side| approach::outlets(grid, &spans, &taps, y_at, side))
+        .transpose()?;
     let mut turns = [0, right];
     for (j, pair) in pairs.iter().enumerate() {
         for (side, item) in pair.iter().enumerate() {
@@ -342,20 +392,27 @@ fn collect(
             if rate > parts.speed * 0.5 + EPS {
                 return Err("分类支路超出单侧带速".into());
             }
-            let x = turns[side];
+            let x = turns_at
+                .as_ref()
+                .map_or(turns[side], |positions| positions[j][side]);
             let y = y_at(j);
-            let join = exits[j][side];
+            let join = spans[j][side].ok_or("分类支路缺少落点")?.start;
+            let dir = if side == 0 { West } else { East };
+            let bend = flank != Some(dir);
             if side == 0 {
-                run(grid, spec, (x + 1, y), join, West)?;
+                run(grid, spec, (x + i32::from(bend), y), join, West)?;
                 turns[side] += 1;
             } else {
-                run(grid, spec, (join, y), x - 1, East)?;
+                run(grid, spec, (join, y), x - i32::from(bend), East)?;
                 turns[side] -= 1;
             }
-            run(grid, spec, (x, 0), y, North)?;
+            if bend {
+                run(grid, spec, (x, 0), y, North)?;
+            }
             pins.push(Pin {
                 branch,
-                offset: x,
+                face: if bend { North } else { dir },
+                offset: if bend { x } else { y },
                 out: true,
                 net: key,
                 rate,
@@ -373,7 +430,12 @@ fn collect(
     for (u, v) in holes {
         grid.release_outlet(u, v);
     }
-    let (_, _, r, d) = grid.occupied_bounds().ok_or("空分拣单元")?;
+    let (l, _, r, d) = grid.occupied_bounds().ok_or("空分拣单元")?;
+    for p in &mut pins {
+        if matches!(p.face, North | South) {
+            p.offset -= l;
+        }
+    }
     Ok(Cell {
         sources: rows
             .iter()
@@ -383,8 +445,8 @@ fn collect(
         a,
         wires: links.wires,
         pins,
-        origin: (0, 0),
-        size: (r + 1, d + 1),
+        origin: (l, 0),
+        size: (r - l + 1, d + 1),
         wet: false,
     })
 }
