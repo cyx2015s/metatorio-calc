@@ -12,6 +12,7 @@ mod coverage;
 mod direct;
 mod feedback;
 pub(super) mod furnace;
+mod refine;
 mod route;
 mod sharing;
 mod sushi;
@@ -349,7 +350,11 @@ impl Graph {
     // the final blueprint. Only occupied cell bounds and mandatory edge
     // connectors supply a lower bound for pruning competing solutions.
     fn area_floor(&self, poses: &[Pose], width: i32) -> i64 {
-        let mut left = width;
+        self.occupied_area(poses, Some(width))
+    }
+
+    fn occupied_area(&self, poses: &[Pose], fixed_edges: Option<i32>) -> i64 {
+        let mut left = i32::MAX;
         let mut right = 0;
         let mut top = i32::MAX;
         let mut bottom = 0;
@@ -359,13 +364,30 @@ impl Graph {
             right = right.max(p.x + c.size.0);
             bottom = bottom.max(p.y + c.size.1);
         }
-        if self.nets.iter().any(|n| n.imports > 0.) {
-            top = 0;
-        }
-        if self.nets.iter().any(|n| n.exports.is_some()) {
-            right = width;
+        if let Some(width) = fixed_edges {
+            if self.nets.iter().any(|n| n.imports > 0.) {
+                top = 0;
+            }
+            if self.nets.iter().any(|n| n.exports.is_some()) {
+                right = width;
+            }
         }
         i64::from(right - left) * i64::from(bottom - top)
+    }
+
+    fn fluid_groups(&self) -> Vec<Vec<usize>> {
+        let mut pipes = BTreeMap::new();
+        for (i, c) in self.cells.iter().enumerate() {
+            for b in &c.a.plan.branches {
+                for (f, _) in b.fluid_inputs.iter().chain(&b.fluid_outputs) {
+                    pipes.entry(f).or_insert_with(BTreeSet::new).insert(i);
+                }
+            }
+        }
+        pipes
+            .into_values()
+            .map(|set| set.into_iter().collect())
+            .collect()
     }
 
     fn coupled(
@@ -614,6 +636,9 @@ pub(super) fn search(
             variants.push((raw, Strategy::Separate));
         }
     }
+    // A verified four-edge layout can rule out entire fixed-edge
+    // boards by their occupied bounds, before expensive pipe routing.
+    refine::search(&variants, data, parts, minimum, bound, consider);
     let limit = parts.ports.pipeline_extent();
     let mut trials = vec![];
     for (i, (g, strategy)) in variants.iter().enumerate() {

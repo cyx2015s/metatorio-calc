@@ -361,7 +361,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
                 feedback: feedback::Scope::Common,
                 clearance: if closed || bulk { 2 } else { 0 },
                 straight: closed,
-                approach: connect::Approach::Open,
+                ..Default::default()
             },
         },
         rounds: 45,

@@ -29,6 +29,7 @@ mod online;
 mod perimeter;
 mod renewal;
 mod retune;
+mod rng;
 mod share;
 mod sorting;
 pub(super) mod stagger;

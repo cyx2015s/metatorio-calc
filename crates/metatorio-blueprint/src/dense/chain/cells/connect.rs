@@ -13,11 +13,12 @@ pub(super) enum Approach {
     Separate,
 }
 
-/// Switch on perimeter routing only for material collectors. Simple
-/// production chains keep their existing north/east terminal strategy.
+/// Choosing the nearest edge for I/O is independent of co-product
+/// collection, internal priority and feedback routing.
 #[derive(Default, Clone, Copy)]
 pub(super) struct Routing {
     pub collectors: bool,
+    pub perimeter: bool,
     pub circulate: bool,
     pub feedback: feedback::Scope,
     pub clearance: i32,
@@ -950,14 +951,17 @@ pub(super) fn make(
                 space.approach(sink, -1)?;
             }
         }
+    }
+    if routing.collectors || routing.perimeter {
         perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?;
+    } else {
+        terminals(g, a, s, &mut space, &mut src, &mut dst)?;
+    }
+    if routing.collectors {
         // Include perimeter sources introduced by this step.
         for &p in src.iter().flatten() {
             space.approach(p, 1)?;
         }
-    }
-    if !routing.collectors {
-        terminals(g, a, s, &mut space, &mut src, &mut dst)?;
     }
     let mut wires = vec![];
     let mut pending = vec![];

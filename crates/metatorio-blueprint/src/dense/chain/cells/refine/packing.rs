@@ -1,0 +1,183 @@
+//! Refine a shelf assignment using the actual sockets, not the centre
+//! of a slot left behind by an earlier occupant. Every move repacks
+//! the affected geometry before it is scored.
+use super::*;
+use crate::dense::chain::rng::Random;
+
+#[derive(Clone)]
+struct Field {
+    rows: Vec<Vec<usize>>,
+    mirror: Vec<bool>,
+}
+
+impl Field {
+    fn from_poses(g: &Graph, poses: &[Pose]) -> Self {
+        let mut rows = BTreeMap::new();
+        for (i, p) in poses.iter().enumerate() {
+            let face = p.y + if p.flip { g.cells[i].size.1 } else { 0 };
+            rows.entry(face).or_insert_with(Vec::new).push(i);
+        }
+        let rows = rows
+            .into_values()
+            .map(|mut v| {
+                v.sort_by_key(|&i| poses[i].x);
+                v
+            })
+            .collect();
+        Self {
+            rows,
+            mirror: poses.iter().map(|p| p.mirror).collect(),
+        }
+    }
+
+    fn step(&mut self, prior: &Self, rng: &mut Random) -> bool {
+        // Keep the row allocations. Thousands of tentative moves can
+        // change row membership, but none may leave an empty row.
+        for (row, old) in self.rows.iter_mut().zip(&prior.rows) {
+            row.clone_from(old);
+        }
+        self.mirror.clone_from(&prior.mirror);
+        let n = self.rows.len();
+        let r = rng.index(n);
+        let u = rng.index(self.rows[r].len());
+        let t = if rng.index(5) == 0 { r } else { rng.index(n) };
+        let v = rng.index(self.rows[t].len());
+        let i = self.rows[r][u];
+        let j = self.rows[t][v];
+        match rng.index(10) {
+            0 | 1 => self.mirror[i] = !self.mirror[i],
+            2 | 3 if r == t || self.rows[r].len() > 1 => {
+                self.rows[r].remove(u);
+                self.rows[t].insert(v, i);
+            }
+            4 if r != t => self.rows.swap(r, t),
+            5 if r == t => self.rows[r][u.min(v)..=u.max(v)].reverse(),
+            _ if i != j => {
+                self.rows[r][u] = j;
+                self.rows[t][v] = i;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+struct Model<'a> {
+    g: &'a Graph,
+    shape: arrange::Shape,
+    slots: Vec<Slot>,
+    back: i32,
+}
+
+impl Model<'_> {
+    fn locate(&self, field: &Field, poses: &mut [Pose]) -> Point {
+        let g = self.g;
+        let s = self.shape;
+        let len = |row: &[usize]| row.iter().map(|&i| self.slots[i].width).sum::<i32>();
+        let depth = |row: &[usize]| row.iter().map(|&i| g.cells[i].size.1).max().unwrap();
+        let width = field.rows.iter().map(|row| len(row)).max().unwrap();
+        let mut face = s.border;
+        for (k, row) in field.rows.iter().enumerate() {
+            let flip = k % 2 == 0;
+            let w = len(row);
+            let mut current = 0;
+            for &i in row {
+                let slot = self.slots[i];
+                let slack = (i64::from(width - w) * i64::from(current) / i64::from(w)) as i32;
+                poses[i] = Pose {
+                    x: s.border + current + slack + slot.pad,
+                    y: 0,
+                    flip,
+                    mirror: field.mirror[i],
+                };
+                current += slot.width;
+            }
+            if k == 0 {
+                face += depth(row);
+            } else if flip {
+                // Back-to-back groups can interleave. Only intersecting
+                // horizontal projections need their combined depth.
+                let other = &field.rows[k - 1];
+                let mut clearance = depth(other).max(depth(row));
+                let mut start = 0;
+                for &i in row {
+                    let left = poses[i].x;
+                    let (a, h) = g.cells[i].size;
+                    while start < other.len()
+                        && poses[other[start]].x + g.cells[other[start]].size.0 + 2 <= left
+                    {
+                        start += 1;
+                    }
+                    for &j in &other[start..] {
+                        if poses[j].x >= left + a + 2 {
+                            break;
+                        }
+                        clearance = clearance.max(h + g.cells[j].size.1);
+                    }
+                }
+                face += clearance + self.back;
+            } else {
+                face += s.aisle;
+            }
+            for &i in row {
+                poses[i].y = face - if flip { g.cells[i].size.1 } else { 0 };
+            }
+            if k + 1 == field.rows.len() && !flip {
+                face += depth(row);
+            }
+        }
+        (width + 2 * s.border - s.gap, face + s.border)
+    }
+}
+
+/// Threshold accepting with a shrinking allowance. The score guides the
+/// search only. A real junction, pipe, belt and power solution is required
+/// before the candidate can take part in the area comparison.
+pub(super) fn refine(
+    objective: &Objective<'_>,
+    shape: arrange::Shape,
+    seed: u32,
+    back: i32,
+    budget: usize,
+) -> Option<Proposal> {
+    let g = objective.g;
+    let (mut poses, _) = arrange::place(g, shape, 12, feedback::Scope::Common);
+    let mut field = Field::from_poses(g, &poses);
+    if field.rows.len() != shape.rows {
+        return None;
+    }
+    let mut trial = field.clone();
+    let mut work = poses.clone();
+    let model = Model {
+        g,
+        shape,
+        slots: g.cells.iter().map(|c| arrange::slot(c, shape)).collect(),
+        back,
+    };
+    let mut rng = Random::new(seed);
+    let mut size = model.locate(&field, &mut poses);
+    let mut current = objective.score(&poses, size);
+    let mut best = current;
+    for k in 0..budget {
+        if !trial.step(&field, &mut rng) {
+            continue;
+        }
+        let dims = model.locate(&trial, &mut work);
+        let cost = objective.score(&work, dims);
+        let allowance = 1600 * (budget - k) / budget;
+        if cost <= current || cost - current <= rng.index(allowance + 1) as i64 {
+            std::mem::swap(&mut field, &mut trial);
+            current = cost;
+            if cost < best {
+                best = cost;
+                poses.copy_from_slice(&work);
+                size = dims;
+            }
+        }
+    }
+    Some(Proposal {
+        poses,
+        size,
+        score: best,
+    })
+}

@@ -12,6 +12,34 @@ pub(super) struct Shape {
     pub power: Option<(i32, i32)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Slot {
+    pub width: i32,
+    pub pad: i32,
+}
+
+/// A pipe turn needs a landing. On a dry bank only columns too tall
+/// for power from their ends need a pocket for a pole on the side.
+pub(super) fn slot(c: &Cell, s: Shape) -> Slot {
+    let b = &c.a.plan.branches[0];
+    // A bank with a coupled dry neighbour already has a belt
+    // approach. Reserve extra pipe turns only for a pipe-only bank.
+    let skirt = if c.pins.is_empty() && b.item_inputs.is_empty() && b.item_outputs.is_empty() {
+        let feeds = (b.fluid_inputs.len() + b.fluid_outputs.len()) as i32;
+        (feeds * 2 - 2 - s.gap).max(0)
+    } else {
+        0
+    };
+    let gap = match s.power {
+        Some((width, height)) if c.size.1 >= height => width,
+        _ => s.gap,
+    };
+    Slot {
+        width: c.size.0 + gap + skirt + c.margin,
+        pad: skirt / 2 + c.margin,
+    }
+}
+
 pub(super) fn plan(g: &Graph, s: Shape) -> (Vec<Pose>, Point) {
     place(g, s, 0, feedback::Scope::Common)
 }
@@ -23,29 +51,8 @@ pub(super) fn place(
     feedback: feedback::Scope,
 ) -> (Vec<Pose>, Point) {
     let n = g.cells.len();
-    let skirt = |i: usize| {
-        let b = &g.cells[i].a.plan.branches[0];
-        if b.item_inputs.is_empty() && b.item_outputs.is_empty() {
-            let feeds = (b.fluid_inputs.len() + b.fluid_outputs.len()) as i32;
-            // Each independent pipe opening on a wet face needs a
-            // turn and a landing. Two outer taps can share the turn.
-            (feeds * 2 - 2 - s.gap).max(0)
-        } else {
-            0
-        }
-    };
-    let w = |i: usize| {
-        let gap = s.power.map_or(s.gap, |(width, height)| {
-            // A short column can rely on power from its ends. Leave a
-            // pole-sized pocket beside taller banks.
-            if g.cells[i].size.1 >= height {
-                width
-            } else {
-                s.gap
-            }
-        });
-        g.cells[i].size.0 + gap + skirt(i) + g.cells[i].margin
-    };
+    let sizes: Vec<_> = g.cells.iter().map(|c| slot(c, s)).collect();
+    let w = |i: usize| sizes[i].width;
     let h = |i: usize| g.cells[i].size.1;
     let mut order: Vec<_> = (0..n).collect();
     order.sort_by_key(|&i| (-h(i), !g.cells[i].wet, i));
@@ -106,15 +113,7 @@ pub(super) fn place(
     // The shortest item-only placement can leave a large fluid
     // manifold outside pipeline range. Treat each fluid as a shared net.
     if fluid_weight > 0 {
-        let mut pipes = BTreeMap::new();
-        for (i, c) in g.cells.iter().enumerate() {
-            for b in &c.a.plan.branches {
-                for (f, _) in b.fluid_inputs.iter().chain(&b.fluid_outputs) {
-                    pipes.entry(f).or_insert_with(BTreeSet::new).insert(i);
-                }
-            }
-        }
-        for sets in pipes.values() {
+        for sets in &g.fluid_groups() {
             for &i in sets {
                 for &j in sets {
                     if i != j {
@@ -190,7 +189,7 @@ pub(super) fn place(
         let flip = row % 2 == 0;
         let pad = (max_w - widths[row]) * (x[row] - s.border) / widths[row].max(1);
         xy[id] = Pose {
-            x: x[row] + pad + skirt(id) / 2 + g.cells[id].margin,
+            x: x[row] + pad + sizes[id].pad,
             y: faces[row] - if flip { h(id) } else { 0 },
             flip,
             // A half-turn preserves the side of an off-centre machine chute.
