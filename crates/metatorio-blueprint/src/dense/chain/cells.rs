@@ -580,12 +580,21 @@ pub(super) fn search(
     bound: &std::cell::Cell<i64>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) -> bool {
-    if data.plan.branches.len() < 2 && !(data.plan.branches.first().is_some_and(|b|b.is_direct_drop&&b.item_outputs.len()>1))
-        || data
-            .plan
-            .branches
-            .iter()
-            .any(|b| b.is_spoil_buffer || (b.is_direct_drop && parts.options.belt_stack_size<=1))
+    let plan = &data.plan;
+    let multi = |b: &BranchSpec| b.is_direct_drop && b.item_outputs.len() > 1;
+    // A single discharge already has a direct collector search. On
+    // plain belts, add the multistage alternative for a bank of machines
+    // or a discharge split across several belts. Keep returns metered.
+    let plain =
+        parts.options.belt_stack_size <= 1 && plan.branches.iter().any(|b| b.is_direct_drop);
+    if plan.branches.len() < 2 && !plan.branches.first().is_some_and(multi)
+        || plain && (plan.branches.len() < 2
+            || !plan.item_cycles().is_empty()
+            || !plan.branches.iter().any(|b| {
+                multi(b) && (b.machine_count > 1 ||
+                    sorting::partition(b, parts, 1., b.machine_count).is_ok_and(|(_, n)| n > 1))
+            }))
+        || plan.branches.iter().any(|b| b.is_spoil_buffer)
         // The last hand on an ageing stream needs a dedicated stock
         // sensor. Keep the metered layout until both the tap and tail
         // can be carried through the cell transforms.

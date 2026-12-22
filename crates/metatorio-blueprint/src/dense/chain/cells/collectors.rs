@@ -12,7 +12,17 @@ const SEAM: i32 = 8;
 
 impl Cell {
     pub(super) fn high_fanout(&self) -> bool {
-        self.pins.len() >= 11 && self.a.plan.branches[0].is_direct_drop
+        self.a.plan.branches[0].is_direct_drop && self.pins.len() >= 11
+    }
+
+    fn primary(&self, mode: Partition) -> bool {
+        match mode {
+            Partition::Pins => self.high_fanout(),
+            Partition::Products => {
+                let b = &self.a.plan.branches[0];
+                b.is_direct_drop && b.item_outputs.len() >= 4
+            }
+        }
     }
 }
 const FLUID_WEIGHT: i32 = 184;
@@ -116,8 +126,19 @@ fn standby(g: &mut Graph, data: &Extracted, per_source: bool) {
     }
 }
 
+/// A local group of narrow sorters can share the production shelves.
+/// Once a single operation exposes many products, compare this with a
+/// dedicated pair of shelves for the sorters. Counting pins alone misses
+/// smaller parallel sorters and counts grouped low-fanout returns twice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Partition {
+    Pins,
+    Products,
+}
+
 #[derive(Clone, Copy)]
 struct Field {
+    partition: Partition,
     collectors: arrange::Shape,
     production: arrange::Shape,
     columns: usize,
@@ -139,7 +160,7 @@ impl Field {
         } = self;
         let (banks, factory): (Vec<_>, Vec<_>) = (0..g.cells.len()).partition(|&i| {
             let c = &g.cells[i];
-            c.high_fanout()
+            c.primary(self.partition)
         });
         let scope = self.routing.junctions.feedback;
         let gravity = FLUID_WEIGHT + i32::from(self.routing.pipes_first);
@@ -179,7 +200,7 @@ impl Field {
             let mut affinity = vec![[0; 2]; g.cells.len()];
             for net in &g.nets {
                 for &i in &net.sources {
-                    if g.cells[i].high_fanout() {
+                    if g.cells[i].primary(self.partition) {
                         let side = usize::from(poses[i].y * 2 >= height);
                         for &consumer in &net.sinks {
                             affinity[consumer][side] += 1;
@@ -329,8 +350,8 @@ fn folded(mut f: Field, fan: usize, ordinary: usize, wet: bool, paired: bool) ->
 /// Start from the number of independent high-fanout cuts. A pair of
 /// facing rows shares one working aisle. Repeated fields reserve a
 /// larger centre for pipework and keep their inlets on the outside.
-fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
-    let fan = g.cells.iter().filter(|c| c.high_fanout()).count();
+fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool, partition: Partition) -> Vec<Field> {
+    let fan = g.cells.iter().filter(|c| c.primary(partition)).count();
     let ordinary = g.cells.len() - fan;
     let bulk = ordinary == 0;
     let narrow = !closed && !bulk && fan <= 16;
@@ -344,6 +365,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool) -> Vec<Field> {
     let paired = repeat && fast;
     let wet = g.cells.iter().any(|c| c.wet);
     let mut f = Field {
+        partition,
         collectors: shape(rows, 4, 19, 10),
         production: shape(floor_rows, 3, 14, 10),
         columns,
@@ -652,58 +674,147 @@ fn prepare(
         }))
     .then(|| banks.clone());
     let raw = Graph::build(data, parts, banks, compact)?;
+    if parts.options.belt_stack_size <= 1 {
+        return open_banks(&raw, base, parts, visit);
+    }
     prepare_fields(data, parts, visit, base, raw, repeated, closed, fast, false)?;
     if let Some(short) = short {
         let raw = Graph::build(data, parts, short, Discharge::Short)?;
-        let Some(field) = fields(&raw, closed, repeated, fast).into_iter().next() else {
-            return Ok(());
+        open_banks(&raw, base, parts, visit)?;
+    }
+    Ok(())
+}
+
+/// Try an independent feed on the opposite edge of the filters. A
+/// single-layer belt uses the actual drop positions. A stacked belt
+/// must still be loaded by a qualifying hand or inventory.
+fn open_banks(
+    raw: &Graph,
+    base: &FactoryPlan,
+    parts: &Parts<'_>,
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
+) -> Result<()> {
+    // When there are enough ordinary cells to interleave with every
+    // sorter, keep the existing mixed arrangement in contention.
+    let fan = raw
+        .cells
+        .iter()
+        .filter(|c| c.primary(Partition::Products))
+        .count();
+    let changed = raw
+        .cells
+        .iter()
+        .any(|c| c.high_fanout() != c.primary(Partition::Products));
+    let modes: &[Partition] = if changed && fan * 2 <= raw.cells.len() {
+        &[Partition::Pins, Partition::Products]
+    } else {
+        &[Partition::Products]
+    };
+    for &partition in modes {
+        let Some(field) = fields(raw, false, false, false, partition)
+            .into_iter()
+            .next()
+        else {
+            continue;
         };
-        // Front-fed banks need a pole-width approach on each side of
-        // the aisle. A separate back feed frees that space and allows
-        // lateral outlets. Keep failures local to each proposed bank.
-        use bundle::Access;
-        let mut pooled = false;
-        for access in [Access::Front, Access::Rear, Access::Separate] {
-            if access == Access::Separate && !pooled {
-                break;
-            }
-            let mut f = field;
-            if access == Access::Front {
-                f.collectors.aisle += 2 * parts.options.pole_size().0;
-            }
-            let graph = match bundle::group(&raw, base, parts, f.columns, f.packing, access) {
-                Ok(g) => Rc::new(g),
-                Err(e) => {
+        open_field(raw, base, parts, visit, field)?;
+    }
+    Ok(())
+}
+
+fn open_field(
+    raw: &Graph,
+    base: &FactoryPlan,
+    parts: &Parts<'_>,
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
+    field: Field,
+) -> Result<()> {
+    use bundle::Access;
+    let mut pooled = false;
+    for access in [
+        Access::Front,
+        Access::Rear,
+        Access::Separate,
+        Access::Facing,
+    ] {
+        if access == Access::Separate && !pooled {
+            continue;
+        }
+        if access == Access::Facing
+            && !raw.cells.windows(2).any(|w| {
+                w[0].sources == w[1].sources
+                    && w[0].a.plan.branches[0].beacon.is_none()
+                    && w[0].primary(field.partition)
+            })
+        {
+            continue;
+        }
+        let mut f = field;
+        let extra = 2 * parts.options.pole_size().0;
+        if access == Access::Front {
+            f.collectors.aisle += extra;
+        }
+        let graph = match bundle::group(raw, base, parts, f.columns, f.packing, access) {
+            Ok(g) => Rc::new(g),
+            Err(e) => {
+                if access != Access::Facing {
                     visit(Err(e));
-                    continue;
                 }
-            };
-            pooled |= bundle::pooled(&graph);
-            let place = |field: Field| {
-                let (poses, size) = field.place(&graph);
-                Trial {
-                    graph: Rc::clone(&graph),
-                    field,
-                    poses,
-                    size,
-                    repeated,
-                }
-            };
-            visit(Ok(place(f)));
-            // A narrow bank can run out of turns at the two ends of
-            // the aisle. Reuse the same sockets with the clearance of
-            // a front feed. Extra routing room may disappear entirely
-            // when unused strips are removed after routing.
-            if access == Access::Rear
-                && f.packing == bundle::Packing::Narrow
-                && graph
-                    .cells
-                    .iter()
-                    .any(|c| c.pins.iter().any(|p| !p.out && p.face == South))
-            {
-                f.collectors.aisle += 2 * parts.options.pole_size().0;
-                visit(Ok(place(f)));
+                continue;
             }
+        };
+        if f.collectors.rows > graph.cells.len() {
+            continue;
+        }
+        pooled |= bundle::pooled(&graph);
+        let place = |field: Field| {
+            let (poses, size) = field.place(&graph);
+            Trial {
+                graph: Rc::clone(&graph),
+                field,
+                poses,
+                size,
+                repeated: false,
+            }
+        };
+        let primary = place(f);
+        let rear = graph
+            .cells
+            .iter()
+            .any(|c| c.pins.iter().any(|p| !p.out && p.face == South));
+        // Select the production shelf count against the *complete*
+        // rectangle. One more shelf can be free beside a tall bank,
+        // or stretch the entire factory to fit a few very deep cells.
+        let mut fitted = Vec::new();
+        if rear && !graph.cells.iter().any(|c| c.wet) {
+            let n = graph
+                .cells
+                .iter()
+                .filter(|c| !c.primary(field.partition))
+                .count();
+            // Facing shelves share one aisle. A single shelf only
+            // makes sense for a solitary production cell.
+            fitted.extend(
+                (n.clamp(1, 2)..=n.min(f.production.rows + 2))
+                    .filter(|&rows| rows != f.production.rows)
+                    .map(|rows| {
+                        let mut q = f;
+                        q.production.rows = rows;
+                        place(q)
+                    })
+                    .filter(|t| t.area() < primary.area() || n < f.production.rows),
+            );
+            fitted.sort_by_key(Trial::area);
+        }
+        visit(Ok(primary));
+        for t in fitted.into_iter().take(2) {
+            visit(Ok(t));
+        }
+        // Reuse the same sockets with a pole-width approach on both
+        // sides. Empty strips can disappear after routing.
+        if access == Access::Rear && f.packing == bundle::Packing::Narrow && rear {
+            f.collectors.aisle += extra;
+            visit(Ok(place(f)));
         }
     }
     Ok(())
@@ -728,7 +839,7 @@ fn prepare_fields(
         standby(&mut raw, data, separate);
     }
     let mut groups: Vec<(usize, bundle::Packing, Rc<Graph>)> = vec![];
-    for mut f in fields(&raw, closed, repeated, fast) {
+    for mut f in fields(&raw, closed, repeated, fast, Partition::Pins) {
         // Different aisle widths and approaches often share the exact
         // same grouping. Keep one copy until the last board is routed.
         let graph = if let Some((_, _, g)) = groups
@@ -914,6 +1025,8 @@ mod tests {
         let (mut g, _) = super::super::tests::sample(3);
         let mut collector = g.cells[0].clone();
         collector.a.plan.branches[0].is_direct_drop = true;
+        collector.a.plan.branches[0].item_outputs =
+            (1..=11).map(|i| (format!("product-{i}"), 1.)).collect();
         collector.pins.resize(12, collector.pins[1]);
         let dry = g.cells[1].clone();
         let mut wet = dry.clone();
@@ -929,7 +1042,7 @@ mod tests {
         g.reindex(&BTreeSet::new());
         let field = Field {
             production: shape(2, 4, 14, 8),
-            ..fields(&g, true, false, false)
+            ..fields(&g, true, false, false, Partition::Pins)
                 .into_iter()
                 .find(|f| f.side_rows)
                 .unwrap()

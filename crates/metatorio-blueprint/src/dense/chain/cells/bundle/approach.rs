@@ -8,6 +8,7 @@ pub(in super::super) enum Access {
     Front,
     Rear,
     Separate,
+    Facing,
 }
 
 /// A return loop, a lane pair, or an intermediary cannot be reversed
@@ -115,4 +116,72 @@ pub(super) fn outlets(
         next = Some(x + step);
     }
     Ok(exits)
+}
+
+/// One mixed belt can replace two only when every output, including
+/// its flow partition, is identical. Keep both input pins and the two
+/// original branch indices for the rate and beacon audits.
+fn face_pair(a: &Cell, b: &Cell, base: &FactoryPlan, parts: &Parts<'_>) -> Option<Cell> {
+    if a.sources.len() != 1
+        || a.sources != b.sources
+        || !a
+            .pins
+            .iter()
+            .map(|p| (p.net, p.out))
+            .eq(b.pins.iter().map(|p| (p.net, p.out)))
+    {
+        return None;
+    }
+    let mut group = empty_assembly(base);
+    let mut links = Links::default();
+    let (step, h) = sorting::through::paired(
+        &mut group,
+        &mut links,
+        parts,
+        [&a.a.plan.branches[0], &b.a.plan.branches[0]],
+    )
+    .ok()?;
+    let mut pins = Vec::with_capacity(a.pins.len() + 1);
+    for (&p, &q) in a.pins.iter().zip(&b.pins) {
+        if p.out {
+            pins.push(Pin {
+                offset: step,
+                rate: p.rate + q.rate,
+                ..p
+            });
+        } else {
+            pins.push(Pin { offset: 0, ..p });
+            pins.push(Pin {
+                offset: 2 * step,
+                branch: 1,
+                ..q
+            });
+        }
+    }
+    Some(Cell {
+        a: group,
+        wires: links.wires,
+        pins,
+        origin: (0, 0),
+        size: (step * 2 + 1, h),
+        sources: vec![a.sources[0], b.sources[0]],
+        wet: false,
+        margin: 0,
+    })
+}
+
+pub(super) fn facing(mut rows: &[Cell], base: &FactoryPlan, parts: &Parts<'_>) -> Vec<Cell> {
+    let mut out = vec![];
+    while let Some((a, rest)) = rows.split_first() {
+        if let Some((b, tail)) = rest.split_first()
+            && let Some(pair) = face_pair(a, b, base, parts)
+        {
+            out.push(pair);
+            rows = tail;
+        } else {
+            out.push(a.clone());
+            rows = rest;
+        }
+    }
+    out
 }

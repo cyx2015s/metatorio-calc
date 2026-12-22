@@ -94,7 +94,7 @@ pub(super) fn partition(
         parts,
         fraction,
         minimum,
-        sorter,
+        sorter.as_ref(),
         (36 / pitch).max(1) as usize,
     )
 }
@@ -104,7 +104,7 @@ fn capacity(
     parts: &Parts<'_>,
     fraction: f64,
     minimum: usize,
-    sorter: Option<Sorter<'_>>,
+    sorter: Option<&Sorter<'_>>,
     rows: usize,
 ) -> Result<(usize, usize)> {
     let (key, input) = match b.item_inputs.as_slice() {
@@ -120,7 +120,7 @@ fn capacity(
     // Keep the reserve already allocated for random product yields
     // while splitting the solved work, even for fully stacked inputs.
     let mut n = minimum.max((b.machine_count as f64 * fraction - EPS).ceil() as usize);
-    if let Some(s) = &sorter {
+    if let Some(s) = sorter {
         let cap = parts.ports.stacked_arm_rate(
             s.arm,
             o.tech_bonuses,
@@ -147,7 +147,7 @@ fn capacity(
     // The straight arm fills the far lane. The other two arms feed
     // the near lane via side loads. Cost the busier side at its actual
     // share, not half of the recipe's total production.
-    let peak = sorter.as_ref().map_or(out, peak_lane);
+    let peak = sorter.map_or(out, peak_lane);
     let pieces = n
         .div_ceil(rows)
         .max(((peak * fraction - EPS) / (0.49 * parts.speed)).ceil() as usize);

@@ -26,6 +26,7 @@ pub(super) fn group(
     // the local lateral exit so the outer lane needn't turn back into
     // the factory. The router still decides how it reaches its sink.
     let mut flank = West;
+    let mut shared = false;
     let mut cells = vec![];
     let mut i = 0;
     while i < g.cells.len() {
@@ -35,7 +36,9 @@ pub(super) fn group(
             i += 1;
             continue;
         }
-        if access != Access::Separate || !approach::independent(c, &g.nets) {
+        if !matches!(access, Access::Separate | Access::Facing)
+            || !approach::independent(c, &g.nets)
+        {
             let mut rate = 0.;
             let span = g.cells[i..]
                 .iter()
@@ -78,6 +81,14 @@ pub(super) fn group(
         if outside.is_some() {
             flank = flank.opposite();
         }
+        let joined;
+        let rows = if access == Access::Facing && outside.is_some() {
+            joined = approach::facing(rows, base, parts);
+            shared |= joined.len() < rows.len();
+            &joined[..]
+        } else {
+            rows
+        };
         cells.push(collect(
             rows,
             &g.nets,
@@ -87,6 +98,9 @@ pub(super) fn group(
             outside,
         )?);
         i += n;
+    }
+    if access == Access::Facing && !shared {
+        return Err("没有可以共带的相向列".into());
     }
     let mut graph = Graph {
         cells,
@@ -240,6 +254,17 @@ fn collect(
     flank: Option<Direction>,
 ) -> Result<Cell> {
     let spec = &parts.options.effective_belt_spec();
+    // One physical discharge may collect a pair of source columns.
+    // The interval endpoints below count discharges, not plan rows.
+    let mut first = 0;
+    let offsets = rows
+        .iter()
+        .map(|c| {
+            let start = first;
+            first += c.sources.len();
+            start
+        })
+        .collect::<Vec<_>>();
     let mut arcs = BTreeMap::new();
     for (i, c) in rows.iter().enumerate() {
         for pin in c.pins.iter().filter(|p| p.out) {
@@ -326,7 +351,7 @@ fn collect(
                 North
             };
             pins.push(Pin {
-                branch: i,
+                branch: offsets[i] + inlet.branch,
                 face,
                 offset: u,
                 ..inlet
@@ -388,7 +413,8 @@ fn collect(
             let Some(key) = *item else {
                 continue;
             };
-            let (branch, _, rate) = arcs[&key];
+            let (owner, _, rate) = arcs[&key];
+            let branch = offsets[owner];
             if rate > parts.speed * 0.5 + EPS {
                 return Err("分类支路超出单侧带速".into());
             }

@@ -2321,14 +2321,10 @@ pub(super) fn search(
     // Preserve the fine-grained search on smaller factories. Its pruning
     // decisions use the incumbent, so injecting a loose upper bound early
     // could suppress an existing, tighter solution.
-    // With no independent placements requested, try the fixed-bank
-    // sorter first. A closed plan with no strip route can still use
-    // its local collection field as a feasibility fallback.
-    if search.structured
-        && search.placement_trials == 0
-        && parts.options.belt_stack_size > 1
-        && data.plan.branches.iter().any(|b| b.is_direct_drop)
-    {
+    // A zero placement budget asks for the structured sorter on any
+    // belt tier. Allow the field router only as a feasibility fallback.
+    let has_drop = data.plan.branches.iter().any(|b| b.is_direct_drop);
+    if search.structured && search.placement_trials == 0 && has_drop {
         let before = search.bound.get();
         strips(&data, parts, minimum, search.bound, consider);
         if search.bound.get() == before && before == super::MAX_AREA {
@@ -2337,7 +2333,14 @@ pub(super) fn search(
         return;
     }
     let large = minimum > super::MAX_FLOOR_MACHINES;
-    if large && search.structured && cells::search(&data, parts, minimum, search.bound, consider) {
+    // Keep the existing strip solution in the competition for newly
+    // admitted single-layer lines. Their free candidate runs afterwards.
+    let plain_drop = parts.options.belt_stack_size <= 1 && has_drop;
+    if large
+        && !plain_drop
+        && search.structured
+        && cells::search(&data, parts, minimum, search.bound, consider)
+    {
         return;
     }
     let Search {
@@ -2360,11 +2363,12 @@ pub(super) fn search(
         return;
     }
     strips(&data, parts, minimum, bound, consider);
-    if !large
-        && data.plan.branches.iter().any(|b| {
-            b.beacon.is_some()
-                || b.is_direct_drop && b.item_outputs.len() > 1 && parts.options.belt_stack_size > 1
-        })
+    if (!large || plain_drop)
+        && data
+            .plan
+            .branches
+            .iter()
+            .any(|b| b.beacon.is_some() || b.is_direct_drop && b.item_outputs.len() > 1)
     {
         cells::search(&data, parts, minimum, bound, consider);
     }

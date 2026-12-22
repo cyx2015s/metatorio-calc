@@ -442,11 +442,13 @@ pub fn build_with_budget(
         let mut guide = None;
         let comparing_faces = std::cell::Cell::new(false);
         let mut ordinary = None;
-        // One batched bank can be replaced by both a rear-fed and a
-        // separately sorted variant. Their routed area can rank in the
-        // opposite order after sliding. Bound the extra memory to the
-        // two displaced leaders, without changing routing cutoffs.
+        // Sliding removes the empty part of a routing aisle. Keep the
+        // displaced leaders and two close alternatives for open sorting
+        // banks so a late, slightly wider board can still win. Only a
+        // verified leader may tighten the routing bound.
         let mut displaced = [None, None];
+        let mut alternates = Vec::<Candidate>::new();
+        const ALTERNATES: usize = 2;
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,
@@ -477,9 +479,24 @@ pub fn build_with_budget(
                     return;
                 }
             }
-            if best
+            let behind = best
                 .as_ref()
-                .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score())
+                .is_some_and(|(b, _)| c.layout.compact_score() >= b.layout.compact_score());
+            let sorter = c
+                .plan
+                .branches
+                .iter()
+                .any(|b| b.is_direct_drop && b.item_outputs.len() >= 4);
+            if behind
+                && (outside
+                    || !sorter
+                    || feedback
+                    || !c.layout.branch_layouts.iter().any(|b| b.used_free_routing)
+                    || alternates.len() == ALTERNATES
+                        && alternates
+                            .last()
+                            .is_some_and(|q| q.layout.compact_score() <= c.layout.compact_score())
+                    || !c.plan.item_cycles().is_empty())
             {
                 return;
             }
@@ -511,16 +528,17 @@ pub fn build_with_budget(
                 return;
             }
 
+            if behind {
+                alternates.push(c);
+                alternates.sort_by_key(|q| q.layout.compact_score());
+                alternates.truncate(ALTERNATES);
+                return;
+            }
             bound.set(bound.get().min(c.layout.area()));
             if !outside {
                 if comparing_faces.replace(false) {
                     ordinary = best.take().map(|(c, _)| c);
-                } else if c
-                    .plan
-                    .branches
-                    .iter()
-                    .any(|b| b.is_direct_drop && b.item_outputs.len() >= 4)
-                {
+                } else if sorter {
                     displaced.rotate_right(1);
                     displaced[0] = best.take().map(|(c, _)| c);
                 }
@@ -666,6 +684,7 @@ pub fn build_with_budget(
             .into_iter()
             .chain(ordinary.as_ref())
             .chain(displaced.iter().flatten())
+            .chain(&alternates)
             .chain(guide.as_ref())
         {
             if let Some((q, v)) = slide::compact(c, &clean, store, ports) {

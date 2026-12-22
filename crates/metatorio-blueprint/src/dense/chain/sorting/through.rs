@@ -137,6 +137,140 @@ impl Spacing {
     }
 }
 
+/// The same receiver and chute geometry serves a whole sorting factory
+/// or two columns inside one multi-process cell.
+struct Face<'a> {
+    part: &'a BranchSpec,
+    pickup: (&'a str, i32),
+    sorter: Option<Sorter<'a>>,
+}
+
+impl<'a> Face<'a> {
+    fn new(part: &'a BranchSpec, parts: &Parts<'a>) -> Result<Self> {
+        let (input, rate) = &part.item_inputs[0];
+        let pickup = towers::arms(parts, false, input, *rate / part.machine_count as f64)
+            .filter(|(_, c)| *c <= part.footprint.1)
+            .ok_or("进料机械臂不足")?;
+        let sorter = Sorter::hopper(part, parts.ports, parts.options);
+        if parts.options.belt_stack_size > 1 && sorter.is_none() {
+            return Err("缺少满手出料能力".into());
+        }
+        Ok(Self {
+            part,
+            pickup,
+            sorter,
+        })
+    }
+
+    fn place(
+        &self,
+        a: &mut Assembly,
+        links: &mut Links,
+        parts: &Parts<'_>,
+        spacing: &Spacing,
+        x: i32,
+        range: (i32, i32),
+        dir: Direction,
+    ) -> Result<()> {
+        let part = self.part;
+        let (w, h) = part.footprint;
+        let (arm, count) = self.pickup;
+        let (top, bottom) = range;
+        let east = dir == East;
+        let (dx, dy) = parts
+            .ports
+            .direct_drop_tile(&part.machine, (w as f64 / 2., h as f64 / 2.), dir)
+            .filter(|&(dx, dy)| dx == if east { w } else { -1 } && (0..h).contains(&dy))
+            .ok_or("机器出口不在相邻格")?;
+        for (j, &offset) in spacing.y.iter().enumerate() {
+            let y = top + offset;
+            machine(a, part, parts, x, y, dir)?;
+            let producer = a.grid.entities.last_mut().ok_or("未放置直排机器")?;
+            let id = producer.entity_number;
+            if self.sorter.is_some() {
+                producer.control_behavior = Some(json!({"read_contents":true}));
+            }
+            let other = dir.opposite();
+            let pickup_x = if east { x - 1 } else { x + w };
+            for k in 0..count {
+                a.grid
+                    .place_rect(
+                        arm,
+                        pickup_x,
+                        y + spacing.pickup[j] + k,
+                        1,
+                        1,
+                        Some(other),
+                        |_| {},
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(s) = &self.sorter {
+                let hand_x = x + dx;
+                let hand_y = y + dy;
+                controlled_hand(
+                    a,
+                    links,
+                    s,
+                    0,
+                    id,
+                    (hand_x, hand_y, other),
+                    (hand_x, hand_y + if dy == 0 { 1 } else { -1 }),
+                )?;
+            }
+        }
+        record(a, part, x, top, bottom);
+        a.report
+            .branch_layouts
+            .last_mut()
+            .unwrap()
+            .used_free_routing = true;
+        Ok(())
+    }
+}
+
+/// Two rear approaches. Only the centre belt and its downstream filters
+/// are shared. The caller checks the channel of every single product.
+pub(in crate::dense::chain) fn paired(
+    a: &mut Assembly,
+    links: &mut Links,
+    parts: &Parts<'_>,
+    [first, second]: [&BranchSpec; 2],
+) -> Result<(i32, i32)> {
+    let (w, h) = first.footprint;
+    let hand = parts.options.belt_stack_size > 1;
+    let pitch = if hand { h.max(2) } else { h };
+    let step = w + 2 + i32::from(hand);
+    let n = first.machine_count;
+    if n == 0 || !opposite_lanes(first, parts) {
+        return Err("混带需要两个独立的落点".into());
+    }
+    let spacing = Spacing::plan(parts.options, n, pitch, 0, false).ok_or("供电空间不足")?;
+    let bottom = spacing.y[n - 1] + pitch - 1;
+    for (p, x, dir) in [(first, 2, East), (second, step + 1 + i32::from(hand), West)] {
+        if p.machine != first.machine
+            || p.footprint != first.footprint
+            || p.machine_count != n
+            || !eligible(p, parts)
+        {
+            return Err("无法共用直排带".into());
+        }
+        let face = Face::new(p, parts)?;
+        // A buffered three-hand bank cannot trivially be replaced with
+        // one hand. Check the installed count and the lane load again.
+        let (need, columns) = capacity(p, parts, 1., n, face.sorter.as_ref(), usize::MAX)?;
+        if need > n || columns != 1 {
+            return Err("直排单侧吞吐量不足".into());
+        }
+        face.place(a, links, parts, &spacing, x, (0, bottom), dir)?;
+    }
+    let spec = parts.options.effective_belt_spec();
+    run(&mut a.grid, &spec, (0, 0), bottom, South)?;
+    run(&mut a.grid, &spec, (2 * step, 0), bottom, South)?;
+    run(&mut a.grid, &spec, (step, 0), bottom, North)?;
+    Ok((step, bottom + 1))
+}
+
 fn emit(
     base: &FactoryPlan,
     b: &BranchSpec,
@@ -196,14 +330,8 @@ fn emit(
     let pitch = if hand { h.max(2) } else { h };
     let part = crate::extract::scaled_branch(b, 1. / cols as f64, rows);
     let (input, rate) = &part.item_inputs[0];
-    let (arm, count) = towers::arms(parts, false, input, *rate / rows as f64)
-        .filter(|(_, c)| *c <= h)
-        .ok_or("进料机械臂不足")?;
-    let sorter = Sorter::hopper(&part, parts.ports, parts.options);
-    if hand && sorter.is_none() {
-        return Err("缺少满手出料能力".into());
-    }
-    let spacing = Spacing::plan(parts.options, rows, pitch, h - count, pockets)
+    let face = Face::new(&part, parts)?;
+    let spacing = Spacing::plan(parts.options, rows, pitch, h - face.pickup.1, pockets)
         .ok_or("进料面无法留出电杆口袋")?;
     let feed_height = match feeds[0].len() {
         1 => 0,
@@ -229,55 +357,7 @@ fn emit(
     let mut links = Links::default();
     classify(&mut a, &s, head, &outlets, width, phase)?;
     for (x, dir) in faces {
-        let east = dir == East;
-        let (dx, dy) = parts
-            .ports
-            .direct_drop_tile(&part.machine, (w as f64 / 2., h as f64 / 2.), dir)
-            .filter(|&(dx, dy)| dx == if east { w } else { -1 } && (0..h).contains(&dy))
-            .ok_or("机器出口不在相邻格")?;
-        for (j, &offset) in spacing.y.iter().enumerate() {
-            let y = top + offset;
-            machine(&mut a, &part, parts, x, y, dir)?;
-            let producer = a.grid.entities.last_mut().ok_or("未放置直排机器")?;
-            let id = producer.entity_number;
-            if hand {
-                producer.control_behavior = Some(json!({"read_contents":true}));
-            }
-            let other = dir.opposite();
-            let pickup_x = if east { x - 1 } else { x + w };
-            for k in 0..count {
-                a.grid
-                    .place_rect(
-                        arm,
-                        pickup_x,
-                        y + spacing.pickup[j] + k,
-                        1,
-                        1,
-                        Some(other),
-                        |_| {},
-                    )
-                    .map_err(|e| e.to_string())?;
-            }
-            if let Some(s) = &sorter {
-                let hand_x = x + dx;
-                let hand_y = y + dy;
-                controlled_hand(
-                    &mut a,
-                    &mut links,
-                    s,
-                    0,
-                    id,
-                    (hand_x, hand_y, other),
-                    (hand_x, hand_y + if dy == 0 { 1 } else { -1 }),
-                )?;
-            }
-        }
-        record(&mut a, &part, x, top, bottom);
-        a.report
-            .branch_layouts
-            .last_mut()
-            .unwrap()
-            .used_free_routing = true;
+        face.place(&mut a, &mut links, parts, &spacing, x, (top, bottom), dir)?;
     }
     for p in &outlets {
         run(&mut a.grid, &s, (p.x, top), bottom, North)?;
@@ -309,6 +389,24 @@ fn opposite_lanes(b: &BranchSpec, parts: &Parts<'_>) -> bool {
     matches!((lane(East), lane(West)), (Some(a), Some(b)) if a != b)
 }
 
+fn eligible(b: &BranchSpec, parts: &Parts<'_>) -> bool {
+    b.is_direct_drop
+        && b.item_inputs.len() == 1
+        && (2..=100).contains(&b.item_outputs.len())
+        && b.beacon.is_none()
+        && b.catalyst_items.is_empty()
+        && b.furnace_modes.is_empty()
+        && b.fluid_inputs.is_empty()
+        && b.fluid_outputs.is_empty()
+        && !b.is_spoil_buffer
+        && !b
+            .item_inputs
+            .iter()
+            .chain(&b.item_outputs)
+            .any(|(k, _)| parts.ports.spoil_ticks(k).is_some())
+        && !b.item_outputs.iter().any(|(k, _)| k == &b.item_inputs[0].0)
+}
+
 pub(in crate::dense) fn search(
     base: &FactoryPlan,
     parts: &Parts<'_>,
@@ -319,24 +417,7 @@ pub(in crate::dense) fn search(
     let [b] = base.branches.as_slice() else {
         return;
     };
-    if !b.is_direct_drop
-        || b.item_inputs.len() != 1
-        || b.item_outputs.len() < 2
-        || b.beacon.is_some()
-        || !b.catalyst_items.is_empty()
-        || !b.furnace_modes.is_empty()
-        || !b.fluid_inputs.is_empty()
-        || !b.fluid_outputs.is_empty()
-        || b.item_inputs
-            .iter()
-            .chain(&b.item_outputs)
-            .any(|(k, _)| parts.ports.spoil_ticks(k).is_some())
-        || b.item_outputs.len() > 100
-        || b.is_spoil_buffer
-        || b.item_inputs
-            .iter()
-            .any(|(key, _)| b.item_outputs.iter().any(|(k, _)| k == key))
-    {
+    if !eligible(b, parts) {
         return;
     }
 
@@ -353,7 +434,7 @@ pub(in crate::dense) fn search(
         parts,
         1. / ports as f64,
         minimum.div_ceil(ports),
-        hopper,
+        hopper.as_ref(),
         usize::MAX,
     ) else {
         return;

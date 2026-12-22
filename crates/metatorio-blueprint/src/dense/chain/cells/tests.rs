@@ -216,6 +216,89 @@ fn an_inline_meter_follows_the_actual_feed_even_from_the_back() {
 }
 
 #[test]
+fn facing_columns_need_opposite_lanes_and_each_signal_on_the_same_cut() {
+    let (mut g, data) = sample(3);
+    let options = LayoutOptions {
+        belt_tier: crate::layout::BeltTier::Turbo,
+        belt_stack_size: 1,
+        inserter_name: "scoop".into(),
+        ..Default::default()
+    };
+    let mut c = g.cells.remove(0);
+    let b = &mut c.a.plan.branches[0];
+    b.is_direct_drop = true;
+    b.footprint = (5, 3);
+    b.beacon = None;
+    b.machine = "screen".into();
+    let feed = c.pins[0];
+    c.pins = vec![Pin { offset: 0, ..feed }];
+    b.item_outputs.clear();
+    g.nets.truncate(1);
+    g.nets[0].imports = 4.;
+    for k in 1..=4 {
+        let item = format!("dust-{k}");
+        g.nets.push(net(&item, vec![], vec![]));
+        c.pins.push(Pin {
+            out: true,
+            net: k,
+            offset: 7,
+            ..feed
+        });
+        b.item_outputs.push((item, 1.));
+    }
+    g.nets.push(g.nets[4].clone());
+    g.cells = vec![c; 4];
+    g.reindex(&BTreeSet::new());
+    let make = |g: &Graph, offset: f64| {
+        let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+            "inserter":{"scoop":{"pickup_position":[0,-1],"insert_position":[0,1],
+                "rotation_speed":0.04,"extension_speed":0.1,"energy_source":{"type":"electric"}}},
+            "furnace":{"screen":{"vector_to_place_result":[-0.65,offset],
+                "crafting_categories":["screening"],"energy_source":{"type":"electric"}}}
+        }));
+        let parts = Parts {
+            ports: &ports,
+            options: &options,
+            speed: options.effective_belt_spec().items_per_sec,
+        };
+        bundle::group(
+            g,
+            &data.plan,
+            &parts,
+            4,
+            bundle::Packing::Full,
+            bundle::Access::Facing,
+        )
+    };
+    // An eastward drop at x=5.5 offers no proof that the two
+    // orientations load different sides.
+    assert!(make(&g, -3.).is_err());
+    let shared = make(&g, -2.88).unwrap();
+    let [cell] = shared.cells.as_slice() else {
+        panic!("one bank")
+    };
+    assert_eq!(cell.sources, vec![0; 4]);
+    assert_eq!(cell.a.plan.branches.len(), 4);
+    let inputs: Vec<_> = cell
+        .pins
+        .iter()
+        .filter(|p| !p.out)
+        .map(|p| (p.branch, p.rate, p.face))
+        .collect();
+    assert_eq!(inputs, (0..4).map(|i| (i, 1., South)).collect::<Vec<_>>());
+    assert_eq!(
+        cell.pins.iter().filter(|p| p.out && p.rate == 4.).count(),
+        4
+    );
+    // Both columns still make dust-4 but owe it to separate lanes.
+    for i in [0, 2] {
+        g.cells[i].pins[4].net = 5;
+    }
+    g.reindex(&BTreeSet::new());
+    assert!(make(&g, -2.88).is_err());
+}
+
+#[test]
 fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
     let (mut g, data) = sample(3);
     let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));

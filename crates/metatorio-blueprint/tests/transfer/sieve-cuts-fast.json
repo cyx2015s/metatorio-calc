@@ -1,0 +1,28 @@
+{
+  "belt": "fast-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "delta-gravel"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [
+      "delta-sieve",
+      "assembling-machine-3",
+      "electric-furnace"
+    ],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "cut-1", "targets": {"delta-flake": 16, "stone-wall": 1.2}, "planet": "nauvis"},
+      {"id": "cut-2", "targets": {"delta-flake": 18, "stone-wall": 1.5}, "planet": "nauvis"},
+      {"id": "cut-3", "targets": {"delta-flake": 20, "stone-wall": 1.7}, "planet": "nauvis"},
+      {"id": "cut-4", "targets": {"delta-flake": 24, "stone-wall": 1.8}, "planet": "nauvis"},
+      {"id": "cut-5", "targets": {"delta-flake": 26, "stone-wall": 2.3}, "planet": "nauvis"},
+      {"id": "cut-6", "targets": {"delta-flake": 27, "stone-wall": 2.55}, "planet": "nauvis"}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

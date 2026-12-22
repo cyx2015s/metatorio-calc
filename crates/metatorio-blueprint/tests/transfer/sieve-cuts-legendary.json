@@ -1,0 +1,28 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "delta-gravel"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [
+      "delta-sieve",
+      "assembling-machine-3",
+      "electric-furnace"
+    ],
+    "equipment_quality": "legendary",
+    "demands": [
+      {"id": "cut-1", "targets": {"delta-flake": 32, "stone-wall": 2.4}, "planet": "nauvis"},
+      {"id": "cut-2", "targets": {"delta-flake": 36, "stone-wall": 3.0}, "planet": "nauvis"},
+      {"id": "cut-3", "targets": {"delta-flake": 40, "stone-wall": 3.4}, "planet": "nauvis"},
+      {"id": "cut-4", "targets": {"delta-flake": 48, "stone-wall": 3.6}, "planet": "nauvis"},
+      {"id": "cut-5", "targets": {"delta-flake": 52, "stone-wall": 4.6}, "planet": "nauvis"},
+      {"id": "cut-6", "targets": {"delta-flake": 54, "stone-wall": 5.1}, "planet": "nauvis"}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}
