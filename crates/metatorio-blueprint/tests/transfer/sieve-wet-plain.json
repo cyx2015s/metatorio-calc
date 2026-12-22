@@ -1,0 +1,28 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": ["delta-gravel"],
+    "free_fluids": {"water": [15, 15]},
+    "machine_preferences": ["delta-sieve", "chemical-plant"],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "bare-1", "planet": "nauvis", "targets": {"delta-salt": 1}},
+      {"id": "beacon-1", "planet": "nauvis", "targets": {"delta-salt": 1}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "bare-3", "planet": "nauvis", "targets": {"delta-salt": 3}},
+      {"id": "beacon-3", "planet": "nauvis", "targets": {"delta-salt": 3}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "bare-5", "planet": "nauvis", "targets": {"delta-salt": 5}},
+      {"id": "beacon-5", "planet": "nauvis", "targets": {"delta-salt": 5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "bare-7", "planet": "nauvis", "targets": {"delta-salt": 7}},
+      {"id": "beacon-7", "planet": "nauvis", "targets": {"delta-salt": 7}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "bare-9", "planet": "nauvis", "targets": {"delta-salt": 9}},
+      {"id": "beacon-9", "planet": "nauvis", "targets": {"delta-salt": 9}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}},
+      {"id": "bare-11", "planet": "nauvis", "targets": {"delta-salt": 11}},
+      {"id": "beacon-11", "planet": "nauvis", "targets": {"delta-salt": 11}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "single-column-dense"}}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

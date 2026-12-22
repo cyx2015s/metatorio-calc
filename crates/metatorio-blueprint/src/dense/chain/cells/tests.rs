@@ -352,6 +352,46 @@ fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
             bundle::Access::Rear,
         )
     };
+    assert_eq!(bundle::long_run(&g, 2), Some(4));
+    assert_eq!(bundle::long_run(&g, 4), None);
+    let whole = bundle::group(
+        &g,
+        &data.plan,
+        &parts,
+        4,
+        bundle::Packing::Full,
+        bundle::Access::Rear,
+    )
+    .unwrap();
+    let [combined] = whole.cells.as_slice() else {
+        panic!("one collector")
+    };
+    let loads = combined
+        .pins
+        .iter()
+        .filter(|p| p.out)
+        .map(|p| (p.net, p.rate))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        loads,
+        BTreeMap::from([(1, 4.), (2, 4.), (3, 4.), (4, 2.), (5, 2.)])
+    );
+    let mut overloaded = g.clone();
+    for c in &mut overloaded.cells {
+        c.pins[1].rate = parts.speed / 8. + 0.01;
+    }
+    assert!(
+        bundle::group(
+            &overloaded,
+            &data.plan,
+            &parts,
+            4,
+            bundle::Packing::Full,
+            bundle::Access::Rear
+        )
+        .is_err()
+    );
+    assert!(build(&overloaded).is_ok());
     let rear = build(&g).unwrap();
     assert_eq!(rear.cells.len(), 2);
     for (cell, flank) in rear.cells.iter().zip([West, East]) {
@@ -398,6 +438,7 @@ fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
     }
     // A mixed import/production network must keep its front feed.
     g.nets[0].sources.push(1);
+    assert_eq!(bundle::long_run(&g, 2), None);
     let front = build(&g).unwrap();
     assert!(
         front

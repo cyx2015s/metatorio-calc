@@ -63,3 +63,28 @@ goods.ingredients = {
 }
 goods.enabled = true
 data:extend({goods})
+
+-- Test a single-solid feed on a wet branch. The raw material and
+-- the second solid come from different cuts of a multi-product recipe.
+data:extend({
+  clone("fluid", "sulfuric-acid", "delta-brine"),
+  clone("item", "stone-brick", "delta-salt"),
+  {
+    type = "recipe", name = "delta-leach", categories = {"chemistry"},
+    enabled = true, auto_recycle = false, energy_required = 6,
+    ingredients = {
+      {type = "item", name = "delta-flake", amount = 4},
+      {type = "fluid", name = "water", amount = 10}
+    },
+    results = {{type = "fluid", name = "delta-brine", amount = 20}}
+  },
+  {
+    type = "recipe", name = "delta-precipitate", categories = {"chemistry"},
+    enabled = true, auto_recycle = false, energy_required = 2,
+    ingredients = {
+      {type = "item", name = "stone", amount = 1},
+      {type = "fluid", name = "delta-brine", amount = 20}
+    },
+    results = {{type = "item", name = "delta-salt", amount = 1}}
+  }
+})

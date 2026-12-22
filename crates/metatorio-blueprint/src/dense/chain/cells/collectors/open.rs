@@ -35,8 +35,70 @@ pub(super) fn search(
             continue;
         };
         open_field(raw, base, parts, visit, field)?;
+        if partition == Partition::Products
+            && field.collectors.rows == 2
+            && fan < raw.cells.len()
+            && parts.options.search.placement_trials > 0
+        {
+            continuous(raw, base, parts, field, visit);
+        }
     }
     Ok(())
+}
+
+// Avoid a fork in the layout that would require a merge on every
+// output. For a short field try extending the sorter over a complete
+// run of the same source. The collector still allocates one line per
+// net, including separate capacity cuts of the same item.
+fn continuous(
+    raw: &Graph,
+    base: &FactoryPlan,
+    parts: &Parts<'_>,
+    mut f: Field,
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
+) {
+    use bundle::Access;
+    let Some(span) = bundle::long_run(raw, f.columns) else {
+        return;
+    };
+    f.routing.junctions.clearance = 2;
+    f.routing.junctions.straight = true;
+    for access in [Access::Rear, Access::Facing] {
+        let Ok(mut graph) = bundle::group(raw, base, parts, span, f.packing, access) else {
+            continue;
+        };
+        if !graph
+            .cells
+            .iter()
+            .any(|c| c.pins.iter().any(|p| !p.out && p.face == South))
+        {
+            continue;
+        }
+        if graph.cells.iter().any(|c| c.wet) {
+            sharing::inlets(&mut graph, parts);
+            sharing::supported(&mut graph, parts.options);
+        }
+        if graph.cells.len() < f.collectors.rows {
+            continue;
+        }
+        let graph = Rc::new(graph);
+        // Even a wide bank with several distinct output cuts can
+        // face a row of ordinary machines across a single aisle.
+        let place = arrange::place(
+            &graph,
+            f.collectors,
+            FLUID_WEIGHT,
+            f.routing.junctions.feedback,
+        );
+        visit(Ok(placed(&graph, f, place)));
+        let shape = arrange::Shape {
+            rows: f.collectors.rows,
+            ..f.production
+        };
+        if let Some(place) = refine::polish(&graph, shape, parts.options) {
+            visit(Ok(placed(&graph, f, place)));
+        }
+    }
 }
 
 fn open_field(

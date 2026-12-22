@@ -14,6 +14,21 @@ pub(super) enum Packing {
     Balanced,
 }
 
+/// Only a consecutive block with a pure imported feed can expose
+/// the back edge of the entire row. Capacity is checked per output
+/// partition by `collect`, after optional pairing of opposite drops.
+pub(super) fn long_run(g: &Graph, columns: usize) -> Option<usize> {
+    g.cells
+        .chunk_by(|a, b| a.sources == b.sources)
+        .filter(|row| {
+            row.len() > columns
+                && row[0].a.plan.branches[0].item_outputs.len() >= 4
+                && row.iter().all(|c| approach::independent(c, &g.nets))
+        })
+        .map(<[Cell]>::len)
+        .max()
+}
+
 pub(super) fn group(
     g: &Graph,
     base: &FactoryPlan,

@@ -441,14 +441,23 @@ pub fn build_with_budget(
         let bound = std::cell::Cell::new(MAX_AREA);
         let mut guide = None;
         let comparing_faces = std::cell::Cell::new(false);
-        let mut ordinary = None;
-        // Sliding removes the empty part of a routing aisle. Keep the
-        // displaced leaders and three close alternatives for open
-        // sorting banks (plain, shared edge, wider aisle). Only a
-        // verified leader may tighten the routing bound.
-        let mut displaced = [None, None];
-        let mut alternates = Vec::<Candidate>::new();
-        const ALTERNATES: usize = 3;
+        // An open sorter can lose a whole aisle after routing. Compare
+        // its compressed geometry before discarding it. Keep just the
+        // best verified result, without changing the route search bound.
+        let mut tighter: Option<(Candidate, crate::VerificationReport)> = None;
+        let mut compact = |candidate: &Candidate| {
+            if let Some((q, v)) = slide::compact(candidate, &clean, store, ports) {
+                let (w, h) = q.layout.dimensions();
+                if w <= limits.max_width.unwrap_or(u32::MAX)
+                    && h <= limits.max_height.unwrap_or(u32::MAX)
+                    && tighter.as_ref().is_none_or(|(other, _)| {
+                        q.layout.compact_score() < other.layout.compact_score()
+                    })
+                {
+                    tighter = Some((q, v));
+                }
+            }
+        };
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,
@@ -492,10 +501,6 @@ pub fn build_with_budget(
                     || !sorter
                     || feedback
                     || !c.layout.branch_layouts.iter().any(|b| b.used_free_routing)
-                    || alternates.len() == ALTERNATES
-                        && alternates
-                            .last()
-                            .is_some_and(|q| q.layout.compact_score() <= c.layout.compact_score())
                     || !c.plan.item_cycles().is_empty())
             {
                 return;
@@ -529,18 +534,15 @@ pub fn build_with_budget(
             }
 
             if behind {
-                alternates.push(c);
-                alternates.sort_by_key(|q| q.layout.compact_score());
-                alternates.truncate(ALTERNATES);
+                compact(&c);
                 return;
             }
             bound.set(bound.get().min(c.layout.area()));
             if !outside {
-                if comparing_faces.replace(false) {
-                    ordinary = best.take().map(|(c, _)| c);
-                } else if sorter {
-                    displaced.rotate_right(1);
-                    displaced[0] = best.take().map(|(c, _)| c);
+                if (comparing_faces.replace(false) || sorter)
+                    && let Some((old, _)) = &best
+                {
+                    compact(old);
                 }
                 best = Some((c, v));
             } else if dm == 0 {
@@ -677,31 +679,15 @@ pub fn build_with_budget(
         }
         // Preserve the search and its pruning bounds. A verified guide
         // that missed a dimension may fit after the same final pass.
-        let mut tighter = None;
-        for c in best
-            .as_ref()
-            .map(|p| &p.0)
-            .into_iter()
-            .chain(ordinary.as_ref())
-            .chain(displaced.iter().flatten())
-            .chain(&alternates)
-            .chain(guide.as_ref())
-        {
-            if let Some((q, v)) = slide::compact(c, &clean, store, ports) {
-                let (w, h) = q.layout.dimensions();
-                if w <= limits.max_width.unwrap_or(u32::MAX)
-                    && h <= limits.max_height.unwrap_or(u32::MAX)
-                    && best
-                        .iter()
-                        .chain(&tighter)
-                        .all(|(other, _)| q.layout.compact_score() < other.layout.compact_score())
-                {
-                    tighter = Some((q, v));
-                }
-            }
+        for c in best.iter().map(|p| &p.0).chain(guide.as_ref()) {
+            compact(c);
         }
-        if tighter.is_some() {
-            best = tighter;
+        if let Some((q, v)) = tighter
+            && best
+                .as_ref()
+                .is_none_or(|(other, _)| q.layout.compact_score() < other.layout.compact_score())
+        {
+            best = Some((q, v));
         }
         if best.is_some() || bound.get() == MAX_AREA {
             break;
