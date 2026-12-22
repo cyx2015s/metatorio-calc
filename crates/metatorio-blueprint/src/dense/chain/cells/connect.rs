@@ -3,6 +3,8 @@
 //! outlet needs two opposed side loads only at the outside edge.
 use super::*;
 
+mod parallel;
+
 /// Keep junctions away from the first bend of a pin. A short inline
 /// fork can claim its own approach, or use an independent side branch.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -1038,15 +1040,13 @@ pub(super) fn make(
         let goal = center(&destinations.iter().map(|p| p.0).collect::<Vec<_>>());
         incoming.sort_by_key(|e| -dist(e.p, goal));
         let mut head = if routing.collectors {
-            reduce(
-                a,
-                s,
-                &mut space,
-                &mut wires,
-                incoming,
-                goal,
-                reservations.remove(&i),
-            )?
+            let reserve = reservations.remove(&i).or_else(|| {
+                if routing.circulate {
+                    return None;
+                }
+                parallel::upstream(g, poses, i, &next_channel, parts.ports)
+            });
+            reduce(a, s, &mut space, &mut wires, incoming, goal, reserve)?
         } else {
             incoming[0]
         };

@@ -679,14 +679,31 @@ fn prepare(
                 }
             };
             pooled |= bundle::pooled(&graph);
-            let (poses, size) = f.place(&graph);
-            visit(Ok(Trial {
-                graph,
-                field: f,
-                poses,
-                size,
-                repeated,
-            }));
+            let place = |field: Field| {
+                let (poses, size) = field.place(&graph);
+                Trial {
+                    graph: Rc::clone(&graph),
+                    field,
+                    poses,
+                    size,
+                    repeated,
+                }
+            };
+            visit(Ok(place(f)));
+            // A narrow bank can run out of turns at the two ends of
+            // the aisle. Reuse the same sockets with the clearance of
+            // a front feed. Extra routing room may disappear entirely
+            // when unused strips are removed after routing.
+            if access == Access::Rear
+                && f.packing == bundle::Packing::Narrow
+                && graph
+                    .cells
+                    .iter()
+                    .any(|c| c.pins.iter().any(|p| !p.out && p.face == South))
+            {
+                f.collectors.aisle += 2 * parts.options.pole_size().0;
+                visit(Ok(place(f)));
+            }
         }
     }
     Ok(())
