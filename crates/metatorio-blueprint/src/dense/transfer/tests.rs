@@ -177,6 +177,7 @@ fn an_automatic_inventory_obeys_the_project_even_with_manual_belts() {
     assert!(ordinary.verification.passed);
     assert!(compact.layout_report.area() < ordinary.layout_report.area());
     assert_eq!(compact.plan.target_outputs, ordinary.plan.target_outputs);
+    assert_eq!(compact.plan.overflow_items, ordinary.plan.overflow_items);
     assert_eq!(compact.plan.external_items, ordinary.plan.external_items);
 }
 

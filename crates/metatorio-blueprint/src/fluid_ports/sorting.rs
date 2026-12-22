@@ -9,7 +9,7 @@ pub(super) struct Sorting {
     boxes: BTreeMap<String, usize>,
     hoppers: BTreeMap<String, usize>,
     selector: bool,
-    hands: HashSet<String>,
+    hands: BTreeMap<String, f64>,
     quality_modules: HashSet<String>,
 }
 
@@ -50,7 +50,7 @@ impl Sorting {
                 continue;
             };
             for (name, v) in data {
-                if !wired(v) || v.get("circuit_connector").is_none() {
+                if !wired(v) || v["circuit_connector"].is_null() {
                     continue;
                 }
                 match kind {
@@ -68,9 +68,16 @@ impl Sorting {
                         if v["wait_for_full_hand"] == true
                             && v["filter_count"].as_u64().is_some_and(|n| n > 0) =>
                     {
-                        out.hands.insert(name.clone());
+                        if let Some(reach) = super::wire_reach(v) {
+                            out.hands.insert(name.clone(), reach);
+                        }
                     }
-                    "furnace" if v["vector_to_place_result"].is_array() => {
+                    "furnace"
+                        if crate::catalog::parse_vec2(&v["vector_to_place_result"]).is_some()
+                            && !v["effect_receiver"]["base_effect"]["quality"]
+                                .as_f64()
+                                .is_some_and(|q| q > 0.) =>
+                    {
                         let Some(slots) = v["result_inventory_size"].as_u64().filter(|&n| n > 0)
                         else {
                             continue;
@@ -93,7 +100,7 @@ impl FluidPortRegistry {
     pub(crate) fn controlled_hand(&self, arm: &str, tech: crate::TechBonuses) -> Option<u32> {
         let spec = self.inserters.as_ref()?.get(arm)?;
         (self.sorting.selector
-            && self.sorting.hands.contains(arm)
+            && self.sorting.hands.contains_key(arm)
             && spec.reach == 1
             && spec.max_stack > 1)
             .then(|| spec.hand(tech, None))
@@ -105,6 +112,13 @@ impl FluidPortRegistry {
     }
     pub(crate) fn result_slots(&self, machine: &str) -> Option<usize> {
         self.sorting.hoppers.get(machine).copied()
+    }
+    pub(crate) fn can_read_result(&self, machine: &str, arm: &str, distance: f64) -> bool {
+        self.crafting
+            .get(machine)
+            .and_then(|m| m.wire_reach)
+            .zip(self.sorting.hands.get(arm))
+            .is_some_and(|(a, b)| distance <= a.min(*b) + 1e-6)
     }
     pub(crate) fn buffer_slots(&self, name: &str) -> Option<usize> {
         self.sorting.boxes.get(name).copied()

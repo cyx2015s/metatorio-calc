@@ -1733,7 +1733,17 @@ fn demand_configured(
     trials: usize,
     configure: impl FnOnce(&mut LayoutOptions),
 ) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
-    let (store, ports) = data();
+    demand_using(matrix, slug, trials, configure, &data().1)
+}
+
+fn demand_using(
+    matrix: &str,
+    slug: &str,
+    trials: usize,
+    configure: impl FnOnce(&mut LayoutOptions),
+    ports: &FluidPortRegistry,
+) -> (metatorio_blueprint::GeneratedBlueprint, LayoutOptions) {
+    let store = &data().0;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../docs/blueprint-vanilla-{matrix}-matrix.json"));
     let spec = matrix::Matrix::load(&path).unwrap();
@@ -3727,9 +3737,25 @@ fn dense_trace_direct_handoff_counts_each_endpoint_at_its_own_tick() {
 #[test]
 fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
     let (store, ports) = data();
-    for (kind, buffered) in [("gear", false), ("bulk", true)] {
-        let (bp, options) =
-            demand_with_trials(&format!("sort-{kind}"), &format!("stacked-{kind}"), 0);
+    // Same recipe and logistics. With an unreadable machine inventory
+    // the full-hand filters must read an independent buffer instead.
+    let unreadable = {
+        let mut dump = environment::read_json(Path::new(DEFAULT_DUMP)).unwrap();
+        dump["furnace"]["recycler"]["circuit_connector"] = serde_json::Value::Null;
+        FluidPortRegistry::from_raw_dump(&dump)
+    };
+    for (kind, ports, buffered) in [
+        ("gear", ports, false),
+        ("bulk", &unreadable, true),
+        ("bulk", ports, false),
+    ] {
+        let (bp, options) = demand_using(
+            &format!("sort-{kind}"),
+            &format!("stacked-{kind}"),
+            0,
+            |_| {},
+            ports,
+        );
         let layout = &bp.layout_report;
         let b = &bp.blueprint;
         let receivers = layout.total_machines;
@@ -3770,8 +3796,24 @@ fn stacked_discharge_needs_a_real_inventory_and_exclusive_full_hand_filters() {
                 })
                 .count();
             assert_eq!(landings, receivers);
+        } else if kind == "bulk" {
+            let (l, t, r, b) = layout.bounding_box;
+            assert!((r - l + 1) * (b - t + 1) <= 6500);
+            // Reject even a single missing result-inventory connection.
+            let v = metatorio_blueprint::verify_generated(
+                &bp.blueprint,
+                &options,
+                &bp.plan,
+                layout,
+                store,
+                &unreadable,
+            );
+            assert!(!v.passed);
+        }
+        if kind == "bulk" {
             assert!(receivers >= 300);
             assert_eq!(layout.item_ports.iter().filter(|p| !p.output).count(), 4);
+            assert_eq!(layout.item_ports.iter().filter(|p| p.output).count(), 12);
         }
         let arm = arms[0].entity_number;
         let check = |broken: &metatorio_blueprint::Blueprint| {

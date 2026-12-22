@@ -1,0 +1,38 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 4,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "scrap"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "bulk-1", "planet": "fulgora", "targets": {"holmium-ore": 0.33}},
+      {"id": "bulk-2", "planet": "fulgora", "targets": {"holmium-ore": 0.47}},
+      {"id": "bulk-3", "planet": "fulgora", "targets": {"holmium-ore": 0.72}},
+      {"id": "bulk-4", "planet": "fulgora", "targets": {"holmium-ore": 1}},
+      {"id": "bulk-5", "planet": "fulgora", "targets": {"holmium-ore": 1.4}},
+      {"id": "bulk-6", "planet": "fulgora", "targets": {"holmium-ore": 2}},
+      {"id": "bulk-7", "planet": "fulgora", "targets": {"holmium-ore": 2.4}},
+      {"id": "bulk-8", "planet": "fulgora", "targets": {"holmium-ore": 2.6}},
+      {"id": "bulk-9", "planet": "fulgora", "targets": {"holmium-ore": 2.8}},
+      {"id": "bulk-10", "planet": "fulgora", "targets": {"holmium-ore": 3.1}},
+      {"id": "bulk-11", "planet": "fulgora", "targets": {"holmium-ore": 3.5}},
+      {"id": "bulk-12", "planet": "fulgora", "targets": {"holmium-ore": 4.1}},
+      {"id": "bulk-13", "planet": "fulgora", "targets": {"holmium-ore": 5.0}},
+      {"id": "bulk-14", "planet": "fulgora", "targets": {"holmium-ore": 5.1}},
+      {"id": "bulk-15", "planet": "fulgora", "targets": {"holmium-ore": 6}},
+      {"id": "bulk-16", "planet": "fulgora", "targets": {"holmium-ore": 7.5}},
+      {"id": "bulk-17", "planet": "fulgora", "targets": {"holmium-ore": 8.0}},
+      {"id": "bulk-18", "planet": "fulgora", "targets": {"holmium-ore": 9.5}},
+      {"id": "bulk-19", "planet": "fulgora", "targets": {"holmium-ore": 10.0}},
+      {"id": "bulk-20", "planet": "fulgora", "targets": {"holmium-ore": 12.5}}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

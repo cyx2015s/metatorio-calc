@@ -32,6 +32,7 @@ mod retune;
 mod rng;
 mod share;
 mod sorting;
+pub(super) use sorting::through::search as through;
 pub(super) mod stagger;
 mod towers;
 

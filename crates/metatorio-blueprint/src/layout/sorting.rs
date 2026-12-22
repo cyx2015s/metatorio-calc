@@ -23,6 +23,23 @@ impl<'a> Sorter<'a> {
         ports: &'a FluidPortRegistry,
         o: &'a LayoutOptions,
     ) -> Option<Self> {
+        Self::plan(b, ports, o, false)
+    }
+    /// A hand blocking the actual chute reads the producer itself.
+    /// This option must never quietly substitute an external buffer.
+    pub fn hopper(
+        b: &'a BranchSpec,
+        ports: &'a FluidPortRegistry,
+        o: &'a LayoutOptions,
+    ) -> Option<Self> {
+        Self::plan(b, ports, o, true)
+    }
+    fn plan(
+        b: &'a BranchSpec,
+        ports: &'a FluidPortRegistry,
+        o: &'a LayoutOptions,
+        hopper: bool,
+    ) -> Option<Self> {
         if !b.is_direct_drop
             || b.item_outputs.is_empty()
             || b.item_outputs.len() > 100
@@ -65,7 +82,7 @@ impl<'a> Sorter<'a> {
             && b.item_inputs
                 .iter()
                 .all(|(k, _)| !b.item_outputs.iter().any(|(v, _)| v == k));
-        let buffer = if n > 1 || !direct {
+        let buffer = if !hopper && (n > 1 || !direct) {
             ports.buffer(n * 2).and_then(|name| {
                 let slots = ports.buffer_slots(name)? / n;
                 // Reserve a slot per signal for in-flight crafts.

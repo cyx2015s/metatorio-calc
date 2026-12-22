@@ -300,8 +300,6 @@ fn collect(
         let mut count = c.pins.iter().filter(|p| p.out).count();
         for (j, pair) in pairs.iter().enumerate() {
             let y = y_at(j);
-            let d = hand(j);
-            let dir = if d > 0 { East } else { West };
             // Bury the collector across the vertical feed, leaving a
             // power pocket between that feed and the sorting column.
             if c.pins.iter().filter(|p| !p.out).count() == 1
@@ -321,29 +319,11 @@ fn collect(
                     .map(|k| (side, k))
             }) {
                 count -= 1;
-                if count > 0 {
-                    splitter(
-                        grid,
-                        spec,
-                        x + d.min(0),
-                        y + 2,
-                        North,
-                        Some(if d > 0 { "right" } else { "left" }),
-                        Some(&nets[key].item),
-                    )?;
-                    if pitch > 1 {
-                        belt(grid, spec, x, y + 1, North)?;
-                    }
-                } else {
-                    belt(grid, spec, x, y + 2, dir)?;
-                    belt(grid, spec, x + d, y + 2, North)?;
-                }
-                belt(grid, spec, x + d, y + 1, dir)?;
-                belt(grid, spec, x + 2 * d, y + 1, dir)?;
-                belt(grid, spec, x + 3 * d, y + 1, North)?;
-                taps.push((x + 3 * d, y));
+                let filter = (count > 0).then_some(nets[key].item.as_str());
+                let col = sorting::tap(grid, spec, (x, y), hand(j), pitch, filter)?;
+                taps.push((col, y));
                 if side == 0 || exits[j][1] < 0 {
-                    exits[j][side] = x + 3 * d;
+                    exits[j][side] = col;
                 }
             } else {
                 run(grid, spec, (x, y + 3 - pitch), y + 2, North)?;

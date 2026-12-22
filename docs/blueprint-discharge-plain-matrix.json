@@ -1,0 +1,38 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "scrap"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "plain-packs-1", "planet": "fulgora", "targets": {"holmium-ore": 0.15}},
+      {"id": "plain-packs-2", "planet": "fulgora", "targets": {"holmium-ore": 0.25}},
+      {"id": "plain-packs-3", "planet": "fulgora", "targets": {"holmium-ore": 0.33}},
+      {"id": "plain-packs-4", "planet": "fulgora", "targets": {"holmium-ore": 0.45}},
+      {"id": "plain-packs-5", "planet": "fulgora", "targets": {"holmium-ore": 0.55}},
+      {"id": "plain-packs-6", "planet": "fulgora", "targets": {"holmium-ore": 0.6}},
+      {"id": "plain-packs-7", "planet": "fulgora", "targets": {"holmium-ore": 0.72}},
+      {"id": "plain-packs-8", "planet": "fulgora", "targets": {"holmium-ore": 0.81}},
+      {"id": "plain-packs-9", "planet": "fulgora", "targets": {"holmium-ore": 1.0}},
+      {"id": "plain-packs-10", "planet": "fulgora", "targets": {"holmium-ore": 1.2}},
+      {"id": "plain-packs-11", "planet": "fulgora", "targets": {"holmium-ore": 1.3}},
+      {"id": "plain-packs-12", "planet": "fulgora", "targets": {"holmium-ore": 1.5}},
+      {"id": "plain-packs-13", "planet": "fulgora", "targets": {"holmium-ore": 1.6}},
+      {"id": "plain-packs-14", "planet": "fulgora", "targets": {"holmium-ore": 2.0}},
+      {"id": "plain-packs-15", "planet": "fulgora", "targets": {"holmium-ore": 2.25}},
+      {"id": "plain-packs-16", "planet": "fulgora", "targets": {"holmium-ore": 2.6}},
+      {"id": "plain-packs-17", "planet": "fulgora", "targets": {"holmium-ore": 3}},
+      {"id": "plain-packs-18", "planet": "fulgora", "targets": {"holmium-ore": 4}},
+      {"id": "plain-packs-19", "planet": "fulgora", "targets": {"holmium-ore": 4.5}},
+      {"id": "plain-packs-20", "planet": "fulgora", "targets": {"holmium-ore": 5}}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

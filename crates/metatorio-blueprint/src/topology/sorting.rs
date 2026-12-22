@@ -174,7 +174,12 @@ pub(super) fn check(
             continue;
         }
         let error = || format!("invalid controlled discharge at {} #{machine}", b.recipe);
-        let mut s = Sorter::new(b, ports, options).ok_or_else(error)?;
+        let mut s = if e.control_behavior.is_some() {
+            Sorter::hopper(b, ports, options)
+        } else {
+            Sorter::new(b, ports, options)
+        }
+        .ok_or_else(error)?;
         let mut expected = HashSet::new();
         let stock = if let Some((name, stop)) = s.buffer {
             let [(p, (port, _))] = edges else {
@@ -206,7 +211,20 @@ pub(super) fn check(
             }
             p.0
         } else {
-            if e.control_behavior != Some(json!({"read_contents":true})) {
+            // A wired hand elsewhere on the perimeter can pick from
+            // the machine but cannot stop its automatic discharge. Prove
+            // that this very hand occupies the rotated landing tile.
+            let [(p, _)] = edges else {
+                return Err(error());
+            };
+            let arm = by_id[&p.0];
+            let origin = (e.position.x, e.position.y);
+            let target = (arm.position.x.floor() as i32, arm.position.y.floor() as i32);
+            let distance = (origin.0 - arm.position.x).hypot(origin.1 - arm.position.y);
+            if e.control_behavior != Some(json!({"read_contents":true}))
+                || ports.direct_drop_tile(&e.name, origin, super::dir(e)) != Some(target)
+                || !ports.can_read_result(&e.name, &arm.name, distance)
+            {
                 return Err(error());
             }
             machine
@@ -260,4 +278,115 @@ pub(super) fn check(
     }
     checked.all_controlled = controlled > 0 && controlled == total;
     Ok(checked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::GridBuilder;
+    use crate::schema::Direction::{East, North, West};
+    use crate::topology::{Geometry, network};
+
+    #[test]
+    fn result_inventory_requires_an_actual_blocker_and_excludes_ingredients() {
+        let registry = |slots, quality| {
+            FluidPortRegistry::from_raw_dump(&json!({
+                "item":{"ore":{"stack_size":50},"dust":{"stack_size":50},"salt":{"stack_size":50},
+                    "bias":{"place_result":"constant-combinator"}},
+                "constant-combinator":{"constant-combinator":{"collision_box":[[-0.3,-0.3],[0.3,0.3]],
+                    "circuit_wire_max_distance":9}},
+                "furnace":{"drum":{"circuit_connector":{},"circuit_wire_max_distance":9,
+                    "result_inventory_size":slots,"vector_to_place_result":{"x":-0.8,"y":-2.9},
+                    "effect_receiver":{"base_effect":{"quality":quality}}}},
+                "inserter":{"grab":{"pickup_position":[0,-1],"insert_position":[0,1],
+                    "rotation_speed":0.04,"extension_speed":0.1,"energy_source":{"type":"electric"},
+                    "circuit_connector":{},"circuit_wire_max_distance":7,"filter_count":1,
+                    "wait_for_full_hand":true,"max_belt_stack_size":4,"stack_size_bonus":7}}
+            }))
+        };
+        let mut plan = crate::FactoryPlan::default();
+        plan.branches.push(
+            serde_json::from_value(json!({
+                "index":0,"recipe":"separate","recipe_quality":"normal","machine":"drum",
+                "machine_quality":"normal","machine_count":1,"exact_machines":1.,
+                "footprint":[5,3],"is_direct_drop":true,"machine_modules":[],
+                "item_inputs":[["ore",1.]],"item_outputs":[["dust",1.],["salt",1.]],
+                "fluid_inputs":[],"fluid_outputs":[]
+            }))
+            .unwrap(),
+        );
+        let b = &plan.branches[0];
+        let mut opt = LayoutOptions {
+            inserter_name: "grab".into(),
+            output_inserter_name: None,
+            belt_stack_size: 4,
+            ..Default::default()
+        };
+        opt.tech_bonuses.belt_stack_size_bonus = 3;
+        let ports = registry(2, 0.);
+        let s = Sorter::hopper(b, &ports, &opt).unwrap();
+        assert_eq!(s.hand, 8);
+        assert_eq!(s.owners["ore"], usize::MAX);
+        assert!(Sorter::hopper(b, &registry(1, 0.), &opt).is_none());
+        assert!(Sorter::hopper(b, &registry(2, 0.1), &opt).is_none());
+        assert!(!ports.can_read_result("drum", "grab", 7.01));
+        let mut looped = b.clone();
+        looped.item_inputs[0].0 = "salt".into();
+        assert!(Sorter::hopper(&looped, &ports, &opt).is_none());
+
+        let spec = opt.effective_belt_spec();
+        let mut grid = GridBuilder::new();
+        let m = grid
+            .place_rect("drum", -5, -3, 5, 3, Some(East), |e| {
+                e.control_behavior = Some(json!({"read_contents":true}));
+            })
+            .unwrap();
+        let arm = grid
+            .place_rect("grab", 0, -3, 1, 1, Some(West), |e| {
+                e.control_behavior = Some(json!({"circuit_set_filters":true}));
+                e.use_filters = Some(true);
+                e.override_stack_size = Some(s.hand);
+            })
+            .unwrap();
+        let bias = grid
+            .place_rect("constant-combinator", 0, -2, 1, 1, None, |e| {
+                e.control_behavior = Some(s.selector(0));
+            })
+            .unwrap();
+        for y in -3..=-1 {
+            grid.place_belt_spec(&spec, 1, y, North).unwrap();
+        }
+        let mut bp = Blueprint::new("offset chute", None, vec![]);
+        bp.entities = grid.entities;
+        bp.wires = vec![[m, 1, arm, 1], [arm, 2, bias, 2]];
+        let verify = |bp: &Blueprint| {
+            let graph = network(bp, &Geometry::new(&plan, &opt), &ports, &opt).unwrap();
+            let ids = bp.entities.iter().map(|e| (e.entity_number, e)).collect();
+            let lanes = Lanes::new(&graph.belts, &ids, &spec, &ports);
+            check(
+                bp,
+                &plan,
+                &ids,
+                &lanes,
+                &HashMap::from([(m, b)]),
+                &ports,
+                &opt,
+            )
+            .is_ok_and(|v| v.all_controlled && v.hands[&arm].len() == 2)
+        };
+        assert!(verify(&bp));
+        // Both tiles can reach the machine and the same belt. Only
+        // one blocks the offset chute.
+        let mut moved = bp.clone();
+        moved
+            .entities
+            .iter_mut()
+            .find(|e| e.entity_number == arm)
+            .unwrap()
+            .position
+            .y += 2.;
+        assert!(!verify(&moved));
+        bp.wires.pop();
+        assert!(!verify(&bp));
+    }
 }

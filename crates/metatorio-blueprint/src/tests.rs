@@ -664,7 +664,11 @@ fn quality_changing_outputs_need_storage_before_full_hand_sorting() {
     b.machine_modules
         .push(("quality-module-3".into(), "normal".into()));
     assert!(Sorter::new(&b, &ports, &options).unwrap().buffer.is_some());
+    assert!(Sorter::hopper(&b, &ports, &options).is_none());
     b.item_outputs.push(("iron-plate@uncommon".into(), 0.1));
+    let mut fixed = b.clone();
+    fixed.machine_modules.clear();
+    assert!(Sorter::hopper(&fixed, &ports, &options).is_none());
     let d = Sorter::new(&b, &ports, &options).unwrap();
     assert_ne!(d.owners["iron-plate"], d.owners["iron-plate@uncommon"]);
     for (key, q) in [

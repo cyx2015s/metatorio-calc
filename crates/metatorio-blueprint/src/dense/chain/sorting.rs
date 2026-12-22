@@ -5,6 +5,7 @@ use super::*;
 use crate::layout::sorting::{Sorter, stock_limit};
 use crate::schema::INVENTORY_BEACON_MODULES;
 use serde_json::json;
+pub(super) mod through;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Discharge {
@@ -79,6 +80,33 @@ pub(super) fn partition(
     fraction: f64,
     minimum: usize,
 ) -> Result<(usize, usize)> {
+    let sorter = Sorter::new(b, parts.ports, parts.options);
+    let pitch = b
+        .footprint
+        .1
+        .max(if sorter.as_ref().is_some_and(|s| s.buffer.is_some()) {
+            6
+        } else {
+            2
+        });
+    capacity(
+        b,
+        parts,
+        fraction,
+        minimum,
+        sorter,
+        (36 / pitch).max(1) as usize,
+    )
+}
+
+fn capacity(
+    b: &BranchSpec,
+    parts: &Parts<'_>,
+    fraction: f64,
+    minimum: usize,
+    sorter: Option<Sorter<'_>>,
+    rows: usize,
+) -> Result<(usize, usize)> {
     let (key, input) = match b.item_inputs.as_slice() {
         [one] => one,
         [one, _] if b.furnace_modes.len() == 2 => one,
@@ -88,7 +116,6 @@ pub(super) fn partition(
         return Err(format!("{} 缺少独立出料面", b.recipe));
     }
     let o = parts.options;
-    let sorter = Sorter::new(b, parts.ports, o);
     let out = b.item_outputs.iter().map(|v| v.1).sum::<f64>();
     // Keep the reserve already allocated for random product yields
     // while splitting the solved work, even for fully stacked inputs.
@@ -117,12 +144,6 @@ pub(super) fn partition(
                 .is_some_and(|(_, m)| m <= height)
         })
         .ok_or("直排设备进料面不足")?;
-    let pitch = height.max(if sorter.as_ref().is_some_and(|s| s.buffer.is_some()) {
-        6
-    } else {
-        2
-    });
-    let rows = (36 / pitch).max(1) as usize;
     // The straight arm fills the far lane. The other two arms feed
     // the near lane via side loads. Cost the busier side at its actual
     // share, not half of the recipe's total production.
@@ -180,25 +201,75 @@ fn hands(
             }
             (sx, sy, dir, bx, by)
         };
-        let hand = a
-            .grid
-            .place_rect(s.arm, ax, ay, 1, 1, Some(dir), |e| {
-                e.use_filters = Some(true);
-                e.override_stack_size = Some(s.hand);
-                e.control_behavior = Some(json!({"circuit_set_filters":true}));
-            })
-            .map_err(|e| e.to_string())?;
-        let bias = a
-            .grid
-            .place_rect("constant-combinator", bx, by, 1, 1, None, |e| {
-                e.control_behavior = Some(s.selector(i));
-            })
-            .map_err(|e| e.to_string())?;
-        links
-            .wires
-            .extend([[hand, 1, stock, 1], [hand, 2, bias, 2]]);
+        controlled_hand(a, links, s, i, stock, (ax, ay, dir), (bx, by))?;
     }
     Ok(())
+}
+fn controlled_hand(
+    a: &mut Assembly,
+    links: &mut Links,
+    s: &Sorter<'_>,
+    i: usize,
+    stock: u32,
+    (ax, ay, dir): (i32, i32, Direction),
+    (bx, by): (i32, i32),
+) -> Result<()> {
+    let hand = a
+        .grid
+        .place_rect(s.arm, ax, ay, 1, 1, Some(dir), |e| {
+            e.use_filters = Some(true);
+            e.override_stack_size = Some(s.hand);
+            e.control_behavior = Some(json!({"circuit_set_filters":true}));
+        })
+        .map_err(|e| e.to_string())?;
+    let bias = a
+        .grid
+        .place_rect("constant-combinator", bx, by, 1, 1, None, |e| {
+            e.control_behavior = Some(s.selector(i));
+        })
+        .map_err(|e| e.to_string())?;
+    links
+        .wires
+        .extend([[hand, 1, stock, 1], [hand, 2, bias, 2]]);
+    Ok(())
+}
+
+/// Split a signal from a northbound mixture and side-load a collector
+/// at y. Adjacent one-tile levels alternate sign. At the last product
+/// there is nothing left to filter, so a turn replaces the splitter.
+/// Return the exact landing column, which must remain above ground.
+pub(super) fn tap(
+    grid: &mut GridBuilder,
+    spec: &BeltSpec,
+    (x, y): (i32, i32),
+    sign: i32,
+    pitch: i32,
+    filter: Option<&str>,
+) -> Result<i32> {
+    debug_assert!(matches!(sign, -1 | 1) && matches!(pitch, 1 | 2));
+    let dir = if sign > 0 { East } else { West };
+    if filter.is_some() {
+        splitter(
+            grid,
+            spec,
+            x + sign.min(0),
+            y + 2,
+            North,
+            Some(if sign > 0 { "right" } else { "left" }),
+            filter,
+        )?;
+        if pitch == 2 {
+            belt(grid, spec, x, y + 1, North)?;
+        }
+    } else {
+        belt(grid, spec, x, y + 2, dir)?;
+        belt(grid, spec, x + sign, y + 2, North)?;
+    }
+    let col = x + 3 * sign;
+    belt(grid, spec, x + sign, y + 1, dir)?;
+    belt(grid, spec, x + 2 * sign, y + 1, dir)?;
+    belt(grid, spec, col, y + 1, North)?;
+    Ok(col)
 }
 
 fn outlet(

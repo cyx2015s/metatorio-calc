@@ -629,6 +629,20 @@ pub fn build_with_budget(
             duplex::facing::search(&factory.name, demand, &parts, &mut consider);
             weave::search(&factory.name, demand, &parts, &bound, &mut consider);
             transfer::search(factory, demand, &parts, store, &bound, &mut consider);
+            // Use the same input, surplus and target accounting as the
+            // inventory layouts, including projects without explicit
+            // targets. Take the reserved stochastic capacity from the
+            // unsplit production branches.
+            if let [node] = demand.nodes.as_slice()
+                && node.is_direct_drop
+                && node.outputs.len() > 1
+                && let Ok(plan) =
+                    crate::extract::production_plan(factory, status, store, ports, game, &clean)
+            {
+                let mut base = Assembly::new(&factory.name, demand).plan;
+                base.branches = plan.branches;
+                chain::through(&base, &parts, node.machine_count, &bound, &mut consider);
+            }
         }
         // Preserve the search and its pruning bounds. A verified guide
         // that missed a dimension may fit after the same final pass.
