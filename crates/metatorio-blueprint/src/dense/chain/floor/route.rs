@@ -53,6 +53,63 @@ pub(super) enum Space {
     End,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Buffer {
+    Fixed(u32),
+    Supplement,
+}
+
+impl Buffer {
+    /// Decide which stock the circuit sees before assigning its limit.
+    /// A fixed intermediate cap is not an empty-tile request, even if
+    /// both happen to have the same numerical value.
+    fn meter(
+        self,
+        net: &Net<'_>,
+        grid: &GridBuilder,
+        parts: &Parts<'_>,
+        tap: Point,
+    ) -> (bool, u32) {
+        if let Self::Fixed(n) = self {
+            return (false, n);
+        }
+        let rate = match net.sinks.as_slice() {
+            // The receiver drains a single continuous line, including
+            // mandatory co-products already in transit. Waiting for
+            // the entire belt to empty starves the last pickup.
+            [sink]
+                if net.supply <= EPS
+                    && net.export <= EPS
+                    && !net.spill
+                    && parts.ports.spoil_ticks(net.key).is_none() =>
+            {
+                sink.rate
+            }
+            [_] | [] => return (false, 1),
+            // A downstream pickup can block the end while an earlier
+            // one is hungry. Read only the actual drop tile in this case.
+            _ if net.supply <= EPS => return (true, 1),
+            // An external make-up input has a separate priority fork.
+            // Keep the whole local approach visible before the merge.
+            _ => net
+                .sources
+                .iter()
+                .filter(|p| net.supplement.contains(&p.machine))
+                .map(|p| p.rate)
+                .sum(),
+        };
+        let reserve = 4_u32.saturating_mul(parts.options.belt_stack_size.max(1));
+        let limit = crate::layout::freshness::output_buffer(
+            grid,
+            parts.options,
+            (tap.0, tap.1),
+            rate,
+            reserve,
+        );
+        (false, limit)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Board<'a> {
     pub problem: &'a Problem<'a>,
@@ -74,7 +131,7 @@ pub(super) struct Board<'a> {
     assembly: Option<Assembly>,
     pub(super) dividers: Vec<(Point, Direction, Option<&'static str>, Option<&'a str>)>,
     joins: Vec<(usize, Junction)>,
-    pub buffers: Vec<(usize, Point, u32)>,
+    pub buffers: Vec<(usize, Point, Buffer)>,
     /// Repeated consumers should see their different ingredients in
     /// the same order. Opposite priorities can strand a partial set
     /// of inputs in two different machines at the ends of the runs.
@@ -946,7 +1003,7 @@ impl<'a> Board<'a> {
                 a.connector(net.key, net.supply, false, (x, y), d);
             }
         }
-        for (i, arm, limit) in self.buffers {
+        for (i, arm, buffer) in self.buffers {
             let net = &problem.nets[i];
             let e = a.grid.entity_at(arm.0, arm.1).ok_or("缺少补料臂")?;
             let reach = problem
@@ -960,37 +1017,11 @@ impl<'a> Board<'a> {
                 .ok_or("缺少补料方向")?;
             let tap = arm.step(d, -reach);
             let reader = a.grid.entity_at(tap.0, tap.1).ok_or("缺少补料传送带")?;
-            let shared = limit == 1 && net.sinks.len() > 1;
-            // With an external make-up source a priority splitter separates
-            // all local drops from the pickups. Watch the entire approach:
-            // a continuously refilled first tile would block later mandatory
-            // co-products. Allow a lane tile and the load in transit so
-            // external feed cannot displace the local production in turn.
-            let limit = if shared && net.supply > EPS {
-                let rate = net
-                    .sources
-                    .iter()
-                    .filter(|p| net.supplement.contains(&p.machine))
-                    .map(|p| p.rate)
-                    .sum();
-                let options = problem.parts.options;
-                crate::layout::freshness::output_buffer(
-                    &a.grid,
-                    options,
-                    (tap.0, tap.1),
-                    rate,
-                    4_u32.saturating_mul(options.belt_stack_size.max(1)),
-                )
-            } else {
-                limit
-            };
+            let (terminal, limit) = buffer.meter(net, &a.grid, problem.parts, tap);
             a.report
                 .metered_inputs
                 .push(crate::layout::freshness::MeteredFeed {
-                    // A downstream pickup can hold the end of a shared belt
-                    // indefinitely while an earlier pickup is still hungry.
-                    // Refill the drop tile as soon as the last batch moves.
-                    terminal: shared && net.supply <= EPS,
+                    terminal,
                     item: net.key.to_owned(),
                     gate: e.entity_number,
                     readers: vec![reader.entity_number],
@@ -1087,5 +1118,52 @@ fn path_uses(f: &Floor, labels: &[Label], mut id: usize, p: Point) -> bool {
             return true;
         }
         id = prev;
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    #[test]
+    fn a_refill_counts_the_demand_in_flight_and_only_one_tile_at_a_shared_drop() {
+        let options = crate::LayoutOptions {
+            belt_tier: crate::layout::BeltTier::Turbo,
+            belt_stack_size: 4,
+            ..Default::default()
+        };
+        let ports = crate::FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+        let spec = options.effective_belt_spec();
+        let parts = Parts {
+            ports: &ports,
+            options: &options,
+            speed: spec.items_per_sec,
+        };
+        let mut grid = GridBuilder::new();
+        // On a four-layer 60/s belt these 75 tiles take ten seconds.
+        for x in 0..75 {
+            grid.place_belt_spec(&spec, x, 0, East).unwrap();
+        }
+        let pin = |machine, rate| Pin {
+            machine,
+            rate,
+            shared: false,
+        };
+        let mut net = Net {
+            key: "shard@fine",
+            sources: vec![pin(0, 3.), pin(1, 1.)],
+            sinks: vec![pin(2, 4.)],
+            supplement: vec![1],
+            ..Default::default()
+        };
+        let read = |kind: Buffer, net: &Net<'_>, x| kind.meter(net, &grid, &parts, Point(x, 0));
+        // The co-product and the make-up arm share a whole-line reader.
+        assert_eq!(read(Buffer::Supplement, &net, 0), (false, 48));
+        assert_eq!(read(Buffer::Supplement, &net, 74), (false, 16));
+        assert_eq!(read(Buffer::Fixed(1), &net, 0), (false, 1));
+        net.sinks.push(pin(3, 1.));
+        assert_eq!(read(Buffer::Supplement, &net, 0), (true, 1));
+        net.supply = 1.;
+        assert_eq!(read(Buffer::Supplement, &net, 0), (false, 18));
     }
 }

@@ -1,0 +1,37 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 4,
+  "pole": "substation",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "free_items": [
+      "delta-gravel"
+    ],
+    "free_fluids": {},
+    "machine_preferences": [
+      "delta-sieve",
+      "assembling-machine-3",
+      "electric-furnace"
+    ],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "gear-1", "targets": {"iron-gear-wheel": 3.5}, "planet": "nauvis"},
+      {"id": "gear-2", "targets": {"iron-gear-wheel": 7.5}, "planet": "nauvis"},
+      {"id": "gear-3", "targets": {"iron-gear-wheel": 11}, "planet": "nauvis"},
+      {"id": "gear-4", "targets": {"iron-gear-wheel": 16}, "planet": "nauvis"},
+      {"id": "gear-5", "targets": {"iron-gear-wheel": 24}, "planet": "nauvis"},
+      {"id": "gear-6", "targets": {"iron-gear-wheel": 36}, "planet": "nauvis"},
+      {"id": "red-1", "targets": {"automation-science-pack": 2}, "planet": "nauvis"},
+      {"id": "red-2", "targets": {"automation-science-pack": 3.5}, "planet": "nauvis"},
+      {"id": "red-3", "targets": {"automation-science-pack": 7}, "planet": "nauvis"},
+      {"id": "red-4", "targets": {"automation-science-pack": 9}, "planet": "nauvis"},
+      {"id": "belt-1", "targets": {"transport-belt": 4}, "planet": "nauvis"},
+      {"id": "belt-2", "targets": {"transport-belt": 8}, "planet": "nauvis"},
+      {"id": "belt-3", "targets": {"transport-belt": 12}, "planet": "nauvis"},
+      {"id": "steel-1", "targets": {"steel-plate": 2}, "planet": "nauvis"},
+      {"id": "steel-2", "targets": {"steel-plate": 4}, "planet": "nauvis"}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

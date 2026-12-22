@@ -2,7 +2,7 @@
 //! transfers before falling back to continuous collection and delivery.
 use super::*;
 use placement::Random;
-use route::{Arm, Board, Kind, Site};
+use route::{Arm, Board, Buffer, Kind, Site};
 
 fn handoff<'a>(board: &mut Board<'a>, net: &Net<'a>, a: Pin, b: Pin) -> bool {
     let from = board.shape.rects[a.machine];
@@ -375,10 +375,11 @@ impl<'a> Board<'a> {
                 && net.supplement.contains(&m)
             {
                 let first = self.arms[self.arms.len() - 2];
-                self.buffers.push((i, first.at, 1));
+                self.buffers.push((i, first.at, Buffer::Supplement));
             }
             if need.out && net.supplement.contains(&need.pin.machine) {
-                self.buffers.push((i, self.arms.last()?.at, 1));
+                self.buffers
+                    .push((i, self.arms.last()?.at, Buffer::Supplement));
             }
             start.clear();
             start.push(next);
@@ -475,7 +476,8 @@ impl<'a> Board<'a> {
             let transit = f64::from(self.distance - before) * 8.0 / self.problem.parts.speed;
             let limit = (p.rate * (transit + 5.)).ceil() as u32 + 1;
             if limit < 4 * (self.distance - before) as u32 {
-                self.buffers.push((i, self.arms[first_arm].at, limit));
+                self.buffers
+                    .push((i, self.arms[first_arm].at, Buffer::Fixed(limit)));
             }
         }
         Some(())
