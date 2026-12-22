@@ -330,6 +330,11 @@ fn field(
             (d + 3, d + 3, d, d + 3),
             (d + 5, d + 6, d + 3, d + 4),
         ]
+    } else if large && wet > 0 && 3 * wet < n {
+        // A sparse set of long columns leaves isolated pipe sockets
+        // behind ordinary banks. Give each a turn and a second tile
+        // for the underground mouth before searching belt paths.
+        [(2, 10, 4, 3), (3, 11, 4, 3), (3, 13, 5, 4)]
     } else if large {
         [
             (pole, 9, border, 2),

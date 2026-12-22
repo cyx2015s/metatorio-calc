@@ -1326,3 +1326,13 @@ fn inset_strip_tests_the_phase_and_keeps_both_discharge_mouths() {
     geo.beacon_size.1 = spec.max_underground_gap + 1;
     assert!(towers::inset::choose(&b, &parts).is_none());
 }
+
+#[test]
+fn screen_inventory_by_the_last_pickup_rate_and_actual_lifetime() {
+    assert!(within_pickup_budget(27, 1. / 3., 10, 1800 * 60));
+    assert!(!within_pickup_budget(32, 0.5, 12, 600 * 60));
+    assert!(within_pickup_budget(12, 0.5, 12, 600 * 60));
+    assert!(!within_pickup_budget(12, 0.5, 12, 300 * 60));
+    assert!(!within_pickup_budget(1, 0., 1, 600 * 60));
+    assert!(!within_pickup_budget(1, f64::NAN, 1, 600 * 60));
+}

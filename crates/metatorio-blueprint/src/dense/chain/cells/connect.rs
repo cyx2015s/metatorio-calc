@@ -869,6 +869,13 @@ fn competes_downstream(
     }
 }
 
+// Slow, distributed pickups can spend several production windows
+// filling a queue before the last machine receives anything. Use the
+// per-machine rate, since a long row can look fast in aggregate.
+fn uneven_slow_tap(flow: f64, remaining: f64, machines: usize, stack: f64) -> bool {
+    (flow - remaining).abs() > EPS && flow + EPS < stack * machines as f64
+}
+
 fn tap_rank(flow: f64) -> i64 {
     (flow * 1e4).round() as i64
 }
@@ -1098,13 +1105,13 @@ pub(super) fn make(
         };
         // A pooled pin represents several rows. Imports can use both
         // lanes. Neither should be ranked by one branch's half-belt rate.
-        let residual = if !routing.collectors
+        let independent = !routing.collectors
             && !n.has_tail()
             && n.imports <= EPS
             && destinations
                 .iter()
-                .all(|&(_, id)| id != usize::MAX && !pooled.contains(&(i, id)))
-        {
+                .all(|&(_, id)| id != usize::MAX && !pooled.contains(&(i, id)));
+        let residual = if independent {
             residual_receiver(
                 destinations.iter().map(|&(_, id)| flow(id)),
                 parts.speed * 0.5,
@@ -1129,15 +1136,24 @@ pub(super) fn make(
                 i64::from(residual.is_some_and(|peak| flow + EPS >= peak))
             }
         };
-        let ranks: BTreeMap<_, _> = destinations.iter().map(|&(_, id)| (id, rank(id))).collect();
+        // A free-standing splitter divides an unsaturated supply in
+        // half. Compare its branch with the sum of *all* later taps on
+        // this channel, before an oversized queue at a small bank can
+        // starve the last hands. Do not meter pooled or exported flow.
+        let ranks: BTreeMap<_, _> = destinations
+            .iter()
+            .map(|&(_, id)| (id, (rank(id), if independent { flow(id) } else { 0. })))
+            .collect();
+        let mut remaining = destinations.iter().map(|(_, id)| ranks[id].1).sum::<f64>();
         while destinations.len() > 1 {
             let j = destinations
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (e, id))| (ranks[id], dist(e.p, head.p)))
+                .min_by_key(|(_, (e, id))| (ranks[id].0, dist(e.p, head.p)))
                 .unwrap()
                 .0;
             let (p, id) = destinations.remove(j);
+            remaining -= ranks[&id].1;
             let next = destinations
                 .iter()
                 .min_by_key(|(e, _)| dist(e.p, p.p))
@@ -1160,20 +1176,28 @@ pub(super) fn make(
                 wires.push(Wire { from: side, to: p });
                 // A routed fork competes for the same finite material as
                 // one beside a bank. Record the actual outgoing port.
-                let gate = if routing.circulate && id != usize::MAX && n.imports <= EPS {
-                    let (x, y) = advance(side.p, side.dir, -1);
-                    let split = a.grid.entity_at(x, y).ok_or("缺少支路分流器")?;
-                    Some(crate::layout::quota::Tap {
-                        branch: id,
-                        item: n.item.clone(),
-                        x: side.p.0,
-                        y: side.p.1,
-                        splitter: split.entity_number,
-                        detached: true,
-                    })
-                } else {
-                    None
-                };
+                let mismatch = independent
+                    && uneven_slow_tap(
+                        ranks[&id].1,
+                        remaining,
+                        a.plan.branches[id].machine_count,
+                        f64::from(parts.options.belt_stack_size.max(1)),
+                    );
+                let gate =
+                    if (routing.circulate || mismatch) && id != usize::MAX && n.imports <= EPS {
+                        let (x, y) = advance(side.p, side.dir, -1);
+                        let split = a.grid.entity_at(x, y).ok_or("缺少支路分流器")?;
+                        Some(crate::layout::quota::Tap {
+                            branch: id,
+                            item: n.item.clone(),
+                            x: side.p.0,
+                            y: side.p.1,
+                            splitter: split.entity_number,
+                            detached: true,
+                        })
+                    } else {
+                        None
+                    };
                 (main, tail, gate)
             };
             let is_loss = |j: usize| {
@@ -1313,6 +1337,14 @@ pub(super) fn make(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_meter_slow_unequal_forks() {
+        assert!(uneven_slow_tap(2.5, 4., 4, 1.));
+        assert!(!uneven_slow_tap(2.5, 2.5 + EPS / 2., 4, 1.));
+        assert!(!uneven_slow_tap(2.5, 4., 2, 1.));
+        assert!(uneven_slow_tap(2.5, 4., 2, 2.));
+    }
 
     #[test]
     fn residual_receiver_scales_with_the_transport_side() {

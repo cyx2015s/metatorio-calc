@@ -2333,10 +2333,18 @@ pub(super) fn search(
         return;
     }
     let large = minimum > super::MAX_FLOOR_MACHINES;
+    // Previously only the structured chain supported ageing imports.
+    // Give it the same opportunity to set a verified area bound.
+    let stock = data
+        .plan
+        .external_items
+        .iter()
+        .any(|(k, _)| parts.ports.spoil_ticks(k).is_some());
     // Keep the existing strip solution in the competition for newly
     // admitted single-layer lines. Their free candidate runs afterwards.
     let plain_drop = parts.options.belt_stack_size <= 1 && has_drop;
     if large
+        && !stock
         && !plain_drop
         && search.structured
         && cells::search(&data, parts, minimum, search.bound, consider)
@@ -2363,12 +2371,26 @@ pub(super) fn search(
         return;
     }
     strips(&data, parts, minimum, bound, consider);
-    if (!large || plain_drop)
-        && data.plan.branches.iter().any(|b| {
-            b.beacon.is_some()
-                || b.is_direct_drop && b.item_outputs.len() > 1
-                || cells::radial::applies(b)
-        })
+    // Long pipe networks can dominate the width of a set of parallel
+    // rows even when every item connection fits on its own belt.
+    let wet = !has_drop
+        && placement_trials > 0
+        && data
+            .plan
+            .branches
+            .iter()
+            .filter(|b| !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty())
+            .take(2)
+            .count()
+            >= 2;
+    if (!large || plain_drop || stock)
+        && (wet
+            || stock && placement_trials > 0
+            || data.plan.branches.iter().any(|b| {
+                b.beacon.is_some()
+                    || b.is_direct_drop && b.item_outputs.len() > 1
+                    || cells::radial::applies(b)
+            }))
     {
         cells::search(&data, parts, minimum, bound, consider);
     }

@@ -251,7 +251,10 @@ impl Graph {
                 place(&mut a, &mut patch, parts, block, 2, 1, false, clearance)
             }
             .map_err(|e| format!("{} 单元: {e}", b.recipe))?;
-            if !a.report.metered_inputs.is_empty()
+            if a.report
+                .metered_inputs
+                .iter()
+                .any(|m| !m.terminal || m.output_arm.is_some() || m.outlet.is_some())
                 || a.plan.branches.len() != 1
                 || (!b.is_direct_drop && !patch.wires.is_empty())
             {
@@ -515,6 +518,14 @@ impl Graph {
                 &c.a.grid
             };
             let offset = a.grid.stamp(grid, dx, dy).map_err(|e| e.to_string())?;
+            for meter in &c.a.report.metered_inputs {
+                let mut t = meter.clone();
+                t.gate += offset;
+                for id in &mut t.readers {
+                    *id += offset;
+                }
+                a.report.metered_inputs.push(t);
+            }
             a.report.mixed_loops.extend(
                 c.a.report
                     .mixed_loops
@@ -643,8 +654,12 @@ pub(super) fn search(
     // A single discharge already has a direct collector search. On
     // plain belts, add the multistage alternative for a bank of machines
     // or a discharge split across several belts. Keep returns metered.
-    let plain =
-        parts.options.belt_stack_size <= 1 && plan.branches.iter().any(|b| b.is_direct_drop);
+    let drops = plan.branches.iter().any(|b| b.is_direct_drop);
+    let plain = parts.options.belt_stack_size <= 1 && drops;
+    let perishable = plan
+        .external_items
+        .iter()
+        .any(|(k, _)| parts.ports.spoil_ticks(k).is_some());
     if plan.branches.len() < 2 && !plan.branches.first().is_some_and(multi)
         || plain && (plan.branches.len() < 2
             || !plan.item_cycles().is_empty()
@@ -653,18 +668,18 @@ pub(super) fn search(
                     sorting::partition(b, parts, 1., b.machine_count).is_ok_and(|(_, n)| n > 1))
             }))
         || plan.branches.iter().any(|b| b.is_spoil_buffer)
-        // The last hand on an ageing stream needs a dedicated stock
-        // sensor. Keep the metered layout until both the tap and tail
-        // can be carried through the cell transforms.
-        || data.plan.branches.iter().any(|b| {
-            b.item_inputs.iter().any(|(key, _)| parts.ports.spoil_ticks(key).is_some())
+        // Admit pure imports without a solid spoil result on ordinary
+        // pickup rows. ordered_rows also rejects ageing intermediates.
+        || plan.branches.iter().any(|b| {
+            b.item_inputs.iter().any(|(key, _)| parts.ports.spoil_ticks(key).is_some()
+             && (drops || !parts.ports.spoils_without_item(key) || b.beacon.is_some() || radial::applies(b)))
         })
         || !data.plan.cold_start_loops.is_empty()
     {
         return false;
     }
     let before = bound.get();
-    if data.plan.branches.iter().any(|b| b.is_direct_drop) {
+    if drops {
         collectors::search(data, parts, minimum, bound, consider);
         return bound.get() < before;
     }
@@ -723,6 +738,11 @@ pub(super) fn search(
     // A verified four-edge layout can rule out entire fixed-edge
     // boards by their occupied bounds, before expensive pipe routing.
     refine::search(&variants, data, parts, minimum, bound, consider);
+    // The fixed-edge layouts have a long common approach to the
+    // first pickup. Prefer an exposed perimeter gate when it fits.
+    if perishable && bound.get() < before {
+        return true;
+    }
     let limit = parts.ports.pipeline_extent();
     let mut trials = vec![];
     for (i, (g, strategy)) in variants.iter().enumerate() {
@@ -937,7 +957,75 @@ fn proposal(
         scars.clear();
     }
     routed?;
-    finish_routed(a, links, parts, base, minimum, size, &poles)
+    // Optional meters on ordinary material paths must not veto an
+    // otherwise powered candidate. Retry with only the pre-existing
+    // inline controls if no powered placement is available.
+    let complete = |a, links| finish_routed(a, links, parts, base, minimum, size, &poles);
+    let candidate = if !routing.junctions.collectors
+        && !routing.junctions.circulate
+        && links.contacts.taps.iter().any(|t| t.detached)
+    {
+        complete(a.clone(), links.clone()).or_else(|err| {
+            links.contacts.taps.retain(|t| !t.detached);
+            complete(a, links).map_err(|_| err)
+        })?
+    } else {
+        complete(a, links)?
+    };
+    certify_pickups(g, &candidate, parts)?;
+    Ok(candidate)
+}
+
+// Screen free layouts with a dedicated import by the time the
+// slowest hand would take to clear the inlet allowance. Reserve half
+// the nominal life for startup and transit. This is a risk screen,
+// not an expiry guarantee under arbitrary upstream or output stalls.
+fn within_pickup_budget(limit: u32, rate: f64, machines: usize, life_ticks: u64) -> bool {
+    limit > 0
+        && machines > 0
+        && rate.is_finite()
+        && f64::from(limit) * machines as f64 * 120. <= rate * life_ticks as f64
+}
+
+// A reverse pickup may only acquire its tip after final routing.
+// A whole-line sensor stops at a splitter. Defer branching imports
+// to the established layouts until each leg can be metered separately.
+fn certify_pickups(g: &Graph, c: &Candidate, parts: &Parts<'_>) -> Result<()> {
+    for (key, rate) in &c.plan.external_items {
+        let Some(life) = parts.ports.spoil_ticks(key) else {
+            continue;
+        };
+        let sinks = g
+            .nets
+            .iter()
+            .filter(|n| n.item == *key)
+            .map(|n| n.sinks.len())
+            .sum::<usize>();
+        let machines = c
+            .plan
+            .branches
+            .iter()
+            .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key))
+            .map(|b| b.machine_count)
+            .sum::<usize>();
+        let mut feeds = c.layout.metered_inputs.iter().filter(|m| m.item == *key);
+        let (Some(a), Some(b), None) = (feeds.next(), feeds.next(), feeds.next()) else {
+            return Err(format!("{key} 缺少独立的入口或末端计量"));
+        };
+        let (tip, inlet) = if a.terminal { (a, b) } else { (b, a) };
+        if sinks != 1
+            || !tip.terminal
+            || inlet.terminal
+            || tip.limit != 1
+            || [tip, inlet]
+                .iter()
+                .any(|m| m.output_arm.is_some() || m.outlet.is_some() || m.readers.len() != 1)
+            || !within_pickup_budget(inlet.limit, *rate, machines, life)
+        {
+            return Err(format!("{key} 无法用单一入口和末端计量限制易腐库存"));
+        }
+    }
+    Ok(())
 }
 
 fn finish_routed(

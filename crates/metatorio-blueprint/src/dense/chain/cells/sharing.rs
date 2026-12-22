@@ -14,7 +14,11 @@ struct Face {
 }
 
 fn face(c: &Cell, outer: bool) -> Option<Face> {
-    if c.sources.len() != 1 || !c.wires.is_empty() || c.pins.iter().any(|p| p.face != North) {
+    if c.sources.len() != 1
+        || !c.a.report.metered_inputs.is_empty()
+        || !c.wires.is_empty()
+        || c.pins.iter().any(|p| p.face != North)
+    {
         return None;
     }
     let b = &c.a.plan.branches[0];
@@ -254,6 +258,7 @@ fn feed(c: &Cell, spec: &BeltSpec) -> Option<i32> {
         return None;
     };
     if b.is_direct_drop
+        || !c.a.report.metered_inputs.is_empty()
         || b.item_inputs.len() != 1
         || !b.item_outputs.is_empty()
         || b.fluid_outputs.is_empty()

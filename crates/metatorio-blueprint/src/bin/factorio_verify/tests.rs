@@ -848,26 +848,15 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                 assert!(!check(&broken).invalid_wires.is_empty());
             }
             "s20_" => {
-                let lane = r
-                    .fluid_ports
-                    .iter()
-                    .find(|l| l.side != Direction::West)
-                    .unwrap();
-                {
-                    let mut moved = r.clone();
-                    let inlet = moved
-                        .fluid_ports
-                        .iter_mut()
-                        .find(|l| l.resource == lane.resource)
-                        .unwrap();
-                    inlet.side = Direction::West;
-                    assert!(
-                        !metatorio_blueprint::verify_generated(
-                            &broken, &options, &bp.plan, &moved, store, ports
-                        )
-                        .passed
-                    );
-                }
+                let mut moved = r.clone();
+                let inlet = moved.fluid_ports.iter_mut().find(|l| !l.output).unwrap();
+                inlet.side = inlet.side.opposite();
+                assert!(
+                    !metatorio_blueprint::verify_generated(
+                        &broken, &options, &bp.plan, &moved, store, ports
+                    )
+                    .passed
+                );
             }
             "s24_" => {
                 let inlet = r
@@ -875,13 +864,30 @@ fn dense_fluid_networks_cover_competing_consumers_and_long_transfers() {
                     .iter()
                     .find(|l| l.resource == "biter-egg")
                     .unwrap();
-                assert_eq!(inlet.side, Direction::North);
+                assert!(!inlet.output);
                 let meter = r
                     .metered_inputs
                     .iter()
                     .find(|g| g.item == "biter-egg" && !g.terminal)
                     .unwrap();
                 assert!(meter.limit > 1 && !meter.readers.is_empty());
+                let gate = bp
+                    .blueprint
+                    .entities
+                    .iter()
+                    .find(|e| e.entity_number == meter.gate)
+                    .unwrap();
+                assert_eq!(
+                    (
+                        gate.position.x.floor() as i32,
+                        gate.position.y.floor() as i32
+                    ),
+                    inlet.tile()
+                );
+                assert_eq!(
+                    gate.direction.unwrap_or(Direction::North.as_u8()),
+                    inlet.travel().as_u8()
+                );
                 let tail = r
                     .metered_inputs
                     .iter()

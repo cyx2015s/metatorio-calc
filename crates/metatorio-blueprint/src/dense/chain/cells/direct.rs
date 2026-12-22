@@ -42,7 +42,7 @@ pub(super) fn fold(g: &mut Graph, data: &Extracted, parts: &Parts<'_>) -> bool {
 }
 
 fn restore(c: &Cell, data: &Extracted) -> Option<BranchSpec> {
-    if c.wet || c.sources.len() != 1 {
+    if c.wet || c.sources.len() != 1 || !c.a.report.metered_inputs.is_empty() {
         return None;
     }
     let mut b = c.a.plan.branches.first()?.clone();
@@ -66,7 +66,11 @@ fn couple(
 ) -> Option<Cell> {
     let mut a = restore(left, data)?;
     let mut b = restore(right, data)?;
-    if !(1..=3).contains(&a.item_inputs.len())
+    if a.item_inputs
+        .iter()
+        .chain(&b.item_inputs)
+        .any(|(k, _)| parts.ports.spoil_ticks(k).is_some())
+        || !(1..=3).contains(&a.item_inputs.len())
         || !(2..=3).contains(&b.item_inputs.len())
         || a.footprint.1 != b.footprint.1
         || a.footprint.1 < 3
