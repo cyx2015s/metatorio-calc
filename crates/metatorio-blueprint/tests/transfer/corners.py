@@ -2,19 +2,13 @@
 
 import argparse
 import json
-import shutil
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parent
-MOD = "metatorio-pack-test_0.1.0"
+from fixtures import extend
 
 
 def build(dest: Path) -> None:
-    dest.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(SOURCE / "mod-list.json", dest / "mod-list.json")
-    shutil.copytree(SOURCE / MOD, dest / MOD)
-    with (dest / MOD / "data-final-fixes.lua").open("a", encoding="utf-8") as script:
-        script.write("\n" + (SOURCE / "corners.lua").read_text(encoding="utf-8"))
+    extend(dest, "corners.lua")
 
     for shape in ("narrow", "flat", "large"):
         for key, modes, rates in (

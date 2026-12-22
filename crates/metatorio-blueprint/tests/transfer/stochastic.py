@@ -2,11 +2,9 @@
 
 import argparse
 import json
-import shutil
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parent
-MOD = "metatorio-pack-test_0.1.0"
+from fixtures import SOURCE, stage
 
 # Use the same nine outlets. Four pairs share one roll across the entire
 # craft. The ninth product is certain, hence exactly five items per craft.
@@ -24,13 +22,12 @@ end
 
 
 def build(dest: Path, exclusive: bool) -> None:
-    dest.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(SOURCE / "mod-list.json", dest / "mod-list.json")
-    shutil.copytree(SOURCE / MOD, dest / MOD)
-    with (dest / MOD / "data-final-fixes.lua").open("a", encoding="utf-8") as script:
-        script.write('\nlocal screen = data.raw.recipe["delta-screen"]\n')
-        script.write("screen.energy_required = 0.25\n")
-        script.write(EXCLUSIVE if exclusive else INDEPENDENT)
+    stage(
+        dest,
+        'local screen = data.raw.recipe["delta-screen"]\n'
+        + "screen.energy_required = 0.25\n"
+        + (EXCLUSIVE if exclusive else INDEPENDENT),
+    )
 
     for matrix, rates in (
         ("sieve-wet-plain", range(1, 8)),
