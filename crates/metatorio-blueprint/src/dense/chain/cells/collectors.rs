@@ -767,57 +767,85 @@ fn open_field(
             continue;
         }
         pooled |= bundle::pooled(&graph);
-        let place = |field: Field| {
-            let (poses, size) = field.place(&graph);
-            Trial {
-                graph: Rc::clone(&graph),
-                field,
-                poses,
-                size,
-                repeated: false,
-            }
-        };
-        let primary = place(f);
         let rear = graph
             .cells
             .iter()
             .any(|c| c.pins.iter().any(|p| !p.out && p.face == South));
-        // Select the production shelf count against the *complete*
-        // rectangle. One more shelf can be free beside a tall bank,
-        // or stretch the entire factory to fit a few very deep cells.
-        let mut fitted = Vec::new();
-        if rear && !graph.cells.iter().any(|c| c.wet) {
-            let n = graph
-                .cells
-                .iter()
-                .filter(|c| !c.primary(field.partition))
-                .count();
-            // Facing shelves share one aisle. A single shelf only
-            // makes sense for a solitary production cell.
-            fitted.extend(
-                (n.clamp(1, 2)..=n.min(f.production.rows + 2))
-                    .filter(|&rows| rows != f.production.rows)
-                    .map(|rows| {
-                        let mut q = f;
-                        q.production.rows = rows;
-                        place(q)
-                    })
-                    .filter(|t| t.area() < primary.area() || n < f.production.rows),
-            );
-            fitted.sort_by_key(Trial::area);
-        }
-        visit(Ok(primary));
-        for t in fitted.into_iter().take(2) {
-            visit(Ok(t));
+        let wet = graph.cells.iter().any(|c| c.wet);
+        offer_open(&graph, f, rear && !wet, visit);
+        if wet && rear && access == Access::Rear {
+            // A new inlet can change which pipe corridors are needed.
+            // Keep the independent layout above and verify the common
+            // feed both with and without shared transmitter columns.
+            let mut shared = graph.as_ref().clone();
+            if sharing::inlets(&mut shared, parts) {
+                offer_open(&Rc::new(shared.clone()), f, true, visit);
+            }
+            if sharing::supported(&mut shared, parts.options) {
+                offer_open(&Rc::new(shared), f, true, visit);
+            }
         }
         // Reuse the same sockets with a pole-width approach on both
         // sides. Empty strips can disappear after routing.
         if access == Access::Rear && f.packing == bundle::Packing::Narrow && rear {
             f.collectors.aisle += extra;
-            visit(Ok(place(f)));
+            offer_open(&graph, f, false, visit);
         }
     }
     Ok(())
+}
+
+fn offer_open(
+    graph: &Rc<Graph>,
+    f: Field,
+    fit: bool,
+    visit: &mut impl FnMut(Result<Trial>) -> bool,
+) {
+    let place = |field: Field| {
+        let (poses, size) = field.place(graph);
+        Trial {
+            graph: Rc::clone(graph),
+            field,
+            poses,
+            size,
+            repeated: false,
+        }
+    };
+    let primary = place(f);
+    let area = primary.area();
+    visit(Ok(primary));
+    if !fit {
+        return;
+    }
+    // Select the production shelf count against the complete rectangle.
+    // One more shelf can be free beside a tall bank, or stretch the
+    // entire factory to fit a few very deep cells.
+    let n = graph
+        .cells
+        .iter()
+        .filter(|c| !c.primary(f.partition))
+        .count();
+    // Without both collector shelves, Field::place uses one common
+    // arrangement. A different production count would route that same
+    // arrangement again and evict a distinct compaction candidate.
+    if graph.cells.len() - n < f.collectors.rows {
+        return;
+    }
+    // Facing shelves share one aisle. A single shelf only makes sense
+    // for a solitary production cell.
+    let mut fitted = (n.clamp(1, 2)..=n.min(f.production.rows + 2))
+        .filter(|&rows| rows != f.production.rows)
+        .map(|rows| {
+            let mut q = f;
+            q.production.rows = rows;
+            place(q)
+        })
+        .filter(|t| t.area() < area || n < f.production.rows)
+        .collect::<Vec<_>>();
+    fitted.sort_by_key(Trial::area);
+    for t in fitted.into_iter().take(2) {
+        visit(Ok(t));
+    }
 }
 
 fn prepare_fields(

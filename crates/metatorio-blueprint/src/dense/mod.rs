@@ -443,12 +443,12 @@ pub fn build_with_budget(
         let comparing_faces = std::cell::Cell::new(false);
         let mut ordinary = None;
         // Sliding removes the empty part of a routing aisle. Keep the
-        // displaced leaders and two close alternatives for open sorting
-        // banks so a late, slightly wider board can still win. Only a
+        // displaced leaders and three close alternatives for open
+        // sorting banks (plain, shared edge, wider aisle). Only a
         // verified leader may tighten the routing bound.
         let mut displaced = [None, None];
         let mut alternates = Vec::<Candidate>::new();
-        const ALTERNATES: usize = 2;
+        const ALTERNATES: usize = 3;
         let mut consider = |result: Result<Candidate, String>| {
             let mut c = match result {
                 Ok(c) => c,

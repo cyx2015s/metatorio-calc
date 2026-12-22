@@ -1032,7 +1032,9 @@ pub(super) fn connect_network(
     // after the ordinary orders fail. Do not discard a working route
     // that depends on an immediate underground connection.
     let ordinary = if alternatives { 24 } else { 12 };
-    let extra = if protect_turns && alternatives && names.len() > 1 {
+    // A unique port needs its escape even on a large board. These
+    // four retries do not require the second set of twelve tree walks.
+    let extra = if protect_turns && names.len() > 1 && taps.iter().flatten().any(|t| t.len() == 1) {
         4
     } else {
         0

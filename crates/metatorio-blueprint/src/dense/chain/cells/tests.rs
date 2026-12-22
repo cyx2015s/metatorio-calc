@@ -517,6 +517,12 @@ fn mirrored_beacon_faces_keep_power_ids_and_splitter_priorities() {
         a.report.branch_layouts[0].beacon_count = 1;
         a.report.total_beacons = 1;
     }
+    let mut different = g.clone();
+    different.cells[1].a.grid.entities[0].quality = Some("rare".into());
+    assert!(!sharing::share(&mut different, 10));
+    let mut wired = g.clone();
+    wired.cells[1].wires.push([2, 1, 3, 1]);
+    assert!(!sharing::share(&mut wired, 10));
     assert!(!sharing::share(&mut g, 9));
     assert!(sharing::share(&mut g, 10));
     assert_eq!(g.cells.len(), 1);
@@ -528,6 +534,88 @@ fn mirrored_beacon_faces_keep_power_ids_and_splitter_priorities() {
     assert_eq!(gate.output_priority.as_deref(), Some("right"));
     assert_eq!(a.grid.entity_at(16, 2).unwrap().entity_number, 4);
     assert_eq!(a.report.branch_layouts[1].x_start, 14);
+}
+
+#[test]
+fn converters_can_share_the_longer_feed_but_not_merge_two_supply_cuts() {
+    let (mut g, data) = sample(3);
+    let options = LayoutOptions::default();
+    let spec = options.effective_belt_spec();
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 4.,
+    };
+    let mut c = g.cells[0].clone();
+    c.origin = (2, 0);
+    c.size = (10, 10);
+    c.wet = true;
+    c.pins.truncate(1);
+    c.pins[0].offset = 0;
+    let b = &mut c.a.plan.branches[0];
+    b.item_outputs.clear();
+    b.fluid_outputs.push(("slurry".into(), 2.));
+    c.a.report.total_beacons = 1;
+    c.a.report.branch_layouts[0].beacon_count = 1;
+    for (name, x, y) in [("press", 4, 0), ("press", 4, 3), ("field", 9, 0)] {
+        let id = c.a.grid.place_rect(name, x, y, 3, 3, None, |_| {}).unwrap();
+        c.a.machines.push((id, 3, 3));
+    }
+    g.cells = vec![c; 2];
+    for (cell, height) in g.cells.iter_mut().zip([5, 6]) {
+        for y in 0..height {
+            belt(&mut cell.a.grid, &spec, 2, y, South).unwrap();
+        }
+        for y in [0, height - 1] {
+            cell.a
+                .grid
+                .place_rect("hand", 3, y, 1, 1, Some(West), |_| {})
+                .unwrap();
+        }
+    }
+    g.nets.truncate(1);
+    g.nets.push(g.nets[0].clone());
+    g.nets[0].pair = Some(1);
+    g.nets[1].pair = Some(0);
+    g.reindex(&BTreeSet::new());
+    let reject = |mut other: Graph| assert!(!sharing::inlets(&mut other, &parts));
+    let mut different = g.clone();
+    different.cells[1].pins[0].net = 1;
+    reject(different);
+    let mut busy = g.clone();
+    busy.cells[1].pins[0].rate += 0.1;
+    reject(busy);
+    let mut sensor = g.clone();
+    let grid = &mut sensor.cells[0].a.grid;
+    let id = grid.entity_at(2, 3).unwrap().entity_number;
+    grid.entities[id as usize - 1].control_behavior =
+        Some(serde_json::json!({"circuit_read_hand_contents":true}));
+    reject(sensor);
+    let mut competing = g.clone();
+    competing.cells.push(competing.cells[0].clone());
+    competing.reindex(&BTreeSet::new());
+    reject(competing);
+    assert!(sharing::inlets(&mut g, &parts));
+    assert_eq!(g.nets[0].sinks, [0]);
+    let cell = &g.cells[0];
+    assert_eq!(cell.sources, [0, 0]);
+    assert_eq!(cell.size, (19, 10));
+    assert_eq!((cell.pins[0].offset, cell.pins[0].rate), (9, 2.));
+    let (a, _) = g.place(&data.plan, &[Pose::default()]).unwrap();
+    assert_eq!(a.grid.entity_at(9, 5).unwrap().name, spec.belt_name);
+    assert_eq!(
+        a.grid.entity_at(8, 4).unwrap().direction,
+        Some(East.as_u8())
+    );
+    assert_eq!(
+        a.grid.entity_at(10, 5).unwrap().direction,
+        Some(West.as_u8())
+    );
+    assert_eq!(a.report.total_beacons, 2);
+    assert_eq!(a.report.branch_layouts[1].x_start, 5);
+    assert_eq!(a.machines.len(), 6);
+    assert_eq!(a.plan.branches.len(), 2);
 }
 
 #[test]
