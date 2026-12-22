@@ -1,0 +1,34 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "recipe_productivity": {},
+    "free_items": [
+      "iron-plate",
+      "stone",
+      "copper-ore",
+      "coal",
+      "sand"
+    ],
+    "machine_preferences": [
+      "electric-furnace",
+      "assembling-machine-3"
+    ],
+    "demands": [
+      {"id": "se-copper-plate-4", "targets": {"copper-plate": 10.625}},
+      {"id": "se-copper-plate-7", "targets": {"copper-plate": 17}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "se-copper-plate-8", "targets": {"copper-plate": 15}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "se-copper-plate-9", "targets": {"copper-plate": 19}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "se-stone-brick-3", "targets": {"stone-brick": 16}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "se-grenade-3", "targets": {"grenade": 2.1875}},
+      {"id": "se-grenade-4", "targets": {"grenade": 2}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "se-glass-2", "targets": {"glass": 6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "z1-copper-plate", "targets": {"copper-plate": 10}, "beacon": {"name": "se-compact-beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "z3-copper-plate", "targets": {"copper-plate": 20}, "beacon": {"name": "se-compact-beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "z1-stone-brick", "targets": {"stone-brick": 12}, "beacon": {"name": "se-compact-beacon", "module": "speed-module-3", "strategy": "sparse-beacons-dense-machines"}}
+    ]
+  }
+}

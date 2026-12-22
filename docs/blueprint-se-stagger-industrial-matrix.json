@@ -1,0 +1,28 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "express-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "recipe_productivity": {},
+    "free_items": [
+      "copper-ore",
+      "iron-plate",
+      "sand"
+    ],
+    "machine_preferences": [
+      "industrial-furnace"
+    ],
+    "demands": [
+      {"id": "mod2-copper-plate", "targets": {"copper-plate": 20}},
+      {"id": "mod3-copper-plate", "targets": {"copper-plate": 22}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "mod4-copper-plate", "targets": {"copper-plate": 22}, "beacon": {"name": "se-compact-beacon", "module": "speed-module", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "mod5-copper-plate", "targets": {"copper-plate": 21}, "beacon": {"name": "se-wide-beacon", "module": "speed-module", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "mod1-glass", "targets": {"glass": 7}},
+      {"id": "mod3-glass", "targets": {"glass": 8}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "sparse-beacons-dense-machines"}},
+      {"id": "mod1-steel-plate", "targets": {"steel-plate": 5}},
+      {"id": "mod3-steel-plate", "targets": {"steel-plate": 7}, "beacon": {"name": "se-wide-beacon", "module": "speed-module", "strategy": "sparse-beacons-dense-machines"}}
+    ]
+  }
+}

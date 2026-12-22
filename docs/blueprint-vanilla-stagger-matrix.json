@@ -1,0 +1,31 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "turbo-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "recipe_productivity": {},
+    "free_items": [
+      "iron-plate",
+      "stone",
+      "copper-ore",
+      "coal"
+    ],
+    "machine_preferences": [
+      "electric-furnace",
+      "assembling-machine-3"
+    ],
+    "demands": [
+      {"id": "v-copper-plate-1", "targets": {"copper-plate": 3.75}},
+      {"id": "v-copper-plate-4", "targets": {"copper-plate": 10.625}},
+      {"id": "v-copper-plate-6", "targets": {"copper-plate": 11}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "single-column-dense"}},
+      {"id": "v-copper-plate-7", "targets": {"copper-plate": 17}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "single-column-dense"}},
+      {"id": "v-stone-brick-3", "targets": {"stone-brick": 16}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "single-column-dense"}},
+      {"id": "v-grenade-1", "targets": {"grenade": 1.25}},
+      {"id": "v-grenade-3", "targets": {"grenade": 2.1875}},
+      {"id": "v-grenade-4", "targets": {"grenade": 2}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "single-column-dense"}},
+      {"id": "v-grenade-5", "targets": {"grenade": 2.2}, "beacon": {"name": "beacon", "module": "speed-module", "strategy": "dual-column-sandwich"}}
+    ]
+  }
+}

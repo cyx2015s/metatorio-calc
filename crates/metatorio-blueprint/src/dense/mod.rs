@@ -11,6 +11,7 @@ pub const DEFAULT_PLACEMENT_TRIALS: usize = 440;
 mod bins;
 mod bridge;
 mod chain;
+mod constraints;
 mod contact;
 mod demand;
 mod duplex;
@@ -593,6 +594,10 @@ pub fn build_with_budget(
             && !feedback
         {
             rim::search(&factory.name, demand, &parts, &bound, &mut consider);
+            if let [node] = demand.nodes.as_slice() {
+                let base = Assembly::new(&factory.name, demand).plan;
+                chain::stagger::search(&base, &node.branch(0), None, &parts, &bound, &mut consider);
+            }
         }
         // Spare rows must not keep a tighter routed or four-sided layout
         // out of the search merely because a regular strip failed.

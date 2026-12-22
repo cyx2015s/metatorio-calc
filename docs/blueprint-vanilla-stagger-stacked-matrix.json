@@ -1,0 +1,30 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "turbo-transport-belt",
+  "pole": "medium-electric-pole",
+  "inserter": "bulk-inserter",
+  "auto_plan": {
+    "recipe_productivity": {},
+    "free_items": [
+      "copper-ore",
+      "stone",
+      "iron-plate",
+      "coal"
+    ],
+    "machine_preferences": [
+      "electric-furnace",
+      "assembling-machine-3"
+    ],
+    "demands": [
+      {"id": "z0-copper-plate", "targets": {"copper-plate": 16}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z3-copper-plate", "targets": {"copper-plate": 48}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z4-copper-plate", "targets": {"copper-plate": 55.5}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z6-copper-plate", "targets": {"copper-plate": 90}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z2-stone-brick", "targets": {"stone-brick": 52}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z0-grenade", "targets": {"grenade": 6}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}},
+      {"id": "z1-grenade", "targets": {"grenade": 8}, "beacon": {"name": "beacon", "module": "speed-module-3", "strategy": "dual-column-sandwich"}}
+    ]
+  },
+  "belt_stack_size": 4
+}

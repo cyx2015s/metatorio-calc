@@ -21,6 +21,7 @@ mod banks;
 mod bilateral;
 mod cells;
 mod cluster;
+mod columns;
 mod floor;
 mod local;
 mod network;
@@ -30,6 +31,7 @@ mod renewal;
 mod retune;
 mod share;
 mod sorting;
+pub(super) mod stagger;
 mod towers;
 
 type Result<T> = std::result::Result<T, String>;
@@ -2362,6 +2364,18 @@ pub(super) fn search(
         })
     {
         cells::search(&data, parts, minimum, bound, consider);
+    }
+    if let [b] = data.plan.branches.as_slice()
+        && b.beacon.is_some()
+    {
+        stagger::search(
+            &data.plan,
+            b,
+            data.curves[0].as_ref(),
+            parts,
+            bound,
+            consider,
+        );
     }
 }
 
