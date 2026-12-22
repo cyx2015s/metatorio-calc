@@ -248,11 +248,23 @@ fn preview(
             .direction
             .and_then(Direction::from_u8)
             .unwrap_or(Direction::North);
-        let key = (&e.name, &e.quality, &e.recipe, w, h, direction.as_u8());
+        let storage = result
+            .plan
+            .transfer_inventories
+            .contains_key(&e.entity_number);
+        let key = (
+            &e.name,
+            &e.quality,
+            &e.recipe,
+            w,
+            h,
+            direction.as_u8(),
+            storage,
+        );
         groups
             .entry(key)
             .or_insert_with(|| BlueprintGlyph {
-                kind: classify(&e.name),
+                kind: if storage { Storage } else { classify(&e.name) },
                 beacon_radius: radii
                     .get(&(e.name.as_str(), e.quality.as_deref().unwrap_or("normal")))
                     .copied(),
@@ -493,9 +505,7 @@ fn load_blueprint_logistics_context(
         serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
     let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
     let access = snapshot.resolve_accessibility();
-    if !manual {
-        fluid_ports.retain_available_inserters(&snapshot.store, &access);
-    }
+    fluid_ports.restrict_logistics(&snapshot.store, &access, manual);
     let catalog = metatorio_blueprint::LogisticsCatalog::from_store_with_equipment(
         &snapshot.store,
         &fluid_ports,
@@ -803,6 +813,11 @@ pub async fn generate_factory_blueprint(
             );
         if manual {
             warnings.push("物流设备按原型目录手动选取。请确认这些设备在目标表面可用，堆叠与抓取容量仍按工程科技计算。".into());
+        }
+        if !generated.plan.transfer_inventories.is_empty()
+            && let Some(note) = &generated.blueprint.description
+        {
+            warnings.push(note.clone());
         }
         let controls = |arms: bool| {
             generated.layout_report.metered_inputs.iter()

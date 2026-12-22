@@ -1,0 +1,8 @@
+{
+  "name": "metatorio-pack-test",
+  "title": "Inventory routing test",
+  "author": "Metatorio",
+  "version": "0.1.0",
+  "factorio_version": "2.1",
+  "dependencies": ["base", "space-age"]
+}

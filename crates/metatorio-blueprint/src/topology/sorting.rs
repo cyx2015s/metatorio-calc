@@ -31,8 +31,107 @@ impl Checked {
     }
 }
 
+/// Inventory topology is proven from emitted contacts, including every
+/// chute and extraction arm. In particular an LP stream name or a nearby
+/// rectangle is not enough to authorize an unfiltered transport edge.
+fn check_transfers(
+    plan: &crate::FactoryPlan,
+    by_id: &HashMap<u32, &BlueprintEntity>,
+    lanes: &Lanes,
+    machines: &Machines<'_>,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+    checked: &mut Checked,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let batch = options.belt_stack_size.max(1);
+    for (&id, inventory) in &plan.transfer_inventories {
+        let fault = || format!("unsafe transfer inventory #{id}");
+        let stock = by_id.get(&id).ok_or_else(fault)?;
+        let point = Point(id, None);
+        if machines.contains_key(&id)
+            || stock.control_behavior.is_some()
+            || stock.quality.is_some()
+            || stock.direction.unwrap_or(0) != 0
+            || stock.mirror == Some(true)
+            || !stock.items.is_empty()
+            || stock.infinity_settings.is_some()
+            || !stock.filters.is_empty()
+        {
+            return Err(fault());
+        }
+        let mut items = BTreeSet::new();
+        for (source, (from, _)) in lanes.incoming.get(&point).ok_or_else(fault)? {
+            let b = machines.get(&source.0).ok_or_else(fault)?;
+            if !b.is_direct_drop
+                || from.1 != RECYCLER_CHUTE
+                || lanes.outgoing.get(source).is_none_or(|v| v.len() != 1)
+                || ports.changes_quality(&b.machine_modules)
+            {
+                return Err(fault());
+            }
+            items.extend(b.item_outputs.iter().map(|(item, _)| item.clone()));
+        }
+        let setting = ports
+            .transfer
+            .setting(&stock.name, &items)
+            .ok_or_else(fault)?;
+        if items != inventory.items
+            || !ports.transfer_items(&items, batch)
+            || stock.recipe.as_deref() != setting.recipe
+            || stock.recipe_quality.as_deref() != setting.quality
+        {
+            return Err(fault());
+        }
+        // Each filter owns one and only one item-quality key. A hand
+        // waiting to fill cannot starve any other product of its outlet.
+        for (tip, _) in lanes.outgoing.get(&point).ok_or_else(fault)? {
+            let arm = by_id[&tip.0];
+            let [filter] = arm.filters.as_slice() else {
+                return Err(fault());
+            };
+            let Some(quality) = filter.quality.as_deref() else {
+                return Err(fault());
+            };
+            let key = if quality == "normal" {
+                filter.name.clone()
+            } else {
+                format!("{}@{quality}", filter.name)
+            };
+            if filter.index != 1
+                || arm.use_filters != Some(true)
+                || arm.control_behavior.is_some()
+                || !ports.can_filter(&arm.name)
+                || ports.inserter_reach(&arm.name) != Some(1)
+                || !items.remove(&key)
+                || lanes.incoming.get(tip).is_none_or(|v| v.len() != 1)
+                || lanes
+                    .outgoing
+                    .get(tip)
+                    .is_none_or(|v| v.len() != 1 || v[0].0.1.is_none())
+                || (batch > 1
+                    && (!ports.waits_for_hand(&arm.name)
+                        || arm.override_stack_size != Some(batch)
+                        || ports.arm_delivery_stack(&arm.name, options.tech_bonuses, Some(batch))
+                            < batch))
+                || (batch == 1
+                    && ports.waits_for_hand(&arm.name)
+                    && arm.override_stack_size != Some(1))
+            {
+                return Err(fault());
+            }
+        }
+        if !items.is_empty() {
+            return Err(fault());
+        }
+        checked.buffers.insert(id);
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     bp: &Blueprint,
+    plan: &crate::FactoryPlan,
     by_id: &HashMap<u32, &BlueprintEntity>,
     lanes: &Lanes,
     machines: &Machines<'_>,
@@ -40,6 +139,7 @@ pub(super) fn check(
     options: &LayoutOptions,
 ) -> Result<Checked, String> {
     let mut checked = Checked::default();
+    check_transfers(plan, by_id, lanes, machines, ports, options, &mut checked)?;
     if options.belt_stack_size <= 1 || !machines.values().any(|b| b.is_direct_drop) {
         return Ok(checked);
     }
@@ -64,6 +164,12 @@ pub(super) fn check(
                 .map_or(&[][..], Vec::as_slice)
         };
         let edges = outgoing(machine);
+        if let [(p, _)] = edges
+            && plan.transfer_inventories.contains_key(&p.0)
+        {
+            controlled += 1;
+            continue;
+        }
         if edges.is_empty() || edges.iter().any(|(p, _)| p.1.is_some()) {
             continue;
         }

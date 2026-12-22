@@ -52,6 +52,7 @@ pub struct BranchSpec {
     /// Physical machines needed for this branch at its assigned rate.
     pub machine_count: usize,
     /// Machine footprint in tiles `(width, height)` from `PrototypeStore`.
+    /// Direct-drop sources use their east-facing size as the reference.
     pub footprint: (i32, i32),
     /// Direct-drop machines (e.g. a recycler) have no blueprint recipe. Their outlet
     /// may feed a belt, a controlled buffer or a hand over the blocked chute.
@@ -134,12 +135,23 @@ pub struct ColdStartLoop {
     pub seeds: Vec<ColdStartSeed>,
 }
 
+/// A logistics inventory identified by blueprint entity number. Keep it
+/// separate from the production branches, even on a crafting prototype.
+/// The verifier reconstructs the incoming keys from physical contacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferInventory {
+    pub footprint: (i32, i32),
+    pub items: BTreeSet<String>,
+}
+
 /// Material balance and indivisible equipment for one installation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FactoryPlan {
     pub name: String,
     /// Optimized branch ordering (arbitrary order allowed; supports coupled cycles!).
     pub branches: Vec<BranchSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub transfer_inventories: BTreeMap<u32, TransferInventory>,
     /// Feasible Celsius interval for each shared pipeline.
     #[serde(default)]
     pub fluid_temperatures: BTreeMap<String, [i32; 2]>,
@@ -711,6 +723,7 @@ pub(crate) fn unsplit_plan(
     let plan = FactoryPlan {
         name: factory.name.clone(),
         branches,
+        transfer_inventories: BTreeMap::new(),
         fluid_temperatures,
         external_items: external_items_map.into_iter().collect(),
         inferred_fuels,

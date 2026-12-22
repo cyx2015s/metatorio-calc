@@ -14,6 +14,7 @@ mod assignment;
 mod reclamation;
 pub use reclamation::ReclamationWork;
 mod sorting;
+pub(crate) mod transfer;
 use assignment::RecipeFluid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ struct InserterSpec {
     bonus: u32,
     max_stack: u32,
     filters: usize,
+    waits: bool,
 }
 
 impl InserterSpec {
@@ -129,6 +131,7 @@ pub struct FluidPortRegistry {
     spoil_results: HashMap<String, String>,
     cleanup_chest: bool,
     sorting: sorting::Sorting,
+    pub(crate) transfer: transfer::Catalog,
     reclamation: std::sync::Arc<reclamation::Catalog>,
     /// Nominal one-sided, unstacked throughput of circuit-compatible belts.
     pub(crate) clock_lane_rates: HashMap<String, f64>,
@@ -435,6 +438,7 @@ impl FluidPortRegistry {
                                 bonus: p["stack_size_bonus"].as_u64().unwrap_or(0) as u32,
                                 filters: p["filter_count"].as_u64().unwrap_or(0) as usize,
                                 max_stack: p["max_belt_stack_size"].as_u64().unwrap_or(1) as u32,
+                                waits: p["wait_for_full_hand"] == true,
                             },
                         ))
                     })
@@ -463,6 +467,7 @@ impl FluidPortRegistry {
         Self {
             clock_lane_rates,
             sorting: sorting::Sorting::load(dump),
+            transfer: transfer::Catalog::load(dump),
             reclamation: std::sync::Arc::new(reclamation::Catalog::load(dump)),
             pulse_counter: dump
                 .pointer("/decider-combinator/decider-combinator")
@@ -571,54 +576,46 @@ impl FluidPortRegistry {
         store: &metatorio_data::store::PrototypeStore,
         access: &metatorio_core::accessibility::Accessibility,
     ) {
-        if let Some(catalog) = &mut self.inserters {
-            // Some mod entity types are only represented by their placement item in the typed store.
-            let placeable: std::collections::HashSet<_> = store
-                .group(metatorio_data::store::PrototypeGroup::Item)
-                .filter(|item| access.is_item_accessible(&item.name))
-                .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
-                .map(|item| item.place_result.as_str())
-                .collect();
-            std::sync::Arc::make_mut(&mut self.reclamation).restrict(|name| {
-                access.is_accessible(&metatorio_core::accessibility::Accessible::Recipe(
-                    name.to_owned(),
-                ))
-            });
-            self.sorting.restrict(|name| {
-                placeable.contains(name)
-                    && (store.entity(name).is_none()
-                        || access.is_accessible(
-                            &metatorio_core::accessibility::Accessible::Entity(name.to_owned()),
-                        ))
-            });
-            let clock = "arithmetic-combinator";
+        self.restrict_logistics(store, access, false);
+    }
+
+    /// A manual belt or arm selection never implicitly selects another
+    /// production recipe, quality tier or storage entity.
+    pub fn restrict_logistics(
+        &mut self,
+        store: &metatorio_data::store::PrototypeStore,
+        access: &metatorio_core::accessibility::Accessibility,
+        manual_equipment: bool,
+    ) {
+        use metatorio_core::accessibility::Accessible;
+        // Some mod entities have only a placement item in the typed store.
+        let placeable: std::collections::HashSet<_> = store
+            .group(metatorio_data::store::PrototypeGroup::Item)
+            .filter(|item| access.is_item_accessible(&item.name))
+            .filter_map(|item| item.component::<metatorio_data::ItemComponent>())
+            .map(|item| item.place_result.as_str())
+            .collect();
+        let available = |name: &str| {
+            placeable.contains(name)
+                && (store.entity(name).is_none()
+                    || access.is_accessible(&Accessible::Entity(name.to_owned())))
+        };
+        self.transfer
+            .restrict(available, |node| access.is_accessible(&node));
+        if !manual_equipment && let Some(catalog) = &mut self.inserters {
+            std::sync::Arc::make_mut(&mut self.reclamation)
+                .restrict(|name| access.is_accessible(&Accessible::Recipe(name.to_owned())));
+            self.sorting.restrict(available);
             self.pulse_counter &= ["constant-combinator", "decider-combinator"]
                 .into_iter()
-                .all(|name| {
-                    placeable.contains(name)
-                        && (store.entity(name).is_none()
-                            || access.is_accessible(
-                                &metatorio_core::accessibility::Accessible::Entity(name.to_owned()),
-                            ))
-                });
+                .all(available);
             if !placeable.contains("pump") {
                 self.pump_wire_reach = None;
             }
-            if !placeable.contains(clock)
-                || (store.entity(clock).is_some()
-                    && !access.is_accessible(&metatorio_core::accessibility::Accessible::Entity(
-                        clock.to_owned(),
-                    )))
-            {
+            if !available("arithmetic-combinator") {
                 self.clock_lane_rates.clear();
             }
-            catalog.retain(|name, _| {
-                placeable.contains(name.as_str())
-                    && (store.entity(name).is_none()
-                        || access.is_accessible(
-                            &metatorio_core::accessibility::Accessible::Entity(name.clone()),
-                        ))
-            });
+            catalog.retain(|name, _| available(name));
         }
     }
 
@@ -831,6 +828,13 @@ impl FluidPortRegistry {
             .and_then(|a| a.get(name))
             .map_or(0, |a| a.filters)
     }
+    pub(crate) fn waits_for_hand(&self, name: &str) -> bool {
+        self.inserters
+            .as_ref()
+            .and_then(|c| c.get(name))
+            .is_some_and(|i| i.waits)
+    }
+
     pub(crate) fn can_filter(&self, name: &str) -> bool {
         self.inserters
             .as_ref()

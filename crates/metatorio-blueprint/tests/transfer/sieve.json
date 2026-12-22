@@ -1,0 +1,24 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "bulk-inserter",
+  "auto_plan": {
+    "free_items": ["delta-gravel"],
+    "free_fluids": {},
+    "machine_preferences": ["delta-sieve"],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "screen-1", "planet": "fulgora", "targets": {"delta-flake": 0.95}},
+      {"id": "screen-2", "planet": "fulgora", "targets": {"delta-flake": 1.95}},
+      {"id": "screen-3", "planet": "fulgora", "targets": {"delta-flake": 2.95}},
+      {"id": "screen-4", "planet": "fulgora", "targets": {"delta-flake": 3.95}},
+      {"id": "screen-5", "planet": "fulgora", "targets": {"delta-flake": 4.95}},
+      {"id": "screen-6", "planet": "fulgora", "targets": {"delta-flake": 5.95}},
+      {"id": "screen-7", "planet": "fulgora", "targets": {"delta-flake": 6.95}},
+      {"id": "screen-9", "planet": "fulgora", "targets": {"delta-flake": 8.95}}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}

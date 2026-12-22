@@ -108,11 +108,12 @@ pub(super) fn repower(
             (e.entity_number, w, h)
         })
         .collect();
-    c.layout.total_poles = crate::dense::power::power(
+    c.layout.total_poles = crate::dense::power::power_layout(
         &mut c.blueprint,
         opts,
-        &loads,
-        &crate::dense::power::approaches(&c.layout),
+        &c.plan,
+        &c.layout,
+        std::borrow::Cow::Owned(loads),
     )
     .ok()?;
     c.layout.total_entities = c.blueprint.entities.len();

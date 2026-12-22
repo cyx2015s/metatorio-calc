@@ -287,6 +287,31 @@ pub(super) fn loads<'a>(
     loads
 }
 
+/// Multi-tile storage blocks poles even when the building is passive.
+/// Any powered buffer must be covered, but is not a production machine.
+pub(super) fn power_layout(
+    bp: &mut Blueprint,
+    options: &LayoutOptions,
+    plan: &crate::FactoryPlan,
+    report: &crate::LayoutReport,
+    mut loads: std::borrow::Cow<'_, [(u32, i32, i32)]>,
+) -> Result<usize, String> {
+    let mut access = approaches(report);
+    if !plan.transfer_inventories.is_empty() {
+        for e in &bp.entities {
+            if let Some(inventory) = plan.transfer_inventories.get(&e.entity_number) {
+                let (w, h) = inventory.footprint;
+                if e.recipe.is_some() {
+                    loads.to_mut().push((e.entity_number, w, h));
+                } else {
+                    access.push(top_left(e, (w, h)));
+                }
+            }
+        }
+    }
+    power(bp, options, &loads, &access)
+}
+
 /// Machines have explicit footprints. Account for multi-tile logistics
 /// entities before searching for free pole positions.
 pub(super) fn power(

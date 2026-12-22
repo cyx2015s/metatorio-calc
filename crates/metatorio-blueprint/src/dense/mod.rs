@@ -30,6 +30,7 @@ mod repeat;
 mod rim;
 mod serial;
 mod slide;
+mod transfer;
 mod weave;
 
 use crate::{
@@ -74,6 +75,7 @@ impl Assembly {
         let plan = FactoryPlan {
             name: name.to_owned(),
             branches: vec![],
+            transfer_inventories: Default::default(),
             fluid_temperatures: demand.temperatures.clone(),
             external_items: demand.inputs.clone(),
             inferred_fuels: demand.inferred_fuels.clone(),
@@ -126,7 +128,11 @@ impl Assembly {
         let xs = &row.x;
         let y = row.y;
         let share = row.share;
-        let (w, h) = n.footprint;
+        let (w, h) = crate::topology::oriented_size(
+            n.footprint,
+            n.is_direct_drop,
+            direction.unwrap_or(Direction::North),
+        );
         let inventory = if n.is_furnace {
             INVENTORY_FURNACE_MODULES
         } else {
@@ -255,15 +261,10 @@ impl Assembly {
                 }
             }
         }
-        let access = power::approaches(&report);
+        let loads = power::loads(&machines, &report);
         // A pole can replace the middle of a belt without increasing
         // the entity count. Include every appended pole in the bounds.
-        report.total_poles = power::power(
-            &mut blueprint,
-            options,
-            &power::loads(&machines, &report),
-            &access,
-        )?;
+        report.total_poles = power::power_layout(&mut blueprint, options, &plan, &report, loads)?;
         for control in &report.work_clocks {
             blueprint.wires.extend(control.wires());
         }
@@ -627,6 +628,7 @@ pub fn build_with_budget(
             comparing_faces.set(true);
             duplex::facing::search(&factory.name, demand, &parts, &mut consider);
             weave::search(&factory.name, demand, &parts, &bound, &mut consider);
+            transfer::search(factory, demand, &parts, store, &bound, &mut consider);
         }
         // Preserve the search and its pruning bounds. A verified guide
         // that missed a dimension may fit after the same final pass.
@@ -683,6 +685,26 @@ fn export(
         plan,
         mut layout,
     } = c;
+    if !plan.transfer_inventories.is_empty() {
+        let mut notes = std::collections::BTreeSet::new();
+        for entity in &blueprint.entities {
+            if let Some(transfer) = plan.transfer_inventories.get(&entity.entity_number) {
+                let name = &entity.name;
+                let streams = transfer.items.len();
+                let mut note = format!(
+                    "{name} 用作 {streams} 路产物的分拣库存。请从空库存启动，保持各出口畅通。"
+                );
+                if let Some(recipe) = &entity.recipe {
+                    let tier = entity.recipe_quality.as_deref().unwrap_or("normal");
+                    note.push_str(&format!(
+                        "保留配方 {recipe}@{tier}，关闭自动请求，不要混入计划外的物品或品质。"
+                    ));
+                }
+                notes.insert(note);
+            }
+        }
+        blueprint.description = Some(notes.into_iter().collect::<Vec<_>>().join("\n"));
+    }
     let production = crate::ProductionFootprint {
         bounds: layout.bounding_box,
         entities: layout.total_entities,

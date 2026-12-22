@@ -13,8 +13,19 @@ pub(crate) fn step((x, y): Tile, d: Direction, n: i32) -> Tile {
     (x + dx * n, y + dy * n)
 }
 
+/// Chute branches store their east-facing dimensions. The same
+/// prototype can appear on perpendicular sides of one inventory.
+pub(crate) fn oriented_size((w, h): Tile, chute: bool, facing: Direction) -> Tile {
+    if chute && matches!(facing, Direction::North | Direction::South) {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}
+
 pub(crate) struct Geometry<'a> {
-    sizes: HashMap<&'a str, (i32, i32)>,
+    sizes: HashMap<&'a str, (Tile, bool)>,
+    inventories: Option<&'a BTreeMap<u32, crate::extract::TransferInventory>>,
     splitter: String,
     pole: (String, (i32, i32)),
 }
@@ -27,21 +38,25 @@ impl<'a> Geometry<'a> {
         let mut sizes = HashMap::new();
         if let Some(plan) = plan {
             for b in &plan.branches {
-                sizes.insert(b.machine.as_str(), b.footprint);
+                sizes.insert(b.machine.as_str(), (b.footprint, b.is_direct_drop));
                 if let Some(t) = &b.beacon
                     && let Some(g) = t.geometry
                 {
-                    sizes.insert(&t.beacon, g.beacon_size);
+                    sizes.insert(&t.beacon, (g.beacon_size, false));
                 }
             }
         }
         Self {
             sizes,
+            inventories: plan.map(|p| &p.transfer_inventories),
             splitter: options.effective_belt_spec().splitter_name,
             pole: (options.pole_name.clone(), options.pole_size()),
         }
     }
     pub(crate) fn rect(&self, e: &BlueprintEntity) -> (i32, i32, i32, i32) {
+        if let Some(buffer) = self.inventories.and_then(|m| m.get(&e.entity_number)) {
+            return crate::verify::top_left(e, buffer.footprint);
+        }
         if e.name == self.pole.0 {
             return crate::verify::top_left(e, self.pole.1);
         }
@@ -57,6 +72,7 @@ impl<'a> Geometry<'a> {
             .sizes
             .get(e.name.as_str())
             .copied()
+            .map(|(size, chute)| oriented_size(size, chute, dir(e)))
             .unwrap_or_else(|| crate::verify::entity_size(e));
         crate::verify::top_left(e, size)
     }
@@ -396,7 +412,10 @@ fn network(
                         RECYCLER_CHUTE + 4 * split_half(t, tile) + relative(d, dir(t)),
                     ),
                 );
-            } else if ports.buffer_slots(&t.name).is_some() {
+            } else if ports.buffer_slots(&t.name).is_some()
+                || g.inventories
+                    .is_some_and(|m| m.contains_key(&t.entity_number))
+            {
                 belts.link(Port(id, RECYCLER_CHUTE), Port(t.entity_number, 0));
             }
         }
@@ -477,6 +496,23 @@ pub(crate) fn verify_transport(
     options: &LayoutOptions,
 ) -> TransportChecks {
     let geometry = Geometry::new_opt(generated.map(|(plan, _)| plan), options);
+    // Never expand an arbitrary rectangle from an edited plan.
+    if let Some((plan, _)) = generated {
+        for (&id, inventory) in &plan.transfer_inventories {
+            let shape = bp
+                .entities
+                .iter()
+                .find(|e| e.entity_number == id)
+                .and_then(|e| ports.transfer.inventories.get(&e.name))
+                .map(|p| p.size);
+            if shape != Some(inventory.footprint) {
+                return TransportChecks {
+                    items: vec![format!("invalid transfer inventory footprint #{id}")],
+                    ..Default::default()
+                };
+            }
+        }
+    }
     let net = match network(bp, &geometry, ports, options) {
         Ok(net) => net,
         Err(error) => {
@@ -718,7 +754,7 @@ fn item_errors(
         errors.push("回流设备缺少生产优先分流，或内部回路有额外接驳".to_owned());
     }
     let mut lanes = transport_lanes::Lanes::new(&network.belts, &by_id, &spec, ports);
-    match sorting::check(bp, &by_id, &lanes, machines, ports, options) {
+    match sorting::check(bp, plan, &by_id, &lanes, machines, ports, options) {
         Ok(result) => lanes.sorting = result,
         Err(e) => errors.push(e),
     }

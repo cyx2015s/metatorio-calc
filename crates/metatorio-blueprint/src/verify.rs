@@ -230,19 +230,22 @@ pub(crate) fn verify_layout(
     };
     let mut sizes = HashMap::new();
     if store.is_none() {
-        sizes.insert(options.pole_name.as_str(), options.pole_size());
+        sizes.insert(options.pole_name.as_str(), (options.pole_size(), false));
     }
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
     if let Some((plan, _)) = generated {
         for branch in &plan.branches {
-            sizes.insert(branch.machine.as_str(), branch.footprint);
+            sizes.insert(
+                branch.machine.as_str(),
+                (branch.footprint, branch.is_direct_drop),
+            );
             machines.insert(branch.machine.as_str());
             if let Some(b) = &branch.beacon {
                 let (size, radius) = b
                     .geometry
                     .map_or(((3, 3), 3), |g| (g.beacon_size, g.radius));
-                sizes.insert(b.beacon.as_str(), size);
+                sizes.insert(b.beacon.as_str(), (size, false));
                 radii.insert((b.beacon.as_str(), b.quality.as_str()), radius);
             }
         }
@@ -252,10 +255,20 @@ pub(crate) fn verify_layout(
         let sz = sizes
             .get(e.name.as_str())
             .copied()
+            .map(|(size, chute)| {
+                crate::topology::oriented_size(size, chute, crate::topology::dir(e))
+            })
             .or_else(|| {
                 store
                     .and_then(|s| crate::catalog::entity_footprint_from_store(s, &e.name))
                     .or_else(|| crafting(&e.name)?.size)
+                    .or_else(|| {
+                        prototypes?
+                            .transfer
+                            .inventories
+                            .get(&e.name)
+                            .map(|i| i.size)
+                    })
                     .map(|(w, h)| {
                         let dir = e
                             .direction
@@ -274,6 +287,13 @@ pub(crate) fn verify_layout(
         store
             .and_then(|s| crate::catalog::is_electric_entity(s, name))
             .or_else(|| crafting(name)?.electric)
+            .or_else(|| {
+                prototypes?
+                    .transfer
+                    .inventories
+                    .get(name)
+                    .map(|i| i.requires_power())
+            })
             .unwrap_or_else(|| is_electric_consumer(name))
     };
     // Storage may be a destination or an aging buffer. It can neither
@@ -503,7 +523,18 @@ pub(crate) fn verify_layout(
         let drop = (tx - dx * reach, ty - dy * reach);
         let p_ent = tile_map.get(&pickup).map(|&i| bp.entities[i].name.as_str());
         let d_ent = tile_map.get(&drop).map(|&i| bp.entities[i].name.as_str());
-        let is_endpoint = |n: &str| is_machine(n) || matches!(n, "steel-chest" | "infinity-chest");
+        let is_endpoint = |n: &str| {
+            is_machine(n)
+                || matches!(n, "steel-chest" | "infinity-chest")
+                || (generated.is_none()
+                    && prototypes.is_some_and(|r| r.transfer.inventories.contains_key(n)))
+        };
+        let from_inventory = generated.is_some_and(|(plan, _)| {
+            tile_map.get(&pickup).is_some_and(|&i| {
+                plan.transfer_inventories
+                    .contains_key(&bp.entities[i].entity_number)
+            })
+        });
         let valid = match (p_ent, d_ent) {
             (Some(p), Some(_)) if closed.transfers.contains_key(&e.entity_number) => {
                 let (from, to) = closed.transfers[&e.entity_number];
@@ -522,7 +553,7 @@ pub(crate) fn verify_layout(
                     })
             }
             (Some(p), Some(d)) => {
-                (is_belt_like(p) && is_endpoint(d)) || (is_endpoint(p) && is_belt_like(d))
+                (is_belt_like(p) && is_endpoint(d)) || ((is_endpoint(p) || from_inventory) && is_belt_like(d))
                     // A belt relay is also a capacity-constrained vertex in
                     // the dense flow audit, just like a transfer arm.
                     || (p == spec.belt_name && d == spec.belt_name
@@ -764,6 +795,25 @@ pub(crate) fn verify_layout(
     } = prototypes
         .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
         .unwrap_or_default();
+    if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
+        for (&id, inventory) in &plan.transfer_inventories {
+            let batch = options.belt_stack_size.max(1);
+            if !bp
+                .entities
+                .iter()
+                .find(|e| e.entity_number == id)
+                .is_some_and(|e| {
+                    ports
+                        .transfer
+                        .inventories
+                        .get(&e.name)
+                        .is_some_and(|spec| spec.has_room(store, &e.name, &inventory.items, batch))
+                })
+            {
+                item_transport_errors.push(format!("insufficient transfer capacity #{id}"));
+            }
+        }
+    }
     if options.include_sandbox_io
         && let (Some((plan, layout)), Some(store)) = (generated, store)
     {

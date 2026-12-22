@@ -1,0 +1,31 @@
+{
+  "belt": "turbo-transport-belt",
+  "belt_stack_size": 1,
+  "pole": "substation",
+  "inserter": "bulk-inserter",
+  "auto_plan": {
+    "free_items": ["scrap"],
+    "free_fluids": {},
+    "machine_preferences": [],
+    "equipment_quality": "normal",
+    "demands": [
+      {"id": "d01", "planet": "fulgora", "targets": {"holmium-ore": 0.024}},
+      {"id": "d02", "planet": "fulgora", "targets": {"holmium-ore": 0.048}},
+      {"id": "d03", "planet": "fulgora", "targets": {"holmium-ore": 0.072}},
+      {"id": "d04", "planet": "fulgora", "targets": {"holmium-ore": 0.096}},
+      {"id": "d05", "planet": "fulgora", "targets": {"holmium-ore": 0.12}},
+      {"id": "d06", "planet": "fulgora", "targets": {"holmium-ore": 0.144}},
+      {"id": "d07", "planet": "fulgora", "targets": {"holmium-ore": 0.168}},
+      {"id": "d08", "planet": "fulgora", "targets": {"holmium-ore": 0.192}},
+      {"id": "d09", "planet": "fulgora", "targets": {"holmium-ore": 0.216}},
+      {"id": "d10", "planet": "fulgora", "targets": {"holmium-ore": 0.24}},
+      {"id": "d12", "planet": "fulgora", "targets": {"holmium-ore": 0.288}},
+      {"id": "d14", "planet": "fulgora", "targets": {"holmium-ore": 0.336}},
+      {"id": "d16", "planet": "fulgora", "targets": {"holmium-ore": 0.384}},
+      {"id": "d20", "planet": "fulgora", "targets": {"holmium-ore": 0.48}},
+      {"id": "d24", "planet": "fulgora", "targets": {"holmium-ore": 0.576}}
+    ]
+  },
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true
+}
