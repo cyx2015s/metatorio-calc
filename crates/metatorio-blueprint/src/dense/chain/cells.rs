@@ -401,6 +401,37 @@ impl Graph {
             .collect()
     }
 
+    fn local_variants(
+        mut self,
+        data: &Extracted,
+        parts: &Parts<'_>,
+        span: i32,
+        changed: bool,
+        variants: &mut Vec<(Self, Strategy)>,
+    ) {
+        if changed {
+            self.coupled(data, parts, span, variants);
+        }
+        // A long column can also get power from a pocket on the side.
+        // Compare that placement with the short pairs powered from the
+        // aisle. Physical connectivity is still verified before acceptance.
+        let tall = self
+            .cells
+            .iter()
+            .any(|c| c.size.1 > span && c.a.report.total_beacons > 0)
+            .then(|| self.clone());
+        let shared = sharing::share(&mut self, span);
+        if let Some(mut g) = tall
+            && sharing::supported(&mut g, parts.options)
+            && g.cells.len() < self.cells.len()
+        {
+            variants.push((g, Strategy::Tall));
+        }
+        if changed || shared {
+            variants.push((self, Strategy::Local));
+        }
+    }
+
     fn coupled(
         &self,
         data: &Extracted,
@@ -622,33 +653,14 @@ pub(super) fn search(
     // A cut that fits the belts can still leave nowhere for the hands
     // serving a particular receiver. Try the local partition even if
     // materializing the minimum-channel one failed.
-    if let Ok(mut local) = banks::flexible(&data.plan, &steps, parts)
+    let mut depths = banks::Depths::default();
+    if let Ok(local) = banks::flexible(&data.plan, &steps, parts, &mut depths)
         .and_then(|s| Graph::build(data, parts, s, sorting::Discharge::Full))
     {
         let changed = raw.as_ref().is_none_or(|old| {
             local.cells.len() != old.cells.len() || local.nets.len() != old.nets.len()
         });
-        if changed {
-            local.coupled(data, parts, span, &mut variants);
-        }
-        // A long column can also get power from a pocket on the side.
-        // Compare that placement with the short pairs powered from the
-        // aisle. Physical connectivity is still verified before acceptance.
-        let tall = local
-            .cells
-            .iter()
-            .any(|c| c.size.1 > span && c.a.report.total_beacons > 0)
-            .then(|| local.clone());
-        let shared = sharing::share(&mut local, span);
-        if let Some(mut g) = tall
-            && sharing::supported(&mut g, parts.options)
-            && g.cells.len() < local.cells.len()
-        {
-            variants.push((g, Strategy::Tall));
-        }
-        if changed || shared {
-            variants.push((local, Strategy::Local));
-        }
+        local.local_variants(data, parts, span, changed, &mut variants);
     }
     // Eliminating an intermediate restricts space for adjacent forks.
     // Keep separate rows in the race until a powered, verified plan wins.
@@ -656,6 +668,21 @@ pub(super) fn search(
         raw.coupled(data, parts, span, &mut variants);
         if raw.cells.len() >= 4 {
             variants.push((raw, Strategy::Separate));
+        }
+    }
+    // A longer bank can lose sharing opportunities or make a route
+    // impossible. Let only fully verified variants set the pruning bound.
+    if parts.options.search.placement_trials > 0 {
+        for limit in depths.alternatives() {
+            let Ok(long) =
+                banks::flexible(&data.plan, &steps, parts, &mut banks::Depths::fixed(limit))
+                    .and_then(|s| Graph::build(data, parts, s, sorting::Discharge::Full))
+            else {
+                continue;
+            };
+            let mut other = Vec::new();
+            long.local_variants(data, parts, span, true, &mut other);
+            refine::search(&other, data, parts, minimum, bound, consider);
         }
     }
     // A verified four-edge layout can rule out entire fixed-edge
@@ -732,7 +759,7 @@ pub(super) fn search(
         if lower > bound.get() {
             continue;
         }
-        consider(candidate(
+        consider(proposal(
             &variants[i].0,
             data,
             parts,
@@ -740,6 +767,11 @@ pub(super) fn search(
             poses,
             size,
             effort,
+            Routing {
+                area_limit: Some(bound.get()),
+                ..Default::default()
+            },
+            &mut vec![],
         ));
     }
     bound.get() < before
@@ -749,28 +781,7 @@ pub(super) fn search(
 struct Routing {
     junctions: connect::Routing,
     pipes_first: bool,
-}
-
-fn candidate(
-    g: &Graph,
-    data: &Extracted,
-    parts: &Parts<'_>,
-    minimum: usize,
-    poses: Vec<Pose>,
-    size: Point,
-    effort: route::Effort,
-) -> Result<Candidate> {
-    proposal(
-        g,
-        data,
-        parts,
-        minimum,
-        poses,
-        size,
-        effort,
-        Routing::default(),
-        &mut vec![],
-    )
+    area_limit: Option<i64>,
 }
 
 fn proposal(
@@ -823,6 +834,16 @@ fn proposal(
         scars,
         routing.junctions,
     )?;
+    // Border terminals and junctions have concrete positions now.
+    // Routing can only grow their envelope. Skip the expensive search
+    // when even that floor loses to the best feasible field.
+    if let Some(limit) = routing.area_limit
+        && i64::from(width) * i64::from(height) > limit
+        && let Some((l, t, r, b)) = a.grid.occupied_bounds()
+        && i64::from(r - l + 1) * i64::from(b - t + 1) > limit
+    {
+        return Err("接线后占地已超过当前方案".into());
+    }
     // Keep approaches to pins and junctions clear while routing the
     // fluids. Then reserve one feasible network of pole sites for the
     // belt solver. The final pole selection still runs with all loads.

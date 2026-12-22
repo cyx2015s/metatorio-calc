@@ -51,15 +51,77 @@ pub(super) fn split(
     parts: &Parts<'_>,
     pair_spurs: bool,
 ) -> Result<(Vec<Block>, Links)> {
-    partition(base, steps, parts, pair_spurs, false, None)
+    partition(base, steps, parts, pair_spurs, None, None)
+}
+
+/// A rate cut may need several rows to fit the original strip. Record
+/// the physical depths at which a whole row (and its material sockets)
+/// disappears. Only the free placement search may choose a longer row.
+#[derive(Default)]
+pub(super) struct Depths {
+    limit: Option<usize>,
+    savings: BTreeMap<usize, usize>,
+}
+
+impl Depths {
+    pub(super) fn fixed(limit: usize) -> Self {
+        Self {
+            limit: Some(limit),
+            ..Default::default()
+        }
+    }
+
+    fn span(&mut self, b: &BranchSpec, count: usize, short: usize) -> usize {
+        let Some(g) = b.beacon.as_ref().and_then(|bc| bc.geometry) else {
+            return short;
+        };
+        if !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty() {
+            return short;
+        }
+        // The interval between machine origins can exceed the footprint.
+        let pitch = g.machine_pitch.max(1) as usize;
+        if let Some(limit) = self.limit {
+            return short.max(limit / pitch);
+        }
+        // Count a reduction by k groups k times, even if several
+        // reductions happen at exactly the same pitch multiple.
+        for rows in 1..count.div_ceil(short) {
+            let at = pitch * count.div_ceil(rows);
+            *self.savings.entry(at).or_default() += b.item_inputs.len() + b.item_outputs.len();
+        }
+        short
+    }
+
+    /// Try a depth where many sockets vanish at once, and another
+    /// covering most of the attainable savings. A single very long
+    /// chain should not stretch the rest of the field to its full depth.
+    pub(super) fn alternatives(&self) -> Vec<usize> {
+        let Some((&peak, _)) = self.savings.iter().rev().max_by_key(|&(_, &n)| n) else {
+            return Vec::new();
+        };
+        let mut tail = self.savings.values().sum::<usize>();
+        let residual = tail / 10;
+        let mut tall = peak;
+        for (&at, &n) in &self.savings {
+            if at > 2 * peak || tail <= residual {
+                break;
+            }
+            tail -= n;
+            tall = tall.max(at);
+        }
+        let mut depths = vec![tall, peak];
+        depths.dedup();
+        depths
+    }
 }
 
 pub(super) fn flexible(
     base: &FactoryPlan,
     steps: &[BranchSpec],
     parts: &Parts<'_>,
+    depths: &mut Depths,
 ) -> Result<(Vec<Block>, Links)> {
-    partition(base, steps, parts, true, true, None)
+    partition(base, steps, parts, true, Some(depths), None)
 }
 
 pub(super) fn circulations(
@@ -74,7 +136,7 @@ pub(super) fn circulations(
             b.item_outputs.clear();
         }
     }
-    partition(base, &net, parts, true, false, Some(steps))
+    partition(base, &net, parts, true, None, Some(steps))
 }
 
 fn partition(
@@ -82,7 +144,7 @@ fn partition(
     steps: &[BranchSpec],
     parts: &Parts<'_>,
     pair_spurs: bool,
-    local: bool,
+    mut local: Option<&mut Depths>,
     physical: Option<&[BranchSpec]>,
 ) -> Result<(Vec<Block>, Links)> {
     let mut materials = BTreeMap::<&str, Material>::new();
@@ -163,7 +225,7 @@ fn partition(
             .collect();
     }
     cuts::align(steps, &mut materials);
-    if local {
+    if local.is_some() {
         cuts::relax(steps, &mut materials);
     }
     for key in keys {
@@ -287,7 +349,10 @@ fn partition(
                     32
                 } else {
                     let height = if b.beacon.is_some() { 21 } else { 36 };
-                    (height / b.footprint.1 as usize).max(1)
+                    let short = (height / b.footprint.1 as usize).max(1);
+                    local
+                        .as_deref_mut()
+                        .map_or(short, |d| d.span(b, count, short))
                 },
             );
             let pieces = sorted.map_or(pieces, |(_, cuts)| cuts);

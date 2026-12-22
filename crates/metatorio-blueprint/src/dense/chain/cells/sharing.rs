@@ -13,7 +13,7 @@ struct Face {
     height: i32,
 }
 
-fn face(c: &Cell) -> Option<Face> {
+fn face(c: &Cell, outer: bool) -> Option<Face> {
     if c.sources.len() != 1 || !c.wires.is_empty() || c.pins.iter().any(|p| p.face != North) {
         return None;
     }
@@ -29,6 +29,9 @@ fn face(c: &Cell) -> Option<Face> {
     let mut rows = BTreeSet::new();
     for e in c.a.grid.entities.iter().filter(|e| e.name == bc.beacon) {
         let (u, v, _, _) = crate::verify::top_left(e, geo.beacon_size);
+        if outer && u != x && geo.dual_sided && u == c.origin.0 {
+            continue;
+        }
         if u != x
             || e.quality != template.quality
             || e.items != template.items
@@ -79,7 +82,14 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
                 offset: cell.size.0 - 1 - p.offset,
                 ..*p
             }));
-            (axis, grid.retain_unwired(|e| e.name != face.tower))
+            let right = r.origin.0 + r.size.0 - face.width;
+            (
+                axis,
+                grid.retain_unwired(|e| {
+                    e.name != face.tower
+                        || crate::verify::top_left(e, (face.width, face.height)).0 != right
+                }),
+            )
         }
         Common::Feed => {
             let axis = l.origin.0 + r.origin.0;
@@ -111,10 +121,13 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
         lo + dy,
         hi + dy,
     );
-    if matches!(common, Common::Feed) {
-        cell.a.report.branch_layouts[1].beacon_count = row.beacon_count;
-        cell.a.report.total_beacons += row.beacon_count;
-    }
+    let removed = r.a.grid.entities.len().checked_sub(grid.entities.len())?;
+    let retained = match common {
+        Common::Beacons(_) => row.beacon_count.checked_sub(removed)?,
+        Common::Feed => row.beacon_count,
+    };
+    cell.a.report.branch_layouts[1].beacon_count = retained;
+    cell.a.report.total_beacons += retained;
     for mut audit in r.a.report.beacon_adjustments.clone() {
         for p in &mut audit.receivers {
             p.branch += 1;
@@ -128,20 +141,48 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
 }
 
 pub(super) fn share(g: &mut Graph, span: i32) -> bool {
-    pair(g, span, |_| true)
+    pair(g, span, false, |_| true)
 }
 
 pub(super) fn supported(g: &mut Graph, options: &LayoutOptions) -> bool {
-    pair(g, i32::MAX, |c| {
+    pair(g, i32::MAX, false, |c| {
         super::super::super::power::accessible(&c.a, options)
     })
 }
 
-fn pair(g: &mut Graph, span: i32, accepts: impl Fn(&Cell) -> bool) -> bool {
+/// On a sandwich, the two inner columns can coincide while the
+/// outer transmitters must stay with their original receivers.
+pub(super) fn sandwich(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
+    if !g.cells.iter().any(|c| {
+        c.sources.len() == 1
+            && c.a
+                .plan
+                .branches
+                .first()
+                .and_then(|b| b.beacon.as_ref())
+                .and_then(|b| b.geometry)
+                .is_some_and(|geo| geo.dual_sided)
+    }) {
+        return None;
+    }
+    let mut joined = g.clone();
+    pair(&mut joined, i32::MAX, true, |c| {
+        super::super::super::power::accessible(&c.a, options)
+    })
+    .then_some(joined)
+}
+
+fn pair(g: &mut Graph, span: i32, outer: bool, accepts: impl Fn(&Cell) -> bool) -> bool {
     let mut faces = g
         .cells
         .iter()
-        .map(|c| if c.size.1 <= span { face(c) } else { None })
+        .map(|c| {
+            if c.size.1 <= span {
+                face(c, outer)
+            } else {
+                None
+            }
+        })
         .collect::<Vec<_>>();
     let mut options = vec![];
     for (i, l) in g.cells.iter().enumerate() {

@@ -873,6 +873,22 @@ fn tap_rank(flow: f64) -> i64 {
     (flow * 1e4).round() as i64
 }
 
+// The last receiver gets what is left after all earlier, metered
+// pickups. A shortfall d then costs it d / demand of its planned
+// throughput. Leave the largest demand at the tail on a busy lane.
+fn residual_receiver(rates: impl Iterator<Item = f64>, lane: f64, stacked: bool) -> Option<f64> {
+    let (total, peak) = rates.fold((0., 0_f64), |(sum, peak), rate| {
+        (sum + rate, peak.max(rate))
+    });
+    // Reserving a distant tail can cost an extra detour. On loose
+    // belts do it only in the last 2% of capacity. On stacked belts
+    // missed pickups cost a whole pile, so use the same headroom as
+    // the inserter search. Both are routing heuristics, not capacity
+    // constraints or changes to a receiver's quota.
+    let threshold = if stacked { towers::ARM_DUTY } else { 0.98 };
+    (total > lane * threshold && total > peak + EPS).then_some(peak)
+}
+
 pub(super) fn make(
     g: &Graph,
     a: &mut Assembly,
@@ -1073,21 +1089,45 @@ pub(super) fn make(
             });
             head = tail;
         }
+        let flow = |id: usize| {
+            a.plan.branches[id]
+                .item_inputs
+                .iter()
+                .find(|t| t.0 == n.item)
+                .map_or(0., |t| t.1)
+        };
+        // A pooled pin represents several rows. Imports can use both
+        // lanes. Neither should be ranked by one branch's half-belt rate.
+        let residual = if !routing.collectors
+            && !n.has_tail()
+            && n.imports <= EPS
+            && destinations
+                .iter()
+                .all(|&(_, id)| id != usize::MAX && !pooled.contains(&(i, id)))
+        {
+            residual_receiver(
+                destinations.iter().map(|&(_, id)| flow(id)),
+                parts.speed * 0.5,
+                parts.options.belt_stack_size > 1,
+            )
+        } else {
+            None
+        };
         let rank = |id: usize| -> i64 {
             if id == usize::MAX {
                 return i64::MAX;
             }
             let b = &a.plan.branches[id];
-            let flow = b
-                .item_inputs
-                .iter()
-                .find(|t| t.0 == n.item)
-                .map_or(0., |t| t.1);
+            let flow = flow(id);
             let rate = tap_rank(flow);
             if routing.circulate && sorting::return_rate(b).is_some() {
                 return i64::MAX / 2 + rate;
             }
-            if routing.collectors { rate } else { 0 }
+            if routing.collectors {
+                rate
+            } else {
+                i64::from(residual.is_some_and(|peak| flow + EPS >= peak))
+            }
         };
         let ranks: BTreeMap<_, _> = destinations.iter().map(|&(_, id)| (id, rank(id))).collect();
         while destinations.len() > 1 {
@@ -1273,6 +1313,20 @@ pub(super) fn make(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn residual_receiver_scales_with_the_transport_side() {
+        let choose = |rates: &[f64], lane| residual_receiver(rates.iter().copied(), lane, false);
+        assert_eq!(choose(&[3., 4., 4.5], 12.), None);
+        assert_eq!(
+            residual_receiver([3., 4., 4.5].into_iter(), 12., true),
+            Some(4.5)
+        );
+        assert_eq!(choose(&[8., 1., 2., 1.], 12.), Some(8.));
+        assert_eq!(choose(&[4., 2., 2., 16.], 24.), Some(16.));
+        assert_eq!(choose(&[8., 1., 2., 1.], 24.), None);
+        assert_eq!(choose(&[12.], 12.), None);
+    }
 
     #[test]
     fn an_exchange_keeps_two_independent_entrances_and_two_destinations() {

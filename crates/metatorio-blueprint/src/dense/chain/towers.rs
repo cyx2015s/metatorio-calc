@@ -56,6 +56,24 @@ pub(super) fn arms<'a>(
     .min_by_key(|(_, n)| *n)
 }
 
+/// At a nearly full discharge a hand can put down a batch only as
+/// empty positions arrive. Estimate their pitch by subtracting every
+/// other hand's share. Stacked arms already budget a different pitch.
+/// This may use an idle slot but never requires another machine.
+fn contested(parts: &Parts<'_>, name: &str, item: &str, total: f64, per_hand: f64) -> bool {
+    let lane = 0.5 * parts.speed;
+    if parts.options.belt_stack_size > 1 || total <= lane * ARM_DUTY {
+        return false;
+    }
+    let openings = (lane - total + per_hand).max(EPS);
+    let limit = parts.ports.hand_limit_for_item(item, None);
+    // moving_lane_rate takes a full (two-sided) belt rate.
+    parts
+        .ports
+        .moving_lane_rate(name, parts.options.tech_bonuses, limit, 2. * openings)
+        .is_some_and(|cap| cap * ARM_DUTY + EPS < per_hand)
+}
+
 /// The fourth ingredient can occupy the free lane at the third
 /// ingredient's pickup. Keep the same swing reserve as a single input.
 pub(super) fn shared_arm<'a>(parts: &Parts<'a>, b: &BranchSpec, share: f64) -> Option<&'a str> {
@@ -546,6 +564,17 @@ fn strip(
             {
                 let rate = total / n as f64;
                 let (name, count) = arms(parts, true, key, rate).ok_or("缺少卸料臂")?;
+                // Discharge travels north. Only the machine at the
+                // exit has to interleave with *all* the other hands.
+                let count = if i == 0
+                    && n > 1
+                    && count < h
+                    && contested(parts, name, key, total, rate / f64::from(count))
+                {
+                    count + 1
+                } else {
+                    count
+                };
                 let hand = parts.hand_limit(name, true, count, rate);
                 for row in 0..count {
                     a.grid
@@ -751,5 +780,38 @@ pub(super) fn share_tracks(blocks: &[Block], links: &mut Links) {
         let other = links.edges.remove(&key).unwrap();
         links.get(k, i).taps += other.taps;
         links.duplex.entry(key.0).or_default().insert(j, i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_only_open_positions_at_the_end_of_a_busy_lane() {
+        let ports = crate::FluidPortRegistry::from_raw_dump(&serde_json::json!({
+            "inserter": {"loader": {"energy_source":{"type":"electric"},"stack_size_bonus":2,
+                "rotation_speed":0.05, "extension_speed":0.1,
+                "pickup_position":[0,-1],"insert_position":[0,1]}}
+        }));
+        let options = LayoutOptions::default();
+        let busy = |speed, total| {
+            contested(
+                &Parts {
+                    ports: &ports,
+                    options: &options,
+                    speed,
+                },
+                "loader",
+                "sheet",
+                total,
+                5.625,
+            )
+        };
+        // Two machines, two hands each. The ordinary throughput per
+        // hand looks sufficient until the other three take their share.
+        assert!(busy(45., 22.5));
+        assert!(!busy(60., 22.5));
+        assert!(!busy(45., 18.));
     }
 }

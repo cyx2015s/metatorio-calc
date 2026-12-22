@@ -3565,13 +3565,13 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
     use metatorio_blueprint::schema::Direction;
     let (store, ports) = data();
     for (slug, belts, area) in [
-        ("h01_", 4, 3115),
-        ("h02_", 4, 8640),
-        ("h03_", 11, 23016),
-        ("h04_", 5, 29315),
-        ("h05_", 12, 87780),
-        ("h06_", 7, 71040),
-        ("h07_", 27, 260678),
+        ("h01_", 4, 2000),
+        ("h02_", 4, 4200),
+        ("h03_", 11, 8500),
+        ("h04_", 5, 7200),
+        ("h05_", 12, 22000),
+        ("h06_", 7, 15000),
+        ("h07_", 27, 60000),
     ] {
         let mut options = LayoutOptions::default();
         let mut bp = generate_using(slug, 1., |o| options = o.clone(), Some(1));
@@ -3598,12 +3598,21 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
         assert_eq!(check.input_ports, 23);
         assert_eq!(check.output_ports, 6);
         assert!(r.total_machines < 550);
-        let (x, y) = r
-            .item_ports
-            .iter()
-            .find(|l| !l.output && l.side == Direction::North)
-            .unwrap()
-            .tile();
+        // Probe an actual supply on each occupied face. A free placement
+        // is allowed to reserve an entire side for finished goods.
+        let mut supplies = vec![];
+        for side in [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ] {
+            if let Some(port) = r.item_ports.iter().find(|p| !p.output && p.side == side) {
+                let (dx, dy) = side.delta();
+                supplies.push((port.x + dx, port.y + dy));
+            }
+        }
+        assert!(!supplies.is_empty());
         let catalog = LogisticsCatalog::from_store(store, ports, None);
         options.include_sandbox_io = true;
         options.include_port_labels = true;
@@ -3628,12 +3637,23 @@ fn dense_stacked_banks_meet_each_materials_minimum_from_ore_to_six_targets() {
         };
         let check = verify(&bp.blueprint);
         assert!(check.passed, "{check:?}");
-        let count = bp.blueprint.entities.len();
-        bp.blueprint
-            .entities
-            .retain(|e| e.position.x != f64::from(x) + 0.5 || e.position.y != f64::from(y) - 0.5);
-        assert_eq!(bp.blueprint.entities.len() + 1, count);
-        assert!(!verify(&bp.blueprint).passed);
+        for (x, y) in supplies {
+            let index = bp
+                .blueprint
+                .entities
+                .iter()
+                .position(|e| {
+                    e.position.x == f64::from(x) + 0.5 && e.position.y == f64::from(y) + 0.5
+                })
+                .expect("each inlet needs a connecting belt in the sandbox");
+            let belt = bp.blueprint.entities.remove(index);
+            assert_eq!(belt.name, options.effective_belt_spec().belt_name);
+            assert!(
+                !verify(&bp.blueprint).passed,
+                "disconnected input at {x},{y}"
+            );
+            bp.blueprint.entities.insert(index, belt);
+        }
     }
 }
 

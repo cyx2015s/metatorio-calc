@@ -1,5 +1,7 @@
 # 用实际端口重排生产组
 
+后续的[自适应机排与实测](blueprint-adaptive-banks.md)补充了按带道和端口选择长度、共用双侧信标列以及满带供料的处理。
+
 ## 为什么要移动整组机器
 
 [速通册里的直插](blueprint-interlock.md)可以消掉相邻工序之间的一小段物流。[The Doctor 的 Nauvis 生产区](https://www.database-doctor.com/factorio/nauvis.html)里还有一条适合整厂的经验。把多台机器按它们实际对外暴露的端口看成一个单元，翻转或移动整个单元时，可以保留内部的取放关系。管道密集的单元需要足够多的出入口。局部最短的连接有时会堵住其他管口。

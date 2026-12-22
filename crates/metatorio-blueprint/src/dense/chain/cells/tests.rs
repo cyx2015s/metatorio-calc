@@ -456,6 +456,62 @@ fn rear_supply_keeps_each_flow_cut_and_leaves_filter_inputs_clear() {
 }
 
 #[test]
+fn extra_depth_never_erases_a_lane_cut_even_on_the_same_import_belt() {
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "inserter":{"fast-inserter":{"filter_count":2,"pickup_position":[0,-1],"insert_position":[0,1],
+            "energy_source":{"type":"electric"},"rotation_speed":0.04,"extension_speed":0.1}}
+    }));
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 12.,
+    };
+    let mut b = branch(1, 4);
+    b.index = 0;
+    b.beacon
+        .as_mut()
+        .unwrap()
+        .geometry
+        .as_mut()
+        .unwrap()
+        .machine_pitch = 4;
+    b.machine_count = 36;
+    b.exact_machines = 35.8;
+    b.item_inputs[0].1 = 9.;
+    let mut plan = FactoryPlan {
+        external_items: b.item_inputs.clone(),
+        target_outputs: b.item_outputs.clone(),
+        branches: vec![b],
+        ..Default::default()
+    };
+    let make = |plan: &FactoryPlan, d: &mut banks::Depths| {
+        banks::flexible(plan, &plan.branches, &parts, d).unwrap()
+    };
+    let mut d = banks::Depths::default();
+    assert_eq!(make(&plan, &mut d).0.len(), 6);
+    // Two intakes of 4.5/s draw from the same 12/s import. A
+    // single intake would put 9/s onto its 6/s lane.
+    assert_eq!(d.alternatives(), [72, 36]);
+    for (limit, expected) in [(36, 4), (72, 2), (144, 2)] {
+        let (rows, links) = make(&plan, &mut banks::Depths::fixed(limit));
+        assert_eq!(rows.len(), expected);
+        assert_eq!(links.index("part", 0).taps, expected);
+        assert!(rows.iter().all(|r| r.branch.item_inputs[0].1 <= 6.));
+        let work = rows.iter().map(|r| r.branch.exact_machines).sum::<f64>();
+        assert!((work - 35.8).abs() < EPS);
+        assert_eq!(
+            rows.iter().map(|r| r.branch.machine_count).sum::<usize>(),
+            36
+        );
+    }
+    plan.branches[0].fluid_inputs.push(("brine".into(), 1.));
+    let mut wet = banks::Depths::default();
+    assert_eq!(make(&plan, &mut wet).0.len(), 6);
+    assert!(wet.alternatives().is_empty());
+}
+
+#[test]
 fn opposed_feeds_clear_the_leading_tower_on_both_sides() {
     let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
         "assembling-machine":{"press":{}},
@@ -501,6 +557,28 @@ fn opposed_feeds_clear_the_leading_tower_on_both_sides() {
         assert_eq!(top, 2);
         let (mut a, _) = g.place(&data.plan, &[Pose::default()]).unwrap();
         coverage::certify(&g, &mut a, &data).unwrap();
+
+        // Two copies can use the same inner column. Both outer
+        // columns and both feed pairs must remain after reflection.
+        let mut pair = g.clone();
+        pair.cells.push(c.clone());
+        pair.reindex(&BTreeSet::new());
+        let mut power = options.clone();
+        power.set_pole(&crate::PoleSpec {
+            name: "supply".into(),
+            footprint: (1, 1),
+            supply_radius: 24.,
+            wire_reach: 48.,
+        });
+        let joined = sharing::sandwich(&pair, &power).unwrap();
+        assert_eq!(pair.cells.len(), 2);
+        assert_eq!(joined.cells.len(), 1);
+        assert_eq!(joined.cells[0].size.0, 2 * c.size.0 - w);
+        assert_eq!(joined.cells[0].pins.len(), 6);
+        let (mut a, _) = joined.place(&data.plan, &[Pose::default()]).unwrap();
+        assert_eq!(a.report.total_beacons, 3 * c.a.report.total_beacons / 2);
+        assert_eq!(a.machines.len(), 4 + a.report.total_beacons);
+        coverage::certify(&joined, &mut a, &data).unwrap();
     }
 }
 

@@ -233,9 +233,56 @@ pub(super) fn search(
     }) else {
         return;
     };
+    field(g, data, parts, minimum, bound, consider);
+    if let Some(shared) = sharing::sandwich(g, parts.options) {
+        field(&shared, data, parts, minimum, bound, consider);
+    }
+}
+
+// A handful of deep banks can fit beside each other. A search
+// restricted to opposing faces misses this shape completely.
+fn short_list(objective: &Objective<'_>, pole: i32, seed: u32, budget: usize) -> Vec<Trial> {
+    let n = objective.g.cells.len();
+    let mut trials = vec![];
+    let steps = budget.min(n * n * 24 + 80);
+    for rows in [1, 2, 4] {
+        if rows > n || rows > 2 && rows * 2 > n {
+            continue;
+        }
+        for (gap, aisle, border) in [(0, 6, 2), (pole, 7, 3), (0, 9, 3), (pole, 9, 4)] {
+            let s = arrange::Shape {
+                rows,
+                gap,
+                aisle,
+                border,
+                power: None,
+            };
+            if let Some(mut p) = packing::refine(objective, s, seed, 2, steps) {
+                if rows == 1 {
+                    // There is no facing row to reserve the service aisle.
+                    p.size.1 += aisle;
+                    p.score = objective.score(&p.poses, p.size);
+                }
+                trials.push(Trial::new(p, gap < pole, false));
+            }
+        }
+    }
+    trials
+}
+
+fn field(
+    g: &Graph,
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    bound: &std::cell::Cell<i64>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    let limits = &parts.options.search;
     let n = g.cells.len();
     let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
-    if n < 8 || pins < 24 {
+    let small = n < 8 || pins < 24;
+    if n < 2 || pins < 3 {
         return;
     }
     let pole = parts.options.pole_size().0.clamp(1, 4);
@@ -254,12 +301,16 @@ pub(super) fn search(
     let wet = g.cells.iter().filter(|c| c.wet).count();
     let fluid_weight = if 5 * wet >= 2 * n { 25 } else { 12 };
     let objective = Objective::new(g, fluid_weight);
-    let mut trials = Vec::new();
+    let mut trials = if small {
+        short_list(&objective, pole, limits.seed, budget)
+    } else {
+        Vec::new()
+    };
     let mut columns = Vec::new();
     let large = pins >= 200;
     let border = pole + 2;
     let seed = limits.seed;
-    if let Some(strip) = PipeColumn::split(g) {
+    if !small && let Some(strip) = PipeColumn::split(g) {
         let body = Objective::new(&strip.body, fluid_weight);
         for rows in pairs(&strip.body) {
             let s = shape(rows, pole, if large { 10 } else { 7 }, border);
@@ -285,7 +336,7 @@ pub(super) fn search(
             (0, 8, border - 1, 2),
         ]
     };
-    for rows in pairs(g) {
+    for rows in pairs(g).filter(|_| !small) {
         for (gap, aisle, edge, back) in shapes {
             for offset in 0..=1 {
                 let s = shape(rows, gap, aisle, edge);
@@ -299,13 +350,10 @@ pub(super) fn search(
         }
     }
 
-    let routing = Routing {
-        junctions: connect::Routing {
-            perimeter: true,
-            straight: true,
-            ..Default::default()
-        },
-        pipes_first: false,
+    let junctions = connect::Routing {
+        perimeter: true,
+        straight: true,
+        ..Default::default()
     };
     // An occupied bounding box is a safe floor for this placement.
     // The four edges of the routing board are not mandatory terminals.
@@ -319,7 +367,7 @@ pub(super) fn search(
     // Reserve a few attempts for exposed pipe-column layouts first.
     trials.sort_by_key(rank);
     columns.sort_by_key(rank);
-    let mut remaining = columns.len().min(4) + if large { 8 } else { 6 };
+    let mut remaining = columns.len().min(4) + if large || small { 8 } else { 6 };
     for Trial { field, effort } in columns.into_iter().take(4).chain(trials) {
         if remaining == 0 {
             break;
@@ -336,7 +384,11 @@ pub(super) fn search(
             field.poses,
             field.size,
             effort,
-            routing,
+            Routing {
+                junctions,
+                area_limit: Some(bound.get()),
+                ..Default::default()
+            },
             &mut vec![],
         ));
     }
