@@ -410,7 +410,7 @@ def main():
             check(old_digest == digest and old_search == search, f"{name}: configuration mismatch")
             check(old["planner"] == current["planner"], f"{name}: different auto-plans")
             baseline[name] = old
-    print("Example | AP group | Factorithm | Metatorio | relative area")
+    print("Example | AP group | Factorithm | Metatorio | area (% of Factorithm)")
     rows = {}
     for key in selected:
         ref = cases[key]
@@ -422,7 +422,7 @@ def main():
         if args.baseline:
             summary["baseline"] = baseline[name]
         rows[key] = summary
-        result = "{}x{} | {:.2f}x".format(*current["dimensions"], vs) if vs else current["error"]
+        result = "{}x{} | {:.2%}".format(*current["dimensions"], vs) if vs else current["error"]
         print(f"{key} | {name} | {w}x{h} | {result}")
     print(f"{sum(row['ok'] for row in results.values())}/{len(results)} distinct requests passed static verification")
     games = [row["game"] for row in results.values() if "game" in row]

@@ -142,7 +142,7 @@ function select(i){
  set('ref',info(ref))
  let ports=our.ok?[our.physical_belts+' 条边界带'+(our.reliefs.length?'（含 '+our.reliefs.length+' 条泄压带）':''),our.pipes?our.pipes+' 个管口':''].filter(Boolean).join(' · '):''
  set('our',our.ok?info(our)+'  ·  '+ports:our.error)
- set('area',our.ok?num(our.area)+' 格':'未找到布局');set('ratio',our.ok?'为展示库的 '+(our.area/(ref.dimensions[0]*ref.dimensions[1])).toFixed(2)+' 倍':'')
+ set('area',our.ok?num(our.area)+' 格':'未找到布局');set('ratio',our.ok?'占 Factorithm 面积的 '+(100*our.area/(ref.dimensions[0]*ref.dimensions[1])).toFixed(2)+'%':'')
  let area=ref.dimensions[0]*ref.dimensions[1]
  set('before',before===null?num(area)+' 格':before?num(before)+' 格':(our.ok?'新增可行解':'—'))
  set('change',before===null?'展示库占地':!before?'原基线未生成蓝图':!our.ok?'原占地 · 本次未生成蓝图':before===our.area?'原占地 · 本次持平':'原占地 · 本次 '+(our.area<before?'减少 ':'增加 ')+(Math.abs(1-our.area/before)*100).toFixed(1)+'%')
