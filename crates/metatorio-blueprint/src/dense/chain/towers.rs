@@ -176,9 +176,27 @@ pub(super) fn intake(
     d: Direction,
 ) -> Result<i32> {
     let (item, rate) = &b.item_inputs[k];
-    let (name, count) =
-        arms(parts, false, item, *rate / b.machine_count as f64).ok_or("缺少进料臂")?;
-    let paired = k < 2 && b.item_inputs.len() >= 2;
+    pickup(
+        grid,
+        parts,
+        item,
+        *rate / b.machine_count as f64,
+        at,
+        d,
+        k < 2 && b.item_inputs.len() >= 2,
+    )
+}
+
+pub(super) fn pickup(
+    grid: &mut GridBuilder,
+    parts: &Parts<'_>,
+    item: &str,
+    rate: f64,
+    at: (i32, i32),
+    d: Direction,
+    paired: bool,
+) -> Result<i32> {
+    let (name, count) = arms(parts, false, item, rate).ok_or("缺少进料臂")?;
     if paired && !parts.ports.can_filter(name) {
         return Err("混带需要可筛选的进料臂".into());
     }

@@ -10,6 +10,7 @@ mod boost;
 mod draw;
 mod field;
 mod fork;
+mod liquid;
 mod overlap;
 mod project;
 mod relay;
@@ -56,34 +57,64 @@ pub(super) fn search(
         if let Some(k) = direct::serial(&g, data, parts) {
             g = k;
         }
-        if extended {
-            boost::apply(&mut g, data, parts);
-        }
-        if extended && let Some(q) = sharing::sandwich(&g, parts.options) {
-            g = q;
-        } else {
-            sharing::supported(&mut g, parts.options);
-        }
-        if heavy {
-            connect::blend::expose(&mut g, parts);
-        }
-        if !balance::conserved(&g, steps, parts.speed) {
-            return;
-        }
-        let found = std::cell::Cell::new(bound.get());
-        let mut alt = |r: Result<Candidate>| {
-            if let Ok(c) = &r {
-                let (l, t, r, b) = c.layout.bounding_box;
-                found.set(found.get().min(i64::from(r - l + 1) * i64::from(b - t + 1)));
-            }
-            consider(r.map(Candidate::deferred))
-        };
-        // Keep the old router's bound intact. For a large graph with
-        // no routable trial try one independent set of seed pairs.
         let phase = if heavy { 2 } else { 0 };
-        refine::interleave(&g, data, parts, minimum, &found, phase, &mut alt);
-        if heavy && found.get() == bound.get() && parts.options.search.placement_trials >= 8 {
-            refine::interleave(&g, data, parts, minimum, &found, phase + 8, &mut alt);
+        let mut emit = |mut g: Graph, dense: bool| {
+            if extended && let Some(q) = sharing::sandwich(&g, parts.options) {
+                g = q;
+            } else {
+                sharing::supported(&mut g, parts.options);
+            }
+            if heavy {
+                connect::blend::expose(&mut g, parts);
+            }
+            if !balance::conserved(&g, steps, parts.speed) {
+                return false;
+            }
+            let found = std::cell::Cell::new(bound.get());
+            let mut alt = |r: Result<Candidate>| {
+                if let Ok(c) = &r {
+                    let (l, t, r, b) = c.layout.bounding_box;
+                    found.set(found.get().min(i64::from(r - l + 1) * i64::from(b - t + 1)));
+                }
+                consider(r.map(Candidate::deferred))
+            };
+            refine::interleave(
+                &g,
+                data,
+                parts,
+                minimum,
+                &found,
+                refine::Packing { phase, dense },
+                &mut alt,
+            );
+            found.get() < bound.get()
+        };
+        // Try through belts first. If no route beats the incumbent,
+        // retry with the conventional service face.
+        // Preserve the original layout search and its pruning bound:
+        // a speculative handoff still has to pass physical verification.
+        if heavy && extended && parts.options.search.placement_trials >= 8 {
+            let mut through = g.clone();
+            if boost::apply(&mut through, data, parts, true) && emit(through, true) {
+                return;
+            }
+            boost::apply(&mut g, data, parts, false);
+            if emit(g.clone(), true) {
+                return;
+            }
+            emit(g, false);
+        } else {
+            if extended {
+                boost::apply(&mut g, data, parts, false);
+            }
+            if extended
+                && !heavy
+                && parts.options.search.placement_trials >= 8
+                && let Some(condensed) = liquid::condense(&g, data, parts)
+            {
+                emit(condensed, true);
+            }
+            emit(g, false);
         }
     };
     let projected = star::apply(&p, steps, true)

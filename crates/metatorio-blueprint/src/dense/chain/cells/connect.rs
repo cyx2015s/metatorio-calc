@@ -13,6 +13,8 @@ pub(super) enum Approach {
     #[default]
     Open,
     Inline,
+    /// Reserve just the first turn on a tightly packed aisle.
+    Adjacent,
     Separate,
 }
 
@@ -49,11 +51,15 @@ impl Space {
     // Reserve landing tiles for a bend or tunnel mouth. Only a new
     // junction is excluded. The belt router can still use these tiles.
     fn approach(&mut self, end: End, sign: i32) -> Result<()> {
-        for step in 1..=2 {
+        // On an ordinary bank a single landing suffices. Collector
+        // loops can need a second tile for their approach or exchange.
+        for step in 1..=1 + i32::from(self.routing.approach != Approach::Adjacent) {
             let q = advance(end.p, end.dir, sign * step);
             if self.free(q) {
                 self.mark(q)?;
-                if sign < 0 && self.routing.approach == Approach::Inline {
+                if sign < 0
+                    && matches!(self.routing.approach, Approach::Inline | Approach::Adjacent)
+                {
                     self.inlet.insert(q, Some(end.p));
                 }
             } else if let Some(owner) = self.inlet.get_mut(&q) {
@@ -981,7 +987,8 @@ pub(super) fn make(
             space.rim(point);
         }
     }
-    if routing.collectors {
+    let protected = routing.collectors || routing.approach == Approach::Adjacent;
+    if protected {
         pipes::reserve_ports(&a.grid, &a.plan, &a.report, parts.ports, |p| {
             if space.free(p) {
                 let _ = space.mark(p);
@@ -1003,7 +1010,7 @@ pub(super) fn make(
     } else {
         terminals(g, a, s, &mut space, &mut src, &mut dst)?;
     }
-    if routing.collectors {
+    if protected {
         // Include perimeter sources introduced by this step.
         for &p in src.iter().flatten() {
             space.approach(p, 1)?;
@@ -1196,7 +1203,8 @@ pub(super) fn make(
                 .min_by_key(|(e, _)| dist(e.p, p.p))
                 .unwrap()
                 .0;
-            if id != usize::MAX && routing.approach == Approach::Inline {
+            if id != usize::MAX && matches!(routing.approach, Approach::Inline | Approach::Adjacent)
+            {
                 space.release_inlet(p);
             }
             let back = feedback.remove(&(i, p.p));
@@ -1382,6 +1390,7 @@ pub(super) fn make(
         wires,
         route::Requirements {
             excluded: space.keep,
+            tight: routing.approach == Approach::Adjacent,
             surface,
         },
     ))

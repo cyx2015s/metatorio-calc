@@ -5,7 +5,7 @@ use super::*;
 use arrange::Slot;
 mod contours;
 mod packing;
-pub(super) use contours::interleave;
+pub(super) use contours::{Packing, interleave};
 mod staggered;
 #[cfg(test)]
 mod tests;
@@ -48,7 +48,11 @@ impl<'a> Objective<'a> {
         let edge = |l: i32, t: i32, r: i32, b: i32| l.min(t).min(w - 1 - r).min(h - 1 - b);
         // Irregular fields can trade long internal wires for enough
         // room to remove an entire row. Prefer the smaller envelope.
-        let weight = if self.contour.is_some() { 4 } else { 3 };
+        let weight = match self.contour {
+            Some(p) if p.tight => 6,
+            Some(_) => 4,
+            None => 3,
+        };
         let mut cost = weight * i64::from(w) * i64::from(h);
         for (pins, line) in self.pins.iter().zip(&self.g.nets) {
             if pins.is_empty() {
@@ -60,6 +64,11 @@ impl<'a> Objective<'a> {
                 let p = poses[i];
                 let end = p.pin(&self.g.cells[i], pin);
                 let (x, y) = end.p;
+                // A terminal at the back of a cell can run straight
+                // to the rim. Penalise burying it in another aisle.
+                if pin.face == South && self.contour.is_some_and(|s| s.tight) {
+                    cost += 20 * i64::from(if p.flip { y } else { h - 1 - y });
+                }
                 l = l.min(x);
                 t = t.min(y);
                 r = r.max(x);

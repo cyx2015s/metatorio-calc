@@ -31,12 +31,14 @@ pub(super) struct Effort {
 #[derive(Default)]
 pub(super) struct Requirements {
     pub excluded: Vec<Point>,
+    pub tight: bool,
     pub surface: BTreeSet<Point>,
 }
 
 struct Board {
     surface: BTreeSet<Point>,
     guidance: u32,
+    tunnel_penalty: u32,
     w: usize,
     area: usize,
     span: i32,
@@ -77,6 +79,7 @@ impl Board {
         let mut b = Self {
             surface: BTreeSet::new(),
             guidance: STEP,
+            tunnel_penalty: 22,
             w,
             area,
             span,
@@ -257,7 +260,7 @@ impl Board {
                 continue;
             }
             let mut end = here;
-            let mut tunnel = next + 22 + pay(self.cost[plane + here]);
+            let mut tunnel = next + self.tunnel_penalty + pay(self.cost[plane + here]);
             for span in 1..=self.span {
                 end = self.step(end, d);
                 let under = pay(self.cost[plane + end]);
@@ -525,6 +528,11 @@ pub(super) fn run(
 ) -> Result<()> {
     let mut b = Board::new(grid, size, belt_spec, links, &requirements.excluded)?;
     b.surface = requirements.surface;
+    // On a crowded board keep surface tiles for turns and junctions.
+    // Underground spans still pay full travel and congestion costs.
+    if requirements.tight {
+        b.tunnel_penalty = 1;
+    }
     // A slight distance bias breaks ties between long detours
     // differently on alternative poses. The primary search remains A*.
     b.guidance += effort.distance_bias;
@@ -570,6 +578,7 @@ mod tests {
         let requirements = Requirements {
             surface: BTreeSet::from([(0, 0)]),
             excluded: vec![(2, 0), (2, 1)],
+            ..Default::default()
         };
         run(
             &mut g,

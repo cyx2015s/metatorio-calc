@@ -68,6 +68,38 @@ struct Model<'a> {
     slots: Vec<Slot>,
     back: i32,
     clearance: Option<i32>,
+    faces: Vec<Pressure>,
+}
+
+/// Normalized mouth density at the front and the turning space
+/// required at the rear. Only the placement estimate uses these values.
+struct Pressure {
+    front: i32,
+    rear: i32,
+}
+impl Pressure {
+    fn new(c: &Cell) -> Self {
+        let front = (c.pins.len() as i32 * 20 + c.size.0 / 2) / c.size.0;
+        let rear = if c.pins.iter().any(|p| p.face == South) {
+            3
+        } else {
+            0
+        };
+        Self { front, rear }
+    }
+    fn separation(&self, other: &Self, above: bool, below: bool, pad: i32) -> i32 {
+        match (above, below) {
+            (true, false) => {
+                // A sparse face can give up two turning rows.
+                // Restore one at 50% combined socket density and
+                // the other at 65%. Nothing fixes a route here.
+                let extra = ((self.front + other.front - 7) / 3).clamp(0, 2);
+                pad - 2 + extra
+            }
+            (false, true) => pad.max(self.rear + other.rear),
+            _ => pad,
+        }
+    }
 }
 
 impl Model<'_> {
@@ -102,6 +134,11 @@ impl Model<'_> {
                         if poses[u].x >= right + clearance {
                             break;
                         }
+                        let pad = if self.faces.is_empty() {
+                            pad
+                        } else {
+                            self.faces[u].separation(&self.faces[i], k % 2 == 0, j % 2 == 0, pad)
+                        };
                         poses[i].y = poses[i].y.max(poses[u].y + self.g.cells[u].size.1 + pad);
                     }
                 }
@@ -111,6 +148,40 @@ impl Model<'_> {
             }
         }
         bottom + border
+    }
+
+    // The downward pass puts all slack below a stack. Let each
+    // bank give a third of its spare rows back to the aisle above
+    // it, keeping every existing clearance up to its nominal value.
+    // Use the old geometry to identify neighbours, and the new one
+    // to bound each move. The envelope cannot grow.
+    fn distribute(&self, poses: &mut [Pose], height: i32) {
+        let Some(gap) = self.clearance else {
+            return;
+        };
+        let initial = poses.to_vec();
+        let mut order = (0..poses.len()).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| (poses[i].y, poses[i].x));
+        for (v, &i) in order.iter().enumerate().rev() {
+            let p = initial[i];
+            let (w, h) = self.g.cells[i].size;
+            let bottom = p.y + h;
+            let mut free = height - self.shape.border - bottom;
+            for &j in &order[v + 1..] {
+                let q = initial[j];
+                if q.y < bottom || q.x >= p.x + w + gap || p.x >= q.x + self.g.cells[j].size.0 + gap
+                {
+                    continue;
+                }
+                let target = match (p.flip, q.flip) {
+                    (true, false) => self.shape.aisle,
+                    (false, true) => self.back,
+                    _ => (self.shape.aisle + self.back + 1) / 2,
+                };
+                free = free.min(poses[j].y - bottom - target.min(q.y - bottom));
+            }
+            poses[i].y += free.max(0) / 3;
+        }
     }
 
     fn locate(&self, field: &Field, poses: &mut [Pose]) -> Point {
@@ -219,6 +290,11 @@ pub(super) fn refine(
         shape,
         slots,
         clearance: objective.contour.map(|s| s.clearance),
+        faces: if objective.contour.is_some_and(|s| s.tight) {
+            g.cells.iter().map(Pressure::new).collect()
+        } else {
+            vec![]
+        },
         back,
     };
     let mut rng = Random::new(seed);
@@ -241,6 +317,10 @@ pub(super) fn refine(
                 size = dims;
             }
         }
+    }
+    if objective.contour.is_some_and(|s| s.distribute) {
+        model.distribute(&mut poses, size.1);
+        best = objective.score(&poses, size);
     }
     Some(Proposal {
         poses,

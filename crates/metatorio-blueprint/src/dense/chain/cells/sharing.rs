@@ -25,7 +25,9 @@ fn face(c: &Cell, outer: bool) -> Option<Face> {
                 .all(|p| p[0].x_start == p[1].x_start && p[0].x_end == p[1].x_end))
         || !c.a.report.metered_inputs.is_empty()
         || !c.wires.is_empty()
-        || c.pins.iter().any(|p| p.face != North)
+        || c.pins
+            .iter()
+            .any(|p| p.face != North && !(outer && p.out && p.face == South))
     {
         return None;
     }
@@ -265,6 +267,9 @@ fn pair(g: &mut Graph, span: i32, outer: bool, accepts: impl Fn(&Cell) -> bool) 
                 || a.tower != b.tower
                 || a.quality != b.quality
                 || a.modules != b.modules
+                // A rear discharge must still reach the back of
+                // the joined cell after the reflection.
+                || l.size.1!=r.size.1 && l.pins.iter().chain(&r.pins).any(|p|p.face==South)
                 || !b.rows.is_subset(&a.rows)
             {
                 continue;

@@ -6,6 +6,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Spacing {
     pub clearance: i32,
+    pub tight: bool,
+    pub distribute: bool,
     pockets: Option<usize>,
 }
 
@@ -25,13 +27,18 @@ impl Spacing {
     }
 }
 
+pub(in super::super) struct Packing {
+    pub phase: u32,
+    pub dense: bool,
+}
+
 pub(in super::super) fn interleave(
     g: &Graph,
     data: &Extracted,
     parts: &Parts<'_>,
     minimum: usize,
     bound: &std::cell::Cell<i64>,
-    phase: u32,
+    Packing { phase, dense }: Packing,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     let limits = &parts.options.search;
@@ -47,9 +54,21 @@ pub(in super::super) fn interleave(
     let steps = (limits.placement_trials.min(1000) * 50).min(12_000_000 / pins);
     let wet = g.cells.iter().filter(|c| c.wet).count();
     let fluid_weight = if 5 * wet >= 2 * n { 25 } else { 12 };
-    let column = (!large).then(|| PipeColumn::split(g)).flatten();
+    let mut column = (!large).then(|| PipeColumn::split(g)).flatten();
+    // A shorter fluid strip can leave room for one more turn in the
+    // body. Try a shared service tile before paying for both margins.
+    // The ordinary layout remains available if this routing fails.
+    let tight = dense && large;
+    if dense && !large {
+        let Some(strip) = &mut column else {
+            return;
+        };
+        strip.room = (strip.room - 1).max(4);
+    }
     let spacing = Spacing {
-        clearance: pole,
+        clearance: if tight { 1 } else { pole },
+        tight,
+        distribute: dense,
         pockets: column
             .as_ref()
             .map(|_| parts.options.supply_distance().floor().max(1.) as usize),
@@ -62,7 +81,7 @@ pub(in super::super) fn interleave(
         rows,
         gap,
         aisle,
-        border,
+        border: if tight { pole.max(2) } else { border },
         power: (gap < pole).then_some((pole, span)),
     };
     let mut trials = Vec::new();
@@ -93,6 +112,7 @@ pub(in super::super) fn interleave(
         for rows in pairs(g) {
             for (gap, aisle, edge, back) in shapes {
                 let s = shape(rows, gap, aisle, edge);
+                let back = if tight { 1 } else { back };
                 for offset in 0..2 {
                     if let Some(p) =
                         packing::refine(&objective, s, seed.wrapping_add(offset), back, steps)
@@ -109,7 +129,7 @@ pub(in super::super) fn interleave(
             || limits.max_height.is_some_and(|v| h > v as i32);
         (outside, t.field.score)
     });
-    let mut remaining = limits.placement_trials.min(4);
+    let mut remaining = limits.placement_trials.min(if tight { 5 } else { 4 });
     for Trial { field, effort } in trials {
         if remaining == 0 {
             break;
@@ -130,6 +150,12 @@ pub(in super::super) fn interleave(
                 junctions: connect::Routing {
                     perimeter: true,
                     straight: true,
+                    clearance: i32::from(dense),
+                    approach: if dense {
+                        connect::Approach::Adjacent
+                    } else {
+                        connect::Approach::Open
+                    },
                     ..Default::default()
                 },
                 area_limit: Some(bound.get()),

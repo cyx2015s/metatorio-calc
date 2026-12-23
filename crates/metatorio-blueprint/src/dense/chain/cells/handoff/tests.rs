@@ -340,3 +340,112 @@ fn merge_balanced_terminal_draws_only_once_per_real_receiver() {
     assert_eq!(merged(duplicate), separate);
     assert_eq!(merged(g), [1, 1, 9, 9]);
 }
+
+fn packed_row(third: bool, output: f64) -> (Graph, Extracted) {
+    let (mut g, mut data) = sample(3);
+    let b = &mut data.plan.branches[1];
+    b.machine_count = 4;
+    b.exact_machines = 3.8;
+    let tower = b.beacon.as_mut().unwrap();
+    // Only this count is valid, even for the two end receivers.
+    tower.count_per_machine = 6;
+    tower.geometry.as_mut().unwrap().count = 6;
+    b.item_outputs[0].1 = output;
+    g.nets[2].exports = Some(output);
+    let c = &mut g.cells[1];
+    c.size = (16, 27);
+    c.pins[2].rate = output;
+    if third {
+        let mut net = g.nets[0].clone();
+        net.item = "dye".into();
+        net.imports = 1.;
+        net.sinks = vec![1];
+        g.nets.push(net);
+        b.item_inputs.push(("dye".into(), 1.));
+        c.pins.push(Pin {
+            net: 3,
+            offset: 4,
+            ..c.pins[0].clone()
+        });
+    }
+    c.a.plan.branches[0] = b.clone();
+    c.a.plan.branches[0].index = 0;
+    (g, data)
+}
+
+#[test]
+fn full_discharge_reinforces_the_machine_nearest_the_real_outlet() {
+    let ports = ports();
+    let options = options();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 4.,
+    };
+    for shared in [false, true] {
+        for (rate, busy) in [(1., false), (2., true)] {
+            let (mut g, data) = packed_row(shared, rate);
+            assert_eq!(boost::apply(&mut g, &data, &parts, shared), shared);
+            assert!(balance::conserved(&g, &data.plan.branches, parts.speed));
+            let c = &g.cells[1];
+            let pin = c.pins.iter().find(|p| p.out).unwrap();
+            assert_eq!(pin.face, if shared { South } else { North });
+            let grid = &c.a.grid;
+            let mut counts = [0; 4];
+            let first = c.a.report.branch_layouts[0].machine_rows.unwrap().0;
+            for (i, count) in counts.iter_mut().enumerate() {
+                let mut picked = 0;
+                for y in first + 3 * i as i32..first + 3 * i as i32 + 3 {
+                    if let Some(e) = grid.entity_at(3, y) {
+                        if e.direction == Some(West as u8) {
+                            *count += 1;
+                        }
+                        if e.direction == Some(East as u8) {
+                            picked += 1;
+                            assert_eq!(e.use_filters, Some(true));
+                            assert_eq!(e.filters[0].name, "dye");
+                        }
+                    }
+                }
+                assert_eq!(picked, usize::from(shared));
+            }
+            let mut expected = [1; 4];
+            if busy {
+                expected[if shared { 3 } else { 0 }] += 1;
+            }
+            assert_eq!(counts, expected);
+            if shared {
+                let x = pin.offset + c.origin.0;
+                let y = c.size.1 - 1;
+                let e = grid.entity_at(x, y).unwrap();
+                assert_eq!(e.filter.as_ref().unwrap().name, "product");
+                assert_eq!(e.output_priority.as_deref(), Some("left"));
+                assert!(!grid.belt_tile_is_free(x - 1, y + 1));
+                assert!(!grid.belt_tile_is_free(x, -1));
+            }
+        }
+    }
+}
+
+#[test]
+fn through_belt_needs_a_half_lane_and_an_isolated_product() {
+    let ports = ports();
+    let options = options();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 4.,
+    };
+    let (g, data) = packed_row(true, 2.);
+    let mut internal = g.clone();
+    internal.nets[2].sinks.push(0);
+    assert!(!boost::apply(&mut internal, &data, &parts, true));
+    let mut saturated = g.clone();
+    saturated.cells[1].a.plan.branches[0].item_inputs[2].1 = 2.1;
+    assert!(!boost::apply(&mut saturated, &data, &parts, true));
+    let mut same = g.clone();
+    same.cells[1].a.plan.branches[0].item_inputs[2].0 = "product".into();
+    assert!(!boost::apply(&mut same, &data, &parts, true));
+    let (mut full, data) = packed_row(true, 2.1);
+    assert!(!boost::apply(&mut full, &data, &parts, true));
+}

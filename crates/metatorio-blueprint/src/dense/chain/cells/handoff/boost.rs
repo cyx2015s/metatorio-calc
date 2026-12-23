@@ -18,12 +18,18 @@ fn picks(top: i32, n: usize, h: i32, rev: bool) -> Vec<i32> {
         .collect()
 }
 
-fn arrange(b: &BranchSpec, data: &Extracted, max_depth: i32, min: usize) -> Option<Columns> {
+fn arrange(
+    b: &BranchSpec,
+    data: &Extracted,
+    max_depth: i32,
+    min: usize,
+    through: bool,
+) -> Option<Columns> {
     let base = b.beacon.as_ref()?;
     let geo = base.geometry?;
     let th = geo.beacon_size.1;
     let h = b.footprint.1;
-    let third = b.item_inputs.len() > 2;
+    let third = b.item_inputs.len() > 2 && !through;
     let input = if third { 3 } else { 2 };
     if !(1..=10).contains(&th)
         || !(3..=10).contains(&h)
@@ -42,8 +48,9 @@ fn arrange(b: &BranchSpec, data: &Extracted, max_depth: i32, min: usize) -> Opti
             if k == base.count_per_machine {
                 1.
             } else {
-                data.exposures[b.index]
-                    .as_ref()
+                data.exposures
+                    .get(b.index)
+                    .and_then(Option::as_ref)
                     .and_then(|p| p.ratio(base, k))
                     .unwrap_or(0.)
             }
@@ -64,7 +71,7 @@ fn arrange(b: &BranchSpec, data: &Extracted, max_depth: i32, min: usize) -> Opti
             for reverse in [false, true].into_iter().take(1 + usize::from(third)) {
                 let exposed = picks(top, n, h, reverse);
                 let mut left = vec![];
-                let mut anchor = if b.item_inputs.len() == 3 { 1 } else { 2 };
+                let mut anchor = if third { 1 } else { 2 };
                 if third {
                     for &row in &exposed {
                         let mut x = anchor;
@@ -128,7 +135,33 @@ fn arrange(b: &BranchSpec, data: &Extracted, max_depth: i32, min: usize) -> Opti
     best
 }
 
-fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<Cell> {
+/// A busy lane has fewer free drop positions near the outlet, even
+/// when every arm has ample swing capacity. Give the last receiver
+/// along the direction of travel a second drop on a free tile.
+struct Discharge<'a> {
+    name: &'a str,
+    count: i32,
+    limit: Option<u32>,
+    busy: bool,
+}
+
+impl Discharge<'_> {
+    fn place(&self, grid: &mut GridBuilder, x: i32, y: i32) -> Option<()> {
+        grid.place_rect(self.name, x, y, 1, 1, Some(West), |e| {
+            e.override_stack_size = self.limit
+        })
+        .ok()?;
+        Some(())
+    }
+}
+
+fn make(
+    c: &Cell,
+    data: &Extracted,
+    parts: &Parts<'_>,
+    nets: &[Net],
+    through: bool,
+) -> Option<Cell> {
     if c.wet || c.sources.len() != 1 || c.a.plan.branches.first()?.machine_count < 4 {
         return None;
     }
@@ -141,14 +174,32 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
         || c.pins.len() != m + 1
         || c.pins.iter().filter(|p| p.out).count() != 1
         || !(1..=12).contains(&tw)
+        || b.item_outputs[0].1 > parts.speed * 0.5 + EPS
+        || (m > 1
+            && b.item_inputs
+                .iter()
+                .take(if through { 3 } else { 2 })
+                .any(|(_, r)| *r > parts.speed * 0.5 + EPS))
     {
         return None;
     }
     geo.dual_sided = true;
     let (w, h) = b.footprint;
+    if through
+        && (m != 3
+            || h < 3
+            || parts.options.effective_belt_spec().splitter_name.is_empty()
+            || b.item_inputs.iter().any(|(k, _)| k == &b.item_outputs[0].0)
+            || c.pins.iter().filter(|p| p.out).any(|p| {
+                let n = &nets[p.net];
+                !n.sinks.is_empty() || n.exports.is_none() || n.relief_only()
+            }))
+    {
+        return None;
+    }
     let max = area(c) / (w + 4 + 2 * tw);
     let min = opt_count(&b, data);
-    let layout = arrange(&b, data, max, min)?;
+    let layout = arrange(&b, data, max, min, through)?;
     let mut a = empty_assembly(&data.plan);
     let spec = parts.options.effective_belt_spec();
     let n = layout.n;
@@ -178,7 +229,7 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
     // Every hand needs to serve the fastest receiver. Short, common
     // rates can share a branch only when their duties are identical.
     let long = &parts.options.long_inserter_name;
-    if m == 3 {
+    if m == 3 && !through {
         let (k, r) = &worst.item_inputs[2];
         if parts.ports.inserter_reach(long) != Some(2)
             || parts.hands(2, false, k, *r / towers::ARM_DUTY)?.1 > 1
@@ -189,12 +240,30 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
     let (key, rate) = &worst.item_outputs[0];
     let (name, drops) = towers::arms(parts, true, key, *rate)?;
     let limit = parts.hand_limit(name, true, drops, *rate);
+    let outlet = Discharge {
+        name,
+        count: drops,
+        limit,
+        busy: drops == 1 && b.item_outputs[0].1 > parts.speed * 0.5 * towers::ARM_DUTY,
+    };
     if drops > h {
         return None;
     }
     for (i, &pick) in exposed.iter().enumerate() {
         let y = top + h * i as i32;
         machine(&mut a, &b, parts, 0, y, North).ok()?;
+        if through {
+            through_hands(
+                &mut a.grid,
+                parts,
+                &worst,
+                y,
+                i % 2 == 1,
+                &outlet,
+                i + 1 == n,
+            )?;
+            continue;
+        }
         let mut first = y;
         if m >= 3 {
             a.grid
@@ -208,12 +277,12 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
         if first > y + h {
             return None;
         }
-        for y in y..y + drops {
-            a.grid
-                .place_rect(name, w, y, 1, 1, Some(West), |e| {
-                    e.override_stack_size = limit
-                })
-                .ok()?;
+        // This outlet runs north, towards the first receiver.
+        if outlet.busy && i == 0 && h > drops {
+            outlet.place(&mut a.grid, w, y + drops)?;
+        }
+        for row in y..y + drops {
+            outlet.place(&mut a.grid, w, row)?;
         }
     }
     let mut first = top;
@@ -228,7 +297,15 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
     a.report.branch_layouts[0].beacon_count = a.report.total_beacons;
     let mut feeds = Vec::new();
     let g = &mut a.grid;
-    if m == 1 {
+    if through {
+        draw::pair(g, &spec, -2).ok()?;
+        run(g, &spec, (-2, 2), end, South).ok()?;
+        feeds.extend([-3, -1, w]);
+        // Side-load from the west onto the near lane. The short
+        // straight stem prevents this T from turning into a bend.
+        belt(g, &spec, w, 0, South).ok()?;
+        belt(g, &spec, w, 1, East).ok()?;
+    } else if m == 1 {
         run(g, &spec, (-2, 0), end, South).ok()?;
         feeds.push(-2);
     } else if m == 2 {
@@ -250,18 +327,30 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
         }
     }
     let holes = towers::pockets(g, parts, &spec, w + 1, top, end);
-    run(g, &spec, (w + 1, 0), end, North).ok()?;
+    if through {
+        // Filter only the product to the open exit. The remaining
+        // ingredient backs up, even if no machine is running.
+        run(g, &spec, (w + 1, 0), layout.depth - 1, South).ok()?;
+        splitter(g, &spec, w, layout.depth, South, Some("left"), Some(key)).ok()?;
+        g.reserve_unused_outlet(w, layout.depth + 1);
+        g.reserve_unused_outlet(w + 1, -1);
+    } else {
+        run(g, &spec, (w + 1, 0), end, North).ok()?;
+    }
     for y in holes {
         g.release_outlet(w + 1, y);
     }
     let mut pins = c.pins.clone();
     let (l, t, r, d) = g.occupied_bounds()?;
     let size = (r - l + 1, d - t + 1);
-    if t != 0 || d + 1 > layout.depth || size.0 * size.1 > area(c) {
+    if t != 0 || d + 1 > layout.depth + i32::from(through) || size.0 * size.1 > area(c) {
         return None;
     }
     for pin in &mut pins {
         pin.offset = if pin.out {
+            if through {
+                pin.face = South;
+            }
             w + 1
         } else {
             feeds[b
@@ -285,10 +374,77 @@ fn make(c: &Cell, data: &Extracted, parts: &Parts<'_>, nets: &[Net]) -> Option<C
     })
 }
 
-pub(super) fn apply(g: &mut Graph, data: &Extracted, parts: &Parts<'_>) {
+/// A third ingredient and the product use opposite sides of one belt.
+/// Filter the input hand and keep the output drops on the far lane.
+/// Alternating the free end of each machine also leaves pole pockets.
+fn through_hands(
+    grid: &mut GridBuilder,
+    parts: &Parts<'_>,
+    worst: &BranchSpec,
+    y: i32,
+    lower: bool,
+    outlet: &Discharge<'_>,
+    last: bool,
+) -> Option<()> {
+    let drops = outlet.count;
+    let (w, h) = worst.footprint;
+    let [(a, u), (b, v), (third, rate)] = worst.item_inputs.as_slice() else {
+        return None;
+    };
+    let pick = &parts.options.inserter_name;
+    if !parts.ports.waits_for_hand(pick)
+        && parts.can_share(pick, [(a, *u), (b, *v)], towers::ARM_DUTY)
+    {
+        grid.place_rect(
+            pick,
+            -1,
+            y + if lower { h - 1 } else { 0 },
+            1,
+            1,
+            Some(West),
+            |_| {},
+        )
+        .ok()?;
+    } else {
+        let mut first = y;
+        for item in 0..2 {
+            first += towers::intake(grid, parts, worst, item, (-1, first), West).ok()?;
+        }
+        if first > y + h {
+            return None;
+        }
+    }
+    if drops >= h {
+        return None;
+    }
+    let start = y + if lower { h - 1 - drops } else { 0 };
+    let count = towers::pickup(grid, parts, third, *rate, (w, start), East, true).ok()?;
+    if start + count + drops > y + h {
+        return None;
+    }
+    if last && outlet.busy && count + drops < h {
+        outlet.place(grid, w, if lower { y } else { y + h - 1 })?;
+    }
+    for row in start + count..start + count + drops {
+        outlet.place(grid, w, row)?;
+    }
+    Some(())
+}
+
+pub(super) fn apply(g: &mut Graph, data: &Extracted, parts: &Parts<'_>, through: bool) -> bool {
+    let mut changed = false;
     for c in &mut g.cells {
-        if let Some(t) = make(c, data, parts, &g.nets) {
+        let normal = make(c, data, parts, &g.nets, false);
+        if through
+            && let Some(both) = make(c, data, parts, &g.nets, true)
+            && (both.size.1 <= normal.as_ref().unwrap_or(c).size.1
+                || area(&both) < area(normal.as_ref().unwrap_or(c)))
+        {
+            *c = both;
+            changed = true;
+        } else if let Some(t) = normal {
             *c = t;
         }
     }
+    changed
 }
