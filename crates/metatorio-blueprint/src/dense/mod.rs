@@ -455,8 +455,10 @@ pub fn build_with_budget(
         let comparing_faces = std::cell::Cell::new(false);
         // An open sorter or a machine fed on several faces can lose a
         // whole aisle after routing. Compare compressed layouts. Keep the
-        // best verified result, without changing the route search bound.
+        // best verified result separately. Only the large bank search
+        // promotes a fitting alternative to its ordinary area bound.
         let mut deferred: Option<(Candidate, crate::VerificationReport)> = None;
+        let routed_area = std::cell::Cell::new(MAX_AREA);
         let mut tighter: Option<(Candidate, crate::VerificationReport)> = None;
         let mut compact = |candidate: &Candidate| {
             if let Some((q, v)) = slide::compact(candidate, &clean, store, ports) {
@@ -553,6 +555,7 @@ pub fn build_with_budget(
                             c.layout.compact_score() < a.layout.compact_score()
                         })
                     {
+                        routed_area.set(routed_area.get().min(c.layout.area()));
                         deferred = Some((c, v));
                     }
                 }
@@ -654,6 +657,7 @@ pub fn build_with_budget(
         {
             let search = chain::Search {
                 bound: &bound,
+                routed_area: &routed_area,
                 placement_trials: if allow_guides { placement_trials } else { 0 },
                 structured,
             };

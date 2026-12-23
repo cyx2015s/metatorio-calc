@@ -153,9 +153,16 @@ pub(in super::super) fn interleave(
         ];
         let sample = |objective: &Objective<'_>, trials: &mut Vec<Trial>| {
             for rows in pairs(g) {
+                // A one-tile pole makes two of the dense shapes identical.
+                // Avoid spending another placement and routing trial on them.
+                let mut previous = None;
                 for (gap, aisle, edge, back) in shapes {
                     let s = shape(rows, gap, aisle, edge);
                     let back = if tight { 1 } else { back };
+                    if previous.replace((gap, aisle, edge, back)) == Some((gap, aisle, edge, back))
+                    {
+                        continue;
+                    }
                     for offset in 0..2 {
                         if let Some(p) =
                             packing::refine(objective, s, seed.wrapping_add(offset), back, steps)

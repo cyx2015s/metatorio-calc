@@ -10,9 +10,38 @@ mod staggered;
 #[cfg(test)]
 mod tests;
 
+// Cache both reflections at the socket. This scorer runs for every
+// tentative move. Keep full assemblies, inventories and recipes out
+// of its inner loop.
+#[derive(Clone, Copy)]
+struct Socket {
+    cell: usize,
+    x: [i32; 2],
+    y: [i32; 2],
+    face: Direction,
+}
+impl Socket {
+    fn new(cell: usize, c: &Cell, p: Pin) -> Self {
+        let (x, y) = Pose::default().pin(c, p).p;
+        let (u, v) = Pose {
+            mirror: true,
+            flip: true,
+            ..Default::default()
+        }
+        .pin(c, p)
+        .p;
+        Self {
+            cell,
+            x: [x, u],
+            y: [y, v],
+            face: p.face,
+        }
+    }
+}
+
 struct Objective<'a> {
     g: &'a Graph,
-    pins: Vec<Vec<(usize, Pin)>>,
+    pins: Vec<Vec<Socket>>,
     fluids: Vec<Vec<usize>>,
     fluid_weight: i64,
     contour: Option<contours::Spacing>,
@@ -29,7 +58,7 @@ impl<'a> Objective<'a> {
         let mut pins = vec![vec![]; g.nets.len()];
         for (i, c) in g.cells.iter().enumerate() {
             for &p in &c.pins {
-                pins[p.net].push((i, p));
+                pins[p.net].push(Socket::new(i, c, p));
             }
         }
         Self {
@@ -60,10 +89,10 @@ impl<'a> Objective<'a> {
             }
             let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
             let (mut south, mut north) = (-1, h + 1);
-            for &(i, pin) in pins {
-                let p = poses[i];
-                let end = p.pin(&self.g.cells[i], pin);
-                let (x, y) = end.p;
+            for pin in pins {
+                let p = poses[pin.cell];
+                let x = p.x + pin.x[p.mirror as usize];
+                let y = p.y + pin.y[p.flip as usize];
                 // A terminal at the back of a cell can run straight
                 // to the rim. Penalise burying it in another aisle.
                 if pin.face == South && self.contour.is_some_and(|s| s.tight) {
@@ -73,10 +102,12 @@ impl<'a> Objective<'a> {
                 t = t.min(y);
                 r = r.max(x);
                 b = b.max(y);
-                match if pin.out { end.dir } else { end.dir.opposite() } {
-                    South => south = south.max(y),
-                    North => north = north.min(y),
-                    East | West => {}
+                if matches!(pin.face, North | South) {
+                    if (pin.face == South) != p.flip {
+                        south = south.max(y);
+                    } else {
+                        north = north.min(y);
+                    }
                 }
             }
             let mut length = r - l + b - t;
@@ -354,6 +385,15 @@ fn field(
     let limits = &parts.options.search;
     let n = g.cells.len();
     let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
+    let lower = g
+        .cells
+        .iter()
+        .map(|c| i64::from(c.size.0) * i64::from(c.size.1))
+        .sum::<i64>();
+    // Even after a shelf offset the rectangular cells cannot overlap.
+    if minimum > super::super::super::MAX_FLOOR_MACHINES && lower > bound.get() {
+        return;
+    }
     let side = g.side_space();
     let small = side.is_none() && (n < 8 || pins < 24);
     if n < 2 || pins < 3 {

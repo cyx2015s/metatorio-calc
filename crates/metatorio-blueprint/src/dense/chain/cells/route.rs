@@ -3,8 +3,9 @@
 //! east/west and underground north/south. A crossing is cheap, stealing
 //! another tunnel's mouth or running along its axis is forbidden at commit.
 use super::*;
-use std::{cmp::Reverse, collections::BinaryHeap};
+use open::Open;
 
+mod open;
 mod repair;
 
 const D: [Direction; 4] = [North, East, South, West];
@@ -55,6 +56,7 @@ struct Board {
     area: usize,
     span: i32,
     delta: [isize; 4],
+    points: Vec<Point>,
     fixed: Vec<usize>,
     cost: Vec<Resource>,
     best: Vec<u32>,
@@ -62,7 +64,7 @@ struct Board {
     last: usize,
     banned: Vec<(usize, usize)>,
     touched: Vec<usize>,
-    heap: BinaryHeap<Reverse<(u32, u32, usize)>>,
+    heap: Open,
 }
 
 fn ordinal(d: Direction) -> usize {
@@ -96,6 +98,11 @@ impl Board {
             area,
             span,
             delta,
+            // A* needs this distance for every improvement. Cache
+            // the board coordinates once for all the nets and retries.
+            points: (-1..=height)
+                .flat_map(|y| (-1..=width).map(move |x| (x, y)))
+                .collect(),
             fixed: vec![0; area],
             cost: vec![Resource::default(); 3 * area],
             best: vec![BLOCK; 4 * area],
@@ -103,7 +110,7 @@ impl Board {
             last: VOID,
             banned: vec![],
             touched: vec![],
-            heap: BinaryHeap::new(),
+            heap: Open::default(),
         };
         for i in 0..area {
             if i < w || i >= area - w || i % w == 0 || i % w + 1 == w {
@@ -177,7 +184,7 @@ impl Board {
         Ok((y as usize + 1) * self.w + x as usize + 1)
     }
     fn point(&self, i: usize) -> Point {
-        ((i % self.w) as i32 - 1, (i / self.w) as i32 - 1)
+        self.points[i]
     }
     fn step(&self, id: usize, d: usize) -> usize {
         id.wrapping_add_signed(self.delta[d])
@@ -198,7 +205,7 @@ impl Board {
         self.best[s] = g;
         self.parent[s] = prev;
         let h = dist(self.point(s >> 2), goal) as u32 * self.guidance;
-        self.heap.push(Reverse((g + h, h, s)));
+        self.heap.push(g + h, h, s);
     }
 
     // A state denotes the *next* free tile with the incoming direction.
@@ -220,7 +227,7 @@ impl Board {
         let pay = |r: Resource| r.history + price * r.count as u32;
         let mut visits = 0;
         let budget = (dist(wire.from.p, wire.to.p) as usize + 32) * 420;
-        while let Some(Reverse((score, h, s))) = self.heap.pop() {
+        while let Some((score, h, s)) = self.heap.pop() {
             let here = s >> 2;
             let d = s & 3;
             let cost = score - h;

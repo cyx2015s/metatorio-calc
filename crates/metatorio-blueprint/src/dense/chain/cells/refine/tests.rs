@@ -161,3 +161,37 @@ fn external_cost_can_use_any_edge_and_tracks_actual_socket() {
     assert_eq!(g.occupied_area(&[p], None), 120);
     assert_eq!(g.area_floor(&[p], 60), 384);
 }
+
+#[test]
+fn cached_sockets_match_all_four_faces_under_both_reflections() {
+    let g = banks();
+    let cell = &g.cells[0];
+    for face in [North, South, East, West] {
+        for out in [false, true] {
+            let pin = Pin {
+                face,
+                out,
+                offset: 2,
+                ..cell.pins[0]
+            };
+            let cached = Socket::new(0, cell, pin);
+            for flip in [false, true] {
+                for mirror in [false, true] {
+                    let p = Pose {
+                        x: 42,
+                        y: 31,
+                        flip,
+                        mirror,
+                    };
+                    assert_eq!(
+                        p.pin(cell, pin).p,
+                        (
+                            p.x + cached.x[mirror as usize],
+                            p.y + cached.y[flip as usize]
+                        )
+                    );
+                }
+            }
+        }
+    }
+}

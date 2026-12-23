@@ -2253,6 +2253,7 @@ fn tower_routes(
 
 pub(super) struct Search<'a> {
     pub bound: &'a std::cell::Cell<i64>,
+    pub routed_area: &'a std::cell::Cell<i64>,
     pub placement_trials: usize,
     pub structured: bool,
 }
@@ -2359,6 +2360,7 @@ pub(super) fn search(
         bound,
         placement_trials,
         structured,
+        ..
     } = search;
     if placement_trials > 0 && minimum <= super::MAX_FLOOR_MACHINES {
         floor::search(

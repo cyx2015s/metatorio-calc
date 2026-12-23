@@ -66,6 +66,7 @@ struct Model<'a> {
     g: &'a Graph,
     shape: arrange::Shape,
     slots: Vec<Slot>,
+    chute: Vec<bool>,
     back: i32,
     clearance: Option<i32>,
     faces: Vec<Pressure>,
@@ -197,18 +198,18 @@ impl Model<'_> {
             let mut current = 0;
             for &i in row {
                 let slot = self.slots[i];
-                let slack = (i64::from(width - w) * i64::from(current) / i64::from(w)) as i32;
+                let slack = if w == width {
+                    0
+                } else {
+                    (i64::from(width - w) * i64::from(current) / i64::from(w)) as i32
+                };
                 poses[i] = Pose {
                     x: s.border + current + slack + slot.pad,
                     y: 0,
                     flip,
                     // Moving a sorter across an aisle must rotate its
                     // off-centre chute with the rest of the bank.
-                    mirror: if g.cells[i].a.plan.branches.iter().any(|b| b.is_direct_drop) {
-                        flip
-                    } else {
-                        field.mirror[i]
-                    },
+                    mirror: if self.chute[i] { flip } else { field.mirror[i] },
                 };
                 current += slot.width;
             }
@@ -289,6 +290,11 @@ pub(super) fn refine(
         g,
         shape,
         slots,
+        chute: g
+            .cells
+            .iter()
+            .map(|c| c.a.plan.branches.iter().any(|b| b.is_direct_drop))
+            .collect(),
         clearance: objective.contour.map(|s| s.clearance),
         faces: if objective.contour.is_some_and(|s| s.tight) {
             g.cells.iter().map(Pressure::new).collect()

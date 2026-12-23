@@ -708,7 +708,18 @@ pub(super) fn search(
     // serving a particular receiver. Try the local partition even if
     // materializing the minimum-channel one failed.
     let mut depths = banks::Depths::default();
-    if let Ok(cuts) = banks::flexible(&data.plan, &steps, parts, &mut depths) {
+    let cuts = banks::flexible(&data.plan, &steps, parts, &mut depths);
+    let try_contacts =
+        !perishable && parts.options.search.placement_trials > 0 && search.placement_trials > 0;
+    // On large orders try the local contacts first. The alternate
+    // partitions can skip boards larger than a complete, verified layout.
+    // Oversized guides and unverified proposals must not tighten this bound.
+    let first = minimum > super::super::MAX_FLOOR_MACHINES;
+    if try_contacts && first {
+        handoff::search(data, parts, &steps, &depths, minimum, bound, consider);
+        bound.set(bound.get().min(search.routed_area.get()));
+    }
+    if let Ok(cuts) = cuts {
         if parts.options.search.placement_trials > 0
             && let Some(joined) = radial::linked(&cuts, parts)
             && let Ok(bank) = Graph::build(data, parts, joined, sorting::Discharge::Full)
@@ -746,7 +757,7 @@ pub(super) fn search(
             long.local_variants(data, parts, span, true, &mut other);
             refine::search(&other, data, parts, minimum, bound, consider);
         }
-        if !perishable && search.placement_trials > 0 {
+        if try_contacts && !first {
             handoff::search(data, parts, &steps, &depths, minimum, bound, consider);
         }
     }
