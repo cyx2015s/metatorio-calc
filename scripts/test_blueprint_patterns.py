@@ -71,6 +71,27 @@ class BookPatterns(unittest.TestCase):
         arms = [(a, b), (b, unknown), (unknown, a), (a, tile)]
         self.assertEqual(patterns.handoffs(arms, {a: 0, b: 0}, {tile}), ({}, 0))
 
+    def test_facing_contacts_compose_without_counting_parallel_arms_twice(self):
+        a, b, c, d, e, f, belt = [(0, 0), (0, 3), (0, 6), (3, 0), (3, 3), (6, 3), (0, 8)]
+        owner = {p: i for i, p in enumerate([a, b, c, d, e, f])}
+        owner[0, 2] = owner[0, 4] = owner[b]
+        owner[3, 2] = owner[d]
+        owner[3, 4] = owner[3, 6] = owner[e]
+        shared = [((0, 2), (3, 2)), ((0, 4), (3, 4))]
+        zigzag = [(a, d), *shared, (c, (3, 6))]
+        stats = patterns.contact_faces(zigzag * 2 + [(c, belt), (e, f), (b, d)], owner, {belt})
+        self.assertEqual(+stats, {"staggered_senders": 1, "direct_and_belt_senders": 1, "relays": 1})
+        # Two senders feeding both receivers make a rectangle, without a third sender.
+        owner[c] = owner[a]
+        self.assertEqual(patterns.contact_faces(zigzag, owner, set())["staggered_senders"], 0)
+
+    def test_perpendicular_contacts_are_not_a_staggered_row(self):
+        a, b, c, d = [(3, 0), (3, 3), (0, 3), (0, 0)]
+        owner = {p: i for i, p in enumerate([a, b, c, d])}
+        arms = [(a, b), (c, b), (c, d), (a, d)]
+        self.assertEqual(+patterns.contact_faces(arms, owner, set()),
+                         {"corner_senders": 2, "corner_receivers": 2})
+
     def test_large_pole_pockets_need_matched_mouths(self):
         poles = {5: (0, 0, 3, 2)}
         north = {((2, 2), 0, "input"): "a", ((2, -1), 0, "output"): "a"}

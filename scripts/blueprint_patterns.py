@@ -121,6 +121,51 @@ def handoffs(arms, owner, belt_tiles):
     return shapes, alongside
 
 
+def contact_faces(arms, owner, belt_tiles):
+    """Count machines once per shape, using the actual pickup/drop tiles.
+
+    A staggered row has at least three senders and two receivers. The
+    middle sender reaches both receivers on the same side. Each receiver
+    has a different additional neighbour on that side. This is independent
+    of recipe names, arm count and the pitch of the two rows.
+    """
+    incoming, outgoing = defaultdict(set), defaultdict(set)
+    drop = set()
+    for src, dst in arms:
+        i, j = owner.get(src), owner.get(dst)
+        if i is None:
+            continue
+        if dst in belt_tiles:
+            drop.add(i)
+        if j is None or i == j:
+            continue
+        dx, dy = dst[0] - src[0], dst[1] - src[1]
+        if bool(dx) == bool(dy):
+            continue
+        direction = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+        incoming[j, direction].add(i)
+        outgoing[i, direction].add(j)
+
+    staggered = set()
+    for (i, side), sinks in outgoing.items():
+        if len(sinks) < 2:
+            continue
+        across = [incoming[j, side] for j in sinks if len(incoming[j, side]) > 1]
+        if len(across) >= 2 and len(set().union(*across)) >= 3:
+            staggered.add(i)
+
+    def corners(contacts):
+        return {i for i, (dx, dy) in contacts
+                if (i, (dy, -dx)) in contacts or (i, (-dy, dx)) in contacts}
+
+    suppliers = {i for i, _ in outgoing}
+    relays = suppliers & {j for j, _ in incoming}
+    return Counter(corner_senders=len(corners(outgoing)),
+                   corner_receivers=len(corners(incoming)),
+                   staggered_senders=len(staggered), relays=len(relays),
+                   direct_and_belt_senders=len(suppliers & drop))
+
+
 def pole_pockets(arms, hoods, poles):
     """Count poles directly straddled by a matching pair of belt mouths.
 
@@ -302,6 +347,7 @@ def measure(bp, proto, include_uniform=False):
         stats[role] += 1
         if any(i != j and a != b for i, a in contacts for j, b in contacts):
             stats["both_" + role] += 1
+    stats.update(contact_faces(arms, owner, belt_tiles))
     stats.update(through_tracks(arms, owner, belts, hoods, proto))
     shapes, alongside = handoffs(arms, owner, belt_tiles)
     stats["with_belt_drop"] = alongside
