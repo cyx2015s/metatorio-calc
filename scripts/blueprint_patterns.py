@@ -196,6 +196,55 @@ def contact_faces(arms, owner, belt_tiles, machines=None):
     return stats
 
 
+def belt_confluences(arms, owner, recipes, belts, hoods):
+    """Count two-sided surface joins and nearby same-recipe sources.
+
+    Restrict the witness to straight arms of the T. Stop at the first
+    bend or second join. An underground outlet can complete an approach
+    but is never traced through its tunnel. No item or rate is inferred.
+    """
+    drops = defaultdict(set)
+    for src, dst in arms:
+        if src in owner:
+            drops[dst].add(owner[src])
+    feeds = {p: d for p, (_, d) in belts.items()}
+    feeds.update({p: d for p, d, role in hoods if role == "output"})
+
+    def before(tile, d):
+        x, y = tile
+        u, v = DIRECTIONS[d]
+        return x - u, y - v
+
+    def incoming(tile, d):
+        return feeds.get(before(tile, d)) == d
+
+    def witnesses(tile, d):
+        ids = set()
+        for _ in range(12):
+            tile = before(tile, d)
+            if feeds.get(tile) != d:
+                break
+            ids.update(drops.get(tile, ()))
+            if tile not in belts or any(incoming(tile, k) for k in ((d + 1) % 4, (d - 1) % 4)):
+                break
+        return ids
+
+    count = Counter()
+    for tile, (_, d) in belts.items():
+        a, b = (d + 1) % 4, (d - 1) % 4
+        if not (incoming(tile, a) and incoming(tile, b)) or incoming(tile, d):
+            continue
+        count["opposed_joins"] += 1
+        left, right = witnesses(tile, a), witnesses(tile, b)
+        if not left or not right:
+            continue
+        count["fed_joins"] += 1
+        labels = {recipes[i] for i in left | right}
+        if len(labels) == 1 and all(labels) and left.isdisjoint(right):
+            count["like_recipe_joins"] += 1
+    return count
+
+
 def pole_pockets(arms, hoods, poles):
     """Count poles directly straddled by a matching pair of belt mouths.
 
@@ -378,6 +427,7 @@ def measure(bp, proto, include_uniform=False):
         if any(i != j and a != b for i, a in contacts for j, b in contacts):
             stats["both_" + role] += 1
     stats.update(contact_faces(arms, owner, belt_tiles, machines))
+    stats.update(belt_confluences(arms, owner, recipes, belts, hoods))
     stats.update(through_tracks(arms, owner, belts, hoods, proto))
     shapes, alongside = handoffs(arms, owner, belt_tiles)
     stats["with_belt_drop"] = alongside

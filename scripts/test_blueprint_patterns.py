@@ -18,6 +18,33 @@ def entity(name, x, y, direction=0, **fields):
 
 
 class BookPatterns(unittest.TestCase):
+    def test_two_sided_loading_requires_two_real_approaches(self):
+        # A northbound belt between two inward feeds. The right approach
+        # ends in an underground belt. Do not infer the tunnel's contents.
+        belts = {(0, 0): ("line", 0), (-1, 0): ("line", 1), (-2, 0): ("line", 1)}
+        hoods = {((1, 0), 3, "output"): "under"}
+        owner = {(-2, 2): 1, (1, 2): 2}
+        arms = [((-2, 2), (-2, 0)), ((1, 2), (1, 0))]
+        recipes = {1: "sheet", 2: "sheet"}
+
+        def measure():
+            return patterns.belt_confluences(arms, owner, recipes, belts, hoods)
+
+        self.assertEqual(measure(), dict(opposed_joins=1, fed_joins=1, like_recipe_joins=1))
+        recipes[2] = "powder"
+        self.assertEqual(measure(), dict(opposed_joins=1, fed_joins=1))
+        recipes[2] = "sheet"
+        owner[1, 2] = 1
+        self.assertNotIn("like_recipe_joins", measure())
+        belts[-2, 0] = "line", 2
+        self.assertEqual(measure(), dict(opposed_joins=1))
+        belts[0, 1] = "line", 0
+        self.assertFalse(measure())
+        del belts[0, 1]
+        hoods.clear()
+        hoods[((1, 0), 3, "input")] = "under"
+        self.assertFalse(measure())
+
     def setUp(self):
         self.proto = patterns.prototypes({
             "assembling-machine": {"press": dict(tile_width=3, tile_height=2)},
