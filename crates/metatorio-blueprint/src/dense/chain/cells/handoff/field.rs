@@ -101,7 +101,12 @@ fn install(
     data: &Extracted,
 ) -> Option<Bounds> {
     let Some(bc) = machines.iter().find_map(|(b, _, _)| b.beacon.as_ref()) else {
-        return Some(bounds);
+        // The global beacon audit has nothing to inspect in an
+        // unlit factory. Check every local row before choosing its size.
+        return machines
+            .iter()
+            .all(|(row, _, _)| row.exact_machines <= row.machine_count as f64 + 1e-10)
+            .then_some(bounds);
     };
     let geo = bc.geometry?;
     let (tw, th) = geo.beacon_size;

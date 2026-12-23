@@ -32,6 +32,7 @@ pub(in super::super) enum Trials {
     All,
     Strip,
     Internal,
+    Opposed,
 }
 
 pub(in super::super) struct Packing {
@@ -182,7 +183,7 @@ pub(in super::super) fn interleave(
                 }
             }
         };
-        if which != Trials::Internal {
+        if !matches!(which, Trials::Internal | Trials::Opposed) {
             sample(&objective, &mut trials);
         }
         // Reserve some attempts for an internal power network. Its
@@ -264,7 +265,14 @@ pub(in super::super) fn interleave(
                 routing,
                 &mut scars,
             );
-            let retry = if which == Trials::Internal { 3 } else { 2 };
+            // Each opposed bank can move both pickups and several terminal
+            // pairs at once. Keep the same two-attempt budget but allow a
+            // broader set of contention points on those boards.
+            let retry = match which {
+                Trials::Internal => 3,
+                Trials::Opposed => 8,
+                _ => 2,
+            };
             if shared && attempt.is_err() && (1..=retry).contains(&scars.len()) {
                 near.push((field, effort, routing, scars));
             }
@@ -274,10 +282,12 @@ pub(in super::super) fn interleave(
     // Only revisit a couple of promising near misses, after all the
     // original placements have had their chance. A new route must fit
     // the most recent bound and pass the same physical checks.
-    near.sort_by_key(|(field, ..)| {
-        let (w, h) = field.size;
-        (i64::from(w) * i64::from(h), field.score)
-    });
+    if which != Trials::Opposed {
+        near.sort_by_key(|(field, ..)| {
+            let (w, h) = field.size;
+            (i64::from(w) * i64::from(h), field.score)
+        });
+    }
     for (field, effort, mut routing, mut scars) in near.into_iter().take(2) {
         if g.occupied_area(&field.poses, None) <= bound.get() {
             routing.area_limit = Some(bound.get());

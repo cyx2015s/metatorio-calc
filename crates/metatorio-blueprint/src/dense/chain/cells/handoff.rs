@@ -16,6 +16,7 @@ mod project;
 mod relay;
 mod repeat;
 mod star;
+mod surround;
 
 #[cfg(test)]
 mod tests;
@@ -49,8 +50,9 @@ pub(super) fn search(
         .as_ref()
         .is_none_or(|g| g.cells.iter().map(|c| c.pins.len()).sum::<usize>() >= refine::MANY_PINS);
     use refine::Trials;
-    let mut run = |mut g: Graph, extended: bool, pairing: Option<star::Pairing>| {
-        let shared = pairing.is_some();
+    use star::Pairing;
+    let mut evaluate = |mut g: Graph, extended, pairing: Option<Pairing>, opposed: bool| {
+        let shared = pairing.is_some() || (heavy && opposed);
         join(&mut g, data, parts, extended);
         if extended {
             repeat::pairs(&mut g, data, parts);
@@ -92,7 +94,7 @@ pub(super) fn search(
             // Keep the regular trial and its full routing budget. For a
             // second seam, compare the two resource constraints separately:
             // room alongside a pipe column and access to internal poles.
-            let redistributed = pairing == Some(star::Pairing::Redistribute);
+            let redistributed = !opposed && pairing == Some(star::Pairing::Redistribute);
             let alternative = if redistributed {
                 sharing::overlap(&g, parts.options)
             } else if dense && !heavy && extended {
@@ -108,9 +110,13 @@ pub(super) fn search(
             if heavy {
                 connect::blend::expose(&mut g, parts);
             }
-            let rear = redistributed
+            let rear = (redistributed || (heavy && opposed))
                 .then(|| sharing::back_to_back(&g, parts))
                 .flatten();
+            if heavy && opposed {
+                let paired = rear.is_some_and(|other| place(other, dense, Trials::Opposed));
+                return paired | place(g, dense, Trials::Opposed);
+            }
             let mut better = false;
             if let Some(mut other) = alternative {
                 if heavy {
@@ -171,6 +177,18 @@ pub(super) fn search(
             }
             emit(g, false);
         }
+    };
+    let mut run = |g: Graph, extended: bool, pairing: Option<star::Pairing>| {
+        // Keep the independent rows as well. The tighter station has fewer
+        // pins, but it also fixes the relative positions of all its feeds.
+        if extended
+            && parts.options.search.placement_trials >= 8
+            && pairing != Some(star::Pairing::Opposite)
+            && let Some(q) = surround::apply(&g, &p, steps)
+        {
+            evaluate(q, extended, pairing, true);
+        }
+        evaluate(g, extended, pairing, false);
     };
     let cascade = |form| {
         star::apply(&p, steps, Some(form), star::Pairing::Opposite)
