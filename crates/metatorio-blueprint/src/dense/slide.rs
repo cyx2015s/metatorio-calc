@@ -473,16 +473,34 @@ pub(super) fn compact(
     store: &metatorio_data::store::PrototypeStore,
     ports: &FluidPortRegistry,
 ) -> Option<(Candidate, crate::VerificationReport)> {
+    for q in placements(c, opts, ports) {
+        let v = crate::verify_generated(&q.blueprint, opts, &q.plan, &q.layout, store, ports);
+        if v.passed {
+            return Some((q, v));
+        }
+    }
+    None
+}
+
+// The stock controller uses the same placements, attaching its local
+// windows *after* contraction so their wires cannot freeze spare tiles.
+pub(super) fn placements(
+    c: &Candidate,
+    opts: &LayoutOptions,
+    ports: &FluidPortRegistry,
+) -> Vec<Candidate> {
     // In a perishable catalyst loop, transit time and on-belt stock
     // affect which receiver gets the next seed. Even shortening a feed
     // *upstream* of the loop can change that phase. Preserve the whole
     // routed schedule until the new delays can be certified as well.
-    if c.plan.branches.iter().any(|b| {
-        b.catalyst_items
-            .iter()
-            .any(|k| ports.spoil_ticks(k).is_some())
-    }) {
-        return None;
+    if !c.layout.segmented_inputs.is_empty()
+        || c.plan.branches.iter().any(|b| {
+            b.catalyst_items
+                .iter()
+                .any(|k| ports.spoil_ticks(k).is_some())
+        })
+    {
+        return Vec::new();
     }
     let (width, height) = c.layout.dimensions();
     let first = height > width;
@@ -512,11 +530,5 @@ pub(super) fn compact(
         }
     }
     candidates.sort_by_key(|q| q.layout.compact_score());
-    for q in candidates {
-        let v = crate::verify_generated(&q.blueprint, opts, &q.plan, &q.layout, store, ports);
-        if v.passed {
-            return Some((q, v));
-        }
-    }
-    None
+    candidates
 }

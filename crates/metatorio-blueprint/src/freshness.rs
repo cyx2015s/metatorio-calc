@@ -9,12 +9,14 @@ use crate::topology::dir;
 use std::collections::{BTreeSet, HashMap};
 
 const BELT_WIRE_REACH: f64 = 9.;
+#[path = "freshness/segmented.rs"]
+pub(crate) mod segmented;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MeteredFeed {
-    /// Read just the handoff tile. This can be a perishable pickup
-    /// immediately past a belt gate or the drop of a replenishing arm
-    /// feeding multiple consumers. Other gates read the full belt.
+    /// Read individual tiles in hold mode. A local handoff normally
+    /// covers one tile. Between two perishable pickups it covers the
+    /// continuous window after a gate. Other meters read the full belt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
     pub item: String,
@@ -308,6 +310,57 @@ fn reader_settings() -> serde_json::Value {
     })
 }
 
+// Also used before power placement to decide whether competing
+// non-perishable supplies need pacing. A stalled co-ingredient can
+// strand an otherwise well-metered perishable input indefinitely.
+pub(crate) fn inlet_limit(
+    lane: &super::ProductionPort,
+    report: &LayoutReport,
+    plan: &FactoryPlan,
+    ports: &FluidPortRegistry,
+    options: &LayoutOptions,
+) -> f64 {
+    let spec = options.effective_belt_spec();
+    let key = lane.resource.as_str();
+    // The entrance can have two tiles' worth of eggs queued around
+    // the gate before the last machine can take any. At a slow target
+    // rate, travel time alone then gives a permanently short last row.
+    // Do not spend more than a quarter of the nominal shelf life on
+    // this additional allowance, especially for very low-rate imports.
+    let allowance = |key: &str, rate: f64, working: f64| {
+        let life = ports.spoil_ticks(key).unwrap_or(0) as f64 / 60.;
+        (16. * f64::from(options.belt_stack_size.max(1)) + working).min((life * rate / 4.).floor())
+    };
+
+    // Free routes report a terminal tile, not a centreline down
+    // every branch. Budget at least the distance to the furthest
+    // actual pickup. A one-tile path would cap a long supply line
+    // at thirty seconds of work even when transit takes minutes.
+    let length = plan
+        .branches
+        .iter()
+        .zip(&report.branch_layouts)
+        .filter(|(b, _)| b.item_inputs.iter().any(|(k, _)| k == key))
+        .filter_map(|(_, r)| {
+            let (top, bottom) = r.machine_rows?;
+            Some((r.x_end - lane.x).abs() + (top - lane.y).abs().max((bottom - lane.y).abs()))
+        })
+        .max()
+        .unwrap_or(0);
+    // Two travel times at planned consumption cover replenishment
+    // and detours through the branch router. At least 30 seconds of
+    // demand accommodates short lanes and batch crafting.
+    let seconds = travel_seconds(length as u32, &spec, options);
+    let travel = (2. * seconds).max(30.) * lane.rate + 2.;
+    // A whole-line reader also sees the stacks queued at the gate.
+    // Leave enough credit for both inlet tiles to start moving.
+    let limit = travel
+        .max(allowance(key, lane.rate, 30. * lane.rate + 1.))
+        .max(16. * f64::from(options.belt_stack_size.max(1)) + 1.);
+
+    limit
+}
+
 pub(crate) fn limit_inputs(
     bp: &mut Blueprint,
     report: &mut LayoutReport,
@@ -378,45 +431,12 @@ pub(crate) fn limit_inputs(
         });
         true
     };
-    // The entrance can have two tiles' worth of eggs queued around
-    // the gate before the last machine can take any. At a slow target
-    // rate, travel time alone then gives a permanently short last row.
-    // Do not spend more than a quarter of the nominal shelf life on
-    // this additional allowance, especially for very low-rate imports.
-    let allowance = |key: &str, rate: f64, working: f64| {
-        let life = ports.spoil_ticks(key).unwrap_or(0) as f64 / 60.;
-        (16. * f64::from(options.belt_stack_size.max(1)) + working).min((life * rate / 4.).floor())
-    };
     for lane in &report.item_ports {
         let key = lane.resource.as_str();
         if !perishable.contains(key) || lane.output {
             continue;
         }
-        // Free routes report a terminal tile, not a centreline down
-        // every branch. Budget at least the distance to the furthest
-        // actual pickup. A one-tile path would cap a long supply line
-        // at thirty seconds of work even when transit takes minutes.
-        let length = plan
-            .branches
-            .iter()
-            .zip(&report.branch_layouts)
-            .filter(|(b, _)| b.item_inputs.iter().any(|(k, _)| k == key))
-            .filter_map(|(_, r)| {
-                let (top, bottom) = r.machine_rows?;
-                Some((r.x_end - lane.x).abs() + (top - lane.y).abs().max((bottom - lane.y).abs()))
-            })
-            .max()
-            .unwrap_or(0);
-        // Two travel times at planned consumption cover replenishment
-        // and detours through the branch router. At least 30 seconds of
-        // demand accommodates short lanes and batch crafting.
-        let seconds = travel_seconds(length as u32, &spec, options);
-        let travel = (2. * seconds).max(30.) * lane.rate + 2.;
-        // A whole-line reader also sees the stacks queued at the gate.
-        // Leave enough credit for both inlet tiles to start moving.
-        let limit = travel
-            .max(allowance(key, lane.rate, 30. * lane.rate + 1.))
-            .max(16. * f64::from(options.belt_stack_size.max(1)) + 1.);
+        let limit = inlet_limit(lane, report, plan, ports, options);
         let (dx, dy) = lane.travel().delta();
         // Products with no solid spoil result (e.g. hatching eggs)
         // require a working regulator at every entry. For other ageing
@@ -539,6 +559,7 @@ pub(crate) fn verify(
     }
     let mut used = BTreeSet::new();
     let mut wires = BTreeSet::new();
+    let mut exclusive = BTreeSet::new();
     let key = |a: u32, b: u32| (a.min(b), a.max(b));
     let belt = |id: &u32| {
         indices
@@ -547,6 +568,10 @@ pub(crate) fn verify(
             .filter(|e| e.name == belt_name)
     };
     for m in &report.metered_inputs {
+        if report.segmented_inputs.contains(&m.item) {
+            exclusive.insert(m.gate);
+            exclusive.extend(m.readers.iter().copied());
+        }
         let gate = indices
             .get(&m.gate)
             .map(|&i| &bp.entities[i])
@@ -555,19 +580,20 @@ pub(crate) fn verify(
             && !m.readers.is_empty()
             && used.insert(m.gate)
             && gate.is_some_and(|e| e.control_behavior.as_ref() == Some(&m.condition()));
-        for &r in &m.readers {
+        for (pos, &r) in m.readers.iter().enumerate() {
             valid &= used.insert(r)
                 && wires.insert(key(m.gate, r))
                 && gate.zip(belt(&r)).is_some_and(|(g, b)| {
                     b.control_behavior.as_ref() == Some(&m.sensor())
                         && (!m.terminal || {
                             let (dx, dy) = dir(g).delta();
-                            m.readers.len() == 1
+                            let n = (pos + 1) as f64;
+                            (m.readers.len() == 1 || report.segmented_inputs.contains(&m.item))
                                 && (m.limit == 1 || (m.limit == 2 && m.output_arm.is_none()))
                                 && (m.output_arm.is_some()
                                     || (dir(g) == dir(b)
-                                        && b.position.x - g.position.x == dx as f64
-                                        && b.position.y - g.position.y == dy as f64))
+                                        && b.position.x - g.position.x == n * dx as f64
+                                        && b.position.y - g.position.y == n * dy as f64))
                         })
                         && (m.output_arm.is_none()
                             || (m.readers.len() == 1
@@ -605,7 +631,10 @@ pub(crate) fn verify(
         }
     }
     for &[a, ac, b, bc] in &bp.wires {
-        if ((ac == RED && used.contains(&a)) || (bc == RED && used.contains(&b)))
+        if (exclusive.contains(&a)
+            || exclusive.contains(&b)
+            || (ac == RED && used.contains(&a))
+            || (bc == RED && used.contains(&b)))
             && (ac != RED || bc != RED || !wires.remove(&key(a, b)))
         {
             errors.push(format!("限流器的红线多余或接错 (#{} ↔ #{})", a, b));

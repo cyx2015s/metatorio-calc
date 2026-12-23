@@ -571,15 +571,9 @@ end
 local function observe_perishables(run, elapsed, records)
   if not run.watch_items then return end
   local totals = {}
-  local function sample(ent, stack)
-    if not (stack and stack.valid_for_read and run.watch_items[stack.name]) then return end
-    local key = stack.name .. "@" .. (stack.quality and stack.quality.name or "normal")
-    totals[key] = (totals[key] or 0) + stack.count
-    local fraction = stack.spoil_percent
-    local record = records[key]
+  local function observe(record, ent, fraction)
     if not record or fraction > record.max_spoil_fraction then
-      records[key] = {
-        peak_count = record and record.peak_count or 0,
+      return {
         max_spoil_fraction = fraction,
         sample_tick = elapsed,
         carrier = ent.name,
@@ -587,10 +581,30 @@ local function observe_perishables(run, elapsed, records)
         blueprint_y = ent.position.y - run.dy,
       }
     end
+    return record
   end
-  local function inventory(e, inv)
+  local function sample(ent, stack, line)
+    if not (stack and stack.valid_for_read and run.watch_items[stack.name]) then return end
+    local key = stack.name .. "@" .. (stack.quality and stack.quality.name or "normal")
+    totals[key] = (totals[key] or 0) + stack.count
+    local fraction = stack.spoil_percent
+    local old = records[key]
+    local record = observe(old, ent, fraction)
+    if record ~= old then
+      record.peak_count = old and old.peak_count or 0
+      record.by_carrier = old and old.by_carrier or {}
+      records[key] = record
+    end
+    -- Transport line indices are local to the entity. Keep both sides
+    -- and all splitter and underground segments distinct, even if the
+    -- oldest sample overall was already found inside a machine.
+    local group = line and (ent.type .. ":" .. line) or ent.type
+    local peaks = record.by_carrier
+    peaks[group] = observe(peaks[group], ent, fraction)
+  end
+  local function inventory(e, inv, line)
     if inv then
-      for i = 1, #inv do sample(e, inv[i]) end
+      for i = 1, #inv do sample(e, inv[i], line) end
     end
   end
   local surf = game.surfaces[run.surface_name]
@@ -605,7 +619,7 @@ local function observe_perishables(run, elapsed, records)
       inventory(e, e.get_fuel_inventory())
     else
       for i = 1, e.get_max_transport_line_index() do
-        inventory(e, e.get_transport_line(i))
+        inventory(e, e.get_transport_line(i), i)
       end
     end
   end

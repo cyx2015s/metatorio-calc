@@ -2002,7 +2002,10 @@ fn finish(
 ) -> Result<Candidate> {
     if !a.report.mixed_loops.is_empty()
         || multiple
-            && (base.target_outputs.len() > 1 || base.branches.iter().any(|b| b.beacon.is_some()))
+            && (base.target_outputs.len() > 1
+                || base.branches.iter().any(|b| b.beacon.is_some())
+                || a.report.branch_layouts.iter().any(|b| b.used_free_routing)
+                    && cells::stock_risk(&a, parts))
     {
         crate::layout::quota::place_banks(
             &links.contacts,
@@ -2333,8 +2336,6 @@ pub(super) fn search(
         return;
     }
     let large = minimum > super::MAX_FLOOR_MACHINES;
-    // Previously only the structured chain supported ageing imports.
-    // Give it the same opportunity to set a verified area bound.
     let stock = data
         .plan
         .external_items
@@ -2370,6 +2371,26 @@ pub(super) fn search(
     if !structured {
         return;
     }
+    // An inlet counter cannot see through a splitter. When distinct
+    // processes draw from a shared perishable import, look for a local
+    // feed before an unmetered strip sets the area bound. The strip
+    // search remains available if the free layout cannot be routed.
+    let shared_stock = stock
+        && placement_trials > 0
+        && parts.options.belt_stack_size <= 1
+        && data.plan.external_items.iter().any(|(key, _)| {
+            parts.ports.spoils_without_item(key)
+                && data
+                    .plan
+                    .branches
+                    .iter()
+                    .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key))
+                    .nth(1)
+                    .is_some()
+        });
+    if shared_stock && cells::search(&data, parts, minimum, bound, consider) {
+        return;
+    }
     strips(&data, parts, minimum, bound, consider);
     // Long pipe networks can dominate the width of a set of parallel
     // rows even when every item connection fits on its own belt.
@@ -2383,7 +2404,8 @@ pub(super) fn search(
             .take(2)
             .count()
             >= 2;
-    if (!large || plain_drop || stock)
+    if !shared_stock
+        && (!large || plain_drop || stock)
         && (wet
             || stock && placement_trials > 0
             || data.plan.branches.iter().any(|b| {

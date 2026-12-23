@@ -477,6 +477,7 @@ pub(crate) mod intakes;
 mod machines;
 mod reclamation;
 mod sorting;
+pub(crate) mod stock;
 
 pub use arms::ArmRateGap;
 
@@ -539,6 +540,13 @@ pub(crate) fn verify_transport(
                 &options.effective_belt_spec(),
                 &mut items,
             );
+            if !layout.segmented_inputs.is_empty() {
+                let supply =
+                    stock::Supply::new(bp, &net.belts, &options.effective_belt_spec(), ports);
+                crate::layout::freshness::segmented::verify(
+                    &supply, &assigned, layout, ports, options, &mut items,
+                );
+            }
             arm_rate_gaps = gaps;
             assigned
         })
@@ -581,25 +589,24 @@ pub(crate) fn pickup_tips(
         return Vec::new();
     };
     let spec = options.effective_belt_spec();
-    let by_id: HashMap<_, _> = bp.entities.iter().map(|e| (e.entity_number, e)).collect();
-    let mut inputs = HashMap::new();
-    let mut next = HashMap::<_, Vec<_>>::new();
-    let mut previous = HashMap::<_, Vec<_>>::new();
-    let mut ends = std::collections::BTreeSet::new();
-    for e in &bp.entities {
-        if e.name == spec.belt_name {
+    let supply = stock::Supply::new(bp, &net.belts, &spec, ports);
+    let by_id = &supply.entities;
+    let next = &supply.downstream;
+    let previous = &supply.upstream;
+    let inputs: HashMap<_, _> = bp
+        .entities
+        .iter()
+        .filter(|e| e.name == spec.belt_name)
+        .map(|e| {
             let (x, y, _, _) = geometry.rect(e);
-            inputs.insert((x, y), e.entity_number);
-        }
-    }
-    for (a, b) in net.belts.edges {
-        if belt(by_id[&b.0], &spec) {
-            previous.entry(b.0).or_default().push(a.0);
-            next.entry(a.0).or_default().push(b.0);
-        } else if ports.inserter_reach(&by_id[&b.0].name).is_some() {
-            ends.insert(a.0);
-        }
-    }
+            ((x, y), e.entity_number)
+        })
+        .collect();
+    let ends = supply
+        .hands
+        .keys()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
     let mut owners = HashMap::<_, std::collections::BTreeSet<_>>::new();
     for port in &layout.item_ports {
         if port.output {

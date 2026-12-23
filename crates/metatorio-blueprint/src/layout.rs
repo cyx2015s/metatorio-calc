@@ -396,6 +396,14 @@ pub struct LayoutReport {
     pub cleanup_chests: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metered_inputs: Vec<freshness::MeteredFeed>,
+    /// Pure imports whose physical reach and pickup controls must be
+    /// checked again after placement. Ordinary and return lines omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segmented_inputs: Vec<String>,
+    /// Dedicated feeds whose estimated residence time exceeds the
+    /// recommended reserve. A warning, not a placement constraint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spoilage_risks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paced_output: Option<PacedOutput>,
     /// Separate controls for competing branches of a dense network.

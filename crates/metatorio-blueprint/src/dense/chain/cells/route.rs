@@ -28,7 +28,14 @@ pub(super) struct Effort {
     pub distance_bias: u32,
 }
 
+#[derive(Default)]
+pub(super) struct Requirements {
+    pub excluded: Vec<Point>,
+    pub surface: BTreeSet<Point>,
+}
+
 struct Board {
+    surface: BTreeSet<Point>,
     guidance: u32,
     w: usize,
     area: usize,
@@ -68,6 +75,7 @@ impl Board {
         let area = w * (height as usize + 2);
         let delta = [-(w as isize), 1, w as isize, -1];
         let mut b = Self {
+            surface: BTreeSet::new(),
             guidance: STEP,
             w,
             area,
@@ -184,6 +192,7 @@ impl Board {
     fn find(&mut self, wire: Wire, price: u32) -> Result<Path> {
         let start = self.slot(wire.from.p)?;
         let goal = self.slot(wire.to.p)?;
+        let surface = self.surface.contains(&wire.from.p);
         let face = ordinal(wire.to.dir);
         if start == goal && ordinal(wire.from.dir) == (face ^ 2) {
             return Err("传送带不能原地折返".into());
@@ -244,7 +253,7 @@ impl Board {
                 }
             }
             let plane = self.area * (1 + (d & 1));
-            if self.cost[plane + here].history >= BLOCK {
+            if self.cost[plane + here].history >= BLOCK || (surface && here == start) {
                 continue;
             }
             let mut end = here;
@@ -491,7 +500,18 @@ fn route(
     skip: &[Point],
     effort: Effort,
 ) -> Result<()> {
-    run(grid, s, size, links, skip, effort, &mut vec![])
+    run(
+        grid,
+        s,
+        size,
+        links,
+        Requirements {
+            excluded: skip.to_vec(),
+            ..Default::default()
+        },
+        effort,
+        &mut vec![],
+    )
 }
 
 pub(super) fn run(
@@ -499,11 +519,12 @@ pub(super) fn run(
     belt_spec: &BeltSpec,
     size: Point,
     links: &[Wire],
-    excluded: &[Point],
+    requirements: Requirements,
     effort: Effort,
     scars: &mut Vec<Point>,
 ) -> Result<()> {
-    let mut b = Board::new(grid, size, belt_spec, links, excluded)?;
+    let mut b = Board::new(grid, size, belt_spec, links, &requirements.excluded)?;
+    b.surface = requirements.surface;
     // A slight distance bias breaks ties between long detours
     // differently on alternative poses. The primary search remains A*.
     b.guidance += effort.distance_bias;
@@ -539,6 +560,29 @@ mod tests {
             from: End { p: a, dir: d },
             to: End { p: b, dir: d },
         }
+    }
+
+    #[test]
+    fn reserve_only_the_fork_exit_for_a_surface_gate() {
+        let spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        let mut g = GridBuilder::new();
+        let wires = [line((0, 0), (6, 0), East)];
+        let requirements = Requirements {
+            surface: BTreeSet::from([(0, 0)]),
+            excluded: vec![(2, 0), (2, 1)],
+        };
+        run(
+            &mut g,
+            &spec,
+            (7, 2),
+            &wires,
+            requirements,
+            effort(3),
+            &mut vec![],
+        )
+        .unwrap();
+        assert_eq!(g.entity_at(0, 0).unwrap().name, spec.belt_name);
+        assert_eq!(g.entity_at(1, 0).unwrap().io_type.as_deref(), Some("input"));
     }
 
     #[test]

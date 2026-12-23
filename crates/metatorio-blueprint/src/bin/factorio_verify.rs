@@ -1373,6 +1373,19 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PerishableSample {
     peak_count: u64,
+    #[serde(flatten)]
+    oldest: PerishablePeak,
+    /// Entity type, optionally followed by the transport line index.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "de_lua_map"
+    )]
+    by_carrier: BTreeMap<String, PerishablePeak>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PerishablePeak {
     max_spoil_fraction: f64,
     sample_tick: u32,
     carrier: String,

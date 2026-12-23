@@ -747,6 +747,16 @@ fn export(
         }
         blueprint.description = Some(notes.into_iter().collect::<Vec<_>>().join("\n"));
     }
+    if !layout.spoilage_risks.is_empty() {
+        let note = format!(
+            "{} 的在途库存可能超过保质期，请就近供应新鲜原料并保持出口畅通。",
+            layout.spoilage_risks.join("、")
+        );
+        blueprint.description = Some(match blueprint.description.take() {
+            Some(text) if !text.is_empty() => format!("{text}\n{note}"),
+            _ => note,
+        });
+    }
     let production = crate::ProductionFootprint {
         bounds: layout.bounding_box,
         entities: layout.total_entities,

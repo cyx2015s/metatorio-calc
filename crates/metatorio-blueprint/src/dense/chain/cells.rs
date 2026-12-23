@@ -878,7 +878,7 @@ fn proposal(
             a.grid.release_outlet(x, y);
         }
     }
-    let (wires, tails) = connect::make(
+    let (wires, mut requirements) = connect::make(
         g,
         &mut a,
         &mut links,
@@ -933,7 +933,6 @@ fn proposal(
         &super::super::power::loads(&a.machines, &a.report),
         &blocked,
     )?;
-    let mut avoid = tails;
     let mut poles = Vec::with_capacity(count);
     for e in bp.entities.iter().rev().take(count) {
         let (x, y, w, h) = crate::verify::top_left(e, parts.options.pole_size());
@@ -941,7 +940,7 @@ fn proposal(
         for u in x..x + w {
             for v in y..y + h {
                 if u >= 0 && v >= 0 && u < width && v < height && a.grid.belt_tile_is_free(u, v) {
-                    avoid.push((u, v));
+                    requirements.excluded.push((u, v));
                 }
             }
         }
@@ -950,7 +949,15 @@ fn proposal(
         a.grid.release_outlet(x, y);
     }
     let mut hot = vec![];
-    let routed = route::run(&mut a.grid, &spec, size, &wires, &avoid, effort, &mut hot);
+    let routed = route::run(
+        &mut a.grid,
+        &spec,
+        size,
+        &wires,
+        requirements,
+        effort,
+        &mut hot,
+    );
     if !hot.is_empty() {
         scars.extend(hot);
     } else {
@@ -972,8 +979,36 @@ fn proposal(
     } else {
         complete(a, links)?
     };
-    certify_pickups(g, &candidate, parts)?;
-    Ok(candidate)
+    let fresh: Vec<_> = candidate
+        .plan
+        .external_items
+        .iter()
+        .filter_map(|(key, rate)| {
+            let life = parts.ports.spoil_ticks(key)?;
+            (!simple_feed(g, &candidate, key, *rate, life)).then(|| key.clone())
+        })
+        .collect();
+    if fresh.is_empty() {
+        return Ok(candidate);
+    }
+    let placements = crate::dense::slide::placements(&candidate, parts.options, parts.ports);
+    let mut error = String::new();
+    for mut board in placements.into_iter().chain(std::iter::once(candidate)) {
+        match crate::layout::freshness::segmented::apply(
+            &mut board.blueprint,
+            &mut board.layout,
+            &board.plan,
+            parts.ports,
+            parts.options,
+            &fresh,
+        ) {
+            Ok(()) => return Ok(board),
+            Err(msg) => {
+                error = msg;
+            }
+        }
+    }
+    Err(error)
 }
 
 // Screen free layouts with a dedicated import by the time the
@@ -987,45 +1022,72 @@ fn within_pickup_budget(limit: u32, rate: f64, machines: usize, life_ticks: u64)
         && f64::from(limit) * machines as f64 * 120. <= rate * life_ticks as f64
 }
 
-// A reverse pickup may only acquire its tip after final routing.
-// A whole-line sensor stops at a splitter. Defer branching imports
-// to the established layouts until each leg can be metered separately.
-fn certify_pickups(g: &Graph, c: &Candidate, parts: &Parts<'_>) -> Result<()> {
-    for (key, rate) in &c.plan.external_items {
+fn consumers(plan: &FactoryPlan, key: &str) -> usize {
+    plan.branches
+        .iter()
+        .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key))
+        .map(|b| b.machine_count)
+        .sum()
+}
+
+// Only pace ordinary co-ingredients when the import is split or the
+// inlet budget can outlive a pickup. Keep ordinary short links intact.
+pub(super) fn stock_risk(a: &Assembly, parts: &Parts<'_>) -> bool {
+    a.plan.external_items.iter().any(|(key, rate)| {
         let Some(life) = parts.ports.spoil_ticks(key) else {
-            continue;
+            return false;
         };
-        let sinks = g
-            .nets
-            .iter()
-            .filter(|n| n.item == *key)
-            .map(|n| n.sinks.len())
-            .sum::<usize>();
-        let machines = c
+        if !parts.ports.spoils_without_item(key) {
+            return false;
+        }
+        let mut users = a
             .plan
             .branches
             .iter()
-            .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key))
-            .map(|b| b.machine_count)
-            .sum::<usize>();
-        let mut feeds = c.layout.metered_inputs.iter().filter(|m| m.item == *key);
-        let (Some(a), Some(b), None) = (feeds.next(), feeds.next(), feeds.next()) else {
-            return Err(format!("{key} 缺少独立的入口或末端计量"));
+            .filter(|b| b.item_inputs.iter().any(|(k, _)| k == key));
+        let Some(first) = users.next() else {
+            return false;
         };
-        let (tip, inlet) = if a.terminal { (a, b) } else { (b, a) };
-        if sinks != 1
-            || !tip.terminal
-            || inlet.terminal
-            || tip.limit != 1
-            || [tip, inlet]
+        users.next().is_some()
+            || a.report
+                .item_ports
                 .iter()
-                .any(|m| m.output_arm.is_some() || m.outlet.is_some() || m.readers.len() != 1)
-            || !within_pickup_budget(inlet.limit, *rate, machines, life)
-        {
-            return Err(format!("{key} 无法用单一入口和末端计量限制易腐库存"));
-        }
-    }
-    Ok(())
+                .filter(|p| !p.output && p.resource == *key)
+                .any(|p| {
+                    let limit = crate::layout::freshness::inlet_limit(
+                        p,
+                        &a.report,
+                        &a.plan,
+                        parts.ports,
+                        parts.options,
+                    );
+                    !within_pickup_budget(limit.ceil() as u32, *rate, first.machine_count, life)
+                })
+    })
+}
+
+// A reversed pickup may only acquire its terminal after routing.
+// One whole-line reader and a tip suffice for a short, unbranched feed.
+fn simple_feed(g: &Graph, c: &Candidate, key: &str, rate: f64, life: u64) -> bool {
+    let sinks = g
+        .nets
+        .iter()
+        .filter(|n| n.item == key)
+        .map(|n| n.sinks.len())
+        .sum::<usize>();
+    let mut feeds = c.layout.metered_inputs.iter().filter(|m| m.item == key);
+    let (Some(a), Some(b), None) = (feeds.next(), feeds.next(), feeds.next()) else {
+        return false;
+    };
+    let (tip, inlet) = if a.terminal { (a, b) } else { (b, a) };
+    sinks == 1
+        && tip.terminal
+        && !inlet.terminal
+        && tip.limit == 1
+        && [tip, inlet]
+            .iter()
+            .all(|m| m.output_arm.is_none() && m.outlet.is_none() && m.readers.len() == 1)
+        && within_pickup_budget(inlet.limit, rate, consumers(&c.plan, key), life)
 }
 
 fn finish_routed(

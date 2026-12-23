@@ -906,7 +906,7 @@ pub(super) fn make(
     parts: &Parts<'_>,
     scars: &[Point],
     routing: Routing,
-) -> Result<(Vec<Wire>, Vec<Point>)> {
+) -> Result<(Vec<Wire>, route::Requirements)> {
     let mut space = Space {
         routing,
         scars: scars.to_vec(),
@@ -993,6 +993,7 @@ pub(super) fn make(
         }
     }
     let mut wires = vec![];
+    let mut surface = BTreeSet::new();
     let mut pending = vec![];
     let mut transitions = vec![];
     let absorb = a
@@ -1120,6 +1121,20 @@ pub(super) fn make(
         } else {
             None
         };
+        // While intermediate production is ramping up, a priority
+        // tap at the largest consumer can leave every *other* bank
+        // waiting with a full buffer of perishable co-ingredients.
+        // On a binary fork, meter the smaller demand first and leave
+        // the larger one at the tail. A series of forks would need to
+        // compare each demand with its entire downstream subtree.
+        let sensitive = independent
+            && destinations.len() == 2
+            && destinations.iter().all(|&(_, id)| {
+                a.plan.branches[id]
+                    .item_inputs
+                    .iter()
+                    .any(|(k, _)| parts.ports.spoils_without_item(k))
+            });
         let rank = |id: usize| -> i64 {
             if id == usize::MAX {
                 return i64::MAX;
@@ -1130,7 +1145,7 @@ pub(super) fn make(
             if routing.circulate && sorting::return_rate(b).is_some() {
                 return i64::MAX / 2 + rate;
             }
-            if routing.collectors {
+            if routing.collectors || sensitive {
                 rate
             } else {
                 i64::from(residual.is_some_and(|peak| flow + EPS >= peak))
@@ -1163,6 +1178,9 @@ pub(super) fn make(
                 space.release_inlet(p);
             }
             let back = feedback.remove(&(i, p.p));
+            // A fork separates two whole-belt reader domains. Leave
+            // the first tile accessible to each independent stock gate.
+            let perishable = n.imports > EPS && parts.ports.spoils_without_item(&n.item);
             let (main, tail, gate) = if back.is_none()
                 && let Some((m, t, gate)) = tap(a, s, &mut space, &n.item, id, [head, p, next])?
             {
@@ -1172,6 +1190,9 @@ pub(super) fn make(
                 let [main, tail, side, extra] = junction(a, s, &mut space, [head, next, p], kind)?;
                 if let Some(from) = back {
                     wires.push(Wire { from, to: extra });
+                }
+                if perishable {
+                    surface.insert(side.p);
                 }
                 wires.push(Wire { from: side, to: p });
                 // A routed fork competes for the same finite material as
@@ -1200,6 +1221,9 @@ pub(super) fn make(
                     };
                 (main, tail, gate)
             };
+            if perishable {
+                surface.insert(tail.p);
+            }
             let is_loss = |j: usize| {
                 routing.circulate
                     && j != usize::MAX
@@ -1216,6 +1240,7 @@ pub(super) fn make(
             // material, throttling the producer has no beneficiary.
             // A later parallel cut may still supply a real consumer.
             if let Some(tap) = gate
+                && !perishable
                 && !pooled.contains(&(i, id))
                 && !is_loss(id)
                 && !excess
@@ -1331,7 +1356,13 @@ pub(super) fn make(
     }
     links.contacts.taps.extend(transitions);
     wires.extend(pending);
-    Ok((wires, space.keep))
+    Ok((
+        wires,
+        route::Requirements {
+            excluded: space.keep,
+            surface,
+        },
+    ))
 }
 
 #[cfg(test)]
