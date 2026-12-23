@@ -71,6 +71,26 @@ class BookPatterns(unittest.TestCase):
         arms = [(a, b), (b, unknown), (unknown, a), (a, tile)]
         self.assertEqual(patterns.handoffs(arms, {a: 0, b: 0}, {tile}), ({}, 0))
 
+    def test_relay_spacing_uses_machine_edges_across_the_transfer_axis(self):
+        for transpose, gap in [(False, 1), (True, 0), (True, 2)]:
+            rects = [(0, 0, 3, 4), (0, 4 + gap, 3, 2), (4, 3, 2, 4),
+                     (7, 3, 2, 2), (7, 5, 2, 2)]
+            arms = [((2, 3), (4, 3)), ((2, 4 + gap), (4, 4 + gap)),
+                    ((5, 3), (7, 3)), ((5, 5), (7, 5))]
+            if transpose:
+                rects = [(y, x, h, w) for x, y, w, h in rects]
+                arms = [(a[::-1], b[::-1]) for a, b in arms]
+            owner = {(x + u, y + v): i for i, (x, y, w, h) in enumerate(rects)
+                     for u in range(w) for v in range(h)}
+            stats = patterns.contact_faces(arms * 2, owner, set(), rects)
+            self.assertEqual(stats["paired_relays"], 1)
+            self.assertEqual(stats["paired_forks_touching"], int(gap == 0))
+            self.assertEqual(stats["paired_forks_one_gap"], int(gap == 1))
+            landing = (8, 5) if transpose else (5, 8)
+            owner[landing] = len(rects)
+            turn = arms[:2] + [(arms[3][0], landing)]
+            self.assertFalse(patterns.contact_faces(turn, owner, set(), rects)["paired_relays"])
+
     def test_facing_contacts_compose_without_counting_parallel_arms_twice(self):
         a, b, c, d, e, f, belt = [(0, 0), (0, 3), (0, 6), (3, 0), (3, 3), (6, 3), (0, 8)]
         owner = {p: i for i, p in enumerate([a, b, c, d, e, f])}

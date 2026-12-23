@@ -121,7 +121,7 @@ def handoffs(arms, owner, belt_tiles):
     return shapes, alongside
 
 
-def contact_faces(arms, owner, belt_tiles):
+def contact_faces(arms, owner, belt_tiles, machines=None):
     """Count machines once per shape, using the actual pickup/drop tiles.
 
     A staggered row has at least three senders and two receivers. The
@@ -160,10 +160,30 @@ def contact_faces(arms, owner, belt_tiles):
 
     suppliers = {i for i, _ in outgoing}
     relays = suppliers & {j for j, _ in incoming}
-    return Counter(corner_senders=len(corners(outgoing)),
-                   corner_receivers=len(corners(incoming)),
-                   staggered_senders=len(staggered), relays=len(relays),
-                   direct_and_belt_senders=len(suppliers & drop))
+    stats = Counter(corner_senders=len(corners(outgoing)),
+                    corner_receivers=len(corners(incoming)),
+                    staggered_senders=len(staggered), relays=len(relays),
+                    direct_and_belt_senders=len(suppliers & drop))
+    if machines is not None:
+        # One observation per through direction. Project the two upstream
+        # footprints on the transverse axis. A diagonal arm or a turn
+        # through the middle machine is not evidence for this layout.
+        for contact, sources in incoming.items():
+            if len(sources) != 2 or contact not in outgoing:
+                continue
+            axis = int(contact[1][0] != 0)
+            (a, w), (b, _) = sorted((machines[i][axis], machines[i][axis + 2])
+                                    for i in sources)
+            gap = b - a - w
+            if gap < 0:
+                continue
+            stats["paired_relays"] += 1
+            if gap <= 1:
+                kind = "touching" if gap == 0 else "one_gap"
+                stats["paired_relays_" + kind] += 1
+                if len(outgoing[contact]) == 2:
+                    stats["paired_forks_" + kind] += 1
+    return stats
 
 
 def pole_pockets(arms, hoods, poles):
@@ -347,7 +367,7 @@ def measure(bp, proto, include_uniform=False):
         stats[role] += 1
         if any(i != j and a != b for i, a in contacts for j, b in contacts):
             stats["both_" + role] += 1
-    stats.update(contact_faces(arms, owner, belt_tiles))
+    stats.update(contact_faces(arms, owner, belt_tiles, machines))
     stats.update(through_tracks(arms, owner, belts, hoods, proto))
     shapes, alongside = handoffs(arms, owner, belt_tiles)
     stats["with_belt_drop"] = alongside
