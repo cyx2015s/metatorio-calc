@@ -160,8 +160,18 @@ def contact_faces(arms, owner, belt_tiles, machines=None):
 
     suppliers = {i for i, _ in outgoing}
     relays = suppliers & {j for j, _ in incoming}
+    # Two distinct producers on each of two opposite faces. A second
+    # hand on the same pair of machines is not another producer.
+    surrounded = set()
+    for (j, (dx, dy)), senders in incoming.items():
+        if len(senders) != 2 or dx + dy < 0:
+            continue
+        other = incoming.get((j, (-dx, -dy)), set())
+        if len(other) == 2 and senders.isdisjoint(other):
+            surrounded.add(j)
     stats = Counter(corner_senders=len(corners(outgoing)),
                     corner_receivers=len(corners(incoming)),
+                    four_senders_opposite=len(surrounded),
                     staggered_senders=len(staggered), relays=len(relays),
                     direct_and_belt_senders=len(suppliers & drop))
     if machines is not None:

@@ -105,6 +105,22 @@ class BookPatterns(unittest.TestCase):
         owner[c] = owner[a]
         self.assertEqual(patterns.contact_faces(zigzag, owner, set())["staggered_senders"], 0)
 
+    def test_four_senders_must_reach_two_opposite_faces(self):
+        for dx, dy in [(0, 3), (3, 0)]:
+            arms, owner = [], {}
+            for side in (-1, 1):
+                for n in range(2):
+                    q = (n * int(dy != 0), n * int(dx != 0))
+                    p = (q[0] + side * dx, q[1] + side * dy)
+                    owner[q], owner[p] = 0, 1 + len(arms)
+                    arms.append((p, q))
+            counts = patterns.contact_faces(arms * 2, owner, set())
+            self.assertEqual(counts["four_senders_opposite"], 1)
+            for i in (0, 2):
+                other = dict(owner)
+                other[arms[-1][0]] = owner[arms[i][0]]
+                self.assertFalse(patterns.contact_faces(arms, other, set())["four_senders_opposite"])
+
     def test_perpendicular_contacts_are_not_a_staggered_row(self):
         a, b, c, d = [(3, 0), (3, 3), (0, 3), (0, 0)]
         owner = {p: i for i, p in enumerate([a, b, c, d])}
