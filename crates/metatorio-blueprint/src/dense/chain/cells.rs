@@ -493,7 +493,13 @@ impl Graph {
             let first = a.plan.branches.len();
             for local in 0..c.sources.len() {
                 let mut pins = c.pins.iter().filter(|u| u.out && u.branch == local);
-                let column = match (pins.next(), pins.next()) {
+                let (first_pin, next) = (pins.next(), pins.next());
+                // A back-to-back group can have both outlet directions.
+                // Meter at the actual discharge end of each local row.
+                if p.flip ^ first_pin.is_some_and(|pin| pin.face == South) {
+                    links.contacts.north.insert(first + local);
+                }
+                let column = match (first_pin, next) {
                     // A common collector carries more than this branch
                     // produces. Its first tile cannot meter just one row.
                     (Some(&pin), None)
@@ -518,7 +524,6 @@ impl Graph {
             let grid = if p.flip || p.mirror {
                 mirror = c.a.grid.clone();
                 if p.flip {
-                    links.contacts.north.extend(first..first + c.sources.len());
                     mirror.reflect_rows(axis);
                 }
                 if p.mirror {

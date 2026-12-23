@@ -13,8 +13,41 @@ struct Face {
     height: i32,
 }
 
-fn face(c: &Cell, outer: bool) -> Option<Face> {
-    if c.sources.len() != 1
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pair {
+    Single,
+    Parallel,
+    Overlap,
+    Groups,
+}
+
+impl Pair {
+    fn compatible(self, a: &Face, b: &Face) -> bool {
+        if a.width != b.width
+            || a.height != b.height
+            || a.tower != b.tower
+            || a.quality != b.quality
+            || a.modules != b.modules
+        {
+            return false;
+        }
+        if b.rows.is_subset(&a.rows) {
+            return true;
+        }
+        // A shorter column can also start with an extra tower. Only
+        // matching sites are free. Reject staggered partial collisions.
+        matches!(self, Self::Overlap | Self::Groups)
+            && !a.rows.is_disjoint(&b.rows)
+            && b.rows
+                .iter()
+                .all(|y| a.rows.iter().all(|z| y == z || (y - z).abs() >= a.height))
+    }
+}
+
+fn face(c: &Cell, mode: Pair) -> Option<Face> {
+    let outer = mode != Pair::Single;
+    if mode != Pair::Groups
+        && c.sources.len() != 1
         && (!outer
             || !c.sources.windows(2).all(|s| s[0] == s[1])
             || !c
@@ -24,6 +57,7 @@ fn face(c: &Cell, outer: bool) -> Option<Face> {
                 .windows(2)
                 .all(|p| p[0].x_start == p[1].x_start && p[0].x_end == p[1].x_end))
         || !c.a.report.metered_inputs.is_empty()
+        || !c.a.report.mixed_loops.is_empty()
         || !c.wires.is_empty()
         || c.pins
             .iter()
@@ -43,7 +77,10 @@ fn face(c: &Cell, outer: bool) -> Option<Face> {
     let mut rows = BTreeSet::new();
     for e in c.a.grid.entities.iter().filter(|e| e.name == bc.beacon) {
         let (u, v, _, _) = crate::verify::top_left(e, geo.beacon_size);
-        if outer && u != x && geo.dual_sided && u == c.origin.0 {
+        if outer
+            && u != x
+            && ((geo.dual_sided && u == c.origin.0) || (mode == Pair::Groups && u + tw <= x))
+        {
             continue;
         }
         if u != x
@@ -75,6 +112,10 @@ fn face(c: &Cell, outer: bool) -> Option<Face> {
 enum Common<'a> {
     Beacons(&'a Face),
     Line(Edge),
+    Rear {
+        depth: i32,
+        duplicates: &'a BTreeSet<u32>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,8 +152,27 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
     let mut cell = l.clone();
     let offset = l.sources.len();
     let mut grid = r.a.grid.clone();
-    let dy = l.origin.1 - r.origin.1;
+    let back = matches!(common, Common::Rear { .. });
+    let share_towers = !matches!(common, Common::Line(_));
+    let (dx, dy) = if back {
+        (l.origin.0 - r.origin.0, 0)
+    } else {
+        (0, l.origin.1 - r.origin.1)
+    };
     let (axis, ids) = match common {
+        Common::Rear { depth, duplicates } => {
+            let axis = l.origin.1 + l.size.1 + r.origin.1 + r.size.1 - 1 - depth;
+            cell.size = (l.size.0.max(r.size.0), l.size.1 + r.size.1 - depth);
+            cell.pins.extend(r.pins.iter().map(|p| Pin {
+                branch: offset + p.branch,
+                face: South,
+                ..*p
+            }));
+            (
+                axis,
+                grid.retain_unwired(|e| !duplicates.contains(&e.entity_number)),
+            )
+        }
         Common::Beacons(face) => {
             let axis = face.x + r.origin.0 + r.size.0 - 1;
             cell.size.0 += r.size.0 - face.width;
@@ -125,8 +185,10 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
             (
                 axis,
                 grid.retain_unwired(|e| {
-                    e.name != face.tower
-                        || crate::verify::top_left(e, (face.width, face.height)).0 != right
+                    e.name != face.tower || {
+                        let (x, y, ..) = crate::verify::top_left(e, (face.width, face.height));
+                        x != right || !face.rows.contains(&(y - r.origin.1))
+                    }
                 }),
             )
         }
@@ -164,38 +226,40 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
             )
         }
     };
-    grid.reflect_columns(axis);
-    let shift = cell.a.grid.stamp(&grid, 0, dy).ok()?;
+    if back {
+        grid.reflect_rows(axis);
+    } else {
+        grid.reflect_columns(axis);
+    }
+    let shift = cell.a.grid.stamp(&grid, dx, dy).ok()?;
     for &(old, w, h) in &r.a.machines {
         let id = ids[old as usize];
         if id != 0 {
             cell.a.machines.push((shift + id, w, h));
-        } else if matches!(common, Common::Line(_)) {
+        } else if !share_towers {
             return None;
         }
     }
     let mut removed = r.a.grid.entities.len().checked_sub(grid.entities.len())?;
     for (j, row) in r.a.report.branch_layouts.iter().enumerate() {
         let (lo, hi) = row.machine_rows?;
-        record(
-            &mut cell.a,
-            &r.a.plan.branches[j],
-            axis - row.x_end,
-            lo + dy,
-            hi + dy,
-        );
-        let retained = match common {
-            Common::Beacons(_) => {
-                let loss = removed.min(row.beacon_count);
-                removed -= loss;
-                row.beacon_count - loss
-            }
-            Common::Line(_) => row.beacon_count,
+        let (x, top, bottom) = if back {
+            (row.x_start + dx, axis - hi, axis - lo)
+        } else {
+            (axis - row.x_end, lo + dy, hi + dy)
+        };
+        record(&mut cell.a, &r.a.plan.branches[j], x, top, bottom);
+        let retained = if share_towers {
+            let loss = removed.min(row.beacon_count);
+            removed -= loss;
+            row.beacon_count - loss
+        } else {
+            row.beacon_count
         };
         cell.a.report.branch_layouts[offset + j].beacon_count = retained;
         cell.a.report.total_beacons += retained;
     }
-    if matches!(common, Common::Beacons(_)) && removed > 0 {
+    if share_towers && removed > 0 {
         return None;
     }
     for mut audit in r.a.report.beacon_adjustments.clone() {
@@ -211,11 +275,11 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
 }
 
 pub(super) fn share(g: &mut Graph, span: i32) -> bool {
-    pair(g, span, false, |_| true)
+    pair(g, span, Pair::Single, |_| true)
 }
 
 pub(super) fn supported(g: &mut Graph, options: &LayoutOptions) -> bool {
-    pair(g, i32::MAX, false, |c| {
+    pair(g, i32::MAX, Pair::Single, |c| {
         super::super::super::power::accessible(&c.a, options)
     })
 }
@@ -223,6 +287,24 @@ pub(super) fn supported(g: &mut Graph, options: &LayoutOptions) -> bool {
 /// On a sandwich, the two inner columns can coincide while the
 /// outer transmitters must stay with their original receivers.
 pub(super) fn sandwich(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
+    columns(g, options, Pair::Parallel)
+}
+
+/// Try one extra pass on the exposed edges of previously joined groups.
+/// No internal belt or machine belongs to the shared column.
+pub(super) fn groups(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
+    let mut q = columns(g, options, Pair::Groups)?;
+    pair(&mut q, i32::MAX, Pair::Groups, |c| {
+        super::super::super::power::accessible(&c.a, options)
+    });
+    Some(q)
+}
+
+pub(super) fn overlap(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
+    columns(g, options, Pair::Overlap)
+}
+
+fn columns(g: &Graph, options: &LayoutOptions, mode: Pair) -> Option<Graph> {
     if !g.cells.iter().any(|c| {
         !c.sources.is_empty()
             && c.a
@@ -236,19 +318,19 @@ pub(super) fn sandwich(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
         return None;
     }
     let mut joined = g.clone();
-    pair(&mut joined, i32::MAX, true, |c| {
+    pair(&mut joined, i32::MAX, mode, |c| {
         super::super::super::power::accessible(&c.a, options)
     })
     .then_some(joined)
 }
 
-fn pair(g: &mut Graph, span: i32, outer: bool, accepts: impl Fn(&Cell) -> bool) -> bool {
+fn pair(g: &mut Graph, span: i32, mode: Pair, accepts: impl Fn(&Cell) -> bool) -> bool {
     let mut faces = g
         .cells
         .iter()
         .map(|c| {
             if c.size.1 <= span {
-                face(c, outer)
+                face(c, mode)
             } else {
                 None
             }
@@ -262,15 +344,10 @@ fn pair(g: &mut Graph, span: i32, outer: bool, accepts: impl Fn(&Cell) -> bool) 
                 continue;
             }
             let Some(b) = &faces[j] else { continue };
-            if a.width != b.width
-                || a.height != b.height
-                || a.tower != b.tower
-                || a.quality != b.quality
-                || a.modules != b.modules
+            if !mode.compatible(a,b)
                 // A rear discharge must still reach the back of
                 // the joined cell after the reflection.
                 || l.size.1!=r.size.1 && l.pins.iter().chain(&r.pins).any(|p|p.face==South)
-                || !b.rows.is_subset(&a.rows)
             {
                 continue;
             }
@@ -305,6 +382,119 @@ fn pair(g: &mut Graph, span: i32, outer: bool, accepts: impl Fn(&Cell) -> bool) 
         }
     }
     collapse(g, consumed)
+}
+
+/// Join repeated cells along their rear row of transmitters. Both
+/// original service faces stay on the perimeter, pointing away from
+/// each other. Keep the underlying supplies and quotas independent.
+pub(super) fn back_to_back(g: &Graph, parts: &Parts<'_>) -> Option<Graph> {
+    fn eligible(c: &Cell) -> bool {
+        !c.sources.is_empty()
+            && !c.pins.is_empty()
+            && c.pins.iter().all(|p| p.face == North)
+            && c.wires.is_empty()
+            && c.a.report.metered_inputs.is_empty()
+            && c.a.report.mixed_loops.is_empty()
+    }
+    let mut choices = vec![];
+    for (i, l) in g.cells.iter().enumerate().filter(|(_, c)| eligible(c)) {
+        let Some(bc) = l.a.plan.branches.iter().find_map(|b| b.beacon.as_ref()) else {
+            continue;
+        };
+        let Some(geo) = bc.geometry else { continue };
+        let (w, h) = geo.beacon_size;
+        if h <= 0 || w <= 0 || l.size.1 <= h {
+            continue;
+        }
+        let edge = l.origin.1 + l.size.1 - h;
+        for (j, r) in g.cells.iter().enumerate().skip(i + 1) {
+            if l.sources != r.sources || !eligible(r) || r.size.1 <= h {
+                continue;
+            }
+            let gain = l.size.0 * l.size.1 + r.size.0 * r.size.1
+                - l.size.0.max(r.size.0) * (l.size.1 + r.size.1 - h);
+            if gain <= 0 {
+                continue;
+            }
+            let mut duplicates = BTreeSet::new();
+            for e in &r.a.grid.entities {
+                if e.name != bc.beacon || e.control_behavior.is_some() {
+                    continue;
+                }
+                let (x, y, ..) = crate::verify::top_left(e, (w, h));
+                if y + h != r.origin.1 + r.size.1 {
+                    continue;
+                }
+                let u = x + l.origin.0 - r.origin.0;
+                if let Some(other) = l.a.grid.entity_at(u, edge)
+                    && other.name == e.name
+                    && other.quality == e.quality
+                    && other.items == e.items
+                    && other.control_behavior.is_none()
+                    && crate::verify::top_left(other, (w, h)) == (u, edge, w, h)
+                {
+                    duplicates.insert(e.entity_number);
+                }
+            }
+            if !duplicates.is_empty() {
+                choices.push((
+                    std::cmp::Reverse((gain + 2 * duplicates.len() as i32, duplicates.len())),
+                    i,
+                    j,
+                    h,
+                    duplicates,
+                ));
+            }
+        }
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    choices.sort_by_key(|(score, i, j, ..)| (*score, *i, *j));
+    let mut paired = g.clone();
+    let mut occupied = BTreeSet::new();
+    let mut consumed = BTreeSet::new();
+    for (_, i, j, depth, duplicates) in choices {
+        if occupied.contains(&i) || occupied.contains(&j) {
+            continue;
+        }
+        let Some(c) = opposite(
+            &g.cells[i],
+            &g.cells[j],
+            Common::Rear {
+                depth,
+                duplicates: &duplicates,
+            },
+        ) else {
+            continue;
+        };
+        if !super::super::super::power::accessible(&c.a, parts.options) {
+            continue;
+        }
+        // Reject a seam that blocks a unique port before doing any
+        // placement search. Multi-port alternatives remain available
+        // to the regular fluid router and its joint feasibility checks.
+        if c.wet {
+            let mut blocked = false;
+            crate::dense::pipes::reserve_ports(
+                &c.a.grid,
+                &c.a.plan,
+                &c.a.report,
+                parts.ports,
+                false,
+                |(x, y)| {
+                    blocked |= !c.a.grid.is_free(x, y);
+                },
+            );
+            if blocked {
+                continue;
+            }
+        }
+        paired.cells[i] = c;
+        occupied.extend([i, j]);
+        consumed.insert(j);
+    }
+    collapse(&mut paired, consumed).then_some(paired)
 }
 
 fn collapse(g: &mut Graph, consumed: BTreeSet<usize>) -> bool {

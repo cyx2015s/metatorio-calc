@@ -48,7 +48,9 @@ pub(super) fn search(
     let heavy = base
         .as_ref()
         .is_none_or(|g| g.cells.iter().map(|c| c.pins.len()).sum::<usize>() >= refine::MANY_PINS);
-    let mut run = |mut g: Graph, extended: bool, shared: bool| {
+    use refine::Trials;
+    let mut run = |mut g: Graph, extended: bool, pairing: Option<star::Pairing>| {
+        let shared = pairing.is_some();
         join(&mut g, data, parts, extended);
         if extended {
             repeat::pairs(&mut g, data, parts);
@@ -58,15 +60,7 @@ pub(super) fn search(
             g = k;
         }
         let phase = if heavy { 2 } else { 0 };
-        let mut emit = |mut g: Graph, dense: bool| {
-            if extended && let Some(q) = sharing::sandwich(&g, parts.options) {
-                g = q;
-            } else {
-                sharing::supported(&mut g, parts.options);
-            }
-            if heavy {
-                connect::blend::expose(&mut g, parts);
-            }
+        let mut place = |g: Graph, dense: bool, trials: Trials| {
             if !balance::conserved(&g, steps, parts.speed) {
                 return false;
             }
@@ -88,18 +82,70 @@ pub(super) fn search(
                     phase,
                     dense,
                     shared,
+                    trials,
                 },
                 &mut alt,
             );
             found.get() < bound.get()
+        };
+        let mut emit = |mut g: Graph, dense: bool| {
+            // Keep the regular trial and its full routing budget. For a
+            // second seam, compare the two resource constraints separately:
+            // room alongside a pipe column and access to internal poles.
+            let redistributed = pairing == Some(star::Pairing::Redistribute);
+            let alternative = if redistributed {
+                sharing::overlap(&g, parts.options)
+            } else if dense && !heavy && extended {
+                sharing::groups(&g, parts.options)
+            } else {
+                None
+            };
+            if extended && let Some(q) = sharing::sandwich(&g, parts.options) {
+                g = q;
+            } else {
+                sharing::supported(&mut g, parts.options);
+            }
+            if heavy {
+                connect::blend::expose(&mut g, parts);
+            }
+            let rear = redistributed
+                .then(|| sharing::back_to_back(&g, parts))
+                .flatten();
+            let mut better = false;
+            if let Some(mut other) = alternative {
+                if heavy {
+                    connect::blend::expose(&mut other, parts);
+                }
+                // Different seams can give the very same graph.
+                let different = other.cells.len() != g.cells.len()
+                    || other
+                        .cells
+                        .iter()
+                        .zip(&g.cells)
+                        .any(|(a, b)| a.size != b.size || a.sources != b.sources);
+                if different {
+                    better |= place(
+                        other,
+                        dense,
+                        if heavy {
+                            Trials::Internal
+                        } else {
+                            Trials::Strip
+                        },
+                    );
+                }
+            }
+            if let Some(other) = rear {
+                better |= place(other, dense, Trials::Internal);
+            }
+            better | place(g, dense, Trials::All)
         };
         // Try through belts first. If no route beats the incumbent,
         // retry with the conventional service face.
         // Preserve the original layout search and its pruning bound:
         // a speculative handoff still has to pass physical verification.
         if shared {
-            // Keep this extra search bounded to one pass. A failure
-            // never takes the conventional bank out of the running.
+            // The conventional bank remains available if a shared inlet fails.
             boost::apply(&mut g, data, parts, true);
             emit(g, true);
         } else if heavy && extended && parts.options.search.placement_trials >= 8 {
@@ -134,21 +180,21 @@ pub(super) fn search(
         .or_else(|| star::apply(&p, steps, None, star::Pairing::Opposite))
         .or_else(|| fork::apply(&p, steps));
     if let Some(graph) = projected {
-        run(graph, true, false);
+        run(graph, true, None);
     } else if let Some(g) = base {
         if !heavy && steps.iter().any(|b| b.beacon.is_some()) {
-            run(g.clone(), false, false);
+            run(g.clone(), false, None);
         }
-        run(g, true, false);
+        run(g, true, None);
     }
     if heavy && parts.options.search.placement_trials >= 8 {
         let form = relay::Form::Staggered;
         if let Some(graph) = cascade(form) {
-            run(graph, true, true);
+            run(graph, true, Some(star::Pairing::Opposite));
         }
         for pairing in [star::Pairing::Similar, star::Pairing::Redistribute] {
             if let Some(graph) = star::apply(&p, steps, Some(form), pairing) {
-                run(graph, true, true);
+                run(graph, true, Some(pairing));
             }
         }
     }

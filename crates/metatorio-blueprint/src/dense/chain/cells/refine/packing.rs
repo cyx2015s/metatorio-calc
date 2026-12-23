@@ -79,8 +79,13 @@ struct Pressure {
     rear: i32,
 }
 impl Pressure {
-    fn new(c: &Cell) -> Self {
-        let front = (c.pins.len() as i32 * 20 + c.size.0 / 2) / c.size.0;
+    fn new(c: &Cell, double: bool) -> Self {
+        let arrivals = if double {
+            c.pins.iter().filter(|pin| pin.face != South).count()
+        } else {
+            c.pins.len()
+        } as i32;
+        let front = (arrivals * 20 + c.size.0 / 2) / c.size.0;
         let rear = if c.pins.iter().any(|p| p.face == South) {
             3
         } else {
@@ -297,7 +302,14 @@ pub(super) fn refine(
             .collect(),
         clearance: objective.contour.map(|s| s.clearance),
         faces: if objective.contour.is_some_and(|s| s.tight) {
-            g.cells.iter().map(Pressure::new).collect()
+            // With through belts, leave a turn on the service side for
+            // the return path too. When both sides actually receive
+            // goods, each aisle services only its own bank.
+            let double = g
+                .cells
+                .iter()
+                .any(|c| c.pins.iter().any(|p| p.face == South && !p.out));
+            g.cells.iter().map(|c| Pressure::new(c, double)).collect()
         } else {
             vec![]
         },

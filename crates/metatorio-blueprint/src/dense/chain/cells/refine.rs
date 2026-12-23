@@ -5,7 +5,7 @@ use super::*;
 use arrange::Slot;
 mod contours;
 mod packing;
-pub(super) use contours::{Packing, interleave};
+pub(super) use contours::{Packing, Trials, interleave};
 mod staggered;
 #[cfg(test)]
 mod tests;

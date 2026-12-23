@@ -5,7 +5,7 @@ use super::*;
 
 mod allocation;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pairing {
     Opposite,
     Similar,

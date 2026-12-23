@@ -27,10 +27,18 @@ impl Spacing {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(in super::super) enum Trials {
+    All,
+    Strip,
+    Internal,
+}
+
 pub(in super::super) struct Packing {
     pub phase: u32,
     pub dense: bool,
     pub shared: bool,
+    pub trials: Trials,
 }
 
 pub(in super::super) fn interleave(
@@ -43,6 +51,7 @@ pub(in super::super) fn interleave(
         phase,
         dense,
         shared,
+        trials: which,
     }: Packing,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
@@ -130,7 +139,7 @@ pub(in super::super) fn interleave(
             }
         };
         sample(spacing, 7, false, &mut trials);
-        if compact_strip {
+        if compact_strip && which == Trials::All {
             sample(
                 Spacing {
                     clearance: 1,
@@ -173,7 +182,9 @@ pub(in super::super) fn interleave(
                 }
             }
         };
-        sample(&objective, &mut trials);
+        if which != Trials::Internal {
+            sample(&objective, &mut trials);
+        }
         // Reserve some attempts for an internal power network. Its
         // tighter footprints may win on paper but fail the pole search.
         let inner = Spacing {
@@ -203,7 +214,8 @@ pub(in super::super) fn interleave(
         (pockets, true, if shared || compact_strip { 4 } else { 3 }),
     ] {
         batch.sort_by_key(rank);
-        let mut remaining = limits.placement_trials.min(limit);
+        let cap = if which == Trials::Strip { 2 } else { limit };
+        let mut remaining = limits.placement_trials.min(cap);
         for Trial { field, mut effort } in batch {
             if remaining == 0 {
                 break;
@@ -235,7 +247,7 @@ pub(in super::super) fn interleave(
                 // Aggregated deliveries have fewer outbound
                 // approaches. Preserve the adjacent tile for a
                 // pole even with the ordinary row separation.
-                share_counters: shared,
+                share_counters: shared || which == Trials::Strip,
                 turn_at_source: turn_at_source || shared,
                 area_limit: Some(bound.get()),
                 ..Default::default()
@@ -252,7 +264,8 @@ pub(in super::super) fn interleave(
                 routing,
                 &mut scars,
             );
-            if shared && attempt.is_err() && (1..=2).contains(&scars.len()) {
+            let retry = if which == Trials::Internal { 3 } else { 2 };
+            if shared && attempt.is_err() && (1..=retry).contains(&scars.len()) {
                 near.push((field, effort, routing, scars));
             }
             consider(attempt);

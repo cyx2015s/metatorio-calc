@@ -652,6 +652,17 @@ fn opposed_feeds_clear_the_leading_tower_on_both_sides() {
         assert_eq!(a.report.total_beacons, 3 * c.a.report.total_beacons / 2);
         assert_eq!(a.machines.len(), 4 + a.report.total_beacons);
         coverage::certify(&joined, &mut a, &data).unwrap();
+
+        pair.cells.extend([c.clone(), c.clone()]);
+        pair.reindex(&BTreeSet::new());
+        let group = sharing::groups(&pair, &power).unwrap();
+        assert_eq!(group.cells.len(), 1);
+        assert_eq!(group.cells[0].size.0, 4 * c.size.0 - 3 * w);
+        assert_eq!(group.cells[0].pins.len(), 12);
+        let (mut a, _) = group.place(&data.plan, &[Pose::default()]).unwrap();
+        assert_eq!(a.report.total_beacons, 5 * c.a.report.total_beacons / 2);
+        assert_eq!(a.machines.len(), 8 + a.report.total_beacons);
+        coverage::certify(&group, &mut a, &data).unwrap();
     }
 }
 
@@ -1654,4 +1665,98 @@ fn parallel_links_require_a_complete_matching_of_rate_and_machine_count() {
             assert_eq!(hand.direction, Some(West.as_u8()));
         }
     }
+}
+
+#[test]
+fn joining_partial_columns_keeps_the_unmatched_sites_and_rejects_conflicts() {
+    let (mut g, data) = sample(3);
+    for (i, c) in g.cells.iter_mut().enumerate() {
+        c.a.plan.branches[0]
+            .beacon
+            .as_mut()
+            .unwrap()
+            .geometry
+            .as_mut()
+            .unwrap()
+            .dual_sided = true;
+        for y in [0, 3 + 3 * i as i32] {
+            let id =
+                c.a.grid
+                    .place_rect("field", 9, y, 3, 3, None, |_| {})
+                    .unwrap();
+            c.a.machines.push((id, 3, 3));
+        }
+        c.a.report.total_beacons = 2;
+        c.a.report.branch_layouts[0].beacon_count = 2;
+    }
+    let options = LayoutOptions::default();
+    assert!(sharing::sandwich(&g, &options).is_none());
+    let joined = sharing::overlap(&g, &options).unwrap();
+    let (a, _) = joined.place(&data.plan, &[Pose::default()]).unwrap();
+    assert_eq!(a.machines.len(), 3);
+    assert_eq!(a.report.total_beacons, 3);
+    for y in [0, 3, 6] {
+        assert_eq!(a.grid.entity_at(9, y).unwrap().name, "field");
+    }
+    // The common row cannot be credited twice for different qualities.
+    g.cells[0].a.grid.entities[0].quality = Some("rare".into());
+    assert!(sharing::overlap(&g, &options).is_none());
+}
+
+#[test]
+fn a_shared_rear_keeps_the_opposite_outlet_and_the_return_row_ids() {
+    let (mut g, data) = sample(3);
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    let c = &mut g.cells[0];
+    let a = &mut c.a;
+    for (name, x, y) in [("field", 3, 7), ("press", 4, 0), ("press", 4, 3)] {
+        let id = a.grid.place_rect(name, x, y, 3, 3, None, |_| {}).unwrap();
+        a.machines.push((id, 3, 3));
+    }
+    a.report.branch_layouts[0].beacon_count = 1;
+    a.report.total_beacons = 1;
+    g.cells[1] = g.cells[0].clone();
+    g.reindex(&BTreeSet::new());
+    let joined = sharing::back_to_back(&g, &parts).unwrap();
+    assert_eq!(joined.cells.len(), 1);
+    let block = &joined.cells[0];
+    assert_eq!(block.size, (12, 17));
+    assert_eq!(block.sources, [0, 0]);
+    assert_eq!(block.pins.iter().filter(|p| p.face == South).count(), 2);
+    for flip in [false, true] {
+        let pose = Pose {
+            x: 3,
+            y: 2,
+            mirror: true,
+            flip,
+        };
+        let (a, links) = joined.place(&data.plan, &[pose]).unwrap();
+        assert_eq!(a.report.total_beacons, 1);
+        assert_eq!(a.machines.len(), 5);
+        let back = usize::from(!flip);
+        assert_eq!(links.contacts.north, BTreeSet::from([back]));
+        assert_eq!(links.contacts.outlets[&back], Some(8));
+        assert_eq!(a.report.branch_layouts[back].machine_rows, Some((13, 18)));
+        assert_eq!(a.grid.entity_at(8, 16).unwrap().name, "press");
+    }
+    let mut obstruction = g.clone();
+    obstruction.cells[1]
+        .a
+        .grid
+        .place_rect("crate", 8, 8, 1, 1, None, |_| {})
+        .unwrap();
+    obstruction.cells[0]
+        .a
+        .grid
+        .place_rect("crate", 8, 8, 1, 1, None, |_| {})
+        .unwrap();
+    assert!(sharing::back_to_back(&obstruction, &parts).is_none());
+    g.cells[1].a.grid.entities[0].quality = Some("rare".into());
+    assert!(sharing::back_to_back(&g, &parts).is_none());
 }
