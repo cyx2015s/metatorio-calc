@@ -372,7 +372,8 @@ pub(super) fn power(
             if passages.is_empty() {
                 break;
             }
-            let holes: std::collections::HashSet<_> = passages.iter().map(|p| p.tile).collect();
+            let holes: std::collections::HashSet<_> =
+                passages.iter().flat_map(passage::Passage::holes).collect();
             obstacles.retain(|&(x, y, w, h)| w != 1 || h != 1 || !holes.contains(&(x, y)));
         }
         for extra in 0..=2 * ph {
@@ -394,6 +395,7 @@ pub(super) fn power(
                         &passages,
                         &options.effective_belt_spec().underground_name,
                         &network.poles,
+                        (pw, ph),
                     );
                 }
                 let count = network.poles.len();
@@ -488,6 +490,86 @@ mod tests {
             .map(|e| (e.entity_number, e.io_type.as_deref()))
             .collect();
         assert_eq!(ends, [(12, Some("input")), (14, Some("output"))]);
+    }
+
+    #[test]
+    fn a_large_pole_can_bury_parallel_tracks_in_either_direction() {
+        use crate::schema::Direction;
+        for (pw, ph, horizontal) in [(2, 2, true), (3, 2, true), (2, 3, false)] {
+            let mut options = LayoutOptions::default();
+            options.set_pole(&crate::PoleSpec {
+                name: "distributor".into(),
+                footprint: (pw, ph),
+                wire_reach: 16.,
+                supply_radius: 2.,
+            });
+            let spec = options.effective_belt_spec();
+            let mut bp = Blueprint::new("crossing", None, vec![]);
+            let mut motors = Vec::new();
+            for y in 0..ph + 4 {
+                for x in 0..pw + 4 {
+                    let id = 1 + bp.entities.len() as u32;
+                    let (along, across, len) = if horizontal { (x, y, ph) } else { (y, x, pw) };
+                    let track = (2..2 + len).contains(&across);
+                    let name = if track {
+                        &spec.belt_name
+                    } else if across == 1 && along == 2 {
+                        motors.push((id, 1, 1));
+                        "motor"
+                    } else {
+                        "fixture"
+                    };
+                    let mut e =
+                        BlueprintEntity::new(id, name, f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    if track {
+                        e.direction = Some(match (horizontal, across % 2 == 0) {
+                            (true, true) => Direction::East,
+                            (true, false) => Direction::West,
+                            (false, true) => Direction::South,
+                            (false, false) => Direction::North,
+                        } as u8);
+                    }
+                    bp.entities.push(e);
+                }
+            }
+            let count = bp.entities.len();
+            for reason in 0..3 {
+                let mut blocked = bp.clone();
+                let i = (2 * (pw + 4) + 2) as usize;
+                let mut access = vec![];
+                match reason {
+                    0 => blocked.entities[i].control_behavior = Some(serde_json::json!({})),
+                    1 => blocked
+                        .wires
+                        .push([blocked.entities[i].entity_number, 1, motors[0].0, 1]),
+                    _ => access.push((2, 2, 1, 1)),
+                }
+                assert!(power(&mut blocked, &options, &motors, &access).is_err());
+                assert_eq!(blocked.entities.len(), count);
+                assert!(blocked.entities.iter().all(|e| e.io_type.is_none()));
+            }
+            assert_eq!(power(&mut bp, &options, &motors, &[]).unwrap(), 1);
+            assert_eq!(bp.entities.len(), count - (pw * ph) as usize + 1);
+            let pole = bp.entities.last().unwrap();
+            assert_eq!(top_left(pole, (pw, ph)), (2, 2, pw, ph));
+            let ends = bp
+                .entities
+                .iter()
+                .filter(|e| e.name == spec.underground_name)
+                .collect::<Vec<_>>();
+            assert_eq!(ends.len(), 4);
+            for e in ends {
+                let (x, y, _, _) = top_left(e, (1, 1));
+                let (along, across) = if horizontal { (x, y) } else { (y, x) };
+                let forward = across % 2 == 0;
+                let kind = if forward == (along == 1) {
+                    "input"
+                } else {
+                    "output"
+                };
+                assert_eq!(e.io_type.as_deref(), Some(kind));
+            }
+        }
     }
 
     #[test]

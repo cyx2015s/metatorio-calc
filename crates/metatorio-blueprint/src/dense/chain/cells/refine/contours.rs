@@ -90,11 +90,8 @@ pub(in super::super) fn interleave(
     };
     let mut trials = Vec::new();
     let mut pockets = Vec::new();
+    let compact_strip = column.is_some() && dense && pole > 1 && limits.placement_trials >= 8;
     if let Some(strip) = column {
-        let body = Objective {
-            contour: Some(spacing),
-            ..Objective::new(&strip.body, fluid_weight)
-        };
         // The fluid strip fixes a minimum height. Several ways of
         // packing the remaining banks have similar costs but completely
         // different pipe access. Rank these cheap placements together
@@ -104,16 +101,45 @@ pub(in super::super) fn interleave(
         } else {
             1
         };
-        for rows in pairs(&strip.body) {
-            let s = shape(rows, 0, 7, pole + 1);
-            for offset in 0..samples {
-                let stream = seed.wrapping_add(offset as u32);
-                if let Some(p) = packing::refine(&body, s, stream, pole, steps * 17 / 20) {
-                    for west in [true, false] {
-                        trials.push(Trial::new(strip.join(&objective, &p, west), true, false));
+        let sample = |spacing: Spacing, aisle, alternate, batch: &mut Vec<Trial>| {
+            let body = Objective {
+                contour: Some(spacing),
+                ..Objective::new(&strip.body, fluid_weight)
+            };
+            for rows in pairs(&strip.body) {
+                let s = shape(rows, 0, aisle, pole + 1);
+                for offset in 0..samples {
+                    let stream = seed.wrapping_add(offset as u32);
+                    if let Some(p) = packing::refine(&body, s, stream, pole, steps * 17 / 20) {
+                        for west in [true, false] {
+                            let mut field = strip.join(&objective, &p, west);
+                            if alternate {
+                                // Give the widest fluid group the outside
+                                // face and turn narrower groups inwards.
+                                // They have no belt pins, so the objective
+                                // based on pipe centres is unchanged.
+                                for &i in &strip.column {
+                                    field.poses[i].mirror =
+                                        west == (g.cells[i].size.0 == strip.width);
+                                }
+                            }
+                            batch.push(Trial::new(field, true, false));
+                        }
                     }
                 }
             }
+        };
+        sample(spacing, 7, false, &mut trials);
+        if compact_strip {
+            sample(
+                Spacing {
+                    clearance: 1,
+                    ..spacing
+                },
+                6,
+                true,
+                &mut pockets,
+            );
         }
     } else if n < 8 || pins < 24 {
         trials = short_list(&objective, pole, seed, steps);
@@ -166,7 +192,7 @@ pub(in super::super) fn interleave(
     };
     for (mut batch, turn_at_source, limit) in [
         (trials, false, if tight && !shared { 5 } else { 4 }),
-        (pockets, true, if shared { 4 } else { 3 }),
+        (pockets, true, if shared || compact_strip { 4 } else { 3 }),
     ] {
         batch.sort_by_key(rank);
         let mut remaining = limits.placement_trials.min(limit);
@@ -178,9 +204,10 @@ pub(in super::super) fn interleave(
                 continue;
             }
             remaining -= 1;
-            if shared {
-                // Sharing two banks puts their entrances close to
-                // each other. Charge repeated contention quickly.
+            let crowded = shared || (compact_strip && turn_at_source);
+            if crowded {
+                // Closely spaced entrances need a higher penalty
+                // for repeatedly contesting the same tile.
                 effort.history = 20;
             }
             consider(proposal(
@@ -195,7 +222,7 @@ pub(in super::super) fn interleave(
                     junctions: connect::Routing {
                         perimeter: true,
                         straight: true,
-                        all_ports: shared,
+                        all_ports: crowded,
                         clearance: i32::from(dense),
                         approach: if dense {
                             connect::Approach::Adjacent
