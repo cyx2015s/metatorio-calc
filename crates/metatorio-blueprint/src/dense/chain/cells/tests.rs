@@ -1336,3 +1336,249 @@ fn screen_inventory_by_the_last_pickup_rate_and_actual_lifetime() {
     assert!(!within_pickup_budget(1, 0., 1, 600 * 60));
     assert!(!within_pickup_budget(1, f64::NAN, 1, 600 * 60));
 }
+
+#[test]
+fn facing_banks_share_one_raw_cut_and_keep_their_own_exports() {
+    let (mut g, data) = sample(3);
+    let options = LayoutOptions::default();
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 2.,
+    };
+    let spec = options.effective_belt_spec();
+    g.cells[1].pins.remove(0);
+    g.cells[1].a.plan.branches[0].item_inputs.remove(0);
+    g.nets[1].exports = Some(1.);
+    for (i, c) in g.cells.iter_mut().enumerate() {
+        let len = 5 + i as i32;
+        c.a.plan.branches[0].beacon = None;
+        c.size = (9 + i as i32, 6);
+        c.pins[0].offset = 0;
+        c.pins[1].offset = c.size.0 - 1;
+        for y in 0..len {
+            belt(&mut c.a.grid, &spec, 0, y, South).unwrap();
+        }
+        belt(&mut c.a.grid, &spec, c.size.0 - 1, 0, North).unwrap();
+        for y in [0, 3] {
+            let id =
+                c.a.grid
+                    .place_rect("press", 4, y, 3, 3, None, |_| {})
+                    .unwrap();
+            c.a.machines.push((id, 3, 3));
+        }
+    }
+    // Inlet need not be stored before the outlets.
+    g.cells[1].pins.reverse();
+    g.reindex(&BTreeSet::new());
+    let reject = |other: &Graph| assert!(sharing::facing_inputs(other, &parts).is_none());
+    let mut split = g.clone();
+    split.nets.push(split.nets[0].clone());
+    split.cells[0].pins[0].net = 3;
+    split.reindex(&BTreeSet::new());
+    reject(&split);
+    let mut paired = g.clone();
+    paired.nets[0].pair = Some(1);
+    reject(&paired);
+    let mut busy = g.clone();
+    busy.cells[0].pins[0].rate += 0.01;
+    reject(&busy);
+    let mut metered = g.clone();
+    metered.cells[0].a.grid.entities[1].control_behavior = Some(serde_json::json!({}));
+    reject(&metered);
+    let mut wired = g.clone();
+    wired.cells[0].wires.push([1, 1, 2, 1]);
+    reject(&wired);
+    let mut local = g.clone();
+    local.nets[0].sources.push(0);
+    reject(&local);
+    let mut priority = g.clone();
+    priority.nets[0].first_pick = Some(1.);
+    reject(&priority);
+    let joined = sharing::facing_inputs(&g, &parts).unwrap();
+    assert_eq!(g.cells.len(), 2);
+    assert_eq!(joined.cells.len(), 1);
+    let c = &joined.cells[0];
+    assert_eq!(c.size, (18, 6));
+    assert_eq!(c.sources, [1, 0]);
+    assert_eq!(joined.nets[0].sinks, [0]);
+    assert_eq!(joined.nets[1].sources, [0]);
+    assert_eq!(joined.nets[2].sources, [0]);
+    assert_eq!(c.pins.len(), 3);
+    let inlet = c.pins.iter().find(|p| !p.out).unwrap();
+    assert_eq!((inlet.net, inlet.offset, inlet.rate), (0, 8, 2.));
+    for mirror in [true, false] {
+        let pose = Pose {
+            mirror,
+            flip: true,
+            ..Default::default()
+        };
+        let (a, links) = joined.place(&data.plan, &[pose]).unwrap();
+        assert_eq!(a.machines.len(), 4);
+        assert_eq!(
+            links.contacts.outlets[&0],
+            Some(if mirror { 0 } else { 17 })
+        );
+        assert_eq!(
+            links.contacts.outlets[&1],
+            Some(if mirror { 17 } else { 0 })
+        );
+        for y in 0..6 {
+            let e = a.grid.entity_at(if mirror { 9 } else { 8 }, y).unwrap();
+            assert_eq!(e.name, spec.belt_name);
+            assert_eq!(e.direction, Some(North.as_u8()));
+        }
+    }
+}
+
+#[test]
+fn opposing_discharges_share_the_longer_collector_without_a_single_bank_quota() {
+    let (mut g, data) = sample(3);
+    let options = LayoutOptions::default();
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: 4.,
+    };
+    let spec = options.effective_belt_spec();
+    g.cells[1].pins.remove(1);
+    g.cells[1].a.plan.branches[0].item_inputs.remove(1);
+    g.nets[0].imports = 1.;
+    g.nets[1].imports = 1.;
+    g.nets[2].exports = Some(2.);
+    for (i, c) in g.cells.iter_mut().enumerate() {
+        let b = &mut c.a.plan.branches[0];
+        b.beacon = None;
+        b.item_outputs = vec![("product".into(), 1.)];
+        c.size = (9 + i as i32, 6);
+        c.pins[0].offset = 0;
+        c.pins[1].offset = c.size.0 - 1;
+        c.pins[1].net = 2;
+        belt(&mut c.a.grid, &spec, 0, 0, South).unwrap();
+        for y in 0..5 + i as i32 {
+            belt(&mut c.a.grid, &spec, c.size.0 - 1, y, North).unwrap();
+        }
+        let id =
+            c.a.grid
+                .place_rect("press", 4, 0, 3, 3, None, |_| {})
+                .unwrap();
+        c.a.machines.push((id, 3, 3));
+    }
+    g.cells[1].pins.reverse();
+    g.reindex(&BTreeSet::new());
+    let reject = |g: &Graph| assert!(sharing::facing_outputs(g, &parts).is_none());
+    let mut short = g.clone();
+    short.cells[0].a.grid.entities[2].direction = Some(South.as_u8());
+    reject(&short);
+    let mut metered = g.clone();
+    metered.cells[1].a.grid.entities[3].control_behavior = Some(serde_json::json!({}));
+    reject(&metered);
+    let mut split = g.clone();
+    split.nets.push(split.nets[2].clone());
+    split.cells[0].pins[1].net = 3;
+    split.reindex(&BTreeSet::new());
+    reject(&split);
+    let mut mixed = g.clone();
+    mixed.nets[2].imports = 0.01;
+    reject(&mixed);
+    let mut overload = g.clone();
+    overload.cells[0].pins[1].rate += 0.1;
+    reject(&overload);
+    let joined = sharing::facing_outputs(&g, &parts).unwrap();
+    assert_eq!(joined.nets[2].sources, [0]);
+    let c = &joined.cells[0];
+    assert_eq!(c.sources, [1, 0]);
+    assert_eq!(c.size, (18, 6));
+    assert_eq!(c.pins.len(), 3);
+    let pin = c.pins.iter().find(|p| p.out).unwrap();
+    assert_eq!((pin.net, pin.offset, pin.rate), (2, 9, 2.));
+    for mirror in [false, true] {
+        let pose = Pose {
+            mirror,
+            flip: true,
+            ..Default::default()
+        };
+        let (a, links) = joined.place(&data.plan, &[pose]).unwrap();
+        assert_eq!(a.machines.len(), 2);
+        assert_eq!(links.contacts.outlets[&0], None);
+        assert_eq!(links.contacts.outlets[&1], None);
+        for y in 0..6 {
+            let e = a.grid.entity_at(if mirror { 8 } else { 9 }, y).unwrap();
+            assert_eq!(e.name, spec.belt_name);
+            assert_eq!(e.direction, Some(South.as_u8()));
+        }
+    }
+}
+
+#[test]
+fn parallel_links_require_a_complete_matching_of_rate_and_machine_count() {
+    let ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({
+        "assembling-machine":{"press":{}},
+        "inserter":{"fast-inserter":{"pickup_position":[0,-1],"insert_position":[0,1],
+            "energy_source":{"type":"electric"},"rotation_speed":0.04,"extension_speed":0.1}}
+    }));
+    let options = LayoutOptions::default();
+    let parts = Parts {
+        ports: &ports,
+        options: &options,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    let (mut g, mut data) = sample(3);
+    g.cells[1].pins.remove(1);
+    for (i, c) in g.cells.iter_mut().enumerate() {
+        let b = &mut c.a.plan.branches[0];
+        b.item_inputs.truncate(1);
+        b.beacon = None;
+        b.footprint = (if i == 0 { 4 } else { 2 }, 2);
+        data.plan.branches[i] = b.clone();
+    }
+    g.cells.extend_from_within(..);
+    g.nets[2].exports = Some(2.);
+    g.reindex(&BTreeSet::new());
+    let reject = |other: &Graph| assert!(direct::serial(other, &data, &parts).is_none());
+    let mut partial = g.clone();
+    partial.cells[3].a.plan.branches[0].item_inputs[0].1 = 1.01;
+    reject(&partial);
+    let mut counts = g.clone();
+    counts.cells[1].a.plan.branches[0].machine_count = 3;
+    reject(&counts);
+    let mut spill = g.clone();
+    spill.nets[1].exports = Some(0.);
+    reject(&spill);
+    let mut extra = g.clone();
+    extra.nets[1].imports = 0.1;
+    reject(&extra);
+    let mut blocked = g.clone();
+    blocked.cells[0].a.plan.branches[0].item_outputs[0].1 = 1000.;
+    blocked.cells[1].a.plan.branches[0].item_inputs[0].1 = 1000.;
+    blocked.cells[0].pins[1].rate = 1000.;
+    blocked.cells[1].pins[0].rate = 1000.;
+    reject(&blocked);
+    let mut partial_pin = g.clone();
+    partial_pin.cells[2].pins[1].rate *= 0.5;
+    reject(&partial_pin);
+    // An incompatible first sink must not hide a later exact partner.
+    g.cells[2].a.plan.branches[0].item_outputs[0].1 = 0.7;
+    g.cells[1].a.plan.branches[0].item_inputs[0].1 = 0.7;
+    g.cells[2].pins[1].rate = 0.7;
+    g.cells[1].pins[0].rate = 0.7;
+    let joined = direct::serial(&g, &data, &parts).unwrap();
+    assert_eq!(g.cells.len(), 4);
+    assert_eq!(joined.cells.len(), 2);
+    assert_eq!(joined.nets.len(), 2);
+    assert_eq!(joined.nets[0].sinks, [0, 1]);
+    assert_eq!(joined.nets[1].sources, [0, 1]);
+    for c in &joined.cells {
+        assert_eq!(c.size, (11, 4));
+        assert_eq!(c.a.machines.len(), 4);
+        assert_eq!(c.pins.len(), 2);
+        assert_eq!((c.pins[0].offset, c.pins[1].offset), (0, 10));
+        for y in [0, 2] {
+            let hand = c.a.grid.entity_at(6, y).unwrap();
+            assert_eq!(hand.name, "fast-inserter");
+            assert_eq!(hand.direction, Some(West.as_u8()));
+        }
+    }
+}

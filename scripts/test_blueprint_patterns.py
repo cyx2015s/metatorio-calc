@@ -1,0 +1,72 @@
+"""Run with python -m unittest scripts.test_blueprint_patterns."""
+
+import base64
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import zlib
+
+if __package__:
+    from . import blueprint_patterns as patterns
+else:
+    import blueprint_patterns as patterns
+
+
+def entity(name, x, y, direction=0, **fields):
+    return dict(name=name, position=dict(x=x, y=y), direction=direction, **fields)
+
+
+class BookPatterns(unittest.TestCase):
+    def setUp(self):
+        self.proto = patterns.prototypes({
+            "assembling-machine": {"press": dict(tile_width=3, tile_height=2)},
+            "transport-belt": {"line": dict(tile_width=1, tile_height=1)},
+            "inserter": {"reach": dict(collision_box=[[-.48, -.48], [.48, .48]],
+                                       pickup_position=dict(x=0, y=-2), insert_position=[0, 1.235])},
+        })
+        # Turn the 3x2 presses sideways. Both rows draw from opposite ends
+        # of one eastbound belt. Four other arms transfer between presses.
+        self.entities = [entity("line", x + .5, -1.5, 4) for x in range(-8, 0)]
+        for y in (-5.5, 2.5):
+            for x, recipe in [(-7, "a"), (-4, "b"), (-1, "a")]:
+                self.entities.append(entity("press", x, y, 4, recipe=recipe))
+            for x in (-5.5, -2.5):
+                self.entities.append(entity("reach", x, y, 12))
+        self.entities.extend([entity("reach", -7.5, -3.5, 8), entity("reach", -1.5, .5)])
+        self.bp = {"entities": self.entities}
+
+    def test_rotated_footprints_and_asymmetric_arms(self):
+        row = patterns.measure(self.bp, self.proto)
+        self.assertEqual(row["area"], 8 * 11)
+        self.assertEqual(row["gaps"], {1: 4})
+        self.assertEqual(row["counts"]["direct"], 4)
+        self.assertEqual(row["counts"]["both_inputs"], 1)
+        self.entities[-1]["drop_position"] = [0, 1]
+        self.assertEqual(patterns.measure(self.bp, self.proto)["counts"]["both_inputs"], 0)
+
+    def test_separate_runs_do_not_share_a_contact(self):
+        kind, w, h, pickup, drop = self.proto["reach"]
+        self.proto["reach"] = kind, w, h, drop, pickup
+        self.assertEqual(patterns.measure(self.bp, self.proto)["counts"]["both_outputs"], 1)
+        self.entities[3]["direction"] = 0
+        counts = patterns.measure(self.bp, self.proto)["counts"]
+        self.assertEqual(counts["outputs"], 2)
+        self.assertEqual(counts["both_outputs"], 0)
+
+    def test_nested_book_keeps_indices_and_skips_unknown_footprints(self):
+        other = {"entities": self.entities + [entity("missing", 1.5, 2.5)]}
+        inner = [{"index": 0, "blueprint": other}, {"index": 7, "blueprint": self.bp}]
+        outer = [{"index": 3, "blueprint_book": {"blueprints": inner}}]
+        raw = json.dumps({"blueprint_book": {"blueprints": outer}}).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            book = Path(temp) / "book.txt"
+            book.write_bytes(b"0" + base64.b64encode(zlib.compress(raw)))
+            result = patterns.sample([book], self.proto, details=True)
+        self.assertEqual(result["pages"], 2)
+        self.assertEqual(result["selected"]["pages"], 1)
+        self.assertEqual(result["examples"][0]["index"], "3/7")
+
+
+if __name__ == "__main__":
+    unittest.main()

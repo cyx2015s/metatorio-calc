@@ -1,6 +1,6 @@
 //! Reflect compatible production cells across a common edge. Two
-//! receiver banks can use the same beacons. Parallel solid-to-fluid
-//! converters can instead draw from one existing supply belt.
+//! receiver banks can share beacons. Other banks can share one edge
+//! belt for supply or collection if their physical cuts coincide.
 use super::*;
 
 struct Face {
@@ -60,11 +60,35 @@ fn face(c: &Cell, outer: bool) -> Option<Face> {
 }
 
 // The outer edge can hold a column of transmitters, or just the
-// inlet belt. In both cases only the redundant physical devices are
+// shared belt. In both cases only the redundant physical devices are
 // removed. Keep the two loadouts, machine ids and receiver audits.
 enum Common<'a> {
     Beacons(&'a Face),
-    Feed,
+    Line(Edge),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Intake,
+    Discharge,
+}
+
+impl Edge {
+    fn offset(self, c: &Cell) -> i32 {
+        match self {
+            Self::Intake => 0,
+            Self::Discharge => c.size.0 - 1,
+        }
+    }
+    fn output(self) -> bool {
+        self == Self::Discharge
+    }
+    fn direction(self) -> Direction {
+        match self {
+            Self::Intake => South,
+            Self::Discharge => North,
+        }
+    }
 }
 
 fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
@@ -95,15 +119,37 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
                 }),
             )
         }
-        Common::Feed => {
-            let axis = l.origin.0 + r.origin.0;
-            cell.origin.0 -= r.size.0 - 1;
-            cell.size.0 += r.size.0 - 1;
-            cell.pins[0].offset = r.size.0 - 1;
-            cell.pins[0].rate += r.pins[0].rate;
+        Common::Line(edge) => {
+            let right = r.origin.0 + edge.offset(r);
+            let axis = l.origin.0 + edge.offset(l) + right;
+            // On the intake the new row lies to the left. On the
+            // discharge it lies to the right. Keep one shared pin and
+            // reflect every independent pin, even for unequal widths.
+            let out = edge.output();
+            let other = r.pins.iter().find(|p| p.out == out)?;
+            let kept = cell.pins.iter_mut().find(|p| p.out == out)?;
+            if kept.net != other.net {
+                return None;
+            }
+            kept.rate += other.rate;
+            let extra = r.size.0 - 1;
+            if !out {
+                cell.origin.0 -= extra;
+                for p in &mut cell.pins {
+                    p.offset += extra;
+                }
+            }
+            cell.size.0 += extra;
+            let zero = axis - r.origin.0 - cell.origin.0;
+            cell.pins
+                .extend(r.pins.iter().filter(|p| p.out != out).map(|p| Pin {
+                    branch: 1,
+                    offset: zero - p.offset,
+                    ..*p
+                }));
             (
                 axis,
-                grid.retain_unwired(|e| e.position.x.floor() as i32 != r.origin.0),
+                grid.retain_unwired(|e| e.position.x.floor() as i32 != right),
             )
         }
     };
@@ -113,7 +159,7 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
         let id = ids[old as usize];
         if id != 0 {
             cell.a.machines.push((shift + id, w, h));
-        } else if matches!(common, Common::Feed) {
+        } else if matches!(common, Common::Line(_)) {
             return None;
         }
     }
@@ -128,7 +174,7 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
     let removed = r.a.grid.entities.len().checked_sub(grid.entities.len())?;
     let retained = match common {
         Common::Beacons(_) => row.beacon_count.checked_sub(removed)?,
-        Common::Feed => row.beacon_count,
+        Common::Line(_) => row.beacon_count,
     };
     cell.a.report.branch_layouts[1].beacon_count = retained;
     cell.a.report.total_beacons += retained;
@@ -250,28 +296,31 @@ fn collapse(g: &mut Graph, consumed: BTreeSet<usize>) -> bool {
     g.reindex(&BTreeSet::new());
     true
 }
+
 /// The whole exposed column must be a plain, uninstrumented belt up
-/// to the last pickup. A gap, a hood or an unrelated tile prevents
+/// to the last inserter. A gap, a hood or an unrelated tile prevents
 /// treating it as a replaceable edge.
-fn feed(c: &Cell, spec: &BeltSpec) -> Option<i32> {
+fn line(c: &Cell, spec: &BeltSpec, edge: Edge) -> Option<i32> {
     let [b] = c.a.plan.branches.as_slice() else {
         return None;
     };
     if b.is_direct_drop
         || !c.a.report.metered_inputs.is_empty()
-        || b.item_inputs.len() != 1
-        || !b.item_outputs.is_empty()
-        || b.fluid_outputs.is_empty()
+        || match edge {
+            Edge::Intake => b.item_inputs.len() != 1,
+            Edge::Discharge => b.is_spoil_buffer || b.item_outputs.len() != 1,
+        }
         || !b.catalyst_items.is_empty()
     {
         return None;
     }
+    let x = c.origin.0 + edge.offset(c);
     let mut len = 0;
     for i in 0..c.size.1 {
-        if let Some(e) = c.a.grid.entity_at(c.origin.0, c.origin.1 + i) {
+        if let Some(e) = c.a.grid.entity_at(x, c.origin.1 + i) {
             if len != i
                 || e.name != spec.belt_name
-                || e.direction != Some(South.as_u8())
+                || e.direction != Some(edge.direction().as_u8())
                 || e.control_behavior.is_some()
             {
                 return None;
@@ -287,7 +336,12 @@ fn joined_feed(g: &Graph, i: usize, parts: &Parts<'_>, spec: &BeltSpec) -> Optio
     let ([p], [q]) = (a.pins.as_slice(), b.pins.as_slice()) else {
         return None;
     };
-    if a.sources != b.sources
+    if [a, b].iter().any(|c| {
+        c.a.plan
+            .branches
+            .first()
+            .is_none_or(|b| !b.item_outputs.is_empty() || b.fluid_outputs.is_empty())
+    }) || a.sources != b.sources
         || p.net != q.net
         || p.rate + q.rate > 0.5 * parts.speed + EPS
         || [p, q]
@@ -314,10 +368,10 @@ fn joined_feed(g: &Graph, i: usize, parts: &Parts<'_>, spec: &BeltSpec) -> Optio
     {
         return None;
     }
-    if feed(a, spec)? >= feed(b, spec)? {
-        opposite(a, b, Common::Feed)
+    if line(a, spec, Edge::Intake)? >= line(b, spec, Edge::Intake)? {
+        opposite(a, b, Common::Line(Edge::Intake))
     } else {
-        opposite(b, a, Common::Feed)
+        opposite(b, a, Common::Line(Edge::Intake))
     }
 }
 
@@ -335,4 +389,96 @@ pub(super) fn inlets(g: &mut Graph, parts: &Parts<'_>) -> bool {
         }
     }
     collapse(g, consumed)
+}
+
+// Expose exactly one replaceable pin on the chosen edge. Other
+// contacts must be independent and stay with their own row.
+fn contact(c: &Cell, edge: Edge) -> Option<&Pin> {
+    if c.wet
+        || c.sources.len() != 1
+        || !c.wires.is_empty()
+        || c.a.report.total_beacons != 0
+        || c.pins.len() < 2
+        || c.pins
+            .iter()
+            .any(|p| p.face != North || (p.out == edge.output()) != (p.offset == edge.offset(c)))
+    {
+        return None;
+    }
+    let mut pins = c.pins.iter().filter(|p| p.out == edge.output());
+    let pin = pins.next()?;
+    pins.next().is_none().then_some(pin)
+}
+
+/// Pair by physical cut, never just by item. A shared inlet may serve
+/// distinct recipes. A shared discharge may collect several branches
+/// of the same product without a second external merge.
+fn facing(g: &Graph, parts: &Parts<'_>, edge: Edge) -> Option<Graph> {
+    let spec = parts.options.effective_belt_spec();
+    let mut groups: BTreeMap<usize, Vec<(i32, usize, f64)>> = BTreeMap::new();
+    for (i, c) in g.cells.iter().enumerate() {
+        let Some(p) = contact(c, edge) else {
+            continue;
+        };
+        let net = &g.nets[p.net];
+        let eligible = match edge {
+            Edge::Intake => {
+                net.imports > EPS
+                    && net.sources.is_empty()
+                    && !net.has_tail()
+                    && net.first_pick.is_none()
+            }
+            Edge::Discharge => net.imports <= EPS && !net.relief_only() && net.pair.is_none(),
+        };
+        if !eligible || parts.ports.spoil_ticks(&net.item).is_some() {
+            continue;
+        }
+        if let Some(height) = line(c, &spec, edge) {
+            groups.entry(p.net).or_default().push((height, i, p.rate));
+        }
+    }
+    let mut pairs = vec![];
+    for (net, mut rows) in groups {
+        // A paired inlet owns one lane. For a collector retain the
+        // single-lane bound already used to allocate the internal cut.
+        let capacity = if edge.output() || g.nets[net].pair.is_some() {
+            parts.speed * 0.5
+        } else {
+            parts.speed
+        };
+        // Keep the longer edge. Similar lengths avoid replacing one
+        // belt column with a much larger unused rectangle.
+        rows.sort_by_key(|&(height, i, _)| (height, i));
+        while let Some((h, i, rate)) = rows.pop() {
+            let Some(j) = rows
+                .iter()
+                .rposition(|&(other, _, load)| 2 * other >= h && rate + load <= capacity + EPS)
+            else {
+                continue;
+            };
+            let (_, k, _) = rows.remove(j);
+            if let Some(joined) = opposite(&g.cells[i], &g.cells[k], Common::Line(edge)) {
+                pairs.push((i, k, joined));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut graph = g.clone();
+    let mut consumed = BTreeSet::new();
+    for (i, j, cell) in pairs {
+        graph.cells[i] = cell;
+        consumed.insert(j);
+    }
+    collapse(&mut graph, consumed);
+    Some(graph)
+}
+
+pub(super) fn facing_inputs(g: &Graph, parts: &Parts<'_>) -> Option<Graph> {
+    facing(g, parts, Edge::Intake)
+}
+
+pub(super) fn facing_outputs(g: &Graph, parts: &Parts<'_>) -> Option<Graph> {
+    facing(g, parts, Edge::Discharge)
 }

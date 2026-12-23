@@ -1,7 +1,7 @@
 use super::super::tests::sample;
 use super::*;
 
-fn banks() -> Graph {
+pub(super) fn banks() -> Graph {
     let (mut g, _) = sample(3);
     let original = g.cells.clone();
     g.cells = (0..12)
@@ -16,7 +16,7 @@ fn banks() -> Graph {
     g
 }
 
-fn legal(g: &Graph, p: &Proposal) {
+pub(super) fn legal(g: &Graph, p: &Proposal) {
     assert_eq!(g.cells.len(), p.poses.len());
     for (i, c) in g.cells.iter().enumerate() {
         let a = p.poses[i];

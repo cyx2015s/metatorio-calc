@@ -4,6 +4,7 @@
 use super::*;
 use arrange::Slot;
 mod packing;
+mod staggered;
 #[cfg(test)]
 mod tests;
 
@@ -211,6 +212,13 @@ pub(super) fn polish(
     let p = packing::refine(&objective, shape, options.search.seed, back, moves)?;
     Some((p.poses, p.size))
 }
+
+// The router pays for pins and their congestion. Limit the extra
+// searches on heavily split networks, even with few distinct recipes.
+const MANY_PINS: usize = 200;
+const FULL_OFFSETS: usize = 12;
+const CENTERED_OFFSETS: usize = 5;
+
 pub(super) fn search(
     variants: &[(Graph, Strategy)],
     data: &Extracted,
@@ -233,9 +241,56 @@ pub(super) fn search(
     }) else {
         return;
     };
-    field(g, data, parts, minimum, bound, consider);
+    let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
+    let large = pins >= MANY_PINS;
+    // Always route the regular field. On the largest graphs spend the
+    // extra staggered attempts on just one partition, favouring fewer
+    // sockets after internal contacts and common intakes are removed.
+    let serial = direct::serial(g, data, parts);
+    let paired = sharing::facing_inputs(serial.as_ref().unwrap_or(g), parts).or(serial);
+    let budget = if !large {
+        FULL_OFFSETS
+    } else if paired.is_some() {
+        0
+    } else {
+        6
+    };
+    field(g, data, parts, minimum, bound, budget, consider);
+
+    let mut alternative = |r: Result<Candidate>| consider(r.map(Candidate::deferred));
+    if let Some(shared) = paired {
+        let attempts = if large { 4 } else { FULL_OFFSETS };
+        field(
+            &shared,
+            data,
+            parts,
+            minimum,
+            bound,
+            attempts,
+            &mut alternative,
+        );
+    }
+    if !large && let Some(shared) = sharing::facing_outputs(g, parts) {
+        field(
+            &shared,
+            data,
+            parts,
+            minimum,
+            bound,
+            CENTERED_OFFSETS,
+            &mut alternative,
+        );
+    }
     if let Some(shared) = sharing::sandwich(g, parts.options) {
-        field(&shared, data, parts, minimum, bound, consider);
+        field(
+            &shared,
+            data,
+            parts,
+            minimum,
+            bound,
+            if large { 0 } else { CENTERED_OFFSETS },
+            consider,
+        );
     }
 }
 
@@ -276,6 +331,7 @@ fn field(
     parts: &Parts<'_>,
     minimum: usize,
     bound: &std::cell::Cell<i64>,
+    offset_budget: usize,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     let limits = &parts.options.search;
@@ -308,7 +364,7 @@ fn field(
         Vec::new()
     };
     let mut columns = Vec::new();
-    let large = pins >= 200;
+    let large = pins >= MANY_PINS;
     let border = pole + 2;
     let seed = limits.seed;
     if !small && let Some(strip) = PipeColumn::split(g) {
@@ -379,6 +435,19 @@ fn field(
     // Reserve a few attempts for exposed pipe-column layouts first.
     trials.sort_by_key(rank);
     columns.sort_by_key(rank);
+    let offsets = if offset_budget > 0 && side.is_none() && n >= 7 {
+        staggered::plans(
+            &objective,
+            &trials,
+            &columns,
+            wet,
+            large,
+            rank,
+            offset_budget.min(limits.placement_trials),
+        )
+    } else {
+        Vec::new()
+    };
     let mut remaining = columns.len().min(4)
         + if side.is_some() {
             12
@@ -410,5 +479,20 @@ fn field(
             },
             &mut vec![],
         ));
+    }
+
+    for offset in offsets {
+        if g.occupied_area(&offset.trial.field.poses, None) > bound.get() {
+            continue;
+        }
+        // Use the same certification, pipe, pole and route checks as
+        // the aligned shelves, including the user's physical limits.
+        let routing = Routing {
+            junctions,
+            area_limit: Some(bound.get()),
+            ..Default::default()
+        };
+        let candidate = offset.route(g, data, parts, minimum, routing);
+        consider(candidate.map(Candidate::deferred));
     }
 }

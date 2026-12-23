@@ -8,6 +8,7 @@ pub(super) fn protect(c: &mut Candidate, parts: &Parts<'_>) {
         blueprint,
         layout,
         plan,
+        ..
     } = c;
     for (key, target) in &plan.target_outputs {
         let Some(tap) = pace::recovery_tap(blueprint, layout, plan, parts.options, key) else {
@@ -107,6 +108,7 @@ pub(super) fn distribute(c: &mut Candidate, parts: &Parts<'_>) {
         blueprint,
         layout,
         plan,
+        ..
     } = c;
     let o = parts.options;
     if !o.pace_recovery

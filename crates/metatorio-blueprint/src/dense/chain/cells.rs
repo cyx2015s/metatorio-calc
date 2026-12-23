@@ -492,7 +492,16 @@ impl Graph {
             for local in 0..c.sources.len() {
                 let mut pins = c.pins.iter().filter(|u| u.out && u.branch == local);
                 let column = match (pins.next(), pins.next()) {
-                    (Some(&pin), None) if matches!(pin.face, North | South) => {
+                    // A common collector carries more than this branch
+                    // produces. Its first tile cannot meter just one row.
+                    (Some(&pin), None)
+                        if matches!(pin.face, North | South)
+                            && !c.a.plan.branches[local].item_outputs.iter().any(
+                                |(key, rate)| {
+                                    *key == self.nets[pin.net].item && pin.rate > rate + EPS
+                                },
+                            ) =>
+                    {
                         Some(p.pin(c, pin).p.0)
                     }
                     _ => None,

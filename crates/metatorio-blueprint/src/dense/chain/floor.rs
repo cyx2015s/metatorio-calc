@@ -18,6 +18,7 @@ mod placement;
 mod route;
 mod rows;
 mod runs;
+mod trim;
 
 const DIRS: [Direction; 4] = [North, East, South, West];
 use super::super::MAX_FLOOR_MACHINES;
@@ -1091,6 +1092,9 @@ impl Replay {
                 }
             }
             break;
+        }
+        if let Some(c) = trim::improve(self, problem, minimum, bound.get()) {
+            consider(Ok(c.deferred()));
         }
     }
 }

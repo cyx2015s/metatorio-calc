@@ -52,9 +52,20 @@ use pack::{Design, Parts};
 
 #[derive(Clone)]
 struct Candidate {
+    // A smaller uncompressed rectangle can prune a layout that would
+    // shrink further after routing. Compare these extra proposals at the
+    // end, without changing the bounds of the original samplers.
+    deferred: bool,
     blueprint: Blueprint,
     plan: FactoryPlan,
     layout: LayoutReport,
+}
+
+impl Candidate {
+    fn deferred(mut self) -> Self {
+        self.deferred = true;
+        self
+    }
 }
 
 fn quality(value: &str) -> Option<String> {
@@ -283,6 +294,7 @@ impl Assembly {
         }
         report.bounding_box = (left, top, right, bottom);
         Ok(Candidate {
+            deferred: false,
             blueprint,
             plan,
             layout: report,
@@ -444,6 +456,7 @@ pub fn build_with_budget(
         // An open sorter or a machine fed on several faces can lose a
         // whole aisle after routing. Compare compressed layouts. Keep the
         // best verified result, without changing the route search bound.
+        let mut deferred: Option<(Candidate, crate::VerificationReport)> = None;
         let mut tighter: Option<(Candidate, crate::VerificationReport)> = None;
         let mut compact = |candidate: &Candidate| {
             if let Some((q, v)) = slide::compact(candidate, &clean, store, ports) {
@@ -532,6 +545,19 @@ pub fn build_with_budget(
                 return;
             }
 
+            if c.deferred {
+                if dm == 0 {
+                    compact(&c);
+                    if !outside
+                        && deferred.as_ref().is_none_or(|(a, _)| {
+                            c.layout.compact_score() < a.layout.compact_score()
+                        })
+                    {
+                        deferred = Some((c, v));
+                    }
+                }
+                return;
+            }
             if behind {
                 compact(&c);
                 return;
@@ -682,6 +708,9 @@ pub fn build_with_budget(
             compact(c);
         }
         if let Some((q, v)) = tighter
+            .into_iter()
+            .chain(deferred)
+            .min_by_key(|p| p.0.layout.compact_score())
             && best
                 .as_ref()
                 .is_none_or(|(other, _)| q.layout.compact_score() < other.layout.compact_score())
@@ -726,6 +755,7 @@ fn export(
         mut blueprint,
         plan,
         mut layout,
+        ..
     } = c;
     if !plan.transfer_inventories.is_empty() {
         let mut notes = std::collections::BTreeSet::new();

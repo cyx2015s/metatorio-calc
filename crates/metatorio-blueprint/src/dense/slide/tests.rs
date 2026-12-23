@@ -118,6 +118,7 @@ fn aisle(direction: Direction, name: &str) -> Candidate {
         ..Default::default()
     };
     Candidate {
+        deferred: false,
         blueprint: bp,
         plan: FactoryPlan::default(),
         layout,

@@ -4,41 +4,213 @@
 use super::*;
 
 pub(super) fn fold(g: &mut Graph, data: &Extracted, parts: &Parts<'_>) -> bool {
-    let mut replace = BTreeMap::new();
-    let mut consumed = BTreeSet::new();
-    let mut internal = BTreeSet::new();
+    let Some(change) = match_links(g, false, |a, b, i| couple(a, b, i, &g.nets, data, parts))
+    else {
+        return false;
+    };
+    change.apply(g);
+    true
+}
+
+/// On an internal cut with multiple senders the LP fixes the totals.
+/// Only remove the cut if every sender has its own equal-rate receiver.
+pub(super) fn serial(g: &Graph, data: &Extracted, parts: &Parts<'_>) -> Option<Graph> {
+    let change = match_links(g, true, |a, b, i| {
+        row_pair(a, b, i, &g.nets[i], data, parts)
+    })?;
+    let mut graph = g.clone();
+    change.apply(&mut graph);
+    Some(graph)
+}
+
+#[derive(Default)]
+struct Merges {
+    replaced: BTreeMap<usize, Cell>,
+    consumed: BTreeSet<usize>,
+    hidden: BTreeSet<usize>,
+}
+
+impl Merges {
+    fn apply(mut self, g: &mut Graph) {
+        g.cells = std::mem::take(&mut g.cells)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                (!self.consumed.contains(&i)).then(|| self.replaced.remove(&i).unwrap_or(c))
+            })
+            .collect();
+        g.reindex(&self.hidden);
+    }
+}
+
+fn match_links(
+    g: &Graph,
+    parallel: bool,
+    pair: impl Fn(&Cell, &Cell, usize) -> Option<Cell>,
+) -> Option<Merges> {
+    let mut change = Merges::default();
     for (i, net) in g.nets.iter().enumerate() {
-        if net.imports > EPS || net.has_tail() || net.pair.is_some() {
-            continue;
-        }
-        let ([u], [v]) = (net.sources.as_slice(), net.sinks.as_slice()) else {
-            continue;
-        };
-        if u == v
-            || [u, v]
+        if net.imports > EPS
+            || net.has_tail()
+            || net.pair.is_some()
+            || net.sources.is_empty()
+            || net.sources.len() != net.sinks.len()
+            || !parallel && net.sources.len() != 1
+            || net
+                .sources
                 .iter()
-                .any(|&&j| consumed.contains(&j) || replace.contains_key(&j))
+                .chain(&net.sinks)
+                .any(|j| change.consumed.contains(j) || change.replaced.contains_key(j))
         {
             continue;
         }
-        let left = &g.cells[*u];
-        let right = &g.cells[*v];
-        if let Some(cell) = couple(left, right, i, &g.nets, data, parts) {
-            replace.insert(*u, cell);
-            consumed.insert(*v);
-            internal.insert(i);
+        let mut matched = Vec::new();
+        let mut used = BTreeSet::new();
+        for &from in &net.sources {
+            let Some((to, cell)) = net.sinks.iter().find_map(|&to| {
+                if net.sources.contains(&to) || used.contains(&to) {
+                    return None;
+                }
+                pair(&g.cells[from], &g.cells[to], i).map(|c| (to, c))
+            }) else {
+                break;
+            };
+            used.insert(to);
+            matched.push((from, cell));
+        }
+        if matched.len() == net.sources.len() {
+            change.hidden.insert(i);
+            change.replaced.extend(matched);
+            change.consumed.extend(used);
         }
     }
-    if internal.is_empty() {
-        return false;
+    (!change.hidden.is_empty()).then_some(change)
+}
+
+/// Two unboosted rows with one feed each can use a one-tile transfer
+/// face. Keep both original footprints, counts, qualities and loadouts.
+fn row_pair(
+    l: &Cell,
+    r: &Cell,
+    link: usize,
+    net: &Net,
+    data: &Extracted,
+    parts: &Parts<'_>,
+) -> Option<Cell> {
+    let a = restore(l, data)?;
+    let b = restore(r, data)?;
+    let [(feed, feed_rate)] = a.item_inputs.as_slice() else {
+        return None;
+    };
+    let [(ingredient, need)] = b.item_inputs.as_slice() else {
+        return None;
+    };
+    let (item, rate) = &a.item_outputs[0];
+    let (product, yield_rate) = &b.item_outputs[0];
+    let n = a.machine_count;
+    let (wa, h) = a.footprint;
+    let (wb, hb) = b.footprint;
+    if n == 0
+        || n != b.machine_count
+        || h != hb
+        || h < 1
+        || wa < 1
+        || wb < 1
+        || [(&a, l), (&b, r)].into_iter().any(|(branch, c)| {
+            branch.beacon.is_some()
+                || !branch.catalyst_items.is_empty()
+                || !branch.furnace_modes.is_empty()
+                || !c.wires.is_empty()
+                || c.pins.len() != 2
+                || c.pins.iter().filter(|p| p.out).count() != 1
+        })
+        || *item != net.item
+        || ingredient != item
+        || (need - rate).abs() > EPS * rate.max(1.)
+        || feed == product
+        || [feed, item, product]
+            .iter()
+            .any(|k| parts.ports.spoil_ticks(k).is_some())
+    {
+        return None;
     }
-    g.cells = std::mem::take(&mut g.cells)
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, c)| (!consumed.contains(&i)).then(|| replace.remove(&i).unwrap_or(c)))
-        .collect();
-    g.reindex(&internal);
-    true
+    let p = l.pins.iter().find(|p| !p.out)?;
+    let q = r.pins.iter().find(|p| p.out)?;
+    let send = l.pins.iter().find(|p| p.out)?;
+    let receive = r.pins.iter().find(|p| !p.out)?;
+    if p.net == link
+        || q.net == link
+        || send.net != link
+        || receive.net != link
+        || (send.rate - rate).abs() > EPS
+        || (receive.rate - need).abs() > EPS
+        || (p.rate - feed_rate).abs() > EPS
+        || (q.rate - yield_rate).abs() > EPS
+    {
+        return None;
+    }
+    let (link_hand, transfer) = parts.direct_hands(1, item, rate / n as f64)?;
+    let per_machine = yield_rate / n as f64;
+    let (unload, drops) = towers::arms(parts, true, product, per_machine)?;
+    let limit = parts.hand_limit(unload, true, drops, per_machine);
+    if transfer > h || drops > h {
+        return None;
+    }
+    let mut built = empty_assembly(&data.plan);
+    let spec = parts.options.effective_belt_spec();
+    let middle = 2 + wa;
+    let right = middle + 1;
+    let out = right + wb + 1;
+    let height = h.checked_mul(i32::try_from(n).ok()?)?;
+    run(&mut built.grid, &spec, (0, 0), height - 1, South).ok()?;
+    run(&mut built.grid, &spec, (out, 0), height - 1, North).ok()?;
+    for i in 0..n as i32 {
+        let y = i * h;
+        machine(&mut built, &a, parts, 2, y, North).ok()?;
+        machine(&mut built, &b, parts, right, y, North).ok()?;
+        if towers::intake(&mut built.grid, parts, &a, 0, (1, y), West).ok()? > h {
+            return None;
+        }
+        for dy in 0..transfer {
+            built
+                .grid
+                .place_rect(link_hand, middle, y + dy, 1, 1, Some(West), |_| {})
+                .ok()?;
+        }
+        for dy in 0..drops {
+            built
+                .grid
+                .place_rect(unload, out - 1, y + dy, 1, 1, Some(West), |e| {
+                    e.override_stack_size = limit
+                })
+                .ok()?;
+        }
+    }
+    record(&mut built, &a, 2, 0, height - 1);
+    record(&mut built, &b, right, 0, height - 1);
+    Some(Cell {
+        a: built,
+        wires: vec![],
+        pins: vec![
+            Pin {
+                branch: 0,
+                offset: 0,
+                face: North,
+                ..*p
+            },
+            Pin {
+                branch: 1,
+                offset: out,
+                face: North,
+                ..*q
+            },
+        ],
+        origin: (0, 0),
+        size: (out + 1, height),
+        wet: false,
+        sources: vec![l.sources[0], r.sources[0]],
+        margin: 0,
+    })
 }
 
 fn restore(c: &Cell, data: &Extracted) -> Option<BranchSpec> {
