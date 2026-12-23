@@ -19,6 +19,7 @@ enum Bank {
     Shared {
         inlet: staggered::Inlet,
         single: bool,
+        flush: bool,
     },
 }
 
@@ -154,6 +155,7 @@ impl<'a> Network<'a> {
                 1,
             )
         };
+        let flush = matches!(bank, Bank::Shared { flush: true, .. });
         let (gap, rows) = match (bank, edges.as_slice()) {
             (Bank::Single { gap }, [a, b]) => {
                 let total = a.amount + b.amount;
@@ -162,10 +164,10 @@ impl<'a> Network<'a> {
             (Bank::Shared { .. }, [a, b, c, d]) => {
                 let top = a.amount + b.amount;
                 let bottom = c.amount + d.amount;
-                // One tile on either side of the centre leaves room
-                // for its fluid port. The two outside intakes face away.
+                // A side-facing pipe allows both gaps to disappear.
+                // Otherwise the centre needs an access tile.
                 (
-                    1,
+                    i32::from(!flush),
                     vec![supply(0, top), supply(1, top + bottom), supply(0, bottom)],
                 )
             }
@@ -179,7 +181,7 @@ impl<'a> Network<'a> {
         let v = rows[1].footprint.1;
         let (w, h) = self.middle.footprint;
         let (u, f) = self.finish.footprint;
-        let x = u + w + 7;
+        let x = u + w + if flush { 4 } else { 7 };
         let r = x + p + 1;
         let full = 2 * x + p;
         let mut a = empty_assembly(&data.plan);
@@ -192,7 +194,12 @@ impl<'a> Network<'a> {
             let y = if i == 0 { 0 } else { bottom + 1 + gap };
             bottom = y + b.footprint.1 - 1;
             let face = if i + 1 == rows.len() { South } else { North };
-            let d = field::direction(parts, b, &[face])?;
+            let d = if flush && i == 1 {
+                field::direction(parts, b, &[West])
+                    .or_else(|| field::direction(parts, b, &[East]))?
+            } else {
+                field::direction(parts, b, &[face])?
+            };
             machine(&mut a, b, parts, x, y, d).ok()?;
             record(&mut a, b, x, y, y + b.footprint.1 - 1);
             loads.push((b, x, y));
@@ -214,7 +221,9 @@ impl<'a> Network<'a> {
             if k > q || l > v || k > h - gap - l || n > h / receivers as i32 || n > f {
                 return None;
             }
-            let y = q - k - (h - k - l - gap) / 2;
+            // Round towards the outside on the compact face. Both
+            // groups of arms must still meet the same intermediate.
+            let y = q - k - (h - k - l - gap + i32::from(flush)) / 2;
             let ys = match bank {
                 Bank::Single { .. } => [y + n - f, y + h - n],
                 Bank::Shared { single: true, .. } => [y, y],
@@ -283,6 +292,7 @@ impl<'a> Network<'a> {
                             bottom,
                             (pickup, arms, y),
                             inlet,
+                            flush,
                         )?;
                         (pins.feed, pins.ingredients, pins.out)
                     }

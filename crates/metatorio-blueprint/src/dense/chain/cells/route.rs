@@ -28,6 +28,7 @@ pub(super) struct Effort {
     pub rise: u32,
     pub distance_bias: u32,
     pub history: u32,
+    pub locate_dead_ends: bool,
 }
 
 impl Default for Effort {
@@ -37,6 +38,7 @@ impl Default for Effort {
             rise: 3,
             distance_bias: 0,
             history: 9,
+            locate_dead_ends: false,
         }
     }
 }
@@ -422,6 +424,7 @@ impl Board {
             rounds,
             rise,
             history,
+            locate_dead_ends,
             ..
         }: Effort,
         scars: &mut Vec<Point>,
@@ -453,7 +456,16 @@ impl Board {
                                 self.apply(&paths[j], true);
                                 continue;
                             }
-                            Err(_) => return Err(format!("{err} pass {pass} id {j}")),
+                            Err(_) => {
+                                // Before a complete first pass we have no
+                                // contested tile. Either approach can be
+                                // trapped by a nearby movable junction.
+                                if locate_dead_ends {
+                                    scars.clear();
+                                    scars.extend([links[j].from.p, links[j].to.p]);
+                                }
+                                return Err(format!("{err} pass {pass} id {j}"));
+                            }
                         }
                     }
                 };
@@ -590,6 +602,42 @@ mod tests {
         Wire {
             from: End { p: a, dir: d },
             to: End { p: b, dir: d },
+        }
+    }
+
+    #[test]
+    fn report_a_blocked_first_approach_without_committing_a_route() {
+        let mut spec = BeltSpec::from_tier(crate::BeltTier::Yellow);
+        spec.max_underground_gap = 2;
+        for locate_dead_ends in [false, true] {
+            let mut grid = GridBuilder::new();
+            let endpoints = [(0, 0), (7, 0)];
+            let mut scars = vec![];
+            let attempt = run(
+                &mut grid,
+                &spec,
+                (8, 2),
+                &[line(endpoints[0], endpoints[1], East)],
+                Requirements {
+                    excluded: (1..7).flat_map(|x| [(x, 0), (x, 1)]).collect(),
+                    ..Default::default()
+                },
+                Effort {
+                    locate_dead_ends,
+                    ..effort(2)
+                },
+                &mut scars,
+            );
+            assert!(attempt.is_err());
+            assert!(grid.entities.is_empty());
+            assert_eq!(
+                scars,
+                if locate_dead_ends {
+                    endpoints.to_vec()
+                } else {
+                    vec![]
+                }
+            );
         }
     }
 

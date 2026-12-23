@@ -43,6 +43,20 @@ struct Space {
     inlet: BTreeMap<Point, Option<Point>>,
 }
 impl Space {
+    // A pin on a machine stays fixed. Move the nearby junction or
+    // border terminal instead, charging the closest end of a splitter.
+    fn penalty(&self, a: Point, b: Point, weight: i32) -> i32 {
+        let radius = if self.routing.approach == Approach::Adjacent {
+            6
+        } else {
+            5
+        };
+        self.scars
+            .iter()
+            .map(|&t| weight * (radius - dist(a, t).min(dist(b, t))).max(0))
+            .sum()
+    }
+
     fn free(&self, (x, y): Point) -> bool {
         x >= 0
             && x < self.shape.0
@@ -226,7 +240,12 @@ fn perimeter(
                 {
                     continue;
                 }
-                let cost = dist(c, p) + dist(secondary.unwrap_or(c), p);
+                // Measure at the interior landing, not outside the
+                // board. A paired outlet needs two turns side by side.
+                let landing = advance(p, side, -2);
+                let cost = dist(c, p)
+                    + dist(secondary.unwrap_or(c), p)
+                    + space.penalty(landing, landing, 6);
                 if best.is_none_or(|(v, _, _, _)| cost < v) {
                     best = Some((cost, p, side, normal));
                 }
@@ -590,15 +609,7 @@ fn junction(
                         } else {
                             value
                         };
-                        let value = value
-                            + space
-                                .scars
-                                .iter()
-                                .map(|&point| {
-                                    let distance = dist(p, point).min(dist(q, point));
-                                    4 * (5 - distance).max(0)
-                                })
-                                .sum::<i32>();
+                        let value = value + space.penalty(p, q, 4);
                         if value < cost {
                             cost = value;
                             best = Some((p, q, dir, positions, clear));

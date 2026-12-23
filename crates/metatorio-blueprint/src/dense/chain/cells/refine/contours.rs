@@ -197,6 +197,7 @@ pub(in super::super) fn interleave(
             || limits.max_height.is_some_and(|v| h > v as i32);
         (outside, t.field.score)
     };
+    let mut near = vec![];
     for (mut batch, turn_at_source, limit) in [
         (trials, false, if tight && !shared { 5 } else { 4 }),
         (pockets, true, if shared || compact_strip { 4 } else { 3 }),
@@ -217,6 +218,56 @@ pub(in super::super) fn interleave(
                 // for repeatedly contesting the same tile.
                 effort.history = 20;
             }
+            effort.locate_dead_ends = shared;
+            let routing = Routing {
+                junctions: connect::Routing {
+                    perimeter: true,
+                    straight: true,
+                    all_ports: crowded,
+                    clearance: i32::from(dense),
+                    approach: if dense {
+                        connect::Approach::Adjacent
+                    } else {
+                        connect::Approach::Open
+                    },
+                    ..Default::default()
+                },
+                // Aggregated deliveries have fewer outbound
+                // approaches. Preserve the adjacent tile for a
+                // pole even with the ordinary row separation.
+                share_counters: shared,
+                turn_at_source: turn_at_source || shared,
+                area_limit: Some(bound.get()),
+                ..Default::default()
+            };
+            let mut scars = vec![];
+            let attempt = proposal(
+                g,
+                data,
+                parts,
+                minimum,
+                field.poses.clone(),
+                field.size,
+                effort,
+                routing,
+                &mut scars,
+            );
+            if shared && attempt.is_err() && (1..=2).contains(&scars.len()) {
+                near.push((field, effort, routing, scars));
+            }
+            consider(attempt);
+        }
+    }
+    // Only revisit a couple of promising near misses, after all the
+    // original placements have had their chance. A new route must fit
+    // the most recent bound and pass the same physical checks.
+    near.sort_by_key(|(field, ..)| {
+        let (w, h) = field.size;
+        (i64::from(w) * i64::from(h), field.score)
+    });
+    for (field, effort, mut routing, mut scars) in near.into_iter().take(2) {
+        if g.occupied_area(&field.poses, None) <= bound.get() {
+            routing.area_limit = Some(bound.get());
             consider(proposal(
                 g,
                 data,
@@ -225,28 +276,8 @@ pub(in super::super) fn interleave(
                 field.poses,
                 field.size,
                 effort,
-                Routing {
-                    junctions: connect::Routing {
-                        perimeter: true,
-                        straight: true,
-                        all_ports: crowded,
-                        clearance: i32::from(dense),
-                        approach: if dense {
-                            connect::Approach::Adjacent
-                        } else {
-                            connect::Approach::Open
-                        },
-                        ..Default::default()
-                    },
-                    // Aggregated deliveries have fewer outbound
-                    // approaches. Preserve the adjacent tile for a
-                    // pole even with the ordinary row separation.
-                    share_counters: shared,
-                    turn_at_source: turn_at_source || shared,
-                    area_limit: Some(bound.get()),
-                    ..Default::default()
-                },
-                &mut vec![],
+                routing,
+                &mut scars,
             ));
         }
     }

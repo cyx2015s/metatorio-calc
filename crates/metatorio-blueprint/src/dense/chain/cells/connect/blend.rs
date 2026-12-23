@@ -196,7 +196,8 @@ fn junction_pair(
                         }
                         let cost = dist(out.p, goal)
                             + junction_distance(heads[0], ends[0], true)
-                            + junction_distance(heads[1], ends[1], true);
+                            + junction_distance(heads[1], ends[1], true)
+                            + space.penalty(p, p, 4);
                         if best.as_ref().is_none_or(|j| j.cost > cost) {
                             best = Some(Junction {
                                 cost,
