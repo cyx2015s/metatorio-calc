@@ -46,8 +46,8 @@ class BookPatterns(unittest.TestCase):
         self.assertEqual(patterns.measure(self.bp, self.proto)["counts"]["both_inputs"], 0)
 
     def test_separate_runs_do_not_share_a_contact(self):
-        kind, w, h, pickup, drop = self.proto["reach"]
-        self.proto["reach"] = kind, w, h, drop, pickup
+        arm = self.proto["reach"]
+        self.proto["reach"] = arm._replace(pickup=arm.drop, drop=arm.pickup)
         self.assertEqual(patterns.measure(self.bp, self.proto)["counts"]["both_outputs"], 1)
         self.entities[3]["direction"] = 0
         counts = patterns.measure(self.bp, self.proto)["counts"]
@@ -80,6 +80,35 @@ class BookPatterns(unittest.TestCase):
         self.assertEqual(patterns.pole_pockets(arms, east, poles), (1, 0))
         north[(2, -1), 0, "output"] = "b"
         self.assertEqual(patterns.pole_pockets(arms, north, poles), (0, 0))
+
+    def test_uniform_rows_are_opt_in(self):
+        for e in self.entities:
+            e.pop("recipe", None)
+        self.assertIsNone(patterns.measure(self.bp, self.proto))
+        self.assertEqual(patterns.measure(self.bp, self.proto, True)["counts"]["machines"], 6)
+
+    def test_tunnels_follow_direction_tier_and_reach(self):
+        proto = patterns.prototypes({
+            "transport-belt": {"line": dict(tile_width=1, tile_height=1, related_underground_belt="t")},
+            "underground-belt": {n: dict(tile_width=1, tile_height=1, max_distance=5)
+                                 for n in ("t", "u")},
+        })
+        owner = {(0, 2): 0, (0, 3): 1}
+        for d, (dx, dy) in enumerate(patterns.DIRECTIONS):
+            def p(i):
+                return (10 + i * dx, 10 + i * dy)
+            belts = {p(i): ("line", d) for i in [-1, 6]}
+            pairs = {(p(0), d, "input"): "t", (p(5), d, "output"): "t",
+                     (p(2), d, "input"): "u", (p(7), d, "output"): "u"}
+            arms = [((0, 2), p(-1)), ((0, 3), p(0)), (p(5), (0, 2)), (p(6), (0, 3))]
+            stats = patterns.through_tracks(arms, owner, belts, pairs, proto)
+            self.assertEqual(stats["repeated_take_and_drop"], 1)
+            self.assertEqual(stats["interleaved_tunnels"], 1)
+            # A tunnel that is too long cannot bridge the two groups.
+            pairs[p(8), d, "output"] = pairs.pop((p(5), d, "output"))
+            self.assertEqual(patterns.through_tracks(arms, owner, belts, pairs, proto)["take_and_drop"], 0)
+            pairs[p(5), d, "output"] = "u"
+            self.assertEqual(patterns.through_tracks(arms, owner, belts, pairs, proto)["take_and_drop"], 0)
 
     def test_nested_book_keeps_indices_and_skips_unknown_footprints(self):
         other = {"entities": self.entities + [entity("missing", 1.5, 2.5)]}

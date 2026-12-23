@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+from typing import NamedTuple
 import zlib
 
 
@@ -42,6 +43,16 @@ def xy(v):
     return (v["x"], v["y"]) if isinstance(v, dict) else v
 
 
+class Prototype(NamedTuple):
+    kind: str
+    width: int
+    height: int
+    pickup: object
+    drop: object
+    tunnel: str | None
+    distance: int
+
+
 def prototypes(dump):
     result = {}
     for kind, group in dump.items():
@@ -61,7 +72,8 @@ def prototypes(dump):
                 u, v = xy(box[1])
                 w = w or max(1, math.ceil(u - x))
                 h = h or max(1, math.ceil(v - y))
-            result[name] = kind, w, h, p.get("pickup_position"), p.get("insert_position")
+            result[name] = Prototype(kind, w, h, p.get("pickup_position"), p.get("insert_position"),
+                                     p.get("related_underground_belt"), p.get("max_distance", 0))
     return result
 
 
@@ -132,7 +144,77 @@ def pole_pockets(arms, hoods, poles):
     return len(bridged), len(shared)
 
 
-def measure(bp, proto):
+def through_tracks(arms, owner, belts, hoods, proto):
+    """Follow straight runs across compatible tunnels, retaining both mouths.
+
+    Count only arm contacts. An apparent round trip may use distinct items,
+    or be a loop returning the same one. No payload is inferred here.
+    """
+    tiles = {p: (d, proto[name].tunnel or name, None) for p, (name, d) in belts.items()}
+    mouths = defaultdict(list)
+    for (p, d, role), name in hoods.items():
+        x, y = p
+        tiles[p] = d, name, role
+        mouths[name, d, x if d % 2 == 0 else y].append((p, role))
+
+    jump, spans = {}, defaultdict(list)
+    for (name, d, axis), ends in mouths.items():
+        ends.sort(reverse=d in (0, 3))
+        for (p, a), (q, b) in zip(ends, ends[1:]):
+            if a != "input" or b != "output":
+                continue
+            u, v = sorted((p[1 - d % 2], q[1 - d % 2]))
+            if v - u <= proto[name].distance:
+                jump[p] = q
+                spans[d % 2, axis].append((u, v, name))
+
+    counts = Counter(tunnels=len(jump))
+    for line in spans.values():
+        line.sort()
+        for i, (start, end, name) in enumerate(line):
+            for j in range(i + 1, len(line)):
+                a, b, other = line[j]
+                if a >= end:
+                    break
+                if name != other and start < a < end < b:
+                    counts["interleaved_tunnels"] += 1
+
+    tracks, exits = {}, set(jump.values())
+    for (x, y), (d, tier, role) in tiles.items():
+        dx, dy = DIRECTIONS[d]
+        prev = x - dx, y - dy
+        if role == "output" and (x, y) in exits:
+            continue
+        if role != "output" and prev in tiles and tiles[prev] in (
+                (d, tier, None), (d, tier, "output")):
+            continue
+        p = x, y
+        while p in tiles:
+            tracks[p] = (x, y)
+            if tiles[p][2] == "input":
+                if p not in jump:
+                    break
+                p = jump[p]
+            else:
+                p = p[0] + dx, p[1] + dy
+                if tiles.get(p) not in ((d, tier, None), (d, tier, "input")):
+                    break
+
+    taken, given = defaultdict(set), defaultdict(set)
+    for src, dst in arms:
+        if src in tracks and dst in owner:
+            taken[tracks[src]].add(owner[dst])
+        if dst in tracks and src in owner:
+            given[tracks[dst]].add(owner[src])
+    for run in taken.keys() & given.keys():
+        common = taken[run] & given[run]
+        counts["take_and_drop"] += len(common)
+        if len(common) >= 2:
+            counts["repeated_take_and_drop"] += 1
+    return counts
+
+
+def measure(bp, proto, include_uniform=False):
     entities = bp.get("entities", [])
     step = 2 if bp.get("version", 2 << 48) >> 48 < 2 else 4
     counts, gaps = Counter(), Counter()
@@ -144,7 +226,7 @@ def measure(bp, proto):
         if name not in proto:
             counts["unknown"] += 1
             continue
-        kind, w, h, pickup, drop = proto[name]
+        kind, w, h, pickup, drop, _, _ = proto[name]
         counts[kind] += 1
         angle = e.get("direction", 0)
         d = angle // step % 4
@@ -174,7 +256,7 @@ def measure(bp, proto):
     pieces = sum(counts[k] for k in BELTS)
     recipes = {i: entities[i].get("recipe") for i in machines}
     configured = {recipe for recipe in recipes.values() if recipe}
-    if n < 6 or pieces < 4 or len(configured) < 2:
+    if n < 6 or pieces < 4 or (not include_uniform and len(configured) < 2):
         return None
     if counts["unknown"] or counts["logistic-container"] or counts["inserter"] < n:
         return None
@@ -220,6 +302,7 @@ def measure(bp, proto):
         stats[role] += 1
         if any(i != j and a != b for i, a in contacts for j, b in contacts):
             stats["both_" + role] += 1
+    stats.update(through_tracks(arms, owner, belts, hoods, proto))
     shapes, alongside = handoffs(arms, owner, belt_tiles)
     stats["with_belt_drop"] = alongside
     stats["large_poles"] = len(poles)
@@ -240,12 +323,12 @@ def totals(rows):
                 with_belt_drop_pages=sum(row["counts"]["with_belt_drop"] > 0 for row in rows))
 
 
-def sample(paths, proto, details=False):
+def sample(paths, proto, details=False, include_uniform=False):
     seen, rows = 0, []
     for path in paths:
         for index, bp in pages(decode(path)):
             seen += 1
-            if row := measure(bp, proto):
+            if row := measure(bp, proto, include_uniform):
                 rows.append(dict(file=path.name, index=index, label=bp.get("label", ""), **row))
     rows.sort(key=lambda r: -r["fraction"])
     result = dict(pages=seen, selected=totals(rows), dense=totals(rows[:max(1, len(rows) // 4)]))
@@ -259,9 +342,11 @@ def main():
     parser.add_argument("books", nargs="+", type=Path)
     parser.add_argument("--dump", type=Path, default=Path("assets/data-raw-dump.json"))
     parser.add_argument("--details", action="store_true", help="include measurements per blueprint")
+    parser.add_argument("--include-uniform", action="store_true",
+                        help="also sample rows with one or no explicitly assigned recipes")
     args = parser.parse_args()
     proto = prototypes(json.loads(args.dump.read_text(encoding="utf-8-sig")))
-    print(json.dumps(sample(args.books, proto, args.details), ensure_ascii=False, indent=2))
+    print(json.dumps(sample(args.books, proto, args.details, args.include_uniform), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
