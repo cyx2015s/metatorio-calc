@@ -90,12 +90,23 @@ pub(in super::super) fn interleave(
             contour: Some(spacing),
             ..Objective::new(&strip.body, fluid_weight)
         };
-        // The fixed pipe strip reduces the number of banks in play.
+        // The fluid strip fixes a minimum height. Several ways of
+        // packing the remaining banks have similar costs but completely
+        // different pipe access. Rank these cheap placements together
+        // before spending the same small budget on complete routes.
+        let samples = if dense {
+            (limits.placement_trials / 32).clamp(1, 12)
+        } else {
+            1
+        };
         for rows in pairs(&strip.body) {
             let s = shape(rows, 0, 7, pole + 1);
-            if let Some(p) = packing::refine(&body, s, seed, pole, steps * 17 / 20) {
-                for west in [true, false] {
-                    trials.push(Trial::new(strip.join(&objective, &p, west), true, false));
+            for offset in 0..samples {
+                let stream = seed.wrapping_add(offset as u32);
+                if let Some(p) = packing::refine(&body, s, stream, pole, steps * 17 / 20) {
+                    for west in [true, false] {
+                        trials.push(Trial::new(strip.join(&objective, &p, west), true, false));
+                    }
                 }
             }
         }
