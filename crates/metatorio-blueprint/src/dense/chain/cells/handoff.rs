@@ -126,10 +126,12 @@ pub(super) fn search(
             emit(g, false);
         }
     };
-    let cascade =
-        |form| star::apply(&p, steps, Some(form)).or_else(|| relay::apply(&p, steps, form));
+    let cascade = |form| {
+        star::apply(&p, steps, Some(form), star::Pairing::Opposite)
+            .or_else(|| relay::apply(&p, steps, form))
+    };
     let projected = cascade(relay::Form::Single)
-        .or_else(|| star::apply(&p, steps, None))
+        .or_else(|| star::apply(&p, steps, None, star::Pairing::Opposite))
         .or_else(|| fork::apply(&p, steps));
     if let Some(graph) = projected {
         run(graph, true, false);
@@ -139,11 +141,14 @@ pub(super) fn search(
         }
         run(g, true, false);
     }
-    if heavy
-        && parts.options.search.placement_trials >= 8
-        && let Some(graph) = cascade(relay::Form::Staggered)
-    {
-        run(graph, true, true);
+    if heavy && parts.options.search.placement_trials >= 8 {
+        let form = relay::Form::Staggered;
+        if let Some(graph) = cascade(form) {
+            run(graph, true, true);
+        }
+        if let Some(graph) = star::apply(&p, steps, Some(form), star::Pairing::Similar) {
+            run(graph, true, true);
+        }
     }
 }
 

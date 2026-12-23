@@ -1,7 +1,39 @@
 //! One fluid-fed producer can reach a pair of machines on either side.
-//! Match heavy and light cuts first, leaving their auxiliary inputs
-//! and product belts attached to the sockets chosen by the allocator.
+//! Preserve each receiver's auxiliary inputs and product sockets. Compare
+//! a heavy/light pair with a pair that fits the same service geometry.
 use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Pairing {
+    Opposite,
+    Similar,
+}
+impl Pairing {
+    fn copies(self, demand: f64, speed: f64) -> usize {
+        // Only partition the virtual row. Its primary ingredient travels
+        // by hand. The remaining belts are still cut by the real allocator.
+        let n = ((demand - EPS) / speed).ceil().clamp(1., 33.) as usize;
+        match self {
+            Self::Opposite => 2 * n,
+            Self::Similar => n,
+        }
+    }
+
+    fn next(self, sides: &mut Vec<Slice>) -> Option<Vec<Slice>> {
+        let mut pair = vec![sides.pop()?];
+        // A short receiver can share a wide set of beacons with
+        // another short one. Mixing it with a tall neighbour can
+        // reserve the full height on both sides of the supplier.
+        if !sides.is_empty() {
+            let i = match self {
+                Self::Opposite => 0,
+                Self::Similar => sides.len() - 1,
+            };
+            pair.push(sides.remove(i));
+        }
+        Some(pair)
+    }
+}
 
 struct Star<'a> {
     feed: &'a BranchSpec,
@@ -154,17 +186,12 @@ impl<'a> Star<'a> {
         p: &Planner<'_, '_>,
         steps: &[BranchSpec],
         form: Option<relay::Form>,
+        pairing: Pairing,
     ) -> Option<Graph> {
         let Planner { data, parts, .. } = *p;
         let mut projected = self.sink.clone();
         let (_, demand) = projected.item_inputs.remove(self.key);
-        // Match the half-belt scale of a high-rate cascade. Otherwise use
-        // the ordinary partition so slow arms can share small output cuts.
-        let cuts = if form.is_some() {
-            2 * ((demand - EPS) / parts.speed).ceil().clamp(1., 17.) as usize
-        } else {
-            1
-        };
+        let cuts = form.map_or(1, |_| pairing.copies(demand, parts.speed));
         let view = project::contract(steps, &[(self.feed, demand)], None, projected, cuts)?;
         let mut g = if let Some(form) = form {
             relay::apply(p, &view, form)?
@@ -176,11 +203,7 @@ impl<'a> Star<'a> {
             let mut sides = Slice::partition(&atoms, wanted / self.sink.exact_machines, 24, false)?;
             let mut units = vec![];
             let goal = sides.len().div_ceil(2);
-            while let Some(first) = sides.pop() {
-                let mut rows = vec![first];
-                if !sides.is_empty() {
-                    rows.push(sides.remove(0));
-                }
+            while let Some(rows) = pairing.next(&mut sides) {
                 let choices = [true, false].map(|arch| (arch, None)).into_iter();
                 let centered = [true, false]
                     .into_iter()
@@ -209,6 +232,7 @@ pub(super) fn apply(
     p: &Planner<'_, '_>,
     steps: &[BranchSpec],
     form: Option<relay::Form>,
+    pairing: Pairing,
 ) -> Option<Graph> {
     let mut choices = steps
         .iter()
@@ -222,5 +246,44 @@ pub(super) fn apply(
     choices
         .into_iter()
         .take(4)
-        .find_map(|c| c.build(p, steps, form))
+        .find_map(|c| c.build(p, steps, form, pairing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_preserves_the_odd_tail_and_all_allocated_sockets() {
+        let parts = [1., 2., 3., 4., 5.].map(|amount| Slice {
+            amount: amount / 15.,
+            pins: vec![Pin {
+                net: amount as usize,
+                offset: 1,
+                branch: 0,
+                face: North,
+                out: true,
+                rate: amount,
+            }],
+        });
+        for (pairing, expected) in [
+            (Pairing::Opposite, [5, 1, 4, 2, 3]),
+            (Pairing::Similar, [5, 4, 3, 2, 1]),
+        ] {
+            let mut sides = parts.to_vec();
+            let mut seen = vec![];
+            while let Some(pair) = pairing.next(&mut sides) {
+                for s in pair {
+                    let pin = s.pins[0];
+                    assert_eq!(pin.net as f64, pin.rate);
+                    assert!((s.amount * 15. - pin.rate).abs() < EPS);
+                    seen.push(pin.net);
+                }
+            }
+            assert_eq!(seen, expected);
+        }
+        assert_eq!(Pairing::Opposite.copies(30., 15.), 4);
+        assert_eq!(Pairing::Similar.copies(30., 15.), 2);
+        assert_eq!(Pairing::Similar.copies(30.01, 15.), 3);
+    }
 }
