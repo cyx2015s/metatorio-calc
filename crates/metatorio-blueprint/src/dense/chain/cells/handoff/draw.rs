@@ -281,16 +281,22 @@ pub(super) fn build(
     )
 }
 
-// One output travels under both pickups of a pair of receivers. The
-// upper and lower drops touch the two ends of that single tunnel.
-pub(super) fn bridge(
-    a: &mut Assembly,
+pub(super) struct Face {
+    pub out: i32,
+    pub top: i32,
+    pub end: i32,
+}
+
+// A single output travels under the two pickups of each receiver.
+// The upper and lower drops touch the two ends of that tunnel.
+pub(super) fn bridge_hands(
+    g: &mut GridBuilder,
     parts: &Parts<'_>,
     d: &BranchSpec,
     x: i32,
     ys: [i32; 2],
     side: &BranchSpec,
-) -> Option<(Vec<i32>, i32)> {
+) -> Option<Face> {
     if side.item_inputs.len() != 2 {
         return None;
     }
@@ -308,7 +314,6 @@ pub(super) fn bridge(
     }
     let limit = parts.hand_limit(arm, true, hands, r / 2.);
     let col = x + w;
-    let g = &mut a.grid;
     for row in [y, end] {
         g.place_rect(arm, col, row, 1, 1, Some(West), |e| {
             e.override_stack_size = limit
@@ -322,7 +327,25 @@ pub(super) fn bridge(
             }
         }
     }
-    let out = col + 1;
+    Some(Face {
+        out: col + 1,
+        top: y,
+        end,
+    })
+}
+
+pub(super) fn bridge(
+    a: &mut Assembly,
+    parts: &Parts<'_>,
+    d: &BranchSpec,
+    x: i32,
+    ys: [i32; 2],
+    side: &BranchSpec,
+) -> Option<(Vec<i32>, i32)> {
+    let spec = parts.options.effective_belt_spec();
+    let g = &mut a.grid;
+    let Face { out, top: y, end } = bridge_hands(g, parts, d, x, ys, side)?;
+    let col = out - 1;
     run(g, &spec, (out, 0), y - 1, North).ok()?;
     g.place_underground_spec(&spec, out, y, North, "output")
         .ok()?;

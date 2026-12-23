@@ -825,6 +825,7 @@ pub(super) fn reserve_ports(
     plan: &crate::FactoryPlan,
     report: &crate::LayoutReport,
     meta: &FluidPortRegistry,
+    all: bool,
     mut reserve: impl FnMut((i32, i32)),
 ) {
     use FluidPortKind::{Input, Output};
@@ -850,10 +851,11 @@ pub(super) fn reserve_ports(
             let (x, y, w, h) = crate::verify::top_left(e, size);
             for (kind, list) in [(Input, &b.fluid_inputs), (Output, &b.fluid_outputs)] {
                 for (slot, (name, _)) in list.iter().enumerate() {
-                    if let [id] = meta
-                        .recipe_ports(&e.name, &b.recipe, name, kind, slot)
-                        .as_slice()
-                    {
+                    let ports = meta.recipe_ports(&e.name, &b.recipe, name, kind, slot);
+                    if !all && ports.len() != 1 {
+                        continue;
+                    }
+                    for id in ports {
                         let (p, _) = external_pipe_tile_mirrored(
                             x,
                             y,
@@ -861,7 +863,7 @@ pub(super) fn reserve_ports(
                             h,
                             dir,
                             e.mirror.unwrap_or(false),
-                            &meta.ports_for(&e.name)[*id],
+                            &meta.ports_for(&e.name)[id],
                         );
                         reserve(p);
                     }

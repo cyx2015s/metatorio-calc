@@ -795,9 +795,9 @@ pub(super) fn search(
             let rise = if shape.power.is_some() { 7 } else { 3 };
             let key = (outside, limit > 0 && w.max(h) > limit, area);
             let effort = route::Effort {
-                rounds: 58,
                 rise,
                 distance_bias: u32::from(*strategy == Strategy::Tall),
+                ..Default::default()
             };
             let oriented = matches!(
                 (*strategy, aisle),

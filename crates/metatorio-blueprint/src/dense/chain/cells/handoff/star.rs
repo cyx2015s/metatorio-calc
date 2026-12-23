@@ -149,20 +149,25 @@ impl<'a> Star<'a> {
         field::finish(a, &loads, bounds, sources, pins, data, parts)
     }
 
-    fn build(&self, p: &Planner<'_, '_>, steps: &[BranchSpec], with_relay: bool) -> Option<Graph> {
+    fn build(
+        &self,
+        p: &Planner<'_, '_>,
+        steps: &[BranchSpec],
+        form: Option<relay::Form>,
+    ) -> Option<Graph> {
         let Planner { data, parts, .. } = *p;
         let mut projected = self.sink.clone();
         let (_, demand) = projected.item_inputs.remove(self.key);
         // Match the half-belt scale of a high-rate cascade. Otherwise use
         // the ordinary partition so slow arms can share small output cuts.
-        let cuts = if with_relay {
+        let cuts = if form.is_some() {
             2 * ((demand - EPS) / parts.speed).ceil().clamp(1., 17.) as usize
         } else {
             1
         };
         let view = project::contract(steps, &[(self.feed, demand)], None, projected, cuts)?;
-        let mut g = if with_relay {
-            relay::apply(p, &view)?
+        let mut g = if let Some(form) = form {
+            relay::apply(p, &view, form)?
         } else {
             fork::apply(p, &view).or_else(|| p.cut(&view))?
         };
@@ -200,7 +205,11 @@ impl<'a> Star<'a> {
         None
     }
 }
-pub(super) fn apply(p: &Planner<'_, '_>, steps: &[BranchSpec], with_relay: bool) -> Option<Graph> {
+pub(super) fn apply(
+    p: &Planner<'_, '_>,
+    steps: &[BranchSpec],
+    form: Option<relay::Form>,
+) -> Option<Graph> {
     let mut choices = steps
         .iter()
         .filter_map(|b| Star::parse(b, steps, p))
@@ -213,5 +222,5 @@ pub(super) fn apply(p: &Planner<'_, '_>, steps: &[BranchSpec], with_relay: bool)
     choices
         .into_iter()
         .take(4)
-        .find_map(|c| c.build(p, steps, with_relay))
+        .find_map(|c| c.build(p, steps, form))
 }

@@ -30,6 +30,7 @@ impl Spacing {
 pub(in super::super) struct Packing {
     pub phase: u32,
     pub dense: bool,
+    pub shared: bool,
 }
 
 pub(in super::super) fn interleave(
@@ -38,7 +39,11 @@ pub(in super::super) fn interleave(
     parts: &Parts<'_>,
     minimum: usize,
     bound: &std::cell::Cell<i64>,
-    Packing { phase, dense }: Packing,
+    Packing {
+        phase,
+        dense,
+        shared,
+    }: Packing,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
     let limits = &parts.options.search;
@@ -160,12 +165,12 @@ pub(in super::super) fn interleave(
         (outside, t.field.score)
     };
     for (mut batch, turn_at_source, limit) in [
-        (trials, false, if tight { 5 } else { 4 }),
-        (pockets, true, 3),
+        (trials, false, if tight && !shared { 5 } else { 4 }),
+        (pockets, true, if shared { 4 } else { 3 }),
     ] {
         batch.sort_by_key(rank);
         let mut remaining = limits.placement_trials.min(limit);
-        for Trial { field, effort } in batch {
+        for Trial { field, mut effort } in batch {
             if remaining == 0 {
                 break;
             }
@@ -173,6 +178,11 @@ pub(in super::super) fn interleave(
                 continue;
             }
             remaining -= 1;
+            if shared {
+                // Sharing two banks puts their entrances close to
+                // each other. Charge repeated contention quickly.
+                effort.history = 20;
+            }
             consider(proposal(
                 g,
                 data,
@@ -185,6 +195,7 @@ pub(in super::super) fn interleave(
                     junctions: connect::Routing {
                         perimeter: true,
                         straight: true,
+                        all_ports: shared,
                         clearance: i32::from(dense),
                         approach: if dense {
                             connect::Approach::Adjacent

@@ -48,7 +48,7 @@ pub(super) fn search(
     let heavy = base
         .as_ref()
         .is_none_or(|g| g.cells.iter().map(|c| c.pins.len()).sum::<usize>() >= refine::MANY_PINS);
-    let mut run = |mut g: Graph, extended: bool| {
+    let mut run = |mut g: Graph, extended: bool, shared: bool| {
         join(&mut g, data, parts, extended);
         if extended {
             repeat::pairs(&mut g, data, parts);
@@ -84,7 +84,11 @@ pub(super) fn search(
                 parts,
                 minimum,
                 &found,
-                refine::Packing { phase, dense },
+                refine::Packing {
+                    phase,
+                    dense,
+                    shared,
+                },
                 &mut alt,
             );
             found.get() < bound.get()
@@ -93,7 +97,12 @@ pub(super) fn search(
         // retry with the conventional service face.
         // Preserve the original layout search and its pruning bound:
         // a speculative handoff still has to pass physical verification.
-        if heavy && extended && parts.options.search.placement_trials >= 8 {
+        if shared {
+            // Keep this extra search bounded to one pass. A failure
+            // never takes the conventional bank out of the running.
+            boost::apply(&mut g, data, parts, true);
+            emit(g, true);
+        } else if heavy && extended && parts.options.search.placement_trials >= 8 {
             let mut through = g.clone();
             if boost::apply(&mut through, data, parts, true) && emit(through, true) {
                 return;
@@ -117,17 +126,24 @@ pub(super) fn search(
             emit(g, false);
         }
     };
-    let projected = star::apply(&p, steps, true)
-        .or_else(|| relay::apply(&p, steps))
-        .or_else(|| star::apply(&p, steps, false))
+    let cascade =
+        |form| star::apply(&p, steps, Some(form)).or_else(|| relay::apply(&p, steps, form));
+    let projected = cascade(relay::Form::Single)
+        .or_else(|| star::apply(&p, steps, None))
         .or_else(|| fork::apply(&p, steps));
     if let Some(graph) = projected {
-        run(graph, true);
+        run(graph, true, false);
     } else if let Some(g) = base {
         if !heavy && steps.iter().any(|b| b.beacon.is_some()) {
-            run(g.clone(), false);
+            run(g.clone(), false, false);
         }
-        run(g, true);
+        run(g, true, false);
+    }
+    if heavy
+        && parts.options.search.placement_trials >= 8
+        && let Some(graph) = cascade(relay::Form::Staggered)
+    {
+        run(graph, true, true);
     }
 }
 

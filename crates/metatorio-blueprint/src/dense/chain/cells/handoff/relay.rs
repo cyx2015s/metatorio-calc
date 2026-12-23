@@ -3,6 +3,20 @@
 //! third input and the last two ingredients remain on their original nets.
 use super::*;
 
+mod staggered;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    Single,
+    Staggered,
+}
+
+#[derive(Clone, Copy)]
+enum Bank {
+    Single { gap: i32 },
+    Shared(staggered::Inlet),
+}
+
 struct Network<'a> {
     root: [&'a BranchSpec; 2],
     feeds: [usize; 2],
@@ -58,10 +72,24 @@ impl<'a> Network<'a> {
         })
     }
 
-    fn build(&self, p: &Planner<'_, '_>, steps: &[BranchSpec]) -> Option<Graph> {
+    fn build(&self, p: &Planner<'_, '_>, steps: &[BranchSpec], form: Form) -> Option<Graph> {
         let Planner { data, parts, .. } = *p;
         let total = self.middle.item_outputs[0].1;
         let chunks = ((total - EPS) / parts.speed).ceil().max(1.) as usize;
+        if chunks > 32 {
+            return None;
+        }
+        // Two opposed rows share the inner supplier. Round to a
+        // whole number of pairs before splitting the other material
+        // cuts. Each physical contact must fit on its own face.
+        let chunks = if form == Form::Staggered {
+            chunks.next_multiple_of(2)
+        } else {
+            chunks
+        };
+        if form == Form::Staggered && chunks * 3 > self.finish.machine_count {
+            return None;
+        }
         let mut projected = self.finish.clone();
         projected
             .item_inputs
@@ -75,6 +103,13 @@ impl<'a> Network<'a> {
         let view = project::contract(steps, &supplies, Some(self.middle.index), projected, chunks)?;
         let mut g = fork::apply(p, &view).or_else(|| p.cut(&view))?;
         let atoms = Slice::extract(&mut g, self.finish)?;
+        if form == Form::Staggered {
+            let segments = Slice::partition(&atoms, 0.5 / chunks as f64, 32, true)?;
+            let groups = self.staggered(&segments, parts, data, &g.nets)?;
+            g.cells.extend(groups);
+            g.reindex(&BTreeSet::new());
+            return Some(g);
+        }
         for divisor in 1..=5 {
             let segments =
                 Slice::partition(&atoms, parts.speed / (total * f64::from(divisor)), 32, true)?;
@@ -89,7 +124,7 @@ impl<'a> Network<'a> {
                 let (l, r) = (&segments[i], &segments[segments.len() - 1 - i]);
                 let best = [1, 0]
                     .into_iter()
-                    .filter_map(|gap| self.unit([l, r], gap, parts, data, &g.nets))
+                    .filter_map(|gap| self.unit([l, r], Bank::Single { gap }, parts, data, &g.nets))
                     .min_by_key(area);
                 if let Some(c) = best {
                     bundles.push(c);
@@ -105,27 +140,42 @@ impl<'a> Network<'a> {
         }
         None
     }
-    fn unit(
+    fn unit<const N: usize>(
         &self,
-        edges: [&Slice; 2],
-        gap: i32,
+        edges: [&Slice; N],
+        bank: Bank,
         parts: &Parts<'_>,
         data: &Extracted,
         nets: &[Net],
     ) -> Option<Cell> {
-        let sum = edges[0].amount + edges[1].amount;
-        let supply = |i: usize| {
+        let supply = |i: usize, amount: f64| {
             scaled_branch(
                 self.root[i],
-                sum * self.middle.item_inputs[self.feeds[i]].1 / self.root[i].item_outputs[0].1,
+                amount * self.middle.item_inputs[self.feeds[i]].1 / self.root[i].item_outputs[0].1,
                 1,
             )
         };
-        let row = [supply(0), supply(1)];
+        let (gap, rows) = match (bank, edges.as_slice()) {
+            (Bank::Single { gap }, [a, b]) => {
+                let total = a.amount + b.amount;
+                (gap, vec![supply(0, total), supply(1, total)])
+            }
+            (Bank::Shared(_), [a, b, c, d]) => {
+                let top = a.amount + b.amount;
+                let bottom = c.amount + d.amount;
+                // One tile on either side of the centre leaves room
+                // for its fluid port. The two outside intakes face away.
+                (
+                    1,
+                    vec![supply(0, top), supply(1, top + bottom), supply(0, bottom)],
+                )
+            }
+            _ => return None,
+        };
         let bridges = edges.map(|edge| scaled_branch(self.middle, edge.amount, 1));
         let sinks = edges.map(|edge| scaled_branch(self.finish, edge.amount, 2));
-        let (p, q) = row[0].footprint;
-        let v = row[1].footprint.1;
+        let (p, q) = rows[0].footprint;
+        let v = rows[1].footprint.1;
         let (w, h) = self.middle.footprint;
         let (u, f) = self.finish.footprint;
         let x = u + w + 7;
@@ -136,17 +186,20 @@ impl<'a> Network<'a> {
         let mut loads = Vec::new();
         let mut sources = vec![];
         let mut faces = vec![];
-        let mut bottom = q + gap + v - 1;
-        for (i, b) in row.iter().enumerate() {
-            let y = if i == 0 { 0 } else { q + gap };
-            let face = if i == 0 { North } else { South };
+        let mut bottom = -1;
+        for (i, b) in rows.iter().enumerate() {
+            let y = if i == 0 { 0 } else { bottom + 1 + gap };
+            bottom = y + b.footprint.1 - 1;
+            let face = if i + 1 == rows.len() { South } else { North };
             let d = field::direction(parts, b, &[face])?;
             machine(&mut a, b, parts, x, y, d).ok()?;
             record(&mut a, b, x, y, y + b.footprint.1 - 1);
             loads.push((b, x, y));
             sources.push(b.index);
         }
-        for j in 0..2 {
+        for j in 0..N {
+            let lower = j >= 2;
+            let first = sources.len();
             let b = &bridges[j];
             let d = &sinks[j];
             let mid = &b.item_outputs[0];
@@ -161,15 +214,19 @@ impl<'a> Network<'a> {
                 return None;
             }
             let y = q - k - (h - k - l - gap) / 2;
-            let ys = [y + n - f, y + h - n];
+            let ys = match bank {
+                Bank::Single { .. } => [y + n - f, y + h - n],
+                Bank::Shared(_) if h - n <= f => [y + n - f, y + n],
+                Bank::Shared(_) => return None,
+            };
             let (item, rate) = &b.item_inputs[self.third];
             let (feed, arms) = towers::arms(parts, false, item, *rate)?;
             if arms > w || ys[0] < 2 || y < 2 {
                 return None;
             }
-            let belt = r + (w - arms) / 2;
+            let pickup = r + (w - arms) / 2;
             let outer = r + w + 1;
-            let reflect = j == 0;
+            let reflect = j % 2 == 0;
             let mx = |u: i32, size: i32| if reflect { full - u - size } else { u };
             let mut tray = empty_assembly(&data.plan);
             for (name, x, start, count) in [
@@ -184,24 +241,63 @@ impl<'a> Network<'a> {
                         .ok()?;
                 }
             }
-            for u in belt..belt + arms {
+            for u in pickup..pickup + arms {
                 tray.grid
                     .place_rect(feed, u, y - 1, 1, 1, Some(North), |_| {})
                     .ok()?;
             }
-            if arms == 1 {
-                run(&mut tray.grid, &spec, (belt, 0), y - 2, South).ok()?;
-            } else {
-                run(&mut tray.grid, &spec, (belt, 0), y - 3, South).ok()?;
-                run(&mut tray.grid, &spec, (belt, y - 2), belt + arms - 1, East).ok()?;
-            }
             let mut side = d.clone();
             side.item_inputs.retain(|(key, _)| key != &mid.0);
-            let (extra, out) = draw::bridge(&mut tray, parts, d, outer, ys, &side)?;
+            let (inlet, extra, out) = match bank {
+                Bank::Single { .. } => {
+                    if arms == 1 {
+                        run(&mut tray.grid, &spec, (pickup, 0), y - 2, South).ok()?;
+                    } else {
+                        run(&mut tray.grid, &spec, (pickup, 0), y - 3, South).ok()?;
+                        run(
+                            &mut tray.grid,
+                            &spec,
+                            (pickup, y - 2),
+                            pickup + arms - 1,
+                            East,
+                        )
+                        .ok()?;
+                    }
+                    let (extra, out) = draw::bridge(&mut tray, parts, d, outer, ys, &side)?;
+                    (pickup, extra, out)
+                }
+                Bank::Shared(intake) => {
+                    let face = draw::bridge_hands(&mut tray.grid, parts, d, outer, ys, &side)?;
+                    if lower {
+                        // All of its belts are already on the upper
+                        // tray. Mirror only the arms and machines.
+                        tray.grid.reflect_rows(bottom);
+                        (0, vec![], 0)
+                    } else {
+                        let pins = staggered::service(
+                            &mut tray.grid,
+                            &spec,
+                            face,
+                            bottom,
+                            (pickup, arms, y),
+                            intake,
+                        )?;
+                        (pins.feed, pins.ingredients, pins.out)
+                    }
+                }
+            };
             if reflect {
                 tray.grid.reflect_columns(full - 1);
             }
             a.grid.stamp(&tray.grid, 0, 0).ok()?;
+            let (y, ys) = if lower {
+                (
+                    bottom + 1 - y - h,
+                    [bottom + 1 - ys[1] - f, bottom + 1 - ys[0] - f],
+                )
+            } else {
+                (y, ys)
+            };
             let left = mx(r, w);
             machine(&mut a, b, parts, left, y, North).ok()?;
             record(&mut a, b, left, y, y + h - 1);
@@ -214,22 +310,40 @@ impl<'a> Network<'a> {
             }
             record(&mut a, d, right, ys[0], ys[1] + f - 1);
             sources.push(d.index);
-            bottom = bottom.max(ys[1] + f - 1);
+            if lower {
+                continue;
+            }
+            if let Bank::Single { .. } = bank {
+                bottom = bottom.max(ys[1] + f - 1);
+            }
             for &pin in &edges[j].pins {
                 let name = &nets[pin.net].item;
                 let (id, col) = if pin.out {
-                    (3 + 2 * j, out)
+                    (first + 1, out)
                 } else if name == item {
-                    (2 + 2 * j, belt)
+                    (first, inlet)
                 } else {
                     (
-                        3 + 2 * j,
+                        first + 1,
                         extra[side.item_inputs.iter().position(|(k, _)| k == name)?],
                     )
+                };
+                // Matching proves the other side has the same
+                // channel and demand. Use a single physical socket.
+                let rate = if let Bank::Shared(_) = bank {
+                    pin.rate
+                        + edges[j + 2]
+                            .pins
+                            .iter()
+                            .find(|p| p.net == pin.net && p.out == pin.out)?
+                            .rate
+                } else {
+                    pin.rate
                 };
                 faces.push(Pin {
                     offset: mx(col, 1),
                     branch: id,
+                    rate,
                     ..pin
                 });
             }
@@ -246,10 +360,10 @@ impl<'a> Network<'a> {
     }
 }
 
-pub(super) fn apply(p: &Planner<'_, '_>, steps: &[BranchSpec]) -> Option<Graph> {
+pub(super) fn apply(p: &Planner<'_, '_>, steps: &[BranchSpec], form: Form) -> Option<Graph> {
     steps
         .iter()
         .filter_map(|b| Network::parse(b, steps, p))
         .take(4)
-        .find_map(|c| c.build(p, steps))
+        .find_map(|c| c.build(p, steps, form))
 }

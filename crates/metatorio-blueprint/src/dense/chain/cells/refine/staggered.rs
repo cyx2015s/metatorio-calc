@@ -120,7 +120,7 @@ impl Offset {
             let effort = route::Effort {
                 rounds: 95,
                 rise: 5,
-                distance_bias: 0,
+                ..Default::default()
             };
             proposal(
                 g,

@@ -829,6 +829,7 @@ impl Trial {
             rounds: self.field.rounds,
             rise: self.field.rise,
             distance_bias: 6,
+            ..Default::default()
         };
         let mut scars = vec![];
         for _ in 0..=self.field.retries {

@@ -26,6 +26,18 @@ pub(super) struct Effort {
     pub rounds: usize,
     pub rise: u32,
     pub distance_bias: u32,
+    pub history: u32,
+}
+
+impl Default for Effort {
+    fn default() -> Self {
+        Self {
+            rounds: 58,
+            rise: 3,
+            distance_bias: 0,
+            history: 9,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -399,7 +411,12 @@ impl Board {
     fn solve(
         &mut self,
         links: &[Wire],
-        (rounds, rise): (usize, u32),
+        Effort {
+            rounds,
+            rise,
+            history,
+            ..
+        }: Effort,
         scars: &mut Vec<Point>,
         grid: &GridBuilder,
         spec: &BeltSpec,
@@ -449,7 +466,7 @@ impl Board {
                     if r.count > 1 {
                         conflict = true;
                         congested += 1;
-                        r.history += (r.count as u32 - 1) * 9;
+                        r.history += (r.count as u32 - 1) * history;
                     }
                 }
                 if conflict {
@@ -536,7 +553,7 @@ pub(super) fn run(
     // A slight distance bias breaks ties between long detours
     // differently on alternative poses. The primary search remains A*.
     b.guidance += effort.distance_bias;
-    let paths = b.solve(links, (effort.rounds, effort.rise), scars, grid, belt_spec)?;
+    let paths = b.solve(links, effort, scars, grid, belt_spec)?;
     for p in paths {
         for (i, d, kind) in p.tiles {
             let (x, y) = b.point(i);
@@ -558,8 +575,7 @@ mod tests {
     fn effort(rounds: usize) -> Effort {
         Effort {
             rounds,
-            rise: 3,
-            distance_bias: 0,
+            ..Default::default()
         }
     }
 
@@ -656,7 +672,7 @@ mod tests {
             }
             let mut b = Board::new(&grid, (6, 2), &spec, &links, &[]).unwrap();
             b.span = 0;
-            let result = b.solve(&links, (9, 3), &mut vec![], &grid, &spec);
+            let result = b.solve(&links, effort(9), &mut vec![], &grid, &spec);
             if mode == "neutral" {
                 let paths = result.unwrap();
                 assert!(b.cost.iter().all(|r| r.count <= 1));

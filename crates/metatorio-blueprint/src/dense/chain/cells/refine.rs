@@ -205,6 +205,7 @@ impl Trial {
                 rounds: if congested { 90 } else { 58 },
                 rise: if narrow { 5 } else { 3 },
                 distance_bias: u32::from(!congested),
+                ..Default::default()
             },
         }
     }

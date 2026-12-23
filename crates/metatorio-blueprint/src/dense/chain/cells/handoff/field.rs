@@ -155,7 +155,7 @@ fn install(
     // Pairs and short rows usually have one clear choice. On medium
     // groups try the other tie breaks too. On long rows bound the cost
     // of repeated set-cover passes.
-    let extra = (8..=14).contains(&machines.len());
+    let extra = (8..=16).contains(&machines.len());
     let (end, chosen) = [12, 120, -1, -2, -3, -4, -5]
         .into_iter()
         .take(if extra { 7 } else { 2 })

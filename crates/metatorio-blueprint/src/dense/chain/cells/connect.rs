@@ -29,6 +29,7 @@ pub(super) struct Routing {
     pub feedback: feedback::Scope,
     pub clearance: i32,
     pub straight: bool,
+    pub all_ports: bool,
     pub approach: Approach,
 }
 
@@ -1000,11 +1001,18 @@ pub(super) fn make(
     }
     let protected = routing.collectors || routing.approach == Approach::Adjacent;
     if protected {
-        pipes::reserve_ports(&a.grid, &a.plan, &a.report, parts.ports, |p| {
-            if space.free(p) {
-                let _ = space.mark(p);
-            }
-        });
+        pipes::reserve_ports(
+            &a.grid,
+            &a.plan,
+            &a.report,
+            parts.ports,
+            routing.all_ports,
+            |p| {
+                if space.free(p) {
+                    let _ = space.mark(p);
+                }
+            },
+        );
         if routing.approach != Approach::Open {
             // An overflow branch or perimeter transfer placed first can
             // otherwise make an adjacent machine pin impossible to enter.
