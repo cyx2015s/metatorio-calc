@@ -385,7 +385,6 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool, partition: Partitio
         },
         side_rows: false,
         routing: Routing {
-            area_limit: None,
             pipes_first: repeat,
             junctions: connect::Routing {
                 collectors: true,
@@ -395,6 +394,7 @@ fn fields(g: &Graph, closed: bool, repeat: bool, fast: bool, partition: Partitio
                 straight: closed,
                 ..Default::default()
             },
+            ..Default::default()
         },
         rounds: 45,
         rise: 3,

@@ -4,7 +4,7 @@ use super::super::tests::sample;
 use super::*;
 use crate::{FluidPortRegistry, LayoutOptions};
 
-fn ports() -> FluidPortRegistry {
+pub(super) fn ports() -> FluidPortRegistry {
     FluidPortRegistry::from_raw_dump(&serde_json::json!({
         "assembling-machine":{"press":{}},
         "inserter":{"swing":{"pickup_position":[0,-1],"insert_position":[0,1],
@@ -13,7 +13,7 @@ fn ports() -> FluidPortRegistry {
                 "energy_source":{"type":"electric"},"rotation_speed":0.035,"extension_speed":0.1}}
     }))
 }
-fn options() -> LayoutOptions {
+pub(super) fn options() -> LayoutOptions {
     LayoutOptions {
         inserter_name: "swing".into(),
         long_inserter_name: "long-swing".into(),

@@ -65,13 +65,12 @@ pub(in super::super) fn interleave(
         };
         strip.room = (strip.room - 1).max(4);
     }
+    let reach = parts.options.supply_distance().floor().max(1.) as usize;
     let spacing = Spacing {
         clearance: if tight { 1 } else { pole },
         tight,
         distribute: dense,
-        pockets: column
-            .as_ref()
-            .map(|_| parts.options.supply_distance().floor().max(1.) as usize),
+        pockets: column.as_ref().map(|_| reach),
     };
     let objective = Objective {
         contour: Some(spacing),
@@ -85,6 +84,7 @@ pub(in super::super) fn interleave(
         power: (gap < pole).then_some((pole, span)),
     };
     let mut trials = Vec::new();
+    let mut pockets = Vec::new();
     if let Some(strip) = column {
         let body = Objective {
             contour: Some(spacing),
@@ -120,59 +120,85 @@ pub(in super::super) fn interleave(
             (0, 8, border, pole),
             (short, 8, border, pole),
         ];
-        for rows in pairs(g) {
-            for (gap, aisle, edge, back) in shapes {
-                let s = shape(rows, gap, aisle, edge);
-                let back = if tight { 1 } else { back };
-                for offset in 0..2 {
-                    if let Some(p) =
-                        packing::refine(&objective, s, seed.wrapping_add(offset), back, steps)
-                    {
-                        trials.push(Trial::new(p, true, false));
+        let sample = |objective: &Objective<'_>, trials: &mut Vec<Trial>| {
+            for rows in pairs(g) {
+                for (gap, aisle, edge, back) in shapes {
+                    let s = shape(rows, gap, aisle, edge);
+                    let back = if tight { 1 } else { back };
+                    for offset in 0..2 {
+                        if let Some(p) =
+                            packing::refine(objective, s, seed.wrapping_add(offset), back, steps)
+                        {
+                            trials.push(Trial::new(p, true, false));
+                        }
                     }
                 }
             }
+        };
+        sample(&objective, &mut trials);
+        // Reserve some attempts for an internal power network. Its
+        // tighter footprints may win on paper but fail the pole search.
+        let inner = Spacing {
+            pockets: Some(reach),
+            ..spacing
+        };
+        if tight
+            && limits.placement_trials >= 8
+            && g.cells.iter().any(|c| inner.try_internal_pole(c))
+        {
+            let compact = Objective {
+                contour: Some(inner),
+                ..objective
+            };
+            sample(&compact, &mut pockets);
         }
     }
-    trials.sort_by_key(|t| {
+    let rank = |t: &Trial| {
         let (w, h) = t.field.size;
         let outside = limits.max_width.is_some_and(|v| w > v as i32)
             || limits.max_height.is_some_and(|v| h > v as i32);
         (outside, t.field.score)
-    });
-    let mut remaining = limits.placement_trials.min(if tight { 5 } else { 4 });
-    for Trial { field, effort } in trials {
-        if remaining == 0 {
-            break;
-        }
-        if g.occupied_area(&field.poses, None) > bound.get() {
-            continue;
-        }
-        remaining -= 1;
-        consider(proposal(
-            g,
-            data,
-            parts,
-            minimum,
-            field.poses,
-            field.size,
-            effort,
-            Routing {
-                junctions: connect::Routing {
-                    perimeter: true,
-                    straight: true,
-                    clearance: i32::from(dense),
-                    approach: if dense {
-                        connect::Approach::Adjacent
-                    } else {
-                        connect::Approach::Open
+    };
+    for (mut batch, turn_at_source, limit) in [
+        (trials, false, if tight { 5 } else { 4 }),
+        (pockets, true, 3),
+    ] {
+        batch.sort_by_key(rank);
+        let mut remaining = limits.placement_trials.min(limit);
+        for Trial { field, effort } in batch {
+            if remaining == 0 {
+                break;
+            }
+            if g.occupied_area(&field.poses, None) > bound.get() {
+                continue;
+            }
+            remaining -= 1;
+            consider(proposal(
+                g,
+                data,
+                parts,
+                minimum,
+                field.poses,
+                field.size,
+                effort,
+                Routing {
+                    junctions: connect::Routing {
+                        perimeter: true,
+                        straight: true,
+                        clearance: i32::from(dense),
+                        approach: if dense {
+                            connect::Approach::Adjacent
+                        } else {
+                            connect::Approach::Open
+                        },
+                        ..Default::default()
                     },
+                    turn_at_source,
+                    area_limit: Some(bound.get()),
                     ..Default::default()
                 },
-                area_limit: Some(bound.get()),
-                ..Default::default()
-            },
-            &mut vec![],
-        ));
+                &mut vec![],
+            ));
+        }
     }
 }

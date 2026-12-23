@@ -1,9 +1,10 @@
 //! Expand graph junctions only after cells have positions. A split at
 //! an actual pickup is preferred over an independent junction. A paired
-//! outlet needs two opposed side loads only at the outside edge.
+//! outlet can be joined locally or at the outside edge.
 use super::*;
 
 pub(super) mod blend;
+mod exports;
 mod parallel;
 
 /// Keep junctions away from the first bend of a pin. A short inline
@@ -196,7 +197,8 @@ fn perimeter(
     dst: &mut [Vec<(End, usize)>],
     links: &mut Links,
     parts: &Parts<'_>,
-) -> Result<()> {
+) -> Result<BTreeSet<usize>> {
+    let folded = exports::fold(g, a, s, space, src, parts.speed)?;
     let (width, height) = space.shape;
     let edge = |space: &Space, c: Point, r: i32, secondary: Option<Point>| {
         let mut best = None;
@@ -264,18 +266,27 @@ fn perimeter(
         if n.pair.is_some_and(|j| j < k) {
             continue;
         }
+        if folded.contains(&k) {
+            continue;
+        }
+        let pair = n.pair.filter(|j| !folded.contains(j));
+        if let Some(j) = n.pair
+            && pair.is_none()
+        {
+            amount += g.nets[j].exports.ok_or("缺少另一侧产物")?;
+        }
         let c = center(&src[k]);
         let (_, p, d, normal) = edge(
             space,
             c,
-            i32::from(n.pair.is_some()),
-            n.pair.map(|j| center(&src[j])),
+            i32::from(pair.is_some()),
+            pair.map(|j| center(&src[j])),
         )?;
         let joint = advance(p, d, -1);
         space.mark(p)?;
         space.mark(joint)?;
         belt(&mut a.grid, s, p.0, p.1, d)?;
-        if let Some(j) = n.pair {
+        if let Some(j) = pair {
             let c2 = center(&src[j]);
             let mut ns = [k, j];
             let pa = advance(joint, normal, -1);
@@ -297,7 +308,7 @@ fn perimeter(
         }
         a.connector(&n.item, amount, true, p, d);
     }
-    Ok(())
+    Ok(folded)
 }
 
 fn terminals(
@@ -1005,11 +1016,12 @@ pub(super) fn make(
             }
         }
     }
-    if routing.collectors || routing.perimeter {
-        perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?;
+    let folded = if routing.collectors || routing.perimeter {
+        perimeter(g, a, s, &mut space, &mut src, &mut dst, links, parts)?
     } else {
         terminals(g, a, s, &mut space, &mut src, &mut dst)?;
-    }
+        BTreeSet::new()
+    };
     if protected {
         // Include perimeter sources introduced by this step.
         for &p in src.iter().flatten() {
@@ -1037,7 +1049,12 @@ pub(super) fn make(
             .ok_or("回流缺少供给端")?;
         src[i].remove(position);
     }
-    let mut order: Vec<_> = g.nets.iter().enumerate().collect();
+    let mut order: Vec<_> = g
+        .nets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !folded.contains(i))
+        .collect();
     order.sort_by(|(_, a), (_, b)| {
         a.first_pick
             .unwrap_or(f64::INFINITY)

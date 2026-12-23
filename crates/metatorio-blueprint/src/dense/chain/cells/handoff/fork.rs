@@ -4,6 +4,8 @@
 //! smaller residual bank with the same physical loadout.
 use super::*;
 
+mod corner;
+
 struct Fork<'a> {
     supplies: [&'a BranchSpec; 2],
     sink: &'a BranchSpec,
@@ -19,7 +21,7 @@ impl<'a> Fork<'a> {
         }
         let u = p.supply(steps, a, *rate)?;
         let v = p.supply(steps, b, *load)?;
-        if u.index == v.index || u.footprint.0 != v.footprint.0 {
+        if u.index == v.index {
             return None;
         }
         Some(Self {
@@ -27,20 +29,28 @@ impl<'a> Fork<'a> {
             sink,
         })
     }
+    fn feeds(&self, pins: &[Pin]) -> [BranchSpec; 2] {
+        let b = self.sink;
+        let share = pins.iter().map(|p| p.rate).sum::<f64>() / b.item_outputs[0].1;
+        [0, 1].map(|i| {
+            let source = self.supplies[i];
+            scaled_branch(
+                source,
+                share * b.item_inputs[i].1 / source.item_outputs[0].1,
+                1,
+            )
+        })
+    }
+
     fn cluster(&self, parts: &Parts<'_>, data: &Extracted, pins: &[Pin], gap: i32) -> Option<Cell> {
+        if self.supplies[0].footprint.0 != self.supplies[1].footprint.0 {
+            return None;
+        }
         let mut a = empty_assembly(&data.plan);
         let b = self.sink;
         let (w, h) = b.footprint;
         let total = b.item_outputs[0].1;
-        let gross = pins.iter().map(|p| p.rate).sum::<f64>();
-        let feed = |i: usize| {
-            scaled_branch(
-                self.supplies[i],
-                gross / total * b.item_inputs[i].1 / self.supplies[i].item_outputs[0].1,
-                1,
-            )
-        };
-        let rows = [feed(0), feed(1)];
+        let rows = self.feeds(pins);
         let mut sources = Vec::new();
         let mut loads = Vec::new();
         let x = w + 3;
@@ -188,6 +198,7 @@ impl<'a> Fork<'a> {
                     .into_iter()
                     .filter_map(|gap| self.cluster(parts, data, ps, gap))
                     .min_by_key(area)
+                    .or_else(|| self.corner(parts, data, ps))
             };
             if rest.len() >= 3
                 && let Some(b) = make(&[l, rest[rest.len() - 1], rest[1], rest[0]])

@@ -851,6 +851,7 @@ pub(super) fn search(
 struct Routing {
     junctions: connect::Routing,
     pipes_first: bool,
+    turn_at_source: bool,
     area_limit: Option<i64>,
 }
 
@@ -941,7 +942,20 @@ fn proposal(
     let mut bp = crate::Blueprint::new("", None, vec![]);
     bp.entities = a.grid.entities.clone();
     let mut blocked = super::super::power::approaches(&a.report);
-    blocked.extend(masks.iter().map(|&(x, y)| (x, y, 1, 1)));
+    if routing.turn_at_source {
+        // The route is allowed to turn immediately on a source. In a
+        // dense bank that leaves a potential pole site one tile ahead.
+        // A receiver still needs its incoming side clear.
+        for wire in &wires {
+            let (dx, dy) = wire.to.dir.delta();
+            let (x, y) = wire.to.p;
+            for (u, v) in [wire.from.p, wire.to.p, (x - dx, y - dy)] {
+                blocked.push((u, v, 1, 1));
+            }
+        }
+    } else {
+        blocked.extend(masks.iter().map(|&(x, y)| (x, y, 1, 1)));
+    }
     let count = super::super::power::power(
         &mut bp,
         parts.options,
