@@ -204,7 +204,10 @@ pub(in super::super) fn interleave(
                         },
                         ..Default::default()
                     },
-                    turn_at_source,
+                    // Aggregated deliveries have fewer outbound
+                    // approaches. Preserve the adjacent tile for a
+                    // pole even with the ordinary row separation.
+                    turn_at_source: turn_at_source || shared,
                     area_limit: Some(bound.get()),
                     ..Default::default()
                 },

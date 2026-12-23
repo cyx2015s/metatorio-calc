@@ -1,6 +1,6 @@
-//! Two independent feeders flank a pair of intermediate machines.
-//! Each intermediate delivers directly to two finishing machines. Its
-//! third input and the last two ingredients remain on their original nets.
+//! Two independent feeders serve the same intermediate machine from
+//! one side. It delivers directly to one or two receivers on the other.
+//! All remaining ingredients stay on their original nets.
 use super::*;
 
 mod staggered;
@@ -13,8 +13,13 @@ pub(super) enum Form {
 
 #[derive(Clone, Copy)]
 enum Bank {
-    Single { gap: i32 },
-    Shared(staggered::Inlet),
+    Single {
+        gap: i32,
+    },
+    Shared {
+        inlet: staggered::Inlet,
+        single: bool,
+    },
 }
 
 struct Network<'a> {
@@ -79,17 +84,11 @@ impl<'a> Network<'a> {
         if chunks > 32 {
             return None;
         }
-        // Two opposed rows share the inner supplier. Round to a
-        // whole number of pairs before splitting the other material
-        // cuts. Each physical contact must fit on its own face.
         let chunks = if form == Form::Staggered {
-            chunks.next_multiple_of(2)
+            self.shared_cuts(chunks, parts)?
         } else {
             chunks
         };
-        if form == Form::Staggered && chunks * 3 > self.finish.machine_count {
-            return None;
-        }
         let mut projected = self.finish.clone();
         projected
             .item_inputs
@@ -160,7 +159,7 @@ impl<'a> Network<'a> {
                 let total = a.amount + b.amount;
                 (gap, vec![supply(0, total), supply(1, total)])
             }
-            (Bank::Shared(_), [a, b, c, d]) => {
+            (Bank::Shared { .. }, [a, b, c, d]) => {
                 let top = a.amount + b.amount;
                 let bottom = c.amount + d.amount;
                 // One tile on either side of the centre leaves room
@@ -173,7 +172,9 @@ impl<'a> Network<'a> {
             _ => return None,
         };
         let bridges = edges.map(|edge| scaled_branch(self.middle, edge.amount, 1));
-        let sinks = edges.map(|edge| scaled_branch(self.finish, edge.amount, 2));
+        let single = matches!(bank, Bank::Shared { single: true, .. });
+        let receivers = if single { 1 } else { 2 };
+        let sinks = edges.map(|edge| scaled_branch(self.finish, edge.amount, receivers));
         let (p, q) = rows[0].footprint;
         let v = rows[1].footprint.1;
         let (w, h) = self.middle.footprint;
@@ -209,15 +210,16 @@ impl<'a> Network<'a> {
             };
             let (a0, k) = share(0)?;
             let (a1, l) = share(1)?;
-            let (cross, n) = overlap::hands(parts, &mid.0, mid.1 / 2.)?;
-            if k + l + gap > h || k > q || l > v || 2 * n > h || n > f {
+            let (cross, n) = overlap::hands(parts, &mid.0, mid.1 / receivers as f64)?;
+            if k > q || l > v || k > h - gap - l || n > h / receivers as i32 || n > f {
                 return None;
             }
             let y = q - k - (h - k - l - gap) / 2;
             let ys = match bank {
                 Bank::Single { .. } => [y + n - f, y + h - n],
-                Bank::Shared(_) if h - n <= f => [y + n - f, y + n],
-                Bank::Shared(_) => return None,
+                Bank::Shared { single: true, .. } => [y, y],
+                Bank::Shared { .. } if h - n <= f => [y + n - f, y + n],
+                Bank::Shared { .. } => return None,
             };
             let (item, rate) = &b.item_inputs[self.third];
             let (feed, arms) = towers::arms(parts, false, item, *rate)?;
@@ -233,7 +235,7 @@ impl<'a> Network<'a> {
                 (a0, r - 1, q - k, k),
                 (a1, r - 1, q + gap, l),
                 (cross, outer - 1, y, n),
-                (cross, outer - 1, y + h - n, n),
+                (cross, outer - 1, y + h - n, if single { 0 } else { n }),
             ] {
                 for ty in start..start + count {
                     tray.grid
@@ -266,7 +268,7 @@ impl<'a> Network<'a> {
                     let (extra, out) = draw::bridge(&mut tray, parts, d, outer, ys, &side)?;
                     (pickup, extra, out)
                 }
-                Bank::Shared(intake) => {
+                Bank::Shared { inlet, .. } => {
                     let face = draw::bridge_hands(&mut tray.grid, parts, d, outer, ys, &side)?;
                     if lower {
                         // All of its belts are already on the upper
@@ -280,7 +282,7 @@ impl<'a> Network<'a> {
                             face,
                             bottom,
                             (pickup, arms, y),
-                            intake,
+                            inlet,
                         )?;
                         (pins.feed, pins.ingredients, pins.out)
                     }
@@ -304,7 +306,7 @@ impl<'a> Network<'a> {
             loads.push((b, left, y));
             sources.push(b.index);
             let right = mx(outer, u);
-            for t in ys {
+            for &t in &ys[..receivers] {
                 machine(&mut a, d, parts, right, t, North).ok()?;
                 loads.push((d, right, t));
             }
@@ -330,7 +332,7 @@ impl<'a> Network<'a> {
                 };
                 // Matching proves the other side has the same
                 // channel and demand. Use a single physical socket.
-                let rate = if let Bank::Shared(_) = bank {
+                let rate = if let Bank::Shared { .. } = bank {
                     pin.rate
                         + edges[j + 2]
                             .pins

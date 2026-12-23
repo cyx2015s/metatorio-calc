@@ -303,24 +303,31 @@ pub(super) fn bridge_hands(
     let spec = parts.options.effective_belt_spec();
     let [y, z] = ys;
     let (w, h) = d.footprint;
-    let end = z + h - 1;
+    // The first and last discharge coincide for one receiver.
+    let count = d.machine_count;
+    let end = match count {
+        1 if y == z => y,
+        2 if z >= y + h => z + h - 1,
+        _ => return None,
+    };
     if h < 3 || end - y - 1 > spec.max_underground_gap || y < 2 {
         return None;
     }
     let (k, r) = &d.item_outputs[0];
-    let (arm, hands) = towers::arms(parts, true, k, r / 2.)?;
+    let per = r / count as f64;
+    let (arm, hands) = towers::arms(parts, true, k, per)?;
     if hands > 1 {
         return None;
     }
-    let limit = parts.hand_limit(arm, true, hands, r / 2.);
+    let limit = parts.hand_limit(arm, true, hands, per);
     let col = x + w;
-    for row in [y, end] {
+    for &row in &[y, end][..count] {
         g.place_rect(arm, col, row, 1, 1, Some(West), |e| {
             e.override_stack_size = limit
         })
         .ok()?;
     }
-    for row in [y + 1, z] {
+    for &row in &[y + 1, z][..count] {
         for i in 0..2 {
             if towers::intake(g, parts, side, i, (col, row + i as i32), East).ok()? != 1 {
                 return None;
@@ -344,17 +351,28 @@ pub(super) fn bridge(
 ) -> Option<(Vec<i32>, i32)> {
     let spec = parts.options.effective_belt_spec();
     let g = &mut a.grid;
-    let Face { out, top: y, end } = bridge_hands(g, parts, d, x, ys, side)?;
+    let face = bridge_hands(g, parts, d, x, ys, side)?;
+    tunnel(g, &spec, face)
+}
+
+pub(super) fn tunnel(
+    g: &mut GridBuilder,
+    spec: &BeltSpec,
+    Face { out, top: y, end }: Face,
+) -> Option<(Vec<i32>, i32)> {
+    if !(2..=spec.max_underground_gap + 1).contains(&(end - y)) {
+        return None;
+    }
     let col = out - 1;
-    run(g, &spec, (out, 0), y - 1, North).ok()?;
-    g.place_underground_spec(&spec, out, y, North, "output")
+    run(g, spec, (out, 0), y - 1, North).ok()?;
+    g.place_underground_spec(spec, out, y, North, "output")
         .ok()?;
-    g.place_underground_spec(&spec, out, end, North, "input")
+    g.place_underground_spec(spec, out, end, North, "input")
         .ok()?;
-    run(g, &spec, (out, y + 1), end - 1, South).ok()?;
-    draw::pair(g, &spec, col + 3).ok()?;
-    belt(g, &spec, col + 3, 2, West).ok()?;
-    run(g, &spec, (col + 2, 2), y, South).ok()?;
-    belt(g, &spec, col + 2, y + 1, West).ok()?;
+    run(g, spec, (out, y + 1), end - 1, South).ok()?;
+    draw::pair(g, spec, col + 3).ok()?;
+    belt(g, spec, col + 3, 2, West).ok()?;
+    run(g, spec, (col + 2, 2), y, South).ok()?;
+    belt(g, spec, col + 2, y + 1, West).ok()?;
     Some((vec![col + 2, col + 4], out))
 }

@@ -26,6 +26,31 @@ fn matches(a: &Slice, b: &Slice, lane: f64) -> bool {
 }
 
 impl Network<'_> {
+    // A belt-sized cut can still require more hands than a machine
+    // edge admits. Check the common edge before contracting the graph.
+    // There are two intermediate machines per cut and two cuts per cell.
+    pub(super) fn shared_cuts(&self, minimum: usize, parts: &Parts<'_>) -> Option<usize> {
+        let (_, h) = self.middle.footprint;
+        let limit = (self.finish.machine_count / 2).min(16);
+        for cuts in (minimum.next_multiple_of(2)..=limit).step_by(2) {
+            let per = (2 * cuts) as f64;
+            let need = |(key, rate): &(String, f64)| {
+                overlap::hands(parts, key, rate / per).map(|(_, n)| n)
+            };
+            let a = need(&self.middle.item_inputs[self.feeds[0]])?;
+            let b = need(&self.middle.item_inputs[self.feeds[1]])?;
+            // One tile lets the centre supplier connect to its pipe.
+            if a <= self.root[0].footprint.1
+                && b <= self.root[1].footprint.1
+                && a < h - b
+                && need(&self.middle.item_outputs[0])? <= h
+            {
+                return Some(cuts);
+            }
+        }
+        None
+    }
+
     pub(super) fn staggered(
         &self,
         segments: &[Slice],
@@ -35,10 +60,14 @@ impl Network<'_> {
     ) -> Option<Vec<Cell>> {
         if segments.is_empty()
             || !segments.len().is_multiple_of(4)
-            || segments.len() / 2 * 3 > self.finish.machine_count
+            || segments.len() > self.finish.machine_count
         {
             return None;
         }
+        // More cuts leave less work per receiver. Only use a second
+        // machine when doing so is closer to the solved fleet size.
+        // Beacon coverage certifies the actual draw of either variant.
+        let single = segments.len() / 2 * 3 > self.finish.machine_count;
         // Pair like sockets first. The partners need not have been
         // next to each other in the LP or the belt partition.
         let mut todo = segments.iter().collect::<Vec<_>>();
@@ -65,7 +94,13 @@ impl Network<'_> {
                     [Inlet::Near, Inlet::Far]
                         .into_iter()
                         .filter_map(move |inlet| {
-                            net.unit([a, b, c, d], Bank::Shared(inlet), parts, data, nets)
+                            net.unit(
+                                [a, b, c, d],
+                                Bank::Shared { inlet, single },
+                                parts,
+                                data,
+                                nets,
+                            )
                         })
                 })
                 .min_by_key(area)?;
@@ -96,12 +131,16 @@ pub(super) fn service(
     // Both feed tunnels must end on the approach to their own
     // receiver. The two discharge tunnels must not overlap.
     let reaches = |a, b| (2..=s.max_underground_gap + 1).contains(&(b - a));
+    let discharge_fits = if end == top {
+        reaches(top, bottom - top)
+    } else {
+        reaches(top, end) && reaches(top + 1, bottom - top - 1)
+    };
     if row < 4
         || top < 2
         || hands < 1
         || 2 * end >= bottom
-        || !reaches(top, end)
-        || !reaches(top + 1, bottom - top - 1)
+        || !discharge_fits
         || !reaches(row - 2, bottom - row + 1)
     {
         return None;
@@ -123,6 +162,26 @@ pub(super) fn service(
     g.place_underground_spec(s, far, bottom - row + 1, South, "output")
         .ok()?;
     run(g, s, (pickup, bottom - row + 2), far, West).ok()?;
+
+    // A single receiver on each half can use opposite ends of
+    // one tunnel. Their two auxiliary ingredients run on the surface
+    // between the drops without a second splitter.
+    if top == end {
+        let (ingredients, out) = draw::tunnel(
+            g,
+            s,
+            draw::Face {
+                out,
+                top,
+                end: bottom - top,
+            },
+        )?;
+        return Some(Pins {
+            feed,
+            ingredients,
+            out,
+        });
+    }
 
     // A receiver can drop onto either end of a discharge tunnel.
     // In the surface gap between them run the auxiliary input belt.
@@ -162,6 +221,103 @@ pub(super) fn service(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_feeders_share_the_same_edge_budget() {
+        use super::super::super::super::tests::sample;
+        use super::super::super::tests::{options, ports};
+
+        let ports = ports();
+        let options = options();
+        let parts = Parts {
+            ports: &ports,
+            options: &options,
+            speed: 30.,
+        };
+        let (_, data) = sample(3);
+        let mut middle = data.plan.branches[0].clone();
+        let mut finish = data.plan.branches[1].clone();
+        let mut source = middle.clone();
+        source.footprint = (5, 4);
+        middle.footprint = (3, 3);
+        let rate = ports.direct_arm_rate(
+            &options.inserter_name,
+            options.tech_bonuses,
+            ports.hand_limit_for_item("flake", None),
+        ) * towers::ARM_DUTY;
+        assert!(rate > 0.);
+        middle.item_inputs = vec![("flake".into(), rate * 9.), ("dust".into(), rate * 4.)];
+        middle.item_outputs = vec![("sheet".into(), rate * 10.)];
+        finish.machine_count = 12;
+        let net = Network {
+            root: [&source, &source],
+            feeds: [0, 1],
+            third: 2,
+            middle: &middle,
+            finish: &finish,
+        };
+        // Four cuts would require two hands plus one hand and the
+        // fluid gap. Six cuts fit on a three-tile face.
+        assert_eq!(net.shared_cuts(3, &parts), Some(6));
+        assert_eq!(net.shared_cuts(7, &parts), None);
+        middle.footprint.1 = 4;
+        let net = Network {
+            root: [&source, &source],
+            feeds: [0, 1],
+            third: 2,
+            middle: &middle,
+            finish: &finish,
+        };
+        assert_eq!(net.shared_cuts(3, &parts), Some(4));
+    }
+
+    #[test]
+    fn two_single_receivers_share_the_surface_between_output_mouths() {
+        let mut spec = BeltSpec::from_tier(crate::BeltTier::Turbo);
+        for (bottom, row, top) in [(16, 4, 4), (18, 5, 3)] {
+            let out = 10;
+            let mut g = GridBuilder::new();
+            spec.max_underground_gap = 12;
+            let pins = service(
+                &mut g,
+                &spec,
+                draw::Face { out, top, end: top },
+                bottom,
+                (2, 1, row),
+                Inlet::Far,
+            )
+            .unwrap();
+            assert_eq!(pins.feed, 3);
+            assert_eq!(pins.ingredients, [out + 1, out + 3]);
+            assert_eq!(
+                g.entities
+                    .iter()
+                    .filter(|e| e.name == spec.splitter_name)
+                    .count(),
+                1
+            );
+            for y in top + 1..bottom - top {
+                let e = g.entity_at(out, y).unwrap();
+                assert_eq!(e.name, spec.belt_name);
+                assert_eq!(e.direction, Some(South as u8));
+            }
+            for (y, kind) in [(top, "output"), (bottom - top, "input")] {
+                let e = g.entity_at(out, y).unwrap();
+                assert_eq!(e.direction, Some(North as u8));
+                assert_eq!(e.io_type.as_deref(), Some(kind));
+            }
+            route::run(
+                &mut g,
+                &spec,
+                (18, bottom + 1),
+                &[],
+                Default::default(),
+                route::Effort::default(),
+                &mut vec![],
+            )
+            .unwrap();
+        }
+    }
 
     #[test]
     fn a_pair_must_match_every_channel_including_the_product() {
