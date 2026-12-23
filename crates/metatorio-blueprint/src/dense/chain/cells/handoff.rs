@@ -146,8 +146,10 @@ pub(super) fn search(
         if let Some(graph) = cascade(form) {
             run(graph, true, true);
         }
-        if let Some(graph) = star::apply(&p, steps, Some(form), star::Pairing::Similar) {
-            run(graph, true, true);
+        for pairing in [star::Pairing::Similar, star::Pairing::Redistribute] {
+            if let Some(graph) = star::apply(&p, steps, Some(form), pairing) {
+                run(graph, true, true);
+            }
         }
     }
 }

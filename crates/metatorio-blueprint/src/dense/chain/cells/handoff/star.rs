@@ -3,10 +3,13 @@
 //! a heavy/light pair with a pair that fits the same service geometry.
 use super::*;
 
+mod allocation;
+
 #[derive(Clone, Copy)]
 pub(super) enum Pairing {
     Opposite,
     Similar,
+    Redistribute,
 }
 impl Pairing {
     fn copies(self, demand: f64, speed: f64) -> usize {
@@ -15,7 +18,7 @@ impl Pairing {
         let n = ((demand - EPS) / speed).ceil().clamp(1., 33.) as usize;
         match self {
             Self::Opposite => 2 * n,
-            Self::Similar => n,
+            Self::Similar | Self::Redistribute => n,
         }
     }
 
@@ -27,7 +30,7 @@ impl Pairing {
         if !sides.is_empty() {
             let i = match self {
                 Self::Opposite => 0,
-                Self::Similar => sides.len() - 1,
+                Self::Similar | Self::Redistribute => sides.len() - 1,
             };
             pair.push(sides.remove(i));
         }
@@ -199,33 +202,42 @@ impl<'a> Star<'a> {
             fork::apply(p, &view).or_else(|| p.cut(&view))?
         };
         let atoms = Slice::extract(&mut g, self.sink)?;
-        for wanted in [4., 3., 2.5, 2., 1.75, 1.5] {
-            let mut sides = Slice::partition(&atoms, wanted / self.sink.exact_machines, 24, false)?;
+        let build = |mut sides: Vec<Slice>| {
             let mut units = vec![];
-            let goal = sides.len().div_ceil(2);
             while let Some(rows) = pairing.next(&mut sides) {
                 let choices = [true, false].map(|arch| (arch, None)).into_iter();
                 let centered = [true, false]
                     .into_iter()
                     .flat_map(|arch| [0, -1, 1].map(|shift| (arch, Some(shift))));
-                let Some(cell) = choices
+                let cell = choices
                     .chain(centered.filter(|_| rows.len() == 2))
                     .filter_map(|(arch, single)| {
                         self.piece(data, parts, &rows, &g.nets, arch, single)
                     })
-                    .min_by_key(area)
-                else {
-                    break;
-                };
+                    .min_by_key(area)?;
                 units.push(cell);
             }
-            if units.len() == goal {
-                g.cells.extend(units);
-                g.reindex(&BTreeSet::new());
-                return Some(g);
-            }
-        }
-        None
+            Some(units)
+        };
+        let exact = self.sink.exact_machines;
+        let units = match pairing {
+            Pairing::Redistribute => allocation::Cuts::new(&atoms)?
+                .candidates(exact)
+                .into_iter()
+                .filter(|s| {
+                    s.iter()
+                        .flat_map(|s| &s.pins)
+                        .all(|p| p.rate <= parts.speed * 0.5 + EPS)
+                })
+                .filter_map(build)
+                .min_by_key(|units| units.iter().map(area).sum::<i32>())?,
+            _ => [4., 3., 2.5, 2., 1.75, 1.5]
+                .into_iter()
+                .find_map(|wanted| build(Slice::partition(&atoms, wanted / exact, 24, false)?))?,
+        };
+        g.cells.extend(units);
+        g.reindex(&BTreeSet::new());
+        Some(g)
     }
 }
 pub(super) fn apply(
@@ -269,6 +281,7 @@ mod tests {
         for (pairing, expected) in [
             (Pairing::Opposite, [5, 1, 4, 2, 3]),
             (Pairing::Similar, [5, 4, 3, 2, 1]),
+            (Pairing::Redistribute, [5, 4, 3, 2, 1]),
         ] {
             let mut sides = parts.to_vec();
             let mut seen = vec![];
