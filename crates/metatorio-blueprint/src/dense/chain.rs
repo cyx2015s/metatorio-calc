@@ -2034,9 +2034,7 @@ fn finish(
     }
     let mut c = a.complete(minimum, parts.options, width, height)?;
     c.blueprint.wires.extend(links.wires);
-    for q in &c.layout.bank_quotas {
-        q.wire(&mut c.blueprint);
-    }
+    crate::layout::quota::BankQuota::wire_all(&c.layout.bank_quotas, &mut c.blueprint);
     c.layout.total_wires = c.blueprint.wires.len();
     crate::layout::fluid_control::attach(
         &mut c.blueprint,

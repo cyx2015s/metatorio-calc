@@ -155,6 +155,79 @@ fn four_edges_transform_the_inward_and_outward_normal_with_the_socket() {
 }
 
 #[test]
+fn distinct_bank_signals_share_logic_but_never_share_credit() {
+    use crate::Blueprint;
+    use crate::layout::quota::{self, BankQuota, Contacts, ForkPaths};
+    let options = LayoutOptions {
+        pace_recovery: true,
+        ..Default::default()
+    };
+    let belt = options.effective_belt_spec();
+    let mut ports = FluidPortRegistry::from_raw_dump(&serde_json::json!({}));
+    ports.pulse_counter = true;
+    ports.clock_lane_rates.insert(belt.belt_name.clone(), 15.);
+    let mut a = empty_assembly(&FactoryPlan::default());
+    let mut contacts = Contacts {
+        share_counters: true,
+        ..Default::default()
+    };
+    for (i, (x, item, amount)) in [(8, "wire", 0.6), (12, "wheel", 0.9), (16, "wire", 0.3)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut row = branch(i, 3);
+        row.item_outputs = vec![(item.into(), amount)];
+        record(&mut a, &row, x - 4, 10, 15);
+        contacts.outlets.insert(i, Some(x));
+        a.grid.place_belt_spec(&belt, x, 10, North).unwrap();
+    }
+    quota::place_banks(
+        &contacts,
+        &mut a.grid,
+        &mut a.report,
+        &a.plan,
+        &options,
+        &ports,
+        (26, 25),
+    );
+    let banks = &a.report.bank_quotas;
+    assert_eq!(banks.len(), 3);
+    assert_eq!(banks[0].counter.multiply, banks[1].counter.multiply);
+    assert_ne!(banks[0].counter.multiply, banks[2].counter.multiply);
+    let mut bp = Blueprint::new("shared", None, vec![]);
+    bp.entities = a.grid.entities;
+    BankQuota::wire_all(banks, &mut bp);
+    assert_eq!(bp.wires.len(), 12);
+    let ids = bp
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.entity_number, i))
+        .collect();
+    let tiles = [(8, 10), (12, 10), (16, 10)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| (p, i))
+        .collect();
+    let paths = ForkPaths::new(&bp.entities, |_| None);
+    let valid = |bp: &Blueprint, plan: &FactoryPlan| {
+        banks
+            .iter()
+            .all(|q| q.verify(bp, &ids, plan, &a.report, &options, &paths, &tiles, None))
+    };
+    assert!(valid(&bp, &a.plan));
+    let mut changed = a.plan.clone();
+    changed.branches[1].item_outputs[0].1 *= 0.5;
+    assert!(!valid(&bp, &changed));
+    let mut broken = bp.clone();
+    broken.wires.remove(6);
+    assert!(!valid(&broken, &a.plan));
+    let mut crossed = bp.clone();
+    crossed.wires.push([1, 2, 3, 2]);
+    assert!(!valid(&crossed, &a.plan));
+}
+
+#[test]
 fn an_inline_meter_follows_the_actual_feed_even_from_the_back() {
     use crate::layout::quota::{self, Contacts, Tap};
     let options = LayoutOptions {

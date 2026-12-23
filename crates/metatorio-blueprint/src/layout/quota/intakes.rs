@@ -263,7 +263,7 @@ pub(crate) fn attach(
     let mut layout = layout.clone();
     for (index, control, counter) in placed {
         bp.entities[index].control_behavior = Some(control);
-        counter.wire(&mut bp);
+        counter.wire(&mut bp, true);
         layout.bank_quotas.push(counter);
     }
     for mut e in grid.entities {

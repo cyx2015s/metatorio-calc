@@ -730,6 +730,17 @@ fn item_errors(
         }
     }
 
+    // A shared pulse counter reads the contents of every attached
+    // belt. The same signal must never arrive on a neighbour's reader,
+    // even when that reader enables a different product.
+    let mut readers = BTreeMap::<u32, Vec<u32>>::new();
+    for q in &layout.bank_quotas {
+        readers
+            .entry(q.counter.multiply)
+            .or_default()
+            .extend(q.counter.gates.values().copied());
+    }
+
     // The stacked sandbox uses ordinary inserters and belts, so the same
     // directed graph can trace the real infinity-chest feed into each input port.
     let verify_sandbox_feeds = options.include_sandbox_io && options.belt_stack_size > 1;
@@ -853,6 +864,12 @@ fn item_errors(
             let Some(&gate) = quota.counter.gates.get(item) else {
                 continue;
             };
+            if readers[&quota.counter.multiply]
+                .iter()
+                .any(|&other| other != gate && lanes.points(other).any(|p| forward.contains(&p)))
+            {
+                errors.push(format!("{item} 经过共用计数器的另一条传送带"));
+            }
             if quota.splitter.is_none() {
                 if !quota.counter.supplies.is_empty() {
                     continue;

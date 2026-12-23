@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 mod hands;
 pub(crate) mod intakes;
+mod shared;
 
 const TAP_MARGIN: f64 = 1.002;
 
@@ -777,6 +778,7 @@ fn tap_rate(plan: &FactoryPlan, layout: &LayoutReport, index: usize, item: &str)
 
 #[derive(Clone, Default)]
 pub(crate) struct Contacts {
+    pub share_counters: bool,
     /// A hint for retrying counter placement after final power failed.
     pub power: Option<std::sync::Arc<super::power::Coverage>>,
     pub taps: Vec<Tap>,
@@ -1062,6 +1064,7 @@ pub(crate) fn place_banks(
         };
         gates.push((i, item, rate, x, y, id, None));
     }
+    let mut pool = contacts.share_counters.then(shared::Pool::default);
     for (i, item, rate, x, top, id, splitter) in gates {
         // A shared-input inventory sensor already controls this exit.
         // Overwriting its reader with a pulse clock invalidates both.
@@ -1091,15 +1094,29 @@ pub(crate) fn place_banks(
                 r.0
             }
         });
-        let Ok([multiply, balance, constant]) = bank_components(
-            grid,
-            &rates,
-            (x, top),
-            size,
-            ceiling,
-            contacts.power.as_deref(),
-        ) else {
+        if grid.entities[id as usize - 1].control_behavior.is_some() {
             continue;
+        }
+        let joined = pool
+            .as_mut()
+            .and_then(|p| p.join(grid, options, id, item, rate));
+        let [multiply, balance, constant] = if let Some(ids) = joined {
+            ids
+        } else {
+            let Ok(ids) = bank_components(
+                grid,
+                &rates,
+                (x, top),
+                size,
+                ceiling,
+                contacts.power.as_deref(),
+            ) else {
+                continue;
+            };
+            if let Some(p) = &mut pool {
+                p.add(ids, item, rate);
+            }
+            ids
         };
         grid.entities[id as usize - 1].control_behavior = Some(gate(item, rate));
         if let Some((fork, side)) = splitter {
@@ -1165,8 +1182,18 @@ fn intake_rate(plan: &FactoryPlan, branch: usize, item: &str) -> Option<f64> {
 }
 
 impl BankQuota {
-    pub(crate) fn wire(&self, bp: &mut Blueprint) {
-        for pins in self.counter.groups() {
+    pub(crate) fn wire_all(banks: &[Self], bp: &mut Blueprint) {
+        let mut wired = BTreeSet::new();
+        for bank in banks {
+            bank.wire(bp, wired.insert(bank.counter.multiply));
+        }
+    }
+
+    pub(super) fn wire(&self, bp: &mut Blueprint, first: bool) {
+        // Feedback and credit are common. The reader and enable leads
+        // are separate for every belt.
+        let skip = if first { 0 } else { 2 };
+        for pins in self.counter.groups().into_iter().skip(skip) {
             let (a, p) = pins[0];
             for &(b, q) in &pins[1..] {
                 bp.wires.push([a, p, b, q]);
@@ -1236,14 +1263,7 @@ impl BankQuota {
                 },
             );
         }
-        let quota = if self.splitter.is_some() {
-            self.counter.gates.keys().next().and_then(|key| {
-                tap_rate(plan, layout, self.branch, key).map(|rate| (key.as_str(), rate))
-            })
-        } else {
-            bank_rate(plan, self.branch)
-        };
-        let Some((item, rate)) = quota else {
+        let Some((item, _)) = self.counter.gates.first_key_value() else {
             return false;
         };
         let Some(row) = layout.branch_layouts.get(self.branch) else {
@@ -1252,93 +1272,90 @@ impl BankQuota {
         let Some((top, bottom)) = row.machine_rows else {
             return false;
         };
-        let q = &self.counter;
-        if q.gates.len() != 1 || !q.diversions.is_empty() || !q.supplies.is_empty() {
+        let Some((pooled, rates)) = self.channels(plan, layout) else {
             return false;
-        }
-        q.verify_circuit(
-            bp,
-            indices,
-            options,
-            &BTreeMap::from([(item, rate)]),
-            &BTreeMap::new(),
-            |_, e| {
-                if let Some(id) = self.splitter {
-                    // The transport audit follows the controlled lanes
-                    // all the way to the assigned machine bank.
-                    let Some(s) = indices.get(&id).and_then(|&n| bp.entities.get(n)) else {
-                        return false;
-                    };
-                    let belt = options.effective_belt_spec();
-                    if s.filter.is_some() || s.name != belt.splitter_name {
-                        return false;
-                    }
-                    let Some(side) = s.output_priority.as_deref() else {
-                        return false;
-                    };
-                    if paths
-                        .reader(s, side, &belt, |p| bp.entities.get(*tiles.get(&p)?))
-                        .is_some_and(|gate| gate.entity_number == e.entity_number)
-                    {
-                        return true;
-                    }
-                    // Older bank-aligned spurs can run along the edge
-                    // of the row for several tiles before counting.
-                    let above = if e.direction == Some(Direction::North.as_u8())
-                        && e.position.y > f64::from(bottom + 1)
-                        && e.position.y < s.position.y
-                    {
-                        true
-                    } else if e.direction == Some(Direction::South.as_u8())
-                        && e.position.y < f64::from(top)
-                        && e.position.y > s.position.y
-                    {
-                        false
-                    } else {
-                        return false;
-                    };
-                    let Some(d @ (Direction::East | Direction::West)) =
-                        s.direction.and_then(Direction::from_u8)
-                    else {
-                        return false;
-                    };
-                    let toward = if above != (d == Direction::West) {
-                        "left"
-                    } else {
-                        "right"
-                    };
-                    return s.name == options.effective_belt_spec().splitter_name
-                        && s.output_priority.as_deref() == Some(toward)
-                        && s.position.x + f64::from(d.delta().0) == e.position.x;
+        };
+        pooled.verify_circuit(bp, indices, options, &rates, &BTreeMap::new(), |key, e| {
+            // The complete connected component is checked together.
+            // Each member verifies its own physical tap below.
+            if key != item {
+                return true;
+            }
+            if let Some(id) = self.splitter {
+                // The transport audit follows the controlled lanes
+                // all the way to the assigned machine bank.
+                let Some(s) = indices.get(&id).and_then(|&n| bp.entities.get(n)) else {
+                    return false;
+                };
+                let belt = options.effective_belt_spec();
+                if s.filter.is_some() || s.name != belt.splitter_name {
+                    return false;
                 }
-                if layout
-                    .mixed_loops
-                    .iter()
-                    .flat_map(|m| &m.makers)
-                    .any(|m| m.branch == self.branch && m.product_belt == e.entity_number)
+                let Some(side) = s.output_priority.as_deref() else {
+                    return false;
+                };
+                if paths
+                    .reader(s, side, &belt, |p| bp.entities.get(*tiles.get(&p)?))
+                    .is_some_and(|gate| gate.entity_number == e.entity_number)
                 {
                     return true;
                 }
-                // Side may be mirrored. The independent transport audit
-                // below follows both physical lanes back to their sources.
-                let x = e.position.x.floor() as i32;
-                ((row.x_end + 2..=row.x_end + 3).contains(&x)
-                    || (row.x_start - 3..=row.x_start - 2).contains(&x))
-                    && [(top, Direction::North), (bottom, Direction::South)]
-                        .into_iter()
-                        .any(|(edge, dir)| {
-                            bank_gate(
-                                x,
-                                edge,
-                                dir,
-                                &options.effective_belt_spec(),
-                                true,
-                                |u, v| bp.entities.get(*tiles.get(&(u, v))?),
-                            )
-                            .is_some_and(|gate| gate.entity_number == e.entity_number)
-                        })
-            },
-        )
+                // Older bank-aligned spurs can run along the edge
+                // of the row for several tiles before counting.
+                let above = if e.direction == Some(Direction::North.as_u8())
+                    && e.position.y > f64::from(bottom + 1)
+                    && e.position.y < s.position.y
+                {
+                    true
+                } else if e.direction == Some(Direction::South.as_u8())
+                    && e.position.y < f64::from(top)
+                    && e.position.y > s.position.y
+                {
+                    false
+                } else {
+                    return false;
+                };
+                let Some(d @ (Direction::East | Direction::West)) =
+                    s.direction.and_then(Direction::from_u8)
+                else {
+                    return false;
+                };
+                let toward = if above != (d == Direction::West) {
+                    "left"
+                } else {
+                    "right"
+                };
+                return s.name == options.effective_belt_spec().splitter_name
+                    && s.output_priority.as_deref() == Some(toward)
+                    && s.position.x + f64::from(d.delta().0) == e.position.x;
+            }
+            if layout
+                .mixed_loops
+                .iter()
+                .flat_map(|m| &m.makers)
+                .any(|m| m.branch == self.branch && m.product_belt == e.entity_number)
+            {
+                return true;
+            }
+            // Side may be mirrored. The independent transport audit
+            // below follows both physical lanes back to their sources.
+            let x = e.position.x.floor() as i32;
+            ((row.x_end + 2..=row.x_end + 3).contains(&x)
+                || (row.x_start - 3..=row.x_start - 2).contains(&x))
+                && [(top, Direction::North), (bottom, Direction::South)]
+                    .into_iter()
+                    .any(|(edge, dir)| {
+                        bank_gate(
+                            x,
+                            edge,
+                            dir,
+                            &options.effective_belt_spec(),
+                            true,
+                            |u, v| bp.entities.get(*tiles.get(&(u, v))?),
+                        )
+                        .is_some_and(|gate| gate.entity_number == e.entity_number)
+                    })
+        })
     }
 }
 

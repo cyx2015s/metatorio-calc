@@ -861,6 +861,7 @@ pub(super) fn search(
 #[derive(Clone, Copy, Default)]
 struct Routing {
     junctions: connect::Routing,
+    share_counters: bool,
     pipes_first: bool,
     turn_at_source: bool,
     area_limit: Option<i64>,
@@ -883,6 +884,7 @@ fn proposal(
         return Err("超出单元布线面积".into());
     }
     let (mut a, mut links) = g.place(base, &poses)?;
+    links.contacts.share_counters = routing.share_counters;
     coverage::certify(g, &mut a, data)?;
     let spec = parts.options.effective_belt_spec();
     // A repeated field can require a common fluid trunk before its
