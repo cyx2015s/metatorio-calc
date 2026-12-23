@@ -910,6 +910,29 @@ fn bank_components(
     })
 }
 
+// A receiver can drop onto the outlet of its own discharge tunnel.
+// Count on the next surface tile only when the cell supplied an
+// unambiguous column. A neighbouring bank can use an identical belt.
+fn bank_gate<'a>(
+    x: i32,
+    edge: i32,
+    dir: Direction,
+    spec: &super::BeltSpec,
+    routed: bool,
+    at: impl Fn(i32, i32) -> Option<&'a BlueprintEntity>,
+) -> Option<&'a BlueprintEntity> {
+    let mut e = at(x, edge)?;
+    if routed
+        && e.name == spec.underground_name
+        && e.io_type.as_deref() == Some("output")
+        && e.direction == Some(dir.as_u8())
+        && e.control_behavior.is_none()
+    {
+        e = at(x, edge + dir.delta().1)?;
+    }
+    (e.name == spec.belt_name && e.direction == Some(dir.as_u8())).then_some(e)
+}
+
 pub(crate) fn place_banks(
     contacts: &Contacts,
     grid: &mut GridBuilder,
@@ -1026,12 +1049,14 @@ pub(crate) fn place_banks(
             Some(None) => continue,
             None => row.x_end + 2..=row.x_end + 3,
         };
-        let Some((x, id)) = columns.find_map(|x| {
-            let e = grid.entity_at(x, y)?;
-            (e.name == belt.belt_name
-                && e.direction == Some(dir.as_u8())
-                && e.control_behavior.is_none())
-            .then_some((x, e.entity_number))
+        let Some((x, y, id)) = columns.find_map(|x| {
+            let routed = contacts.outlets.get(&i) == Some(&Some(x));
+            let e = bank_gate(x, y, dir, &belt, routed, |u, v| grid.entity_at(u, v))?;
+            e.control_behavior.is_none().then_some((
+                x,
+                e.position.y.floor() as i32,
+                e.entity_number,
+            ))
         }) else {
             continue;
         };
@@ -1299,10 +1324,19 @@ impl BankQuota {
                 let x = e.position.x.floor() as i32;
                 ((row.x_end + 2..=row.x_end + 3).contains(&x)
                     || (row.x_start - 3..=row.x_start - 2).contains(&x))
-                    && (e.position.y.floor() as i32 == top
-                        && e.direction == Some(Direction::North.as_u8())
-                        || e.position.y.floor() as i32 == bottom
-                            && e.direction == Some(Direction::South.as_u8()))
+                    && [(top, Direction::North), (bottom, Direction::South)]
+                        .into_iter()
+                        .any(|(edge, dir)| {
+                            bank_gate(
+                                x,
+                                edge,
+                                dir,
+                                &options.effective_belt_spec(),
+                                true,
+                                |u, v| bp.entities.get(*tiles.get(&(u, v))?),
+                            )
+                            .is_some_and(|gate| gate.entity_number == e.entity_number)
+                        })
             },
         )
     }
@@ -1427,6 +1461,48 @@ mod tests {
         g.place_rect("hand", 8, 9, 1, 1, Some(East), |_| {})
             .unwrap();
         assert_eq!(read(&g, "left"), None);
+    }
+
+    #[test]
+    fn measure_the_first_surface_after_a_known_discharge_mouth() {
+        use Direction::*;
+        let mut spec = super::super::BeltSpec::from_tier(super::super::BeltTier::Yellow);
+        spec.belt_name = "custom-belt".into();
+        spec.underground_name = "custom-tunnel".into();
+        for dir in [North, South] {
+            let step = dir.delta().1;
+            let mut g = GridBuilder::new();
+            g.place_rect(&spec.underground_name, 3, 8, 1, 1, Some(dir), |e| {
+                e.io_type = Some("output".into())
+            })
+            .unwrap();
+            let lookup = |g: &GridBuilder, known| {
+                bank_gate(3, 8, dir, &spec, known, |x, y| g.entity_at(x, y))
+                    .map(|e| e.entity_number)
+            };
+            assert_eq!(lookup(&g, true), None);
+            g.place_rect(&spec.belt_name, 3, 8 + step, 1, 1, Some(dir), |_| {})
+                .unwrap();
+            assert_eq!(lookup(&g, true), Some(2));
+            assert_eq!(lookup(&g, false), None);
+            assert_eq!(
+                bank_gate(3, 8 + step, dir, &spec, false, |x, y| g.entity_at(x, y))
+                    .unwrap()
+                    .entity_number,
+                2
+            );
+            g.entities[0].io_type = Some("input".into());
+            assert_eq!(lookup(&g, true), None);
+            g.entities[0].io_type = Some("output".into());
+            g.entities[0].direction = Some(East.as_u8());
+            assert_eq!(lookup(&g, true), None);
+            g.entities[0].direction = Some(dir.as_u8());
+            g.entities[1].direction = Some(East.as_u8());
+            assert_eq!(lookup(&g, true), None);
+            g.entities[1].direction = Some(dir.as_u8());
+            g.entities[0].name = "another-tier".into();
+            assert_eq!(lookup(&g, true), None);
+        }
     }
 
     #[test]
