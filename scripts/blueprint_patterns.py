@@ -130,9 +130,11 @@ def contact_faces(arms, owner, belt_tiles, machines=None):
     of recipe names, arm count and the pitch of the two rows.
     """
     incoming, outgoing = defaultdict(set), defaultdict(set)
-    drop = set()
+    drop, pickup = set(), set()
     for src, dst in arms:
         i, j = owner.get(src), owner.get(dst)
+        if src in belt_tiles and j is not None:
+            pickup.add(j)
         if i is None:
             continue
         if dst in belt_tiles:
@@ -160,18 +162,28 @@ def contact_faces(arms, owner, belt_tiles, machines=None):
 
     suppliers = {i for i, _ in outgoing}
     relays = suppliers & {j for j, _ in incoming}
-    # Two distinct producers on each of two opposite faces. A second
-    # hand on the same pair of machines is not another producer.
-    surrounded = set()
-    for (j, (dx, dy)), senders in incoming.items():
-        if len(senders) != 2 or dx + dy < 0:
-            continue
-        other = incoming.get((j, (-dx, -dy)), set())
-        if len(other) == 2 and senders.isdisjoint(other):
-            surrounded.add(j)
+    def opposed(contacts):
+        # Inspect each axis once. Another hand reaching the same
+        # machine, even from the far side, is not another neighbour.
+        for (i, (dx, dy)), first in contacts.items():
+            if len(first) < 2 or dx + dy < 0:
+                continue
+            second = contacts.get((i, (-dx, -dy)), set())
+            if len(second) >= 2 and first.isdisjoint(second):
+                yield i, first | second
+
+    surrounded = {i for i, senders in opposed(incoming) if len(senders) == 4}
+    four, larger, fed = set(), set(), set()
+    for i, receivers in opposed(outgoing):
+        (four if len(receivers) == 4 else larger).add(i)
+        if receivers <= pickup:
+            fed.add(i)
     stats = Counter(corner_senders=len(corners(outgoing)),
                     corner_receivers=len(corners(incoming)),
                     four_senders_opposite=len(surrounded),
+                    four_receivers_opposite=len(four),
+                    more_receivers_opposite=len(larger),
+                    belt_fed_receivers_opposite=len(fed),
                     staggered_senders=len(staggered), relays=len(relays),
                     direct_and_belt_senders=len(suppliers & drop))
     if machines is not None:
@@ -188,6 +200,8 @@ def contact_faces(arms, owner, belt_tiles, machines=None):
             if gap < 0:
                 continue
             stats["paired_relays"] += 1
+            if contact[0] in drop:
+                stats["paired_relays_with_discharge"] += 1
             if gap <= 1:
                 kind = "touching" if gap == 0 else "one_gap"
                 stats["paired_relays_" + kind] += 1

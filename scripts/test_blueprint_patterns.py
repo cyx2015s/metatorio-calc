@@ -111,6 +111,11 @@ class BookPatterns(unittest.TestCase):
                      for u in range(w) for v in range(h)}
             stats = patterns.contact_faces(arms * 2, owner, set(), rects)
             self.assertEqual(stats["paired_relays"], 1)
+            self.assertFalse(stats["paired_relays_with_discharge"])
+            belt = (20, 20)
+            extra = [(arms[-1][0], belt)]
+            self.assertEqual(patterns.contact_faces(arms + extra, owner, {belt}, rects)
+                             ["paired_relays_with_discharge"], 1)
             self.assertEqual(stats["paired_forks_touching"], int(gap == 0))
             self.assertEqual(stats["paired_forks_one_gap"], int(gap == 1))
             landing = (8, 5) if transpose else (5, 8)
@@ -143,10 +148,29 @@ class BookPatterns(unittest.TestCase):
                     arms.append((p, q))
             counts = patterns.contact_faces(arms * 2, owner, set())
             self.assertEqual(counts["four_senders_opposite"], 1)
+            feeds = [(q, p) for p, q in arms]
+            pickups = [((x + (dx if x > 0 else -dx), y + (dy if y > 0 else -dy)), (x, y))
+                       for (x, y), _ in arms]
+            tiles = {p for p, _ in pickups}
+            counts = patterns.contact_faces(feeds * 2 + pickups[:-1], owner, tiles)
+            self.assertEqual(counts["four_receivers_opposite"], 1)
+            self.assertFalse(counts["belt_fed_receivers_opposite"])
+            counts = patterns.contact_faces(feeds + pickups, owner, tiles)
+            self.assertEqual(counts["belt_fed_receivers_opposite"], 1)
             for i in (0, 2):
                 other = dict(owner)
                 other[arms[-1][0]] = owner[arms[i][0]]
                 self.assertFalse(patterns.contact_faces(arms, other, set())["four_senders_opposite"])
+
+    def test_more_than_two_receivers_per_face(self):
+        arms = [((0, n), (x, n)) for x in (-2, 2) for n in range(3)]
+        owner = {p: 0 for p, _ in arms}
+        owner.update({q: i + 1 for i, (_, q) in enumerate(arms)})
+        stats = patterns.contact_faces(arms * 2, owner, set())
+        self.assertEqual(stats["more_receivers_opposite"], 1)
+        self.assertFalse(stats["four_receivers_opposite"])
+        owner[2, 1] = owner[-2, 1]
+        self.assertFalse(patterns.contact_faces(arms, owner, set())["more_receivers_opposite"])
 
     def test_perpendicular_contacts_are_not_a_staggered_row(self):
         a, b, c, d = [(3, 0), (3, 3), (0, 3), (0, 0)]
