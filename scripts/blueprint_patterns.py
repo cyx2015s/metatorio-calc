@@ -72,11 +72,72 @@ def endpoint(pos, offset, direction):
     return math.floor(pos["x"] + x), math.floor(pos["y"] + y)
 
 
+def handoffs(arms, owner, belt_tiles):
+    """Count connected sets of direct transfers, separating a machine's two roles.
+
+    A -> B -> C is two contacts, not one 2:2 cell. Several arms between
+    the same machines still count as a single pair. An additional belt
+    drop may serve a different product, especially on modded recipes.
+    """
+    neighbors = defaultdict(set)
+    discharging = set()
+    for src, dst in arms:
+        a, b = owner.get(src), owner.get(dst)
+        if a is None:
+            continue
+        if dst in belt_tiles:
+            discharging.add(a)
+        elif b is not None and b != a:
+            neighbors[True, a].add((False, b))
+            neighbors[False, b].add((True, a))
+    shapes = Counter()
+    seen = set()
+    alongside = 0
+    for start in neighbors:
+        if start in seen:
+            continue
+        pending, sources, sinks = [start], set(), set()
+        while pending:
+            node = pending.pop()
+            if node not in seen:
+                seen.add(node)
+                out, i = node
+                (sources if out else sinks).add(i)
+                pending.extend(neighbors[node])
+        shapes[f"{len(sources)}:{len(sinks)}"] += 1
+        alongside += bool(sources & discharging)
+    return shapes, alongside
+
+
+def pole_pockets(arms, hoods, poles):
+    """Count poles directly straddled by a matching pair of belt mouths.
+
+    Count a pole once even when several lanes cross it. This is a
+    geometric observation. A mod may impose extra connection rules.
+    """
+    touched = {p for pair in arms for p in pair}
+    bridged, shared = set(), set()
+    for i, (x, y, w, h) in poles.items():
+        for d, (dx, dy) in enumerate(DIRECTIONS):
+            across, along = (h, w) if dx else (w, h)
+            for j in range(across):
+                a = (x + j * abs(dy) - dx + (w - 1 if dx < 0 else 0),
+                     y + j * abs(dx) - dy + (h - 1 if dy < 0 else 0))
+                b = a[0] + (along + 1) * dx, a[1] + (along + 1) * dy
+                name = hoods.get((a, d, "input"))
+                if name and name == hoods.get((b, d, "output")):
+                    bridged.add(i)
+                    if a in touched or b in touched:
+                        shared.add(i)
+    return len(bridged), len(shared)
+
+
 def measure(bp, proto):
     entities = bp.get("entities", [])
     step = 2 if bp.get("version", 2 << 48) >> 48 < 2 else 4
     counts, gaps = Counter(), Counter()
-    machines, belts, arms = {}, {}, []
+    machines, belts, arms, belt_tiles = {}, {}, [], set()
+    hoods, poles = {}, {}
     active, bounds = 0, []
     for i, e in enumerate(entities):
         name = e["name"]
@@ -96,8 +157,14 @@ def measure(bp, proto):
             active += w * h
         if kind in MACHINES:
             machines[i] = x, y, w, h
-        elif kind == "transport-belt" and w == h == 1:
-            belts[x, y] = name, d
+        elif kind == "electric-pole" and w * h > 1:
+            poles[i] = x, y, w, h
+        elif kind in BELTS:
+            if kind == "underground-belt" and w == h == 1:
+                hoods[(x, y), d, e.get("type")] = name
+            belt_tiles.update((x + u, y + v) for u in range(w) for v in range(h))
+            if kind == "transport-belt" and w == h == 1:
+                belts[x, y] = name, d
         elif kind == "inserter" and pickup and drop and angle % step == 0:
             # Custom pickup/drop positions have their own mod semantics.
             if not any(k in e for k in ("pickup_position", "drop_position", "insert_position")):
@@ -153,15 +220,24 @@ def measure(bp, proto):
         stats[role] += 1
         if any(i != j and a != b for i, a in contacts for j, b in contacts):
             stats["both_" + role] += 1
-    return dict(area=area, fraction=active / area, counts=stats, gaps=gaps)
+    shapes, alongside = handoffs(arms, owner, belt_tiles)
+    stats["with_belt_drop"] = alongside
+    stats["large_poles"] = len(poles)
+    stats["between_hoods"], stats["shared_hood"] = pole_pockets(arms, hoods, poles)
+    return dict(area=area, fraction=active / area, counts=stats, gaps=gaps, handoffs=shapes)
 
 
 def totals(rows):
-    counts, gaps = Counter(), Counter()
+    counts, gaps, shapes = Counter(), Counter(), Counter()
     for row in rows:
         counts.update(row["counts"])
         gaps.update(row["gaps"])
-    return dict(pages=len(rows), counts=counts, gaps=dict(sorted(gaps.items())))
+        shapes.update(row["handoffs"])
+    return dict(pages=len(rows), counts=counts, gaps=dict(sorted(gaps.items())),
+                handoffs=dict(sorted(shapes.items())),
+                unequal_pages=sum(any(a != b for a, b in (s.split(":") for s in row["handoffs"]))
+                                  for row in rows),
+                with_belt_drop_pages=sum(row["counts"]["with_belt_drop"] > 0 for row in rows))
 
 
 def sample(paths, proto, details=False):

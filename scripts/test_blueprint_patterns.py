@@ -54,6 +54,33 @@ class BookPatterns(unittest.TestCase):
         self.assertEqual(counts["outputs"], 2)
         self.assertEqual(counts["both_outputs"], 0)
 
+    def test_handoffs_separate_sender_and_receiver_roles(self):
+        # Three presses supply two receivers. One receiver then feeds
+        # two other presses, with a further arm to a belt.
+        a, b, c, d, e, f, g, belt = [(x, 0) for x in range(8)]
+        owner = {tile: i for i, tile in enumerate([a, b, c, d, e, f, g])}
+        arms = [(a, d), (a, d), (b, d), (b, e), (c, e),
+                (e, f), (e, g), (e, belt), (e, belt), (belt, d)]
+        self.assertEqual(patterns.handoffs(arms, owner, {belt}),
+                         ({"3:2": 1, "1:2": 1}, 1))
+        self.assertEqual(patterns.handoffs(arms + [(b, belt)], owner, {belt}),
+                         ({"3:2": 1, "1:2": 1}, 2))
+
+    def test_handoffs_ignore_self_and_unknown_endpoints(self):
+        a, b, unknown, tile = [(x, 0) for x in range(4)]
+        arms = [(a, b), (b, unknown), (unknown, a), (a, tile)]
+        self.assertEqual(patterns.handoffs(arms, {a: 0, b: 0}, {tile}), ({}, 0))
+
+    def test_large_pole_pockets_need_matched_mouths(self):
+        poles = {5: (0, 0, 3, 2)}
+        north = {((2, 2), 0, "input"): "a", ((2, -1), 0, "output"): "a"}
+        east = {((-1, 0), 1, "input"): "b", ((3, 0), 1, "output"): "b"}
+        arms = [((2, -1), (2, -3))]
+        self.assertEqual(patterns.pole_pockets(arms, north | east, poles), (1, 1))
+        self.assertEqual(patterns.pole_pockets(arms, east, poles), (1, 0))
+        north[(2, -1), 0, "output"] = "b"
+        self.assertEqual(patterns.pole_pockets(arms, north, poles), (0, 0))
+
     def test_nested_book_keeps_indices_and_skips_unknown_footprints(self):
         other = {"entities": self.entities + [entity("missing", 1.5, 2.5)]}
         inner = [{"index": 0, "blueprint": other}, {"index": 7, "blueprint": self.bp}]
