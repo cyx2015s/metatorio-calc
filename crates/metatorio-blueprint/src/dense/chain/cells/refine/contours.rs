@@ -1,0 +1,141 @@
+//! Slide unequal banks past one another without imposing a single
+//! straight service line. The router, power search and the full physical
+//! checks still decide whether these tentative positions are usable.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Spacing {
+    pub clearance: i32,
+    pockets: Option<usize>,
+}
+
+impl Spacing {
+    pub(super) fn try_internal_pole(self, c: &Cell) -> bool {
+        // The exposed mouths can be adjacent to a gap between arms.
+        // Use this as a spacing hint only. Never assume it supplies power.
+        !c.wet
+            && self.pockets.is_some_and(|span| {
+                c.a.grid
+                    .entities
+                    .iter()
+                    .filter(|e| e.io_type.as_deref() == Some("input"))
+                    .count()
+                    >= (c.size.1 as usize / span).max(1)
+            })
+    }
+}
+
+pub(in super::super) fn interleave(
+    g: &Graph,
+    data: &Extracted,
+    parts: &Parts<'_>,
+    minimum: usize,
+    bound: &std::cell::Cell<i64>,
+    phase: u32,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    let limits = &parts.options.search;
+    let n = g.cells.len();
+    let pins = g.cells.iter().map(|c| c.pins.len()).sum::<usize>();
+    if n < 2 || pins < 3 || limits.placement_trials == 0 {
+        return;
+    }
+    let pole = parts.options.pole_size().0.clamp(1, 4);
+    let span = 2 * parts.options.supply_distance().floor() as i32 - pole - 1;
+    let seed = limits.seed.wrapping_add(phase);
+    let large = pins >= MANY_PINS;
+    let steps = (limits.placement_trials.min(1000) * 50).min(12_000_000 / pins);
+    let wet = g.cells.iter().filter(|c| c.wet).count();
+    let fluid_weight = if 5 * wet >= 2 * n { 25 } else { 12 };
+    let column = (!large).then(|| PipeColumn::split(g)).flatten();
+    let spacing = Spacing {
+        clearance: pole,
+        pockets: column
+            .as_ref()
+            .map(|_| parts.options.supply_distance().floor().max(1.) as usize),
+    };
+    let objective = Objective {
+        contour: Some(spacing),
+        ..Objective::new(g, fluid_weight)
+    };
+    let shape = |rows, gap, aisle, border| arrange::Shape {
+        rows,
+        gap,
+        aisle,
+        border,
+        power: (gap < pole).then_some((pole, span)),
+    };
+    let mut trials = Vec::new();
+    if let Some(strip) = column {
+        let body = Objective {
+            contour: Some(spacing),
+            ..Objective::new(&strip.body, fluid_weight)
+        };
+        // The fixed pipe strip reduces the number of banks in play.
+        for rows in pairs(&strip.body) {
+            let s = shape(rows, 0, 7, pole + 1);
+            if let Some(p) = packing::refine(&body, s, seed, pole, steps * 17 / 20) {
+                for west in [true, false] {
+                    trials.push(Trial::new(strip.join(&objective, &p, west), true, false));
+                }
+            }
+        }
+    } else if n < 8 || pins < 24 {
+        trials = short_list(&objective, pole, seed, steps);
+    } else {
+        let short = pole - 1;
+        let border = pole + 1;
+        let shapes = [
+            (short, 7, border, 1),
+            (0, 8, border, pole),
+            (short, 8, border, pole),
+        ];
+        for rows in pairs(g) {
+            for (gap, aisle, edge, back) in shapes {
+                let s = shape(rows, gap, aisle, edge);
+                for offset in 0..2 {
+                    if let Some(p) =
+                        packing::refine(&objective, s, seed.wrapping_add(offset), back, steps)
+                    {
+                        trials.push(Trial::new(p, true, false));
+                    }
+                }
+            }
+        }
+    }
+    trials.sort_by_key(|t| {
+        let (w, h) = t.field.size;
+        let outside = limits.max_width.is_some_and(|v| w > v as i32)
+            || limits.max_height.is_some_and(|v| h > v as i32);
+        (outside, t.field.score)
+    });
+    let mut remaining = limits.placement_trials.min(4);
+    for Trial { field, effort } in trials {
+        if remaining == 0 {
+            break;
+        }
+        if g.occupied_area(&field.poses, None) > bound.get() {
+            continue;
+        }
+        remaining -= 1;
+        consider(proposal(
+            g,
+            data,
+            parts,
+            minimum,
+            field.poses,
+            field.size,
+            effort,
+            Routing {
+                junctions: connect::Routing {
+                    perimeter: true,
+                    straight: true,
+                    ..Default::default()
+                },
+                area_limit: Some(bound.get()),
+                ..Default::default()
+            },
+            &mut vec![],
+        ));
+    }
+}

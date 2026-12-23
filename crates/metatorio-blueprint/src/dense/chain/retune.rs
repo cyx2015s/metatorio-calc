@@ -326,3 +326,70 @@ pub(super) fn certify_bank(
             .collect(),
     });
 }
+
+// A finite row need not reproduce the infinite lattice beyond its ends.
+// Enumerate all dense offsets. Keep the endpoint machines independently
+// feasible at the assigned per-machine rate. Re-check actual hits after
+// placing neighbouring cells, as extra coverage can be non-monotone.
+pub(super) fn shorten(
+    b: &BranchSpec,
+    links: &Links,
+    pitch: i32,
+    rows: &mut Vec<i32>,
+) -> Option<()> {
+    let beacon = b.beacon.as_ref()?;
+    let geo = beacon.geometry?;
+    let profile = links.exposures.get(b.index)?.as_ref()?;
+    let n = i32::try_from(b.machine_count).ok()?;
+    let h = b.footprint.1;
+    let th = geo.beacon_size.1;
+    if n < 1 || th <= 0 || b.is_direct_drop || !b.furnace_modes.is_empty() || rows.is_empty() {
+        return None;
+    }
+    let height = (n - 1) * pitch + h;
+    let sides = 1 + usize::from(geo.dual_sided);
+    let need = profile.ratio(beacon, beacon.count_per_machine)? * b.exact_machines / f64::from(n);
+    let start = *rows.first()?;
+    let end = *rows.last()? + th;
+    let original = height.max(end) - 0.min(start);
+    if original <= height {
+        return None;
+    }
+    let mut best = (original, 0, 0);
+    let mut choice = None;
+    // The first tower must touch the first machine. The last machine
+    // is covered by a suffix with the same pitch.
+    for y in (1 - geo.radius - th).max(height - original)..(h + geo.radius).min(original) {
+        let limit = (original - 1 + y.min(0) - y) / th;
+        for count in (1.max((height - h - geo.radius - y).div_euclid(th) + 1))..=limit {
+            let depth = height.max(y + th * count) - 0.min(y);
+            if depth >= original || depth > best.0 {
+                continue;
+            }
+            let mut hits = 0;
+            let mut ok = true;
+            for i in 0..n {
+                let v = i * pitch;
+                let first = (v - geo.radius - y).div_euclid(th).max(0);
+                let last = (v + h + geo.radius - 1 - y).div_euclid(th).min(count - 1);
+                let k = (last - first + 1).max(0);
+                if !profile
+                    .ratio(beacon, k as usize * sides)
+                    .is_some_and(|r| r + 1e-10 >= need)
+                {
+                    ok = false;
+                    break;
+                }
+                hits += k;
+            }
+            let score = (depth, -hits, count);
+            if ok && score < best {
+                best = score;
+                choice = Some((y, count));
+            }
+        }
+    }
+    let (y, count) = choice?;
+    *rows = (0..count).map(|j| y + j * th).collect();
+    Some(())
+}

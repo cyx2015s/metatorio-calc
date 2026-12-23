@@ -191,6 +191,9 @@ impl Service {
 struct Links {
     online: bool,
     fit_beacons: bool,
+    /// Free cells can shorten a finite beacon column and expose pole
+    /// sockets inside the row. Keep the through-track strip unchanged.
+    compact_ends: bool,
     sorted: bool,
     /// A cell has a dedicated discharge. It may drop an unused hand if
     /// every owned signal still fits the remaining arm and belt lanes.
@@ -2331,7 +2334,7 @@ pub(super) fn search(
         let before = search.bound.get();
         strips(&data, parts, minimum, search.bound, consider);
         if search.bound.get() == before && before == super::MAX_AREA {
-            cells::search(&data, parts, minimum, search.bound, consider);
+            cells::search(&data, parts, minimum, &search, consider);
         }
         return;
     }
@@ -2348,7 +2351,7 @@ pub(super) fn search(
         && !stock
         && !plain_drop
         && search.structured
-        && cells::search(&data, parts, minimum, search.bound, consider)
+        && cells::search(&data, parts, minimum, &search, consider)
     {
         return;
     }
@@ -2388,7 +2391,7 @@ pub(super) fn search(
                     .nth(1)
                     .is_some()
         });
-    if shared_stock && cells::search(&data, parts, minimum, bound, consider) {
+    if shared_stock && cells::search(&data, parts, minimum, &search, consider) {
         return;
     }
     strips(&data, parts, minimum, bound, consider);
@@ -2414,7 +2417,7 @@ pub(super) fn search(
                     || cells::radial::applies(b)
             }))
     {
-        cells::search(&data, parts, minimum, bound, consider);
+        cells::search(&data, parts, minimum, &search, consider);
     }
     if let [b] = data.plan.branches.as_slice()
         && b.beacon.is_some()

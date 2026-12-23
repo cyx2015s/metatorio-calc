@@ -444,12 +444,42 @@ fn strip(
     } else {
         None
     };
-    let ys = inset
+    let reach = &parts.options.long_inserter_name;
+    let bridge = links.compact_ends
+        && trim
+        && !shared
+        && !g.dual_sided
+        && inset.is_none()
+        && !wet
+        && (m == 3 || m == 4)
+        && n >= 2
+        && h >= 3
+        && parts.ports.inserter_reach(reach) == Some(2)
+        && match &b.item_inputs[2..] {
+            [(k, v)] => parts
+                .hands(2, false, k, *v / (n as f64 * ARM_DUTY))
+                .is_some_and(|(_, cnt)| cnt == 1),
+            [(u, r), (v, q)] => {
+                b.item_inputs[2..]
+                    .iter()
+                    .all(|(_, r)| *r <= parts.speed * 0.5 + EPS)
+                    && parts.shared_duty_fits(
+                        reach,
+                        [(u, *r / n as f64), (v, *q / n as f64)],
+                        ARM_DUTY,
+                    )
+            }
+            _ => false,
+        };
+    let mut ys = inset
         .as_ref()
         .map_or_else(|| g.tower_rows(h, n), |p| p.offsets.clone());
+    if links.compact_ends && inset.is_none() && trim {
+        retune::shorten(b, links, g.machine_pitch, &mut ys);
+    }
     let rise = ys.first().ok_or("无有效塔位")?.min(&0);
     let top = if trim {
-        let input = if m >= 4 && n == 1 {
+        let input = if bridge || m >= 4 && n == 1 {
             3
         } else if m >= 2 {
             2
@@ -584,7 +614,11 @@ fn strip(
         {
             return Err("整面机械臂没有供电间隙".into());
         }
-        if dual {
+        if bridge {
+            a.grid
+                .place_rect(reach, x - 1, y + h - 1, 1, 1, Some(West), |_| {})
+                .map_err(|e| e.to_string())?;
+        } else if dual {
             let name = shared_arm(parts, b, 1. / n as f64).ok_or("双料支线超出机械臂吞吐")?;
             a.grid
                 .place_rect(name, x - 1, y + h - 1, 1, 1, Some(West), |_| {})
@@ -618,7 +652,32 @@ fn strip(
         let (key, _) = &b.item_inputs[k];
         links.supply(a, s, block, key, col, last)
     };
-    if m >= 3 {
+    if bridge {
+        // Approach the outer input through the first free column.
+        // Joining the inner pair one column inward leaves room to turn.
+        if m == 4 {
+            for (i, col, d) in [(2, x - 4, East), (3, x - 2, West)] {
+                feed(links, a, i, col, 0)?;
+                belt(&mut a.grid, s, col, 1, d)?;
+            }
+            run(&mut a.grid, s, (x - 3, 1), bottom, South)?;
+        } else {
+            feed(links, a, 2, x - 3, bottom)?;
+        }
+        let center = x - if m == 4 { 0 } else { 1 };
+        for (i, col, d) in [(0, center - 1, East), (1, center + 1, West)] {
+            if b.item_inputs[i].1 > parts.speed * 0.5 + EPS {
+                return Err("共用带道流量过高".into());
+            }
+            feed(links, a, i, col, 0)?;
+            belt(&mut a.grid, s, col, 1, d)?;
+        }
+        belt(&mut a.grid, s, center, 1, South)?;
+        for u in x - 1..=center {
+            belt(&mut a.grid, s, u, 2, West)?;
+        }
+        run(&mut a.grid, s, (x - 2, 2), bottom, South)?;
+    } else if m >= 3 {
         let inlet = if dual {
             let order = if track(2).y < track(3).y {
                 [3, 2]
@@ -658,7 +717,7 @@ fn strip(
             }
         }
     }
-    if m >= 2 {
+    if m >= 2 && !bridge {
         let join = level + 1;
         for (i, col, d) in [(first, x - lane, East), (second, x - 1, West)] {
             if b.item_inputs[i].1 > parts.speed * 0.5 + EPS {
@@ -690,6 +749,7 @@ fn strip(
         if let Some((lane, _)) = other_output {
             emit(&mut a.grid, s, links.get(key, lane), x - 2, bottom)?;
         }
+        let can_bury = links.compact_ends && trim && !wet && inset.is_none() && top >= 0;
         let edge = links.get(key, block.lane(key));
         // Stop on the final exposed drop. Extending the belt past
         // it might force the last tunnel to end under a beacon.
@@ -703,7 +763,15 @@ fn strip(
         } else {
             bottom
         };
+        let opened = if can_bury && matches!(edge.track, Track::Pin(_)) {
+            pockets(&mut a.grid, parts, s, output, top, last)
+        } else {
+            Vec::new()
+        };
         emit(&mut a.grid, s, edge, output, last)?;
+        for y in opened {
+            a.grid.release_outlet(output, y);
+        }
         end = end.max(edge.from.unwrap_or(output) + 1);
     }
     // The first belt of each open track still has to be placed.
@@ -715,6 +783,45 @@ fn strip(
     record(a, b, x, top, bottom);
     a.report.branch_layouts.last_mut().unwrap().beacon_count = towers;
     Ok((end, bottom.max(top + ys.last().unwrap() + th - 1)))
+}
+
+// An idle pair of arm positions beside a discharge can share
+// its footprint with a pole. Use the two hoods for the adjacent
+// drops. No pickup point or discharge arm may be buried.
+pub(super) fn pockets(
+    g: &mut GridBuilder,
+    parts: &Parts<'_>,
+    s: &BeltSpec,
+    x: i32,
+    top: i32,
+    last: i32,
+) -> Vec<i32> {
+    let (w, h) = parts.options.pole_size();
+    let span = parts.options.supply_distance().floor() as i32;
+    let mut free = Vec::new();
+    if w != 2
+        || h <= 0
+        || s.max_underground_gap < h
+        || s.underground_name.is_empty()
+        || last - top + 1 < span
+        || !(top..=last).all(|y| g.belt_tile_is_free(x, y))
+    {
+        return free;
+    }
+    let mut y = top + 1;
+    let stride = (span / 2).max(h + 2);
+    while y + h <= last {
+        if (y..y + h).all(|row| g.belt_tile_is_free(x - 1, row)) {
+            for v in y..y + h {
+                g.reserve_unused_outlet(x, v);
+                free.push(v);
+            }
+            y += stride;
+        } else {
+            y += 1;
+        }
+    }
+    free
 }
 
 /// Repartition consecutive cuts with identical belt contacts. With an odd

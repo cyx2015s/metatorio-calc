@@ -3,6 +3,7 @@
 //! outlet needs two opposed side loads only at the outside edge.
 use super::*;
 
+pub(super) mod blend;
 mod parallel;
 
 /// Keep junctions away from the first bend of a pin. A short inline
@@ -923,10 +924,26 @@ pub(super) fn make(
     let mut pooled = BTreeSet::new();
     let mut allowed = BTreeSet::new();
     let mut first = 0;
+    let mut pairs = BTreeSet::new();
     for (c, p) in g.cells.iter().zip(poses) {
-        for &pin in &c.pins {
+        for (idx, &pin) in c.pins.iter().enumerate() {
             let end = p.pin(c, pin);
-            space.mark(end.p)?;
+            if !pin.out
+                && let Some(mate) = c.pins[..idx].iter().find(|q| {
+                    !q.out
+                        && q.face == pin.face
+                        && q.offset == pin.offset
+                        && q.branch == pin.branch
+                        && q.net != pin.net
+                })
+            {
+                if routing.collectors || routing.circulate {
+                    return Err("回流不与配料合带".into());
+                }
+                pairs.insert((mate.net.min(pin.net), mate.net.max(pin.net)));
+            } else {
+                space.mark(end.p)?;
+            }
             if pin.out {
                 allowed.insert(end.p);
                 src[pin.net].push(end);
@@ -1058,6 +1075,11 @@ pub(super) fn make(
                     .count(),
             )
         });
+    }
+    for (i, j) in pairs {
+        blend::merge(a, s, &mut space, &mut wires, &mut src, &dst, (i, j))?;
+        pooled.extend(dst[i].iter().map(|&(_, id)| (i, id)));
+        order.retain(|&(k, _)| k != j);
     }
     for (i, n) in order {
         if src[i].is_empty() || dst[i].is_empty() {

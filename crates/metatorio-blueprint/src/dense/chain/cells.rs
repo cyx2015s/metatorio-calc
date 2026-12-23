@@ -12,6 +12,7 @@ mod coverage;
 mod direct;
 mod feedback;
 pub(super) mod furnace;
+mod handoff;
 pub(super) mod radial;
 mod refine;
 mod route;
@@ -205,6 +206,7 @@ impl Graph {
             let b = &block.branch;
             let wet = !b.fluid_inputs.is_empty() || !b.fluid_outputs.is_empty();
             let mut patch = Links {
+                compact_ends: links.compact_ends,
                 sorted: b.is_direct_drop,
                 discharge,
                 opposite: 1,
@@ -655,9 +657,10 @@ pub(super) fn search(
     data: &Extracted,
     parts: &Parts<'_>,
     minimum: usize,
-    bound: &std::cell::Cell<i64>,
+    search: &Search<'_>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) -> bool {
+    let bound = search.bound;
     let plan = &data.plan;
     let multi = |b: &BranchSpec| b.is_direct_drop && b.item_outputs.len() > 1;
     // A single discharge already has a direct collector search. On
@@ -742,6 +745,9 @@ pub(super) fn search(
             let mut other = Vec::new();
             long.local_variants(data, parts, span, true, &mut other);
             refine::search(&other, data, parts, minimum, bound, consider);
+        }
+        if !perishable && search.placement_trials > 0 {
+            handoff::search(data, parts, &steps, &depths, minimum, bound, consider);
         }
     }
     // A verified four-edge layout can rule out entire fixed-edge

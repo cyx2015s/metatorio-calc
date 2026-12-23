@@ -3,7 +3,9 @@
 //! No route, filter, priority, or beacon benefit is assumed here.
 use super::*;
 use arrange::Slot;
+mod contours;
 mod packing;
+pub(super) use contours::interleave;
 mod staggered;
 #[cfg(test)]
 mod tests;
@@ -13,6 +15,7 @@ struct Objective<'a> {
     pins: Vec<Vec<(usize, Pin)>>,
     fluids: Vec<Vec<usize>>,
     fluid_weight: i64,
+    contour: Option<contours::Spacing>,
 }
 
 struct Proposal {
@@ -34,6 +37,7 @@ impl<'a> Objective<'a> {
             pins,
             fluids: g.fluid_groups(),
             fluid_weight,
+            contour: None,
         }
     }
 
@@ -42,7 +46,10 @@ impl<'a> Objective<'a> {
     // further crossing when two sockets face away from one another.
     fn score(&self, poses: &[Pose], (w, h): Point) -> i64 {
         let edge = |l: i32, t: i32, r: i32, b: i32| l.min(t).min(w - 1 - r).min(h - 1 - b);
-        let mut cost = 3 * i64::from(w) * i64::from(h);
+        // Irregular fields can trade long internal wires for enough
+        // room to remove an entire row. Prefer the smaller envelope.
+        let weight = if self.contour.is_some() { 4 } else { 3 };
+        let mut cost = weight * i64::from(w) * i64::from(h);
         for (pins, line) in self.pins.iter().zip(&self.g.nets) {
             if pins.is_empty() {
                 continue;
@@ -215,7 +222,7 @@ pub(super) fn polish(
 
 // The router pays for pins and their congestion. Limit the extra
 // searches on heavily split networks, even with few distinct recipes.
-const MANY_PINS: usize = 200;
+pub(super) const MANY_PINS: usize = 200;
 const FULL_OFFSETS: usize = 12;
 const CENTERED_OFFSETS: usize = 5;
 

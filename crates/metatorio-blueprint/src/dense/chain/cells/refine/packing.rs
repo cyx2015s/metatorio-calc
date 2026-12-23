@@ -67,9 +67,52 @@ struct Model<'a> {
     shape: arrange::Shape,
     slots: Vec<Slot>,
     back: i32,
+    clearance: Option<i32>,
 }
 
 impl Model<'_> {
+    // Once the horizontal order is known, only predecessors whose
+    // footprints (including the local clearance) intersect the new
+    // cell constrain its height. Inspect every earlier row. A short
+    // intermediate row can leave a deep projection two rows above.
+    fn tuck(&self, field: &Field, poses: &mut [Pose], clearance: i32) -> i32 {
+        let border = self.shape.border;
+        let mut bottom = border;
+        for (j, row) in field.rows.iter().enumerate() {
+            for &i in row {
+                poses[i].y = border;
+            }
+            for (k, earlier) in field.rows[..j].iter().enumerate().rev() {
+                let pad = match (k % 2 == 0, j % 2 == 0) {
+                    (true, false) => self.shape.aisle,
+                    (false, true) => self.back,
+                    _ => (self.shape.aisle + self.back + 1) / 2,
+                };
+                let mut start = 0;
+                for &i in row {
+                    let left = poses[i].x;
+                    let right = left + self.g.cells[i].size.0;
+                    while let Some(&u) = earlier.get(start) {
+                        if poses[u].x + self.g.cells[u].size.0 + clearance > left {
+                            break;
+                        }
+                        start += 1;
+                    }
+                    for &u in &earlier[start..] {
+                        if poses[u].x >= right + clearance {
+                            break;
+                        }
+                        poses[i].y = poses[i].y.max(poses[u].y + self.g.cells[u].size.1 + pad);
+                    }
+                }
+            }
+            for &i in row {
+                bottom = bottom.max(poses[i].y + self.g.cells[i].size.1);
+            }
+        }
+        bottom + border
+    }
+
     fn locate(&self, field: &Field, poses: &mut [Pose]) -> Point {
         let g = self.g;
         let s = self.shape;
@@ -97,6 +140,9 @@ impl Model<'_> {
                     },
                 };
                 current += slot.width;
+            }
+            if self.clearance.is_some() {
+                continue;
             }
             if k == 0 {
                 face += depth(row);
@@ -132,7 +178,10 @@ impl Model<'_> {
                 face += depth(row);
             }
         }
-        (width + 2 * s.border - s.gap, face + s.border)
+        let height = self
+            .clearance
+            .map_or_else(|| face + s.border, |gap| self.tuck(field, poses, gap));
+        (width + 2 * s.border - s.gap, height)
     }
 }
 
@@ -147,7 +196,18 @@ pub(super) fn refine(
     budget: usize,
 ) -> Option<Proposal> {
     let g = objective.g;
-    let (mut poses, _) = arrange::place(g, shape, 12, feedback::Scope::Common);
+    let slots: Vec<_> = g
+        .cells
+        .iter()
+        .map(|c| {
+            let mut slot = shape;
+            if objective.contour.is_some_and(|s| s.try_internal_pole(c)) {
+                slot.power = None;
+            }
+            arrange::slot(c, slot)
+        })
+        .collect();
+    let (mut poses, _) = arrange::place_sized(g, shape, 12, feedback::Scope::Common, &slots);
     let mut field = Field::from_poses(g, &poses);
     if field.rows.len() != shape.rows {
         return None;
@@ -157,7 +217,8 @@ pub(super) fn refine(
     let model = Model {
         g,
         shape,
-        slots: g.cells.iter().map(|c| arrange::slot(c, shape)).collect(),
+        slots,
+        clearance: objective.contour.map(|s| s.clearance),
         back,
     };
     let mut rng = Random::new(seed);

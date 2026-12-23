@@ -959,9 +959,15 @@ fn item_errors(
                 if !allows(from, to) {
                     continue;
                 }
-                if machines.contains_key(&from.0) {
-                    access.record(from.0, true, to.0, item);
-                    supplied.insert(from.0);
+                if let Some(producer) = machines.get(&from.0) {
+                    // A reverse walk starts at every input of a consumer.
+                    // Two dedicated direct arms can therefore both be
+                    // visited for every ingredient. Only credit a hand
+                    // with items the upstream machine actually produces.
+                    if producer.item_outputs.iter().any(|(key, _)| key == item) {
+                        access.record(from.0, true, to.0, item);
+                        supplied.insert(from.0);
+                    }
                 } else {
                     queue.push_back(prev);
                 }

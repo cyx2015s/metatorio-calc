@@ -15,6 +15,14 @@ struct Face {
 
 fn face(c: &Cell, outer: bool) -> Option<Face> {
     if c.sources.len() != 1
+        && (!outer
+            || !c.sources.windows(2).all(|s| s[0] == s[1])
+            || !c
+                .a
+                .report
+                .branch_layouts
+                .windows(2)
+                .all(|p| p[0].x_start == p[1].x_start && p[0].x_end == p[1].x_end))
         || !c.a.report.metered_inputs.is_empty()
         || !c.wires.is_empty()
         || c.pins.iter().any(|p| p.face != North)
@@ -92,13 +100,14 @@ impl Edge {
 }
 
 fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
-    if !l.wires.is_empty() || !r.wires.is_empty() || l.sources.len() != 1 || r.sources.len() != 1 {
+    if !l.wires.is_empty()
+        || !r.wires.is_empty()
+        || matches!(common, Common::Line(_)) && (l.sources.len() != 1 || r.sources.len() != 1)
+    {
         return None;
     }
     let mut cell = l.clone();
-    let [row] = r.a.report.branch_layouts.as_slice() else {
-        return None;
-    };
+    let offset = l.sources.len();
     let mut grid = r.a.grid.clone();
     let dy = l.origin.1 - r.origin.1;
     let (axis, ids) = match common {
@@ -106,7 +115,7 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
             let axis = face.x + r.origin.0 + r.size.0 - 1;
             cell.size.0 += r.size.0 - face.width;
             cell.pins.extend(r.pins.iter().map(|p| Pin {
-                branch: 1,
+                branch: offset + p.branch,
                 offset: cell.size.0 - 1 - p.offset,
                 ..*p
             }));
@@ -163,24 +172,33 @@ fn opposite(l: &Cell, r: &Cell, common: Common<'_>) -> Option<Cell> {
             return None;
         }
     }
-    let (lo, hi) = row.machine_rows?;
-    record(
-        &mut cell.a,
-        &r.a.plan.branches[0],
-        axis - row.x_end,
-        lo + dy,
-        hi + dy,
-    );
-    let removed = r.a.grid.entities.len().checked_sub(grid.entities.len())?;
-    let retained = match common {
-        Common::Beacons(_) => row.beacon_count.checked_sub(removed)?,
-        Common::Line(_) => row.beacon_count,
-    };
-    cell.a.report.branch_layouts[1].beacon_count = retained;
-    cell.a.report.total_beacons += retained;
+    let mut removed = r.a.grid.entities.len().checked_sub(grid.entities.len())?;
+    for (j, row) in r.a.report.branch_layouts.iter().enumerate() {
+        let (lo, hi) = row.machine_rows?;
+        record(
+            &mut cell.a,
+            &r.a.plan.branches[j],
+            axis - row.x_end,
+            lo + dy,
+            hi + dy,
+        );
+        let retained = match common {
+            Common::Beacons(_) => {
+                let loss = removed.min(row.beacon_count);
+                removed -= loss;
+                row.beacon_count - loss
+            }
+            Common::Line(_) => row.beacon_count,
+        };
+        cell.a.report.branch_layouts[offset + j].beacon_count = retained;
+        cell.a.report.total_beacons += retained;
+    }
+    if matches!(common, Common::Beacons(_)) && removed > 0 {
+        return None;
+    }
     for mut audit in r.a.report.beacon_adjustments.clone() {
         for p in &mut audit.receivers {
-            p.branch += 1;
+            p.branch += offset;
         }
         cell.a.report.beacon_adjustments.push(audit);
     }
@@ -204,7 +222,7 @@ pub(super) fn supported(g: &mut Graph, options: &LayoutOptions) -> bool {
 /// outer transmitters must stay with their original receivers.
 pub(super) fn sandwich(g: &Graph, options: &LayoutOptions) -> Option<Graph> {
     if !g.cells.iter().any(|c| {
-        c.sources.len() == 1
+        !c.sources.is_empty()
             && c.a
                 .plan
                 .branches

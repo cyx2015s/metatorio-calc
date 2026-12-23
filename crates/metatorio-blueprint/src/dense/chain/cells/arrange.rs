@@ -50,8 +50,18 @@ pub(super) fn place(
     fluid_weight: i32,
     feedback: feedback::Scope,
 ) -> (Vec<Pose>, Point) {
-    let n = g.cells.len();
     let sizes: Vec<_> = g.cells.iter().map(|c| slot(c, s)).collect();
+    place_sized(g, s, fluid_weight, feedback, &sizes)
+}
+
+pub(super) fn place_sized(
+    g: &Graph,
+    s: Shape,
+    fluid_weight: i32,
+    feedback: feedback::Scope,
+    sizes: &[Slot],
+) -> (Vec<Pose>, Point) {
+    let n = g.cells.len();
     let w = |i: usize| sizes[i].width;
     let h = |i: usize| g.cells[i].size.1;
     let mut order: Vec<_> = (0..n).collect();
