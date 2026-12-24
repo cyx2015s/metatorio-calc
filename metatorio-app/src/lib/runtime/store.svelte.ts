@@ -30,6 +30,7 @@ import {
   accessibility,
   catalogIndex,
   dispatch,
+  applyFrontier,
   getDocument,
   historyState,
   listContexts,
@@ -99,7 +100,7 @@ import type {
 
 function projectReadKeys(project: ProjectDocument | null) {
   const settings = project?.settings;
-  const domain = JSON.stringify([project?.id, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit]);
+  const domain = JSON.stringify([project?.id, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit, project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
 
@@ -443,6 +444,15 @@ class RuntimeStore {
    * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
    */
   async send(message: AppMessage): Promise<DispatchResult> {
+    const reportError = message.scope !== "factory" || !("solve" in message.action.action);
+    return this.commitDispatch(() => dispatch(message), reportError);
+  }
+
+  async applyFrontier(runId: string, index: number): Promise<DispatchResult> {
+    return this.commitDispatch(() => applyFrontier(runId, index), false);
+  }
+
+  private async commitDispatch(operation: () => Promise<DispatchResult>, reportError: boolean): Promise<DispatchResult> {
     this.universeOperationVersion++;
     this.pendingSends++;
     this.busy = true;
@@ -450,7 +460,7 @@ class RuntimeStore {
     this.lastDiagnostic = null;
     let result: DispatchResult;
     try {
-      result = await dispatch(message);
+      result = await operation();
       if (result.revision >= this.revision) {
         this.historyGeneration++;
         this.history = result.history;
@@ -463,7 +473,7 @@ class RuntimeStore {
       }
     } catch (error) {
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
-      if (message.scope !== "factory" || !("solve" in message.action.action)) this.setOperationError(error);
+      if (reportError) this.setOperationError(error);
       throw error;
     } finally {
       this.busy = --this.pendingSends > 0;
@@ -1532,6 +1542,10 @@ class RuntimeStore {
 
   async setAlternativeCount(count: number): Promise<void> {
     await this.planningMessage({ "set-alternative-count": { count } });
+  }
+
+  async setIgnoreSurfaceConditions(ignore: boolean): Promise<void> {
+    await this.planningMessage({ "set-ignore-surface-conditions": { ignore } });
   }
 
   async setPreserveExistingMechanics(preserve: boolean): Promise<void> {

@@ -70,7 +70,7 @@ impl<I: ItemIdent, R: ItemIdent> PreparedTargets<I, R> {
         ))
     }
 }
-fn decode_solution<I: ItemIdent, R: ItemIdent>(
+pub(crate) fn decode_solution<I: ItemIdent, R: ItemIdent>(
     sol: crate::lp::LpSolution,
     flow_vars: &AIndexMap<R, crate::lp_model::Variable>,
     item_to_constraint: &AIndexMap<I, usize>,
@@ -262,6 +262,19 @@ where
     }
 }
 
+/// One canonical column and row layout for editing, sensitivity and multi-objective solves.
+/// Balance inequalities are stored as -balance <= 0. Target equalities come last.
+pub(crate) struct Assembly<I, R> {
+    pub variables: crate::lp_model::ProblemVariables,
+    pub constraints: Vec<crate::lp_model::Constraint>,
+    pub objective: crate::lp_model::Expression,
+    pub flow_vars: AIndexMap<R, crate::lp_model::Variable>,
+    pub source_vars: AIndexMap<I, crate::lp_model::Variable>,
+    pub item_to_constraint: AIndexMap<I, usize>,
+    pub no_providers: AIndexSet<I>,
+    pub no_consumers: AIndexSet<I>,
+}
+
 impl<I, R> SolverData<I, R>
 where
     I: ItemIdent,
@@ -375,82 +388,7 @@ where
         false
     }
 
-    pub fn solve(self) -> SolverSolution<I, R> {
-        self.solve_with_progress(|_| {})
-    }
-
-    /// Report actual LP dimensions once built, before entering any backend.
-    pub fn solve_with_progress(self, progress: impl FnMut(ProblemSize)) -> SolverSolution<I, R> {
-        self.solve_for_edit(None, progress)
-    }
-
-    /// Only interactive solves opt in. Planning keeps its own column-generation model.
-    pub fn solve_for_edit(
-        self,
-        session: Option<&crate::lp::EditSession>,
-        progress: impl FnMut(ProblemSize),
-    ) -> SolverSolution<I, R> {
-        self.solve_and_prepare(session, progress, None)
-    }
-
-    /// Capture only a successful solve. Target rows are the final equalities,
-    /// in exactly the order of SolverData::target.
-    pub fn solve_and_prepare(
-        mut self,
-        session: Option<&crate::lp::EditSession>,
-        mut progress: impl FnMut(ProblemSize),
-        mut prepared: Option<&mut Option<PreparedTargets<I, R>>>,
-    ) -> SolverSolution<I, R> {
-        if let Some(slot) = prepared.as_deref_mut() {
-            *slot = None;
-        }
-        if self.flows.is_empty() && self.sources.is_empty() {
-            return SolverSolution::NotSolved {
-                no_provider: vec![],
-                no_consumer: vec![],
-                description: "没有可用的配方".to_string(),
-            };
-        }
-        if self.target.is_empty() {
-            return SolverSolution::NotSolved {
-                no_provider: vec![],
-                no_consumer: vec![],
-                description: "没有目标物品。".to_string(),
-            };
-        }
-
-        let profile = std::env::var_os("METATORIO_PLAN_PROFILE").is_some();
-        let profile_start = Instant::now();
-        let phase = |stage: &str, count: usize| {
-            if profile {
-                eprintln!(
-                    "[SOLVER-PREP-PHASE] stage={stage} seconds={:.6} count={count}",
-                    profile_start.elapsed().as_secs_f64()
-                );
-            }
-        };
-        phase("diagnostics-start", self.flows.len());
-        log::info!("求解器：开始剪枝");
-        let mut count = 0;
-        let instant = Instant::now();
-        let len_before = self.flows.len();
-        // 只在第一轮记录缺失物品（直接原因）；后续轮次缺失是连锁反应。
-        let mut first_round = true;
-        while self.trim_flows(first_round) {
-            count += 1;
-            first_round = false;
-        }
-        let len_after = self.flows.len();
-        phase("diagnostics-end", len_after);
-        log::info!(
-            "求解器：剪枝完成，共执行了 {} 次剪枝操作，移除了 {} 个配方 ({} -> {})，耗时 {:.2?}",
-            count,
-            len_before - len_after,
-            len_before,
-            len_after,
-            instant.elapsed()
-        );
-
+    pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I, R>, String> {
         let mut problem_variables = crate::lp_model::ProblemVariables::new();
         // Preserve first-seen item order and target membership (even zero terms).
         let mut targets_by_item = AIndexMap::<I, Vec<(usize, f64)>>::default();
@@ -472,11 +410,7 @@ where
             let mut definition = variable().min(0.0);
             if let Some(fixed) = flow_spec.fixed {
                 if !fixed.is_finite() || fixed < 0.0 {
-                    return SolverSolution::NotSolved {
-                        no_provider: vec![],
-                        no_consumer: vec![],
-                        description: format!("无效的固定流值: {fixed}"),
-                    };
+                    return Err(format!("无效的固定流值: {fixed}"));
                 }
                 definition = definition.min(fixed).max(fixed);
             }
@@ -630,6 +564,113 @@ where
 
             log::debug!("求解器：对应流变量: {:?}", flow_vars);
         }
+        Ok(Assembly {
+            variables: problem_variables,
+            constraints,
+            objective: optimization_expr,
+            flow_vars,
+            source_vars,
+            item_to_constraint,
+            no_providers,
+            no_consumers,
+        })
+    }
+
+    pub fn solve(self) -> SolverSolution<I, R> {
+        self.solve_with_progress(|_| {})
+    }
+
+    /// Report actual LP dimensions once built, before entering any backend.
+    pub fn solve_with_progress(self, progress: impl FnMut(ProblemSize)) -> SolverSolution<I, R> {
+        self.solve_for_edit(None, progress)
+    }
+
+    /// Only interactive solves opt in. Planning keeps its own column-generation model.
+    pub fn solve_for_edit(
+        self,
+        session: Option<&crate::lp::EditSession>,
+        progress: impl FnMut(ProblemSize),
+    ) -> SolverSolution<I, R> {
+        self.solve_and_prepare(session, progress, None)
+    }
+
+    /// Capture only a successful solve. Target rows are the final equalities,
+    /// in exactly the order of SolverData::target.
+    pub fn solve_and_prepare(
+        mut self,
+        session: Option<&crate::lp::EditSession>,
+        mut progress: impl FnMut(ProblemSize),
+        mut prepared: Option<&mut Option<PreparedTargets<I, R>>>,
+    ) -> SolverSolution<I, R> {
+        if let Some(slot) = prepared.as_deref_mut() {
+            *slot = None;
+        }
+        if self.flows.is_empty() && self.sources.is_empty() {
+            return SolverSolution::NotSolved {
+                no_provider: vec![],
+                no_consumer: vec![],
+                description: "没有可用的配方".to_string(),
+            };
+        }
+        if self.target.is_empty() {
+            return SolverSolution::NotSolved {
+                no_provider: vec![],
+                no_consumer: vec![],
+                description: "没有目标物品。".to_string(),
+            };
+        }
+
+        let profile = std::env::var_os("METATORIO_PLAN_PROFILE").is_some();
+        let profile_start = Instant::now();
+        let phase = |stage: &str, count: usize| {
+            if profile {
+                eprintln!(
+                    "[SOLVER-PREP-PHASE] stage={stage} seconds={:.6} count={count}",
+                    profile_start.elapsed().as_secs_f64()
+                );
+            }
+        };
+        phase("diagnostics-start", self.flows.len());
+        log::info!("求解器：开始剪枝");
+        let mut count = 0;
+        let instant = Instant::now();
+        let len_before = self.flows.len();
+        // 只在第一轮记录缺失物品（直接原因）；后续轮次缺失是连锁反应。
+        let mut first_round = true;
+        while self.trim_flows(first_round) {
+            count += 1;
+            first_round = false;
+        }
+        let len_after = self.flows.len();
+        phase("diagnostics-end", len_after);
+        log::info!(
+            "求解器：剪枝完成，共执行了 {} 次剪枝操作，移除了 {} 个配方 ({} -> {})，耗时 {:.2?}",
+            count,
+            len_before - len_after,
+            len_before,
+            len_after,
+            instant.elapsed()
+        );
+
+        let Assembly {
+            variables: problem_variables,
+            constraints,
+            objective: optimization_expr,
+            flow_vars,
+            item_to_constraint,
+            no_providers,
+            no_consumers,
+            ..
+        } = match self.assemble(phase) {
+            Ok(model) => model,
+            Err(description) => {
+                return SolverSolution::NotSolved {
+                    no_provider: vec![],
+                    no_consumer: vec![],
+                    description,
+                };
+            }
+        };
         // 求解与原问题校验交给 solve_lp 的所选后端。
         phase("model-ready", constraints.len());
         progress(ProblemSize {

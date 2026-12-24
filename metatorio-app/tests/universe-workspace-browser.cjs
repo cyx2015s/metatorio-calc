@@ -14,6 +14,15 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500;
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+    if(command==='cancel_analysis') return;
+    if(command==='analyze_factory'){
+     window.__requestedScope=args.request.scope;
+     const pricedResource={location:planet('nauvis'),flow};
+     return {revision:1,solver:'highs',strict_source:true,strict_sink:false,variables:5,constraints:4,
+      result:{frontier:{budget:48,tolerance:1e-6,solves:4,pending:0,
+       points:[{x:4,y:1,cost:4,exchange:null,mechanics:[{id:103,column:{universe:u.mechanics.find(m=>m.id===103).mechanic},amount:1}],
+        supplies:[{resource:pricedResource,amount:1,cost:2}],binding:[pricedResource],limits:[]}]}}};
+    }
     if(command==='icon'){
      window.__locationIcons.push(args);
      const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const ctx=canvas.getContext('2d');
@@ -92,6 +101,22 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
   assert.equal(await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-external-input']).length),beforeInputReorder+1);
+  const editHeat = inputRows.first().locator('.flow-ref .hover-icon');
+  const temperature = page.locator('.direct-panel').getByRole('spinbutton');
+  const applyHeat = page.locator('.direct-panel').getByRole('button',{name:'添加',exact:true});
+  await editHeat.click();
+  assert.equal(await temperature.inputValue(), '');
+  await temperature.fill('15');
+  assert.equal(await applyHeat.isDisabled(), true);
+  await temperature.fill('4999.99');
+  await applyHeat.click();
+  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow.HeatAt?.temperature===4999.99));
+  await inputRows.first().getByText(/4999\.99/).waitFor();
+  await editHeat.click();
+  assert.equal(await temperature.inputValue(), '4999.99');
+  await temperature.fill('');
+  await applyHeat.click();
+  await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
   const card=page.locator('[data-mechanic-id="101"]');
   const ordinaryBeforeModuleEdit=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await card.locator('button.config-preview').click();
@@ -232,6 +257,13 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await scopeStrip.getByRole('button', { name: /^全部/ }).click();
   await waitFor(async () => await page.getByRole('region', { name: '机制网络视图' }).getAttribute('data-network-ready') === 'true');
   const solvePanel = page.locator('.solve-panel');
+  await solvePanel.getByRole('button',{name:/帕累托前沿/}).click();
+  const analysis=page.getByRole('dialog',{name:'工厂优化分析'});
+  await analysis.getByText('两个指标在容差内同优').waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__requestedScope),{universe:7});
+  await analysis.getByRole('button',{name:/^外供 /}).click();
+  await analysis.locator('.list').getByText(/铁板|iron-plate/).first().waitFor();
+  await analysis.getByRole('button',{name:'关闭工厂分析'}).click();
   await solvePanel.getByRole('tab', { name: /^建筑清单/ }).click();
   await solvePanel.getByText('机器与装置', { exact: true }).waitFor();
   await solvePanel.getByRole('tab', { name: /^流平衡/ }).click();

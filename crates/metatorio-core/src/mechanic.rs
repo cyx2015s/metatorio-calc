@@ -471,6 +471,10 @@ pub struct BoilerMechanic {
     /// 所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
     /// `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
     pub output_temperature: Option<i32>,
+    /// 热源到达换热器时可维持的温度上限。None 按额定负荷运行。
+    /// 仅影响热网设备，与进、出流体温度独立。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heat_temperature: Option<f64>,
     /// 明确燃料；None = 自动选择/无需燃料。
     pub fuel: Option<Fuel>,
 }

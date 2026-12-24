@@ -8,11 +8,11 @@ export function universeSolveSignatures(document:AppDocument|null):Map<string,st
     const {time_scale,...settings}=project.settings;
     for(const universe of project.universes??[]){
       const numerical={
-        strict_source:universe.strict_source,strict_sink:universe.strict_sink,
+        strict_source:universe.strict_source,strict_sink:universe.strict_sink, budgets:universe.budgets ?? [],
         mechanics:ordered(universe.mechanics),targets:ordered(universe.targets),external_inputs:ordered(universe.external_inputs??[]),
         target_expressions:ordered(universe.target_expressions).map(e=>({...e,terms:ordered(e.terms)})),
       };
-      signatures.set(`${project.id}:${universe.id}`,JSON.stringify([project.context_id,settings,numerical]));
+      signatures.set(`${project.id}:${universe.id}`,JSON.stringify([project.context_id,project.planning?.ignore_surface_conditions ?? false,settings,numerical]));
     }
   }
   return signatures;

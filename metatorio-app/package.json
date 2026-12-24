@@ -4,6 +4,8 @@
   "description": "",
   "type": "module",
   "scripts": {
+    "test:factory-analysis": "node --test tests/factory-analysis.test.mjs",
+    "test:factory-analysis-browser": "node tests/factory-analysis-browser.cjs",
     "test:project-estimates-browser": "node tests/project-estimates-browser.cjs",
     "test:universe-sources-browser": "node tests/universe-sources-browser.cjs",
     "test:reorder-browser": "node tests/reorder-browser.cjs",

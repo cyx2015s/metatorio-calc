@@ -280,6 +280,7 @@ fn boiler_output_mode_converts_fluid() {
             fluid: "water".to_string(),
             temperature: Some(15),
             output_temperature: None,
+            heat_temperature: None,
             fuel: None,
         }),
     );
@@ -296,6 +297,39 @@ fn boiler_output_mode_converts_fluid() {
             temperature: [165, 165],
         }] > 0.0
     );
+}
+
+#[test]
+fn exchanger_uses_its_heat_source_threshold_independently_of_the_steam_target() {
+    let flow = flow(
+        json!({
+            "fluid": {
+                "water": {"default_temperature":15,"heat_capacity":"200J"},
+                "steam": {"default_temperature":15,"max_temperature":5000,"heat_capacity":"200J"}
+            },
+            "boiler":{"exchanger":{
+                "mode":"output-to-separate-pipe", "target_temperature":5000,
+                "energy_consumption":"560MW",
+                "energy_source":{"type":"heat","min_working_temperature":4999.75,
+                                 "max_temperature":10000,"specific_heat":"1MJ"},
+                "fluid_box":{"filter":"water"},"output_fluid_box":{"filter":"steam"}
+            }}
+        }),
+        Mechanic::Boiler(BoilerMechanic {
+            boiler: id("exchanger"),
+            fluid: "water".into(),
+            temperature: None,
+            output_temperature: None,
+            heat_temperature: None,
+            fuel: None,
+        }),
+    );
+    assert!((flow[&DualVar::heat_at(4999.75 + 560. / 60.)] + 560e6).abs() < 1e-6);
+    assert!(!flow.contains_key(&DualVar::Heat));
+    assert!(flow[&DualVar::Fluid {
+        name: "steam".into(),
+        temperature: [5000, 5000],
+    }] > 0.);
 }
 
 /// heat-fluid-inside 模式：原型不换流体，把**同一种流体**从输入温度加热到
@@ -321,6 +355,7 @@ fn boiler_heat_fluid_inside_raises_same_fluid_temperature() {
             fluid: "water".to_string(),
             temperature: Some(15),
             output_temperature: Some(100),
+            heat_temperature: None,
             fuel: None,
         }),
     );
@@ -398,6 +433,7 @@ fn reactor_outputs_heat() {
                         "effectivity": 1.0
                     },
                     "heat_buffer": {
+                        "connections": [{"position": [0, 0], "direction": 0}],
                         "max_transfer": "10MW",
                         "max_temperature": 1000.0,
                         "specific_heat": "1MJ"
@@ -413,7 +449,8 @@ fn reactor_outputs_heat() {
     );
 
     assert!((flow[&DualVar::Item(id("fuel"))] + 1.0).abs() < 1e-12);
-    assert!((flow[&DualVar::Heat] - 3_000_000.0).abs() < 1e-6);
+    assert!((flow[&DualVar::heat_at(1000.)] - 3_000_000.0).abs() < 1e-6);
+    assert!(!flow.contains_key(&DualVar::Heat));
 }
 
 #[test]
@@ -441,6 +478,7 @@ fn reactor_quality_uses_default_multiplier() {
                         "effectivity": 1.0
                     },
                     "heat_buffer": {
+                        "connections": [{"position": [0, 0], "direction": 0}],
                         "max_transfer": "10MW",
                         "max_temperature": 1000.0,
                         "specific_heat": "1MJ"
@@ -459,7 +497,7 @@ fn reactor_quality_uses_default_multiplier() {
     );
 
     assert!((flow[&DualVar::Item(IdWithQuality::new("fuel", "quality"))] + 2.0).abs() < 1e-12);
-    assert!((flow[&DualVar::Heat] - 2_000_000.0).abs() < 1e-6);
+    assert!((flow[&DualVar::heat_at(1000.)] - 2_000_000.0).abs() < 1e-6);
 }
 
 #[test]

@@ -49,12 +49,41 @@ fn validate_location(
     }
 }
 
+fn validate_budgets(
+    store: &PrototypeStore,
+    budgets: &[crate::analysis::Budget],
+    located: bool,
+) -> Result<(), RuntimeError> {
+    use crate::analysis::Indicator;
+    for budget in budgets {
+        match &budget.metric {
+            Indicator::Machine(machine) => {
+                require_id(store, PrototypeGroup::Entity, "机器", machine)?
+            }
+            Indicator::Supply(resource) => {
+                if resource.location.is_some() != located {
+                    return Err(RuntimeError::InvalidValue(
+                        "普通工厂的外供预算不带地点，宇宙工厂的外供预算需指定地点".into(),
+                    ));
+                }
+                if let Some(location) = &resource.location {
+                    validate_location(store, location)?;
+                }
+                require_flow(store, &resource.flow)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn validate_universe(
     store: &PrototypeStore,
     action: &crate::message::UniverseAction,
 ) -> Result<(), RuntimeError> {
     use crate::message::UniverseAction;
     match action {
+        UniverseAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, true),
         UniverseAction::AddLocalMechanic { location, .. }
         | UniverseAction::SetMechanicLocation { location, .. } => {
             validate_location(store, location)
@@ -238,6 +267,7 @@ fn validate_beacon_plan(store: &PrototypeStore, plan: &AutoBeaconPlan) -> Result
 
 fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<(), RuntimeError> {
     match action {
+        FactoryAction::SetBudgets { budgets, .. } => validate_budgets(store, budgets, false),
         FactoryAction::Context(context) => match context {
             FactoryContextAction::SetPlanet { planet } => match planet {
                 Some(planet) => require(store, PrototypeGroup::Planet, "星球", planet),
@@ -292,6 +322,13 @@ fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeErr
         DualVar::Item(item) => require_id(store, PrototypeGroup::Item, "物品", item),
         DualVar::Entity(entity) => require_id(store, PrototypeGroup::Entity, "实体", entity),
         DualVar::Fluid { name, .. } => require(store, PrototypeGroup::Fluid, "流体", name),
+        DualVar::HeatAt { temperature }
+            if !temperature.0.is_finite() || temperature.0 <= 15. =>
+        {
+            Err(RuntimeError::InvalidValue(
+                "供热温度必须高于 15 ℃；未指定温度请使用普通热量".into(),
+            ))
+        }
         DualVar::Unknown => Err(RuntimeError::InvalidValue(
             "流未指定：目标 / 外部输入必须给出具体的物品、流体或实体".to_string(),
         )),
@@ -430,6 +467,13 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
             }
             crate::message::BoilerMechanicAction::SetTemperature { .. } => Ok(()),
             crate::message::BoilerMechanicAction::SetOutputTemperature { .. } => Ok(()),
+            crate::message::BoilerMechanicAction::SetHeatTemperature { temperature } => {
+                if temperature.is_some_and(|t| !t.is_finite() || t <= 15.) {
+                    Err(RuntimeError::InvalidValue("供热温度必须高于 15 ℃".into()))
+                } else {
+                    Ok(())
+                }
+            }
             crate::message::BoilerMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
             crate::message::BoilerMechanicAction::SetFuelTemperature { .. } => Ok(()),
         },
@@ -505,6 +549,9 @@ mod tests {
                 temperature: [165, 500],
             },
             DualVar::VirtualScience("coal".into()),
+            DualVar::HeatAt {
+                temperature: metatorio_core::dual_var::HeatTemperature(15.0),
+            },
             DualVar::Unknown,
         ] {
             let error = require_flow(&store(), &flow).unwrap_err();
@@ -796,6 +843,7 @@ mod tests {
         for flow in [
             DualVar::Electricity,
             DualVar::Heat,
+            DualVar::heat_at(5000.),
             DualVar::Pollution {
                 name: "pollution".to_string(),
             },

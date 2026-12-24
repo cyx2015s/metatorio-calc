@@ -1,13 +1,13 @@
 //! 能量源到流的转换。
 //!
 //! 这里仅计算一秒内的能量与污染流。机器的运行速度由调用方计算，
-//! `fulfillment` 用来表达流体能量源的流量上限对机器速度的限制。
+//! `fulfillment` 用来表达燃料流量或热缓冲器每刻可用能量对机器速度的限制。
 
 use crate::context::Context;
 use crate::dual_var::DualVar;
 use crate::prim_var::Flow;
 use metatorio_data::store::PrototypeGroup;
-use metatorio_data::types::{Effect, EnergyAmount, EnergySource};
+use metatorio_data::types::{Effect, EnergyAmount, EnergySource, HeatEnergySource};
 use metatorio_data::{FluidComponent, ItemComponent};
 
 /// 明确选择的燃料。
@@ -100,6 +100,67 @@ fn fluid_usage(requested: f64, maximum: f64, scale_usage: bool, fulfillment: &mu
     used
 }
 
+/// Heat below min_working_temperature is reserved in the buffer. Each
+/// tick only the excess C * (T - Tmin) can be drawn. This is the steady
+/// state at the consumer, before any pipe losses or distance constraints.
+#[derive(Clone, Copy, Debug)]
+pub struct HeatLoad {
+    pub temperature: f64,
+    pub fraction: f64,
+}
+
+pub fn heat_load(source: &HeatEnergySource, joules_per_tick: f64, limit: Option<f64>) -> HeatLoad {
+    let floor = source.min_working_temperature;
+    let capacity = source.specific_heat.amount;
+    let mut ceiling = limit.unwrap_or(f64::INFINITY);
+    if source.max_temperature > 0. {
+        ceiling = ceiling.min(source.max_temperature);
+    }
+    // Incomplete older data may lack the heat capacity. In that case the
+    // working threshold remains strict, without inventing a temperature drop.
+    let rated = if capacity > 0. && joules_per_tick > 0. {
+        (floor + joules_per_tick / capacity).max(floor.next_up())
+    } else if floor > 15. {
+        floor.next_up()
+    } else {
+        floor
+    };
+    let fraction = if ceiling <= floor {
+        0.
+    } else if ceiling >= rated {
+        1.
+    } else {
+        ((ceiling - floor) * capacity / joules_per_tick).clamp(0., 1.)
+    };
+    HeatLoad {
+        temperature: rated.min(ceiling),
+        fraction,
+    }
+}
+
+pub(crate) fn heat_flow(
+    source: &HeatEnergySource,
+    usage: f64,
+    effects: &Effect,
+    load: HeatLoad,
+    fulfillment: &mut f64,
+) -> Flow {
+    let mut flow = Flow::default();
+    *fulfillment = fulfillment.min(load.fraction);
+    add(
+        &mut flow,
+        DualVar::heat_at(load.temperature),
+        -usage * load.fraction,
+    );
+    add_emissions(
+        &mut flow,
+        &source.emissions_per_minute,
+        effects,
+        load.fraction,
+    );
+    flow
+}
+
 /// 将能源配置转换为每秒流量系数。
 pub fn energy_source_as_flow(
     ctx: &Context,
@@ -130,8 +191,8 @@ pub fn energy_source_as_flow(
             add_emissions(&mut flow, &source.emissions_per_minute, effects, 1.0);
         }
         EnergySource::Heat(source) => {
-            add(&mut flow, DualVar::Heat, -usage);
-            add_emissions(&mut flow, &source.emissions_per_minute, effects, 1.0);
+            let load = heat_load(source, usage / 60., None);
+            return heat_flow(source, usage, effects, load, fulfillment);
         }
         EnergySource::Burner(source) => {
             let usage = usage / effective_effectivity(source.effectivity);

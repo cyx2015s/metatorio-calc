@@ -401,7 +401,7 @@
       </div>
     </div>
     <p class="planning-note">
-      每配方枚举 {planning?.alternative_count ?? 1} 个备选机器；{planning?.preserve_existing_mechanics ? "保留已有机制" : "不保留已有机制"}。机器偏好、枚举插件与插件塔组合在二级弹窗中编辑。
+      每配方枚举 {planning?.alternative_count ?? 1} 个备选机器；{planning?.preserve_existing_mechanics ? "保留已有机制" : "不保留已有机制"}。{planning?.ignore_surface_conditions ? "忽略表面条件，结果可能无法在当地建造。" : "按当地表面条件筛选。"}
     </p>
     <button class="btn block" title="编辑机器偏好、替代数量、枚举插件与插件塔" onclick={onOpenPrefs}>编辑规划偏好…</button>
   </section>

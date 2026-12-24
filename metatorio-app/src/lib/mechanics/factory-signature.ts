@@ -9,7 +9,7 @@ export function factorySolveSignatures(document: AppDocument | null): Map<string
     const { time_scale, ...settings } = project.settings;
     for (const factory of project.factories) {
       const { name, id, mechanics, targets, external_inputs, target_expressions, ...environment } = factory;
-      signatures.set(`${project.id}:${id}`, JSON.stringify([project.context_id, settings, environment, {
+      signatures.set(`${project.id}:${id}`, JSON.stringify([project.context_id, project.planning?.ignore_surface_conditions ?? false, settings, environment, {
         mechanics: ordered(mechanics), targets: ordered(targets), external_inputs: ordered(external_inputs),
         expressions: ordered(target_expressions).map(expression => ({ ...expression, terms: ordered(expression.terms) })),
       }]));
@@ -22,6 +22,6 @@ export function factoryImplicitSignature(document: AppDocument | null, projectId
   const project = document?.projects.find(entry => entry.id === projectId);
   const factory = project?.factories.find(entry => entry.id === factoryId);
   const { time_scale, ...settings } = project?.settings ?? {};
-  return JSON.stringify([projectId, factoryId, project?.context_id, settings, factory?.settings,
+  return JSON.stringify([projectId, factoryId, project?.context_id, project?.planning?.ignore_surface_conditions ?? false, settings, factory?.settings,
     factory?.external_inputs.map(input => JSON.stringify(input.flow)).sort()]);
 }

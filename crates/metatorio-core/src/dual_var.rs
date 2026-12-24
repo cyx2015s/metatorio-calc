@@ -14,6 +14,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::IdWithQuality;
 
+/// An exact heat network grade in °C. The prototype API uses doubles. Rounding
+/// a producer up, even by a fraction of a degree, can create an invalid edge.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct HeatTemperature(pub f64);
+
+impl PartialEq for HeatTemperature {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+impl Eq for HeatTemperature {}
+impl std::hash::Hash for HeatTemperature {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
 /// 流标识。
 ///
 /// `Flow<DualVar>` 中每个键代表一种流，值为流量。
@@ -31,7 +50,7 @@ pub enum DualVar {
         temperature: [i32; 2],
     },
     Entity(IdWithQuality),
-    /// 无类型热量（核热等）。
+    /// 无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。
     Heat,
     Electricity,
     /// 虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
@@ -80,13 +99,29 @@ pub enum DualVar {
     },
     /// 按科研包原型名区分的科研价值，不带品质。
     VirtualScience(String),
+    /// 热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。
+    HeatAt { temperature: HeatTemperature },
+    /// 仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。
+    HeatSupply,
 }
 
 impl DualVar {
+    pub fn heat_at(temperature: f64) -> Self {
+        if temperature.is_finite() && temperature > 15.0 {
+            Self::HeatAt {
+                temperature: HeatTemperature(temperature),
+            }
+        } else {
+            Self::Heat
+        }
+    }
+
     pub fn is_energy(&self) -> bool {
         matches!(
             self,
             DualVar::Heat
+                | DualVar::HeatAt { .. }
+                | DualVar::HeatSupply
                 | DualVar::Electricity
                 | DualVar::FluidHeat { .. }
                 | DualVar::FluidFuel { .. }

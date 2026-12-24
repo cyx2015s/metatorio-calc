@@ -24,7 +24,7 @@
       {flow} {match} {flowRate} {rateBasis} title={tip} hint={hoverHint} {onClick} {onContextMenu} focusable={!nested} />
     {#if info.wildcard && info.kind !== "Fluid"}<span class="wildcard" aria-label="任意品质">*</span>{/if}
   </span>
-  {#if showBadge && info.badge}<span class="semantic-badge">{info.badge}</span>{/if}
+  {#if showBadge && info.badge && !(showName && info.kind === "HeatAt")}<span class="semantic-badge">{info.badge}</span>{/if}
   {#if showName}<span class="flow-name">{#if info.kind === "Custom"}{info.label}{:else}<RichText text={richLabel} />{/if}</span>{/if}
   {#if showName && showQualifiers && visibleQualifiers.length > 0}
     <span class="qualifiers">{visibleQualifiers.join(" · ")}</span>

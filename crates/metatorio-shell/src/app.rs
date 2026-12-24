@@ -55,6 +55,7 @@ pub(crate) const DEMO_DUMP: &str =
 // ── 受管状态 ──────────────────────────────────────────────────────
 
 pub struct AppState {
+    analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: Mutex<Runtime>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
     pub(crate) solve_jobs: solve_jobs::SolveJobs<metatorio_runtime::SolveResult>,
@@ -347,6 +348,7 @@ pub(crate) async fn claim_request_id(host: &Arc<dyn Host>, request_id: &str) -> 
 impl Default for AppState {
     fn default() -> Self {
         Self {
+            analyses: Mutex::default(),
             runtime: Mutex::new(Runtime::new()),
             solve_jobs: solve_jobs::SolveJobs::default(),
             universe_jobs: solve_jobs::SolveJobs::default(),
@@ -664,6 +666,8 @@ pub struct PrototypeDetail {
     pub energy_consumption_j: Option<f64>,
     /// 锅炉目标温度。
     pub target_temperature: Option<f64>,
+    /// 热源消耗前需要保留的最低温度。与进、出流体温度无关。
+    pub heat_working_temperature: Option<f64>,
     /// 锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。
     pub boiler_mode: Option<String>,
     /// 反应堆相邻加成。
@@ -2507,6 +2511,13 @@ pub(crate) fn catalog_index_from_store(
                     if !components.iter().any(|component| record.has(component)) {
                         continue;
                     }
+                    if kind == "reactor"
+                        && !record
+                            .component::<ReactorComponent>()
+                            .is_some_and(ReactorComponent::can_supply_heat)
+                    {
+                        continue;
+                    }
                     let slots = if want_slots {
                         record
                             .component::<CraftingMachineComponent>()
@@ -3284,6 +3295,8 @@ pub struct ProjectFileOpen {
     pub reused: bool,
 }
 
+mod analysis;
+pub use analysis::*;
 mod blueprint;
 pub use blueprint::*;
 
@@ -4843,6 +4856,9 @@ pub fn prototype_detail(
     if let Some(boiler) = record.component::<BoilerComponent>() {
         detail.energy_consumption_j = Some(boiler.energy_consumption.amount);
         detail.target_temperature = boiler.target_temperature;
+        if let metatorio_data::types::EnergySource::Heat(source) = &boiler.energy_source {
+            detail.heat_working_temperature = Some(source.min_working_temperature);
+        }
         detail.boiler_mode = boiler.mode.map(|mode| {
             match mode {
                 metatorio_data::types::BoilerMode::HeatFluidInside => "heat-fluid-inside",
@@ -4858,7 +4874,9 @@ pub fn prototype_detail(
         detail.burns_fluid = fluid_burns_fluid_of(&boiler.energy_source);
     }
     if let Some(reactor) = record.component::<ReactorComponent>() {
-        detail.heat_output_j = Some(reactor.consumption.amount);
+        detail.heat_output_j = reactor
+            .can_supply_heat()
+            .then_some(reactor.consumption.amount);
         detail.neighbour_bonus = Some(reactor.neighbour_bonus);
         detail.heating_radius = Some(reactor.heating_radius);
         detail.machine_energy_source = Some(energy_source_kind(&reactor.energy_source).to_string());
@@ -4965,7 +4983,7 @@ pub async fn dispatch(
     host: &Arc<dyn Host>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    let mut outcome = {
+    let outcome = {
         let state = host.state();
         let mut runtime = state
             .runtime
@@ -4975,6 +4993,15 @@ pub async fn dispatch(
             .dispatch(message)
             .map_err(metatorio_runtime::Diagnostic::from)?
     };
+    finish_dispatch(host, outcome)
+        .await
+        .map_err(metatorio_runtime::Diagnostic::from)
+}
+
+async fn finish_dispatch(
+    host: &Arc<dyn Host>,
+    mut outcome: DispatchResult,
+) -> Result<DispatchResult, String> {
     // 在持久化或求解阻塞本次 IPC 前先行广播文档变更事件；
     // 最终返回值仍会包含命令失败信息及兼容修复/回写后的状态。
     if outcome.changed {
@@ -5002,8 +5029,7 @@ pub async fn dispatch(
         outcome.revision = r.state.revision;
         outcome.history = r.state.history_status();
         Ok(())
-    })
-    .map_err(metatorio_runtime::Diagnostic::from)?;
+    })?;
     Ok(outcome)
 }
 
@@ -5118,6 +5144,108 @@ mod tests {
             dir,
         })
     }
+    #[cfg(any(feature = "highs", feature = "microlp"))]
+    #[tokio::test]
+    async fn factory_analysis_previews_are_read_only_cancelable_and_single_use() {
+        use metatorio_core::{DualVar, IdWithQuality};
+        use metatorio_runtime::analysis::{
+            AnalysisQuery, AnalysisRequest, AnalysisScope, Indicator,
+        };
+        use metatorio_runtime::{
+            ExternalInput, ExternalInputId, FactoryDocument, FlowTarget, PlanningAction,
+            ProjectDocument, TargetId,
+        };
+
+        let file = file_host();
+        let host: Arc<dyn Host> = file.clone();
+        let project = ProjectId(1);
+        let factory = FactoryId(2);
+        let flow = DualVar::Item(IdWithQuality::new("ore", "normal"));
+        let original = AppDocument {
+            projects: vec![ProjectDocument {
+                id: project,
+                context_id: Some("test".into()),
+                factories: vec![FactoryDocument {
+                    id: factory,
+                    strict_source: true,
+                    targets: vec![FlowTarget {
+                        id: TargetId(3),
+                        flow: flow.clone(),
+                        amount: 1.,
+                    }],
+                    external_inputs: vec![ExternalInput {
+                        id: ExternalInputId(4),
+                        flow,
+                        penalty: 1.,
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut runtime = Runtime::from_document(original.clone());
+        let store = metatorio_data::store::PrototypeStore::load(&serde_json::json!({
+            "item": { "ore": {} }
+        }))
+        .unwrap();
+        runtime.install_context("test".into(), store);
+        *file.state.runtime.lock().unwrap() = runtime;
+        let request = AnalysisRequest {
+            project,
+            scope: AnalysisScope::Factory(factory),
+            candidates: false,
+            query: AnalysisQuery::Frontier {
+                x: Indicator::Cost,
+                y: Indicator::ExternalCost,
+                budgets: vec![],
+                budget: 8,
+                tolerance: 1e-6,
+            },
+        };
+        let preview = |id: &str| analyze_factory(&host, id.into(), request.clone());
+        preview("old").await.unwrap();
+        assert!(preview("old").await.is_err());
+        assert_eq!(get_document(&host).await.unwrap(), original);
+        cancel_analysis(&file.state, "old").unwrap();
+        assert!(apply_frontier(&host, "old", 0).await.is_err());
+        preview("old").await.unwrap();
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .dispatch(AppMessage::Project {
+                project,
+                action: ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions {
+                    ignore: true,
+                }),
+            })
+            .unwrap();
+        assert!(
+            apply_frontier(&host, "old", 0)
+                .await
+                .unwrap_err()
+                .contains("变化")
+        );
+        assert!(
+            get_document(&host).await.unwrap().projects[0].factories[0]
+                .budgets
+                .is_empty()
+        );
+        preview("chosen").await.unwrap();
+        assert_eq!(inspect_frontier(&file.state, "chosen", 0).unwrap().supplies.len(), 1);
+        assert!(inspect_frontier(&file.state, "chosen", 1).is_err());
+        assert!(apply_frontier(&host, "chosen", 1).await.is_err());
+        assert!(apply_frontier(&host, "chosen", 0).await.unwrap().changed);
+        assert!(apply_frontier(&host, "chosen", 0).await.is_err());
+        assert!(inspect_frontier(&file.state, "chosen", 0).is_err());
+        assert_eq!(
+            get_document(&host).await.unwrap().projects[0].factories[0].budgets[0].max,
+            Some(1.)
+        );
+        std::fs::remove_dir_all(&file.dir).unwrap();
+    }
+
     #[cfg(any(feature = "highs", feature = "microlp"))]
     #[tokio::test]
     async fn blueprint_dialog_exports_a_verified_factory_with_physical_ports() {

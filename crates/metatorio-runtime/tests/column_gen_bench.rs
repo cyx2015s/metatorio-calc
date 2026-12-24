@@ -81,6 +81,7 @@ fn make_nauvis_project(
         ],
         enumerate_beacons: beacons,
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     let factory = FactoryDocument {
@@ -93,6 +94,7 @@ fn make_nauvis_project(
         },
         strict_source: true,
         strict_sink: false,
+        budgets: Vec::new(),
         targets: vec![FlowTarget {
             id: TargetId(1),
             flow: DualVar::Item(IdWithQuality::new(item_id, target_quality)),
@@ -318,6 +320,7 @@ fn make_universe_project(
         ],
         enumerate_beacons: beacons,
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     // 宇宙工厂：行星天然矿藏与太空星块由隐式来源自动提供，这里只给各星球少量电网/外部基准
@@ -355,6 +358,7 @@ fn make_universe_project(
         target_expressions: Vec::new(),
         strict_source: true,
         strict_sink: false,
+        budgets: Vec::new(),
     };
 
     AppDocument {

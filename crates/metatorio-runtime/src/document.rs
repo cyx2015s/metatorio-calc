@@ -237,6 +237,9 @@ pub struct FactoryDocument {
     pub mechanics: Vec<MechanicEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
+    /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<crate::analysis::Budget>,
 }
 
 impl Default for FactoryDocument {
@@ -251,6 +254,7 @@ impl Default for FactoryDocument {
             mechanics: Vec::new(),
             strict_source: false,
             strict_sink: false,
+            budgets: Vec::new(),
         }
     }
 }
@@ -303,6 +307,9 @@ pub struct UniverseDocument {
     pub external_inputs: Vec<LocatedExternalInput>,
     pub strict_source: bool,
     pub strict_sink: bool,
+    /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<crate::analysis::Budget>,
 }
 
 impl Default for UniverseDocument {
@@ -316,6 +323,7 @@ impl Default for UniverseDocument {
             external_inputs: Vec::new(),
             strict_source: false,
             strict_sink: false,
+            budgets: Vec::new(),
         }
     }
 }
@@ -446,6 +454,9 @@ impl Default for MechanicEntry {
 pub struct PlanningPreferences {
     /// 将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。
     pub preserve_existing_mechanics: bool,
+    /// 自动规划时忽略配方/实体表面条件、地格可建造性和种植物地点限制。
+    /// 同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
+    pub ignore_surface_conditions: bool,
     pub alternative_count: usize,
     pub machine_preferences: Vec<IdWithQuality>,
     pub enumerate_modules: Vec<IdWithQuality>,
@@ -459,6 +470,7 @@ impl Default for PlanningPreferences {
             // （如 cryogenic-plant 需要氟利昂冷却，雷星无法自产），只枚举
             // 速度最快的 1 台会漏掉真正可行的替代机器，导致链路断裂。
             preserve_existing_mechanics: false,
+            ignore_surface_conditions: false,
             alternative_count: 3,
             machine_preferences: Vec::new(),
             enumerate_modules: Vec::new(),

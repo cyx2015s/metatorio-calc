@@ -1,0 +1,551 @@
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location,
+    Mechanic, RecipeMechanic,
+};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::*, document::LocatedExternalInput, *};
+use serde_json::json;
+
+const PROJECT: ProjectId = ProjectId(1);
+const FACTORY: FactoryId = FactoryId(2);
+const UNIVERSE: UniverseId = UniverseId(3);
+
+fn id(s: &str) -> IdWithQuality {
+    IdWithQuality::new(s, "normal")
+}
+fn item(s: &str) -> DualVar {
+    DualVar::Item(id(s))
+}
+fn supply(location: Option<Location>) -> Indicator {
+    Indicator::Supply(Resource {
+        flow: item("ore"),
+        location,
+    })
+}
+fn cap(value: f64) -> Budget {
+    Budget {
+        metric: supply(None),
+        min: None,
+        max: Some(value),
+        penalty: None,
+    }
+}
+fn frontier(x: Indicator, budgets: Vec<Budget>) -> AnalysisQuery {
+    AnalysisQuery::Frontier {
+        x,
+        y: Indicator::Cost,
+        budgets,
+        budget: 24,
+        tolerance: 1e-6,
+    }
+}
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-6, "{a} != {b}");
+}
+fn fixture() -> Runtime {
+    // Both routes use both inputs so their purchase prices are pinned even when lean is idle.
+    let store=PrototypeStore::load(&json!({
+        "item":{"ore":{},"copper":{},"gear":{},"exotic":{}},
+        "planet":{"nauvis":{}},
+        "assembling-machine":{"assembler":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_usage":"0J","energy_source":{"type":"void"}}},
+        "recipe":{
+            "unknown":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"exotic","amount":1}],"results":[{"type":"item","name":"gear","amount":1}]},
+            "cheap":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":2},{"type":"item","name":"copper","amount":1}],"results":[{"type":"item","name":"gear","amount":1}]},
+            "lean":{"enabled":true,"energy_required":1,"ingredients":[{"type":"item","name":"ore","amount":1},{"type":"item","name":"copper","amount":5}],"results":[{"type":"item","name":"gear","amount":1}]}
+        }
+    })).unwrap();
+    let mechanics = ["cheap", "lean"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| MechanicEntry {
+            id: MechanicId(10 + i as u64),
+            enabled: true,
+            mechanic: Mechanic::Recipe(RecipeMechanic {
+                recipe: id(name),
+                machine: id("assembler"),
+                module_config: Default::default(),
+                fuel: None,
+            }),
+        })
+        .collect::<Vec<_>>();
+    let inputs = ["ore", "copper"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| ExternalInput {
+            id: ExternalInputId(20 + i as u64),
+            flow: item(name),
+            penalty: 3.,
+        })
+        .collect::<Vec<_>>();
+    let located = |flow| LocatedDualVar::new(Location::planet("nauvis"), flow);
+    let universe = UniverseDocument {
+        id: UNIVERSE,
+        strict_source: true,
+        targets: vec![LocatedTarget {
+            id: TargetId(40),
+            flow: located(item("gear")),
+            amount: 1.,
+        }],
+        mechanics: mechanics
+            .iter()
+            .map(|m| UniverseMechanicEntry {
+                id: MechanicId(50 + m.id.0),
+                enabled: true,
+                mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: Location::planet("nauvis"),
+                    mechanic: m.mechanic.clone(),
+                }),
+            })
+            .collect(),
+        external_inputs: inputs
+            .iter()
+            .map(|i| LocatedExternalInput {
+                id: ExternalInputId(i.id.0 + 50),
+                flow: located(i.flow.clone()),
+                penalty: i.penalty,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let factory = FactoryDocument {
+        id: FACTORY,
+        strict_source: true,
+        mechanics,
+        external_inputs: inputs,
+        targets: vec![FlowTarget {
+            id: TargetId(30),
+            flow: item("gear"),
+            amount: 1.,
+        }],
+        ..Default::default()
+    };
+    let mut runtime = Runtime::from_document(AppDocument {
+        projects: vec![ProjectDocument {
+            id: PROJECT,
+            settings: ProjectSettings {
+                all_accessible: true,
+                ..Default::default()
+            },
+            context_id: Some("ctx".into()),
+            factories: vec![factory],
+            universes: vec![universe],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    runtime.install_context("ctx".into(), store);
+    runtime
+}
+fn snapshot(runtime: &Runtime) -> AnalysisSnapshot {
+    runtime
+        .analysis_snapshot(PROJECT, AnalysisScope::Factory(FACTORY))
+        .unwrap()
+}
+fn prices(runtime: &Runtime) -> PriceReport {
+    let p = snapshot(runtime)
+        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(p) = p.result else {
+        panic!()
+    };
+    p
+}
+fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
+    runtime
+        .dispatch(AppMessage::Factory {
+            project: PROJECT,
+            factory: FACTORY,
+            action: FactoryAction::SetBudgets {
+                budgets,
+                plan: None,
+            },
+        })
+        .unwrap();
+}
+fn cost(runtime: &mut Runtime) -> f64 {
+    let solved = runtime.solve_factory(PROJECT, FACTORY).unwrap();
+    let SolveStatus::Solved { cost, .. } = solved.status else {
+        panic!("{solved:?}")
+    };
+    cost
+}
+
+#[test]
+fn reduced_cost_uses_the_current_budget_and_includes_soft_penalties() {
+    let mut rt = fixture();
+    let p = prices(&rt);
+    close(cost(&mut rt), p.cost);
+    close(p.dual_cost, p.cost);
+    close(p.target_prices[0].price, p.cost);
+    let lean = p.recipes.iter().find(|r| r.recipe.id == "lean").unwrap();
+    assert_eq!(lean.status, RecipeStatus::Loss);
+    close(lean.reduced_cost.unwrap(), 9.);
+    close(lean.loss.unwrap(), 9. / (lean.cost + 18.));
+    close(lean.outputs, p.cost);
+    close(lean.inputs, 18.);
+    save(&mut rt, vec![cap(1.5)]);
+    let constrained = prices(&rt);
+    close(constrained.cost, p.cost + 4.5);
+    close(constrained.budgets[0].max_price.unwrap(), -9.);
+    for row in constrained.recipes {
+        close(row.amount, 0.5);
+        close(row.reduced_cost.unwrap(), 0.);
+    }
+    save(
+        &mut rt,
+        vec![
+            Budget {
+                metric: Indicator::Cost,
+                max: Some(p.cost + 1.),
+                ..cap(0.)
+            },
+            Budget {
+                min: Some(1.),
+                penalty: Some(1.),
+                ..cap(1.5)
+            },
+        ],
+    );
+    let soft = prices(&rt);
+    close(soft.cost, p.cost + 0.5);
+    close(cost(&mut rt), soft.cost);
+    let diagnostics = rt.solve_factory(PROJECT, FACTORY).unwrap().report;
+    close(diagnostics.budgets[1].value, 2.);
+    close(diagnostics.budgets[1].charge, 0.5);
+    close(soft.budgets[0].max_price.unwrap(), 0.);
+    close(soft.budgets[1].min_price.unwrap(), 0.);
+    close(soft.budgets[1].max_price.unwrap(), -1.);
+    close(soft.budgets[1].usage.excess, 0.5);
+    close(soft.budgets[1].usage.charge, 0.5);
+    let lean = soft.recipes.iter().find(|r| r.recipe.id == "lean").unwrap();
+    // The cap prices the purchase column. Its marginal cost is already
+    // included in the ore balance, not charged directly to the recipe again.
+    close(lean.budget_cost, 0.);
+    close(lean.inputs, 19.);
+    close(
+        soft.prices
+            .iter()
+            .find(|v| v.resource.flow == item("ore"))
+            .unwrap()
+            .price,
+        4.,
+    );
+    close(lean.reduced_cost.unwrap(), 8.);
+    close(soft.max_complementarity, 0.);
+    save(
+        &mut rt,
+        vec![Budget {
+            metric: Indicator::Machines,
+            penalty: Some(2.),
+            ..cap(0.5)
+        }],
+    );
+    let equipment = prices(&rt);
+    close(equipment.budgets[0].max_price.unwrap(), -2.);
+    for row in equipment.recipes {
+        close(row.budget_cost, 2.);
+    }
+}
+
+#[test]
+fn frontier_caps_are_persistent_undoable_and_bound_to_the_input_snapshot() {
+    let mut rt = fixture();
+    let before = rt.state.document.clone();
+    let s = snapshot(&rt);
+    let query = frontier(supply(None), vec![cap(1.8)]);
+    let report = s.analyze(false, &query, |_, _| {}).unwrap();
+    let AnalysisResult::Frontier(f) = &report.result else {
+        panic!()
+    };
+    assert_eq!(f.points.len(), 2);
+    close(f.points[0].x, 1.);
+    close(f.points[1].x, 1.8);
+    close(f.points[1].exchange.unwrap(), 9.);
+    assert_eq!(before, rt.state.document);
+    assert!(s.apply(&mut rt, false, &query, &report, 2).is_err());
+    assert!(s.apply(&mut rt, false, &query, &report, 0).unwrap().changed);
+    let applied = rt.state.document.clone();
+    close(cost(&mut rt), f.points[0].y);
+    assert_eq!(applied.projects[0].factories[0].budgets, vec![cap(1.)]);
+    assert!(s.apply(&mut rt, false, &query, &report, 1).is_err());
+    let restored: AppDocument =
+        serde_json::from_str(&serde_json::to_string(&applied).unwrap()).unwrap();
+    assert_eq!(restored, applied);
+    rt.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_eq!(rt.state.document, before);
+    rt.dispatch(AppMessage::History(HistoryAction::Redo))
+        .unwrap();
+    assert_eq!(rt.state.document, applied);
+    close(cost(&mut rt), f.points[0].y);
+}
+
+#[test]
+fn auto_candidates_are_not_written_until_confirmation() {
+    let mut rt = fixture();
+    rt.state
+        .replace_factory_mechanics(PROJECT, FACTORY, vec![])
+        .unwrap();
+    let before = rt.state.document.clone();
+    let s = snapshot(&rt);
+    let query = frontier(supply(None), vec![]);
+    let report = s.analyze(true, &query, |_, _| {}).unwrap();
+    let AnalysisResult::Frontier(f) = &report.result else {
+        panic!()
+    };
+    assert_eq!(f.points.len(), 2);
+    assert_eq!(rt.state.document, before);
+    s.apply(&mut rt, true, &query, &report, 0).unwrap();
+    assert_eq!(
+        rt.state.factory(PROJECT, FACTORY).unwrap().mechanics.len(),
+        1
+    );
+    close(cost(&mut rt), f.points[0].cost);
+    rt.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_eq!(rt.state.document, before);
+}
+
+#[test]
+fn located_resource_prices_and_caps_do_not_leak_across_locations() {
+    let mut rt = fixture();
+    let scope = AnalysisScope::Universe(UNIVERSE);
+    let s = rt.analysis_snapshot(PROJECT, scope).unwrap();
+    assert!(
+        s.analyze(
+            false,
+            &frontier(supply(Some(Location::Space)), vec![]),
+            |_, _| {}
+        )
+        .is_err()
+    );
+    let q = frontier(supply(Some(Location::planet("nauvis"))), vec![]);
+    let report = s.analyze(false, &q, |_, _| {}).unwrap();
+    let AnalysisResult::Frontier(f) = &report.result else {
+        panic!()
+    };
+    assert_eq!(f.points.len(), 2);
+    let original = rt.state.document.clone();
+    s.apply(&mut rt, false, &q, &report, 0).unwrap();
+    let new = rt.analysis_snapshot(PROJECT, scope).unwrap();
+    let p = new
+        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(p) = p.result else {
+        panic!()
+    };
+    close(p.cost, f.points[0].cost);
+    assert!(
+        p.recipes
+            .iter()
+            .all(|r| r.location == Some(Location::planet("nauvis")))
+    );
+    assert_eq!(
+        rt.state.document.projects[0].factories,
+        original.projects[0].factories
+    );
+    rt.dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    assert_eq!(rt.state.document, original);
+}
+
+#[test]
+fn invalid_or_infeasible_previews_leave_document_untouched() {
+    let rt = fixture();
+    let s = snapshot(&rt);
+    let before = rt.state.document.clone();
+    for request in [
+        frontier(Indicator::Cost, vec![]),
+        frontier(supply(None), vec![cap(0.9)]),
+        frontier(
+            Indicator::Power,
+            vec![Budget {
+                min: Some(5.),
+                ..cap(1.)
+            }],
+        ),
+        frontier(
+            Indicator::Power,
+            vec![Budget {
+                penalty: Some(0.),
+                ..cap(1.)
+            }],
+        ),
+    ] {
+        assert!(s.analyze(false, &request, |_, _| {}).is_err());
+    }
+    let conflict = frontier(
+        supply(None),
+        vec![
+            cap(1.5),
+            Budget {
+                min: Some(2.),
+                ..cap(3.)
+            },
+        ],
+    );
+    let error = s
+        .analyze(false, &conflict, |_, _| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("预算 2") && error.contains("预算 1"));
+    assert_eq!(before, rt.state.document);
+}
+
+#[test]
+fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
+    let mut rt = fixture();
+    let before = rt.state.document.clone();
+    let revision = rt.state.revision;
+    for budgets in [
+        vec![
+            cap(1.),
+            Budget {
+                min: Some(2.),
+                ..cap(3.)
+            },
+        ],
+        vec![Budget {
+            metric: supply(Some(Location::Space)),
+            ..cap(4.)
+        }],
+        vec![Budget {
+            metric: Indicator::Machine(id("no-such-machine")),
+            ..cap(5.)
+        }],
+        vec![Budget {
+            metric: Indicator::Pollution("".into()),
+            ..cap(7.)
+        }],
+    ] {
+        assert!(
+            rt.dispatch(AppMessage::Factory {
+                project: PROJECT,
+                factory: FACTORY,
+                action: FactoryAction::SetBudgets {
+                    budgets,
+                    plan: None
+                }
+            })
+            .is_err()
+        );
+    }
+    for metric in [
+        supply(None),
+        supply(Some(Location::planet("no-such-planet"))),
+    ] {
+        assert!(
+            rt.dispatch(AppMessage::Universe {
+                project: PROJECT,
+                universe: UNIVERSE,
+                action: UniverseAction::SetBudgets {
+                    budgets: vec![Budget { metric, ..cap(2.) }],
+                    plan: None
+                }
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(before, rt.state.document);
+    assert_eq!(rt.state.revision, revision);
+}
+
+#[test]
+fn new_recipe_columns_use_the_current_dual_and_never_assume_unknown_inputs_are_free() {
+    let mut rt = fixture();
+    let lean = rt.state.factory(PROJECT, FACTORY).unwrap().mechanics[1]
+        .mechanic
+        .clone();
+    rt.state
+        .replace_factory_mechanics(PROJECT, FACTORY, vec![lean])
+        .unwrap();
+    save(
+        &mut rt,
+        vec![Budget {
+            metric: Indicator::Machines,
+            penalty: Some(2.),
+            ..cap(0.5)
+        }],
+    );
+    let before = rt.state.document.clone();
+    let s = snapshot(&rt);
+    let current = prices(&rt);
+    let report = s
+        .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+        .unwrap();
+    assert!(
+        s.analyze(true, &AnalysisQuery::RecipeQuotes, |_, _| {})
+            .is_err()
+    );
+    let AnalysisResult::RecipeLoss(q) = report.result else {
+        panic!()
+    };
+    assert!(q.quotes);
+    assert_eq!(q.recipes.len(), 2);
+    close(q.cost, current.cost);
+    close(q.target_prices[0].price, current.target_prices[0].price);
+    let cheap = q.recipes.iter().find(|r| r.recipe.id == "cheap").unwrap();
+    assert_eq!(cheap.status, RecipeStatus::Opportunity);
+    close(cheap.budget_cost, 2.);
+    close(cheap.reduced_cost.unwrap(), -9.);
+    let unknown = q.recipes.iter().find(|r| r.recipe.id == "unknown").unwrap();
+    assert_eq!(unknown.status, RecipeStatus::MissingPrice);
+    assert_eq!(unknown.reduced_cost, None);
+    assert_eq!(unknown.loss, None);
+    assert!(
+        unknown
+            .terms
+            .iter()
+            .any(|t| t.resource.flow == item("exotic") && t.price.is_none() && t.missing)
+    );
+    let full = s
+        .analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(full) = full.result else {
+        panic!()
+    };
+    close(full.cost, current.cost - 9.);
+    assert!(!full.quotes);
+    assert!(
+        full.recipes
+            .iter()
+            .any(|r| r.recipe.id == "cheap" && r.status == RecipeStatus::Used)
+    );
+    assert_eq!(before, rt.state.document);
+}
+
+#[test]
+fn quotes_never_borrow_a_price_from_another_location() {
+    let mut rt = fixture();
+    let current = rt.state.document.projects[0].universes[0].mechanics[1]
+        .mechanic
+        .clone();
+    rt.state
+        .apply_universe_auto_plan(PROJECT, UNIVERSE, vec![current])
+        .unwrap();
+    let before = rt.state.document.clone();
+    let s = rt
+        .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
+        .unwrap();
+    let report = s
+        .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+        .unwrap();
+    let AnalysisResult::RecipeLoss(q) = report.result else {
+        panic!()
+    };
+    let local = q
+        .recipes
+        .iter()
+        .find(|r| r.recipe.id == "cheap" && r.location == Some(Location::planet("nauvis")))
+        .unwrap();
+    assert_eq!(local.status, RecipeStatus::Opportunity);
+    close(local.reduced_cost.unwrap(), -9.);
+    let space = q
+        .recipes
+        .iter()
+        .find(|r| r.recipe.id == "cheap" && r.location == Some(Location::Space))
+        .unwrap();
+    assert_eq!(space.status, RecipeStatus::MissingPrice);
+    assert!(space.reduced_cost.is_none());
+    assert_eq!(rt.state.document, before);
+}

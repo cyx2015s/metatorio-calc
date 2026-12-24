@@ -245,6 +245,13 @@ pub enum FactoryTemplate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum FactoryAction {
+    /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
+    SetBudgets {
+        budgets: Vec<crate::analysis::Budget>,
+        #[serde(skip)]
+        #[cfg_attr(feature = "specta", specta(skip))]
+        plan: Option<Vec<metatorio_core::Mechanic>>,
+    },
     SetName {
         name: String,
     },
@@ -273,6 +280,13 @@ pub enum FactoryAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum UniverseAction {
+    /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
+    SetBudgets {
+        budgets: Vec<crate::analysis::Budget>,
+        #[serde(skip)]
+        #[cfg_attr(feature = "specta", specta(skip))]
+        plan: Option<Vec<metatorio_core::LocatedMechanic>>,
+    },
     Solve(SolveAction),
     Cleanup(CleanupAction),
     AddExternalInput {
@@ -650,6 +664,10 @@ pub enum BoilerMechanicAction {
     SetOutputTemperature {
         temperature: Option<i32>,
     },
+    /// Heat-buffer temperature at the boiler. Clear to request full load.
+    SetHeatTemperature {
+        temperature: Option<f64>,
+    },
     SetFuel {
         fuel: Option<Fuel>,
     },
@@ -750,6 +768,9 @@ pub enum ModuleAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlanningAction {
+    SetIgnoreSurfaceConditions {
+        ignore: bool,
+    },
     SetPreserveExistingMechanics {
         preserve: bool,
     },

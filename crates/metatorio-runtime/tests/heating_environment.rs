@@ -36,7 +36,8 @@ fn fixture() -> PrototypeStore {
         "plant":{"tree":{"growth_ticks":60,"minable":{"mining_time":1,"result":"ore"},"heating_energy":"400kW"}},
         "generator":{"generator":{"fluid_box":{"filter":"water"},"fluid_usage_per_tick":1,"maximum_temperature":500,"heating_energy":"500kW"}},
         "boiler":{"boiler":{"energy_source":{"type":"void"},"energy_consumption":"1MW","mode":"heat-fluid-inside","fluid_box":{"filter":"water"},"heating_energy":"600kW"}},
-        "reactor":{"reactor":{"neighbour_bonus":0,"energy_source":{"type":"void"},"consumption":"10MW","heating_energy":"700kW"}},
+        "reactor":{"reactor":{"neighbour_bonus":0,"energy_source":{"type":"void"},"consumption":"10MW","heating_energy":"700kW",
+            "heat_buffer":{"connections":[{"position":[0,0],"direction":0}],"max_temperature":1000,"max_transfer":"10MW","specific_heat":"1MJ"}}},
         "solar-panel":{"panel":{"production":"60kW","heating_energy":"800kW"}},
         "accumulator":{"storage":{"energy_source":{"type":"electric","buffer_capacity":"5MJ"},"heating_energy":"900kW"}},
         "rocket-silo":{"silo":{"crafting_speed":1,"energy_source":{"type":"void"},"rocket_parts_required":50,"to_be_inserted_to_rocket_inventory_size":1,"heating_energy":"1MW"}}
@@ -177,7 +178,14 @@ fn all_stationary_mechanisms_add_heating_without_scaling_existing_flows() {
         }
     }
     near(heat(&store, &cold, &recipe("machine")), -170_000.); // 工作热耗 + 供暖
-    near(heat(&store, &cold, &cases_reactor()), 9_300_000.); // 产热净额，不能覆盖产出
+    // 供暖不指定温度，反应堆产热保留温度。两条流分别守恒。
+    let reactor = cases_reactor();
+    let heating = heat(&store, &cold, &reactor);
+    near(heating, -700_000.);
+    let expansion = expand([(0, &reactor)], &Context::new(&store, &cold));
+    let output = expansion.variables[0].flow[&DualVar::heat_at(1000.)];
+    near(output, 10_000_000.);
+    near(output + heating, 9_300_000.);
 }
 
 fn cases_reactor() -> Mechanic {

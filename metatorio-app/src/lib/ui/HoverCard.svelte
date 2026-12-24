@@ -17,6 +17,8 @@
   const labels: Record<string, string> = {item:"物品",fluid:"流体",recipe:"配方",module:"插件",machine:"制造机","mining-machine":"采矿机","offshore-pump":"抽水机",generator:"发电机",boiler:"锅炉",reactor:"反应堆",beacon:"插件塔",resource:"资源",entity:"实体",technology:"科技",planet:"星球",surface:"地表",quality:"品质",tile:"地格","solar-panel":"太阳能板",accumulator:"蓄电器"};
   const flowHelp: Record<string,string> = {
     Electricity:"电力按功率（W = J/s）结算，不随项目时间刻度改变。", Heat:"热量按热功率（W = J/s）配平。",
+    HeatAt:"热源按最高温度供热，设备按最低工作温度用热。高温热量可以供给同温或低温设备，功率只计算一次。",
+    HeatSupply:"未指定温度的外供热可供应本地所有温度的设备，统一计入外供预算。",
     ItemFuel:"抽象燃料需求按热值结算，并要求燃料类别匹配。", ItemFuelSupply:"抽象燃料供给按热值与匹配类别参与配平，不是具体物品数量。",
     FluidFuel:"流体燃料按燃烧热值结算。", FluidHeat:"流体热量取决于比热与相对默认温度的温差。",
     RocketSlotCapacity:"堆叠槽位运力，按物品堆叠数量消耗；与重量运力分别配平。", RocketWeightCapacity:"重量运力以克（g）结算，使用原型指定或由配方推导的重量；与堆叠槽位运力分别配平。",

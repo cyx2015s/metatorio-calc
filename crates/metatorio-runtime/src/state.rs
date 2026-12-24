@@ -871,6 +871,43 @@ impl RuntimeState {
                 | UniverseAction::ReorderExternalInput { .. }
         );
         let mut outcome = match action {
+            UniverseAction::SetBudgets { budgets, plan } => {
+                crate::analysis::Budget::validate_all(&budgets)?;
+                let preserve = self
+                    .project(project_id)?
+                    .planning
+                    .preserve_existing_mechanics;
+                let mut created = Vec::new();
+                let mut changed = false;
+                if let Some(plan) = plan {
+                    let original = &self.universe(project_id, universe_id)?.mechanics;
+                    let entries = merge_plan(
+                        original.clone(),
+                        plan,
+                        preserve,
+                        |e| e.enabled.then_some(&e.mechanic),
+                        |mechanic| {
+                            let id = self.allocate_id();
+                            created.push(id);
+                            UniverseMechanicEntry {
+                                id,
+                                mechanic,
+                                enabled: true,
+                            }
+                        },
+                    );
+                    let doc = self.universe_mut(project_id, universe_id)?;
+                    changed |= replace(&mut doc.mechanics, entries);
+                    changed |= replace(&mut doc.strict_source, true);
+                }
+                changed |= replace(
+                    &mut self.universe_mut(project_id, universe_id)?.budgets,
+                    budgets,
+                );
+                let mut outcome = Outcome::meta_if(changed, project_id);
+                outcome.created.mechanics = created;
+                Ok(outcome)
+            }
             UniverseAction::Solve(action) => Ok(Outcome::command(match action {
                 SolveAction::Recompute => RuntimeCommand::RecomputeUniverse {
                     project: project_id,
@@ -1315,6 +1352,43 @@ impl RuntimeState {
         self.factory(project_id, factory_id)?;
 
         match action {
+            FactoryAction::SetBudgets { budgets, plan } => {
+                crate::analysis::Budget::validate_all(&budgets)?;
+                let preserve = self
+                    .project(project_id)?
+                    .planning
+                    .preserve_existing_mechanics;
+                let mut created = Vec::new();
+                let mut changed = false;
+                if let Some(plan) = plan {
+                    let original = &self.factory(project_id, factory_id)?.mechanics;
+                    let entries = merge_plan(
+                        original.clone(),
+                        plan,
+                        preserve,
+                        |e| e.enabled.then_some(&e.mechanic),
+                        |mechanic| {
+                            let id = self.allocate_id();
+                            created.push(id);
+                            MechanicEntry {
+                                id,
+                                mechanic,
+                                enabled: true,
+                            }
+                        },
+                    );
+                    let doc = self.factory_mut(project_id, factory_id)?;
+                    changed |= replace(&mut doc.mechanics, entries);
+                    changed |= replace(&mut doc.strict_source, true);
+                }
+                changed |= replace(
+                    &mut self.factory_mut(project_id, factory_id)?.budgets,
+                    budgets,
+                );
+                let mut outcome = Outcome::solve_factory_if(changed, project_id, factory_id);
+                outcome.created.mechanics = created;
+                Ok(outcome)
+            }
             FactoryAction::SetName { name } => {
                 let changed = replace(
                     &mut self.factory_mut(project_id, factory_id)?.name,
@@ -1908,52 +1982,30 @@ impl RuntimeState {
     ) -> Result<DispatchResult, RuntimeError> {
         let preserve = self.project(project)?.planning.preserve_existing_mechanics;
         let original = self.universe(project, universe)?.mechanics.clone();
-        let mut available = original.clone();
-        let mut output = if preserve {
-            original.clone()
-        } else {
-            Vec::new()
-        };
-        for mechanic in mechanics {
-            if preserve && output.iter().any(|e| e.enabled && e.mechanic == mechanic) {
-                continue;
-            }
-            let entry = if let Some(i) = available
-                .iter()
-                .position(|e| e.mechanic == mechanic && e.enabled)
-            {
-                available.remove(i)
-            } else {
+        let mut created = Vec::new();
+        let output = merge_plan(
+            original,
+            mechanics,
+            preserve,
+            |e| e.enabled.then_some(&e.mechanic),
+            |mechanic| {
+                let id = self.allocate_id();
+                created.push(id);
                 crate::document::UniverseMechanicEntry {
-                    id: self.allocate_id(),
-                    enabled: true,
+                    id,
                     mechanic,
+                    enabled: true,
                 }
-            };
-            output.push(entry);
-        }
+            },
+        );
         let doc = self.universe_mut(project, universe)?;
-        // 等价规划方案保持原有的顺序与条目 ID。
-        if !preserve
-            && original.len() == output.len()
-            && original.iter().all(|a| output.iter().any(|b| a == b))
-        {
-            output = original.clone();
-        }
         let changed = doc.mechanics != output || !doc.strict_source;
         doc.mechanics = output;
         doc.strict_source = true;
         let mut outcome = Outcome::meta_if(changed, project);
         if changed {
             outcome.universe = Some(universe);
-        }
-        if changed {
-            outcome.created.mechanics.extend(
-                doc.mechanics
-                    .iter()
-                    .filter(|e| !original.iter().any(|old| old.id == e.id))
-                    .map(|e| e.id),
-            );
+            outcome.created.mechanics = created;
         }
         self.commit(outcome, "宇宙自动规划")
     }
@@ -2322,6 +2374,14 @@ fn message_label(message: &AppMessage) -> &'static str {
             ProjectAction::Planning(_) => "规划偏好",
             _ => "项目设置",
         },
+        AppMessage::Factory {
+            action: FactoryAction::SetBudgets { .. },
+            ..
+        }
+        | AppMessage::Universe {
+            action: crate::message::UniverseAction::SetBudgets { .. },
+            ..
+        } => "应用工厂预算与前沿方案",
         AppMessage::Factory { .. } => "工厂操作",
         AppMessage::Universe { action, .. } => match action {
             crate::message::UniverseAction::AddLocalMechanic { .. } => "添加宇宙机制",
@@ -2679,13 +2739,21 @@ fn apply_mechanic_action(
             }
         },
         (MechanicAction::Boiler(action), Mechanic::Boiler(mechanic)) => match action {
-            BoilerMechanicAction::SetBoiler { boiler } => Ok(replace(&mut mechanic.boiler, boiler)),
+            BoilerMechanicAction::SetBoiler { boiler } => {
+                if mechanic.boiler.id != boiler.id {
+                    mechanic.heat_temperature = None;
+                }
+                Ok(replace(&mut mechanic.boiler, boiler))
+            }
             BoilerMechanicAction::SetFluid { fluid } => Ok(replace(&mut mechanic.fluid, fluid)),
             BoilerMechanicAction::SetTemperature { temperature } => {
                 Ok(replace(&mut mechanic.temperature, temperature))
             }
             BoilerMechanicAction::SetOutputTemperature { temperature } => {
                 Ok(replace(&mut mechanic.output_temperature, temperature))
+            }
+            BoilerMechanicAction::SetHeatTemperature { temperature } => {
+                Ok(replace(&mut mechanic.heat_temperature, temperature))
             }
             BoilerMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
             BoilerMechanicAction::SetFuelTemperature { temperature } => {
@@ -2934,6 +3002,9 @@ fn apply_planning_action(
     action: PlanningAction,
 ) -> Result<bool, RuntimeError> {
     match action {
+        PlanningAction::SetIgnoreSurfaceConditions { ignore } => {
+            Ok(replace(&mut planning.ignore_surface_conditions, ignore))
+        }
         PlanningAction::SetPreserveExistingMechanics { preserve } => {
             Ok(replace(&mut planning.preserve_existing_mechanics, preserve))
         }
@@ -3209,6 +3280,45 @@ fn move_item<T>(items: &mut Vec<T>, index: usize, position: usize) -> bool {
     let item = items.remove(index);
     items.insert(position, item);
     true
+}
+
+/// Reuse enabled entries and their IDs when committing a preview. Disabled
+/// entries survive only in append mode and cannot satisfy an enabled column.
+fn merge_plan<T: PartialEq, E: Clone>(
+    original: Vec<E>,
+    plan: Vec<T>,
+    preserve: bool,
+    enabled: impl Fn(&E) -> Option<&T>,
+    mut create: impl FnMut(T) -> E,
+) -> Vec<E> {
+    if preserve {
+        let mut output = original;
+        for mechanic in plan {
+            if !output.iter().any(|e| enabled(e) == Some(&mechanic)) {
+                output.push(create(mechanic));
+            }
+        }
+        return output;
+    }
+    // Track indices, rather than cloning all mechanisms or swapping equal
+    // instances. If the selected multiset did not change, keep the old order.
+    let mut available: Vec<_> = (0..original.len()).collect();
+    let mut output = Vec::with_capacity(plan.len());
+    for mechanic in plan {
+        if let Some(i) = available
+            .iter()
+            .position(|&i| enabled(&original[i]) == Some(&mechanic))
+        {
+            output.push(original[available.remove(i)].clone());
+        } else {
+            output.push(create(mechanic));
+        }
+    }
+    if available.is_empty() && output.len() == original.len() {
+        original
+    } else {
+        output
+    }
 }
 
 fn replace<T: PartialEq>(current: &mut T, next: T) -> bool {

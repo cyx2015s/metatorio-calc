@@ -65,7 +65,7 @@ impl Accessible {
             DualVar::Fluid { name, .. } => Some(Accessible::Fluid(name.clone())),
             DualVar::Entity(id) => Some(Accessible::Entity(id.id.clone())),
             DualVar::Electricity => Some(Accessible::Electricity),
-            DualVar::Heat => Some(Accessible::Heat),
+            DualVar::Heat | DualVar::HeatAt { .. } | DualVar::HeatSupply => Some(Accessible::Heat),
             _ => None,
         }
     }
@@ -126,6 +126,8 @@ pub struct AccessibilityOptions {
     /// **强制不可达**的对象（里程碑 `unlocked = false`）：剪枝（阻断依赖它的
     /// 对象），且**最终结果保证不可达**——自动解析不能覆盖。
     pub forced_inaccessible: AIndexSet<Accessible>,
+    /// 地格流体与种植物不受地点/地格闭包限制，仍服从显式里程碑与科技依赖。
+    pub ignore_surface_conditions: bool,
     /// 无视一切可达性限制（全可达）。
     pub all_accessible: bool,
 }
@@ -1197,6 +1199,33 @@ pub fn compute_accessibility_with_graph(
     // 恒真根：电/热
     seed(Accessible::Electricity);
     seed(Accessible::Heat);
+    // 放宽地格条件时，依赖地格流体或种植物的制造链也必须能正向传播。
+    // 只补与地格有关的来源，保留矿藏分布、科技与显式锁定。LP 依然需要
+    // 实际的抽取、种植和供给列。共享的上下文依赖图本身保持不变。
+    if options.ignore_surface_conditions {
+        for tile in store.group(PrototypeGroup::Tile) {
+            if let Some(fluid) = tile
+                .component::<TileComponent>()
+                .and_then(|tile| tile.fluid.as_ref())
+                .filter(|fluid| !fluid.is_empty())
+            {
+                seed(Accessible::Fluid(fluid.clone()));
+            }
+        }
+        for item in store.group(PrototypeGroup::Item) {
+            if let Some(plant) = item
+                .component::<ItemComponent>()
+                .and_then(|item| item.plant_result.as_ref())
+                .filter(|name| {
+                    store
+                        .entity(name)
+                        .is_some_and(|entity| entity.component::<PlantComponent>().is_some())
+                })
+            {
+                seed(Accessible::Entity(plant.clone()));
+            }
+        }
+    }
     // 无依赖对象（enabled 配方/科技、矿藏实体、normal 品质……）作为根种子。
     for node in &nodes {
         if matches!(requirements(store, graph, node), Requirement::All(ref list) if list.is_empty())

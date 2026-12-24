@@ -4,7 +4,7 @@ import type { DualVar, ExternalInput, MechanicEntry, TimeScale } from '../runtim
 import type { ExpandedFlow } from '../mechanic-filter';
 import type { MechanicSolutionMap } from './workspace';
 import { mechanicPrototype, type Localize } from '../display-labels.ts';
-import { presentFlow, isEnergyFlow } from '../dual-var.ts';
+import { presentFlow, isEnergyFlow, isHeatFlow } from '../dual-var.ts';
 import { compactNumber } from '../format.ts';
 import { mechanicKindLabels } from './presentation.ts';
 
@@ -98,6 +98,13 @@ export function networkRate(flow: DualVar, amount: number, timeScale: TimeScale)
 /** 仅展示来自 runtime `add_conversion_flows` 的零成本兼容关系。
  * 这些边表示潜在可转换关系，而非求解得到的实际转运量；降温和抽热依赖原型数据，此处刻意不重建。 */
 export function networkCompatible(from: DualVar, to: DualVar): boolean {
+  if (from === 'HeatSupply') return to !== 'HeatSupply' && isHeatFlow(to);
+  if (typeof from === 'object' && from.HeatAt) {
+    if (to === 'Heat') return true;
+    const hot = from.HeatAt.temperature;
+    const cold = typeof to === 'object' ? to.HeatAt?.temperature : undefined;
+    return hot != null && cold != null && hot > cold;
+  }
   if (typeof from === 'string' || typeof to === 'string') return false;
   if ('Fluid' in from && 'Fluid' in to) {
     const source = from.Fluid as {name: string; temperature: [number, number]};
@@ -207,8 +214,9 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
   for (const input of externals) {
     if (filterLocationKey !== null && locationKey(input.location) !== filterLocationKey) continue;
     if (!source.showUtilities && isUtility(input.flow, input.location)) continue;
-    if (!usedFlows.some(node => locationKey(node.location) === locationKey(input.location) && (networkFlowKey(node.flow!) === networkFlowKey(input.flow) || networkCompatible(input.flow, node.flow!)))) continue;
-    const flow = flowNode(input.flow, input.location), id = input.implicit ? `implicit:${flow.id}` : `external:${input.external!.id}`;
+    const supplied = input.flow === 'Heat' && !input.implicit ? 'HeatSupply' : input.flow;
+    if (!usedFlows.some(node => locationKey(node.location) === locationKey(input.location) && (networkFlowKey(node.flow!) === networkFlowKey(supplied) || networkCompatible(supplied, node.flow!)))) continue;
+    const flow = flowNode(supplied, input.location), id = input.implicit ? `implicit:${flow.id}` : `external:${input.external!.id}`;
     const info = presentFlow(input.flow, source.localize);
     nodes.set(id, {id, kind: 'external', label: input.implicit ? '隐式输入' : '外部输入',
       search: `${input.location ? locationLabel(input.location,source.localize) : ''} ${info.description} ${input.implicit ? '隐式' : '外部'}`, utility: flow.utility, entries: [], ...input});
@@ -219,8 +227,8 @@ export function buildNetwork(source: NetworkSource): NetworkModel {
   const families = new Map<string, NetworkNode[]>();
   for (const node of flows) {
     const flow = node.flow!;
-    if (typeof flow === 'string') continue;
-    const family = 'Fluid' in flow ? `fluid:${(flow.Fluid as {name: string}).name}`
+    const family = isHeatFlow(flow) ? 'heat' : typeof flow === 'string' ? undefined
+      : 'Fluid' in flow ? `fluid:${(flow.Fluid as {name: string}).name}`
       : 'ItemFuelSupply' in flow || 'ItemFuel' in flow ? 'fuel'
       : 'FluidHeat' in flow ? 'fluid-heat' : 'FluidFuel' in flow ? 'fluid-fuel' : undefined;
     if (family) { const group = families.get(`${locationKey(node.location)}|${family}`) ?? []; group.push(node); families.set(`${locationKey(node.location)}|${family}`, group); }

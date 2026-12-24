@@ -16,7 +16,7 @@ fn dump() -> Value {
         "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}}},
      "fusion-generator":{"g":{"max_fluid_usage":2.0/60.0,"heating_energy":"2MW","collision_box":[[-1.5,-2.5],[1.5,2.5]],
         "input_fluid_box":{"filter":"plasma"},"output_fluid_box":{"filter":"hot"},"energy_source":{"type":"electric","usage_priority":"secondary-output","output_flow_limit":"50MW"}}},
-     "reactor":{"n":{"consumption":"40MW","neighbour_bonus":1,"energy_source":{"type":"burner","fuel_categories":["fusion"]},"heat_buffer":{"max_transfer":"10GW","specific_heat":"10MJ","max_temperature":1000}}}
+     "reactor":{"n":{"consumption":"40MW","neighbour_bonus":1,"energy_source":{"type":"burner","fuel_categories":["fusion"]},"heat_buffer":{"connections":[{"position":[0,0],"direction":0}],"max_transfer":"10GW","specific_heat":"10MJ","max_temperature":1000}}}
     })
 }
 
@@ -105,6 +105,8 @@ fn enumeration_uses_overridden_temperatures_and_major_quality() {
     let game = make_game_state(&store, p);
     let ctx = Context::new(&store, &game);
     let options = EnumerateOptions {
+        heat_temperatures: Vec::new(),
+        ignore_surface_conditions: false,
         alternative_count: 1,
         machine_preferences: vec![],
         enumerate_modules: vec![],

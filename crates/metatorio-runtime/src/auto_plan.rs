@@ -132,9 +132,20 @@ pub struct EnumerateOptions {
     /// 当前工厂的星球/地表（表面条件过滤；种子可用性）。
     pub planet: Option<String>,
     pub surface: Option<String>,
+    /// 仅放宽候选枚举。保留所在星球、轨道和实际供需边界。
+    pub ignore_surface_conditions: bool,
+    /// Temperatures offered by explicit heat inputs at this location only.
+    pub heat_temperatures: Vec<f64>,
     /// 项目可达性（机器候选按此过滤：不可达机器不枚举）。
     /// `None` = 不做机器可达性过滤（测试/无项目可达性时）。
     pub accessibility: Option<metatorio_core::Accessibility>,
+}
+
+pub(crate) fn heat_temperature(flow: &metatorio_core::DualVar) -> Option<f64> {
+    match flow {
+        metatorio_core::DualVar::HeatAt { temperature } => Some(temperature.0),
+        _ => None,
+    }
 }
 
 pub fn enumerate_all(
@@ -174,12 +185,9 @@ pub(crate) fn enumerate_tiles(
     out: &mut Vec<Mechanic>,
 ) {
     let major_quality = quality_name(ctx, options.major_quality);
-    let generated = crate::planet::surface_available_tiles(
-        store,
-        options.planet.as_deref(),
-        options.surface.as_deref(),
-    );
-    if generated.is_empty() {
+    // None 表示显式忽略地格闭包，保留所有具有对应能力的原型。
+    let generated = environment.available_tiles.as_ref();
+    if generated.is_some_and(|tiles| tiles.is_empty()) {
         return;
     }
     // 销毁：**当前环境只取一个**可销毁的地格。有一个地格能销毁，就意味着该环境
@@ -190,7 +198,10 @@ pub(crate) fn enumerate_tiles(
         disposal_tile = Some("empty-space".to_string());
     }
     for record in store.group(PrototypeGroup::Tile) {
-        if !generated.contains(&record.name) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
+        if generated.is_some_and(|tiles| !tiles.contains(&record.name)) {
             continue;
         }
         let Some(tile) = record.component::<TileComponent>() else {
@@ -240,35 +251,44 @@ pub(crate) fn enumerate_tiles(
 pub(crate) struct SurfaceEnvironment {
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
+    available_tiles: Option<std::collections::HashSet<String>>,
     is_space_platform: bool,
 }
 
 impl SurfaceEnvironment {
     pub(crate) fn new(store: &PrototypeStore, options: &EnumerateOptions) -> Self {
+        let planet = options.planet.as_deref();
+        let surface = options.surface.as_deref();
+        let available_tiles = (!options.ignore_surface_conditions)
+            .then(|| crate::planet::surface_available_tiles(store, planet, surface));
+        let tiles = available_tiles
+            .as_ref()
+            .filter(|_| planet.is_some() || surface.is_some())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| {
+                        store
+                            .get(PrototypeGroup::Tile, name)
+                            .and_then(|record| record.component::<TileComponent>())
+                            .cloned()
+                    })
+                    .collect()
+            });
         Self {
-            properties: crate::planet::surface_properties_of(
-                store,
-                options.planet.as_deref(),
-                options.surface.as_deref(),
-            ),
-            // 未指定环境时保留原有的无环境枚举行为。
-            tiles: (options.planet.is_some() || options.surface.is_some()).then(|| {
-                crate::planet::surface_available_tiles(
-                    store,
-                    options.planet.as_deref(),
-                    options.surface.as_deref(),
-                )
-                .iter()
-                .filter_map(|name| {
-                    store
-                        .get(PrototypeGroup::Tile, name)
-                        .and_then(|record| record.component::<TileComponent>())
-                        .cloned()
-                })
-                .collect()
-            }),
-            is_space_platform: crate::planet::is_space_platform(options.surface.as_deref()),
+            properties: if options.ignore_surface_conditions {
+                None
+            } else {
+                crate::planet::surface_properties_of(store, planet, surface)
+            },
+            tiles,
+            available_tiles,
+            is_space_platform: crate::planet::is_space_platform(surface),
         }
+    }
+
+    pub(crate) fn allows_ground(&self) -> bool {
+        !self.is_space_platform || self.available_tiles.is_none()
     }
 }
 
@@ -667,6 +687,9 @@ fn enumerate_recipes(
     // 只在能建造的插件塔方案里枚举（插件塔实体本身也有表面条件）。
     let beacons = buildable_beacon_plans(store, options, environment);
     for record in store.group(PrototypeGroup::Recipe) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
         };
@@ -790,12 +813,15 @@ fn enumerate_mining(
     out: &mut Vec<Mechanic>,
 ) {
     // 平台的星岩已作为星块物品输入，不存在下方星球的地面矿藏。
-    if crate::planet::is_space_platform(options.surface.as_deref()) {
+    if !environment.allows_ground() {
         return;
     }
     let major_quality = quality_name(ctx, options.major_quality);
     let beacons = buildable_beacon_plans(store, options, environment);
     for record in store.group(PrototypeGroup::Entity) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
         if record.type_ != "resource" {
             continue;
         }
@@ -906,7 +932,7 @@ pub(crate) fn enumerate_simple(
     out: &mut Vec<Mechanic>,
 ) {
     let quality_range = options.quality_limit + 1;
-    let ground = !crate::planet::is_space_platform(options.surface.as_deref());
+    let ground = environment.allows_ground();
     // 发射产物依赖可用的发射井，不能仅凭物品存在 rocket_launch_products 就枚举。
     let can_launch = store.group(PrototypeGroup::Entity).any(|record| {
         record.component::<RocketSiloComponent>().is_some()
@@ -915,6 +941,9 @@ pub(crate) fn enumerate_simple(
     // 变质 / 种植 / 物品燃料 / 火箭发射
     let science_packs = metatorio_core::science::science_pack_names(store);
     for record in store.group(PrototypeGroup::Item) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
         let Some(item) = record.component::<ItemComponent>() else {
             continue;
         };
@@ -941,12 +970,13 @@ pub(crate) fn enumerate_simple(
             // 种子可用性：种植物要求的 tile 与星球生成 tile 交集，回退 default_import_location
             if has_plant && ground {
                 let plant_entity = item.plant_result.as_deref().unwrap_or("");
-                let available = crate::planet::seed_available_on_planet(
-                    store,
-                    item,
-                    plant_entity,
-                    options.planet.as_deref(),
-                );
+                let available = options.ignore_surface_conditions
+                    || crate::planet::seed_available_on_planet(
+                        store,
+                        item,
+                        plant_entity,
+                        options.planet.as_deref(),
+                    );
                 if available
                     && store
                         .entity(plant_entity)
@@ -1002,11 +1032,16 @@ pub(crate) fn enumerate_energy(
     environment: &SurfaceEnvironment,
     out: &mut Vec<Mechanic>,
 ) {
+    let energy_start = out.len();
+    let mut heat_temperatures = options.heat_temperatures.clone();
     let fluid_temperatures = store.fluid_temperatures_with_reactors(&ctx.game.reactor_neighbours);
     let major_quality = quality_name(ctx, options.major_quality);
     let quality_range = options.quality_limit + 1;
     // 能量设备同样受表面条件约束（如只能建在特定星球的发电机/锅炉）。
     for record in store.group(PrototypeGroup::Entity) {
+        if metatorio_solver::control::check_cancelled().is_err() {
+            return;
+        }
         // 能量机器（发电机/锅炉/反应堆）可达性过滤：当前项目科技未解锁的机器不枚举。
         if let Some(accessibility) = &options.accessibility
             && !accessibility
@@ -1121,6 +1156,7 @@ pub(crate) fn enumerate_energy(
                         fluid,
                         temperature: None,
                         output_temperature: None,
+                        heat_temperature: None,
                         fuel: None,
                     }));
                 }
@@ -1155,6 +1191,7 @@ pub(crate) fn enumerate_energy(
                                 fluid: fluid_name.clone(),
                                 temperature: Some(lower),
                                 output_temperature: Some(upper),
+                                heat_temperature: None,
                                 fuel: None,
                             }));
                         }
@@ -1210,12 +1247,45 @@ pub(crate) fn enumerate_energy(
                 }
             }
         }
-        if let Some(_reactor) = record.component::<ReactorComponent>() {
+        if let Some(reactor) = record.component::<ReactorComponent>()
+            && reactor.can_supply_heat()
+        {
+            heat_temperatures.push(reactor.heat_buffer.max_temperature);
             out.push(Mechanic::Reactor(metatorio_core::ReactorMechanic {
                 reactor: IdWithQuality::new(record.name.clone(), major_quality.clone()),
                 fuel: None,
                 neighbours: None,
             }));
+        }
+    }
+    // Between the idle threshold and full load the attainable power is
+    // linear in the temperature headroom. Only actual supply grades can
+    // introduce useful breakpoints. Retain the rated column as well.
+    heat_temperatures.sort_by(f64::total_cmp);
+    heat_temperatures.dedup();
+    for i in energy_start..out.len() {
+        let Mechanic::Boiler(base) = &out[i] else {
+            continue;
+        };
+        let Some(boiler) = store
+            .entity(&base.boiler.id)
+            .and_then(|r| r.component::<BoilerComponent>())
+        else {
+            continue;
+        };
+        let EnergySource::Heat(source) = &boiler.energy_source else {
+            continue;
+        };
+        let Some(load) = metatorio_core::expand::boiler_heat_load(ctx, boiler, base) else {
+            continue;
+        };
+        let base = base.clone();
+        for &t in &heat_temperatures {
+            if t > source.min_working_temperature && t < load.temperature {
+                let mut partial = base.clone();
+                partial.heat_temperature = Some(t);
+                out.push(Mechanic::Boiler(partial));
+            }
         }
     }
     // 轨道恒定发电只枚举面板；地面需要储能时才组合蓄电器。
@@ -1391,6 +1461,8 @@ mod tests {
         let game = metatorio_core::GameState::default();
         let ctx = metatorio_core::Context::new(&store, &game);
         let options = EnumerateOptions {
+            heat_temperatures: Vec::new(),
+            ignore_surface_conditions: false,
             alternative_count: 3,
             machine_preferences: Vec::new(),
             enumerate_modules: Vec::new(),
@@ -1607,6 +1679,8 @@ mod tests {
         let options =
             |planet: Option<&str>, surface: Option<&str>, beacons: Vec<AutoBeaconPlan>| {
                 EnumerateOptions {
+                    heat_temperatures: Vec::new(),
+                    ignore_surface_conditions: false,
                     alternative_count: 3,
                     machine_preferences: Vec::new(),
                     enumerate_modules: Vec::new(),

@@ -24,6 +24,10 @@ Metatorio 通过 `rmcp`（Streamable-HTTP，路径 `/mcp`）提供 MCP 服务。
 
 | 工具 | 定位 | 核心行为 |
 | :--- | :--- | :--- |
+| `analyze_factory` | 只读工厂分析 | 按当前影子价格查看配方检验数、试算新增候选或计算帕累托前沿，支持普通工厂与宇宙工厂。详见[参数与示例](factory-analysis.md#mcp) |
+| `inspect_frontier` | 只读折点明细 | 用已有 `run_id` 和从零开始的 `index` 分页取机制、供给、紧平衡和预算，无需重新求解 |
+| `apply_frontier` | 确认方案 | 校验快照后将一个折点作为一次可撤销操作写入，触发重算。成功后同一预览失效 |
+| `cancel_analysis` | 取消与释放 | 使用 `run_id` 取消运行中分析或释放已完成的前沿预览 |
 | `auto_plan` | 一站式自动规划 | 一次完成建项目/工厂、设置星球/主品质/目标/外部输入/插件/插件塔，先校验原型名，随后异步规划并立即返回 `project`/`factory` 与 `running` 状态，由 `get_planning_state` 轮询结果 |
 | `dispatch` | 底层消息逃生通道 | 接收完整 `AppMessage`（基于 `schemars` 自动派生 `JsonSchema`），支持 `request_id` 幂等重放，返回 `revision`/`changed`/`created`/`scheduled_commands`/分页后的 `solve` 与结构化 `diagnostics` |
 | `get_planning_state` | 逐层只读查询 | 无 `project` 查项目索引；仅 `project` 查设置与工厂/宇宙索引；`project + factory`（或 `universe`）查文档与 `auto_plan` 状态；追加 `mechanic` 时聚焦单个机制的 `config` 与单位每秒 `inputs`/`outputs`；支持 `recompute` |

@@ -24,6 +24,9 @@ export const commands = {
 	solarBalance: (project: ProjectId, factory: FactoryId, mechanic: MechanicId) => __TAURI_INVOKE<SolarBalance | null>("solar_balance", { project, factory, mechanic }),
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message }),
+	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisReport_Serialize>("analyze_factory", { runId, request }),
+	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
+	applyFrontier: (runId: string, index: number) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
@@ -59,6 +62,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	analysisProgress: makeEvent<AnalysisProgressEvent, AnalysisProgressEvent>("analysis-progress"),
 	autoPlanProgress: makeEvent<AutoPlanProgressNotification_Serialize, AutoPlanProgressNotification_Deserialize>("auto-plan-progress"),
 	commandError: makeEvent<CommandErrorEvent_Serialize, CommandErrorEvent_Deserialize>("command-error"),
 	contextError: makeEvent<ContextErrorEvent, ContextErrorEvent>("context-error"),
@@ -85,6 +89,92 @@ export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; I
  *  未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
  */
 ({ Planet: string }) & { Entity?: never; Fluid?: never; Item?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | "Electricity" | "Heat";
+
+export type AnalysisProgress = {
+	run_id: string,
+	step: number,
+	budget: number,
+};
+
+export type AnalysisProgressEvent = AnalysisProgress;
+
+export type AnalysisQuery = AnalysisQuery_Serialize | AnalysisQuery_Deserialize;
+
+export type AnalysisQuery_Deserialize = 
+/**  Prices reflect the current cost objective and all persisted budgets. */
+"recipe-loss" | 
+/**  Quote additional reachable recipes with the unmodified factory's prices. */
+"recipe-quotes" | 
+/**  A query replaces existing budgets in the preview only. */
+{ frontier: {
+	x: Indicator_Deserialize,
+	y: Indicator_Deserialize,
+	budgets: Budget_Deserialize[],
+	budget: number,
+	tolerance: number | null,
+} };
+
+export type AnalysisQuery_Serialize = 
+/**  Prices reflect the current cost objective and all persisted budgets. */
+"recipe-loss" | 
+/**  Quote additional reachable recipes with the unmodified factory's prices. */
+"recipe-quotes" | 
+/**  A query replaces existing budgets in the preview only. */
+{ frontier: {
+	x: Indicator_Serialize,
+	y: Indicator_Serialize,
+	budgets: Budget_Serialize[],
+	budget: number,
+	tolerance: number | null,
+} };
+
+export type AnalysisReport = AnalysisReport_Serialize | AnalysisReport_Deserialize;
+
+export type AnalysisReport_Deserialize = {
+	revision: number,
+	solver: LpSolver,
+	strict_source: boolean,
+	strict_sink: boolean,
+	variables: number,
+	constraints: number,
+	result: AnalysisResult_Deserialize,
+};
+
+export type AnalysisReport_Serialize = {
+	revision: number,
+	solver: LpSolver,
+	strict_source: boolean,
+	strict_sink: boolean,
+	variables: number,
+	constraints: number,
+	result: AnalysisResult_Serialize,
+};
+
+export type AnalysisRequest = AnalysisRequest_Serialize | AnalysisRequest_Deserialize;
+
+export type AnalysisRequest_Deserialize = {
+	project: ProjectId,
+	scope: AnalysisScope,
+	/**  Enumerate once, with the project's planning preferences and strict supply. */
+	candidates: boolean,
+	query: AnalysisQuery_Deserialize,
+};
+
+export type AnalysisRequest_Serialize = {
+	project: ProjectId,
+	scope: AnalysisScope,
+	/**  Enumerate once, with the project's planning preferences and strict supply. */
+	candidates: boolean,
+	query: AnalysisQuery_Serialize,
+};
+
+export type AnalysisResult = AnalysisResult_Serialize | AnalysisResult_Deserialize;
+
+export type AnalysisResult_Deserialize = ({ frontier: FrontierReport_Deserialize }) & { "recipe-loss"?: never } | ({ "recipe-loss": PriceReport_Deserialize }) & { frontier?: never };
+
+export type AnalysisResult_Serialize = ({ frontier: FrontierReport_Serialize }) & { "recipe-loss"?: never } | ({ "recipe-loss": PriceReport_Serialize }) & { frontier?: never };
+
+export type AnalysisScope = ({ factory: FactoryId }) & { universe?: never } | ({ universe: UniverseId }) & { factory?: never };
 
 /**  可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。 */
 export type AppDocument = AppDocument_Serialize | AppDocument_Deserialize;
@@ -870,35 +960,43 @@ export type BoilerMechanicAction = BoilerMechanicAction_Serialize | BoilerMechan
 
 export type BoilerMechanicAction_Deserialize = ({ "set-boiler": {
 	boiler: IdWithQuality,
-} }) & { "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fluid": {
+} }) & { "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fluid": {
 	fluid: string,
-} }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
+} }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
 	temperature?: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } | 
 /**  `HeatFluidInside` 模式的输出温度（见 `BoilerMechanic::output_temperature`）。 */
 ({ "set-output-temperature": {
 	temperature?: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel": {
-	fuel?: Fuel_Deserialize | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel-temperature": {
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } | 
+/**  Heat-buffer temperature at the boiler. Clear to request full load. */
+({ "set-heat-temperature": {
 	temperature?: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-output-temperature"?: never; "set-temperature"?: never };
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel": {
+	fuel?: Fuel_Deserialize | null,
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel-temperature": {
+	temperature?: number | null,
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never };
 
 export type BoilerMechanicAction_Serialize = ({ "set-boiler": {
 	boiler: IdWithQuality,
-} }) & { "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fluid": {
+} }) & { "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fluid": {
 	fluid: string,
-} }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
+} }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
 	temperature: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } | 
 /**  `HeatFluidInside` 模式的输出温度（见 `BoilerMechanic::output_temperature`）。 */
 ({ "set-output-temperature": {
 	temperature: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel": {
-	fuel: Fuel_Serialize | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel-temperature": {
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } | 
+/**  Heat-buffer temperature at the boiler. Clear to request full load. */
+({ "set-heat-temperature": {
 	temperature: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-output-temperature"?: never; "set-temperature"?: never };
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel": {
+	fuel: Fuel_Serialize | null,
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-fuel-temperature": {
+	temperature: number | null,
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never };
 
 /**  锅炉组件。 */
 export type BoilerMechanic_Deserialize = {
@@ -914,6 +1012,11 @@ export type BoilerMechanic_Deserialize = {
 	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
 	 */
 	output_temperature?: number | null,
+	/**
+	 *  热源到达换热器时可维持的温度上限。None 按额定负荷运行。
+	 *  仅影响热网设备，与进、出流体温度独立。
+	 */
+	heat_temperature?: number | null,
 	/**  明确燃料；None = 自动选择/无需燃料。 */
 	fuel?: Fuel_Deserialize | null,
 };
@@ -932,8 +1035,56 @@ export type BoilerMechanic_Serialize = {
 	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
 	 */
 	output_temperature: number | null,
+	/**
+	 *  热源到达换热器时可维持的温度上限。None 按额定负荷运行。
+	 *  仅影响热网设备，与进、出流体温度独立。
+	 */
+	heat_temperature?: number | null,
 	/**  明确燃料；None = 自动选择/无需燃料。 */
 	fuel: Fuel_Serialize | null,
+};
+
+export type Budget = Budget_Serialize | Budget_Deserialize;
+
+export type BudgetPrice = BudgetPrice_Serialize | BudgetPrice_Deserialize;
+
+export type BudgetPrice_Deserialize = {
+	budget: Budget_Deserialize,
+	usage: BudgetUsage,
+	/**  Marginal cost per unit increase in the original lower or upper bound. */
+	min_price?: number | null,
+	max_price?: number | null,
+};
+
+export type BudgetPrice_Serialize = {
+	budget: Budget_Serialize,
+	usage: BudgetUsage,
+	/**  Marginal cost per unit increase in the original lower or upper bound. */
+	min_price: number | null,
+	max_price: number | null,
+};
+
+export type BudgetUsage = {
+	value: number | null,
+	excess: number | null,
+	charge: number | null,
+	tight: boolean,
+};
+
+export type Budget_Deserialize = {
+	metric: Indicator_Deserialize,
+	min?: number | null,
+	max?: number | null,
+	/**  None = hard. Otherwise, price per unit outside the interval. */
+	penalty?: number | null,
+};
+
+export type Budget_Serialize = {
+	metric: Indicator_Serialize,
+	min: number | null,
+	max: number | null,
+	/**  None = hard. Otherwise, price per unit outside the interval. */
+	penalty: number | null,
 };
 
 export type CalculationDetail = CalculationDetail_Serialize | CalculationDetail_Deserialize;
@@ -1155,13 +1306,13 @@ export type DualVar = DualVar_Serialize | DualVar_Deserialize;
  * 
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
-export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**  流体本体；温度区间键由展开层收敛为单点决策。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
-/**  无类型热量（核热等）。 */
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+/**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
 "Heat" | "Electricity" | 
 /**
  *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
@@ -1170,7 +1321,7 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
  */
 ({ FluidHeat: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
  * 
@@ -1179,7 +1330,7 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
  */
 ({ FluidFuel: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
  * 
@@ -1190,7 +1341,7 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
 ({ ItemFuel: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
  * 
@@ -1202,30 +1353,36 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
 ({ ItemFuelSupply: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
 /**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
 "RocketSlotCapacity" | 
 /**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
 "RocketWeightCapacity" | ({ Pollution: {
 	name: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
 	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never };
+({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } | 
+/**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
+({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+/**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
+"HeatSupply";
 
 /**
  *  流标识。
  * 
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
-export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**  流体本体；温度区间键由展开层收敛为单点决策。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
-/**  无类型热量（核热等）。 */
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+/**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
 "Heat" | "Electricity" | 
 /**
  *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
@@ -1234,7 +1391,7 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
  */
 ({ FluidHeat: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
  * 
@@ -1243,7 +1400,7 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
  */
 ({ FluidFuel: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
  * 
@@ -1254,7 +1411,7 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
 ({ ItemFuel: {
 	category: string[],
 	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**
  *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
  * 
@@ -1266,17 +1423,23 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
 ({ ItemFuelSupply: {
 	category: string[],
 	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
 /**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
 "RocketSlotCapacity" | 
 /**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
 "RocketWeightCapacity" | ({ Pollution: {
 	name: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
 	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
 /**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never };
+({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } | 
+/**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
+({ HeatAt: {
+	temperature: HeatTemperature,
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+/**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
+"HeatSupply";
 
 /**  传统字符串错误与结构化领域诊断共用同一个事件通道。 */
 export type EventError = EventError_Serialize | EventError_Deserialize;
@@ -1365,28 +1528,36 @@ export type ExternalLocation = ({ planet: string }) & { surface?: never } | ({ s
 export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Deserialize = ({ "set-name": {
+export type FactoryAction_Deserialize = 
+/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
+({ "set-budgets": {
+	budgets: Budget_Deserialize[],
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ context: FactoryContextAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize }) & { "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "external-input"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ context: FactoryContextAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Deserialize }) & { "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "external-input"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Deserialize,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Serialize = ({ "set-name": {
+export type FactoryAction_Serialize = 
+/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
+({ "set-budgets": {
+	budgets: Budget_Serialize[],
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-name": {
 	name: string,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ context: FactoryContextAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize }) & { "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "external-input"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ context: FactoryContextAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ target: TargetAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never } | ({ "target-expression": TargetExpressionAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "external-input": ExternalInputAction_Serialize }) & { "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ "mechanic-list": MechanicListAction }) & { "external-input"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
-} }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
+} }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Serialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
 
 export type FactoryClusterMember = {
 	mechanic: MechanicId,
@@ -1440,6 +1611,8 @@ export type FactoryDocument_Deserialize = {
 	mechanics?: MechanicEntry_Deserialize[],
 	strict_source?: boolean,
 	strict_sink?: boolean,
+	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
+	budgets?: Budget_Deserialize[],
 };
 
 export type FactoryDocument_Serialize = {
@@ -1452,6 +1625,8 @@ export type FactoryDocument_Serialize = {
 	mechanics: MechanicEntry_Serialize[],
 	strict_source: boolean,
 	strict_sink: boolean,
+	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
+	budgets?: Budget_Serialize[],
 };
 
 export type FactoryId = number;
@@ -1706,6 +1881,24 @@ export type FluidHeatMechanic_Serialize = {
 	temperature: number | null,
 };
 
+export type FrontierReport = FrontierReport_Serialize | FrontierReport_Deserialize;
+
+export type FrontierReport_Deserialize = {
+	points: PlanPoint_Deserialize[],
+	solves: number,
+	pending: number,
+	tolerance: number | null,
+	budget: number,
+};
+
+export type FrontierReport_Serialize = {
+	points: PlanPoint_Serialize[],
+	solves: number,
+	pending: number,
+	tolerance: number | null,
+	budget: number,
+};
+
 /**
  *  明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
  * 
@@ -1818,6 +2011,12 @@ export type GroupCount = {
 	name: string,
 	count: number,
 };
+
+/**
+ *  An exact heat network grade in °C. The prototype API uses doubles. Rounding
+ *  a producer up, even by a fraction of a degree, can create an invalid edge.
+ */
+export type HeatTemperature = number | null;
 
 /**  撤销/重做动作（scope = "history"）。 */
 export type HistoryAction = "undo" | "redo";
@@ -1945,6 +2144,36 @@ export type IndexEntry_Serialize = {
 	 */
 	technology_base_level: number,
 };
+
+export type Indicator = Indicator_Serialize | Indicator_Deserialize;
+
+export type Indicator_Deserialize = 
+/**  Existing cost, including any penalties on soft budgets. */
+"cost" | 
+/**  External supply penalties only. */
+"external-cost" | 
+/**  Gross electrical load in MW. Generation is excluded. */
+"power" | 
+/**  Continuous equivalents of physical production equipment. */
+"machines" | ({ machine: IdWithQuality }) & { pollution?: never; supply?: never } | 
+/**  Keep pollutants in different units separate. */
+({ pollution: string }) & { machine?: never; supply?: never } | 
+/**  Actual external column, quantities/s, energy in MW. */
+({ supply: Resource_Deserialize }) & { machine?: never; pollution?: never };
+
+export type Indicator_Serialize = 
+/**  Existing cost, including any penalties on soft budgets. */
+"cost" | 
+/**  External supply penalties only. */
+"external-cost" | 
+/**  Gross electrical load in MW. Generation is excluded. */
+"power" | 
+/**  Continuous equivalents of physical production equipment. */
+"machines" | ({ machine: IdWithQuality }) & { pollution?: never; supply?: never } | 
+/**  Keep pollutants in different units separate. */
+({ pollution: string }) & { machine?: never; supply?: never } | 
+/**  Actual external column, quantities/s, energy in MW. */
+({ supply: Resource_Serialize }) & { machine?: never; pollution?: never };
 
 /**  无限科技的研究次数覆盖（2.b）。 */
 export type InfiniteTechLevel = InfiniteTechLevel_Serialize | InfiniteTechLevel_Deserialize;
@@ -2529,26 +2758,74 @@ export type OrbitalTransportCosts_Serialize = {
 	item_flow_penalty_per_sec: number | null,
 };
 
+export type PlanColumn = PlanColumn_Serialize | PlanColumn_Deserialize;
+
+export type PlanColumn_Deserialize = ({ factory: Mechanic_Deserialize }) & { universe?: never } | ({ universe: LocatedMechanic_Deserialize }) & { factory?: never };
+
+export type PlanColumn_Serialize = ({ factory: Mechanic_Serialize }) & { universe?: never } | ({ universe: LocatedMechanic_Serialize }) & { factory?: never };
+
+export type PlanPoint = PlanPoint_Serialize | PlanPoint_Deserialize;
+
+export type PlanPoint_Deserialize = {
+	x: number | null,
+	y: number | null,
+	cost: number | null,
+	/**  Trade-off from the preceding point, -Δy/Δx. */
+	exchange?: number | null,
+	mechanics: PlanUsage_Deserialize[],
+	supplies: SupplyUsage_Deserialize[],
+	limits: BudgetUsage[],
+	binding: Resource_Deserialize[],
+};
+
+export type PlanPoint_Serialize = {
+	x: number | null,
+	y: number | null,
+	cost: number | null,
+	/**  Trade-off from the preceding point, -Δy/Δx. */
+	exchange: number | null,
+	mechanics: PlanUsage_Serialize[],
+	supplies: SupplyUsage_Serialize[],
+	limits: BudgetUsage[],
+	binding: Resource_Serialize[],
+};
+
+export type PlanUsage = PlanUsage_Serialize | PlanUsage_Deserialize;
+
+export type PlanUsage_Deserialize = {
+	id: MechanicId,
+	column: PlanColumn_Deserialize,
+	amount: number | null,
+};
+
+export type PlanUsage_Serialize = {
+	id: MechanicId,
+	column: PlanColumn_Serialize,
+	amount: number | null,
+};
+
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
 export type PlanningAction = PlanningAction_Serialize | PlanningAction_Deserialize;
 
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
-export type PlanningAction_Deserialize = ({ "set-preserve-existing-mechanics": {
+export type PlanningAction_Deserialize = ({ "set-ignore-surface-conditions": {
+	ignore: boolean,
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-preserve-existing-mechanics": {
 	preserve: boolean,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
 	count: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
 	machine: IdWithQuality,
 	position: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
@@ -2570,40 +2847,42 @@ export type PlanningAction_Deserialize = ({ "set-preserve-existing-mechanics": {
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
-} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
+} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
 	beacon: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
 	beacon: number,
 	plan: AutoBeaconPlan_Deserialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
 	beacon: number,
 	strategy: BeaconLayoutStrategy,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
 	beacon: number,
 	action: ModuleAction_Deserialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
 
 /**  项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。 */
-export type PlanningAction_Serialize = ({ "set-preserve-existing-mechanics": {
+export type PlanningAction_Serialize = ({ "set-ignore-surface-conditions": {
+	ignore: boolean,
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-preserve-existing-mechanics": {
 	preserve: boolean,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "use-best-modules"?: never } | ({ "set-alternative-count": {
 	count: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-machine-preference": {
 	machine: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "reorder-machine-preference": {
 	machine: IdWithQuality,
 	position: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "add-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
@@ -2625,22 +2904,22 @@ export type PlanningAction_Serialize = ({ "set-preserve-existing-mechanics": {
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
-} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
+} }) & { "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-beacon": {
 	beacon: number,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon": {
 	beacon: number,
 	plan: AutoBeaconPlan_Serialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "set-enumerated-beacon-strategy": {
 	beacon: number,
 	strategy: BeaconLayoutStrategy,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "enumerated-beacon-module": {
 	beacon: number,
 	action: ModuleAction_Serialize,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never };
 
 /**
  *  自动规划使用的项目级选项。它们不属于 core 机制、也不绑定任何单个机制——只描述
@@ -2655,6 +2934,11 @@ export type PlanningPreferences = PlanningPreferences_Serialize | PlanningPrefer
 export type PlanningPreferences_Deserialize = {
 	/**  将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。 */
 	preserve_existing_mechanics?: boolean,
+	/**
+	 *  自动规划时忽略配方/实体表面条件、地格可建造性和种植物地点限制。
+	 *  同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
+	 */
+	ignore_surface_conditions?: boolean,
 	alternative_count?: number,
 	machine_preferences?: IdWithQuality[],
 	enumerate_modules?: IdWithQuality[],
@@ -2668,6 +2952,11 @@ export type PlanningPreferences_Deserialize = {
 export type PlanningPreferences_Serialize = {
 	/**  将已启用的手动机制纳入候选并追加结果，不替换现有条目；保留手动地表例外。 */
 	preserve_existing_mechanics: boolean,
+	/**
+	 *  自动规划时忽略配方/实体表面条件、地格可建造性和种植物地点限制。
+	 *  同步放宽地格流体与植物的可达性，保留当地矿藏、科技依赖、机器兼容性、日照和供暖。
+	 */
+	ignore_surface_conditions: boolean,
 	alternative_count: number,
 	machine_preferences: IdWithQuality[],
 	enumerate_modules: IdWithQuality[],
@@ -2689,6 +2978,46 @@ export type PlantMechanic_Deserialize = {
 /**  种植组件。 */
 export type PlantMechanic_Serialize = {
 	seed: IdWithQuality,
+};
+
+export type PriceCoefficient = PriceCoefficient_Serialize | PriceCoefficient_Deserialize;
+
+export type PriceCoefficient_Deserialize = {
+	resource: Resource_Deserialize,
+	coefficient: number | null,
+};
+
+export type PriceCoefficient_Serialize = {
+	resource: Resource_Serialize,
+	coefficient: number | null,
+};
+
+export type PriceReport = PriceReport_Serialize | PriceReport_Deserialize;
+
+export type PriceReport_Deserialize = {
+	/**  True when only additional columns are priced, keeping the original LP fixed. */
+	quotes: boolean,
+	cost: number | null,
+	dual_cost: number | null,
+	target_prices: TargetPrice_Deserialize[],
+	budgets: BudgetPrice_Deserialize[],
+	prices: ShadowPrice_Deserialize[],
+	recipes: RecipePrice_Deserialize[],
+	max_complementarity: number | null,
+	max_dual_violation: number | null,
+};
+
+export type PriceReport_Serialize = {
+	/**  True when only additional columns are priced, keeping the original LP fixed. */
+	quotes: boolean,
+	cost: number | null,
+	dual_cost: number | null,
+	target_prices: TargetPrice_Serialize[],
+	budgets: BudgetPrice_Serialize[],
+	prices: ShadowPrice_Serialize[],
+	recipes: RecipePrice_Serialize[],
+	max_complementarity: number | null,
+	max_dual_violation: number | null,
 };
 
 /**  面向前端的产能视图：区分**自动推算**与**用户指定**（用户值有虚线边框）。 */
@@ -3073,6 +3402,8 @@ export type PrototypeDetail_Deserialize = {
 	energy_consumption_j?: number | null,
 	/**  锅炉目标温度。 */
 	target_temperature?: number | null,
+	/**  热源消耗前需要保留的最低温度。与进、出流体温度无关。 */
+	heat_working_temperature?: number | null,
 	/**  锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。 */
 	boiler_mode?: string | null,
 	/**  反应堆相邻加成。 */
@@ -3167,6 +3498,8 @@ export type PrototypeDetail_Serialize = {
 	energy_consumption_j: number | null,
 	/**  锅炉目标温度。 */
 	target_temperature: number | null,
+	/**  热源消耗前需要保留的最低温度。与进、出流体温度无关。 */
+	heat_working_temperature: number | null,
 	/**  锅炉工作模式（"heat-fluid-inside" / "output-to-separate-pipe"）。 */
 	boiler_mode: string | null,
 	/**  反应堆相邻加成。 */
@@ -3282,6 +3615,52 @@ export type RecipeMechanic_Serialize = {
 	fuel: Fuel_Serialize | null,
 };
 
+export type RecipePrice = RecipePrice_Serialize | RecipePrice_Deserialize;
+
+export type RecipePrice_Deserialize = {
+	id: MechanicId,
+	location?: Location | null,
+	recipe: IdWithQuality,
+	machine: IdWithQuality,
+	modules: ModuleConfig_Deserialize,
+	fuel?: Fuel_Deserialize | null,
+	amount: number | null,
+	cost: number | null,
+	/**  Signed input and output values. Includes energy and co-products. */
+	inputs: number | null,
+	outputs: number | null,
+	/**  Opportunity cost of active extra constraints (possibly negative). */
+	budget_cost: number | null,
+	burden: number | null,
+	/**  None only for an additional column that references missing balance rows. */
+	reduced_cost?: number | null,
+	loss?: number | null,
+	status: RecipeStatus,
+	terms: ValueTerm_Deserialize[],
+};
+
+export type RecipePrice_Serialize = {
+	id: MechanicId,
+	location: Location | null,
+	recipe: IdWithQuality,
+	machine: IdWithQuality,
+	modules: ModuleConfig_Serialize,
+	fuel: Fuel_Serialize | null,
+	amount: number | null,
+	cost: number | null,
+	/**  Signed input and output values. Includes energy and co-products. */
+	inputs: number | null,
+	outputs: number | null,
+	/**  Opportunity cost of active extra constraints (possibly negative). */
+	budget_cost: number | null,
+	burden: number | null,
+	/**  None only for an additional column that references missing balance rows. */
+	reduced_cost: number | null,
+	loss: number | null,
+	status: RecipeStatus,
+	terms: ValueTerm_Serialize[],
+};
+
 export type RecipeProductivity = RecipeProductivity_Serialize | RecipeProductivity_Deserialize;
 
 /**  单个配方产能项。 */
@@ -3300,6 +3679,8 @@ export type RecipeProductivity_Serialize = {
 	recipe: string,
 	productivity: number | null,
 };
+
+export type RecipeStatus = "used" | "marginal" | "loss" | "unpriced" | "numerical" | "opportunity" | "missing-price";
 
 export type ResearchCalculation = ResearchCalculation_Serialize | ResearchCalculation_Deserialize;
 
@@ -3329,6 +3710,18 @@ export type ResearchIngredient_Serialize = {
 	name: string,
 	per_unit: number,
 	total: number | null,
+};
+
+export type Resource = Resource_Serialize | Resource_Deserialize;
+
+export type Resource_Deserialize = {
+	location?: Location | null,
+	flow: DualVar_Deserialize,
+};
+
+export type Resource_Serialize = {
+	location: Location | null,
+	flow: DualVar_Serialize,
 };
 
 /**
@@ -3541,6 +3934,18 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 	action: CleanupAction,
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; persist?: never; recompute?: never };
 
+export type ShadowPrice = ShadowPrice_Serialize | ShadowPrice_Deserialize;
+
+export type ShadowPrice_Deserialize = {
+	resource: Resource_Deserialize,
+	price: number | null,
+};
+
+export type ShadowPrice_Serialize = {
+	resource: Resource_Serialize,
+	price: number | null,
+};
+
 /**
  *  太阳能配平信息：界面、LP 出力与设备成本共用同一计算。
  * 
@@ -3612,6 +4017,8 @@ export type SolveDiagnostics = SolveDiagnostics_Serialize | SolveDiagnostics_Des
 
 /**  见 [`SolveResult::report`]。 */
 export type SolveDiagnostics_Deserialize = {
+	/**  按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。 */
+	budgets?: BudgetUsage[],
 	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
 	variables_before: number,
 	variables_after: number,
@@ -3625,6 +4032,8 @@ export type SolveDiagnostics_Deserialize = {
 
 /**  见 [`SolveResult::report`]。 */
 export type SolveDiagnostics_Serialize = {
+	/**  按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。 */
+	budgets?: BudgetUsage[],
 	/**  求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。 */
 	variables_before: number,
 	variables_after: number,
@@ -3740,6 +4149,20 @@ export type Suggestion = {
 	role: string,
 };
 
+export type SupplyUsage = SupplyUsage_Serialize | SupplyUsage_Deserialize;
+
+export type SupplyUsage_Deserialize = {
+	resource: Resource_Deserialize,
+	amount: number | null,
+	cost: number | null,
+};
+
+export type SupplyUsage_Serialize = {
+	resource: Resource_Serialize,
+	amount: number | null,
+	cost: number | null,
+};
+
 export type TargetAction = TargetAction_Serialize | TargetAction_Deserialize;
 
 export type TargetAction_Deserialize = ({ add: {
@@ -3851,6 +4274,20 @@ export type TargetExpression_Serialize<F = DualVar_Serialize | DualVar_Deseriali
 };
 
 export type TargetId = number;
+
+export type TargetPrice = TargetPrice_Serialize | TargetPrice_Deserialize;
+
+export type TargetPrice_Deserialize = {
+	constant: number | null,
+	terms: PriceCoefficient_Deserialize[],
+	price: number | null,
+};
+
+export type TargetPrice_Serialize = {
+	constant: number | null,
+	terms: PriceCoefficient_Serialize[],
+	price: number | null,
+};
 
 export type TargetTerm<F = DualVar_Serialize | DualVar_Deserialize> = TargetTerm_Serialize<F> | TargetTerm_Deserialize<F>;
 
@@ -3977,208 +4414,216 @@ export type TimeScale = "seconds" | "minutes" | "hours";
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Deserialize = ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | ({ "add-external-input": {
+export type UniverseAction_Deserialize = 
+/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
+({ "set-budgets": {
+	budgets: Budget_Deserialize[],
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | ({ "add-external-input": {
 	flow: LocatedDualVar_Deserialize,
 	penalty: number | null,
-} }) & { "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-external-input": {
+} }) & { "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-external-input": {
 	input: ExternalInputId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-flow": {
 	input: ExternalInputId,
 	flow: LocatedDualVar_Deserialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-penalty": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-penalty": {
 	input: ExternalInputId,
 	penalty: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-external-input": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-external-input": {
 	input: ExternalInputId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression": {
 	expression: TargetExpressionId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression-term": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "clone-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "clone-mechanic": {
 	mechanic: MechanicId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
 	mechanic: MechanicId,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。 */
 ({ "add-local-mechanic": {
 	location: Location,
 	kind: MechanicKind,
-} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  添加一个星球 -> 太空的火箭发运。 */
 ({ "add-rocket-export": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
 ({ "add-orbital-drop": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-mechanic": {
 	mechanic: MechanicId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-mechanic": {
 	mechanic: MechanicId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-enabled": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-enabled": {
 	mechanic: MechanicId,
 	enabled: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  高级入口：用 JSON 整体替换 Local 承载的原机制（用于尚无专用编辑器的种类）。 */
 ({ "set-local-mechanic": {
 	mechanic: MechanicId,
 	mechanic_json: string,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  修改 Local 承载的原机制；Transfer 不支持这个入口。 */
 ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Deserialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; solve?: never } | ({ "add-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; solve?: never } | ({ "add-target": {
 	flow: LocatedDualVar_Deserialize,
 	amount: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target": {
 	target: TargetId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-flow": {
 	target: TargetId,
 	flow: LocatedDualVar_Deserialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-amount": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-amount": {
 	target: TargetId,
 	amount: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target": {
 	target: TargetId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | "add-target-expression" | ({ "remove-target-expression": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | "add-target-expression" | ({ "remove-target-expression": {
 	expression: TargetExpressionId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-constant": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-constant": {
 	expression: TargetExpressionId,
 	constant: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "add-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "add-target-expression-term": {
 	expression: TargetExpressionId,
 	flow: LocatedDualVar_Deserialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target-expression-term": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-flow": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	flow: LocatedDualVar_Deserialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-coefficient": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-coefficient": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	coefficient: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never };
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never };
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Serialize = ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | ({ "add-external-input": {
+export type UniverseAction_Serialize = 
+/**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
+({ "set-budgets": {
+	budgets: Budget_Serialize[],
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | ({ "add-external-input": {
 	flow: LocatedDualVar_Serialize,
 	penalty: number | null,
-} }) & { "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-external-input": {
+} }) & { "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-external-input": {
 	input: ExternalInputId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-flow": {
 	input: ExternalInputId,
 	flow: LocatedDualVar_Serialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-penalty": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-external-input-penalty": {
 	input: ExternalInputId,
 	penalty: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-external-input": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-external-input": {
 	input: ExternalInputId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression": {
 	expression: TargetExpressionId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target-expression-term": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "clone-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "clone-mechanic": {
 	mechanic: MechanicId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
 	mechanic: MechanicId,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。 */
 ({ "add-local-mechanic": {
 	location: Location,
 	kind: MechanicKind,
-} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  添加一个星球 -> 太空的火箭发运。 */
 ({ "add-rocket-export": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
 ({ "add-orbital-drop": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-mechanic": {
 	mechanic: MechanicId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-mechanic": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-mechanic": {
 	mechanic: MechanicId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-enabled": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-enabled": {
 	mechanic: MechanicId,
 	enabled: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-source": {
 	strict: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-strict-sink": {
 	strict: boolean,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  高级入口：用 JSON 整体替换 Local 承载的原机制（用于尚无专用编辑器的种类）。 */
 ({ "set-local-mechanic": {
 	mechanic: MechanicId,
 	mechanic_json: string,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
 /**  修改 Local 承载的原机制；Transfer 不支持这个入口。 */
 ({ mechanic: {
 	mechanic: MechanicId,
 	action: MechanicAction_Serialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; solve?: never } | ({ "add-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; solve?: never } | ({ "add-target": {
 	flow: LocatedDualVar_Serialize,
 	amount: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target": {
 	target: TargetId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-flow": {
 	target: TargetId,
 	flow: LocatedDualVar_Serialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-amount": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-amount": {
 	target: TargetId,
 	amount: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "reorder-target": {
 	target: TargetId,
 	position: number,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | "add-target-expression" | ({ "remove-target-expression": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | "add-target-expression" | ({ "remove-target-expression": {
 	expression: TargetExpressionId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-constant": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-constant": {
 	expression: TargetExpressionId,
 	constant: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "add-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "add-target-expression-term": {
 	expression: TargetExpressionId,
 	flow: LocatedDualVar_Serialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target-expression-term": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "remove-target-expression-term": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-flow": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-flow": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	flow: LocatedDualVar_Serialize,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-coefficient": {
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-target-expression-term-coefficient": {
 	expression: TargetExpressionId,
 	term: TargetTermId,
 	coefficient: number | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never };
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never };
 
 /**  跨地点联合规划的宇宙工厂。 */
 export type UniverseDocument = UniverseDocument_Serialize | UniverseDocument_Deserialize;
@@ -4193,6 +4638,8 @@ export type UniverseDocument_Deserialize = {
 	external_inputs?: LocatedExternalInput_Deserialize[],
 	strict_source?: boolean,
 	strict_sink?: boolean,
+	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
+	budgets?: Budget_Deserialize[],
 };
 
 /**  跨地点联合规划的宇宙工厂。 */
@@ -4205,6 +4652,8 @@ export type UniverseDocument_Serialize = {
 	external_inputs: LocatedExternalInput_Serialize[],
 	strict_source: boolean,
 	strict_sink: boolean,
+	/**  用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。 */
+	budgets?: Budget_Serialize[],
 };
 
 export type UniverseId = number;
@@ -4292,6 +4741,26 @@ export type UniverseSolveStatus = UniverseSolveStatus_Serialize | UniverseSolveS
 export type UniverseSolveStatus_Deserialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Deserialize[]; mechanics: LocatedMechanicSolution_Deserialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Deserialize[]; no_consumer: LocatedDualVar_Deserialize[] };
 
 export type UniverseSolveStatus_Serialize = { status: "solved"; cost: number | null; flows: LocatedFlow_Serialize[]; mechanics: LocatedMechanicSolution_Serialize[] } | { status: "not-solved"; description: string; no_provider: LocatedDualVar_Serialize[]; no_consumer: LocatedDualVar_Serialize[] };
+
+export type ValueTerm = ValueTerm_Serialize | ValueTerm_Deserialize;
+
+export type ValueTerm_Deserialize = {
+	resource: Resource_Deserialize,
+	amount: number | null,
+	/**  No balance/target row means this flow does not participate in valuation. */
+	price?: number | null,
+	/**  Absent balance on a new column, distinct from an unconstrained indicator. */
+	missing: boolean,
+};
+
+export type ValueTerm_Serialize = {
+	resource: Resource_Serialize,
+	amount: number | null,
+	/**  No balance/target row means this flow does not participate in valuation. */
+	price: number | null,
+	/**  Absent balance on a new column, distinct from an unconstrained indicator. */
+	missing: boolean,
+};
 
 /**  将带品质的科研包兑换为同名、不带品质的科研价值。 */
 export type VirtualScienceMechanic = VirtualScienceMechanic_Serialize | VirtualScienceMechanic_Deserialize;

@@ -483,7 +483,13 @@ pub(crate) fn build_universe_problem(
         if !input.penalty.is_finite() || input.penalty < 0.0 {
             return Err("外部输入成本必须为非负有限数".into());
         }
-        sources.insert(input.flow.clone(), input.penalty);
+        sources.insert(
+            LocatedDualVar {
+                location: input.flow.location.clone(),
+                flow: crate::solve::external_source_key(&input.flow.flow),
+            },
+            input.penalty,
+        );
     }
     let mut target: SolverFlow<LocatedDualVar> = SolverFlow::default();
     for target_entry in &universe.targets {
@@ -571,116 +577,38 @@ pub(crate) fn solve_universe_inner(
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    let base = make_game_state_with_accessibility(store, project, accessibility);
-    let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
-        metatorio_core::AIndexMap::default();
-    let mut origins = HashMap::new();
-    let mut next_id = 0u64;
-
-    for entry in &universe.mechanics {
-        if !entry.enabled {
-            continue;
-        }
-        for (flow, cost) in expand_located_mechanic_with_costs(
-            store,
-            &base,
-            &entry.mechanic,
-            &project.settings.orbital_transport_costs,
-        )? {
-            let id = UniverseVarId(next_id);
-            next_id += 1;
-            flows.insert(id, (flow, cost));
-            let origin = VarOrigin {
-                mechanic: entry.id,
-                location: match &entry.mechanic {
-                    LocatedMechanic::Local(local) => local.location.clone(),
-                    LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
-                        cargo.location.clone()
-                    }
-                },
-                cost,
-            };
-            origins.insert(id, origin);
-        }
-    }
-
-    // 隐式来源：各行星自身天然资源与太空全部星块。
-    let locations = used_locations(universe);
-    let mut sources: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for location in &locations {
-        let source_flow = match location {
-            Location::Planet(name) => planet_source_flows(store, name),
-            Location::Space => space_source_flows(store),
-        };
-        for (flow, penalty) in locate_flow(location, source_flow) {
-            sources.insert(flow, penalty);
-        }
-    }
-    // 显式外部输入覆盖同地点的隐式来源。
-    for input in &universe.external_inputs {
-        if !input.penalty.is_finite() || input.penalty < 0.0 {
-            return Err("外部输入成本必须为非负有限数".into());
-        }
-        sources.insert(input.flow.clone(), input.penalty);
-    }
-    let mut target: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for target_entry in &universe.targets {
-        *target.entry(target_entry.flow.clone()).or_insert(0.0) += target_entry.amount;
-    }
-    let mut expression_flows: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for expression in &universe.target_expressions {
-        for term in &expression.terms {
-            expression_flows.insert(term.flow.clone(), 1.0);
-        }
-    }
-    let conversion_target =
-        crate::solve::conversion_targets(&target, expression_flows.keys().cloned());
-
-    // 温度/燃料/热量子类型转换严格限定在同一地点内，避免制造非法的跨星球零成本捷径。
-    add_located_conversion_flows(
-        &mut flows,
-        &locations,
-        &conversion_target,
-        &sources,
-        store,
-        &mut next_id,
-    );
-
-    let mut unconstrained: metatorio_solver::AIndexSet<LocatedDualVar> =
-        metatorio_solver::AIndexSet::default();
-    for located in flows
-        .values()
-        .flat_map(|(flow, _)| flow.keys())
-        .chain(sources.keys())
-        .chain(target.keys())
-        .chain(expression_flows.keys())
-    {
-        if matches!(located.flow, DualVar::Pollution { .. }) {
-            unconstrained.insert(located.clone());
-        }
-    }
-
-    let expression_targets: Vec<TargetSpec<LocatedDualVar>> = universe
-        .target_expressions
+    let (problem, mapping, _) = build_universe_problem(store, project, universe, accessibility)?;
+    let entries: HashMap<_, _> = universe
+        .mechanics
         .iter()
-        .map(|expression| TargetSpec {
-            constant: expression.constant,
-            coefficients: expression
-                .terms
-                .iter()
-                .map(|term| (term.flow.clone(), term.coefficient))
-                .collect(),
+        .map(|e| (e.id, &e.mechanic))
+        .collect();
+    let origins: HashMap<_, _> = mapping
+        .iter()
+        .map(|(&id, &mechanic)| {
+            let location = match entries[&mechanic] {
+                LocatedMechanic::Local(local) => local.location.clone(),
+                LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
+                    cargo.location.clone()
+                }
+            };
+            (
+                id,
+                VarOrigin {
+                    mechanic,
+                    location,
+                    cost: problem.flows[&id].cost,
+                },
+            )
         })
         .collect();
-    let mut problem = SolverData::new_simple(target, flows);
-    problem.target.extend(expression_targets);
-    problem.sources = sources;
-    problem.strict_source = universe.strict_source;
-    problem.strict_sink = universe.strict_sink;
-    problem.unconstrained = unconstrained;
-    problem.solver = project.settings.solver;
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-    let solution = problem.solve_for_edit(session, progress);
+    let (solution, budgets) = if universe.budgets.is_empty() {
+        (problem.solve_for_edit(session, progress), vec![])
+    } else {
+        crate::analysis::solve_universe_budgets(problem, universe, &mapping, session, progress)
+            .map_err(|e| e.to_string())?
+    };
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
 
     let (prim, prim_scale, dual_scale, flow_totals, report, cost) = match solution {
@@ -723,7 +651,8 @@ pub(crate) fn solve_universe_inner(
         }
     }
 
-    let diagnostics = SolveDiagnostics::from_solver(report);
+    let mut diagnostics = SolveDiagnostics::from_solver(report);
+    diagnostics.budgets = budgets;
 
     Ok(UniverseSolveResult {
         revision: 0,
@@ -857,6 +786,7 @@ mod tests {
             external_inputs: vec![],
             strict_source: false,
             strict_sink: false,
+            budgets: Vec::new(),
         };
         let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
         let UniverseSolveStatus::Solved { cost, flows, .. } = result.status else {
@@ -969,6 +899,7 @@ mod tests {
             external_inputs: vec![],
             strict_source: false,
             strict_sink: false,
+            budgets: Vec::new(),
         };
         let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
         let UniverseSolveStatus::Solved {
@@ -1035,6 +966,7 @@ mod tests {
             external_inputs: vec![],
             strict_source: true,
             strict_sink: false,
+            budgets: Vec::new(),
         };
         let result = solve_universe(&store, &project, &universe, &Default::default()).unwrap();
         assert!(matches!(

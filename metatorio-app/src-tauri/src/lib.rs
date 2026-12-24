@@ -195,6 +195,32 @@ async fn dispatch(
 
 #[tauri::command]
 #[specta::specta]
+async fn analyze_factory(
+    host: HostState<'_>,
+    run_id: String,
+    request: metatorio_runtime::analysis::AnalysisRequest,
+) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
+    metatorio_shell::app::analyze_factory(&host_of(&host), run_id, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+fn cancel_analysis(host: HostState<'_>, run_id: String) -> Result<(), String> {
+    metatorio_shell::app::cancel_analysis(host.state(), &run_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn apply_frontier(
+    host: HostState<'_>,
+    run_id: String,
+    index: usize,
+) -> Result<DispatchResult, String> {
+    metatorio_shell::app::apply_frontier(&host_of(&host), &run_id, index).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn solve_universe(
     host: HostState<'_>,
     project: ProjectId,

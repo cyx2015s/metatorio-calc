@@ -58,6 +58,15 @@
     <div class="prefs-modal">
       <div class="mini-title">规划偏好</div>
 
+      <div class="surface-setting">
+        <label>
+          <input type="checkbox" checked={planning.ignore_surface_conditions ?? false}
+            disabled={runtime.busy || runtime.autoPlanning}
+            onchange={event => runtime.setIgnoreSurfaceConditions(event.currentTarget.checked).catch(() => {})} />
+          忽略表面条件
+        </label>
+        <p>放宽整个项目的表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。</p>
+      </div>
       <div class="field">
         <label for="alt-count">替代数量（自动规划时每个配方枚举几个备选机器）</label>
         <input
@@ -345,6 +354,10 @@
 {/if}
 
 <style>
+  .surface-setting label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .surface-setting input { accent-color: var(--accent); width: auto; }
+  .surface-setting p { font-size: 12px; color: var(--muted); margin: 5px 0 10px; line-height: 1.55; }
+
   .backdrop {
     position: fixed;
     z-index: 50;

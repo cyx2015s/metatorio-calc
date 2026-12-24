@@ -288,7 +288,7 @@ pub const DEFAULT_IGNORED_TYPES: &[&str] = &[
     "GunShift4Way",
     "GunSpeedModifier",
     // "HeatBuffer",
-    "HeatConnectionDefinition",
+    // "HeatConnectionDefinition", // 热缓冲区接口决定反应堆能否向热网供热。
     // "HeatEnergySource",
     "HorizontalAlign",
     "HorizontalFlowStyleSpecification",

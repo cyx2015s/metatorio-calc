@@ -1,4 +1,4 @@
-import { flowName, type Localize } from './display-labels.ts';
+import { flowName, heatTemperatureLabel, type Localize } from './display-labels.ts';
 import type { DualVar, IdWithQuality } from './runtime/types';
 
 export interface FlowMatch { quality?: string; temperature?: [number, number] }
@@ -34,6 +34,15 @@ export function presentFlow(flow: DualVar, localize: Localize, match?: FlowMatch
     const text = range ? `${range[0] === range[1] ? range[0] : range.join('～')}℃` : '任意温度';
     info.wildcard = !!match && !range;
     fact(match ? '匹配温度' : '温度', text); info.badge = text;
+  } else if (kind === 'HeatAt') {
+    const temperature = (value as {temperature: number}).temperature;
+    info.name = 'Heat'; info.kindLabel = '热网';
+    info.identifier = `HeatAt/${temperature}`;
+    info.facts.push({label: '温度', value: `${temperature} ℃`});
+    info.badge = `${heatTemperatureLabel(temperature)}℃`;
+  } else if (kind === 'HeatSupply') {
+    info.name = 'Heat'; info.kindLabel = '外供热量';
+    info.facts.push({label: '供热温度', value: '不限'});
   } else if (kind === 'VirtualScience') {
     info.type = 'item'; info.name = String(value); info.detailKind = 'item'; info.identifier = String(value);
     info.kindLabel = '虚拟科研'; info.badge = '科研'; fact('计量', '科研价值，不带品质');
@@ -63,5 +72,9 @@ export function presentFlow(flow: DualVar, localize: Localize, match?: FlowMatch
 
 export function isEnergyFlow(flow: DualVar): boolean {
   const kind = typeof flow === 'string' ? flow : Object.keys(flow)[0];
-  return ['Electricity', 'Heat', 'ItemFuel', 'ItemFuelSupply', 'FluidFuel', 'FluidHeat'].includes(kind);
+  return isHeatFlow(flow) || ['Electricity', 'ItemFuel', 'ItemFuelSupply', 'FluidFuel', 'FluidHeat'].includes(kind);
+}
+
+export function isHeatFlow(flow: DualVar): boolean {
+  return flow === 'Heat' || flow === 'HeatSupply' || (typeof flow === 'object' && 'HeatAt' in flow);
 }

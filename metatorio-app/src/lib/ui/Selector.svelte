@@ -232,6 +232,16 @@
       : null,
   );
   let isDirect = $derived(flowMode && flowTab in directFlows);
+  let heatGrade = $state<number | undefined>(untrack(() =>
+    initialTab === "heat" && initialName ? Number(initialName) : undefined,
+  ));
+  let invalidGrade = $derived(flowTab === "heat" && heatGrade != null &&
+    (!Number.isFinite(heatGrade) || heatGrade <= 15));
+  let directFlow = $derived<DualVar>(
+    flowTab === "heat" && heatGrade != null && !invalidGrade
+      ? { HeatAt: { temperature: heatGrade } }
+      : (directFlows[flowTab] as DualVar),
+  );
   // 品质适用的场景：目录模式且 kind 支持品质；流模式下 item/entity 页签。
   let qualityApplies = $derived(
     (flowMode
@@ -406,9 +416,9 @@
     }
   }
 
-  function commitDirect(flow: string) {
-    if (!onSelectFlow) return;
-    onSelectFlow(flow as DualVar);
+  function commitDirect() {
+    if (!onSelectFlow || invalidGrade) return;
+    onSelectFlow(directFlow);
     onClose();
   }
 
@@ -605,8 +615,7 @@
       if (typing) return;
       event.stopPropagation();
       if (isDirect) {
-        const flow = directFlows[flowTab]!;
-        commitDirect(flow);
+        commitDirect();
       } else if (selected) {
         confirm();
       } else if ((quickAdd || !hasQuality) && visible.length > 0) {
@@ -737,13 +746,19 @@
 
     <div class="body" bind:this={bodyEl}>
       {#if isDirect}
-        {@const flow = directFlows[flowTab]!}
         <div class="direct-panel">
-          <FlowRef flow={flow as DualVar} size={40} />
+          <FlowRef flow={directFlow} size={40} />
           <div class="direct-copy">
-            <small>点击添加该流</small>
+            {#if flowTab === "heat"}
+              <label>温度（℃）
+                <input type="number" step="any" placeholder="不限" bind:value={heatGrade} aria-invalid={invalidGrade} />
+              </label>
+              <small>{invalidGrade ? "请填入高于 15 ℃ 的温度，或留空。" : "外供取最高温度，需求取最低温度。留空表示不限。"}</small>
+            {:else}
+              <small>点击添加该流</small>
+            {/if}
           </div>
-          <button class="btn primary" onclick={() => commitDirect(flow)}>添加</button>
+          <button class="btn primary" disabled={invalidGrade} onclick={commitDirect}>添加</button>
         </div>
       {:else if visible.length === 0}
         <div class="empty">

@@ -152,6 +152,12 @@ export class MechanicCommands {
     });
   }
 
+  async setBoilerHeatTemperature(mechanic: MechanicId, temperature: number | null): Promise<void> {
+    await this.mechanicMessage(mechanic, {
+      boiler: { "set-heat-temperature": { temperature } },
+    });
+  }
+
   /** 流体燃料机制：选择热值流体。 */
   async setFluidFuel(mechanic: MechanicId, fluid: string): Promise<void> {
     await this.mechanicMessage(mechanic, { "fluid-fuel": { "set-fluid": { fluid } } });

@@ -11,7 +11,7 @@ fn dump() -> Value {
         "input_fluid_box":{"filter":"cold"},"output_fluid_box":{"filter":"plasma"}}},
      "fusion-generator":{"g":{"max_fluid_usage":2.0/60.0,"heating_energy":"2MW","collision_box":[[-1.5,-2.5],[1.5,2.5]],
         "input_fluid_box":{"filter":"plasma"},"output_fluid_box":{"filter":"hot"},"energy_source":{"type":"electric","usage_priority":"secondary-output","output_flow_limit":"50MW"}}},
-     "reactor":{"n":{"consumption":"40MW","neighbour_bonus":1,"energy_source":{"type":"burner","fuel_categories":["fusion"]},"heat_buffer":{"max_transfer":"10GW","specific_heat":"10MJ","max_temperature":1000}}}
+     "reactor":{"n":{"consumption":"40MW","neighbour_bonus":1,"energy_source":{"type":"burner","fuel_categories":["fusion"]},"heat_buffer":{"connections":[{"position":[0,0],"direction":0}],"max_transfer":"10GW","specific_heat":"10MJ","max_temperature":1000}}}
     })
 }
 fn id(s: &str) -> IdWithQuality {
@@ -168,7 +168,9 @@ fn nuclear_and_fusion_share_estimate_policy_and_legacy_explicit_values() {
             neighbours: n,
             fuel: None,
         });
-        close(amount(&run(dump(), &m, &game), DualVar::Heat), expected);
+        let output = run(dump(), &m, &game);
+        close(amount(&output, DualVar::heat_at(1000.0)), expected);
+        close(amount(&output, DualVar::Heat), 0.0);
     }
     let m: Mechanic = serde_json::from_value(
         json!({"type":"reactor","reactor":{"id":"n","quality":"normal"},"neighbours":0}),

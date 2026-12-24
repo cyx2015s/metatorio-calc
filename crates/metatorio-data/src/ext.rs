@@ -181,6 +181,14 @@ impl EntityComponent {
     }
 }
 
+impl ReactorComponent {
+    /// 无接口的缓冲区可能只供脚本读写，不能当作热源。
+    pub fn can_supply_heat(&self) -> bool {
+        !self.heat_buffer.connections.is_empty()
+            && !matches!(&self.energy_source, crate::types::EnergySource::Heat(_))
+    }
+}
+
 // ── 效果类型机器（AgriculturalTower/CraftingMachine/Beacon/Lab/MiningDrill）──
 
 impl AgriculturalTowerComponent {

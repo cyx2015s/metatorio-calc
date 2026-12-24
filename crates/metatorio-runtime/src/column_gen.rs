@@ -840,7 +840,7 @@ fn enumerate_seed_and_groups(
     }
 
     // 3) 采矿：同样只放种子列，混合组合进定价组
-    if !crate::planet::is_space_platform(options.surface.as_deref()) {
+    if environment.allows_ground() {
         for record in store.group(PrototypeGroup::Entity) {
             if record.type_ != "resource" {
                 continue;
@@ -1990,6 +1990,8 @@ pub fn solve_autoplan_column_gen(
                                     DualVar::VirtualScience(name) => name.clone(),
                                     DualVar::Electricity => "电力".to_string(),
                                     DualVar::Heat => "热量".to_string(),
+                                    DualVar::HeatAt { temperature } => format!("热量 ≥ {} °C", temperature.0),
+                                    DualVar::HeatSupply => "外供热量".to_string(),
                                     _ => "上游流".to_string(),
                                 })
                                 .collect();
@@ -2893,6 +2895,13 @@ pub fn solve_universe_autoplan_column_gen(
             .position(|q| q == &project_doc.settings.major_quality)
             .unwrap_or(0);
         let options = EnumerateOptions {
+            heat_temperatures: universe_doc
+                .external_inputs
+                .iter()
+                .filter(|v| &v.flow.location == location)
+                .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow.flow))
+                .collect(),
+            ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
             alternative_count: project_doc.planning.alternative_count,
             machine_preferences: project_doc.planning.machine_preferences.clone(),
             enumerate_modules: project_doc.planning.enumerate_modules.clone(),
@@ -2986,6 +2995,7 @@ pub fn solve_universe_autoplan_column_gen(
         target_expressions: universe_doc.target_expressions.clone(),
         strict_source: true,
         strict_sink: universe_doc.strict_sink,
+        budgets: universe_doc.budgets.clone(),
     };
 
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =

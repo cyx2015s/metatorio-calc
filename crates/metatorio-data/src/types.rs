@@ -634,8 +634,16 @@ fn default_effectivity() -> f64 {
 #[serde(default)]
 pub struct HeatEnergySource {
     pub max_temperature: f64,
+    /// Minimum usable temperature in °C. Absent in older dumps and most
+    /// ungraded heat consumers (Factorio default is 15 °C).
+    #[serde(default = "default_heat_working_temperature")]
+    pub min_working_temperature: f64,
     pub specific_heat: EnergyAmount,
     pub emissions_per_minute: BTreeMap<String, f64>,
+}
+
+fn default_heat_working_temperature() -> f64 {
+    15.0
 }
 
 /// 流体能量源数据（`type = "fluid"`，2.0 新能量源）。

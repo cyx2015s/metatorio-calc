@@ -23,6 +23,8 @@ test('factory solve identity includes targets, environment, mechanisms and proje
     doc=>doc.projects[0].factories[0].mechanics[0].enabled=false,
     doc=>doc.projects[0].settings.reactor_neighbours.r=5,
     doc=>doc.projects[0].context_id='other',
+    doc=>doc.projects[0].factories[0].budgets=[{metric:'machines',max:2}],
+    doc=>doc.projects[0].planning={ignore_surface_conditions:true},
   ]) {
     const doc=fixture(), before=key(doc);edit(doc);assert.notEqual(key(doc),before);
   }

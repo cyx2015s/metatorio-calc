@@ -20,6 +20,11 @@ export const dispatch = commands.dispatch;
 export const getDocument = commands.getDocument;
 export const universePreview = commands.universePreview;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
+export const analyzeFactory = commands.analyzeFactory;
+export const cancelAnalysis = commands.cancelAnalysis;
+export const applyFrontier = commands.applyFrontier;
+export const onAnalysisProgress = (handler: (progress: import("./bindings").AnalysisProgress) => void) =>
+  events.analysisProgress.listen(event => handler(event.payload));
 export const analyzeFactoryClusters = commands.analyzeFactoryClusters;
 export const generateFactoryBlueprint = (
   project: number,

@@ -24,6 +24,7 @@
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
+  import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
@@ -331,6 +332,7 @@
   let filterActive = $state(false);
   let solveTab = $state<"flows" | "bom" | "clusters">("flows");
   let blueprintOpen = $state(false);
+  let analysisOpen = $state<"frontier" | "recipe-loss" | null>(null);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   let solve = $derived(universe ? null : runtime.solve);
@@ -1001,6 +1003,22 @@
         },
       },
       {
+        id: "analysis:frontier",
+        group: "规划与设置",
+        label: "帕累托前沿与工厂预算",
+        disabled: !project || !(universe || runtime.selectedFactory),
+        keywords: "pareto frontier budget 帕累托 预算 限额 取舍",
+        action: () => { analysisOpen = "frontier"; },
+      },
+      {
+        id: "analysis:recipe-loss",
+        group: "规划与设置",
+        label: "配方亏模度与影子价格",
+        disabled: !project || !(universe || runtime.selectedFactory),
+        keywords: "recipe loss reduced cost shadow price 定价 亏模 检验数 影子价格",
+        action: () => { analysisOpen = "recipe-loss"; },
+      },
+      {
         id: "analysis:clusters",
         group: "规划与设置",
         label: "查看工厂功能分区建议",
@@ -1124,6 +1142,7 @@
     return Boolean(
       commandPaletteOpen ||
         blueprintOpen ||
+        analysisOpen !== null ||
         selector ||
         flowSelector ||
         prefsOpen ||
@@ -1655,6 +1674,19 @@
                 {#if planning}
                   <label
                     class="menu-check"
+                    title="项目级设置。忽略配方和机器的表面条件、地砖限制与种植地点限制。不会改变当地天然资源。"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={planning.ignore_surface_conditions ?? false}
+                      disabled={universeBusy || runtime.autoPlanning || !factory}
+                      onchange={(event) =>
+                        runtime.setIgnoreSurfaceConditions(event.currentTarget.checked).catch(() => {})}
+                    />
+                    忽略表面条件
+                  </label>
+                  <label
+                    class="menu-check"
                     title="开启后，已有的已启用机制也参与优化并保留原列表，只追加新机制；未使用的机制可用「移除未用」清理。"
                   >
                     <input
@@ -1805,6 +1837,7 @@
       <SolvePanel
         bind:activeTab={solveTab}
         bind:bpOpen={blueprintOpen}
+        bind:analysisOpen
         solve={universe ? null : solve}
         universeSolve={universe ? runtime.universeSolve : null}
         error={solveError}
@@ -1833,6 +1866,12 @@
     </aside>
   </main>
 </div>
+
+{#if analysisOpen && runtime.selectedProject && (runtime.selectedUniverse || runtime.selectedFactory)}
+  {#key [runtime.selectedProjectId, runtime.selectedUniverseId, runtime.selectedFactoryId, runtime.effectiveContextId].join("/")}
+    <AnalysisModal bind:mode={analysisOpen} close={() => (analysisOpen = null)} onRevealMechanic={handleRevealMechanic} />
+  {/key}
+{/if}
 
 {#if guiding}
   <FirstRunGuide

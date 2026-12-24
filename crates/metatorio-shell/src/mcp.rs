@@ -143,6 +143,40 @@ struct LocalizedNamesParams {
     context_id: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct AnalysisParams {
+    /// 每次查询的唯一标识。前沿查询成功后，用同一标识选择折点。
+    run_id: String,
+    request: metatorio_runtime::analysis::AnalysisRequest,
+    /// 仅展开这个折点的机器、供给与紧约束明细，索引从 0 开始。
+    #[serde(default)]
+    point: Option<usize>,
+    /// 亏模表只保留原型名包含此字符串的配方。
+    #[serde(default)]
+    recipe: Option<String>,
+    #[serde(flatten)]
+    page: PageParams,
+}
+
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct FrontierSelection {
+    run_id: String,
+    index: usize,
+}
+
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct FrontierInspection {
+    run_id: String,
+    index: usize,
+    #[serde(flatten)]
+    page: PageParams,
+}
+
+#[derive(Debug, serde::Deserialize, JsonSchema)]
+struct AnalysisCancellation {
+    run_id: String,
+}
+
 /// MCP 服务端 handler。无状态：只持有取 [`AppState`] 需要的 [`Arc<dyn Host>`]，
 /// 因此 rmcp 可以为每个请求新建一个。
 #[derive(Clone)]
@@ -773,6 +807,101 @@ impl MetatorioMcp {
             claim.finish(payload.clone(), false);
         }
         Ok(CallToolResult::structured(payload))
+    }
+
+    #[tool(
+        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选，或用 frontier 请求两项最小化指标。candidates=true 展开自动规划候选并严格供给。数值单位为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
+    )]
+    async fn analyze_factory(
+        &self,
+        Parameters(params): Parameters<AnalysisParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let page = params.page.resolve();
+        let id = format!("mcp-{}", params.run_id);
+        let mut report = crate::app::analyze_factory(&self.host, id.clone(), params.request)
+            .await
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        use metatorio_runtime::analysis::AnalysisResult;
+        let mut pages = PageReport::default();
+        match &mut report.result {
+            AnalysisResult::RecipeLoss(prices) => {
+                if let Some(recipe) = params.recipe {
+                    prices.recipes.retain(|r| r.recipe.id.contains(&recipe));
+                }
+                pages.trim(&mut prices.recipes, "recipes", page);
+                pages.trim(&mut prices.prices, "prices", page);
+                pages.trim(&mut prices.target_prices, "target_prices", page);
+                pages.trim(&mut prices.budgets, "budgets", page);
+            }
+            AnalysisResult::Frontier(f) => {
+                if params.point.is_some_and(|i| i >= f.points.len()) {
+                    let _ = crate::app::cancel_analysis(self.host.state(), &id);
+                    return Err(McpError::invalid_params("折点索引超出范围", None));
+                }
+                for (index, point) in f.points.iter_mut().enumerate() {
+                    if params.point == Some(index) {
+                        pages.trim_point(point, page);
+                    } else {
+                        point.mechanics.clear();
+                        point.supplies.clear();
+                        point.binding.clear();
+                        point.limits.clear();
+                    }
+                }
+            }
+        }
+        Ok(CallToolResult::structured(serde_json::json!({
+            "run_id":params.run_id, "report":report, "detail_index":params.point, "page":pages.value(page),
+        })))
+    }
+
+    #[tool(
+        description = "用 analyze_factory 返回的 run_id 与从 0 起的 index 分页查看前沿折点，不重算也不修改工厂。"
+    )]
+    async fn inspect_frontier(
+        &self,
+        Parameters(params): Parameters<FrontierInspection>,
+    ) -> Result<CallToolResult, McpError> {
+        let page = params.page.resolve();
+        let mut point = crate::app::inspect_frontier(
+            self.host.state(),
+            &format!("mcp-{}", params.run_id),
+            params.index,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+        let mut pages = PageReport::default();
+        pages.trim_point(&mut point, page);
+        Ok(CallToolResult::structured(serde_json::json!({
+            "run_id": params.run_id, "index": params.index, "point": point, "page": pages.value(page),
+        })))
+    }
+
+    #[tool(
+        description = "明确确认后才应用一次已有的前沿预览。传入 analyze_factory 的 run_id 和从 0 起的 index。会修改工厂并重解，可以一次撤销。"
+    )]
+    async fn apply_frontier(
+        &self,
+        Parameters(params): Parameters<FrontierSelection>,
+    ) -> Result<CallToolResult, McpError> {
+        let result =
+            crate::app::apply_frontier(&self.host, &format!("mcp-{}", params.run_id), params.index)
+                .await
+                .map_err(|e| McpError::invalid_params(e, None))?;
+        Ok(CallToolResult::structured(serde_json::json!({
+            "revision":result.revision,"changed":result.changed,"history":result.history
+        })))
+    }
+
+    #[tool(description = "按 run_id 取消正在计算的工厂分析或释放前沿预览。")]
+    async fn cancel_analysis(
+        &self,
+        Parameters(params): Parameters<AnalysisCancellation>,
+    ) -> Result<CallToolResult, McpError> {
+        crate::app::cancel_analysis(self.host.state(), &format!("mcp-{}", params.run_id))
+            .map_err(|e| McpError::internal_error(e, None))?;
+        Ok(CallToolResult::structured(
+            serde_json::json!({"run_id":params.run_id}),
+        ))
     }
 
     /// 上下文索引：有哪些游戏数据上下文（dump/导出缓存）、激活的是哪个。
@@ -1645,6 +1774,21 @@ fn truncation_hint(total: usize, returned: usize) -> String {
 }
 
 impl PageReport {
+    fn trim_point(&mut self, point: &mut metatorio_runtime::analysis::PlanPoint, page: Page) {
+        self.trim(&mut point.mechanics, "mechanics", page);
+        self.trim(&mut point.supplies, "supplies", page);
+        self.trim(&mut point.binding, "binding", page);
+        self.trim(&mut point.limits, "limits", page);
+    }
+
+
+    fn trim<T>(&mut self, rows: &mut Vec<T>, path: &str, page: Page) {
+        let total = rows.len();
+        rows.drain(..page.offset.min(total));
+        rows.truncate(page.limit);
+        self.record(path, total, rows.len());
+    }
+
     fn record(&mut self, path: &str, total: usize, returned: usize) {
         self.totals
             .insert(path.to_string(), serde_json::json!(total));
@@ -1741,6 +1885,7 @@ fn planning_state_value(snapshot: &DocSnapshot, page: Page) -> (serde_json::Valu
                 ("targets", "targets"),
                 ("target_expressions", "target_expressions"),
                 ("external_inputs", "external_inputs"),
+                ("budgets", "budgets"),
             ] {
                 report.page_key(&mut document, key, path, page);
             }
@@ -2183,6 +2328,30 @@ mod tests {
     use metatorio_core::{DualVar, IdWithQuality};
     use metatorio_runtime::document::{AppDocument, FactoryDocument, FlowTarget, ProjectDocument};
     use metatorio_runtime::id::{FactoryId, ProjectId, TargetId};
+
+    #[test]
+    fn factory_analysis_tools_publish_the_same_typed_queries_and_paginate_independently() {
+        use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
+        let tools = MetatorioMcp::base_tool_router().list_all();
+        for name in ["analyze_factory", "inspect_frontier", "apply_frontier", "cancel_analysis"] {
+            assert!(tools.iter().any(|tool| tool.name == name));
+        }
+        let params: AnalysisParams = serde_json::from_value(serde_json::json!({
+            "run_id":"research",
+            "request":{"project":1, "scope":{"factory":2},"candidates":false,"query":"recipe-quotes"},
+            "recipe":"iron", "limit":2, "offset":3,
+        })).unwrap();
+        assert_eq!(params.request.scope, AnalysisScope::Factory(FactoryId(2)));
+        assert!(matches!(params.request.query, AnalysisQuery::RecipeQuotes));
+        assert_eq!(params.page.resolve().limit, 2);
+        assert_eq!(params.page.resolve().offset, 3);
+        let params: AnalysisParams = serde_json::from_value(serde_json::json!({
+            "run_id":"science","request":{"project":1,"scope":{"universe":3},"candidates":true,
+            "query":{"frontier":{"x":"external-cost","y":"power","budget":48,"tolerance":1e-6,
+                "budgets":[{"metric":"machines","max":200}]}}}
+        })).unwrap();
+        assert!(matches!(params.request.query, AnalysisQuery::Frontier{..}));
+    }
 
     /// 索引工具必须「小而有信息」：只给规模与关键字段，不含机制明细。
     #[test]

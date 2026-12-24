@@ -108,11 +108,22 @@
   // heat-fluid-inside 连续加热同一流体、输出温度可任选；output-to-separate-pipe
   // 的输出温度由原型 target_temperature 固定，没有可编辑的输出温度。
   let boilerMode = $state<string | null>(null);
+  let heatFloor = $state<number | null>(null);
+  let invalidHeat = $state(false);
+  function validateHeat(field: HTMLInputElement) {
+    const floor = Math.max(15, heatFloor ?? 15);
+    invalidHeat = field.validity.badInput || (field.value !== "" &&
+      (!Number.isFinite(field.valueAsNumber) || field.valueAsNumber <= floor));
+    field.setCustomValidity(invalidHeat ? `供热温度需高于 ${floor} ℃` : "");
+    return !invalidHeat;
+  }
   // 锅炉的流体能量源是否"烧燃料"：true 时出力只取决于热值、与温度无关，
   // 因此不显示"燃料温度"输入框（那个温度只在利用流体热时才有意义）。
   let boilerBurnsFluid = $state<boolean | null>(null);
   $effect(() => {
     const id = entry.mechanic.boiler?.id;
+    heatFloor = null;
+    invalidHeat = false;
     if (kind !== "boiler" || !id) {
       boilerMode = null;
       boilerBurnsFluid = null;
@@ -122,6 +133,7 @@
     runtime.getDetail("boiler", id).then((detail) => {
       if (alive) {
         boilerMode = detail?.boiler_mode ?? null;
+        heatFloor = detail?.heat_working_temperature ?? null;
         boilerBurnsFluid = detail?.burns_fluid ?? null;
       }
     });
@@ -251,7 +263,7 @@
         </SecondaryMenu>
       {/if}
       {#if hasSettings}
-        <SecondaryMenu title={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}设置`} onOpenChange={(open) => menus.settings = open}>
+        <SecondaryMenu title={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}设置`} onOpenChange={(open) => { menus.settings = open; invalidHeat = false; }}>
           {#snippet trigger(toggle, open)}
             <button class="settings-button" onclick={toggle} aria-expanded={open} aria-haspopup="dialog" title="编辑机制参数">
               {#if entry.mechanic.fuel}<Icon type={entry.mechanic.fuel.kind === "fluid" ? "fluid" : "item"}
@@ -394,6 +406,31 @@
 
               <span class="spacer"></span>
             </div>
+            {/if}
+
+            {#if kind === "boiler" && heatFloor != null}
+              <div class="setting-line">
+                <label class="sub temp heat-grade">
+                  供热温度（℃）
+                  <input
+                    type="number" step="any" placeholder="满负荷"
+                    value={entry.mechanic.heat_temperature ?? ""}
+                    aria-invalid={invalidHeat}
+                    oninput={(event) => validateHeat(event.currentTarget)}
+                    onchange={(event) => {
+                      const field = event.currentTarget;
+                      if (!validateHeat(field)) return;
+                      const value = field.value === "" ? null : field.valueAsNumber;
+                      actions.commands.setBoilerHeatTemperature(entry.id, value).catch(() => {});
+                    }}
+                  />
+                </label>
+                {#if invalidHeat}
+                  <span class="sub heat-error" role="alert">需高于 {Math.max(15, heatFloor)} ℃，或留空使用满负荷。</span>
+                {:else}
+                  <span class="sub">高于 {heatFloor} ℃ 才能供热，温差不足时降载。</span>
+                {/if}
+              </div>
             {/if}
 
             <!-- 机制细节：燃料 / 燃料温度 / 火箭重量模式（recipe/mining 的燃料已在头部行） -->
@@ -594,6 +631,9 @@
     text-align: right;
     transition: border-color var(--transition-fast, 120ms cubic-bezier(0.22, 1, 0.36, 1));
   }
+  .heat-grade input { width: 110px; }
+  .heat-error { color: var(--danger); }
+  .heat-grade input:invalid { border-color: var(--danger); }
   .temp input:focus {
     border-color: var(--accent);
     outline: none;

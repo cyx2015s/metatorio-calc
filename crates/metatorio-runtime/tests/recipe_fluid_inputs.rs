@@ -21,6 +21,8 @@ fn ammonia_fluid_smelting_enumerates_only_input_capable_machines_even_when_prefe
     };
     let context = Context::new(&store, &game);
     let options = EnumerateOptions {
+        heat_temperatures: Vec::new(),
+        ignore_surface_conditions: false,
         alternative_count: 20,
         machine_preferences: [
             "stone-furnace",

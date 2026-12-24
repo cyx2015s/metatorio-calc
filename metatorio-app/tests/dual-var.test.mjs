@@ -3,10 +3,26 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import { presentFlow, isEnergyFlow } from '../src/lib/dual-var.ts';
 import { diagnosticFrom, diagnosticText } from '../src/lib/diagnostic.ts';
+import { flowSelectionInitial } from '../src/lib/mechanics/flow-selection.ts';
 
 const labels = {'item/iron':'铁板','entity/iron':'铁实体','item/science':'科研包','fluid/steam':'蒸汽','quality/normal':'普通','quality/rare':'稀有','quality/legendary':'传说','fuel-category/chemical':'化学燃料','airborne-pollutant/pollution':'污染'};
 const localize = (kind,name) => labels[`${kind}/${name}`] ?? name;
 const item = {Item:{id:'iron',quality:'rare'}};
+
+test('heat grades retain the exact temperature in diagnostics, labels and selection', () => {
+  const grade = {HeatAt:{temperature:4999.99}};
+  const info = presentFlow(grade,localize);
+  assert.equal(info.name,'Heat');
+  assert.ok(info.label.includes('4999.99'));
+  assert.ok(isEnergyFlow(grade) && isEnergyFlow('HeatSupply'));
+  assert.deepEqual(flowSelectionInitial(grade),{initialTab:'heat',initialName:'4999.99'});
+  const rated = 5000 + 560 / 60;
+  const exchanger = {HeatAt:{temperature:rated}};
+  assert.match(presentFlow(exchanger,localize).label, /≈5009\.3333/);
+  assert.equal(Number(flowSelectionInitial(exchanger).initialName),rated);
+  const diagnostic=diagnosticFrom({code:'no-provider',message:'missing',flows:[grade,{HeatAt:{temperature:null}}]});
+  assert.deepEqual(diagnostic.flows,[grade]);
+});
 
 const references=JSON.parse(readFileSync(new URL('../../tests/fixtures/dual-var.json',import.meta.url),'utf8'));
 for (const {flow,type,name,badge} of references) test(`presentation retains semantic identity: ${JSON.stringify(flow)}`,()=>{

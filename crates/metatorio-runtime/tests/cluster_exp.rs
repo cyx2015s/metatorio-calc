@@ -60,6 +60,7 @@ fn build_nauvis_doc(
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     let flow_targets = targets
@@ -82,6 +83,7 @@ fn build_nauvis_doc(
         },
         strict_source: true,
         strict_sink: false,
+        budgets: Vec::new(),
         targets: flow_targets,
         target_expressions: Vec::new(),
         external_inputs: vec![
@@ -148,6 +150,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     let factory = FactoryDocument {
@@ -160,6 +163,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
         },
         strict_source: true,
         strict_sink: false,
+        budgets: Vec::new(),
         targets: vec![FlowTarget {
             id: TargetId(1),
             flow: DualVar::Item(IdWithQuality::new("electromagnetic-science-pack", "normal")),

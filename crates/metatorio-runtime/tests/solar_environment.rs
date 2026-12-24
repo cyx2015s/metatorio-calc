@@ -145,6 +145,8 @@ fn orbit_enumeration_works_without_any_accumulator_prototype() {
     let state = game(&store, "home", Some("space-platform"));
     let ctx = Context::new(&store, &state);
     let options = EnumerateOptions {
+        heat_temperatures: Vec::new(),
+        ignore_surface_conditions: false,
         planet: Some("home".into()),
         surface: Some("space-platform".into()),
         alternative_count: 1,

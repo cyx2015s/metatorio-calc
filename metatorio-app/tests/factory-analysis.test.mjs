@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  bestRows, chartAxis, differences, fmt, markerOffsets, metricLabel, percent,
+  recipeGroup, resourceLabel, validateBudget,
+} from '../src/lib/ui/analysis/analysis.ts';
+
+const row = (id, status, loss, amount = 0) => ({
+  location: null, recipe: {id: 'plate', quality: 'normal'},
+  id, status, loss, amount, reduced_cost: loss === null ? 40 : loss * 10,
+});
+
+test('compare configurations only within a location, recipe and quality', () => {
+  const variants = [
+    row(10, 'unpriced', null), row(11, 'loss', 0.2), row(12, 'loss', 0.3),
+    {...row(13, 'loss', 0.1), location: 'space'},
+    {...row(14, 'unpriced', null), recipe: {id: 'plate', quality: 'rare'}},
+    {...row(15, 'loss', 0.1), recipe: {id: 'plate-alt', quality: 'normal'}},
+  ];
+  assert.equal(recipeGroup(variants[0]), recipeGroup(variants[1]));
+  assert.deepEqual(bestRows(variants).map(r => r.id), [11, 13, 14, 15]);
+  assert.equal(bestRows([...variants, row(16, 'marginal', 0)])[0].id, 16);
+  assert.equal(bestRows([...variants, row(20, 'used', 0, 4), row(21, 'used', 0, 8), row(16, 'marginal', 0)])[0].id, 21);
+});
+
+test('budget inputs accept zero and reject empty, nonfinite, inverted or self-penalising limits', () => {
+  const base = {metric: 'power', min: null, max: 0, penalty: null};
+  assert.equal(validateBudget(base), undefined);
+  assert.equal(validateBudget({...base, min: -2, penalty: 3}), undefined);
+  for (const patch of [{min: 1}, {max: null}, {max: NaN}, {min: -Infinity}, {penalty: 0},
+    {penalty: Infinity}, {metric: 'cost', penalty: 3}]) {
+    assert.ok(validateBudget({...base, ...patch}));
+  }
+});
+
+test('changes include removed and newly used equipment in descending absolute order', () => {
+  const before = [{id: 1, n: 5}, {id: 3, n: 3}];
+  const after = [{id: 2, n: 10}, {id: 3, n: 2}];
+  const rows = differences(before, after, v => v.id, v => v.n);
+  assert.deepEqual(rows.map(r => [r.entry.id, r.from, r.to, r.delta]),
+    [[2,0,10,10], [1,5,0,-5], [3,3,2,-1]]);
+});
+
+test('single optimum and close vertices keep exact coordinates with separate controls', () => {
+  assert.equal(chartAxis([3]).position(3), 50);
+  const axis = chartAxis([-5, 2, 3, 5]);
+  assert.equal(axis.position(3), 80);
+  const points = [{x: 0, y: 100}, {x: 81, y: 11}, {x: 81.5, y: 10.9}, {x: 100, y: 0}];
+  const before = structuredClone(points);
+  const offsets = markerOffsets(points, 450, 195);
+  assert.deepEqual(points, before);
+  assert.equal(offsets[0].dx, 0);
+  assert.ok(Math.abs(offsets[1].dx - offsets[2].dx) >= 25);
+});
+
+test('explicit units distinguish energy supply from raw flow and unpriced from zero', () => {
+  const name = (_kind, id) => id;
+  const supply = {location: null, flow: 'Electricity'};
+  assert.match(metricLabel({supply}, name), /MW/);
+  assert.match(metricLabel({supply: {location: null, flow: {Item: {id: 'ore', quality: 'normal'}}}}, name), /ore.*\/s/);
+  assert.ok(resourceLabel(supply, name));
+  assert.equal(percent(null), '—');
+  assert.equal(percent(0), '0.00%');
+  assert.equal(percent(1e-6), '<0.01%');
+  assert.equal(fmt(-0), '0');
+  assert.equal(fmt(NaN), '—');
+});
+
+test('additional candidates distinguish negative reduced cost and missing prices', () => {
+  const unknown={...row(1,'missing-price',null),reduced_cost:null};
+  const beneficial=row(2,'opportunity',-0.3);
+  assert.equal(bestRows([unknown, row(7,'loss',0.09),beneficial])[0].id, 2);
+  assert.equal(percent(beneficial.loss), '-30.00%');
+});

@@ -14,7 +14,7 @@
 <script lang="ts">
   import type { ActiveClusterZone } from "$lib/cluster";
   import { diagnosticFrom } from "$lib/diagnostic";
-  import { isEnergyFlow, presentFlow } from "$lib/dual-var";
+  import { isEnergyFlow, isHeatFlow, presentFlow } from "$lib/dual-var";
   import { locationKey } from "$lib/mechanics/located";
   import { networkFlowKey, networkRate } from "$lib/mechanics/network";
   import { flowTraceActions, type FlowTraceHandler, type MechanicViewMode } from "$lib/mechanics/workspace";
@@ -28,6 +28,8 @@
     SolveResult,
     UniverseSolveResult,
   } from "$lib/runtime/types";
+  import { budgetText, fmt } from "./analysis/analysis";
+  import { richTextPlain } from "$lib/rich-text";
   import BlueprintModal from "./BlueprintModal.svelte";
   import BuildingSummary, {
     aggregateBomBucket,
@@ -64,6 +66,7 @@
     solutions,
     activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
     bpOpen = $bindable(false),
+    analysisOpen = $bindable(null),
     activeClusterZone = null,
     currentView = "list",
     onSelectClusterZone,
@@ -90,6 +93,7 @@
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
     activeTab?: "flows" | "bom" | "clusters";
     bpOpen?: boolean;
+    analysisOpen?: "frontier" | "recipe-loss" | null;
     activeClusterZone?: ActiveClusterZone | null;
     currentView?: MechanicViewMode;
     onSelectClusterZone?: (zone: ActiveClusterZone | null) => void;
@@ -121,6 +125,9 @@
     solve && "not-solved" in solve.status ? solve.status["not-solved"] : null,
   );
   const solved = $derived(!!status || !!located);
+  const budgets = $derived((runtime.selectedUniverse ?? runtime.selectedFactory)?.budgets ?? []);
+  const budgetUsage = $derived((universeSolve ?? solve)?.report?.budgets ?? []);
+  const budgetName = (kind: string, id: string) => richTextPlain(runtime.localizedName(kind, id));
   const failure = $derived(failed ?? ordinaryFailure);
   const planning = $derived(phase === "planning");
   const errorDetail = $derived(error ? diagnostic ??
@@ -275,7 +282,7 @@
       if (row.flow === "Electricity") {
         netElectricity += row.amount;
         hasElectricity = true;
-      } else if (row.flow === "Heat") {
+      } else if (isHeatFlow(row.flow)) {
         netHeat += row.amount;
         hasHeat = true;
       } else if (typeof row.flow !== "string" && "Pollution" in row.flow) {
@@ -367,6 +374,19 @@
     </span>
   </div>
 
+  {#if (runtime.selectedFactory || runtime.selectedUniverse) && runtime.effectiveContextId}
+    <div class="analyses">
+      <button class="btn" onclick={() => (analysisOpen = "frontier")} title="比较两个指标或编辑工厂预算">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2v12h12M4 3l2.5 5L10 10l4 1"/></svg>
+        帕累托前沿{#if budgets.length}<span>{budgets.length} 项预算</span>{/if}
+      </button>
+      <button class="btn" onclick={() => (analysisOpen = "recipe-loss")} title="查看工厂的影子价格与配方检验数">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 8h8M2 13h4"/></svg>
+        配方亏模度
+      </button>
+    </div>
+  {/if}
+
   {#if errorDetail}
     <div class="err-box" role="alert">
       <strong>{errorDetail.code.startsWith("auto-plan") ? "自动规划失败" : "求解失败"}</strong>
@@ -446,6 +466,21 @@
           <strong>{networkRate("Electricity", netPower, timeScale)}</strong>
         </div>
       </div>
+      {#if budgets.length && budgetUsage.length === budgets.length && !error && !busy && !planning}
+        <details class="budget-usage" open>
+          <summary>工厂预算 · {budgets.length} 项</summary>
+          {#each budgets as budget, i}
+            {@const usage = budgetUsage[i]}
+            <div class:over={usage.charge! > 0}>
+              <span>{budgetText(budget, budgetName)}</span>
+              <strong>{fmt(usage.value)}{usage.tight ? " · 紧" : ""}</strong>
+              {#if usage.charge! > 0}
+                <span>超限 {fmt(usage.excess)} · 罚值 {fmt(usage.charge)}</span>
+              {/if}
+            </div>
+          {/each}
+        </details>
+      {/if}
       {#if targetRows.length && !error && !busy && !planning}
         <div class="target-report">
           {#each targetRows as target (target.id)}
@@ -640,6 +675,15 @@
 />
 
 <style>
+  .budget-usage { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .budget-usage summary { cursor: pointer; }
+  .budget-usage div { margin-top: 3px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; overflow-wrap: anywhere; }
+  .budget-usage strong { font-family: var(--mono); color: var(--text); font-weight: 500; }
+  .budget-usage .over, .budget-usage .over strong { color: var(--warn); }
+  .analyses { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 8px; }
+  .analyses .btn { display: flex; align-items: center; justify-content: center; gap: 5px; flex: 1 0 auto; font-size: 12px; padding: 6px; }
+  .analyses svg { width: 14px; height: 14px; fill: none; stroke: var(--accent); stroke-width: 1.6; }
+  .analyses span { color: var(--accent); font-size: 11px; }
   .panel {
     padding: 14px 16px;
     background: transparent;

@@ -19,6 +19,7 @@ macro_rules! event_contracts {
 }
 
 event_contracts! {
+    AnalysisProgressEvent(metatorio_shell::events::AnalysisProgress) => "analysis-progress",
     SolveResultEvent(metatorio_runtime::SolveResult) => "solve-result",
     SolveErrorEvent(metatorio_shell::events::SolveErrorPayload) => "solve-error",
     UniverseSolveResultEvent(metatorio_runtime::UniverseSolveResult) => "universe-solve-result",
@@ -51,6 +52,9 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 solar_balance,
                 allowed_modules,
                 dispatch,
+                analyze_factory,
+                cancel_analysis,
+                apply_frontier,
                 solve_universe,
                 get_blueprint_logistics_catalog,
                 generate_factory_blueprint,

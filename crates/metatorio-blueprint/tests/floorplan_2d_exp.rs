@@ -98,6 +98,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
         enumerate_modules: vec![IdWithQuality::new("productivity-module-3", "normal")],
         enumerate_beacons: Vec::new(),
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     let flow_targets = targets
@@ -153,6 +154,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
         },
         strict_source: true,
         strict_sink: false,
+        budgets: Vec::new(),
         targets: flow_targets,
         target_expressions: Vec::new(),
         external_inputs,

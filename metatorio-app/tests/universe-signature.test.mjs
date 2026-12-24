@@ -18,3 +18,13 @@ test('numerical changes invalidate only the affected universe, while project inp
  document.projects[0].settings.solver='highs';
  assert.notEqual(universeSolveSignatures(document).get('1:7'),after.get('1:7'));
 });
+
+test('budgets and changes to terrain-dependent accessibility invalidate universe solutions', () => {
+ const document=fixture(),before=universeSolveSignatures(document);
+ document.projects[0].universes[0].budgets=[{metric:'power', max:80}];
+ const constrained=universeSolveSignatures(document);
+ assert.notEqual(constrained.get('1:3'),before.get('1:3'));
+ assert.equal(constrained.get('1:7'),before.get('1:7'));
+ document.projects[0].planning={ignore_surface_conditions:true};
+ assert.notEqual(universeSolveSignatures(document).get('1:7'),before.get('1:7'));
+});

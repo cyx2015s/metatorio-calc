@@ -1,6 +1,8 @@
 export const syntheticIconUrls: Record<string, string> = {
   Electricity: "/icons/electricity.png",
   Heat: "/icons/heat.png",
+  HeatAt: "/icons/heat.png",
+  HeatSupply: "/icons/heat.png",
   FluidHeat: "/icons/fluid-heat.png",
   FluidFuel: "/icons/fluid-fuel.png",
   ItemFuel: "/icons/item-fuel.png",

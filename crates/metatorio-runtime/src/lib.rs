@@ -10,6 +10,7 @@
 //! - **求解与自动规划管线**：提供单工厂求解、宇宙工厂跨星球联合求解（[`universe`]）与全排列组合自动规划（[`auto_plan`]）；
 //! - **结构化诊断**：产出带实体身份标识、便于机器消费与人类排错的高内聚 [`Diagnostic`] 结构。
 
+pub mod analysis;
 pub mod auto_plan;
 pub mod beacon_strategy;
 pub mod cluster;

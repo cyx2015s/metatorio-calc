@@ -8,6 +8,7 @@ function displayableFlow(flow: unknown): flow is DualVar {
   const [kind, value] = Object.entries(flow)[0];
   if (kind === 'VirtualScience') return typeof value === 'string';
   if (!value || typeof value !== 'object') return false;
+  if (kind === 'HeatAt') return Number.isFinite(value.temperature);
   if (kind === 'Item' || kind === 'Entity') return typeof value.id === 'string' && typeof value.quality === 'string';
   if (kind === 'Fluid') return typeof value.name === 'string' && Array.isArray(value.temperature) && value.temperature.length === 2 && value.temperature.every(Number.isFinite);
   if (kind === 'Custom' || kind === 'Pollution') return typeof value.name === 'string';

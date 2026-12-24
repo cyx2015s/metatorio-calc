@@ -1133,6 +1133,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
             .collect(),
         enumerate_beacons: cfg.beacons.clone(),
         preserve_existing_mechanics: false,
+        ignore_surface_conditions: false,
     };
 
     let targets: Vec<FlowTarget> = cfg
@@ -1211,6 +1212,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
         },
         strict_source: true,
         strict_sink: cfg.strict_sink,
+        budgets: Vec::new(),
         targets,
         target_expressions: Vec::new(),
         external_inputs,

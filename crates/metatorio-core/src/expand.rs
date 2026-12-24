@@ -1072,6 +1072,24 @@ fn add_generator_spent_fluid(
     );
 }
 
+/// The grade and sustainable throughput for a heat-powered boiler.
+/// A hot input fluid is independent of the heat network's temperature.
+pub fn boiler_heat_load(
+    ctx: &Context,
+    boiler: &BoilerComponent,
+    mechanic: &BoilerMechanic,
+) -> Option<crate::energy::HeatLoad> {
+    let EnergySource::Heat(source) = &boiler.energy_source else {
+        return None;
+    };
+    Some(crate::energy::heat_load(
+        source,
+        boiler.energy_consumption.amount
+            * default_quality_multiplier(ctx, &mechanic.boiler.quality),
+        mechanic.heat_temperature,
+    ))
+}
+
 fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
     let boiler = ctx
         .prototype
@@ -1099,16 +1117,34 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
     let mut fulfillment = 1.0;
     let mut temp = TempFlow::new();
-    add_energy(
-        ctx,
-        &mut temp,
-        &boiler.energy_source,
-        boiler.energy_consumption,
-        &Effect::default(),
-        fuel.as_ref(),
-        false,
-        &mut fulfillment,
-    );
+    if let EnergySource::Heat(source) = &boiler.energy_source {
+        let load = boiler_heat_load(ctx, boiler, mechanic)?;
+        if load.fraction <= 0. {
+            return None;
+        }
+        // Quality scales both the heat draw and steam output below. Apply the
+        // fraction here, once, to the unscaled power and fluid rates.
+        for (key, value) in crate::energy::heat_flow(
+            source,
+            boiler.energy_consumption.amount * 60.,
+            &Effect::default(),
+            load,
+            &mut fulfillment,
+        ) {
+            temp.add(key, value);
+        }
+    } else {
+        add_energy(
+            ctx,
+            &mut temp,
+            &boiler.energy_source,
+            boiler.energy_consumption,
+            &Effect::default(),
+            fuel.as_ref(),
+            false,
+            &mut fulfillment,
+        );
+    }
 
     match boiler.mode.unwrap_or(BoilerMode::HeatFluidInside) {
         BoilerMode::HeatFluidInside => {
@@ -1307,7 +1343,7 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
         .prototype
         .entity(&mechanic.reactor.id)
         .and_then(|record| record.component::<ReactorComponent>())?;
-    if matches!(&reactor.energy_source, EnergySource::Heat(_)) {
+    if !reactor.can_supply_heat() {
         return None;
     }
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
@@ -1343,7 +1379,7 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
     } else {
         requested_heat
     };
-    temp.add(DualVar::Heat, heat);
+    temp.add(DualVar::heat_at(reactor.heat_buffer.max_temperature), heat);
     temp.scale(default_quality_multiplier(ctx, &mechanic.reactor.quality));
     Some(temp.into_flow())
 }

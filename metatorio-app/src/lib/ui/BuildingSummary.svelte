@@ -295,6 +295,7 @@
   import { solarBalance } from "$lib/runtime/client";
   import { compactNumber } from "$lib/format";
   import { networkRate } from "$lib/mechanics/network";
+  import { isHeatFlow } from "$lib/dual-var";
   import { locationLabel, transportLabel } from "$lib/mechanics/located";
   import type { DualVar, TimeScale } from "$lib/runtime/types";
   import HoverIcon from "./HoverIcon.svelte";
@@ -466,7 +467,7 @@
           if (cur) cur.net += row.amount;
           else locElec.set(k, { location: row.location, net: row.amount });
         }
-      } else if (row.flow === "Heat") {
+      } else if (isHeatFlow(row.flow)) {
         netHeat += row.amount;
         hasFlowHeat = true;
       }

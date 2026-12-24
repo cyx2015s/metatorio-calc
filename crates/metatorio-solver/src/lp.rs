@@ -239,14 +239,86 @@ pub(crate) fn solve_for_edit(
 
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedLp {
-    defs: Vec<VariableDefinition>,
-    objective: Vec<(usize, f64)>,
-    constant: f64,
-    rows: Vec<ParsedRow>,
-    solver: LpSolver,
+    pub(crate) defs: Vec<VariableDefinition>,
+    pub(crate) objective: Vec<(usize, f64)>,
+    pub(crate) constant: f64,
+    pub(crate) rows: Vec<ParsedRow>,
+    pub(crate) solver: LpSolver,
 }
 
 impl PreparedLp {
+    /// Keep the primal and dual of the same optimal basis, with the original
+    /// row numbering (good_lp omits trivially satisfied empty rows).
+    #[cfg(feature = "highs")]
+    pub(crate) fn solve_highs_with_duals(
+        &self,
+        manual_scaling: bool,
+    ) -> Result<(LpSolution, Vec<f64>), ResolutionError> {
+        use good_lp::{SolverModel, solvers::highs::highs};
+        use highs::{HighsModelStatus, HighsSolutionStatus};
+        if self.defs.is_empty() {
+            return Ok((self.clone().solve(None)?, vec![0.; self.rows.len()]));
+        }
+        let full = good_lp_backend::build_problem(&self.defs, &self.objective, &self.rows);
+        if full.trivially_infeasible {
+            return Err(ResolutionError::Infeasible);
+        }
+        let mut model = full
+            .variables
+            .minimise(full.objective)
+            .using(highs)
+            .with_all(full.constraints)
+            .try_into_inner()
+            .map_err(good_lp_backend::map_error)?;
+        model.make_quiet();
+        if manual_scaling {
+            // The caller has already scaled the large homogeneous rows.
+            // Check feasibility in those units, avoiding a second scaling
+            // on degenerate, very tight power budgets.
+            model.set_option("simplex_scale_strategy", 0_i32);
+        }
+        let solved = model
+            .try_solve()
+            .map_err(|e| ResolutionError::Str(format!("HiGHS: {e:?}")))?;
+        match solved.status() {
+            HighsModelStatus::Optimal
+                if solved.primal_solution_status() == HighsSolutionStatus::Feasible =>
+            {}
+            HighsModelStatus::Infeasible => return Err(ResolutionError::Infeasible),
+            HighsModelStatus::Unbounded => return Err(ResolutionError::Unbounded),
+            status => return Err(ResolutionError::Str(format!("HiGHS: {status:?}"))),
+        }
+        let point = solved.get_solution();
+        let mut prices = point.dual_rows().iter();
+        let rows = self
+            .rows
+            .iter()
+            .map(|r| {
+                if r.terms.is_empty() {
+                    Ok(0.)
+                } else {
+                    prices
+                        .next()
+                        .copied()
+                        .ok_or(ResolutionError::Other("missing row dual"))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let values = point.columns().to_vec();
+        let cost = self
+            .objective
+            .iter()
+            .map(|&(i, c)| c * values[i])
+            .sum::<f64>()
+            + self.constant;
+        let report = SolveReport {
+            variables_before: values.len(),
+            variables_after: values.iter().filter(|v| **v != 0.).count(),
+            solver: self.solver,
+        };
+        Ok((assemble(values, vec![1.; rows.len()], cost, report), rows))
+    }
+
     pub(crate) fn parse(
         minimise: Expression,
         constraints: Vec<Constraint>,
@@ -391,7 +463,10 @@ impl PreparedLp {
             feature = "microlp",
             feature = "soplex"
         )))]
-        Err(ResolutionError::Str(solver.unavailable_reason()))
+        {
+            let _ = objective;
+            Err(ResolutionError::Str(solver.unavailable_reason()))
+        }
     }
 }
 #[cfg(test)]

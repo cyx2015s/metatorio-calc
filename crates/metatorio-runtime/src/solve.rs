@@ -61,6 +61,9 @@ pub struct SolveResult {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SolveDiagnostics {
+    /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<crate::analysis::BudgetUsage>,
     /// 求解变量数 / 解里非零的变量数（顶点解下就是支撑集大小）。
     pub variables_before: usize,
     pub variables_after: usize,
@@ -414,10 +417,7 @@ impl Runtime {
         // 先取图（owned Arc，不借用 self），再取 store/settings，避免借用冲突。
         let graph = self.graph_for_project(project_id)?;
         let store = self.context_store(project_id)?;
-        let options = {
-            let settings = &self.state.project(project_id)?.settings;
-            accessibility_options(settings)
-        };
+        let options = project_accessibility_options(self.state.project(project_id)?);
         let result = metatorio_core::compute_accessibility_with_graph(store, &options, &graph);
         self.accessibilities
             .lock()
@@ -699,7 +699,7 @@ impl Runtime {
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
             store: self.context_arc(project_id)?,
             graph: self.graph_for_project(project_id)?,
-            accessibility_options: accessibility_options(&project_doc.settings),
+            accessibility_options: project_accessibility_options(&project_doc),
             accessibility: self
                 .accessibilities
                 .lock()
@@ -974,13 +974,147 @@ fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoP
     diagnostics.candidates_used = report.candidates_used;
     diagnostics.writeback_cutoff = report.cutoff;
 }
+pub(crate) fn universe_candidates(
+    store: &PrototypeStore,
+    project_doc: &ProjectDocument,
+    universe_doc: &crate::UniverseDocument,
+    accessibility: &Accessibility,
+    recipes_only: bool,
+) -> Result<crate::UniverseDocument, RuntimeError> {
+    use crate::document::{UniverseDocument, UniverseMechanicEntry};
+    use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
+    let universe_id = universe_doc.id;
+    // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
+    // 再组装为统一的宇宙 LP 一次联合求解。
+    let mut locations: Vec<Location> = store
+        .group(PrototypeGroup::Planet)
+        .filter(|record| accessibility.is_accessible(&Accessible::Planet(record.name.clone())))
+        .map(|record| Location::planet(record.name.clone()))
+        .collect();
+    locations.push(Location::Space);
+    let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
+    let mut next_mechanic = 1u64;
+    for location in &locations {
+        check_solve_cancelled()?;
+        let (planet, surface) = crate::universe::environment_for(location);
+        let mut game = make_game_state_with_accessibility(store, project_doc, accessibility);
+        apply_environment_to_game_state(store, &mut game, planet, surface);
+        let context = Context::new(store, &game);
+        let major_quality = game
+            .qualities
+            .iter()
+            .position(|quality| quality == &project_doc.settings.major_quality)
+            .unwrap_or(0);
+        let options = crate::auto_plan::EnumerateOptions {
+            heat_temperatures: universe_doc
+                .external_inputs
+                .iter()
+                .filter(|v| &v.flow.location == location)
+                .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow.flow))
+                .collect(),
+            ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
+            alternative_count: project_doc.planning.alternative_count,
+            machine_preferences: project_doc.planning.machine_preferences.clone(),
+            enumerate_modules: project_doc.planning.enumerate_modules.clone(),
+            enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
+            quality_limit: game.max_quality,
+            major_quality,
+            planet: planet.map(str::to_string),
+            surface: surface.map(str::to_string),
+            accessibility: Some(accessibility.clone()),
+        };
+        let candidates = crate::auto_plan::enumerate_all(store, &context, &options);
+        let (candidates, _) =
+            crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
+        for mechanic in candidates {
+            if recipes_only && !matches!(mechanic, Mechanic::Recipe(_)) {
+                continue;
+            }
+            let id = MechanicId(next_mechanic);
+            next_mechanic += 1;
+            let located = LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
+                location: location.clone(),
+                mechanic,
+            });
+            entries.push(UniverseMechanicEntry {
+                id,
+                enabled: true,
+                mechanic: located,
+            });
+        }
+        // Pricing local recipe columns does not require any new cargo columns.
+        if !recipes_only && let Location::Planet(_) = location {
+            for record in store.group(PrototypeGroup::Item) {
+                for quality in game.qualities.iter().take(game.max_quality + 1) {
+                    let item = IdWithQuality::new(&record.name, quality);
+                    let weight = store
+                        .item_weight(&record.name)
+                        .map(|w| w.weight)
+                        .unwrap_or(store.weight_constants().default_item_weight);
+                    let cargo = OrbitalCargoMechanic {
+                        location: location.clone(),
+                        item,
+                    };
+                    let mut transports = vec![LocatedMechanic::OrbitalDrop(cargo.clone())];
+                    if weight > 0.0 {
+                        transports.push(LocatedMechanic::RocketExport(cargo));
+                    }
+                    for located in transports {
+                        let id = MechanicId(next_mechanic);
+                        next_mechanic += 1;
+                        entries.push(UniverseMechanicEntry {
+                            id,
+                            enabled: true,
+                            mechanic: located,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if !recipes_only && project_doc.planning.preserve_existing_mechanics {
+        let mut known: std::collections::HashSet<String> = entries
+            .iter()
+            .map(|e| serde_json::to_string(&e.mechanic).unwrap())
+            .collect();
+        for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
+            if known.insert(serde_json::to_string(&entry.mechanic).unwrap()) {
+                let id = MechanicId(next_mechanic);
+                next_mechanic += 1;
+                entries.push(UniverseMechanicEntry {
+                    id,
+                    enabled: true,
+                    mechanic: entry.mechanic.clone(),
+                });
+            }
+        }
+    }
+    if !recipes_only && entries.is_empty() {
+        return Err(RuntimeError::InvalidValue(
+            "没有可枚举的宇宙工厂机制候选".to_string(),
+        ));
+    }
+
+    let temp = UniverseDocument {
+        id: universe_id,
+        name: universe_doc.name.clone(),
+        external_inputs: universe_doc.external_inputs.clone(),
+        mechanics: entries,
+        targets: universe_doc.targets.clone(),
+        target_expressions: universe_doc.target_expressions.clone(),
+        strict_source: true,
+        strict_sink: universe_doc.strict_sink,
+        budgets: universe_doc.budgets.clone(),
+    };
+    Ok(temp)
+}
+
 pub fn plan_universe_with_progress(
     snapshot: &UniverseSnapshot,
     accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
 ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
-    use crate::document::{UniverseDocument, UniverseMechanicEntry};
-    use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
+    use metatorio_core::LocatedMechanic;
     check_solve_cancelled()?;
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Enumerating,
@@ -989,9 +1123,9 @@ pub fn plan_universe_with_progress(
     let project_doc = &snapshot.project_doc;
     let store = &snapshot.store;
     let universe_doc = &snapshot.universe_doc;
-    let universe_id = universe_doc.id;
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
+        && universe_doc.budgets.is_empty()
         && std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none()
     {
         progress(AutoPlanProgress {
@@ -1039,121 +1173,12 @@ pub fn plan_universe_with_progress(
             }
         }
     }
-    // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
-    // 再组装为统一的宇宙 LP 一次联合求解。
-    let mut locations: Vec<Location> = store
-        .group(PrototypeGroup::Planet)
-        .filter(|record| accessibility.is_accessible(&Accessible::Planet(record.name.clone())))
-        .map(|record| Location::planet(record.name.clone()))
-        .collect();
-    locations.push(Location::Space);
-    let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
-    let mut next_mechanic = 1u64;
-    for location in &locations {
-        check_solve_cancelled()?;
-        let (planet, surface) = crate::universe::environment_for(location);
-        let mut game = make_game_state_with_accessibility(store, project_doc, accessibility);
-        apply_environment_to_game_state(store, &mut game, planet, surface);
-        let context = Context::new(store, &game);
-        let major_quality = game
-            .qualities
-            .iter()
-            .position(|quality| quality == &project_doc.settings.major_quality)
-            .unwrap_or(0);
-        let options = crate::auto_plan::EnumerateOptions {
-            alternative_count: project_doc.planning.alternative_count,
-            machine_preferences: project_doc.planning.machine_preferences.clone(),
-            enumerate_modules: project_doc.planning.enumerate_modules.clone(),
-            enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
-            quality_limit: game.max_quality,
-            major_quality,
-            planet: planet.map(str::to_string),
-            surface: surface.map(str::to_string),
-            accessibility: Some(accessibility.clone()),
-        };
-        let candidates = crate::auto_plan::enumerate_all(store, &context, &options);
-        let (candidates, _) =
-            crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
-        for mechanic in candidates {
-            let id = MechanicId(next_mechanic);
-            next_mechanic += 1;
-            let located = LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
-                location: location.clone(),
-                mechanic,
-            });
-            entries.push(UniverseMechanicEntry {
-                id,
-                enabled: true,
-                mechanic: located,
-            });
-        }
-        if let Location::Planet(_) = location {
-            for record in store.group(PrototypeGroup::Item) {
-                for quality in game.qualities.iter().take(game.max_quality + 1) {
-                    let item = IdWithQuality::new(&record.name, quality);
-                    let weight = store
-                        .item_weight(&record.name)
-                        .map(|w| w.weight)
-                        .unwrap_or(store.weight_constants().default_item_weight);
-                    let cargo = OrbitalCargoMechanic {
-                        location: location.clone(),
-                        item,
-                    };
-                    let mut transports = vec![LocatedMechanic::OrbitalDrop(cargo.clone())];
-                    if weight > 0.0 {
-                        transports.push(LocatedMechanic::RocketExport(cargo));
-                    }
-                    for located in transports {
-                        let id = MechanicId(next_mechanic);
-                        next_mechanic += 1;
-                        entries.push(UniverseMechanicEntry {
-                            id,
-                            enabled: true,
-                            mechanic: located,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    if project_doc.planning.preserve_existing_mechanics {
-        let mut known: std::collections::HashSet<String> = entries
-            .iter()
-            .map(|e| serde_json::to_string(&e.mechanic).unwrap())
-            .collect();
-        for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
-            if known.insert(serde_json::to_string(&entry.mechanic).unwrap()) {
-                let id = MechanicId(next_mechanic);
-                next_mechanic += 1;
-                entries.push(UniverseMechanicEntry {
-                    id,
-                    enabled: true,
-                    mechanic: entry.mechanic.clone(),
-                });
-            }
-        }
-    }
-    if entries.is_empty() {
-        return Err(RuntimeError::InvalidValue(
-            "没有可枚举的宇宙工厂机制候选".to_string(),
-        ));
-    }
-
-    let candidates_total = entries.len();
+    let temp = universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
+    let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
-    let temp = UniverseDocument {
-        id: universe_id,
-        name: universe_doc.name.clone(),
-        external_inputs: universe_doc.external_inputs.clone(),
-        mechanics: entries,
-        targets: universe_doc.targets.clone(),
-        target_expressions: universe_doc.target_expressions.clone(),
-        strict_source: true,
-        strict_sink: universe_doc.strict_sink,
-    };
     check_solve_cancelled()?;
     let planned = crate::universe::solve_universe_with_progress(
         store,
@@ -1358,11 +1383,7 @@ pub fn solve_snapshot_with(
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
     let mut result = solve_document(
-        &snapshot.store,
-        &snapshot.project_doc,
-        &snapshot.factory_doc,
-        snapshot.project,
-        snapshot.factory,
+        snapshot,
         accessibility,
         Some(&snapshot.edit_sessions.factory),
         Some(&snapshot.edit_sessions.prepared),
@@ -1416,6 +1437,82 @@ pub fn plan_auto_plan(
     plan_auto_plan_with_progress(snapshot, accessibility, |_| {})
 }
 
+pub(crate) fn factory_options(
+    game: &GameState,
+    project_doc: &ProjectDocument,
+    factory_doc: &FactoryDocument,
+    accessibility: &Accessibility,
+) -> crate::auto_plan::EnumerateOptions {
+    let quality_level = |name: &str| game.qualities.iter().position(|c| c == name).unwrap_or(0);
+    crate::auto_plan::EnumerateOptions {
+        heat_temperatures: factory_doc
+            .external_inputs
+            .iter()
+            .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow))
+            .collect(),
+        ignore_surface_conditions: project_doc.planning.ignore_surface_conditions,
+        alternative_count: project_doc.planning.alternative_count,
+        machine_preferences: project_doc.planning.machine_preferences.clone(),
+        enumerate_modules: project_doc.planning.enumerate_modules.clone(),
+        enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
+        quality_limit: game.max_quality,
+        major_quality: quality_level(&project_doc.settings.major_quality),
+        planet: factory_doc.settings.planet.clone(),
+        surface: factory_doc.settings.surface.clone(),
+        accessibility: Some(accessibility.clone()),
+    }
+}
+
+pub(crate) fn enumerate_factory_candidates(
+    snapshot: &SolveSnapshot,
+    context: &metatorio_core::Context<'_>,
+    accessibility: &Accessibility,
+    options: &crate::auto_plan::EnumerateOptions,
+    phase: impl Fn(&str, usize),
+) -> Result<Vec<Mechanic>, RuntimeError> {
+    let store = &snapshot.store;
+    let project_doc = &snapshot.project_doc;
+    let factory_doc = &snapshot.factory_doc;
+    let candidates = crate::auto_plan::enumerate_all(store, context, options);
+    check_solve_cancelled()?;
+    phase("enumerated", candidates.len());
+    let (mut candidates, dropped) =
+        crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
+    if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
+        include_existing_candidates(&mut candidates, factory_doc);
+    }
+    phase("accessibility-filtered", candidates.len());
+    if candidates.is_empty() {
+        return Err(RuntimeError::InvalidValue(if dropped == 0 {
+            "没有可枚举的机制候选".to_string()
+        } else {
+            format!(
+                "所有 {} 个候选机制都不可达（目标依赖的科技未解锁？可用\"无视可达性\"开关或显式标记可达）",
+                dropped
+            )
+        }));
+    }
+    Ok(candidates)
+}
+
+/// Materialise the very same full candidate set used by a frontier or price query.
+/// Useful when exporting a reproducible factory for inspection in the desktop app.
+pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, RuntimeError> {
+    let access = snapshot.resolve_accessibility();
+    let settings = &snapshot.factory_doc.settings;
+    let mut game =
+        make_game_state_with_accessibility(&snapshot.store, &snapshot.project_doc, &access);
+    apply_environment_to_game_state(
+        &snapshot.store,
+        &mut game,
+        settings.planet.as_deref(),
+        settings.surface.as_deref(),
+    );
+    let options = factory_options(&game, &snapshot.project_doc, &snapshot.factory_doc, &access);
+    let context = metatorio_core::Context::new(&snapshot.store, &game);
+    enumerate_factory_candidates(snapshot, &context, &access, &options, |_, _| {})
+}
+
 pub fn plan_auto_plan_with_progress(
     snapshot: &SolveSnapshot,
     accessibility: &Accessibility,
@@ -1449,18 +1546,7 @@ pub fn plan_auto_plan_with_progress(
         factory_doc.settings.surface.as_deref(),
     );
     let context = metatorio_core::Context::new(store, &game);
-    let quality_level = |name: &str| game.qualities.iter().position(|c| c == name).unwrap_or(0);
-    let options = crate::auto_plan::EnumerateOptions {
-        alternative_count: project_doc.planning.alternative_count,
-        machine_preferences: project_doc.planning.machine_preferences.clone(),
-        enumerate_modules: project_doc.planning.enumerate_modules.clone(),
-        enumerate_beacons: project_doc.planning.enumerate_beacons.clone(),
-        quality_limit: game.max_quality,
-        major_quality: quality_level(&project_doc.settings.major_quality),
-        planet: factory_doc.settings.planet.clone(),
-        surface: factory_doc.settings.surface.clone(),
-        accessibility: Some(accessibility.clone()),
-    };
+    let options = factory_options(&game, project_doc, factory_doc, accessibility);
     phase("environment-ready", 0);
     let target = factory_doc
         .targets
@@ -1472,7 +1558,7 @@ pub fn plan_auto_plan_with_progress(
     let sources: Flow = factory_doc
         .external_inputs
         .iter()
-        .map(|input| (input.flow.clone(), input.penalty))
+        .map(|input| (external_source_key(&input.flow), input.penalty))
         .collect();
     let mut all_sources = sources.clone();
     if let Some(planet) = factory_doc.settings.planet.as_deref() {
@@ -1489,6 +1575,7 @@ pub fn plan_auto_plan_with_progress(
 
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
+        && factory_doc.budgets.is_empty()
         && std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none()
     {
         let extra_existing: Vec<Mechanic> = if project_doc.planning.preserve_existing_mechanics {
@@ -1554,7 +1641,9 @@ pub fn plan_auto_plan_with_progress(
                 ));
             }
             Err((description, no_provider)) => {
-                let environment_note = if project_doc.planning.preserve_existing_mechanics {
+                let environment_note = if project_doc.planning.preserve_existing_mechanics
+                    || project_doc.planning.ignore_surface_conditions
+                {
                     String::new()
                 } else {
                     existing_recipe_surface_note(store, factory_doc)
@@ -1569,25 +1658,8 @@ pub fn plan_auto_plan_with_progress(
         }
     }
 
-    let candidates = crate::auto_plan::enumerate_all(store, &context, &options);
-    check_solve_cancelled()?;
-    phase("enumerated", candidates.len());
-    let (mut candidates, dropped) =
-        crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
-    if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
-        include_existing_candidates(&mut candidates, factory_doc);
-    }
-    phase("accessibility-filtered", candidates.len());
-    if candidates.is_empty() {
-        return Err(RuntimeError::InvalidValue(if dropped == 0 {
-            "没有可枚举的机制候选".to_string()
-        } else {
-            format!(
-                "所有 {} 个候选机制都不可达（目标依赖的科技未解锁？可用\"无视可达性\"开关或显式标记可达）",
-                dropped
-            )
-        }));
-    }
+    let candidates =
+        enumerate_factory_candidates(snapshot, &context, accessibility, &options, phase)?;
 
     // 展开全部候选为一个 LP。
     progress(AutoPlanProgress {
@@ -1606,9 +1678,17 @@ pub fn plan_auto_plan_with_progress(
     problem.solver = project_doc.settings.solver;
     phase("expanded", problem.flows.len());
     check_solve_cancelled()?;
-    let solution = problem.solve_with_progress(|size| {
-        progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size))
-    });
+    let on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
+    let solution = if factory_doc.budgets.is_empty() {
+        problem.solve_with_progress(on_size)
+    } else {
+        crate::analysis::solve_candidate_budgets(
+            problem,
+            &candidates,
+            &factory_doc.budgets,
+            on_size,
+        )?
+    };
     phase("first-solve-returned", 0);
     check_solve_cancelled()?;
     let SolverSolution::Solved { prim, report, .. } = solution else {
@@ -1623,7 +1703,9 @@ pub fn plan_auto_plan_with_progress(
         else {
             return Err(RuntimeError::InvalidValue("自动规划求解失败".to_string()));
         };
-        let environment_note = if project_doc.planning.preserve_existing_mechanics {
+        let environment_note = if project_doc.planning.preserve_existing_mechanics
+            || project_doc.planning.ignore_surface_conditions
+        {
             String::new()
         } else {
             existing_recipe_surface_note(store, factory_doc)
@@ -1673,7 +1755,10 @@ fn unconstrained_items(flows: &AIndexMap<ExpandedVarId, (Flow, f64)>) -> AIndexS
 }
 
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
-fn include_existing_candidates(candidates: &mut Vec<Mechanic>, factory: &FactoryDocument) {
+pub(crate) fn include_existing_candidates(
+    candidates: &mut Vec<Mechanic>,
+    factory: &FactoryDocument,
+) {
     let disabled: std::collections::HashSet<_> = factory
         .mechanics
         .iter()
@@ -1894,6 +1979,7 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
         AppMessage::Project { action, .. } => matches!(
             action,
             ProjectAction::SetAllAccessible { .. }
+                | ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions { .. })
                 | ProjectAction::AddMilestone { .. }
                 | ProjectAction::SetMilestoneUnlocked { .. }
                 | ProjectAction::RemoveMilestone { .. }
@@ -1940,6 +2026,7 @@ impl FactoryTemplate {
             && old.settings == f.settings
             && old.strict_source == f.strict_source
             && old.strict_sink == f.strict_sink
+            && old.budgets == f.budgets
             && old.external_inputs == f.external_inputs
             && old.targets.len() == f.targets.len()
             && old
@@ -1957,52 +2044,17 @@ impl FactoryTemplate {
     }
 }
 
-fn solve_document(
-    prototype: &Arc<PrototypeStore>,
+pub(crate) fn build_factory_problem(
+    prototype: &PrototypeStore,
     project: &ProjectDocument,
     factory: &FactoryDocument,
-    project_id: ProjectId,
-    factory_id: FactoryId,
-    accessibility: &metatorio_core::Accessibility,
-    session: Option<&metatorio_solver::EditSession>,
-    templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
-) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
-    apply_environment_to_game_state(
-        prototype,
-        &mut game,
-        factory.settings.planet.as_deref(),
-        factory.settings.surface.as_deref(),
-    );
-    let target = factory
-        .targets
-        .iter()
-        .fold(AIndexMap::default(), |mut target, item| {
-            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
-            target
-        });
-    if let (Some(session), Some(slot)) = (session, templates)
-        && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
-        && cached.matches(prototype, &game, factory, &project.settings)
-    {
-        let amounts: Vec<_> = target
-            .values()
-            .copied()
-            .chain(factory.target_expressions.iter().map(|e| e.constant))
-            .collect();
-        if let Some(solution) = cached.lp.resolve(&amounts, session) {
-            check_solve_cancelled()?;
-            return Ok(factory_result(
-                solution,
-                &cached.variable_costs,
-                project_id,
-                factory_id,
-            ));
-        }
-        check_solve_cancelled()?;
-    }
-    let context = Context::new(prototype, &game);
+    game: &GameState,
+    target: Flow,
+) -> (
+    SolverData<DualVar, ExpandedVarId>,
+    HashMap<ExpandedVarId, f64>,
+) {
+    let context = Context::new(prototype, game);
     let expansion = metatorio_core::expand::expand(
         factory
             .mechanics
@@ -2036,7 +2088,7 @@ fn solve_document(
     let sources: Flow = factory
         .external_inputs
         .iter()
-        .map(|input| (input.flow.clone(), input.penalty))
+        .map(|input| (external_source_key(&input.flow), input.penalty))
         .collect();
     // 星球自带资源免费可用（严格供给下也不例外），除非外部输入显式覆盖。
     let mut implicit_sources = Flow::default();
@@ -2082,6 +2134,63 @@ fn solve_document(
             }
         }));
 
+    (problem, variable_costs)
+}
+
+fn solve_document(
+    snapshot: &SolveSnapshot,
+    accessibility: &metatorio_core::Accessibility,
+    session: Option<&metatorio_solver::EditSession>,
+    templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
+) -> Result<SolveResult, RuntimeError> {
+    check_solve_cancelled()?;
+    let prototype = &snapshot.store;
+    let project = &snapshot.project_doc;
+    let factory = &snapshot.factory_doc;
+    let (project_id, factory_id) = (snapshot.project, snapshot.factory);
+    let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
+    apply_environment_to_game_state(
+        prototype,
+        &mut game,
+        factory.settings.planet.as_deref(),
+        factory.settings.surface.as_deref(),
+    );
+    let target = factory
+        .targets
+        .iter()
+        .fold(AIndexMap::default(), |mut target, item| {
+            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
+            target
+        });
+    if let (Some(session), Some(slot)) = (session, templates)
+        && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
+        && cached.matches(prototype, &game, factory, &project.settings)
+    {
+        let amounts: Vec<_> = target
+            .values()
+            .copied()
+            .chain(factory.target_expressions.iter().map(|e| e.constant))
+            .collect();
+        if let Some(solution) = cached.lp.resolve(&amounts, session) {
+            check_solve_cancelled()?;
+            return Ok(factory_result(
+                solution,
+                &cached.variable_costs,
+                project_id,
+                factory_id,
+            ));
+        }
+        check_solve_cancelled()?;
+    }
+    let (problem, variable_costs) =
+        build_factory_problem(prototype, project, factory, &game, target);
+    if !factory.budgets.is_empty() {
+        let (solution, budgets) =
+            crate::analysis::solve_factory_budgets(problem, factory, session)?;
+        let mut result = factory_result(solution, &variable_costs, project_id, factory_id);
+        result.report.budgets = budgets;
+        return Ok(result);
+    }
     check_solve_cancelled()?;
     let mut prepared = None;
     let solution = problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared));
@@ -2172,6 +2281,15 @@ fn factory_result(
     }
 }
 
+/// A legacy Heat import pays once for heat of any grade. Keep that source
+/// above the chain, separate from Heat used for ordinary building heating.
+pub(crate) fn external_source_key(flow: &DualVar) -> DualVar {
+    match flow {
+        DualVar::Heat => DualVar::HeatSupply,
+        _ => flow.clone(),
+    }
+}
+
 /// 零成本转换流：表达流之间的子类型关系，复刻原版 planner.rs:264-316 并扩展。
 ///
 /// 1. 温度区间子类型：窄区间流可放宽为包含它的宽区间流（`[T,T] ⊆ [T1,T2]`）。
@@ -2189,6 +2307,7 @@ fn factory_result(
 ///    无关类别集合经中间键桥接。
 /// 4. filter 归并：带具体流体 filter 的 FluidHeat/FluidFuel 归并为空串
 ///    （"任意流体"）抽象流。
+/// 5. 热网只允许高温向低温分配。不限温度的外供热使用独立入口。
 ///
 /// 辅助转换变量使用独立 ID，不占用真实机制 ID。
 pub fn add_conversion_flows(
@@ -2220,6 +2339,37 @@ pub fn add_conversion_flows(
         flows.insert(ExpandedVarId::Conversion(aux), (flow, 0.0));
         aux += 1;
     };
+
+    // Each W traverses a chain of grades, never two parallel copies of a
+    // balance. Only start at an actual source: in non-strict mode a missing
+    // high-temperature consumer must not become a free provider downstream.
+    let mut grades: Vec<_> = seen
+        .keys()
+        .filter_map(|key| match key {
+            DualVar::HeatAt { temperature } => Some((temperature.0, key)),
+            DualVar::Heat => Some((f64::NEG_INFINITY, key)),
+            _ => None,
+        })
+        .collect();
+    grades.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let mut higher = sources.get_key_value(&DualVar::HeatSupply).map(|(k, _)| k);
+    for (_, grade) in grades {
+        if let Some(from) = higher {
+            // The conversion activity counts MW. Its row coefficients stay
+            // in watts, close to the magnitudes of real thermal equipment.
+            let step = [(from.clone(), -1e6), (grade.clone(), 1e6)]
+                .into_iter()
+                .collect();
+            add_aux(flows, step);
+        } else if !sources.contains_key(grade)
+            && !flows
+                .values()
+                .any(|(flow, _)| flow.get(grade).is_some_and(|q| *q > 0.))
+        {
+            continue;
+        }
+        higher = Some(grade);
+    }
 
     // 温度区间子类型 + 定点温度互转（BTreeMap 保证辅助转换列顺序跨进程确定）
     let mut fluid_temps: std::collections::BTreeMap<String, Vec<[i32; 2]>> =
@@ -2424,7 +2574,7 @@ pub use metatorio_core::instance_cost;
 /// 用户覆盖（2.a 固定配方值替换自动；2.b 无限科技等级替换默认等级；
 /// 2.c 忽略时丢弃自动但保留用户值）。
 pub fn make_game_state(prototype: &PrototypeStore, project: &ProjectDocument) -> GameState {
-    let options = accessibility_options(&project.settings);
+    let options = project_accessibility_options(project);
     let accessibility = metatorio_core::accessibility::compute_accessibility(prototype, &options);
     make_game_state_with_accessibility(prototype, project, &accessibility)
 }
@@ -2466,6 +2616,13 @@ pub fn make_game_state_with_accessibility(
     game
 }
 
+fn project_accessibility_options(project: &ProjectDocument) -> AccessibilityOptions {
+    AccessibilityOptions {
+        ignore_surface_conditions: project.planning.ignore_surface_conditions,
+        ..accessibility_options(&project.settings)
+    }
+}
+
 /// 里程碑/可达性选项（由项目设置派生），供 `project_accessibility` 与
 /// 产能自动推算共用，避免两处构建不一致。
 pub fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions {
@@ -2482,6 +2639,7 @@ pub fn accessibility_options(settings: &ProjectSettings) -> AccessibilityOptions
             .filter(|milestone| !milestone.unlocked)
             .map(|milestone| milestone.node.clone())
             .collect(),
+        ignore_surface_conditions: false,
         all_accessible: settings.all_accessible,
     }
 }
@@ -2621,11 +2779,7 @@ mod tests {
             for mode in [i % 3, (i + 1) % 3, (i + 2) % 3] {
                 let start = Instant::now();
                 let result = solve_document(
-                    &snapshot.store,
-                    &snapshot.project_doc,
-                    &snapshot.factory_doc,
-                    project,
-                    factory,
+                    &snapshot,
                     &access,
                     (mode != 0).then_some(&snapshot.edit_sessions.factory),
                     (mode == 2).then_some(&snapshot.edit_sessions.prepared),

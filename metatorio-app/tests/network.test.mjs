@@ -41,6 +41,22 @@ test('temperature compatibility is directional containment, never overlap union 
   assert.ok(!networkCompatible(fluid('steam', 100, 100), fluid('water', 0, 500)));
 });
 
+test('rated heat can only go down in temperature, while an explicit unrated import covers all grades', () => {
+  const heat = temperature => ({HeatAt: {temperature}});
+  assert.ok(networkCompatible(heat(10000), heat(5000)));
+  assert.ok(networkCompatible(heat(1000), 'Heat'));
+  assert.ok(!networkCompatible('Heat', heat(500)));
+  assert.ok(!networkCompatible(heat(4999.99), heat(5000)));
+  assert.ok(!networkCompatible(heat(5000), heat(5000)));
+  assert.ok(!networkCompatible(heat(5000), {FluidHeat: {filter: ''}}));
+  assert.equal(networkRate(heat(5000), 560e6, 'minutes'), '560 MW');
+  const graph = buildNetwork(base({entries: [entry(1)],
+    index: new Map([[1, [{flow: heat(5000), amount: -560e6}]]]),
+    externalInputs: [{id: 4, flow: 'Heat', penalty: 1}, {id: 5, flow: heat(1000), penalty: 1}]}));
+  assert.deepEqual(graph.nodes.filter(n => n.kind === 'external').map(n => n.external.id), [4]);
+  assert.equal(graph.edges.filter(e => e.kind === 'compatibility').length, 1);
+});
+
 test('fuel compatibility keeps supply, demand, category overlap and burnt-slot restrictions', () => {
   const supply = (category, burnt = false) => ({ItemFuelSupply: {category, has_burnt_result: burnt}});
   const demand = (category, burnt = false) => ({ItemFuel: {category, has_burnt_result: burnt}});

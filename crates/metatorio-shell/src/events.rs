@@ -49,3 +49,11 @@ pub enum SolveErrorPayload {
     Message(String),
     Failure(FactorySolveError),
 }
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalysisProgress {
+    pub run_id: String,
+    pub step: usize,
+    pub budget: usize,
+}
