@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "metatorio-app"
-version = "1.7.3"
+version = "1.7.4"
 dependencies = [
  "clap",
  "metatorio-core",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "metatorio-headless"
-version = "1.7.3"
+version = "1.7.4"
 dependencies = [
  "clap",
  "metatorio-shell",
