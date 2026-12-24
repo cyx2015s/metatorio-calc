@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>太空探索 · 配方定价与科研前沿</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#f7f8fa,#10151b);
+    --ink: light-dark(#1e2a3b,#e2ebf5);
+    --muted: light-dark(#4d6075,#afc2d8);
+    --card: light-dark(#fff,#18212b);
+    --line: light-dark(#dbe2eb,#344153);
+    --accent: light-dark(#1657a7,#89c4ff);
+    --soft: light-dark(#eaf2fd,#213853);
+    --used: light-dark(#12755a,#56d1aa);
+    --marginal: light-dark(#4979ce,#89b8ff);
+    --loss: light-dark(#b5530e,#ffac6a);
+    --unpriced: light-dark(#b8c5d3,#556579);
+    --numerical: light-dark(#b43b58,#fb87a1);
+    --missing: var(--line);
+    font: 14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  * { box-sizing: border-box }
+  body { max-width: 1140px; margin: auto; padding: clamp(12px,3vw,32px) }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: clamp(21px,4vw,30px); line-height: 1.3; letter-spacing: -.02em; margin: 8px 0 }
+  h2 { font-size: 17px }
+  p, small { color: var(--muted) }
+  small { font-size: 12px }
+  header small { letter-spacing: .1em; color: var(--accent); font-weight: 600 }
+  section, details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: clamp(12px,2vw,22px); margin: 16px 0 }
+  summary { cursor: pointer; font-weight: 600 }
+  details p { margin-top: 7px }
+  .row, nav, label, #legend { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+  .row { justify-content: space-between }
+  nav { margin: 10px 0 14px }
+  button, select, input { color: inherit; background: var(--card); font: inherit; border-radius: 6px; border: 1px solid var(--line); padding: 6px 10px; min-width: 0; max-width: 100% }
+  button, select { cursor: pointer }
+  button:hover, button[aria-pressed=true] { background: var(--soft); color: var(--accent); border-color: var(--accent) }
+  button[aria-pressed=true] { font-weight: 600 }
+  button:disabled { opacity: .45; cursor: default }
+  #bar { display: flex; height: 18px; border-radius: 4px; overflow: hidden; margin: 15px 0 8px }
+  #legend { gap: 5px 20px }
+  #legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px }
+  #conclusion { margin-top: 12px; font-size: 16px }
+  #tools { padding: 12px 0 8px }
+  .table { overflow-x: auto }
+  table { width: 100%; border-collapse: collapse; text-align: right; white-space: nowrap }
+  th, td { padding: 9px 10px; border-bottom: 1px solid var(--line) }
+  th { font-size: 12px; color: var(--muted); font-weight: 500 }
+  th:first-child, td:first-child { text-align: left; padding-left: 2px }
+  td small { display: block; font: 12px/1.5 Consolas,monospace }
+  tr:hover td { background: var(--soft) }
+  td[data-state=loss] { color: var(--loss); font-weight: 600 }
+  td[data-state=used] { color: var(--used) }
+  td[data-state=numerical] { color: var(--numerical) }
+  .pager { margin-top: 12px }
+  .frontier p { margin-top: 10px }
+  #scope { color: var(--muted) }
+  #scope b { color: var(--ink) }
+  @media(max-width:640px) {
+    nav { gap: 4px }
+    button { font-size: 13px }
+    .recipe-table td:first-child { white-space: normal; min-width: 130px; overflow-wrap: anywhere }
+    .recipe-table td:first-child small { max-width: 150px }
+    .recipe-table td:nth-child(2), .recipe-table th:nth-child(2) { padding-left: 2px }
+    #tools select, #tools input { flex: 1 1 135px }
+    #tools input { font-size: 16px }
+  }
+</style>
+<header>
+  <small>METATORIO　/　太空探索</small>
+  <h1>不同科研目标下的配方亏模度</h1>
+  <p id="versions"></p>
+</header>
+<section>
+  <div class="row"><h2>配方定价</h2><small>普通品质 · 不装插件或插件塔 · 每种配方取最佳可比配置</small></div>
+  <nav id="scenarios" aria-label="选择工厂场景"></nav>
+  <p id="scope"></p>
+  <div id="bar" aria-hidden="true"></div>
+  <div id="legend"></div>
+  <div id="conclusion" aria-live="polite"></div>
+  <div class="row" id="tools">
+    <input type="search" id="search" placeholder="配方名称、设备或 ID" aria-label="搜索配方">
+    <select id="state" aria-label="状态"><option value="">全部状态</option></select>
+    <select id="sort" aria-label="排序">
+      <option value="1">亏模度从高到低</option>
+      <option value="2">检验数从高到低</option>
+      <option value="3">采用量从高到低</option>
+    </select>
+    <label>对照<select id="baseline" aria-label="对照场景"></select></label>
+    <label><input id="se" type="checkbox">仅 se- 前缀</label>
+    <label><input id="visible" type="checkbox">排除隐藏</label>
+  </div>
+  <div class="table">
+    <table class="recipe-table">
+      <thead><tr><th>配方 / 原型 ID</th><th>状态</th><th>亏模度</th><th>检验数</th><th>计价负担</th><th>采用量</th><th>设备</th><th id="compare"></th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+  </div>
+  <div class="row pager">
+    <span id="range" role="status"></span>
+    <div class="row"><button id="prev">上一页</button><button id="next">下一页</button></div>
+  </div>
+</section>
+<details open>
+  <summary>怎样判断这项差距是否值得关注</summary>
+  <p>检验数等于直接成本加投入价值，减去产出价值，再加直接作用于该配置的预算影响。亏模度用检验数除以计价负担，后者只累加成本项。检验数按一单位连续活动计算，跨机器比较还要考虑处理速度。</p>
+  <p>已采用配置的检验数约为零。未采用且检验数约为零的配置记为临界，仍需复算才能确认可替换。正收益或负担太小的未用配置记为无可比价。没有生成候选列的配方标作未枚举，包括参数、无解锁来源的配方和没有合适机器的配方。上方占比按可比配方计，搜索和状态筛选只影响下表。</p>
+  <p>取同一最优解的影子价格。目标、机器、供给边界或退化解的选择都会影响价格。高亏模度可能来自未计价的功能，例如扭曲驱动的游戏效果。优先比较实际交付同类产物的工艺。</p>
+  <p>所有场景都在新地星采用严格供给、允许剩余。默认项目与默认科技两组使用科技依赖推算，其余组开启全部可达。所有本地四色场景均无手动外供。其余场景汇总非封存矿藏，按单位成本 1 输入资源实体，仍需开采、抽水和发电。遥测、三类探测数据和球体作为脚本输入。未计跨星球运费、启动库存和离散布局。</p>
+</details>
+<section class="frontier">
+  <h2>六色科研的铁矿与用电权衡</h2>
+  <p>每种科研包各 120 个/分钟。横轴只计算普通铁矿资源实体的实际外供。另列铁矿核心碎片，避免把零普通铁矿误读为不耗铁。</p>
+  <div class="table">
+    <table>
+      <thead><tr><th>折点</th><th>普通铁矿 /s</th><th>核心碎片 /s</th><th>用电 MW</th><th>边际交换量</th><th>总成本</th></tr></thead>
+      <tbody id="points"></tbody>
+    </table>
+  </div>
+  <p>边际交换量表示从上一折点移到当前折点时，普通铁矿外供每增加 1 单位/秒所节省的 MW。折点以连续台数求解，实际蓝图需单独验证。</p>
+</section>
+<script type="application/json" id="data">__PAYLOAD__</script>
+<script>
+  const $ = id => document.getElementById(id);
+  const {versions, scenarios, rows, states, points} = JSON.parse($('data').textContent);
+  const fmt = v => v == null ? '—' : Number(v).toLocaleString('zh-CN', {maximumSignificantDigits:7});
+  const pct = n => n == null ? '—' : n > 0 && n < .005 ? '<0.01%' : n.toFixed(2) + '%';
+  const create = (parent, tag, text = '') => {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    parent.append(item);
+    return item;
+  };
+  states.missing = '未枚举';
+  $('versions').textContent = 'Factorio ' + versions[0] + '　·　Space Exploration ' + versions[1] + '　·　官方模组包 ' + versions[2] + '　·　HiGHS';
+  for (const [key, value] of Object.entries(states)) create($('state'), 'option', value).value = key;
+  let selected = 0, page = 0;
+  const size = 15;
+  const tabs = scenarios.map((entry,i) => {
+    create($('baseline'), 'option', entry.name).value = String(i);
+    const button = create($('scenarios'), 'button', entry.name);
+    button.onclick = () => {
+      if (Number($('baseline').value) === i) $('baseline').value = String(selected);
+      selected = i; page = 0; render();
+    };
+    return button;
+  });
+  $('baseline').value = '1';
+  $('baseline').onchange = () => render();
+  function render() {
+    Array.from($('baseline').options).forEach((opt, i) => opt.disabled = i === selected);
+    tabs.forEach((tab,i) => tab.setAttribute('aria-pressed', i === selected));
+    const scope = scenarios[selected];
+    $('scope').textContent = scope.info + '　·　' + scope.configs + ' 个配置　·　成本 ' + fmt(scope.cost);
+    const subset = rows.filter(([id, , hidden]) => (!$('se').checked || id.startsWith('se-')) && (!$('visible').checked || !hidden));
+    const counts = Object.fromEntries(Object.keys(states).map(k => [k,0]));
+    const current = row => row[3][selected] || ['missing',null,null,null,null,null];
+    subset.forEach(row => counts[current(row)[0]]++);
+    $('bar').replaceChildren();
+    $('legend').replaceChildren();
+    for (const [key,count] of Object.entries(counts)) {
+      if (!count) continue;
+      const fill = 'var(--' + key + ')';
+      const segment = create($('bar'),'div');
+      segment.style.flex = count;
+      segment.style.background = fill;
+      const label = create($('legend'),'span');
+      create(label,'i').style.background = fill;
+      label.append(states[key] + ' ' + count);
+    }
+    const comparable = counts.used + counts.marginal + counts.loss;
+    const losses = subset.map(current).filter(v => v[0] === 'loss').map(v => v[1]).sort((a,b) => a-b);
+    const n = losses.length;
+    const med = n ? (losses[(n-1)>>1] + losses[n>>1])/2 : null;
+    $('conclusion').textContent = comparable + ' 种可比配方中，' + pct(comparable ? n*100/comparable : null) +
+      ' 亏模。亏模组中位数 ' + pct(med) + '，其中 ' + losses.filter(x => x > 50).length + ' 种超过 50%。';
+    const q = $('search').value.toLowerCase().trim(), state = $('state').value, rank = Number($('sort').value);
+    const matches = subset.filter(row => {
+      const cfg = current(row);
+      return (!state || cfg[0] === state) && [row[0],row[1],cfg[4]].join(' ').toLowerCase().includes(q);
+    }).sort((a,b) => (current(b)[rank] ?? -Infinity) - (current(a)[rank] ?? -Infinity));
+    const other = Number($('baseline').value);
+    $('compare').textContent = '对照 · ' + scenarios[other].name;
+    $('list').replaceChildren();
+    for (const row of matches.slice(page*size,(page+1)*size)) {
+      const [id,name,hidden,cases] = row;
+      const [s,loss,rc,amount,machine,burden] = current(row);
+      const tr = create($('list'),'tr');
+      const first = create(tr,'td',name + (hidden ? ' · 隐藏' : ''));
+      if (name !== id) create(first,'small',id);
+      create(tr,'td',states[s]).dataset.state = s;
+      create(tr,'td',pct(loss));
+      create(tr,'td',fmt(rc));
+      create(tr,'td',fmt(burden));
+      create(tr,'td',fmt(amount));
+      create(tr,'td',machine || '—');
+      const alt = cases[other];
+      create(tr,'td',alt?.[0] === 'loss' ? pct(alt[1]) : states[alt?.[0] || 'missing']);
+    }
+    $('range').textContent = (matches.length ? page*size+1 : 0) + '–' + Math.min(matches.length,(page+1)*size) + ' / ' + matches.length;
+    $('prev').disabled = page === 0;
+    $('next').disabled = (page+1)*size >= matches.length;
+  }
+  for (const id of ['state','sort','search','visible','se']) $(id).oninput = () => { page = 0; render(); };
+  $('prev').onclick = () => { page--; render(); };
+  $('next').onclick = () => { page++; render(); };
+  points.forEach(([x,y,slope,cost,cores],i) => {
+    const tr = create($('points'),'tr');
+    [i+1,x,cores,y,slope,cost].forEach(v => create(tr,'td',fmt(v)));
+  });
+  render();
+</script>
+</html>

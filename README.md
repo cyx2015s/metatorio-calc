@@ -26,6 +26,9 @@
   - 除固定产出速率外，支持任意线性与比率目标表达式（例如科研包跨品质加权成本，或不同中间体形态的运输开销对比）。
 - **自动规划（Auto-Planner）**：
   - 按科技树可达性与表面建造条件枚举配方、机器、插件与插件塔组合，一次性交给 LP 求解并写回非零机制。
+  - 在「规划偏好」中开启「忽略表面条件」可以跨表面属性和地砖限制枚举机器、配方、种植与抽水。默认关闭，实际资源仍需供给。
+  - 热网按地点和温度守恒。反应堆只能向下供热，换热器根据工作温度和热缓冲余量计算出力。可在「热」页为外供和需求设置温度，也能在换热器参数中指定供热温度。
+- **[工厂分析](docs/factory-analysis.md)** 在生产概览中比较两项指标的帕累托前沿，设置硬预算或超限罚值，预览后一次写回折点。可查看当前工厂的影子价格、配方检验数和亏模度，或用原价格试算尚未加入的工艺。[太空探索实测](docs/space-exploration-analysis.md)给出默认科技与完整科研链的对照，[逐项诊断](docs/space-exploration-recipe-diagnosis.md)说明供热温度、星核脚本和运费如何改变排名。
 - **[工厂蓝图](docs/blueprint-options-backlog.md)** 从普通工厂求解结果生成 Factorio 2.1 蓝图。可限制场地宽高、额外机器和搜索预算，在接驳图定位每个物料口。[紧排内核](docs/dense-blueprints.md)支持四边供料、直插、信标、流体和多产物回收。[实机验证](docs/blueprint-verification.md)按目标物料统计交付。
 - **游戏数据直读与进程内图标渲染**：
   - 仅调用游戏无头命令行导出数据与本地化文本，图标由 `metatorio-icons` 直接读取游戏目录及 Mod zip 像素级合成，避免 `--dump-icon-sprites` 在 Steam 下弹出确认框打断流程。
@@ -177,7 +180,7 @@ pnpm tauri build
 
 ## 文档导航
 
-- [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录可配置约束、优化目标、双指标帕累托前沿和求解器内部表示的设计方向。
+- [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录已实现的预算与双指标前沿、后续可配置约束及目标设计方向。
 - [**AGENTS.md**](AGENTS.md)：仓库拓扑、核心领域抽象与关键不变量速查。
 - [**分层与核心/外壳不变量**](docs/shell-architecture.md)：Tauri / Headless 共用 `metatorio-shell` 的边界约束。
 - [**Runtime 并发与锁纪律**](docs/runtime-concurrency.md)：`Mutex<Runtime>` 锁边界、快照与异步作业调度。
