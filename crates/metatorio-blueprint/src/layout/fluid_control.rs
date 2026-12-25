@@ -119,7 +119,7 @@ fn terminal_pumps(
     if reach.min(ports.pump_wire_reach?) < 1.5 || count > bp.entities.len() {
         return None;
     }
-    let (x, y) = lane.tile();
+    let (x, y) = report.fluid_anchor(lane);
     let volumes = lane
         .output
         .then(|| crate::topology::pipe_volumes(bp, ports, volume));

@@ -38,11 +38,15 @@ async function verifyBlueprintEditor(page) {
   await blueprint.getByLabel('额外机器上限').fill('0');
   await blueprint.getByLabel('摆位尝试次数').fill('0');
   await blueprint.getByLabel('布局种子').fill('123');
+  await blueprint.getByLabel('输入侧').selectOption('west');
+  assert.equal(await blueprint.getByLabel('机器人指令平台').isDisabled(), true);
   await blueprint.getByLabel('手动指定可用物流设备').check();
   await blueprint.locator('select option[value="modded-belt"]').waitFor({state: 'attached'});
   await blueprint.getByRole('combobox', {name:'传送带', exact:true}).selectOption('modded-belt');
   await blueprint.getByLabel('电杆品质').selectOption('rare');
   await blueprint.getByLabel('机械臂品质').selectOption('epic');
+  await blueprint.getByLabel('机器人指令平台').selectOption('station');
+  await blueprint.getByText(/建筑半径 37.5 格/).waitFor();
   await blueprint.getByText('供电半径 4.5 格 · 接线距离 11.5 格').waitFor();
   await blueprint.getByLabel('回收产线定速').uncheck();
   await blueprint.getByRole('button', {name: '生成蓝图', exact: true}).click();
@@ -50,11 +54,21 @@ async function verifyBlueprintEditor(page) {
   const opts = await page.evaluate(() => window.__layoutRequests.at(-1));
   assert.deepEqual([opts.max_width,opts.max_height,opts.max_extra_machines,opts.placement_trials,opts.layout_seed], [12,10,0,0,123]);
   assert.deepEqual([opts.pole_quality, opts.inserter_quality], ['rare', 'epic']);
+  assert.deepEqual([opts.input_side, opts.roboport_name], ['west', 'station']);
+  assert.match(await blueprint.innerText(), /物理接口 · 西侧进料/);
+  const field = blueprint.getByRole('button', {name: '建筑范围'});
+  const beforeField = await pixels();
+  await field.click();
+  assert.equal(await field.getAttribute('aria-pressed'), 'true');
+  assert.notEqual(await pixels(), beforeField);
+  await field.click();
   assert.deepEqual([opts.belt_name,opts.manual_logistics,opts.pace_recovery], ['modded-belt',true,false]);
   assert.deepEqual(await page.evaluate(() => window.__logisticsCatalogs), [false,true]);
   await blueprint.getByRole('button', {name: '恢复默认'}).click();
   await waitFor(async () => (await page.evaluate(() => window.__logisticsCatalogs.length)) === 3);
   assert.equal(await blueprint.getByLabel('机械臂品质').count(), 0);
+  assert.equal(await blueprint.getByLabel('输入侧').inputValue(), 'any');
+  assert.equal(await blueprint.getByLabel('机器人指令平台').inputValue(), '');
   assert.equal(await copy.isDisabled(), true);
   await page.keyboard.press('Escape');
   await blueprint.waitFor({state: 'detached'});
@@ -88,6 +102,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               base_items_per_sec: 15, max_underground_gap: 4})),
             undergrounds: [{name: 'underground-belt', base_items_per_sec: 15, max_underground_gap: 4}],
             splitters: [{name: 'splitter', base_items_per_sec: 15}],
+            roboports: args.manual ? [{name:'station', footprint:[4,2], construction_radius:37.5, connection_distance:12}] : [],
             qualities: args.manual ? ['rare', 'epic'].map(name => ({name, inserter_speed_multiplier: 1.6,
               supply_distance_bonus: 2, wire_reach_bonus: 4, inserter_rates: {inserter: 1.6}})) : [],
             poles: [{name: 'small-electric-pole', footprint_w: 1, footprint_h: 1, wire_reach: 7.5, supply_radius: 2.5}],
@@ -106,13 +121,16 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const product = {resource: {kind: 'item', name: 'iron-gear-wheel'}, rate: 1.5};
           const relief = {resource: {kind: 'item', name: 'ice'}, rate: 0};
           const bounds = {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100};
+          const roboport = args.options.roboport_name ? {name:'station', footprint:[4,2], construction_radius:37.5, connection_distance:12} : null;
           return {
             label: '测试蓝图', machine_area: 18, blueprint_string: '0test',
             additional_machines: 0, routed_candidates: 5, rejected_by_limits: 1,
             production_bounds: bounds, bounding_box: {...bounds, max_x: 6, width: 12, area: 120},
             production_entities: 6, production_poles: 0, production_wires: 0, minimum_belts: 2, actual_belts: 2,
             total_entities: 8, total_machines: 2, total_beacons: 0, total_poles: 0, total_wires: 0,
+            total_roboports: roboport ? 1 : 0,
             glyphs: [
+              ...(roboport ? [{name:'station', width:4, height:2, kind:'roboport', direction:'north', tiles:[[-3,3]]}] : []),
               {name: 'assembling-machine-2', width: 3, height: 3, kind: 'machine', direction: 'north',
                 tiles: [[-3, -3], [1, 0]]},
               {name: 'transport-belt', width: 1, height: 1, kind: 'belt', direction: 'east',
@@ -140,7 +158,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               tile_collisions: [], unpowered_entities: [], invalid_wires: [],
               invalid_inserters: [], unpaired_undergrounds: [], item_transport_errors: [], fluid_transport_errors: [],
               uncovered_beacons: [], beacon_count_mismatches: []},
-            effective_options: {pace_recovery: args.options.pace_recovery, belt_name: 'transport-belt',
+            effective_options: {input_side: args.options.input_side, roboport, pace_recovery: args.options.pace_recovery, belt_name: 'transport-belt',
               belt_items_per_sec: 15, stack_size: 1, underground_name: 'underground-belt', splitter_name: 'splitter',
               pole_name: 'small-electric-pole', inserter_name: 'inserter',
               long_inserter_name: 'long-handed-inserter', output_inserter_name: null,

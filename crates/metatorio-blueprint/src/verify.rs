@@ -20,6 +20,8 @@ use crate::schema::{
 pub struct VerificationReport {
     pub passed: bool,
     pub tile_collisions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_errors: Vec<String>,
     pub unpowered_entities: Vec<String>,
     pub power_grid_components: usize,
     pub invalid_wires: Vec<String>,
@@ -232,6 +234,18 @@ pub(crate) fn verify_layout(
     if store.is_none() {
         sizes.insert(options.pole_name.as_str(), (options.pole_size(), false));
     }
+    let roboport = |name: &str| {
+        prototypes
+            .and_then(|p| p.roboports.iter().find(|r| r.name == name))
+            .or_else(|| options.roboport.as_ref().filter(|r| r.name == name))
+    };
+    if let Some(p) = prototypes {
+        for r in &p.roboports {
+            sizes.insert(r.name.as_str(), (r.footprint, false));
+        }
+    } else if let Some(r) = &options.roboport {
+        sizes.insert(r.name.as_str(), (r.footprint, false));
+    }
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
     if let Some((plan, _)) = generated {
@@ -284,17 +298,18 @@ pub(crate) fn verify_layout(
         top_left(e, sz)
     };
     let is_electric = |name: &str| {
-        store
-            .and_then(|s| crate::catalog::is_electric_entity(s, name))
-            .or_else(|| crafting(name)?.electric)
-            .or_else(|| {
-                prototypes?
-                    .transfer
-                    .inventories
-                    .get(name)
-                    .map(|i| i.requires_power())
-            })
-            .unwrap_or_else(|| is_electric_consumer(name))
+        roboport(name).is_some()
+            || store
+                .and_then(|s| crate::catalog::is_electric_entity(s, name))
+                .or_else(|| crafting(name)?.electric)
+                .or_else(|| {
+                    prototypes?
+                        .transfer
+                        .inventories
+                        .get(name)
+                        .map(|i| i.requires_power())
+                })
+                .unwrap_or_else(|| is_electric_consumer(name))
     };
     // Storage may be a destination or an aging buffer. It can neither
     // receive beacon effects nor make a beacon useful.
@@ -840,7 +855,15 @@ pub(crate) fn verify_layout(
             "max pipeline extent {max_pipe_extent} exceeds Factorio limit {limit} (insert pump)"
         )
     });
-    let passed = tile_collisions.is_empty()
+    let site_errors = crate::dense::site::verify(
+        bp,
+        options,
+        generated.map(|(_, l)| l),
+        prototypes,
+        entity_top_left,
+    );
+    let passed = site_errors.is_empty()
+        && tile_collisions.is_empty()
         && unpowered_entities.is_empty()
         && power_grid_components <= 1
         && invalid_wires.is_empty()
@@ -855,6 +878,7 @@ pub(crate) fn verify_layout(
 
     VerificationReport {
         passed,
+        site_errors,
         tile_collisions,
         unpowered_entities,
         power_grid_components,

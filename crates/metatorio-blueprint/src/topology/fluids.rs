@@ -164,19 +164,20 @@ pub(super) fn verify(
                 for lane in lanes {
                     let (tile, face) = (lane.tile(), lane.side);
                     let valid = match face {
-                        Direction::West => tile.0 == 0,
-                        Direction::North => tile.1 == 0,
-                        Direction::South => {
-                            tile.1 > 0
-                                && !layout
-                                    .branch_layouts
-                                    .iter()
-                                    .filter_map(|r| r.machine_rows)
-                                    .any(|(_, end)| end > tile.1)
+                        Direction::West => {
+                            !layout.branch_layouts.iter().any(|r| r.x_start < tile.0)
                         }
-                        Direction::East => {
-                            tile.0 > 0 && !layout.branch_layouts.iter().any(|r| r.x_end > tile.0)
-                        }
+                        Direction::North => !layout
+                            .branch_layouts
+                            .iter()
+                            .filter_map(|r| r.machine_rows)
+                            .any(|(start, _)| start < tile.1),
+                        Direction::South => !layout
+                            .branch_layouts
+                            .iter()
+                            .filter_map(|r| r.machine_rows)
+                            .any(|(_, end)| end > tile.1),
+                        Direction::East => !layout.branch_layouts.iter().any(|r| r.x_end > tile.0),
                     };
                     if !valid {
                         errors.push(format!("{name} {label} {tile:?} 与登记的接驳边不符"));

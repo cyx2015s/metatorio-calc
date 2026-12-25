@@ -29,6 +29,7 @@ mod recovery;
 mod repeat;
 mod rim;
 mod serial;
+pub(crate) mod site;
 mod slide;
 mod transfer;
 mod weave;
@@ -395,6 +396,11 @@ pub fn build_with_budget(
     placement_trials: usize,
 ) -> Result<GeneratedBlueprint, String> {
     options.check_qualities(store)?;
+    if let Some(r) = &options.roboport
+        && !ports.roboports.contains(r)
+    {
+        return Err(format!("无效的机器人指令平台或建筑范围参数「{}」", r.name));
+    }
     let registry = ports.at_inserter_speed(options.inserter_multiplier());
     let ports = registry.as_ref();
     let assembly = demand::extract(factory, status, store, ports, game);
@@ -424,11 +430,26 @@ pub fn build_with_budget(
     // Larger acyclic jobs can still use the capacity-sliced scheduler.
     let cross = cross || demand.is_some_and(|d| d.nodes.len() > MAX_STEPS);
     let demand = demand.filter(|d| d.nodes.len() <= MAX_STEPS);
-    let clean = LayoutOptions {
+    let mut clean = LayoutOptions {
         include_sandbox_io: false,
         include_port_labels: false,
+        input_side: crate::InputSide::Any,
+        roboport: None,
         ..options.clone()
     };
+    let alternatives = site::Alternatives::default();
+    // A finished floor may take a quarter turn. Do not prune it solely
+    // because it fits the requested rectangle in the other orientation.
+    let rotate = options.input_side.directions().len() == 1;
+    if rotate {
+        let longest = clean
+            .search
+            .max_width
+            .zip(clean.search.max_height)
+            .map(|(w, h)| w.max(h));
+        clean.search.max_width = longest;
+        clean.search.max_height = longest;
+    }
     let parts = Parts {
         options: &clean,
         ports,
@@ -441,6 +462,18 @@ pub fn build_with_budget(
     let feedback = demand.is_some_and(|d| d.nodes.iter().any(demand::Node::has_return));
 
     let limits = &options.search;
+    let miss_by = |w: u32, h: u32| {
+        let dx = w.saturating_sub(limits.max_width.unwrap_or(u32::MAX));
+        let dy = h.saturating_sub(limits.max_height.unwrap_or(u32::MAX));
+        if rotate
+            && h <= limits.max_width.unwrap_or(u32::MAX)
+            && w <= limits.max_height.unwrap_or(u32::MAX)
+        {
+            (0, 0)
+        } else {
+            (dx, dy)
+        }
+    };
     let mut routed = 0;
     let mut excluded = 0;
     let mut closest = None;
@@ -463,12 +496,12 @@ pub fn build_with_budget(
         let mut compact = |candidate: &Candidate| {
             if let Some((q, v)) = slide::compact(candidate, &clean, store, ports) {
                 let (w, h) = q.layout.dimensions();
-                if w <= limits.max_width.unwrap_or(u32::MAX)
-                    && h <= limits.max_height.unwrap_or(u32::MAX)
+                if miss_by(w, h) == (0, 0)
                     && tighter.as_ref().is_none_or(|(other, _)| {
                         q.layout.compact_score() < other.layout.compact_score()
                     })
                 {
+                    alternatives.record(&q, options);
                     tighter = Some((q, v));
                 }
             }
@@ -484,8 +517,7 @@ pub fn build_with_budget(
             routed += 1;
             let (w, h) = c.layout.dimensions();
             let extra = c.layout.additional_machines;
-            let dx = w.saturating_sub(limits.max_width.unwrap_or(u32::MAX));
-            let dy = h.saturating_sub(limits.max_height.unwrap_or(u32::MAX));
+            let (dx, dy) = miss_by(w, h);
             let dm = extra.saturating_sub(limits.max_extra_machines.unwrap_or(usize::MAX));
             let outside = dx > 0 || dy > 0 || dm > 0;
             if outside {
@@ -510,7 +542,11 @@ pub fn build_with_budget(
                 c.plan.branches.iter().any(|b| {
                     b.is_direct_drop && b.item_outputs.len() >= 4 || b.item_inputs.len() >= 5
                 });
+            let compare_site = site::enabled(options)
+                && !outside
+                && c.layout.area() <= bound.get().saturating_mul(2);
             if behind
+                && !compare_site
                 && (outside
                     || !compare_compaction
                     || feedback
@@ -546,6 +582,9 @@ pub fn build_with_budget(
                 reason = format!("紧凑布局未通过校验 {v:?}");
                 return;
             }
+            if !outside {
+                alternatives.record(&c, options);
+            }
 
             if c.deferred {
                 if dm == 0 {
@@ -562,7 +601,9 @@ pub fn build_with_budget(
                 return;
             }
             if behind {
-                compact(&c);
+                if compare_compaction {
+                    compact(&c);
+                }
                 return;
             }
             bound.set(bound.get().min(c.layout.area()));
@@ -733,10 +774,19 @@ pub fn build_with_budget(
         ));
     }
     let (mut c, mut v) = best.ok_or(reason)?;
+    if site::enabled(options) {
+        alternatives.record(&c, options);
+        (c, v) = alternatives.finish(options, store, ports)?;
+    }
+    let installed = LayoutOptions {
+        include_sandbox_io: false,
+        include_port_labels: false,
+        ..options.clone()
+    };
     if let Some((blueprint, layout)) =
-        crate::layout::quota::intakes::attach(&c.blueprint, &c.layout, &c.plan, &clean, ports)
+        crate::layout::quota::intakes::attach(&c.blueprint, &c.layout, &c.plan, &installed, ports)
     {
-        let verified = verify_generated(&blueprint, &clean, &c.plan, &layout, store, ports);
+        let verified = verify_generated(&blueprint, &installed, &c.plan, &layout, store, ports);
         if verified.passed {
             c.blueprint = blueprint;
             c.layout = layout;

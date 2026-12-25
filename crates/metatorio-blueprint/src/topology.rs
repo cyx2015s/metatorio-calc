@@ -27,6 +27,7 @@ pub(crate) struct Geometry<'a> {
     sizes: HashMap<&'a str, (Tile, bool)>,
     inventories: Option<&'a BTreeMap<u32, crate::extract::TransferInventory>>,
     splitter: String,
+    roboport: Option<(String, Tile)>,
     pole: (String, (i32, i32)),
 }
 impl<'a> Geometry<'a> {
@@ -50,12 +51,21 @@ impl<'a> Geometry<'a> {
             sizes,
             inventories: plan.map(|p| &p.transfer_inventories),
             splitter: options.effective_belt_spec().splitter_name,
+            roboport: options
+                .roboport
+                .as_ref()
+                .map(|r| (r.name.clone(), r.footprint)),
             pole: (options.pole_name.clone(), options.pole_size()),
         }
     }
     pub(crate) fn rect(&self, e: &BlueprintEntity) -> (i32, i32, i32, i32) {
         if let Some(buffer) = self.inventories.and_then(|m| m.get(&e.entity_number)) {
             return crate::verify::top_left(e, buffer.footprint);
+        }
+        if let Some((name, size)) = &self.roboport
+            && &e.name == name
+        {
+            return crate::verify::top_left(e, *size);
         }
         if e.name == self.pole.0 {
             return crate::verify::top_left(e, self.pole.1);

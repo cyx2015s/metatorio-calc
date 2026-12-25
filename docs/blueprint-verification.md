@@ -2,6 +2,33 @@
 
 用 **静态校验** 定位几何冲突、管网断开和设备配置错误。用 **游戏实测** 判断建造、冷启动和目标出货。报告按每个产物及其品质分别计数，任意一项失败都会影响退出码。下列命令在仓库根目录的 PowerShell 中执行。
 
+## 输入侧与机器人指令平台
+
+蓝图窗口的选项说明见[读图和接驳](blueprint-options-backlog.md)。两个约束可以分别启用。下面的命令只检查蓝图结构，使用仓库原版原型和已有的太空探索上下文。将 `$dump` 指向所选上下文中的 `data-raw-dump.json`。
+
+```powershell
+cargo +nightly build --locked --release -p metatorio-blueprint --bin factorio_verify
+$verify = '.\target\release\factorio_verify.exe'
+$common = @('--skip-factorio', '--diagnose', '--roboport', 'auto')
+& $verify @common --input-side same --matrix docs/blueprint-vanilla-site-matrix.json --out-dir target/site-smelting
+foreach ($side in 'north','east','south','west','same') {
+    & $verify @common --input-side $side --matrix docs/blueprint-se-fluids-matrix.json --dump $dump --out-dir "target/site-se-$side"
+    if ($LASTEXITCODE) { throw "进料与覆盖检查失败 $side" }
+}
+```
+
+- `--input-side any` 为默认值。`same` 比较四边，指定方向则固定最终边界。根据实际生产实体重建外框，检查所有物品和流体入口的坐标、朝向与接驳实体。向外延长进液管时保留内部计量泵、控制回路和原定流量。
+- 省略 `--roboport` 默认不布置平台。可填 `auto` 或可用平台原型名。按占地、建筑半径和连接距离选址，校验电力、同一网络和实体所占每格的建筑覆盖。场地上限包含引入的接驳线、平台和电杆。端口标注和沙盒设施不改变生产区边界。
+- `*.clean.bp.txt` 可直接导入，`*.layout.json` 包含端口位置和平台数。实机验证时，`scenarios[].factorio.construction` 单独记录平台数、网络数、检查格数和漏盖格数。该项与产量验收分开判定。
+
+### 下一轮排查共用煤带
+
+[原矿与长厂矩阵](blueprint-vanilla-site-matrix.json)的 `f07_mix` 同时生产手雷、铁板、铜板和石砖。保持默认输入方向和平台设置，按规划速率供料，冷启动时曾观察到最后一台铜炉到第 116,940 tick 才采样到燃料，约为游戏内 32 分 29 秒。现场反馈只有文字，尚无法确认两者同因。后续对比 `--recovery` 下的 `x14_shared_coal` 与 `x15_burn_coal`，区分规划燃料缺口、实际接线和低速供料时的前排库存。观察命令如下。
+
+```powershell
+& $verify --matrix docs/blueprint-vanilla-site-matrix.json --filter f07_ --input-scale 1 --diagnose --warmup-ticks 64800 --window-ticks 21600 --sustain-ticks 36000 --out-dir target/site-fuel
+```
+
 ## 移除旧总线后的复核
 
 按工况 ID、生产蓝图哈希和目标速率匹配实机记录。默认布局种子 0，摆位预算 440。工况包括常规 88 组、回收 11 组、营养素和易腐品 26 组、高吞吐 7 组，以及原版和太空探索的 `chain`、`network`、`local`、`cluster`、`floorplan`、`fluids`、`tower` 矩阵和太空探索的 `machines`、`remote` 矩阵。按工况去重后共 480 组。
@@ -316,8 +343,8 @@ $dump = "$root\se\factorio-env\write-data\script-output\data-raw-dump.json"
 & $verify @matrix --dump $dump --skip-factorio --out-dir "$root\se-all"
 ```
 
-- `--mod-directory` 读取源目录的 `mod-list.json`，复制启用的模组包、展开目录和 `mod-settings.dat`。只向独立环境写入测试模组和存档。游戏在副本里选择版本，先运行 `--dump-data`，再用相同配置建图和跑基准。复用输出目录时以控制台打印的最新导出路径为准。独立环境保留供排查，大型包每次运行都需要额外磁盘空间。
-- `--dump` 只供 `--skip-factorio` 离线重放。报告的 `matrix` 保存矩阵配置和导出文件指纹。比较报告时要求两者一致。即使布局失败，`scenarios[].topology` 也给出机器尺寸、各物品需求、产出速率和最少带数。失败样例保留在分母，整批命令返回非零。
+- `--mod-directory` 读取源目录的 `mod-list.json`，复制启用的模组包、展开目录和 `mod-settings.dat`。只向独立环境写入测试模组和存档。游戏在副本里选择版本，默认先运行 `--dump-data`，再用相同配置建图和跑基准。复用输出目录时以控制台打印的最新导出路径为准。独立环境保留供排查，大型包每次运行都需要额外磁盘空间。
+- `--dump` 可配合 `--skip-factorio` 离线重放，也可配合 `--mod-directory` 在实机验证中复用已有上下文、跳过导出。后者需自行确认上下文与游戏、模组版本和启动设置匹配。报告的 `matrix` 保存矩阵配置和导出文件指纹。比较报告时要求两者一致。即使布局失败，`scenarios[].topology` 也给出机器尺寸、各物品需求、产出速率和最少带数。失败样例保留在分母，整批命令返回非零。
 - 矩阵的 `belt`、`pole` 需要填写原型名。`underground`、`splitter` 和 `inserter` 可选，未填写时按原型目录匹配。示例用普通品质、单层太空带和快速机械臂，比较 3×3 满载、9×9 八分之一负载和 9×9 满载。SE 0.7.64 下前两组理论产出相同。实际供料不限流时，低负载样例可以超额完成目标。
 - `platform_tile` 默认使用测试地格 `lab-dark-1`。SE 脚手架会拒绝沙盒装卸机。测试面用于量吞吐，不能据此判断真实轨道区域是否允许施工。开启 `enable_recipes` 时，仅在测试存档中启用完成全部研究后仍锁定的受测配方，记录在 `factorio.enabled_recipe`。默认关闭。
 - 模组预填先建物流和供料设施，堵带稳定后才复活生产机器和生产臂，触发模组的复活事件。验证器保留模组对机器的脚本禁用状态。若模组当场替换机器，须核对类型、位置、阵营、品质、放置物品和配方。使用 `--diagnose` 时，`machine` 为实机原型，存在替换时 `blueprint_machine` 保留原名。

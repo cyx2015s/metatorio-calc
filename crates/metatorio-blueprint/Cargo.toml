@@ -6,6 +6,7 @@ description = "Compact Factorio 2.1 production blueprints from solved Metatorio 
 license = "MIT"
 
 [features]
+specta = ["dep:specta"]
 default = ["highs"]
 highs = ["metatorio-runtime/highs", "metatorio-solver/highs"]
 
@@ -18,4 +19,5 @@ metatorio-data = { path = "../metatorio-data" }
 metatorio-runtime = { path = "../metatorio-runtime", default-features = false }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
 serde = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
 serde_json = "1"

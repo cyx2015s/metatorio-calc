@@ -124,6 +124,7 @@ pub fn attach_with_sources(
         return (drains, sources);
     }
 
+    report.production_entities.get_or_insert(base);
     let mut next_id = bp
         .entities
         .iter()
@@ -151,7 +152,11 @@ pub fn attach_with_sources(
             .direction
             .and_then(Direction::from_u8)
             .unwrap_or(Direction::North);
-        let (w, h) = rotated_footprint(store, &e.name, d);
+        let (w, h) = options
+            .roboport
+            .as_ref()
+            .filter(|r| r.name == e.name)
+            .map_or_else(|| rotated_footprint(store, &e.name, d), |r| r.footprint);
         let tx0 = (e.position.x - w as f64 / 2.0).round() as i32;
         let ty0 = (e.position.y - h as f64 / 2.0).round() as i32;
         for dx in 0..w {

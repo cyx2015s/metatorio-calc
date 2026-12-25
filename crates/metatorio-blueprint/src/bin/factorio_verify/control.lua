@@ -510,6 +510,7 @@ local function init_all()
       surface_name = surf.name,
       import_code = import_code,
       expected_entities = case.expected_entities,
+      construction = case.construction,
       underground_terminals = case.underground_terminals,
       ghosts_created = ghosts_created,
       revived_entities = 0,
@@ -786,6 +787,13 @@ local function observe_startup(run, elapsed)
     if not d.first_craft_tick and ent.valid and ent.products_finished > 0 then
       d.first_craft_tick = elapsed
     end
+    if not d.first_fuel_tick and ent.valid and ent.burner then
+      local burning = ent.burner.currently_burning
+      if burning then
+        d.first_fuel_tick = elapsed
+        d.first_fuel = burning.name.name .. "@" .. (burning.quality and burning.quality.name or "normal")
+      end
+    end
   end
 end
 
@@ -915,6 +923,40 @@ local function trace_inserters(run, baseline, second)
       link.count, link.key = n, key
     end
   end
+end
+
+-- Query live cells after electric buffers have charged. Sandbox interfaces
+-- are not part of the production blueprint or its construction obligation.
+local function inspect_construction(run, surf)
+  local c = run.construction
+  if not c then return nil end
+  local stats = {stations=0, checked=0, uncovered=0, networks=0}
+  local ids = {}
+  for _, station in pairs(surf.find_entities_filtered{name=c.name, force=run.force}) do
+    local cell = station.logistic_cell
+    if cell and cell.transmitting and cell.logistic_network then
+      local id = cell.logistic_network.network_id
+      stats.stations = stats.stations + 1
+      if not ids[id] then
+        stats.networks = stats.networks + 1
+        ids[id] = true
+      end
+    end
+  end
+  for _, r in ipairs(c.rects) do
+    for x = r[1], r[1]+r[3]-1 do
+      for y = r[2], r[2]+r[4]-1 do
+        local pos = {x+run.dx+0.5, y+run.dy+0.5}
+        local found = false
+        for _, n in pairs(surf.find_logistic_networks_by_construction_area(pos, run.force)) do
+          if ids[n.network_id] then found = true break end
+        end
+        stats.checked = stats.checked + 1
+        if not found then stats.uncovered = stats.uncovered + 1 end
+      end
+    end
+  end
+  return stats
 end
 
 local function finalize_run(run)
@@ -1107,6 +1149,7 @@ local function finalize_run(run)
     import_code = run.import_code,
     enabled_recipe = run.enabled_recipe,
     expected_entities = run.expected_entities,
+    construction = inspect_construction(run, surf),
     ghosts_created = run.ghosts_created,
     revived_entities = run.revived_entities,
     revive_failed = run.revive_failed,

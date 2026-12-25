@@ -130,6 +130,35 @@ impl Default for SearchLimits {
         }
     }
 }
+/// The requested edge for every external belt and fluid intake.
+/// `Same` searches all four edges. Exports always remain unconstrained.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSide {
+    #[default]
+    Any,
+    Same,
+    North,
+    East,
+    South,
+    West,
+}
+
+impl InputSide {
+    pub fn directions(self) -> &'static [Direction] {
+        use Direction::*;
+        match self {
+            Self::Any => &[],
+            Self::Same => &[North, East, South, West],
+            Self::North => &[North],
+            Self::East => &[East],
+            Self::South => &[South],
+            Self::West => &[West],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayoutOptions {
     pub belt_tier: BeltTier,
@@ -162,6 +191,10 @@ pub struct LayoutOptions {
     pub pole_spec: Option<crate::PoleSpec>,
     #[serde(default)]
     pub search: SearchLimits,
+    #[serde(default)]
+    pub input_side: InputSide,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roboport: Option<crate::RoboportSpec>,
     /// Pace a compatible export for random recovery or competing consumers.
     #[serde(default = "default_pacing")]
     pub pace_recovery: bool,
@@ -322,6 +355,8 @@ impl Default for LayoutOptions {
             pole_wire_reach: 9.0,
             pole_supply_radius: 3,
             pole_spec: None,
+            input_side: InputSide::Any,
+            roboport: None,
             search: Default::default(),
             pace_recovery: default_pacing(),
             include_port_labels: false,
@@ -374,6 +409,12 @@ pub struct LayoutReport {
     #[serde(default)]
     pub additional_machines: usize,
     pub label: String,
+    /// Sandbox equipment and signal labels are appended after the production
+    /// footprint is fixed. Keep its extent verifiable after a codec round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_entities: Option<usize>,
+    #[serde(default)]
+    pub total_roboports: usize,
     pub total_entities: usize,
     pub total_machines: usize,
     pub total_beacons: usize,
@@ -389,6 +430,10 @@ pub struct LayoutReport {
     pub underground_terminals: Vec<u32>,
     pub item_ports: Vec<ProductionPort>,
     pub fluid_ports: Vec<ProductionPort>,
+    /// Intake positions on the original process network. Extending an
+    /// external pipeline must not move a regulated pump or its reader.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fluid_intake_anchors: std::collections::BTreeMap<String, (i32, i32)>,
     pub branch_layouts: Vec<BranchLayoutSummary>,
     pub bounding_box: (i32, i32, i32, i32),
     /// Steel chests reserved for spoiled ingredients and spoiled fuel.
@@ -426,6 +471,17 @@ pub struct LayoutReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmetered_inputs: Vec<String>,
 }
+impl LayoutReport {
+    pub(crate) fn fluid_anchor(&self, port: &ProductionPort) -> (i32, i32) {
+        if !port.output
+            && let Some(&tile) = self.fluid_intake_anchors.get(&port.resource)
+        {
+            return tile;
+        }
+        port.tile()
+    }
+}
+
 /// A monitored recirculating belt. Material flows on the branches are
 /// gross rates, while the external pins carry only net replenishment.
 #[derive(Debug, Clone, Serialize, Deserialize)]

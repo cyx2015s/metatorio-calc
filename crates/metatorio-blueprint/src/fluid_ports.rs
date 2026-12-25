@@ -98,6 +98,55 @@ impl CraftingEntity {
     }
 }
 
+// A mod may use a hidden roboport as a script companion for a different
+// entity, or a zero-slot one as a charger. Neither can host a standalone
+// construction fleet. Placing items and research are filtered by the catalog.
+fn construction_bases(dump: &serde_json::Value) -> Vec<crate::RoboportSpec> {
+    let mut bases = Vec::new();
+    for (name, p) in dump["roboport"].as_object().into_iter().flatten() {
+        let radius = p["construction_radius"].as_f64().unwrap_or_default();
+        let connection = p["logistics_connection_distance"]
+            .as_f64()
+            .or_else(|| p["logistics_radius"].as_f64())
+            .unwrap_or_default();
+        if p["hidden"] == true
+            || p["energy_source"]["type"] != "electric"
+            || p["robot_slots_count"].as_u64().unwrap_or_default() == 0
+            || p["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|v| v == "not-blueprintable"))
+            || !radius.is_finite()
+            || radius <= 0.
+            || !connection.is_finite()
+            || connection < 0.
+        {
+            continue;
+        }
+        let Some((w, h)) = CraftingEntity::from_raw(p, "roboport").size else {
+            continue;
+        };
+        let field = |k: &str, default: i32| p[k].as_i64().unwrap_or(default.into());
+        let (w, h) = (field("tile_width", w), field("tile_height", h));
+        if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
+            continue;
+        }
+        bases.push(crate::RoboportSpec {
+            name: name.clone(),
+            footprint: (w as i32, h as i32),
+            construction_radius: radius,
+            connection_distance: connection,
+        });
+    }
+    bases.sort_by(|a, b| {
+        b.construction_radius
+            .total_cmp(&a.construction_radius)
+            .then_with(|| (a.footprint.0 * a.footprint.1).cmp(&(b.footprint.0 * b.footprint.1)))
+            .then_with(|| b.connection_distance.total_cmp(&a.connection_distance))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    bases
+}
+
 fn wire_reach(proto: &serde_json::Value) -> Option<f64> {
     proto.get("circuit_connector").filter(|c| !c.is_null())?;
     proto
@@ -106,11 +155,41 @@ fn wire_reach(proto: &serde_json::Value) -> Option<f64> {
         .filter(|d| d.is_finite() && *d > 0.)
 }
 
+#[test]
+fn construction_sites_ignore_helpers_and_relay_only_chargers() {
+    let mut stations = serde_json::json!({});
+    let base = serde_json::json!({
+        "energy_source":{"type":"electric"}, "construction_radius":28.5,
+        "logistics_radius":9, "robot_slots_count":3,
+        "collision_box":{"left_top":{"x":-1.2,"y":-1.9},"right_bottom":{"x":1.2,"y":1.9}}
+    });
+    stations["mod-base"] = base.clone();
+    for (key, property, val) in [
+        ("signal", "construction_radius", serde_json::json!(0)),
+        ("hidden", "hidden", serde_json::json!(true)),
+        (
+            "companion",
+            "flags",
+            serde_json::json!(["not-blueprintable"]),
+        ),
+        ("charger", "robot_slots_count", serde_json::json!(0)),
+    ] {
+        stations[key] = base.clone();
+        stations[key][property] = val;
+    }
+    let bases = construction_bases(&serde_json::json!({"roboport":stations}));
+    assert_eq!(bases.len(), 1);
+    assert_eq!(bases[0].name, "mod-base");
+    assert_eq!(bases[0].footprint, (3, 4));
+    assert_eq!(bases[0].connection_distance, 9.);
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
     // Some control-stage mods disable a machine even when its ordinary
     // prototype profile would merely reduce the transmitted effect.
     receiver_limit: Option<usize>,
+    pub(crate) roboports: Vec<crate::RoboportSpec>,
     inserter_scale: Option<f64>,
     crafting: HashMap<String, CraftingEntity>,
     ports: HashMap<String, Vec<FluidPortDef>>,
@@ -494,6 +573,7 @@ impl FluidPortRegistry {
             }
         }
         Self {
+            roboports: construction_bases(dump),
             clock_lane_rates,
             sorting: sorting::Sorting::load(dump),
             transfer: transfer::Catalog::load(dump),

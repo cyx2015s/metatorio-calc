@@ -1,11 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assignedCapacity, beaconFocus, receiverCenter, receiverFocus } from "../src/lib/ui/blueprint-map.ts";
+import { assignedCapacity, beaconFocus, constructionFields, receiverCenter, receiverFocus } from "../src/lib/ui/blueprint-map.ts";
 
 const machines = { kind: "machine", width: 3, height: 3, tiles: [[-5, 0], [5, 5], [6, -3]] };
 const tower = { kind: "beacon", width: 3, height: 3, tiles: [[0, 0]], beacon_radius: 3 };
 const wide = { kind: "beacon", width: 4, height: 2, tiles: [[10, 0]], beacon_radius: 4 };
 const glyphs = [machines, tower, wide, {kind:"pole", width:1, height:1, tiles:[[4,0]]}];
+
+test("construction fields use the modded station centre and construction radius", () => {
+  const glyph = {kind:"roboport", width:4, height:3, tiles:[[-10,3], [5,10]]};
+  const data = {glyphs:[...glyphs,glyph], effective_options:{roboport:{construction_radius:11.5, connection_distance:5}}};
+  assert.deepEqual(constructionFields(data), [
+    {x:-19.5, y:-7, w:23, h:23},
+    {x:-4.5, y:0, w:23, h:23},
+  ]);
+  assert.deepEqual(constructionFields({...data, effective_options:{}}), []);
+});
 
 test("a partial witness never appears as a zero load or a receiver at the origin", () => {
   const a = { center: [0, 1.5], relative_capacity: 0.5, utilization: 0.75 };

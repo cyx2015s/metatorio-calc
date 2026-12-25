@@ -68,6 +68,7 @@ pub struct BlueprintLogisticsCatalog {
     pub undergrounds: Vec<BlueprintUndergroundOption>,
     pub splitters: Vec<BlueprintSplitterOption>,
     pub poles: Vec<BlueprintPoleOption>,
+    pub roboports: Vec<metatorio_blueprint::RoboportSpec>,
     pub inserters: Vec<BlueprintInserterOption>,
     pub max_achievable_belt_stack_size: u32,
     pub tech_max_belt_stack_size: u32,
@@ -84,6 +85,8 @@ pub struct BlueprintLogisticsCatalog {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct BlueprintGenerateOptions {
     pub manual_logistics: Option<bool>,
+    pub input_side: Option<metatorio_blueprint::InputSide>,
+    pub roboport_name: Option<String>,
     pub belt_name: Option<String>,
     pub underground_name: Option<String>,
     pub splitter_name: Option<String>,
@@ -166,6 +169,7 @@ pub enum BlueprintEntityKind {
     Pipe,
     Pump,
     Pole,
+    Roboport,
     Circuit,
     Storage,
     Other,
@@ -221,6 +225,8 @@ fn preview(
             Splitter
         } else if name == options.pole_name {
             Pole
+        } else if options.roboport.as_ref().is_some_and(|r| name == r.name) {
+            Roboport
         } else if name == pipes.pipe_name
             || name == pipes.underground_pipe_name
             || matches!(name, "pipe" | "pipe-to-ground")
@@ -365,6 +371,7 @@ pub struct BlueprintVerificationDetail {
     pub pipeline_extent_exceeded: Option<String>,
     pub roundtrip_ok: bool,
     pub tile_collisions: Vec<String>,
+    pub site_errors: Vec<String>,
     pub unpowered_entities: Vec<String>,
     pub invalid_wires: Vec<String>,
     pub invalid_inserters: Vec<String>,
@@ -378,6 +385,8 @@ pub struct BlueprintVerificationDetail {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintEffectiveOptions {
+    pub input_side: metatorio_blueprint::InputSide,
+    pub roboport: Option<metatorio_blueprint::RoboportSpec>,
     pub belt_name: String,
     pub underground_name: String,
     pub splitter_name: String,
@@ -441,6 +450,7 @@ pub struct BlueprintExportResult {
     pub total_entities: usize,
     pub total_machines: usize,
     pub total_beacons: usize,
+    pub total_roboports: usize,
     pub beacon_adjustments: Vec<BlueprintBeaconAdjustment>,
     pub total_poles: usize,
     pub total_wires: usize,
@@ -559,6 +569,7 @@ pub async fn get_blueprint_logistics_catalog(
         };
 
         Ok(BlueprintLogisticsCatalog {
+            roboports: catalog.roboports.clone(),
             qualities: catalog
                 .qualities
                 .iter()
@@ -681,6 +692,20 @@ pub async fn generate_factory_blueprint(
             requested_stack,
             pole_proto_name,
         );
+        options.input_side = opts.input_side.unwrap_or_default();
+        options.roboport = match opts.roboport_name.as_deref() {
+            None | Some("") => None,
+            Some(name) => Some(
+                catalog
+                    .roboports
+                    .iter()
+                    .find(|r| r.name == name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("当前没有可用的机器人指令平台「{name}」。请检查里程碑或手动指定物流设备。")
+                    })?,
+            ),
+        };
         catalog.apply_belt_parts(
             &mut options,
             opts.underground_name.as_deref().filter(|s| !s.is_empty() && *s != "auto"),
@@ -938,6 +963,8 @@ pub async fn generate_factory_blueprint(
         let glyphs = preview(&generated, &options, &catalog);
         let effective_spec = options.effective_belt_spec();
         let effective_options = BlueprintEffectiveOptions {
+            input_side: options.input_side,
+            roboport: options.roboport.clone(),
             belt_name: effective_spec.belt_name.clone(),
             underground_name: effective_spec.underground_name.clone(),
             splitter_name: effective_spec.splitter_name.clone(),
@@ -982,6 +1009,7 @@ pub async fn generate_factory_blueprint(
             total_entities: generated.layout_report.total_entities,
             total_machines: generated.layout_report.total_machines,
             total_beacons: generated.layout_report.total_beacons,
+            total_roboports: generated.layout_report.total_roboports,
             beacon_adjustments: generated.layout_report.beacon_adjustments.iter()
                 .map(|row| BlueprintBeaconAdjustment {
                     recipe: row.recipe.clone(),
@@ -1057,6 +1085,7 @@ pub async fn generate_factory_blueprint(
                 pipeline_extent_exceeded: v.pipeline_extent_exceeded.clone(),
                 roundtrip_ok: v.roundtrip_ok,
                 tile_collisions: v.tile_collisions.clone(),
+                site_errors: v.site_errors.clone(),
                 unpowered_entities: v.unpowered_entities.clone(),
                 invalid_wires: v.invalid_wires.clone(),
                 invalid_inserters: v.invalid_inserters.clone(),

@@ -15,13 +15,15 @@ pub mod schema;
 pub mod topology;
 pub mod verify;
 
+pub use catalog::RoboportSpec;
 pub use dense::build as build_factory_blueprint;
 pub use extract::{
     ColdStartLoop, ColdStartSeed, ConvertedTerrainMechanic, ExtractError, FactoryPlan,
 };
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{
-    BeltSpec, BeltTier, LayoutError, LayoutOptions, LayoutReport, ProductionPort, SearchLimits,
+    BeltSpec, BeltTier, InputSide, LayoutError, LayoutOptions, LayoutReport, ProductionPort,
+    SearchLimits,
 };
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,

@@ -26,6 +26,8 @@
   function defaults() {
     const values = {
       manual_logistics: false,
+      input_side: "any" as NonNullable<BlueprintGenerateOptions["input_side"]>,
+      roboport_name: "",
       belt_name: "auto", underground_name: "auto", splitter_name: "auto", pole_name: "auto",
       inserter_name: "auto", long_inserter_name: "auto", output_inserter_name: "auto",
       inserter_quality: "normal", pole_quality: "normal",
@@ -61,6 +63,8 @@
   ) ?? catalog?.belts[0]);
   const armGrade = $derived(catalog?.qualities.find(q => q.name === draft.inserter_quality));
   const poleGrade = $derived(catalog?.qualities.find(q => q.name === draft.pole_quality));
+  const stations = $derived(catalog?.roboports ?? []);
+  const station = $derived(stations.find(r => r.name === draft.roboport_name));
   const selectedPole = $derived(catalog?.poles.find(p =>
     p.name === (draft.pole_name === "auto" ? catalog?.default_pole_name : draft.pole_name),
   ));
@@ -113,6 +117,7 @@
   }
 
   function resetEquipment() {
+    draft.roboport_name = "";
     draft.belt_name = draft.underground_name = draft.splitter_name = draft.pole_name = "auto";
     draft.inserter_name = draft.long_inserter_name = draft.output_inserter_name = "auto";
     draft.inserter_quality = draft.pole_quality = "normal";
@@ -214,13 +219,24 @@
               <button class="reset" type="button" onclick={reset}>恢复默认</button>
             </div>
             <div class="fields">
+              <label class="wide">输入侧
+                <select bind:value={draft.input_side}>
+                  <option value="any">不限方向</option>
+                  <option value="same">同侧 · 自动选边</option>
+                  <option value="north">全部在北侧（上）</option>
+                  <option value="east">全部在东侧（右）</option>
+                  <option value="south">全部在南侧（下）</option>
+                  <option value="west">全部在西侧（左）</option>
+                </select>
+              </label>
               <label>最大宽度<input type="number" min="1" max="4294967295" placeholder="不限" bind:value={draft.max_width} /></label>
               <label>最大高度<input type="number" min="1" max="4294967295" placeholder="不限" bind:value={draft.max_height} /></label>
               <label class="wide">额外机器上限<input type="number" min="0" placeholder="不限，填 0 禁止增机" bind:value={draft.max_extra_machines} /></label>
               <label>摆位尝试次数<input type="number" min="0" max="4294967295" placeholder={String(catalog?.default_placement_trials ?? "")} bind:value={draft.placement_trials} /></label>
               <label>布局种子<input type="number" min="0" max="4294967295" placeholder={String(catalog?.default_layout_seed ?? "")} bind:value={draft.layout_seed} /></label>
             </div>
-            <p>宽高按格计，包含分流、汇流和供电。尝试次数只影响自由摆位，设为 0 仍会搜索规则布局。</p>
+            {#if draft.input_side !== "any"}<p>所有物品和流体从同一条边接入，输出方向不限。</p>{/if}
+            <p>宽高按格计，包含物流、供电和机器人指令平台。尝试次数设为 0 时仍会搜索规则布局。</p>
             <label class="toggle">
               <input type="checkbox" bind:checked={draft.fixed_beacons} />
               固定每台机器的信标覆盖数
@@ -269,7 +285,21 @@
                     {/each}
                   </select>
                 </label>
+                <label>
+                  <span>机器人指令平台</span>
+                  <select bind:value={draft.roboport_name} disabled={!stations.length}>
+                    <option value="">{stations.length ? "不布置" : "暂无可用平台"}</option>
+                    {#each stations as r}
+                      <option value={r.name}>{entity(r.name)} · {r.footprint.join("×")}</option>
+                    {/each}
+                  </select>
+                </label>
               </div>
+              {#if station}
+                <p>建筑半径 {compactNumber(station.construction_radius)} 格。平台自动联网，覆盖整个生产区的建筑。</p>
+              {:else if !stations.length && !draft.manual_logistics}
+                <p>当前里程碑未提供机器人指令平台。可手动指定模组中的可用设备。</p>
+              {/if}
               {#if catalog.qualities.length}
                 <div class="fields grades">
                   <label>电杆品质

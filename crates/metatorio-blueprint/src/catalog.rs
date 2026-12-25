@@ -125,6 +125,17 @@ impl Default for PipeFamily {
     }
 }
 
+/// A placeable robot base. All distances are measured from the centre.
+/// Construction reach is distinct from the distance for joining networks.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoboportSpec {
+    pub name: String,
+    pub footprint: (i32, i32),
+    pub construction_radius: f64,
+    pub connection_distance: f64,
+}
+
 /// Electric pole prototype properties separating supply coverage from wire reach.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoleSpec {
@@ -180,6 +191,8 @@ pub struct LogisticsCatalog {
     pub undergrounds: Vec<UndergroundSpec>,
     pub splitters: Vec<SplitterSpec>,
     pub pipes: PipeFamily,
+    /// Placeable construction stations sorted by reach, then footprint.
+    pub roboports: Vec<RoboportSpec>,
     /// Accessible electric poles sorted by `(1x1 first, supply_radius desc, wire_reach desc)`.
     pub poles: Vec<PoleSpec>,
     /// Accessible electric inserters sorted by `(reach, estimated_items_per_sec)`.
@@ -224,6 +237,12 @@ impl LogisticsCatalog {
 
         let (belts, undergrounds, splitters) = resolve_belt_families(store, &is_avail);
         let pipes = resolve_pipe_family(store, ports, &is_avail);
+        let roboports = ports
+            .roboports
+            .iter()
+            .filter(|p| placeable.contains(&p.name) && is_avail(&p.name))
+            .cloned()
+            .collect();
         let poles = resolve_poles(store, &is_avail);
         let inserters = resolve_inserters(store, tech_bonuses, &is_avail);
         let buffer_container = resolve_buffer_container(store, &is_avail);
@@ -242,6 +261,7 @@ impl LogisticsCatalog {
             undergrounds,
             splitters,
             pipes,
+            roboports,
             poles,
             inserters,
             qualities,

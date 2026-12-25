@@ -27,7 +27,7 @@ const rotation = { north: 0, east: 1, south: 2, west: 3 } satisfies Record<Side,
 const colors: Record<Glyph["kind"], string> = {
   machine: "#56ccbc", beacon: "#c997ef", belt: "#849bb0", tunnel: "#d4e1f0",
   splitter: "#ffbc5f", inserter: "#fa8a78", pipe: "#63b6ff", pump: "#348fef",
-  pole: "#dbde79", circuit: "#78d7e1", storage: "#cdaa8b", other: "#d0d6d8",
+  pole: "#dbde79", roboport: "#9bec87", circuit: "#78d7e1", storage: "#cdaa8b", other: "#d0d6d8",
 };
 
 export interface Viewport {
@@ -81,6 +81,13 @@ function paint(ctx: CanvasRenderingContext2D, g: Glyph, view: Viewport) {
       ctx.stroke();
       ctx.fillStyle = colors[g.kind];
       ctx.fillRect(left+w/2-scale*0.13, top+h/2-scale*0.13, scale*0.26, scale*0.26);
+    } else if (g.kind === "roboport" && Math.min(w,h) >= 7) {
+      ctx.fillStyle = "#254e3c";
+      ctx.fillRect(left + w * .13, top + h * .13, w * .74, h * .74);
+      ctx.fillStyle = colors.roboport;
+      for (const u of [.32, .68]) for (const v of [.32, .68]) {
+        ctx.fillRect(left + w * (u - .1), top + h * (v - .1), w * .2, h * .2);
+      }
     } else if (directed && scale >= 7) {
       ctx.fillStyle = "#112432";
       // Factorio stores the pickup side of an inserter, unlike belt travel.
@@ -92,6 +99,18 @@ function paint(ctx: CanvasRenderingContext2D, g: Glyph, view: Viewport) {
 
 interface Region {
   x: number; y: number; w: number; h: number;
+}
+
+/** The construction square is centred on the station, including even
+ * and rectangular footprints. It does not expand from the collision box. */
+export function constructionFields(data: BlueprintExportResult): Region[] {
+  const radius = data.effective_options?.roboport?.construction_radius;
+  if (!radius) return [];
+  return data.glyphs.filter(g => g.kind === "roboport").flatMap(g =>
+    g.tiles.map(([x, y]) => ({
+      x: x + g.width / 2 - radius, y: y + g.height / 2 - radius,
+      w: radius * 2, h: radius * 2,
+    })));
 }
 
 export interface BeaconFocus {
@@ -140,6 +159,7 @@ export function receiverFocus(glyphs: Glyph[], [cx, cy]: [number, number]): Beac
 export function drawFactory(
   canvas: HTMLCanvasElement, data: BlueprintExportResult, view: Viewport, selected: Connection | null,
   coverage: BeaconFocus | null = null,
+  fields: Region[] = [],
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -173,6 +193,32 @@ export function drawFactory(
   ctx.strokeStyle = "#90a8b999";
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, w, h);
+  if (fields.length) {
+    ctx.save();
+    ctx.translate(width / 2 - cx * scale, height / 2 - cy * scale);
+    ctx.beginPath();
+    for (const r of fields) ctx.rect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+    ctx.fillStyle = colors.roboport + "1c";
+    ctx.fill();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = colors.roboport + "b3";
+    ctx.stroke();
+    // At overview scale the station may be smaller than a map arrow.
+    // Outline its centre, leaving the dashed construction square to scale.
+    const size = data.effective_options.roboport?.footprint;
+    if (size && Math.max(...size) * scale < 14) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = colors.roboport;
+      ctx.lineWidth = 1.5;
+      for (const r of fields) {
+        ctx.beginPath();
+        ctx.arc((r.x + r.w / 2) * scale, (r.y + r.h / 2) * scale,
+          Math.max(6, Math.hypot(...size) * scale / 2 + 1), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
   if (coverage) {
     ctx.save();
     ctx.translate(width / 2 - cx * scale, height / 2 - cy * scale);

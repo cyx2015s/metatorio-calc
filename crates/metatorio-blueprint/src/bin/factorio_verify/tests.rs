@@ -17,6 +17,177 @@ fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
 }
 
 #[test]
+fn shared_coal_includes_each_burner_and_the_recipe_on_one_inlet() {
+    for (slug, inferred) in [("x14_", true), ("x15_", false)] {
+        let bp = generate_case(slug);
+        assert_eq!(!bp.plan.inferred_fuels.is_empty(), inferred);
+        let mut fuel = 0.;
+        let mut ingredients = 0.;
+        for b in &bp.plan.branches {
+            let coal = b.item_inputs.iter().find(|p| p.0 == "coal").unwrap().1;
+            if b.machine == "stone-furnace" {
+                assert!((coal - b.exact_machines * 90_000. / 4_000_000.).abs() < 1e-9);
+                fuel += coal;
+            } else {
+                ingredients += coal;
+            }
+        }
+        assert!((fuel - 0.18).abs() < 1e-9);
+        assert!((ingredients - 2.5).abs() < 1e-9);
+        let intake: Vec<_> = bp
+            .layout_report
+            .item_ports
+            .iter()
+            .filter(|p| !p.output && p.resource == "coal")
+            .collect();
+        assert_eq!(intake.len(), 1);
+        assert!((intake[0].rate - fuel - ingredients).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn site_places_mixed_intakes_at_each_selected_edge_before_sandbox_equipment() {
+    use metatorio_blueprint::{InputSide, schema::Direction::*};
+    let (store, ports) = data();
+    let catalog = LogisticsCatalog::from_store(store, ports, None);
+    let base = catalog
+        .roboports
+        .iter()
+        .find(|r| r.name == "roboport")
+        .unwrap();
+    assert_eq!(base.footprint, (4, 4));
+    assert_eq!(
+        (base.construction_radius, base.connection_distance),
+        (55., 25.)
+    );
+    for side in [
+        InputSide::Same,
+        InputSide::West,
+        InputSide::East,
+        InputSide::North,
+        InputSide::South,
+    ] {
+        let (mut bp, opts) = demand_configured("fluids", "fv09_acid_and_cells", 440, |o| {
+            o.roboport = Some(base.clone());
+            o.input_side = side;
+            o.include_port_labels = true;
+            o.include_sandbox_io = true;
+        });
+        assert!(bp.production.entities < bp.blueprint.entities.len());
+        assert_eq!(bp.layout_report.total_roboports, 1);
+        let (l, t, r, b) = bp.production.bounds;
+        let layout = &bp.layout_report;
+        let d = layout.item_ports.iter().find(|p| !p.output).unwrap().side;
+        assert!(side.directions().contains(&d));
+        assert!(layout.fluid_ports.iter().any(|p| !p.output));
+        for p in layout
+            .item_ports
+            .iter()
+            .chain(&layout.fluid_ports)
+            .filter(|p| !p.output)
+        {
+            assert_eq!(p.side, d);
+            assert!(match d {
+                North => p.y == t,
+                East => p.x == r,
+                South => p.y == b,
+                West => p.x == l,
+            });
+        }
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, layout, &opts).is_minimal());
+        let mut broken = layout.clone();
+        broken
+            .fluid_ports
+            .iter_mut()
+            .find(|p| !p.output)
+            .unwrap()
+            .side = d.opposite();
+        let check = |art: &metatorio_blueprint::Blueprint,
+                     l: &metatorio_blueprint::LayoutReport| {
+            metatorio_blueprint::verify_generated(art, &opts, &bp.plan, l, store, ports)
+        };
+        assert!(!check(&bp.blueprint, &broken).site_errors.is_empty());
+        bp.blueprint.entities.retain(|e| e.name != base.name);
+        assert!(!check(&bp.blueprint, layout).site_errors.is_empty());
+    }
+}
+
+#[test]
+fn site_uses_modded_footprints_and_rejects_disconnected_or_forged_stations() {
+    use metatorio_blueprint::verify_generated;
+    let store = &data().0;
+    let mut dump = environment::read_json(Path::new(DEFAULT_DUMP)).unwrap();
+    let station = &mut dump["roboport"]["roboport"];
+    station["collision_box"] = serde_json::json!([[-1.3, -0.9], [1.3, 0.9]]);
+    station["construction_radius"] = serde_json::json!(13.5);
+    station["logistics_radius"] = serde_json::json!(5);
+    station["logistics_connection_distance"] = serde_json::json!(10);
+    let ports = FluidPortRegistry::from_raw_dump(&dump);
+    let r = LogisticsCatalog::from_store(store, &ports, None)
+        .roboports
+        .remove(0);
+    assert_eq!(r.footprint, (3, 2));
+    assert_eq!(r.connection_distance, 10.);
+    let (bp, mut opts) = demand_using(
+        "ore-early",
+        "oe02_smelt",
+        0,
+        |o| {
+            o.roboport = Some(r.clone());
+            o.include_port_labels = true;
+        },
+        &ports,
+    );
+    assert!(bp.layout_report.total_roboports >= 2);
+    assert!(
+        bp.production_entities(&opts)
+            .filter(|(e, _)| e.name == r.name)
+            .all(|(_, (_, _, w, h))| (w, h) == (3, 2))
+    );
+    let mut altered = bp.blueprint.clone();
+    altered
+        .entities
+        .iter_mut()
+        .find(|e| e.name == r.name)
+        .unwrap()
+        .position
+        .x += 200.;
+    let v = verify_generated(&altered, &opts, &bp.plan, &bp.layout_report, store, &ports);
+    assert!(!v.passed && !v.unpowered_entities.is_empty() && !v.site_errors.is_empty());
+    opts.roboport.as_mut().unwrap().construction_radius = 800.;
+    let v = verify_generated(
+        &bp.blueprint,
+        &opts,
+        &bp.plan,
+        &bp.layout_report,
+        store,
+        &ports,
+    );
+    assert!(!v.passed && !v.site_errors.is_empty());
+}
+
+#[test]
+fn site_turns_a_shared_edge_without_an_extra_perimeter_line() {
+    use metatorio_blueprint::{InputSide, schema::Direction};
+    let (free, _) = demand_with_trials("ore-early", "oe01_smelt", 0);
+    let size = free.layout_report.dimensions();
+    let (bp, _) = demand_configured("ore-early", "oe01_smelt", 0, |o| {
+        o.input_side = InputSide::North;
+        o.search.max_width = Some(size.1);
+        o.search.max_height = Some(size.0);
+    });
+    assert_eq!(bp.layout_report.dimensions(), (size.1, size.0));
+    assert_eq!(bp.production.entities, free.production.entities);
+    assert!(
+        bp.layout_report
+            .item_ports
+            .iter()
+            .filter(|p| !p.output)
+            .all(|p| p.side == Direction::North && p.y == bp.production.bounds.1)
+    );
+}
+
+#[test]
 fn independent_logistics_grades_survive_export_and_detect_a_downgrade() {
     let (store, ports) = data();
     let mut cat = LogisticsCatalog::from_store(store, ports, None);

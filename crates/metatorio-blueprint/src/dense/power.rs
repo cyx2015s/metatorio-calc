@@ -48,9 +48,9 @@ impl Sites {
     }
 }
 
-struct Network {
-    poles: Vec<Point>,
-    wires: Vec<[u32; 4]>,
+pub(super) struct Network {
+    pub(super) poles: Vec<Point>,
+    pub(super) wires: Vec<[u32; 4]>,
 }
 
 // A short-wire pole can cover all consumers but leave a disconnected
@@ -137,6 +137,17 @@ fn cover(
     first: u32,
     options: &LayoutOptions,
 ) -> Option<Network> {
+    extend_coverage(bounds, obstacles, loads, first, options, &[])
+}
+
+pub(super) fn extend_coverage(
+    bounds: Rect,
+    obstacles: &[Rect],
+    loads: &[Rect],
+    first: u32,
+    options: &LayoutOptions,
+    fixed: &[Point],
+) -> Option<Network> {
     let (left, top, width, height) = bounds;
     let (pw, ph) = options.pole_size();
     let (cols, rows) = (width - pw + 1, height - ph + 1);
@@ -177,7 +188,7 @@ fn cover(
 
     let select = |sites: &mut Sites, order: &[(usize, Vec<usize>)]| {
         let mut powered = vec![false; loads.len()];
-        let mut poles = Vec::new();
+        let mut poles = fixed.to_vec();
         for (i, ids) in order {
             if powered[*i] {
                 continue;
@@ -186,13 +197,21 @@ fn cover(
                 .iter()
                 .copied()
                 .filter(|&s| sites.free[s])
-                .max_by_key(|&s| serves[s].iter().filter(|&&j| !powered[j]).count())?;
+                .max_by_key(|&s| {
+                    let (x, y) = sites.xy(s);
+                    let nearest = fixed
+                        .iter()
+                        .map(|&(_, a, b)| i64::from(x - a).pow(2) + i64::from(y - b).pow(2))
+                        .min()
+                        .unwrap_or_default();
+                    (serves[s].iter().filter(|&&j| !powered[j]).count(), -nearest)
+                })?;
             for &j in &serves[id] {
                 powered[j] = true;
             }
             let (x, y) = sites.xy(id);
             sites.block((x, y, pw, ph));
-            poles.push((first + poles.len() as u32, x, y));
+            poles.push((first + (poles.len() - fixed.len()) as u32, x, y));
         }
         Some(poles)
     };
@@ -205,7 +224,7 @@ fn cover(
     choices.sort_unstable_by_key(|(i, ids)| (ids.len(), loads[*i]));
     let mut primary = sites.clone();
     let mut poles = select(&mut primary, &choices)?;
-    if poles.len() > 1 {
+    if fixed.is_empty() && poles.len() > 1 {
         choices.sort_unstable_by_key(|(i, _)| {
             let (x, y, w, h) = loads[*i];
             (w, h, x, y)
@@ -224,15 +243,17 @@ fn cover(
     }
     let mut sites = primary;
     loop {
-        let wires = extend(&poles, 0, reach, WIRE_CONNECTOR_POLE_COPPER);
-        if wires.len() + 1 == poles.len() {
+        let wires = extend(&poles, fixed.len(), reach, WIRE_CONNECTOR_POLE_COPPER);
+        let components = poles.len() - wires.len() - fixed.len().saturating_sub(1);
+        if components == 1 {
+            poles.drain(..fixed.len());
             return Some(Network { poles, wires });
         }
-        if poles.len() - wires.len() > 2 {
+        if components > 2 {
             let relays = relay_gaps(&mut sites, &poles, reach);
             if !relays.is_empty() {
                 for (x, y) in relays {
-                    poles.push((first + poles.len() as u32, x, y));
+                    poles.push((first + (poles.len() - fixed.len()) as u32, x, y));
                 }
                 continue;
             }
@@ -246,7 +267,7 @@ fn cover(
                 return None;
             }
             sites.block((x, y, pw, ph));
-            poles.push((first + poles.len() as u32, x, y));
+            poles.push((first + (poles.len() - fixed.len()) as u32, x, y));
         }
     }
 }

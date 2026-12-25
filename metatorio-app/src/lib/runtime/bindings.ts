@@ -564,6 +564,8 @@ export type BlueprintConvertedTerrain_Serialize = {
 export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | BlueprintEffectiveOptions_Deserialize;
 
 export type BlueprintEffectiveOptions_Deserialize = {
+	input_side: InputSide,
+	roboport?: RoboportSpec | null,
 	belt_name: string,
 	underground_name: string,
 	splitter_name: string,
@@ -588,6 +590,8 @@ export type BlueprintEffectiveOptions_Deserialize = {
 };
 
 export type BlueprintEffectiveOptions_Serialize = {
+	input_side: InputSide,
+	roboport: RoboportSpec | null,
 	belt_name: string,
 	underground_name: string,
 	splitter_name: string,
@@ -611,7 +615,7 @@ export type BlueprintEffectiveOptions_Serialize = {
 	include_sandbox_io: boolean,
 };
 
-export type BlueprintEntityKind = "machine" | "beacon" | "belt" | "tunnel" | "splitter" | "inserter" | "pipe" | "pump" | "pole" | "circuit" | "storage" | "other";
+export type BlueprintEntityKind = "machine" | "beacon" | "belt" | "tunnel" | "splitter" | "inserter" | "pipe" | "pump" | "pole" | "roboport" | "circuit" | "storage" | "other";
 
 export type BlueprintExportResult = BlueprintExportResult_Serialize | BlueprintExportResult_Deserialize;
 
@@ -634,6 +638,7 @@ export type BlueprintExportResult_Deserialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
+	total_roboports: number,
 	beacon_adjustments: BlueprintBeaconAdjustment_Deserialize[],
 	total_poles: number,
 	total_wires: number,
@@ -667,6 +672,7 @@ export type BlueprintExportResult_Serialize = {
 	total_entities: number,
 	total_machines: number,
 	total_beacons: number,
+	total_roboports: number,
 	beacon_adjustments: BlueprintBeaconAdjustment_Serialize[],
 	total_poles: number,
 	total_wires: number,
@@ -685,6 +691,8 @@ export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | Blue
 
 export type BlueprintGenerateOptions_Deserialize = {
 	manual_logistics?: boolean | null,
+	input_side?: InputSide | null,
+	roboport_name?: string | null,
 	belt_name?: string | null,
 	underground_name?: string | null,
 	splitter_name?: string | null,
@@ -709,6 +717,8 @@ export type BlueprintGenerateOptions_Deserialize = {
 
 export type BlueprintGenerateOptions_Serialize = {
 	manual_logistics: boolean | null,
+	input_side: InputSide | null,
+	roboport_name: string | null,
 	belt_name: string | null,
 	underground_name: string | null,
 	splitter_name: string | null,
@@ -790,6 +800,7 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
+	roboports: RoboportSpec[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
 	tech_max_belt_stack_size: number,
@@ -808,6 +819,7 @@ export type BlueprintLogisticsCatalog_Serialize = {
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
+	roboports: RoboportSpec[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
 	tech_max_belt_stack_size: number,
@@ -925,6 +937,7 @@ export type BlueprintVerificationDetail_Deserialize = {
 	pipeline_extent_exceeded?: string | null,
 	roundtrip_ok: boolean,
 	tile_collisions: string[],
+	site_errors: string[],
 	unpowered_entities: string[],
 	invalid_wires: string[],
 	invalid_inserters: string[],
@@ -943,6 +956,7 @@ export type BlueprintVerificationDetail_Serialize = {
 	pipeline_extent_exceeded: string | null,
 	roundtrip_ok: boolean,
 	tile_collisions: string[],
+	site_errors: string[],
 	unpowered_entities: string[],
 	invalid_wires: string[],
 	invalid_inserters: string[],
@@ -2189,6 +2203,12 @@ export type InfiniteTechLevel_Serialize = {
 	tech: string,
 	level: number,
 };
+
+/**
+ *  The requested edge for every external belt and fluid intake.
+ *  `Same` searches all four edges. Exports always remain unconstrained.
+ */
+export type InputSide = "any" | "same" | "north" | "east" | "south" | "west";
 
 /**  物品燃料组件。 */
 export type ItemFuelMechanic = ItemFuelMechanic_Serialize | ItemFuelMechanic_Deserialize;
@@ -3722,6 +3742,17 @@ export type Resource_Deserialize = {
 export type Resource_Serialize = {
 	location: Location | null,
 	flow: DualVar_Serialize,
+};
+
+/**
+ *  A placeable robot base. All distances are measured from the centre.
+ *  Construction reach is distinct from the distance for joining networks.
+ */
+export type RoboportSpec = {
+	name: string,
+	footprint: [number, number],
+	construction_radius: number | null,
+	connection_distance: number | null,
 };
 
 /**

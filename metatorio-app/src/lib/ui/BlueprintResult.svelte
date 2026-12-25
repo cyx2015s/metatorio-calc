@@ -15,6 +15,8 @@
   const ports = $derived(data.ports);
   const verification = $derived(data.verification);
   const inbound = $derived(data.connections.filter(p => !p.output).length);
+  const intake = $derived(options.input_side && options.input_side !== "any"
+    ? data.connections.find(p => !p.output)?.side : null);
   const unit = $derived(timeScale === "hours" ? "h" : timeScale === "minutes" ? "min" : "s");
   const factor = $derived(unit === "h" ? 3600 : unit === "min" ? 60 : 1);
   const rows = $derived.by(() => {
@@ -92,7 +94,7 @@
       <BlueprintMap {data} bind:focused />
       <div class="ports">
         <div class="port-head">
-          <strong>物理接口</strong>
+          <strong>物理接口{intake ? " · " + cardinal[intake] + "侧进料" : ""}</strong>
           <small>选中定位 · 生产区左上角为 (0, 0)</small>
           {#if data.connections.length > 6}
             <input type="search" aria-label="筛选接口" placeholder="按物料筛选" bind:value={query} />
@@ -113,7 +115,7 @@
       </div>
     </div>
     <div class="footnote">
-      <span>生产区 {data.production_entities.toLocaleString()} 实体 · {data.production_poles} 电杆 · {data.production_wires} 接线</span>
+      <span>生产区 {data.production_entities.toLocaleString()} 实体 · {data.production_poles} 电杆 · {data.production_wires} 接线{#if data.total_roboports} · {data.total_roboports} 座机器人指令平台{/if}</span>
       {#if options.include_port_labels || options.include_sandbox_io}
         <span>含附加设施导出 {data.bounding_box.width} × {data.bounding_box.height} 格</span>
       {/if}
@@ -174,6 +176,12 @@
         <dl>
           <dt>搜索</dt><dd>摆位预算 {options.placement_trials} 次，种子 {options.layout_seed}，完成布线 {data.routed_candidates} 个，超限 {data.rejected_by_limits} 个</dd>
           <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
+          {#if intake}
+            <dt>输入侧</dt><dd>全部 {inbound} 个输入位于{cardinal[intake]}侧{options.input_side === "same" ? "（自动选边）" : ""}</dd>
+          {/if}
+          {#if options.roboport}
+            <dt>机器人指令平台</dt><dd>{entity(options.roboport.name)} × {data.total_roboports} · 建筑半径 {compactNumber(options.roboport.construction_radius)} 格 · 已联网并覆盖生产实体</dd>
+          {/if}
           {#if data.total_beacons > 0 || data.beacon_adjustments?.length}
             <dt>信标</dt><dd>{data.total_beacons} 座 · {options.fixed_beacons ? "固定覆盖" : data.beacon_adjustments?.length ? "已按产能调整覆盖" : "保持原覆盖"}</dd>
           {/if}
@@ -186,7 +194,7 @@
         </dl>
         <p>{data.verification_summary}</p>
         {#if verification.pipeline_extent_exceeded}<p class="warn">{verification.pipeline_extent_exceeded}</p>{/if}
-        {#each [verification.tile_collisions, verification.unpowered_entities, verification.invalid_wires,
+        {#each [verification.site_errors ?? [], verification.tile_collisions, verification.unpowered_entities, verification.invalid_wires,
           verification.invalid_inserters, verification.unpaired_undergrounds, verification.item_transport_errors,
           verification.fluid_transport_errors, verification.uncovered_beacons, verification.beacon_count_mismatches].flat() as warning}
           <p class="warn">{warning}</p>

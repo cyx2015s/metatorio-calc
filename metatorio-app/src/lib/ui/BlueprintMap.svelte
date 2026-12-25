@@ -1,7 +1,7 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte";
   import type { BlueprintExportResult } from "$lib/runtime/types";
-  import { beaconFocus, drawFactory, percent, receiverCenter, receiverFocus, tileAt, type BeaconFocus, type MapFocus, type Viewport } from "./blueprint-map";
+  import { beaconFocus, constructionFields, drawFactory, percent, receiverCenter, receiverFocus, tileAt, type BeaconFocus, type MapFocus, type Viewport } from "./blueprint-map";
 
   let { data, focused = $bindable(null) }: {
     data: BlueprintExportResult;
@@ -14,6 +14,8 @@
   let camera = $state<{ x: number; y: number; scale: number } | null>(null);
   let drag: { id: number; x: number; y: number; view: Viewport } | null = null;
   let hover = $state("");
+  let showConstruction = $state(false);
+  const fields = $derived(showConstruction ? constructionFields(data) : []);
   let coverage = $state.raw<BeaconFocus | null>(null);
   let hoveredTile: number[] | null = null;
   function leave() {
@@ -25,7 +27,18 @@
   const port = $derived(focused && "flow" in focused ? focused : null);
   const center = $derived(receiverCenter(receiver));
   const pinned = $derived(center ? receiverFocus(data.glyphs, center) : null);
-  const bounds = $derived(data.production_bounds);
+  const bounds = $derived.by(() => {
+    const box = data.production_bounds;
+    if (!fields.length) return box;
+    let { min_x, min_y, max_x, max_y } = box;
+    for (const r of fields) {
+      min_x = Math.min(min_x, r.x);
+      min_y = Math.min(min_y, r.y);
+      max_x = Math.max(max_x, r.x + r.w - 1);
+      max_y = Math.max(max_y, r.y + r.h - 1);
+    }
+    return { min_x, min_y, max_x, max_y, width: max_x - min_x + 1, height: max_y - min_y + 1 };
+  });
   const fit = $derived(Math.max(0.001, Math.min(
     (width - 48) / bounds.width, (height - 48) / bounds.height,
   )));
@@ -44,7 +57,7 @@
     leave();
   });
   $effect(() => {
-    if (width && height) drawFactory(canvas, data, view, port, coverage ?? pinned);
+    if (width && height) drawFactory(canvas, data, view, port, coverage ?? pinned, fields);
   });
 
   function move(x: number, y: number, scale: number) {
@@ -104,6 +117,9 @@
       const recipe = g.recipe ? " · " + runtime.localizedName("recipe", g.recipe) : "";
       const quality = g.quality ? " · " + runtime.localizedName("quality", g.quality) : "";
       hover = name + quality + recipe + "　" + g.width + " × " + g.height;
+      if (g.kind === "roboport" && data.effective_options.roboport) {
+        hover += " · 建筑半径 " + data.effective_options.roboport.construction_radius + " 格";
+      }
       if (coverage) {
         const count = coverage.targets.length;
         hover += g.kind === "beacon" ? " · 覆盖 " + count + " 台机器" : " · 受到 " + count + " 座信标影响";
@@ -151,6 +167,7 @@
         覆盖 {receiver.coverage} 座 · 相对产能 {percent(receiver.relative_capacity)} · 计划负载 {percent(receiver.utilization)}
       {:else}
         <span style="color:#56ccbc">■ 机器</span>
+        {#if data.total_roboports}<span style="color:#9bec87">■ 机器人指令平台 × {data.total_roboports}</span>{/if}
         {#if data.total_beacons}<span style="color:#c997ef">■ 信标 · 悬停查看覆盖</span>{/if}
         <span style="color:#fa8a78">■ 机械臂</span>
         <span style="color:#dbde79">■ 电杆</span>
@@ -160,6 +177,10 @@
       {/if}
     </div>
     <div class="tools">
+      {#if data.total_roboports}
+        <button type="button" aria-pressed={showConstruction}
+          onclick={() => { showConstruction = !showConstruction; reset(); }}>建筑范围</button>
+      {/if}
       <button type="button" aria-label="缩小布局" onclick={() => zoom(1/1.45)}>−</button>
       <button type="button" aria-label="放大布局" onclick={() => zoom(1.45)}>＋</button>
       <button type="button" onclick={reset}>全景</button>
@@ -177,6 +198,7 @@
   .tools { border: 1px solid #416172; border-radius: 6px; display: flex; flex-shrink: 0; }
   .tools button { border: 0; border-radius: 4px; background: none; cursor: pointer; padding: 5px 9px; color: inherit; font-size: 12px; }
   .tools button:hover { background: #244253; }
+  .tools button[aria-pressed="true"] { color: #b4f7a6; background: #234837; }
   .hint { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; line-height: 1.5; }
   .hint span { margin-right: 8px; }
   @container (max-width: 520px) {

@@ -169,6 +169,22 @@ pub(super) fn scenarios() -> Vec<ScenarioConfig<'static>> {
         c.pole_override = Some("substation");
         cases.push(c);
     }
+    // A manually assembled plan can buy burner watts implicitly while
+    // also importing the same fuel as an ordinary recipe ingredient.
+    for (slug, implicit) in [("x14_shared_coal", true), ("x15_burn_coal", false)] {
+        let mut c = ScenarioConfig::default_nauvis(slug, "Shared fuel and ingredient");
+        c.fixed_recipes = vec![
+            ("iron-plate", "stone-furnace"),
+            ("copper-plate", "stone-furnace"),
+            ("grenade", "assembling-machine-1"),
+        ];
+        c.implicit_sources = implicit;
+        c.fuel = (!implicit).then_some("coal");
+        c.external_items = vec!["iron-ore", "copper-ore", "coal"];
+        c.targets = vec![("grenade", 0.25), ("copper-plate", 1.25)];
+        c.belt_tier = BeltTier::Yellow;
+        cases.push(c);
+    }
     cases
 }
 

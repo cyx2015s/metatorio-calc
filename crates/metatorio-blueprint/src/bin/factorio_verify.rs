@@ -47,6 +47,7 @@ struct ScenarioConfig<'a> {
     /// Optional planner mode for runtime surfaces without a PlanetPrototype.
     /// The game test surface is selected independently of the LP fixture.
     plan_without_planet: bool,
+    implicit_sources: bool,
     strict_sink: bool,
     targets: Vec<(&'a str, f64)>,
     external_items: Vec<&'a str>,
@@ -80,6 +81,7 @@ impl<'a> ScenarioConfig<'a> {
             name,
             planet: "nauvis",
             plan_without_planet: false,
+            implicit_sources: false,
             strict_sink: false,
             targets: Vec::new(),
             external_items: Vec::new(),
@@ -1210,7 +1212,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
             surface: cfg.probe.and_then(matrix::Case::surface).map(str::to_owned),
             ..FactorySettings::default()
         },
-        strict_source: true,
+        strict_source: !cfg.implicit_sources,
         strict_sink: cfg.strict_sink,
         budgets: Vec::new(),
         targets,
@@ -1399,6 +1401,8 @@ struct PerishablePeak {
 struct FactorioCaseResult {
     slug: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    construction: Option<ConstructionReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     enabled_recipe: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prefill: Option<prefill::Report>,
@@ -1539,6 +1543,14 @@ struct ArmFlow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConstructionReading {
+    stations: usize,
+    checked: usize,
+    uncovered: usize,
+    networks: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct MachineSample {
     machine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1557,6 +1569,10 @@ struct MachineSample {
     recovery_loop_index: Option<usize>,
     #[serde(default)]
     first_craft_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_fuel_tick: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_fuel: Option<String>,
     #[serde(default)]
     start_products: u64,
     observed: u64,
@@ -1825,6 +1841,10 @@ struct SuiteOptions {
     #[serde(default)]
     search: metatorio_blueprint::SearchLimits,
     #[serde(default)]
+    input_side: metatorio_blueprint::InputSide,
+    #[serde(default)]
+    roboport: Option<String>,
+    #[serde(default)]
     free_output: bool,
     #[serde(default)]
     high_throughput: bool,
@@ -1910,6 +1930,7 @@ fn verification_issues(result: &metatorio_blueprint::VerificationReport) -> Vec<
     if !result.tile_collisions.is_empty() {
         static_errs.push(format!("collisions={}", result.tile_collisions.len()));
     }
+    static_errs.extend(result.site_errors.iter().cloned());
     if !result.unpowered_entities.is_empty() {
         static_errs.push(format!("unpowered={}", result.unpowered_entities.len()));
     }
@@ -1976,6 +1997,7 @@ fn suite_errors(metrics: &[ScenarioMetrics], skip_factorio: bool) -> Vec<String>
 
 struct PreparedCase {
     slug: String,
+    construction: Option<(String, usize, Vec<(i32, i32, i32, i32)>)>,
     ignore_productivity: bool,
     planet: String,
     lab_properties: Option<std::collections::BTreeMap<String, f64>>,
@@ -2163,6 +2185,15 @@ fn write_factorio_mod(
             "      expected_entities = {},\n",
             c.expected_entities
         ));
+        if let Some((name, _, rects)) = &c.construction {
+            data_lua.push_str(&format!(
+                "      construction = {{ name = {name:?}, rects = {{\n"
+            ));
+            for (x, y, w, h) in rects {
+                data_lua.push_str(&format!("{{{x},{y},{w},{h}}},"));
+            }
+            data_lua.push_str("}},\n");
+        }
         if !c.underground_terminals.is_empty() {
             data_lua.push_str("      underground_terminals = {");
             for (x, y, d) in &c.underground_terminals {
@@ -2762,9 +2793,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         .as_ref()
         .map(|mods| environment::Environment::new(&factorio_exe, &out_dir, Some(mods)))
         .transpose()?;
-    let path = match &env {
-        Some(env) => env.dump()?,
-        None => dump.unwrap_or_else(|| DEFAULT_DUMP.into()),
+    let path = match (dump, &env) {
+        (Some(path), _) => path,
+        (None, Some(env)) => env.dump()?,
+        (None, None) => DEFAULT_DUMP.into(),
     };
     println!("Loading Factorio 2.1 PrototypeStore + FluidPortRegistry...");
     let raw = std::fs::read_to_string(path)?;
@@ -2780,6 +2812,18 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
     let store = PrototypeStore::load(&dump)?;
     let fluid_ports = FluidPortRegistry::from_raw_dump(&dump);
     let catalog = LogisticsCatalog::from_store(&store, &fluid_ports, None);
+    let roboport = suite_options
+        .roboport
+        .as_deref()
+        .map(|name| {
+            catalog
+                .roboports
+                .iter()
+                .find(|r| name == "auto" || r.name == name)
+                .cloned()
+                .ok_or_else(|| format!("no available construction roboport: {name}"))
+        })
+        .transpose()?;
 
     let mut fixed_cases = Vec::new();
     let overrides;
@@ -2868,6 +2912,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             .clone()
             .unwrap_or_else(|| layout_options(cfg, &catalog));
         options.search = suite_options.search.clone();
+        options.input_side = suite_options.input_side;
+        options.roboport = roboport.clone();
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
         let build_res = build_factory_blueprint(
@@ -3063,6 +3109,16 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                         }
                     }
                     prepared.push(PreparedCase {
+                        construction: options.roboport.as_ref().map(|r| {
+                            (
+                                r.name.clone(),
+                                generated.layout_report.total_roboports,
+                                generated
+                                    .production_entities(&options)
+                                    .map(|(_, rect)| rect)
+                                    .collect(),
+                            )
+                        }),
                         ignore_productivity: project.settings.ignore_productivity,
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
@@ -3254,6 +3310,17 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                             .push("physical setup differs from blueprint".into());
                     }
                     if !timed_out {
+                        if let Some((_, n, rects)) = &case.construction {
+                            let tiles = rects.iter().map(|r| (r.2 * r.3) as usize).sum::<usize>();
+                            if !res.construction.as_ref().is_some_and(|v| {
+                                v.stations == *n
+                                    && v.networks == 1
+                                    && v.checked == tiles
+                                    && v.uncovered == 0
+                            }) {
+                                res.failure_reasons.push(format!("construction check failed, expected {n} connected stations covering {tiles} tiles, got {:?}",res.construction));
+                            }
+                        }
                         receivers::check(
                             &case.receivers,
                             &res.receiver_checks,

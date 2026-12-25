@@ -370,7 +370,7 @@ fn loads(
                 .fluid_ports
                 .iter()
                 .find(|l| l.resource == fluid && !l.output)
-                .map(|l| l.tile())
+                .map(|l| report.fluid_anchor(l))
                 .ok_or("调速入口未接入厂界")?;
             let (index, e) = entities
                 .iter()

@@ -13,16 +13,19 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
     Use for mods that explicitly support lab environments, such as SE.
     The platform tile and the dimensions of each factory are unchanged.
   [--high-throughput] [--skip-factorio] [--skip-cold-start] [--rate-scale FACTOR] [--input-scale FACTOR]
-  [--matrix FILE [--mod-directory DIR | --dump FILE --skip-factorio]]
+  [--matrix FILE [--mod-directory DIR] [--dump FILE]]
     Compare machines on shared recipes or auto-plan the listed demands.
     Defaults to bundled prototypes and an isolated vanilla + Space Age game.
     Use --skip-factorio for offline checks, optionally with a custom --dump.
-    Use --mod-directory to copy enabled mods and settings, export prototypes
-    and run the modded game. See docs/blueprint-verification.md.
+    Use --mod-directory for an isolated live modded game. Add --dump to
+    reuse a matching context instead of exporting prototypes before the run.
+    See docs/blueprint-verification.md.
   [--renewal] Whole factories with fuel, spoilage and material feedback.
   [--recovery] Isolated recycling, coproduct and feedback experiments.
   [--placement-trials N] Number of placement trials. Zero runs structured packers alone.
   [--fixed-beacons] Require exactly the receiver counts chosen by the planner.
+  [--input-side any|same|north|east|south|west] Group all item and fluid intakes.
+  [--roboport auto|NAME] Require a powered, connected construction network.
   [--layout-seed N] Vary individual-machine placement without changing the map seed.
   [--max-width N] [--max-height N] [--max-extra-machines N] Hard bounds for the clean installation.
 By default, hold production until both sides of every external input belt are
@@ -68,6 +71,8 @@ impl Default for SuiteOptions {
             skip_factorio: false,
             skip_cold_start: false,
             search: Default::default(),
+            input_side: Default::default(),
+            roboport: None,
             free_output: false,
             high_throughput: false,
             recovery: false,
@@ -134,6 +139,12 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--skip-factorio" => options.skip_factorio = true,
             "--placement-trials" => options.search.placement_trials = value(&mut args, &arg)?,
             "--fixed-beacons" => options.search.fixed_beacons = true,
+            "--input-side" => {
+                let side = value(&mut args, &arg)?;
+                options.input_side = serde_json::from_value(serde_json::Value::String(side))
+                    .map_err(|_| "expected --input-side any|same|north|east|south|west")?;
+            }
+            "--roboport" => options.roboport = Some(value(&mut args, &arg)?),
             "--layout-seed" => options.search.seed = value(&mut args, &arg)?,
             "--max-width" => options.search.max_width = Some(value(&mut args, &arg)?),
             "--max-height" => options.search.max_height = Some(value(&mut args, &arg)?),
@@ -173,10 +184,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
         );
     }
     if cmd.matrix.is_some() {
-        if cmd.dump.is_some() && cmd.mod_directory.is_some() {
-            return Err("choose at most one of --dump or --mod-directory".into());
-        }
-        if (cmd.dump.is_some() && !options.skip_factorio)
+        if (cmd.dump.is_some() && cmd.mod_directory.is_none() && !options.skip_factorio)
             || (cmd.mod_directory.is_some() && options.skip_factorio)
         {
             return Err("use --dump with --skip-factorio for offline replay, --mod-directory for live verification".into());
@@ -286,11 +294,12 @@ mod tests {
             "--placement-trials -1",
             "--max-height 0",
             "--max-width 0",
+            "--input-side upwards",
+            "--roboport",
             "--matrix",
             "--mod-directory mods",
             "--matrix m --dump d",
             "--matrix m --mod-directory mods --skip-factorio",
-            "--matrix m --mod-directory mods --dump d",
             "--matrix m --high-throughput --dump d --skip-factorio",
             "--recovery --high-throughput",
             "--recovery --matrix m",
@@ -365,6 +374,7 @@ mod tests {
             "--matrix cases.json --skip-factorio",
             "--matrix cases.json --dump prototypes.json --skip-factorio",
             "--matrix cases.json --mod-directory mods",
+            "--matrix cases.json --mod-directory mods --dump context.json",
         ] {
             assert!(cli(args).unwrap().is_some(), "{args}");
         }
