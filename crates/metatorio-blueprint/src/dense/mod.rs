@@ -455,6 +455,21 @@ pub fn build_with_budget(
         clean.search.max_width = longest;
         clean.search.max_height = longest;
     }
+    // The floor router can already have satisfied a subset of the
+    // requested boxes. Other products still terminate at a port until
+    // the site stage, so validate precisely the installed sinks here.
+    let with_storage = |c: &Candidate| {
+        (!c.layout.output_chests.is_empty()).then(|| LayoutOptions {
+            boxed_outputs: c
+                .layout
+                .output_chests
+                .iter()
+                .filter(|d| options.boxed_outputs.contains(&d.resource))
+                .map(|d| d.resource.clone())
+                .collect(),
+            ..clean.clone()
+        })
+    };
     let parts = Parts {
         options: &clean,
         ports,
@@ -499,7 +514,12 @@ pub fn build_with_budget(
         let routed_area = std::cell::Cell::new(MAX_AREA);
         let mut tighter: Option<(Candidate, crate::VerificationReport)> = None;
         let mut compact = |candidate: &Candidate| {
-            if let Some((q, v)) = slide::compact(candidate, &clean, store, ports) {
+            if let Some((q, v)) = slide::compact(
+                candidate,
+                with_storage(candidate).as_ref().unwrap_or(&clean),
+                store,
+                ports,
+            ) {
                 let (w, h) = q.layout.dimensions();
                 if miss_by(w, h) == (0, 0)
                     && tighter.as_ref().is_none_or(|(other, _)| {
@@ -560,7 +580,9 @@ pub fn build_with_budget(
             {
                 return;
             }
-            if !crate::boundary::measure(&c.plan, &c.layout, &clean).is_minimal() {
+            let installed = with_storage(&c);
+            let staging = installed.as_ref().unwrap_or(&clean);
+            if !crate::boundary::measure(&c.plan, &c.layout, staging).is_minimal() {
                 reason = "进出带未满足最少接口要求".into();
                 return;
             }
@@ -582,7 +604,8 @@ pub fn build_with_budget(
             clean.set_entity_qualities(&mut c.blueprint.entities, |name| {
                 ports.inserter_reach(name).is_some()
             });
-            let v = verify_generated(&c.blueprint, &clean, &c.plan, &c.layout, store, ports);
+            let v = verify_generated(&c.blueprint, staging, &c.plan, &c.layout, store, ports);
+
             if !v.passed {
                 reason = format!("紧凑布局未通过校验 {v:?}");
                 return;
@@ -695,13 +718,14 @@ pub fn build_with_budget(
         if structured
             || (placement_trials > 0
                 && demand.is_some_and(|d| {
-                    d.nodes.len() >= 2
+                    (d.nodes.len() >= 2 || !options.boxed_outputs.is_empty())
                         && !feedback
                         && d.nodes.iter().map(|n| n.machine_count).sum::<usize>()
                             <= MAX_FLOOR_MACHINES
                 }))
         {
             let search = chain::Search {
+                site: options,
                 bound: &bound,
                 routed_area: &routed_area,
                 placement_trials: if allow_guides { placement_trials } else { 0 },

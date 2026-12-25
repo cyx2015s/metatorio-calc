@@ -122,6 +122,7 @@ pub(super) struct Board<'a> {
     pub(super) served: BTreeSet<(usize, usize)>,
     tunnel: Vec<u8>,
     pub arms: Vec<Arm<'a>>,
+    pub(super) deliveries: Vec<(storage::Delivery<'a>, Point)>,
     pub(super) collectors: Vec<std::ops::Range<usize>>,
     belts: Vec<ends::Belt>,
     ends: Vec<ends::End>,
@@ -200,6 +201,7 @@ impl<'a> Board<'a> {
             served: BTreeSet::new(),
             tunnel: vec![0; shape.area() as usize],
             arms: vec![],
+            deliveries: vec![],
             collectors: vec![],
             belts: vec![],
             ends: vec![],
@@ -912,6 +914,22 @@ impl<'a> Board<'a> {
                 a.grid.entities[*id as usize - 1].direction =
                     Some(dir.ok_or("缺少直落口")?.as_u8());
             }
+        }
+        for (d, Point(x, y)) in self.deliveries {
+            let name = problem
+                .parts
+                .ports
+                .output_container()
+                .ok_or("没有可用的成品箱")?;
+            let entity = a
+                .grid
+                .place_rect(name, x, y, 1, 1, None, |_| {})
+                .map_err(|e| e.to_string())?;
+            a.report.output_chests.push(crate::OutputChest {
+                resource: d.key.to_owned(),
+                rate: d.rate,
+                entity,
+            });
         }
         for arm in self.arms {
             a.grid

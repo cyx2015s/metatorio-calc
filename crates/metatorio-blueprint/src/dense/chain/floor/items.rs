@@ -85,6 +85,31 @@ fn direct<'a>(board: &mut Board<'a>, net: &Net<'a>) -> bool {
     true
 }
 
+// Keep local handoffs from a single producer even when another customer
+// needs a belt. Only the residual drops and pickups enter the path search.
+// No shared pin, split lane, diversion, or partial recipe can be debited.
+fn local_drops<'a>(board: &mut Board<'a>, net: &Net<'a>) -> Option<Net<'a>> {
+    let [a] = net.sources.as_slice() else {
+        return None;
+    };
+    if net.sinks.len() < 2
+        || !net.handoffs()
+        || net.paired_with.is_some()
+        || net.pins().any(|p| p.shared)
+        || board.problem.units[a.machine].item_outputs.len() != 1
+        || (net.sinks.iter().map(|b| b.rate).sum::<f64>() - a.rate).abs() > EPS
+    {
+        return None;
+    }
+    let mut rest = net.clone();
+    rest.sinks.retain(|&b| !handoff(board, net, *a, b));
+    if rest.sinks.len() == net.sinks.len() {
+        return None;
+    }
+    rest.sources[0].rate = rest.sinks.iter().map(|b| b.rate).sum();
+    Some(rest)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Need {
     pub pin: Pin,
@@ -179,8 +204,7 @@ impl<'a> Board<'a> {
         }
     }
 
-    fn path(&mut self, i: usize) -> Option<()> {
-        let net = &self.problem.nets[i];
+    fn path(&mut self, i: usize, net: &Net<'a>) -> Option<()> {
         let f = self.shape;
         let mut todo = Vec::new();
         for (out, pins) in [(true, &net.sources), (false, &net.sinks)] {
@@ -556,6 +580,7 @@ pub(super) fn connect<'a>(
         feed.header(&mut board, rng).ok_or(problem.nets.len())?;
     }
     let mut pending = vec![];
+    let mut residual = BTreeMap::new();
     if let Some(stream) = &problem.stream {
         stream.connect(&mut board, rng).ok_or(problem.nets.len())?;
     }
@@ -569,8 +594,23 @@ pub(super) fn connect<'a>(
                 pending.push(i);
             }
         } else if (!net.sources.is_empty() || !net.sinks.is_empty()) && !direct(&mut board, net) {
+            if !problem.deliveries.is_empty()
+                && matches!(pass, Pass::Shuffle | Pass::Contacts)
+                && let Some(rest) = local_drops(&mut board, net)
+            {
+                if rest.sinks.is_empty() {
+                    continue;
+                }
+                residual.insert(i, rest);
+            }
             pending.push(i);
         }
+    }
+    // Place constrained storage contacts before belts on one pass, or
+    // tuck them into remaining spaces after routing on another.
+    let early = matches!(pass, Pass::Crowded | Pass::PerimeterRuns);
+    if early {
+        storage::place(&mut board).ok_or(problem.nets.len())?;
     }
     if pass.bundles() && problem.stream.is_none() {
         board.reserve_runs(&pending, &mut *rng, matches!(pass, Pass::Aligned));
@@ -589,9 +629,15 @@ pub(super) fn connect<'a>(
         })
     });
     for i in pending {
-        if board.path(i).is_none() {
+        if board
+            .path(i, residual.get(&i).unwrap_or(&problem.nets[i]))
+            .is_none()
+        {
             return Err(i);
         }
+    }
+    if !early {
+        storage::place(&mut board).ok_or(problem.nets.len())?;
     }
     Ok(board)
 }

@@ -587,7 +587,7 @@ pub(crate) fn verify_layout(
                 if products.contains(&bp.entities[tile_map[&drop]].entity_number) =>
             {
                 prototypes.and_then(crate::FluidPortRegistry::output_container) == Some(d)
-                    && is_belt_like(p)
+                    && (is_belt_like(p) || is_machine(p))
             }
             (Some(p), Some("steel-chest")) if generated.is_some() => {
                 let i = tile_map[&drop];

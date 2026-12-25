@@ -609,9 +609,12 @@ impl Alternatives {
     }
 }
 
-pub(super) fn enabled(opts: &LayoutOptions) -> bool {
+pub(super) fn needs_routing_or_coverage(opts: &LayoutOptions) -> bool {
     opts.input_side != InputSide::Any
         || opts.output_side != InputSide::Any
-        || !opts.boxed_outputs.is_empty()
         || opts.roboport.is_some()
+}
+
+pub(super) fn enabled(opts: &LayoutOptions) -> bool {
+    needs_routing_or_coverage(opts) || !opts.boxed_outputs.is_empty()
 }

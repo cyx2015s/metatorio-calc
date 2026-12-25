@@ -18,6 +18,7 @@ mod placement;
 mod route;
 mod rows;
 mod runs;
+mod storage;
 mod trim;
 
 const DIRS: [Direction; 4] = [North, East, South, West];
@@ -328,6 +329,43 @@ impl<'a> Net<'a> {
     fn pins(&self) -> impl Iterator<Item = Pin> + '_ {
         self.sources.iter().chain(&self.sinks).copied()
     }
+
+    /// Split a balanced many-to-many exchange at whole-machine cuts.
+    /// Joining and redistributing identical loads through a collector
+    /// would force even two facing machines to use belts.
+    fn paired_loads(&self, units: &[BranchSpec]) -> Option<Vec<Self>> {
+        if self.export > EPS
+            || self.supply > EPS
+            || self.spill
+            || self.isolated
+            || self.paired_with.is_some()
+            || !self.supplement.is_empty()
+            || self.sources.len() < 2
+            || self.sources.len() != self.sinks.len()
+            || self
+                .pins()
+                .any(|p| p.shared || units[p.machine].is_direct_drop)
+        {
+            return None;
+        }
+        let mut sources = self.sources.clone();
+        let mut sinks = self.sinks.clone();
+        sources.sort_by(|a, b| a.rate.total_cmp(&b.rate));
+        sinks.sort_by(|a, b| a.rate.total_cmp(&b.rate));
+        sources
+            .into_iter()
+            .zip(sinks)
+            .map(|(a, b)| {
+                (a.machine != b.machine && (a.rate - b.rate).abs() < EPS).then(|| Net {
+                    key: self.key,
+                    sources: vec![a],
+                    sinks: vec![b],
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
     fn handoffs(&self) -> bool {
         self.supply <= EPS
             && self.export <= EPS
@@ -371,6 +409,7 @@ struct Problem<'a> {
     base: &'a FactoryPlan,
     units: Vec<BranchSpec>,
     nets: Vec<Net<'a>>,
+    deliveries: Vec<storage::Delivery<'a>>,
     parts: &'a Parts<'a>,
     belt: BeltSpec,
     wet: bool,
@@ -496,6 +535,12 @@ impl<'a> Problem<'a> {
                 return None;
             }
         }
+        let metered = if parts.options.pace_recovery && parts.ports.pulse_counter {
+            crate::layout::quota::metered_exports(base)
+        } else {
+            BTreeSet::new()
+        };
+        let deliveries = storage::allocate(&mut nets, &units, base, parts, &metered);
         // Update the corresponding raw material pickups before slicing
         // the external belts. All other plants keep their original loads.
         let imports: BTreeSet<_> = nets
@@ -524,7 +569,14 @@ impl<'a> Problem<'a> {
             let lanes = crate::boundary::minimum(total, side);
             let spread =
                 !chute && !wet && net.spread_saturated(&units, &imports, lanes, total, side);
-            if !net.sources.is_empty() && (total + net.supply > side + EPS || spread) {
+            // Pair whole loads before splitting a busy channel. A cut
+            // through a machine would turn both its pins into shared pins.
+            if !deliveries.is_empty()
+                && net.pins().all(|p| p.rate <= side + EPS)
+                && let Some(links) = net.paired_loads(&units)
+            {
+                all.extend(links);
+            } else if !net.sources.is_empty() && (total + net.supply > side + EPS || spread) {
                 if chute {
                     return None;
                 }
@@ -563,11 +615,8 @@ impl<'a> Problem<'a> {
             wet,
             stream,
             blend: None,
-            metered: if parts.options.pace_recovery && parts.ports.pulse_counter {
-                crate::layout::quota::metered_exports(base)
-            } else {
-                BTreeSet::new()
-            },
+            metered,
+            deliveries,
         })
     }
 }
@@ -668,10 +717,13 @@ pub(super) fn search(
     curves: &[Option<crate::extract::capacity::Curve>],
     parts: &Parts<'_>,
     minimum: usize,
-    bound: &Cell<i64>,
-    trials: usize,
+    search: &Search<'_>,
     consider: &mut impl FnMut(Result<Candidate>),
 ) {
+    let bound = search.bound;
+    let request = search.site;
+    let boxed_outputs = &request.boxed_outputs;
+    let mut trials = search.placement_trials;
     if let Some(candidate) = paired::proposal(base, parts, minimum) {
         consider(candidate);
     }
@@ -692,9 +744,50 @@ pub(super) fn search(
     } else {
         base
     };
-    let Some(problem) = Problem::new(base, parts) else {
-        return;
-    };
+    // Try placing the actual destination during routing. The ordinary
+    // export is still a useful fallback if no machine has two free tiles.
+    if !boxed_outputs.is_empty() && parts.ports.output_container().is_some() {
+        let options = LayoutOptions {
+            boxed_outputs: boxed_outputs.clone(),
+            ..parts.options.clone()
+        };
+        let direct = Parts {
+            options: &options,
+            ..*parts
+        };
+        if let Some(local) = Problem::new(base, &direct)
+            && !local.deliveries.is_empty()
+        {
+            // Keep a quarter of the requested trials for belt-fed boxes.
+            let share = trials - trials / 4;
+            trials -= share;
+            // When no additional site work remains, a verified direct
+            // placement can reinvest unused fallback trials in compaction.
+            let reserve = (local.deliveries.len() == boxed_outputs.len()
+                && !super::super::site::needs_routing_or_coverage(request))
+            .then_some(&mut trials);
+            explore(local, curves, minimum, bound, share, reserve, consider);
+        }
+    }
+    if trials > 0
+        && let Some(problem) = Problem::new(base, parts)
+    {
+        explore(problem, curves, minimum, bound, trials, None, consider);
+    }
+}
+
+fn explore(
+    problem: Problem<'_>,
+    curves: &[Option<crate::extract::capacity::Curve>],
+    minimum: usize,
+    bound: &Cell<i64>,
+    trials: usize,
+    reserve: Option<&mut usize>,
+    consider: &mut impl FnMut(Result<Candidate>),
+) {
+    let initial = bound.get();
+    let base = problem.base;
+    let parts = problem.parts;
     let n = problem.units.len();
     let area: i64 = problem
         .units
@@ -899,12 +992,21 @@ pub(super) fn search(
     late.submit(consider);
     // Reuse only proposals that never reached the router, or were
     // left over when a sampler met its stopping criterion.
+    let spare = remaining + unused;
+    // Only an accepted candidate can lower the outer area bound.
+    // Absent one, keep the fallback budget intact.
+    let reserve = reserve.filter(|_| bound.get() < initial);
+    let budget = spare + reserve.as_deref().copied().unwrap_or_default();
+    let used = storage::restarts(&problem, minimum, bound, budget, consider);
+    if let Some(left) = reserve {
+        *left -= used.saturating_sub(spare);
+    }
     rows::explore(
         &problem,
         together.as_ref(),
         minimum,
         bound,
-        remaining + unused,
+        spare.saturating_sub(used),
         consider,
     );
 }
@@ -1131,6 +1233,85 @@ fn physical_channels_keep_the_top_bit_and_reject_an_extra_belt() {
     plan.external_items[0].1 = parts.speed + 0.1;
     plan.branches[0].item_inputs[0].1 = parts.speed + 0.1;
     assert!(Problem::new(&plan, &parts).is_none());
+}
+
+#[test]
+fn pair_whole_machine_loads_before_a_belt_cut_can_split_them() {
+    use crate::dense::demand::{
+        extract,
+        tests::{DATA, scenario},
+    };
+    let (store, ports) = &*DATA;
+    let (factory, solve) = scenario(
+        "assembling-machine-2",
+        &[
+            ("iron-gear-wheel", 6.),
+            ("transport-belt", 6.),
+            ("copper-cable", 0.1),
+        ],
+    );
+    let d = extract(&factory, &solve, store, ports, &Default::default()).unwrap();
+    let mut plan = Assembly::new("whole loads", &d).plan;
+    plan.branches = d
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| node.branch(i))
+        .collect();
+    let options = LayoutOptions {
+        boxed_outputs: BTreeSet::from(["copper-cable".into()]),
+        belt_tier: crate::BeltTier::Yellow,
+        ..Default::default()
+    };
+    let parts = Parts {
+        options: &options,
+        ports,
+        speed: options.effective_belt_spec().items_per_sec,
+    };
+    // Six whole exchanges of 1.5/s. A yellow half-belt carries only 7.5/s.
+    let p = Problem::new(&plan, &parts).unwrap();
+    assert_eq!(p.deliveries.len(), 1);
+    let links: Vec<_> = p
+        .nets
+        .iter()
+        .filter(|n| n.key == "iron-gear-wheel")
+        .collect();
+    assert_eq!(links.len(), 6);
+    assert!(links.iter().all(|n| n.handoffs()
+        && n.sources.len() == 1
+        && n.sinks.len() == 1
+        && n.pins().all(|a| !a.shared && (a.rate - 1.5).abs() < EPS)));
+    assert_eq!(
+        links
+            .iter()
+            .map(|n| n.sources[0].machine)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        6
+    );
+    assert_eq!(
+        links
+            .iter()
+            .map(|n| n.sinks[0].machine)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        6
+    );
+    // The same net total does not make seven producers interchangeable
+    // with six consumers. Leave duty splitting to the belt scheduler.
+    plan.branches
+        .iter_mut()
+        .find(|b| b.recipe == "iron-gear-wheel")
+        .unwrap()
+        .machine_count += 1;
+    let p = Problem::new(&plan, &parts).unwrap();
+    let pooled: Vec<_> = p
+        .nets
+        .iter()
+        .filter(|n| n.key == "iron-gear-wheel")
+        .collect();
+    assert_eq!(pooled.len(), 2);
+    assert!(pooled.iter().any(|n| n.sources.iter().any(|p| p.shared)));
 }
 
 #[test]

@@ -20,6 +20,8 @@
         }
       },
       {"id": "shopTwo", "targets": {"transport-belt": 0.5, "underground-belt": 0.3}},
+      {"id": "joint", "targets": {"inserter": 0.1, "electronic-circuit": 0.1, "iron-gear-wheel": 0.15}},
+      {"id": "hybrid", "targets": {"iron-gear-wheel": 3, "transport-belt": 0.1}},
       {"id": "gear", "targets": {"iron-gear-wheel": 0.35}},
       {"id": "gearHigh", "targets": {"iron-gear-wheel": 7.5}}
     ]

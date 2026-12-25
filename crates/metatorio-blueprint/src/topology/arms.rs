@@ -43,6 +43,7 @@ impl<'a> Access<'a> {
         ports: &FluidPortRegistry,
         options: &LayoutOptions,
         lanes: &super::transport_lanes::Lanes,
+        deliveries: &[crate::OutputChest],
     ) -> Vec<ArmRateGap> {
         let mut branches = BTreeMap::new();
         for ((id, output), row) in self.by_machine {
@@ -58,7 +59,8 @@ impl<'a> Access<'a> {
                 let entity = by_id[&id];
                 if ports.inserter_reach(&entity.name).is_some() {
                     hands.push(Hand {
-                        capacity: if items.len() == 1 && lanes.direct_hand(id, machines) {
+                        capacity: if items.len() == 1 && lanes.direct_hand(id, machines, deliveries)
+                        {
                             ports.direct_arm_rate(
                                 &entity.name,
                                 options.tech_bonuses,

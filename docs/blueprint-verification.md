@@ -58,7 +58,7 @@ $argsLayout = @('--matrix', $matrix, '--placement-trials', '0', '--skip-factorio
 
 ## 目标装箱和输出侧
 
-`--box-output ITEM` 指定一个普通品质目标装箱，也可写成 `ITEM@normal`。其他品质用 `--box-output ITEM@QUALITY`，每个物品与品质组合单独指定。只允许有正目标流量的物品，不能把中间产物或溢流口当作成品箱。校验会检查容器、机械臂的取放位置、运力和实际外接带数。计量带停转时机械臂仍可抓取格内物品，所以成品必须在计量点下游取走。
+`--box-output ITEM` 指定一个普通品质目标装箱，也可写成 `ITEM@normal`。其他品质用 `--box-output ITEM@QUALITY`，每个物品与品质组合单独指定。只允许有正目标流量的物品，不能把中间产物或溢流口当作成品箱。校验会检查容器、机械臂的取放位置、运力和实际外接带数。直接装箱时检查取料端是否接触对应生产机器，并核对需要计量的目标是否读回了这只卸货臂。经带装箱时，取料格必须位于计量带下游，避免机械臂从停转的计量带抓取物品。两种方式可以出现在同一张蓝图中。
 
 `--output-side any|same|north|east|south|west` 约束外接成品带和溢流带，不限制流体出口或成品箱。输入和输出分别选边，两个 `same` 各自自动选择一条边。如果要求进出都在西侧，要显式指定 `--input-side west --output-side west`。
 
@@ -71,16 +71,28 @@ $bins = @('--box-output', 'fast-inserter', '--box-output', 'splitter', '--box-ou
 & $verify @shop --out-dir target/shop-belts
 & $verify @shop @bins --input-side west --output-side east --roboport auto --out-dir target/shop-mixed
 & $verify @shop @bins --box-output transport-belt --box-output long-handed-inserter --out-dir target/shop-boxes
+& $verify --matrix $matrix --filter =joint --box-output inserter --box-output electronic-circuit --box-output iron-gear-wheel --diagnose --warmup-ticks 18000 --window-ticks 10800 --sustain-ticks 18000 --out-dir target/shop-joint
+& $verify --matrix $matrix --filter =hybrid --box-output transport-belt --box-output iron-gear-wheel --diagnose --warmup-ticks 18000 --window-ticks 10800 --sustain-ticks 18000 --out-dir target/shop-hybrid
 & $verify --matrix $matrix --filter =gearHigh --box-output iron-gear-wheel --diagnose --warmup-ticks 7200 --window-ticks 7200 --sustain-ticks 10800 --out-dir target/gear-boxes
 ```
 
-Factorio 2.1.28 中，`shop` 三种布局均有 11 台组装机，其中一台制造齿轮。两条原料带预填后预热 10 分钟，连续统计 5、5、10 分钟。实机脚本按实际坐标核对各成品箱的物品及品质，每 15 tick 取走成品，窗口边界再结算一次。厂内中转箱不参与取货。这个测试假设持续取货，不能证明放任成品堆满时仍能供给其他工序。
+Factorio 2.1.28 中，`shop` 三种布局均有 11 台组装机，其中一台制造齿轮。两条原料带预填后预热 10 分钟，连续统计 5、5、10 分钟。实机脚本按实际坐标核对成品箱内的物品和品质，每 15 tick 取走成品，窗口边界再结算一次。厂内中转箱不参与取货。
 
-| 交付方式 | 生产区 | 外接出料带 | 成品箱 | 三个窗口中各目标的达成率 |
-| --- | ---: | ---: | ---: | ---: |
-| 全接带 | 30×10 | 5 | 0 | 100% |
-| 三种装箱，西进东出，布置一座平台 | 12×35 | 2 | 3 | 100% |
-| 全装箱 | 31×12 | 0 | 5 | 100% |
+| 交付方式 | 旧版生产区 | 当前生产区 | 外接出料带 | 直接装箱 | 三个窗口中各目标的达成率 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 全接带 | 30×10 | 30×10 | 5 | 0 | 100% |
+| 三种装箱，西进东出，布置一座平台 | 12×35 | 18×17 | 2 | 3 | 100% |
+| 全装箱 | 31×12 | 18×15 | 0 | 5 | 100% |
+
+旧版对照取自 `2c5e1c4e` 的带末端装箱实现。五箱方案从 372 格降到 270 格，实体数从 147 个降到 131 个。五只装箱机械臂都直接从机器取料。基础传送带机每分钟生产 55 条，分流器和地下带消耗 45 条。两个内部用户各有一只直插臂，只计量送往成品箱的 10 条。
+
+将 `shop` 的五种目标分别设为接带或装箱，保持其他设置一致，逐一比较全部 32 种组合。31 种含箱组合的面积都小于旧版，降幅中位数为 19.35%。与 300 格的全接带方案相比，29 种更小，2 种持平。32 张蓝图在各自独立的测试地表上均通过实机验收。五种成品、三个窗口共 480 项实收记录，其中 476 项与目标一致。80 个直接装箱点的 240 项全部与目标一致，偏离目标的 4 项均为带输出，达成率分别为 99%、102%、104% 和 106%。
+
+**间歇取货实验**使用同一张五箱蓝图。额外的隔离脚本分别跑五个副本，在第一窗口末填满其中一种成品的箱子，第二窗口持续 5 分钟不取该产品，随后清空测试库存，继续收货 10 分钟。每个副本的 1,200 次库存检查中，指定的箱子均无空位。被阻塞产品的零交货符合实验设置，常规全目标验收会将其标为欠产。其余 4 种 × 5 组交付量均等于目标。基础传送带满箱时仍交付 25 个分流器和 50 条地下带。恢复取货后，原来受阻的每种产品都比 10 分钟目标多交付 1 件。这个实验单独运行，不包含在上面的常规命令中。
+
+`joint` 的四台组装机将电路板、铁齿轮和电力机械臂直接装箱，前两种产品也供厂内使用。`hybrid` 每秒交付 3 个铁齿轮和 0.1 条基础传送带，四台齿轮机合流后分装两箱，传送带机单独直装。这两组预热 5 分钟，3、3、5 分钟三个窗口的各目标达成率均为 100%。
+
+[太空探索自动规划矩阵](blueprint-se-auto-matrix.json)的 `ap15_outpost` 使用 `--box-output radar --box-output small-electric-pole`。五个铜缆供给点与五个消费点在按带宽切分前按速率逐一匹配，四对为每秒 3 个，一对为每秒 0.5 个。太空探索 0.7.64 中，12 台机器占地从 22×18 降到 18×15。测试地格预热 6 分钟后，4、4、6 分钟三个窗口中雷达和小型电线杆均达到 100%。
 
 `gearHigh` 每秒生产 7.5 个铁齿轮，分到四个箱子。预热 2 分钟，后续 2、2、3 分钟分别达到目标的 99.89%、100% 和 100%。[太空探索原矿矩阵](blueprint-se-ore-matrix.json)的 `so03_`、`so04_` 使用西进东出、自动平台和 `--box-output copper-plate`，24 台与 44 台石炉分别使用两个和三个铜板箱。太空探索 0.7.64 实测预热 6 分钟，后续 2、2、1.5 分钟中各产物达成率为 96.67% 至 103.33%。
 

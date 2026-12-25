@@ -10,7 +10,13 @@ pub(super) fn variants(
     opts: &LayoutOptions,
     ports: &FluidPortRegistry,
 ) -> Vec<Candidate> {
-    if opts.boxed_outputs.is_empty() {
+    if opts.boxed_outputs.is_empty()
+        || !c
+            .layout
+            .item_ports
+            .iter()
+            .any(|p| p.output && p.rate > 0. && opts.boxed_outputs.contains(&p.resource))
+    {
         return vec![c];
     }
     let mut results = vec![];

@@ -73,6 +73,52 @@ pub(super) fn select<'a>(
     reach: impl Fn(&str) -> Option<i32>,
 ) -> BTreeMap<&'a str, u32> {
     let mut hands = BTreeMap::new();
+    // Meter only the hand that drops into the delivery box. A producer
+    // may also send the same material to another machine or a local belt.
+    // Reconstruct the contact from the endpoints, never from a gate ID.
+    for d in &layout.output_chests {
+        let Some((&key, _)) = q.rates.get_key_value(d.resource.as_str()) else {
+            continue;
+        };
+        if q.diversions.contains(key)
+            || q.supplies.contains(key)
+            || layout
+                .output_chests
+                .iter()
+                .filter(|other| other.resource == key)
+                .count()
+                != 1
+        {
+            continue;
+        }
+        let Some(bin) = entities.iter().find(|e| e.entity_number == d.entity) else {
+            continue;
+        };
+        let mut arms = entities.iter().filter_map(|e| {
+            let r = f64::from(reach(&e.name)?);
+            let (dx, dy) = Direction::from_u8(e.direction.unwrap_or_default())?.delta();
+            let (x, y) = (e.position.x, e.position.y);
+            let (u, v) = (r * f64::from(dx), r * f64::from(dy));
+            if (x - u, y - v) != (bin.position.x, bin.position.y) {
+                return None;
+            }
+            plan.branches
+                .iter()
+                .zip(&layout.branch_layouts)
+                .any(|(b, row)| {
+                    !b.is_direct_drop
+                        && b.item_outputs.len() == 1
+                        && b.item_outputs[0].0 == key
+                        && row.contains_machine(x + u, y + v)
+                })
+                .then_some(e.entity_number)
+        });
+        if let Some(id) = arms.next()
+            && arms.next().is_none()
+        {
+            hands.insert(key, id);
+        }
+    }
     if !plan.branches.iter().any(|b| b.item_outputs.len() > 1) {
         return hands;
     }
@@ -135,7 +181,8 @@ pub(super) fn select<'a>(
     };
     for (&key, &rate) in &q.rates {
         let intake = q.supplies.contains(key);
-        if q.diversions.contains(key)
+        if hands.contains_key(key)
+            || q.diversions.contains(key)
             || if intake {
                 makes(key)
             } else {

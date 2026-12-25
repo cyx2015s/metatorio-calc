@@ -221,6 +221,40 @@ fn belt_outputs_and_all_intakes_choose_edges_independently() {
     }
 }
 
+fn delivery_hand<'a>(
+    bp: &'a metatorio_blueprint::GeneratedBlueprint,
+    opts: &LayoutOptions,
+    d: &metatorio_blueprint::OutputChest,
+) -> (&'a metatorio_blueprint::schema::BlueprintEntity, f64, f64) {
+    use metatorio_blueprint::schema::Direction;
+    let entities = &bp.blueprint.entities;
+    let bin = entities
+        .iter()
+        .find(|e| e.entity_number == d.entity)
+        .unwrap();
+    let mut unloaders = entities.iter().filter(|e| {
+        let reach = if e.name == opts.inserter_name {
+            1
+        } else if e.name == opts.long_inserter_name {
+            2
+        } else {
+            return false;
+        };
+        let (x, y) = Direction::from_u8(e.direction.unwrap_or_default())
+            .unwrap()
+            .delta();
+        bin.position.x == e.position.x - f64::from(x * reach)
+            && bin.position.y == e.position.y - f64::from(y * reach)
+    });
+    let arm = unloaders.next().expect("missing delivery hand");
+    assert!(unloaders.next().is_none());
+    (
+        arm,
+        2. * arm.position.x - bin.position.x,
+        2. * arm.position.y - bin.position.y,
+    )
+}
+
 #[test]
 fn shop_chests_consume_only_their_own_metered_outputs() {
     use metatorio_blueprint::{InputSide, schema::Direction, verify_generated};
@@ -275,27 +309,23 @@ fn shop_chests_consume_only_their_own_metered_outputs() {
             let bin = physical(d.entity);
             assert_eq!(bin.name, ports.output_container().unwrap());
             let gate = physical(q.gates[&d.resource]);
-            let hand = bp
-                .blueprint
-                .entities
-                .iter()
-                .find(|e| {
-                    if e.name != options.inserter_name {
-                        return false;
-                    }
-                    let (x, y) = Direction::from_u8(e.direction.unwrap_or_default())
-                        .unwrap()
-                        .delta();
-                    bin.position.x == e.position.x - f64::from(x)
-                        && bin.position.y == e.position.y - f64::from(y)
-                })
-                .unwrap();
-            // A disabled circuit reader still allows pickup. Enforce at
-            // least one real belt contact *after* the gate in every turn.
-            assert!(
-                bin.position.x + gate.position.x != 2. * hand.position.x
-                    || bin.position.y + gate.position.y != 2. * hand.position.y
-            );
+            let (hand, x, y) = delivery_hand(&bp, &options, d);
+            if gate.entity_number == hand.entity_number {
+                // Direct delivery counts only this arm. The same assembler
+                // may have a second hand feeding another recipe.
+                let mut unmetered = bp.blueprint.clone();
+                unmetered
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.entity_number == gate.entity_number)
+                    .unwrap()
+                    .control_behavior = None;
+                assert!(!verify_generated(&unmetered, &options, &bp.plan, l, store, ports).passed);
+            } else {
+                // A stopped belt still allows pickup. For a belt-fed
+                // sink the last pickup must be downstream of the gate.
+                assert_ne!((gate.position.x, gate.position.y), (x, y));
+            }
             let mut broken = bp.blueprint.clone();
             let arm = broken
                 .entities
@@ -323,6 +353,146 @@ fn shop_chests_consume_only_their_own_metered_outputs() {
             .retain(|e| e.entity_number != l.output_chests[0].entity);
         assert!(!verify_generated(&missing, &options, &bp.plan, l, store, ports).passed);
     }
+}
+
+#[test]
+fn boxed_targets_leave_the_machine_directly_and_keep_internal_demand() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    let (belt, _) = demand_with_trials("delivery", "shop", TRIALS);
+    for (case, items, max_area) in [
+        (
+            "shop",
+            &[
+                "transport-belt",
+                "splitter",
+                "underground-belt",
+                "long-handed-inserter",
+                "fast-inserter",
+            ][..],
+            belt.layout_report.area() - 1,
+        ),
+        ("shopTwo", &["transport-belt", "underground-belt"][..], 60),
+        (
+            "joint",
+            &["electronic-circuit", "iron-gear-wheel", "inserter"][..],
+            80,
+        ),
+        ("gear", &["iron-gear-wheel"][..], 15),
+    ] {
+        let (bp, opts) = demand_configured("delivery", case, TRIALS, |o| {
+            o.boxed_outputs.extend(items.iter().map(|k| k.to_string()));
+        });
+        let l = &bp.layout_report;
+        assert!(l.area() <= max_area, "{case}: {:?}", l.bounding_box);
+        assert!(l.item_ports.iter().all(|p| !p.output));
+        assert_eq!(l.output_chests.len(), items.len());
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &opts).is_minimal());
+        for d in &l.output_chests {
+            let (hand, x, y) = delivery_hand(&bp, &opts, d);
+            let b = bp
+                .plan
+                .branches
+                .iter()
+                .zip(&l.branch_layouts)
+                .find_map(|(b, row)| row.contains_machine(x, y).then_some(b))
+                .expect("pickup must touch the producer");
+            assert_eq!(b.item_outputs[0].0, d.resource);
+            if items.len() > 1 {
+                let q = l.export_quota.as_ref().unwrap();
+                assert_eq!(q.gates[&d.resource], hand.entity_number);
+            }
+            let used: f64 = bp
+                .plan
+                .branches
+                .iter()
+                .flat_map(|b| &b.item_inputs)
+                .filter(|(k, _)| k == &d.resource)
+                .map(|(_, v)| v)
+                .sum();
+            assert!((d.rate + used - b.item_outputs[0].1).abs() < 1e-7);
+            if d.resource == "transport-belt" || case == "joint" && d.resource != "inserter" {
+                assert!(used > 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn selective_boxing_preserves_other_belt_exports_in_the_same_space() {
+    use metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS as TRIALS;
+    let (ordinary, _) = demand_with_trials("delivery", "shop", TRIALS);
+    for items in [
+        &["fast-inserter"][..],
+        &["transport-belt", "underground-belt", "fast-inserter"][..],
+    ] {
+        let (bp, opts) = demand_configured("delivery", "shop", TRIALS, |o| {
+            o.boxed_outputs.extend(items.iter().map(|&k| k.to_owned()));
+        });
+        let l = &bp.layout_report;
+        assert!(l.area() <= ordinary.layout_report.area());
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &opts).is_minimal());
+        let q = l.export_quota.as_ref().unwrap();
+        for (key, _) in &bp.plan.target_outputs {
+            let boxed = opts.boxed_outputs.contains(key);
+            let terminals = l
+                .item_ports
+                .iter()
+                .filter(|p| p.output && &p.resource == key)
+                .count();
+            assert_eq!(terminals, usize::from(!boxed));
+            let bin = l.output_chests.iter().find(|d| &d.resource == key);
+            assert_eq!(bin.is_some(), boxed);
+            if let Some(d) = bin {
+                let (arm, x, y) = delivery_hand(&bp, &opts, d);
+                assert_eq!(q.gates[key], arm.entity_number);
+                assert!(l.branch_layouts.iter().any(|b| b.contains_machine(x, y)));
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_storage_can_share_a_factory_with_a_metered_belt_and_parallel_bins() {
+    let (bp, opts) = demand_configured(
+        "delivery",
+        "hybrid",
+        metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
+        |o| {
+            o.boxed_outputs
+                .extend(["transport-belt".to_owned(), "iron-gear-wheel".to_owned()]);
+        },
+    );
+    let l = &bp.layout_report;
+    assert!(l.item_ports.iter().all(|p| !p.output));
+    assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &opts).is_minimal());
+    let q = l.export_quota.as_ref().unwrap();
+    let mut direct = 0;
+    let mut pooled = 0;
+    for d in &l.output_chests {
+        let (arm, x, y) = delivery_hand(&bp, &opts, d);
+        let machine = l.branch_layouts.iter().any(|b| b.contains_machine(x, y));
+        let gate = q.gates[&d.resource];
+        if d.resource == "transport-belt" {
+            assert!(machine);
+            assert_eq!(arm.entity_number, gate);
+            direct += 1;
+        } else {
+            assert_eq!(d.resource, "iron-gear-wheel");
+            assert!(!machine);
+            assert!((d.rate - 1.5).abs() < 1e-7);
+            // A hand can drain a stopped belt, so never pick from the gate.
+            let reader = bp
+                .blueprint
+                .entities
+                .iter()
+                .find(|e| e.entity_number == gate)
+                .unwrap();
+            assert_eq!(reader.name, opts.effective_belt_spec().belt_name);
+            assert_ne!((reader.position.x, reader.position.y), (x, y));
+            pooled += 1;
+        }
+    }
+    assert_eq!((direct, pooled), (1, 2));
 }
 
 #[test]

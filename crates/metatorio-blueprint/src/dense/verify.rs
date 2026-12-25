@@ -434,7 +434,11 @@ pub(super) fn audit(
         if lanes.outgoing.contains_key(&point)
             || !by_id.get(&from.0).is_some_and(|e| {
                 ports.inserter_reach(&e.name).is_some()
-                    && e.control_behavior.is_none()
+                    && (e.control_behavior.is_none()
+                        || layout
+                            .export_quota
+                            .as_ref()
+                            .is_some_and(|q| q.gates.get(&d.resource) == Some(&from.0)))
                     && e.use_filters != Some(true)
                     && e.filters.is_empty()
             })
@@ -573,7 +577,8 @@ pub(super) fn audit(
             } else {
                 let (limit, split) = if buffer {
                     (f64::INFINITY, false)
-                } else if to.1.is_none() && lanes.direct_hand(to.0, machines) {
+                } else if to.1.is_none() && lanes.direct_hand(to.0, machines, &layout.output_chests)
+                {
                     (
                         ports.direct_arm_rate(
                             &e.name,

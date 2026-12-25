@@ -1031,7 +1031,14 @@ fn item_errors(
     errors.dedup();
     (
         errors,
-        access.gaps(machines, &by_id, ports, options, &lanes),
+        access.gaps(
+            machines,
+            &by_id,
+            ports,
+            options,
+            &lanes,
+            &layout.output_chests,
+        ),
     )
 }
 
