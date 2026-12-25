@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getVersion } from "@tauri-apps/api/app";
   import { check as updaterCheck } from "@tauri-apps/plugin-updater";
@@ -12,6 +12,7 @@
   } from "$lib/runtime/types";
   import { contextSummary } from "$lib/ui/GameDataModal.svelte";
   import type {
+    FactoryTab,
     CloseProjectState,
     ConfirmState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
@@ -27,6 +28,7 @@
     onOpenData,
     onOpenLoadGame,
     onOpenFontSettings,
+    onMilestones,
     onNewProject,
     onNewFactory,
     onNewUniverse,
@@ -52,11 +54,12 @@
     onOpenData: () => void;
     onOpenLoadGame: () => void;
     onOpenFontSettings: () => void;
+    onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
     onNewUniverse: () => void;
     onRenameProject: () => void;
-    onRenameFactory: (name: string) => void;
+    onRenameFactory: (tab: FactoryTab) => void;
     onCloseProject: (state: CloseProjectState) => void;
     onRequestConfirm: (state: ConfirmState) => void;
     onShowNotice: (message: string) => void;
@@ -72,6 +75,44 @@
   let appVersion = $state("");
   let projectMenuOpen = $state(false);
   let factoryMenuOpen = $state(false);
+  let barWidth = $state(0);
+  let factoryTarget = $state.raw<FactoryTab | null>(null);
+  let menuAnchor = $state<HTMLElement>();
+  let factoryMenu = $state<HTMLDivElement>();
+  let menuLeft = $state(0);
+  const currentTab = $derived<FactoryTab | null>(factory && project ? {
+    scope: { project: project.id, factory: factory.id, kind: runtime.selectedUniverseId != null ? "universe" : undefined },
+    name: factory.name,
+  } : null);
+  // Use the available width of this group. Project names, zoom and the
+  // other tool groups also affect how much space is left for the tabs.
+  const compactActions = $derived(barWidth < 234);
+  const textActions = $derived(barWidth >= 464);
+  function openFactoryMenu(event: MouseEvent, tab: FactoryTab | null, context = false) {
+    event.preventDefault();
+    if (!context && factoryMenuOpen) {
+      closeMenus();
+      return;
+    }
+    closeMenus();
+    menuAnchor = event.currentTarget as HTMLElement;
+    const rect = menuAnchor.getBoundingClientRect();
+    menuLeft = context ? rect.left : rect.right - 232;
+    factoryTarget = tab;
+    factoryMenuOpen = true;
+    void tick().then(() => factoryMenu?.querySelector("button")?.focus());
+  }
+
+  function confirmRemove(tab: FactoryTab) {
+    closeMenus();
+    const name = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂";
+    onRequestConfirm({
+      message: `确定删除${name}「${tab.name}」？`,
+      confirmLabel: "删除",
+      danger: true,
+      action: () => void runtime.removeFactory(tab.scope).catch(() => {}),
+    });
+  }
   let factorySpace = $state(0);
   let factoryTabWidth = $state(0);
   const useFactoryPicker = $derived(factoryTabWidth > factorySpace);
@@ -150,6 +191,7 @@
 
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape" && (projectMenuOpen || factoryMenuOpen || appMenuOpen)) {
+      if (factoryMenuOpen) menuAnchor?.focus();
       closeMenus();
     }
   }
@@ -254,9 +296,10 @@
 
   <!-- 工厂切换与当前工厂操作 -->
   {#if project}
-    <div class="factory-bar">
+    {@const projectId = project.id}
+    <div class="factory-bar" bind:clientWidth={barWidth}>
       <span class="bar-label">工厂</span>
-      <!-- 保留完整的标签行用于测量。空间不足时改用下拉框，两种新建按钮始终可见。 -->
+      <!-- 保留完整的标签行用于测量，空间不足时改用下拉框。 -->
       <div class="factory-switch" bind:clientWidth={factorySpace}>
         <div class="factory-tabs" class:measuring={useFactoryPicker} bind:clientWidth={factoryTabWidth}>
           {#each project.factories as item (item.id)}
@@ -264,6 +307,9 @@
               class="ftab"
               class:active={item.id === runtime.selectedFactory?.id}
               title={item.id === runtime.selectedFactory?.id ? `当前工厂：${item.name}` : `切换到工厂：${item.name}`}
+              oncontextmenu={(event) => openFactoryMenu(event, {
+                name: item.name, scope: { project: projectId, factory: item.id },
+              }, true)}
               onclick={() => runtime.selectFactory(item.id).catch(() => {})}
             >{item.name}</button>
           {/each}
@@ -272,6 +318,9 @@
               class="ftab universe"
               class:active={item.id === runtime.selectedUniverseId}
               title={item.id === runtime.selectedUniverseId ? `当前宇宙工厂：${item.name}` : `切换到宇宙工厂：${item.name}`}
+              oncontextmenu={(event) => openFactoryMenu(event, {
+                name: item.name, scope: { project: projectId, factory: item.id, kind: "universe" },
+              }, true)}
               onclick={() => runtime.selectUniverse(item.id).catch(() => {})}
             >{item.name}</button>
           {/each}
@@ -282,6 +331,7 @@
             aria-label="切换工厂"
             title={factory ? "当前工厂：" + factory.name : "切换工厂"}
             value={runtime.selectedUniverseId != null ? "universe:" + runtime.selectedUniverseId : "factory:" + factory?.id}
+            oncontextmenu={(event) => openFactoryMenu(event, currentTab, true)}
             onchange={(event) => selectFactoryTab(event.currentTarget.value)}
           >
             {#each project.factories as item (item.id)}
@@ -293,37 +343,55 @@
           </select>
         {/if}
       </div>
-      <div class="factory-add">
-        <button class="ftab add" title="新建工厂" aria-label="新建工厂" onclick={onNewFactory}>+</button>
-        <button class="ftab add universe-add" title="新建宇宙工厂" aria-label="新建宇宙工厂" onclick={onNewUniverse}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="7" cy="8.5" r="3.1" stroke="currentColor" stroke-width="1.3" />
-            <ellipse cx="7" cy="8.5" rx="6" ry="2.2" transform="rotate(-24 7 8.5)" stroke="currentColor" stroke-width="1.2" />
-            <path d="M12.5 2.5V6.5M10.5 4.5H14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+      {#snippet shortcuts()}
+        <button class="quick-action" title="新建工厂" aria-label="新建工厂"
+          onclick={() => { closeMenus(); onNewFactory(); }}>
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 3v14M3 10h14" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" />
           </svg>
+          {#if textActions || compactActions}新建工厂{/if}
         </button>
-      </div>
-      {#if factory}
-        {@const currentFactory = factory}
+        <button class="quick-action" title="新建宇宙工厂" aria-label="新建宇宙工厂"
+          onclick={() => { closeMenus(); onNewUniverse(); }}>
+          <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+            <circle cx="9" cy="11" r="5" />
+            <ellipse cx="9" cy="11" rx="8.6" ry="2.8" transform="rotate(-27 9 11)" />
+            <path d="M16 1v5m-2.5-2.5h5" stroke-linecap="round" />
+          </svg>
+          {#if textActions || compactActions}新建宇宙工厂{/if}
+        </button>
+        <button class="quick-action" data-guide="milestones" title="科技里程碑 · 对整个项目生效" aria-label="科技里程碑"
+          onclick={() => { closeMenus(); onMilestones(); }}>
+          <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true">
+            <path d="M4 18V3c4-4 7 3 13 0v9c-6 3-9-4-13 0" stroke-linecap="round" />
+          </svg>
+          {#if textActions || compactActions}里程碑{/if}
+        </button>
+      {/snippet}
+      {#if !compactActions}
+        <div class="factory-add">{@render shortcuts()}</div>
+      {/if}
+      {#if factory || compactActions}
         <div class="menu-wrap">
-          <button
-            class="icon-btn subtle"
-            title={`当前工厂操作：${currentFactory.name}（重命名 / 克隆 / 删除）`}
-            aria-expanded={factoryMenuOpen}
-            onclick={() => {
-              factoryMenuOpen = !factoryMenuOpen;
-              projectMenuOpen = false;
-              appMenuOpen = false;
-              onMenuOpen?.();
-            }}
-          >⋯</button>
+          <button class="icon-btn factory-more" data-guide={compactActions ? "more" : undefined}
+            title={factory ? `工厂操作 · ${factory.name}（也可右键工厂标签）` : "更多工厂操作"}
+            aria-label="工厂操作" aria-expanded={factoryMenuOpen}
+            onclick={(event) => openFactoryMenu(event, currentTab)}>⋯</button>
           {#if factoryMenuOpen}
-            <div class="menu-catcher" aria-hidden="true" onclick={() => (factoryMenuOpen = false)}></div>
-            <div class="menu factory-menu">
-              <div class="menu-label">{currentFactory.name}</div>
-              <button onclick={() => { factoryMenuOpen = false; onRenameFactory(currentFactory.name); }}>重命名工厂…</button>
-              <button onclick={() => { factoryMenuOpen = false; runtime.cloneFactory(currentFactory.id).catch(() => {}); }}>克隆工厂</button>
-              <button class="danger" onclick={() => { factoryMenuOpen = false; runtime.removeFactory(currentFactory.id).catch(() => {}); }}>删除工厂…</button>
+            <div class="menu-catcher" aria-hidden="true" onclick={closeMenus}></div>
+            <div class="menu factory-menu" bind:this={factoryMenu} style:--menu-left={menuLeft + "px"}>
+              {#if compactActions}
+                {@render shortcuts()}
+                {#if factoryTarget}<div class="menu-sep"></div>{/if}
+              {/if}
+              {#if factoryTarget && factoryTarget.scope.project === projectId}
+                {@const tab = factoryTarget}
+                {@const noun = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂"}
+                <div class="menu-label" title={tab.name}>{tab.name}</div>
+                <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
+                <button onclick={() => { closeMenus(); runtime.cloneFactory(tab.scope).catch(() => {}); }}>克隆{noun}</button>
+                <button class="danger" onclick={() => confirmRemove(tab)}>删除{noun}…</button>
+              {/if}
             </div>
           {/if}
         </div>
@@ -720,27 +788,33 @@
     box-shadow: inset 0 -2px 0 var(--accent);
   }
 
-  .ftab.add {
+  .factory-add { gap: 5px; }
+  .factory-add .quick-action, .factory-more {
     display: inline-flex;
     align-items: center;
-    width: 28px;
-    padding: 0;
     justify-content: center;
-    color: var(--faint);
-    font-size: 15px;
-  }
-
-  .ftab.add.universe-add {
-    font-size: 13px;
-  }
-
-  .ftab.add:hover {
+    gap: 5px;
+    height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
+    background: var(--panel-elev);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
     color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
   }
-
-  .icon-btn.subtle {
-    color: var(--faint);
+  .quick-action svg { color: var(--accent); flex: none; }
+  .factory-add .quick-action:hover, .factory-more:hover, .factory-more[aria-expanded="true"] {
+    background: var(--accent-dim);
+    border-color: var(--accent);
   }
+  .factory-more { font-size: 17px; }
+  .menu.factory-menu .quick-action { justify-content: flex-start; }
+  .factory-menu .menu-label { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 
   /* 数据状态 pill */
   .status-pill {
@@ -848,9 +922,11 @@
   }
 
   .menu.factory-menu {
-    left: auto;
-    right: 0;
-    width: 220px;
+    position: fixed;
+    top: 48px;
+    left: clamp(6px, var(--menu-left), 100vw - 238px);
+    width: 232px;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .menu-label {

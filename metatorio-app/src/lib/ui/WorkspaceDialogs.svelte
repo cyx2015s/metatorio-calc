@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   export { backdropKeydown } from "$lib/ui/modal-backdrop";
 
   export type ConfirmState = {
@@ -13,10 +14,10 @@
     name: string;
   };
 
-  export type RenameTargetState = {
-    kind: "project" | "factory";
-    name: string;
-  };
+  export type FactoryTab = { scope: MechanicScope; name: string };
+  export type RenameTargetState =
+    | { kind: "project"; name: string }
+    | ({ kind: "factory" } & FactoryTab);
 
   export type CloseProjectState = {
     project: number;
@@ -130,7 +131,7 @@
     if (renameTarget.kind === "project") {
       runtime.setProjectName(name).catch(() => {});
     } else {
-      runtime.setFactoryName(name).catch(() => {});
+      runtime.setFactoryName(name, renameTarget.scope).catch(() => {});
     }
     renameTarget = null;
   }
@@ -235,7 +236,7 @@
 {#if renameTarget}
   <div class="backdrop" role="button" tabindex="0" {...renameTargetBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : "重命名工厂"}</div>
+      <div class="mini-title">{renameTarget.kind === "project" ? "重命名项目" : renameTarget.scope.kind === "universe" ? "重命名宇宙工厂" : "重命名工厂"}</div>
       <input
         use:autoSelect
         bind:value={renameTargetName}

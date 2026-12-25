@@ -17,6 +17,7 @@
     ["设置生产目标", "点击「添加目标」选择产品，再修改数量。可直接输入 60/min 或 2/s。已有目标可点击图标更换产品。"],
     ["接入电力与热量", "暂时不规划能源生产时，点击「免费电力与热量」，即可无限使用零成本的外部电力和热量。"],
     ["自定义外部输入", "点击「添加外部输入」，选择从厂外供应的物品或流体，例如铁板。添加后可以调整成本。"],
+    ["编辑科技里程碑", "点击顶栏的旗帜，可按当前科技进度锁定或解锁里程碑。设置对整个项目生效，也可以跳过这一步。"],
     ["优先使用自动规划", "设置好目标和输入后，建议先点「自动规划」生成生产方案，再按需调整机器和配方。"],
   ];
   const hints: Record<string, string> = {
@@ -24,6 +25,7 @@
     path: "点击「浏览」选择异星工厂的可执行文件（Windows 下为 factorio.exe），也可以直接粘贴路径。",
     submit: "使用原版时可将 Mod 目录留空。点击「加载」，等待游戏数据载入。",
     create: "为项目取个名字，点击「创建」或按回车确认。",
+    more: "打开顶栏的「⋯」，选择「里程碑」。这里可以按科技进度限制整个项目可用的配方和设备。",
     inputs: "点击「外部输入」展开面板。",
   };
 
@@ -48,7 +50,7 @@
 
   $effect(() => {
     if (step >= 2 && step <= 4) showFactory();
-    if (step === 5) showPlan();
+    if (step === steps.length - 1) showPlan();
   });
 
   $effect(() => {
@@ -58,7 +60,7 @@
     const keys = [
       ["path", "submit", "load", "data"],
       ["create", "new", "project"],
-      ["targets"], ["energy", "inputs"], ["custom", "inputs"], ["plan"],
+      ["targets"], ["energy", "inputs"], ["custom", "inputs"], ["milestones", "more"], ["plan"],
     ][step];
     let current: HTMLElement | null = null;
     let frame = 0;
@@ -69,7 +71,8 @@
     function update() {
       frame = 0;
       const target = keys.map(key => document.querySelector<HTMLElement>(`[data-guide="${key}"]`)).find(Boolean);
-      if (!target || !panel || document.querySelector(".app-menu, .factory-menu")) {
+      if (!target || !panel || document.querySelector(".app-menu") ||
+          (document.querySelector(".factory-menu") && !target.closest(".factory-menu"))) {
         visible = false;
         reveal = true;
         return;

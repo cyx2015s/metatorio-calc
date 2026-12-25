@@ -50,6 +50,9 @@ async function exercise(page, url) {
     return target;
   }
   await page.goto(url);
+  await page.locator('.appbar').waitFor({ timeout: 20000 }).catch(async e => {
+    console.error('startup', errors, (await page.locator('body').innerText()).slice(0,500)); throw e;
+  });
   await highlight('data');
   await button('应用菜单').click();
   await guide.waitFor({ state: 'hidden' });
@@ -71,6 +74,15 @@ async function exercise(page, url) {
     assert.ok(await page.locator('.rail-scroll').evaluate(el => el.clientHeight >= 180));
     await guide.getByText('下一步').click();
   }
+  const narrow = await page.locator('[data-guide="more"]').count();
+  if (narrow) await (await highlight('more')).click();
+  await (await highlight('milestones')).click();
+  const milestones = page.getByRole('dialog', { name: '科技里程碑' });
+  await milestones.getByText('无视可达性（全部可用）').waitFor();
+  await guide.waitFor({ state: 'hidden' });
+  await milestones.getByText('完成').click();
+  await highlight(narrow ? 'more' : 'milestones');
+  await guide.getByText('下一步').click();
   await highlight('plan');
   await guide.getByText('完成').click();
   await button('应用菜单').click();

@@ -1100,13 +1100,16 @@ class RuntimeStore {
     }
   }
 
-  async removeFactory(factory: FactoryId): Promise<void> {
-    if (this.selectedUniverseId === factory) return this.removeUniverse(factory);
-    const project = this.requireProject();
+  async removeFactory({ project, factory, kind }: MechanicScope): Promise<void> {
+    if (project !== this.selectedProjectId) return;
+    if (kind === "universe") return this.removeUniverse(factory);
     await this.send({
       scope: "project",
       action: { project, action: { "remove-factory": { factory } } },
     });
+    if (this.previousFactoryId === factory) {
+      this.previousFactoryId = this.selectedProject?.factories[0]?.id ?? null;
+    }
   }
 
   /** 重命名项目。 */
@@ -1115,11 +1118,14 @@ class RuntimeStore {
   }
 
   /** 重命名工厂。 */
-  async setFactoryName(name: string): Promise<void> {
-    if (this.selectedUniverseId != null) {
-      await this.send({scope:'project',action:{project:this.requireProject(),action:{'rename-universe':{universe:this.selectedUniverseId,name}}}}); return;
+  async setFactoryName(name: string, { project, factory, kind }: MechanicScope): Promise<void> {
+    if (kind === "universe") {
+      await this.send({
+        scope: "project",
+        action: { project, action: { "rename-universe": { universe: factory, name } } },
+      });
+      return;
     }
-    const { project, factory } = this.requireFactory();
     await this.send({
       scope: "factory",
       action: { project, factory, action: { "set-name": { name } } },
@@ -1356,22 +1362,24 @@ class RuntimeStore {
   }
 
   /** 克隆工厂（整份追加为新工厂）。 */
-  async cloneFactory(factory: FactoryId): Promise<void> {
-    if (this.selectedUniverseId === factory) {
-      const result = await this.send({scope:'project',action:{project:this.requireProject(),action:{'clone-universe':{universe:factory}}}});
-      await this.selectUniverse(result.created.universes.at(-1) ?? factory); return;
+  async cloneFactory({ project, factory, kind }: MechanicScope): Promise<void> {
+    if (kind === "universe") {
+      const result = await this.send({
+        scope: "project",
+        action: { project, action: { "clone-universe": { universe: factory } } },
+      });
+      if (this.selectedProjectId === project) {
+        await this.selectUniverse(result.created.universes.at(-1) ?? factory);
+      }
+      return;
     }
-    const project = this.requireProject();
-    await this.send({
+    const result = await this.send({
       scope: "project",
       action: { project, action: { "clone-factory": { factory } } },
     });
-    // 前端持有选择态：克隆工厂后选中克隆（项目里最后一个工厂）。
-    const factories = this.selectedProject?.factories ?? [];
-    this.selectedFactoryId = factories[factories.length - 1]?.id ?? null;
-    this.selectedMechanic = null;
-    this.restoreSolveForSelection();
-    this.refreshImplicitSources().catch(() => {});
+    if (this.selectedProjectId === project) {
+      await this.selectFactory(result.created.factories.at(-1) ?? this.selectedProject?.factories.at(-1)?.id ?? null);
+    }
   }
 
   // ── 目标 ────────────────────────────────────────────────────────

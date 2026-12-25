@@ -1,15 +1,11 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import {
-    accessibleKind,
-    accessibleName,
-    type Accessible,
-    type CatalogKind,
     type LpSolver,
     type ProjectDocument,
     type TimeScale,
   } from "$lib/runtime/types";
-  import { flowName } from "$lib/display-labels";
+  import ProjectMilestones from "./ProjectMilestones.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import RichText from "$lib/ui/RichText.svelte";
   import ProjectEstimates from "$lib/ui/ProjectEstimates.svelte";
@@ -26,37 +22,6 @@
   } = $props();
 
   let planning = $derived(project?.planning ?? null);
-
-  // 里程碑 / 显式标记可达 / 不可达统一的分类页签（与可达性对象一一对应；
-  // 目录无 space-location 条目，故不含太空地点）。
-  const markKinds: { kind: CatalogKind; label: string }[] = [
-    { kind: "item", label: "物品" },
-    { kind: "recipe", label: "配方" },
-    { kind: "entity", label: "实体" },
-    { kind: "technology", label: "科技" },
-    { kind: "fluid", label: "流体" },
-    { kind: "quality", label: "品质" },
-    { kind: "planet", label: "星球" },
-  ];
-
-  function makeAccessible(kind: CatalogKind, name: string): Accessible {
-    switch (kind) {
-      case "technology":
-        return { Tech: name };
-      case "recipe":
-        return { Recipe: name };
-      case "quality":
-        return { Quality: name };
-      case "fluid":
-        return { Fluid: name };
-      case "planet":
-        return { Planet: name };
-      case "entity":
-        return { Entity: name };
-      default:
-        return { Item: name };
-    }
-  }
 
   /** 科技等级信息（catalogIndex）：base = 名字后缀最低等级，max = 有效上限
    *  （null = 无限）。未知科技返回 null。O(1) Map 查找，避免线性扫描 entries。 */
@@ -148,85 +113,10 @@
         {/each}
       </select>
     </div>
-    <label class="check" title="忽略里程碑与科技依赖，所有原型都可用于计算">
-      <input
-        type="checkbox"
-        checked={project.settings.all_accessible}
-        onchange={(event) =>
-          runtime.setAllAccessible((event.currentTarget as HTMLInputElement).checked).catch(() => {})}
-      />
-      无视可达性（全部可用）
-    </label>
   </section>
 
   <section class="panel">
-    <div class="section-head">
-      <span>里程碑</span>
-      <span class="count">{runtime.orderedMilestones?.length ?? project.settings.milestones.length}</span>
-    </div>
-    <div class="field">
-      <span class="field-label">取消勾选 = 禁用，含依赖内容</span>
-      <div class="prefs-list">
-        {#each runtime.orderedMilestones ?? project.settings.milestones as milestone, i (i)}
-          <div class="prefs-item">
-            <HoverIcon
-              type={accessibleKind(milestone.node)}
-              name={accessibleName(milestone.node)}
-              size={22}
-              detailKind={accessibleKind(milestone.node)}
-            />
-            <span class="prefs-name">
-              <RichText
-                text={typeof milestone.node === "string"
-                  ? flowName(milestone.node, (kind, name) => runtime.richName(kind, name))
-                  : runtime.richName(accessibleKind(milestone.node), accessibleName(milestone.node))}
-              />
-            </span>
-            <label class="check" title={milestone.unlocked ? "点击锁定该里程碑及其依赖" : "点击解锁该里程碑"}>
-              <input
-                type="checkbox"
-                checked={milestone.unlocked}
-                onchange={(event) =>
-                  runtime
-                    .setMilestoneUnlocked(
-                      milestone.node,
-                      (event.currentTarget as HTMLInputElement).checked,
-                    )
-                    .catch(() => {})}
-              />
-            </label>
-            <button
-              class="icon-btn danger"
-              title="移除里程碑"
-              aria-label="移除里程碑"
-              onclick={() => runtime.removeMilestone(milestone.node).catch(() => {})}
-            >×</button>
-          </div>
-        {:else}
-          <span class="muted">还没有里程碑</span>
-        {/each}
-      </div>
-    </div>
-    <div class="button-row two">
-      <button
-        class="btn"
-        title="选择一个物品、科技或配方作为里程碑"
-        onclick={() =>
-          onOpenSelector({
-            kind: "item",
-            title: "选择里程碑",
-            kinds: markKinds,
-            onSelect: () => {},
-            onPickKind: (kind, name) => runtime.addMilestone(makeAccessible(kind, name)),
-            respectAccessibility: false,
-          })}
-      >+ 添加里程碑</button>
-      <button
-        class="btn"
-        title="用当前上下文中的默认里程碑替换列表"
-        onclick={() => runtime.setDefaultMilestones().catch(() => {})}
-      >设置默认里程碑</button>
-    </div>
+    <ProjectMilestones {project} {onOpenSelector} />
   </section>
 
   <section class="panel">
@@ -438,21 +328,6 @@
     margin-top: 7px;
   }
 
-  /* 并排动作行：两枚按钮等宽居中；单独动作行由 .btn.block 撑满。 */
-  .button-row {
-    display: grid;
-    gap: 6px;
-    margin-top: 10px;
-  }
-
-  .button-row.two {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .button-row .btn {
-    width: 100%;
-  }
-
   .planning-summary {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -552,10 +427,6 @@
   .prefs-item:focus-within {
     background: var(--card-hover);
     border-color: var(--line);
-  }
-
-  .prefs-item .check {
-    margin: 0;
   }
 
   .prefs-item .icon-btn {

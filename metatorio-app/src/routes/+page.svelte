@@ -33,6 +33,7 @@
   import AppTopBar from "$lib/ui/AppTopBar.svelte";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
   import FactoryExternalInputsPanel from "$lib/ui/FactoryExternalInputsPanel.svelte";
+  import ProjectMilestones from "$lib/ui/ProjectMilestones.svelte";
   import ProjectSettingsPanel from "$lib/ui/ProjectSettingsPanel.svelte";
   import GameDataModal from "$lib/ui/GameDataModal.svelte";
   import CommandPalette, { type PaletteCommand } from "$lib/ui/CommandPalette.svelte";
@@ -179,6 +180,7 @@
   let commandPaletteOpen = $state(false);
   // 规划偏好弹窗（机器偏好/替代数量/枚举插件与插件塔）
   let prefsOpen = $state(false);
+  let milestonesOpen = $state(false);
   // 建议系统弹窗
   let suggestions = $state<SuggestionsState | null>(null);
 
@@ -244,10 +246,6 @@
     const item = runtime.selectedProject;
     if (!item) return;
     renameTarget = { kind: "project", name: item.name };
-  }
-
-  function promptRenameFactory(name: string) {
-    renameTarget = { kind: "factory", name };
   }
 
   // ── 派生数据 ────────────────────────────────────────────────────
@@ -1146,6 +1144,7 @@
         selector ||
         flowSelector ||
         prefsOpen ||
+        milestonesOpen ||
         dataOpen ||
         loadGameOpen ||
         fontSettingsOpen ||
@@ -1260,7 +1259,8 @@
     onNewFactory={() => (newFactoryOpen = true)}
     onNewUniverse={() => (newUniverseOpen = true)}
     onRenameProject={promptRenameProject}
-    onRenameFactory={promptRenameFactory}
+    onRenameFactory={(tab) => (renameTarget = { kind: "factory", ...tab })}
+    onMilestones={() => (milestonesOpen = true)}
     onCloseProject={(state) => (closeProjectState = state)}
     onRequestConfirm={(state) => (confirmState = state)}
     onShowNotice={showNotice}
@@ -1885,6 +1885,10 @@
     showPlan={() => (pane = "line")}
     finish={() => setGuide(false)}
   />
+{/if}
+
+{#if milestonesOpen && project && !selector}
+  <ProjectMilestones {project} onOpenSelector={openSelector} close={() => (milestonesOpen = false)} />
 {/if}
 
 <GameDataModal
