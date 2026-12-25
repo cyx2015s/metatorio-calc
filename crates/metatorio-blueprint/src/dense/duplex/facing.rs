@@ -7,6 +7,8 @@
 use super::{Assembly, Candidate, Demand, EPS, East, North, Parts, South, West, demand, pack};
 use crate::{BeltSpec, layout::GridBuilder};
 
+mod shared;
+
 #[derive(Clone, Copy)]
 struct Runs {
     count: usize,
@@ -36,117 +38,20 @@ pub(in crate::dense) fn search(
     station: Option<(i32, i32)>,
     consider: &mut impl FnMut(Result<Candidate, String>),
 ) {
+    if !demand.surplus.is_empty() {
+        return;
+    }
     let [node] = demand.nodes.as_slice() else {
+        shared::search(name, demand, parts, consider);
         return;
     };
-    let [(product, total)] = node.outputs.as_slice() else {
+    let Some(mut pattern) = pattern(node, parts) else {
         return;
     };
-    let (w, h) = node.footprint;
-    let n = node.machine_count;
-    if !(2..=1024).contains(&n)
-        || w < 2
-        || h < 2
-        || node.is_direct_drop
-        || node.has_return()
-        || !node.fluid_inputs.is_empty()
-        || !demand.surplus.is_empty()
-        || node
-            .inputs
-            .iter()
-            .chain(&node.outputs)
-            .any(|(item, _)| parts.ports.spoil_ticks(item).is_some())
-    {
-        return;
-    }
-    let half = parts.speed * 0.5;
-    let belts = |rate: f64| ((rate - EPS) / parts.speed).ceil().max(1.) as usize;
-    let exits = belts(*total);
-    let (banks, primary, streams) = match node.inputs.as_slice() {
-        [(_, r)] if exits == 1 && *r <= parts.speed + EPS => (1, 0, 1),
-        [(_, a), (_, b)] if exits == 1 && a.max(*b) <= parts.speed + EPS => {
-            (if a.max(*b) > half + EPS { 2 } else { 1 }, 0, 1)
-        }
-        [(_, a), (_, b)] if belts(a.min(*b)) == 1 => {
-            let streams = belts(a.max(*b));
-            if streams > n / 4 || !(exits == streams || 2 * exits == streams) {
-                return;
-            }
-            (2, usize::from(b > a), streams)
-        }
-        _ => return,
-    };
-    let join_outputs = exits < streams;
-    // A single bank fills opposite lanes from its two rows. With two
-    // banks the discharge of each bank must fit one side of the exit.
-    let peak = if banks == 2 {
-        node.inputs.iter().fold(*total, |p, (_, r)| p.max(*r))
-    } else {
-        *total
-    };
-    // Round only when the busiest half-belt would have to carry more
-    // than a lane. The sum of all machine shares stays exactly one.
-    let lanes = 2 * streams;
-    let Some(count) = (n..=n.next_multiple_of(lanes).min(1024)).find(|m| {
-        let capacity = half * *m as f64 + EPS;
-        peak * m.div_ceil(lanes) as f64 <= capacity
-            && (!join_outputs || total * m.div_ceil(streams) as f64 <= capacity)
-    }) else {
-        return;
-    };
-    if count < 2 * banks * streams {
-        return;
-    }
-    let runs = Runs {
-        count,
-        banks,
-        streams,
-        primary,
-        join_outputs,
-    };
-    let share = 1. / count as f64;
-    let mut hands = [[""; 2]; 2];
-    for (side, pair) in hands.iter_mut().enumerate() {
-        let reach = side as i32 + 1;
-        let input = match node.inputs.as_slice() {
-            [(key, rate)] => {
-                let Some((arm, 1)) = parts.hands(reach, false, key, *rate * share) else {
-                    return;
-                };
-                arm
-            }
-            [(a, ra), (b, rb)] => {
-                let arm = if side == 0 {
-                    &parts.options.inserter_name
-                } else {
-                    &parts.options.long_inserter_name
-                };
-                if parts.ports.inserter_reach(arm) != Some(reach)
-                    || !parts.shared_duty_fits(arm, [(a, *ra * share), (b, *rb * share)], 1.)
-                {
-                    return;
-                }
-                arm
-            }
-            _ => return,
-        };
-        let Some((output, 1)) = parts.hands(3 - reach, true, product, *total * share) else {
-            return;
-        };
-        *pair = [input, output];
-    }
-    for spacing in [
-        Contacts::Aligned,
-        Contacts::Alternating,
-        Contacts::AlternatingWithTunnels,
-    ] {
-        let pattern = Pattern {
-            node,
-            parts,
-            runs,
-            hands,
-            spacing,
-        };
+    let Runs { banks, streams, .. } = pattern.runs;
+    let h = node.footprint.1;
+    for spacing in SPACINGS {
+        pattern.spacing = spacing;
         let inlet = if streams > 1 {
             Inlet::Shared
         } else {
@@ -181,6 +86,111 @@ pub(in crate::dense) fn search(
             }
         }
     }
+}
+
+const SPACINGS: [Contacts; 3] = [
+    Contacts::Aligned,
+    Contacts::Alternating,
+    Contacts::AlternatingWithTunnels,
+];
+
+fn pattern<'a>(node: &'a demand::Node, parts: &'a Parts<'a>) -> Option<Pattern<'a>> {
+    let [(product, total)] = node.outputs.as_slice() else {
+        return None;
+    };
+    let (w, h) = node.footprint;
+    let n = node.machine_count;
+    if !(2..=1024).contains(&n)
+        || w < 2
+        || h < 2
+        || node.is_direct_drop
+        || node.has_return()
+        || !node.fluid_inputs.is_empty()
+        || node.perishable(parts.ports)
+    {
+        return None;
+    }
+    let half = parts.speed * 0.5;
+    let belts = |rate: f64| ((rate - EPS) / parts.speed).ceil().max(1.) as usize;
+    let exits = belts(*total);
+    let (banks, primary, streams) = match node.inputs.as_slice() {
+        [(_, r)] if exits == 1 && *r <= parts.speed + EPS => (1, 0, 1),
+        [(_, a), (_, b)] if exits == 1 && a.max(*b) <= parts.speed + EPS => {
+            (if a.max(*b) > half + EPS { 2 } else { 1 }, 0, 1)
+        }
+        [(_, a), (_, b)] if belts(a.min(*b)) == 1 => {
+            let streams = belts(a.max(*b));
+            if streams > n / 4 || !(exits == streams || 2 * exits == streams) {
+                return None;
+            }
+            (2, usize::from(b > a), streams)
+        }
+        _ => return None,
+    };
+    let join_outputs = exits < streams;
+    // A single bank fills opposite lanes from its two rows. With two
+    // banks the discharge of each bank must fit one side of the exit.
+    let peak = if banks == 2 {
+        node.inputs.iter().fold(*total, |p, (_, r)| p.max(*r))
+    } else {
+        *total
+    };
+    // Round only when the busiest half-belt would have to carry more
+    // than a lane. The sum of all machine shares stays exactly one.
+    let lanes = 2 * streams;
+    let count = (n..=n.next_multiple_of(lanes).min(1024)).find(|m| {
+        let capacity = half * *m as f64 + EPS;
+        peak * m.div_ceil(lanes) as f64 <= capacity
+            && (!join_outputs || total * m.div_ceil(streams) as f64 <= capacity)
+    })?;
+    if count < 2 * banks * streams {
+        return None;
+    }
+    let runs = Runs {
+        count,
+        banks,
+        streams,
+        primary,
+        join_outputs,
+    };
+    let share = 1. / count as f64;
+    let mut hands = [[""; 2]; 2];
+    for (side, pair) in hands.iter_mut().enumerate() {
+        let reach = side as i32 + 1;
+        let input = match node.inputs.as_slice() {
+            [(key, rate)] => {
+                let Some((arm, 1)) = parts.hands(reach, false, key, *rate * share) else {
+                    return None;
+                };
+                arm
+            }
+            [(a, ra), (b, rb)] => {
+                let arm = if side == 0 {
+                    &parts.options.inserter_name
+                } else {
+                    &parts.options.long_inserter_name
+                };
+                if parts.ports.inserter_reach(arm) != Some(reach)
+                    || !parts.shared_duty_fits(arm, [(a, *ra * share), (b, *rb * share)], 1.)
+                {
+                    return None;
+                }
+                arm
+            }
+            _ => return None,
+        };
+        let Some((output, 1)) = parts.hands(3 - reach, true, product, *total * share) else {
+            return None;
+        };
+        *pair = [input, output];
+    }
+    Some(Pattern {
+        node,
+        parts,
+        runs,
+        hands,
+        spacing: Contacts::Aligned,
+    })
 }
 
 struct Pattern<'a> {
@@ -328,6 +338,18 @@ impl Pattern<'_> {
     }
 
     fn build(&self, mut a: Assembly, inlet: Inlet) -> Result<Candidate, String> {
+        let (width, height) = self.place(&mut a, inlet, 0, false)?;
+        a.complete(self.node.machine_count, self.parts, width, height)
+    }
+
+    /// A shared inlet continues down the west edge across recipe boundaries.
+    fn place(
+        &self,
+        a: &mut Assembly,
+        inlet: Inlet,
+        top: i32,
+        more: bool,
+    ) -> Result<(i32, i32), String> {
         let node = self.node;
         let parts = self.parts;
         let runs = self.runs;
@@ -360,12 +382,12 @@ impl Pattern<'_> {
         for i in 0..banks * streams {
             let bank = i % banks;
             self.bank(
-                &mut a,
+                a,
                 &s,
                 Bank {
                     start,
                     end,
-                    y: i as i32 * stride,
+                    y: top + i as i32 * stride,
                     machines: (runs.machines(i / banks) + banks - 1 - bank) / banks,
                     facing: if matches!(inlet, Inlet::Recessed(_)) {
                         Facing::Recessed
@@ -379,7 +401,15 @@ impl Pattern<'_> {
         }
         let feed = h + 1;
         if banks == 1 {
-            if matches!(inlet, Inlet::Recessed(_)) {
+            if common_feed {
+                let (main, bulk) = &node.inputs[runs.primary];
+                let (secondary, shared) = &node.inputs[1 - runs.primary];
+                shared::single_header(&mut a.grid, &s, top, stride, feed, more)?;
+                if top == 0 {
+                    a.terminal(secondary, *shared, false, end, feed - 3);
+                }
+                a.terminal(main, *bulk, false, end, top + feed + 1);
+            } else if matches!(inlet, Inlet::Recessed(_)) {
                 // Put both approaches above the feed. The entire lower
                 // half of this header is free for a construction station.
                 for ((key, rate), x) in node.inputs.iter().zip([0, 2]) {
@@ -421,15 +451,15 @@ impl Pattern<'_> {
                 let (key, rate) = &node.inputs[0];
                 a.terminal(key, *rate, false, end, feed);
             }
-            a.terminal(item, *rate, true, end, feed + 1);
-            return a.complete(node.machine_count, parts, end, height);
+            a.terminal(item, *rate, true, end, top + feed + 1);
+            return Ok((end, height));
         }
 
         let width = end + 1 + i32::from(runs.join_outputs);
         let (main, bulk) = &node.inputs[runs.primary];
         let (secondary, shared) = &node.inputs[1 - runs.primary];
         for k in 0..streams {
-            let offset = k as i32 * height;
+            let offset = top + k as i32 * height;
             let share = runs.machines(k) as f64 / count as f64;
             paired_header(
                 &mut a.grid,
@@ -439,7 +469,7 @@ impl Pattern<'_> {
                     height,
                     end,
                     feed,
-                    shared: common_feed.then_some(k + 1 < streams),
+                    shared: common_feed.then_some(k + 1 < streams || more),
                 },
             )?;
             a.terminal(main, *bulk * share, false, width, offset + feed - 2);
@@ -472,8 +502,10 @@ impl Pattern<'_> {
         } else {
             height - feed + 2
         };
-        a.terminal(secondary, *shared, false, width, inlet);
-        a.complete(node.machine_count, parts, width, height * streams as i32)
+        if top == 0 {
+            a.terminal(secondary, *shared, false, width, inlet);
+        }
+        Ok((width, height * streams as i32))
     }
 
     /// Two wings share a pair of inlets. The upper crossing interleaves
@@ -611,7 +643,11 @@ fn paired_header(grid: &mut GridBuilder, s: &BeltSpec, header: Header) -> Result
         // The shared riser is one tile further west than the header.
         // It crosses each new primary inlet in a separate tunnel.
         belt(-1, feed - 2, East)?;
-        if offset == 0 {
+        if offset > 0 {
+            for y in 0..feed - 3 {
+                belt(-1, y, South)?;
+            }
+        } else {
             belt(-1, feed - 1, East)?;
             belt(0, feed - 1, South)?;
             belt(0, feed, West)?;
@@ -622,7 +658,7 @@ fn paired_header(grid: &mut GridBuilder, s: &BeltSpec, header: Header) -> Result
             }
         }
         if more {
-            for y in other + 3..height + feed - 3 {
+            for y in other + 3..height {
                 belt(-1, y, South)?;
             }
         } else {
@@ -676,8 +712,10 @@ fn paired_header(grid: &mut GridBuilder, s: &BeltSpec, header: Header) -> Result
         tunnel(left + 1, lo, hi, South)?;
         tunnel(left + 2, hi, lo, North)?;
     }
-    if shared == Some(true) {
-        tunnel(0, height + feed - 3, height + feed - 1, South)?;
+    if shared.is_some() && offset > 0 {
+        // Each pair owns its crossing. Its predecessor may have a
+        // different footprint and a different number of rows.
+        tunnel(0, feed - 3, feed - 1, South)?;
     }
     Ok(())
 }

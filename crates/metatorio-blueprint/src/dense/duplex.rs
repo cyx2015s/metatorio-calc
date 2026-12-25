@@ -15,7 +15,9 @@ type Inlets = [((i32, i32), Direction); 2];
 enum Style {
     // Feed one row from a compact side-load at its first receiver.
     Single,
-    // Share one inlet belt down the middle, wrap the product around the end.
+    // Bring the two halves of a single row to opposite sides of one outlet.
+    Converge,
+    // Share one inlet belt down the middle, merge the outside drops at the end.
     Fold,
     // Split both raw materials inside the boundary. Each row unloads on
     // its own side of the central belt, up to a full belt of product.
@@ -72,8 +74,10 @@ pub(super) fn search(
         handoff::search(name, demand, [node, next], parts, consider);
     }
     let half = parts.speed / 2.;
-    let peak = ra.max(*rb).max(*output);
     let mut styles = vec![Style::Single, Style::Fold, Style::Mirror];
+    if rest.is_empty() && n >= 2 {
+        styles.insert(0, Style::Converge);
+    }
     let downstream = match rest {
         [] => None,
         [next]
@@ -99,15 +103,20 @@ pub(super) fn search(
         _ => return,
     };
     for style in styles {
-        if style != Style::Single && n < 3 || style == Style::Fold && downstream.is_some() {
+        if !matches!(style, Style::Single | Style::Converge) && n < 3
+            || style == Style::Fold && downstream.is_some()
+        {
             continue;
         }
-        let share = match style {
-            Style::Divided(r) => r.max(1. - r),
-            Style::Mirror => n.div_ceil(2) as f64 / n as f64,
-            _ => 1.,
+        let larger = n.div_ceil(2) as f64 / n as f64;
+        let peak = ra.max(*rb).max(*output);
+        let lane_load = match style {
+            Style::Divided(r) => peak * r.max(1. - r),
+            Style::Mirror => peak * larger,
+            Style::Fold | Style::Converge => ra.max(*rb).max(*output * larger),
+            Style::Single => peak,
         };
-        if peak * share > half + EPS
+        if lane_load > half + EPS
             || matches!(style, Style::Mirror | Style::Divided(_))
                 && parts.options.effective_belt_spec().max_underground_gap < 3
         {
@@ -161,12 +170,10 @@ pub(super) fn search(
                     consider(route);
                 }
             } else {
-                let (tile, d) = if style == Style::Fold {
-                    ((0, 2 * y), West)
-                } else {
-                    ((w - 1, y), East)
-                };
-                assembly.connector(product, *output, true, tile, d);
+                if style != Style::Converge {
+                    let outlet = if style == Style::Fold { 2 * y } else { y };
+                    assembly.terminal(product, *output, true, w, outlet);
+                }
                 consider(assembly.finish(demand, parts, w, h));
             }
         }
@@ -295,7 +302,12 @@ fn build(
     let mirrored = style == Style::Mirror || separate;
     let folded = style == Style::Fold;
     let start = if mirrored { 3 } else { 1 };
-    let rows = if style == Style::Single { 1 } else { 2 };
+    let rows = if matches!(style, Style::Single | Style::Converge) {
+        1
+    } else {
+        2
+    };
+    let middle = start + (n / 2) as i32 * w - i32::from(offset == 0);
     let groups = if let Style::Divided(r) = style {
         [(count(node, r), r), (count(node, 1. - r), 1. - r)]
     } else {
@@ -327,6 +339,8 @@ fn build(
                 } else {
                     x + if input || offset == 1 { w - 1 } else { 0 }
                 };
+                // Keep the side-loading junction between the drops.
+                let x = x + i32::from(!input && style == Style::Converge && x == middle);
                 assembly
                     .grid
                     .place_rect(
@@ -350,7 +364,7 @@ fn build(
             .map_err(|e| e.to_string())
     };
     let inputs = match style {
-        Style::Single => {
+        Style::Single | Style::Converge => {
             belt(0, 0, South)?;
             belt(0, 1, East)?;
             for y in 2..height {
@@ -371,15 +385,17 @@ fn build(
             for x in start..end - 1 {
                 belt(x, reach, East)?;
             }
+            // Run both collectors in the same direction. The top row
+            // side-loads the near lane of the bottom belt. Reversing
+            // the bottom belt would put both rows on the same lane.
             for x in start..end {
                 belt(x, 0, East)?;
+                belt(x, 2 * reach, East)?;
             }
             for y in 0..2 * reach {
                 belt(end, y, South)?;
             }
-            for x in 0..=end {
-                belt(x, 2 * reach, West)?;
-            }
+            belt(end, 2 * reach, East)?;
             [((0, reach - 1), East), ((0, reach + 1), East)]
         }
         Style::Mirror | Style::Divided(_) => mirror_header(grid, &s, 0, height - 1, end)?,
@@ -387,7 +403,14 @@ fn build(
     if !folded {
         for x in start + offset.min(1) * (w - 1)..end {
             for y in reach..=reach + i32::from(separate) {
-                grid.place_belt_spec(&s, x, y, East)
+                let dir = if style != Style::Converge || x < middle {
+                    East
+                } else if x > middle {
+                    West
+                } else {
+                    South
+                };
+                grid.place_belt_spec(&s, x, y, dir)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -395,7 +418,10 @@ fn build(
     for ((item, rate), (tile, dir)) in node.inputs.iter().zip(inputs) {
         assembly.connector(item, *rate, false, tile, dir);
     }
-    if let Style::Divided(r) = style {
+    if style == Style::Converge {
+        let (item, rate) = &node.outputs[0];
+        assembly.connector(item, *rate, true, (middle, reach), South);
+    } else if let Style::Divided(r) = style {
         let (item, rate) = &node.outputs[0];
         assembly.connector(item, r * rate, true, (end - 1, reach), East);
     }

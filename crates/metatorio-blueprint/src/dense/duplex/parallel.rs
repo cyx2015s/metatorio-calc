@@ -1,5 +1,5 @@
 //! One or two independent two-ingredient feeds can meet at their
-//! common inlet. Fold the outer drops back to the centre and reserve a
+//! common inlet. Merge the outer drops at the far end and reserve a
 //! separate outlet for any downstream operation fed by direct insertion.
 use super::*;
 use demand::Node;
@@ -66,7 +66,7 @@ impl<'a> Product<'a> {
             for i in 0..n as i32 {
                 let dx = i * w;
                 let arm = if phase == 0 { 0 } else { i32::from(i % 3 != 2) };
-                // End the feed one tile before the return crossing.
+                // End the feed one tile before the collector crossing.
                 let pickup = if dx + w == end { 0 } else { arm };
                 for (name, offset, level) in [(self.input, pickup, 1), (self.output, arm, h + 2)] {
                     a.grid
@@ -93,18 +93,17 @@ impl<'a> Product<'a> {
         for dx in 0..end - 1 {
             belt(dx, 0, forward)?;
         }
+        // Feed the bottom row into the side of the descending belt.
+        // Mirroring the entire bank swaps lanes but keeps them distinct.
         for dx in 0..end {
             belt(dx, -d, forward)?;
+            belt(dx, d, forward)?;
         }
-        for dy in -d..d {
+        for dy in -d..=d {
             belt(end, dy, South)?;
         }
-        for dx in 1..=end {
-            belt(dx, d, forward.opposite())?;
-        }
-        belt(0, d, South)?;
         let (item, rate) = &self.node.outputs[0];
-        a.connector(item, rate * self.share, true, (x, y + d), South);
+        a.connector(item, rate * self.share, true, (at(end), y + d), South);
         Ok(())
     }
 }

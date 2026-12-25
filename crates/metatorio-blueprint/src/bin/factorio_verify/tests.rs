@@ -2255,6 +2255,92 @@ fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
 }
 
 #[test]
+fn shared_ingredient_keeps_separate_two_sided_collectors() {
+    use metatorio_blueprint::{InputSide, schema::Direction};
+    for (slug, machines, area, outputs) in [
+        ("l03_pair", 48, 416, 2),
+        ("l04_pair", 72, 736, 2),
+        ("l05_short", 60, 624, 3),
+        ("l06_mixed", 72, 696, 2),
+        ("l07_join", 96, 1248, 3),
+        ("l08_many", 120, 1392, 3),
+    ] {
+        let (bp, opts) = demand_configured("site", slug, 0, |o| {
+            o.input_side = InputSide::North;
+            o.inserter_name = "fast-inserter".into();
+        });
+        let r = &bp.layout_report;
+        assert!(r.area() <= area, "{slug} {:?}", r.bounding_box);
+        assert_eq!((r.total_machines, r.additional_machines), (machines, 0));
+        assert_eq!(r.item_ports.iter().filter(|p| p.output).count(), outputs);
+        assert!(
+            r.item_ports
+                .iter()
+                .filter(|p| !p.output)
+                .all(|p| p.side == Direction::North)
+        );
+        let mut coal = r.item_ports.iter().filter(|p| p.resource == "coal");
+        assert!((coal.next().unwrap().rate - 0.0225 * machines as f64).abs() < 1e-8);
+        assert!(coal.next().is_none());
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &opts).is_minimal());
+    }
+}
+
+#[test]
+fn short_arms_collect_from_both_directions_without_an_external_balancer() {
+    use metatorio_blueprint::schema::Direction;
+    for (matrix, slug, n) in [
+        ("smelting", "sf04_iron", 4),
+        ("smelting", "sf12_iron", 12),
+        ("smelting", "sf24_iron", 24),
+        ("site", "l03_pair", 48),
+        ("site", "l04_pair", 72),
+        ("site", "l05_short", 60),
+    ] {
+        let (bp, opts) = demand_configured(matrix, slug, 0, |o| {
+            o.long_inserter_name.clear();
+            o.tech_bonuses = Default::default();
+        });
+        let r = &bp.layout_report;
+        assert_eq!(r.total_machines, n);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &opts).is_minimal());
+        assert!(
+            !bp.blueprint
+                .entities
+                .iter()
+                .any(|e| e.name == "long-handed-inserter")
+        );
+        for p in r.item_ports.iter().filter(|p| p.output) {
+            if n > 48 {
+                // Two mirrored rows share one collector between them.
+                assert!(
+                    r.branch_layouts
+                        .iter()
+                        .filter(|b| b.recipe == p.resource)
+                        .count()
+                        >= 2
+                );
+                continue;
+            }
+            // Verify the actual incoming tiles and their travel directions.
+            let incoming = [Direction::East, Direction::West, Direction::South]
+                .into_iter()
+                .filter(|&d| {
+                    let (dx, dy) = d.delta();
+                    bp.blueprint.entities.iter().any(|e| {
+                        e.name == "transport-belt"
+                            && e.position.x == (p.x - dx) as f64 + 0.5
+                            && e.position.y == (p.y - dy) as f64 + 0.5
+                            && e.direction.unwrap_or_default() == d.as_u8()
+                    })
+                })
+                .count();
+            assert_eq!(incoming, 2, "{slug} {p:?}");
+        }
+    }
+}
+
+#[test]
 fn station_sites_survive_shortlisting_and_unequal_rows() {
     use metatorio_blueprint::InputSide;
     let (store, ports) = data();

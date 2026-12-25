@@ -19,6 +19,11 @@
       {"id": "f08_tight", "targets": {"grenade": 0.7, "iron-plate": 0.2, "copper-plate": 0.3}},
       {"id": "l01_line", "targets": {"iron-plate": 22.5}},
       {"id": "l02_line", "targets": {"iron-plate": 30}},
+      {"id": "l03_pair", "targets": {"iron-plate": 7.5, "copper-plate": 7.5}},
+      {"id": "l04_pair", "targets": {"iron-plate": 11.25, "copper-plate": 11.25}},
+      {"id": "l05_short", "targets": {"iron-plate": 7.5, "copper-plate": 7.5, "stone-brick": 3.75}},
+      {"id": "l06_mixed", "targets": {"iron-plate": 15, "copper-plate": 7.5}},
+      {"id": "l07_join", "targets": {"iron-plate": 7.5, "copper-plate": 7.5, "stone-brick": 15}},
       {"id": "l08_many", "targets": {"iron-plate": 15, "copper-plate": 15, "stone-brick": 7.5}}
     ]
   }
