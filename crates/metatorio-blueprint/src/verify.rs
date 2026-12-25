@@ -208,6 +208,26 @@ pub(crate) fn residue_only(
         })
 }
 
+/// Loads shared by the verifier and the post-placement power pass. Arms
+/// and user-selected roboports are recognized separately by the caller.
+pub(crate) fn requires_electricity(
+    name: &str,
+    store: Option<&PrototypeStore>,
+    prototypes: Option<&crate::FluidPortRegistry>,
+) -> bool {
+    store
+        .and_then(|s| crate::catalog::is_electric_entity(s, name))
+        .or_else(|| prototypes?.crafting_entity(name)?.electric)
+        .or_else(|| {
+            prototypes?
+                .transfer
+                .inventories
+                .get(name)
+                .map(|i| i.requires_power())
+        })
+        .unwrap_or_else(|| is_electric_consumer(name))
+}
+
 pub(crate) fn verify_layout(
     bp: &Blueprint,
     options: &LayoutOptions,
@@ -297,20 +317,8 @@ pub(crate) fn verify_layout(
             .unwrap_or_else(|| entity_size(e));
         top_left(e, sz)
     };
-    let is_electric = |name: &str| {
-        roboport(name).is_some()
-            || store
-                .and_then(|s| crate::catalog::is_electric_entity(s, name))
-                .or_else(|| crafting(name)?.electric)
-                .or_else(|| {
-                    prototypes?
-                        .transfer
-                        .inventories
-                        .get(name)
-                        .map(|i| i.requires_power())
-                })
-                .unwrap_or_else(|| is_electric_consumer(name))
-    };
+    let is_electric =
+        |name: &str| roboport(name).is_some() || requires_electricity(name, store, prototypes);
     // Storage may be a destination or an aging buffer. It can neither
     // receive beacon effects nor make a beacon useful.
     let is_machine = |name: &str| {

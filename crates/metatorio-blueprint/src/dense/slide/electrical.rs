@@ -42,7 +42,7 @@ pub(super) fn constrain(
 /// Compare keeping the old poles with building a fresh network. Do not
 /// lift poles used as circuit relays. Copper is reconstructed only after
 /// the production area and the port approaches have been fixed.
-pub(super) fn lift(c: &Candidate, opts: &LayoutOptions) -> Option<Candidate> {
+pub(in crate::dense) fn lift(c: &Candidate, opts: &LayoutOptions) -> Option<Candidate> {
     use crate::schema::WIRE_CONNECTOR_POLE_COPPER as COPPER;
     let poles: HashSet<_> = c
         .blueprint
@@ -114,6 +114,7 @@ pub(super) fn repower(
         &c.plan,
         &c.layout,
         std::borrow::Cow::Owned(loads),
+        ports,
     )
     .ok()?;
     c.layout.total_entities = c.blueprint.entities.len();

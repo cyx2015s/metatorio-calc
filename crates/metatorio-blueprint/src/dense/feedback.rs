@@ -305,7 +305,7 @@ fn layout(
         parts.ports,
         parts.options,
     )?;
-    let mut c = a.finish(demand, parts.options, width, height).ok()?;
+    let mut c = a.finish(demand, parts, width, height).ok()?;
     c.blueprint.wires.extend(wires);
     c.layout.total_wires = c.blueprint.wires.len();
     Some(c)

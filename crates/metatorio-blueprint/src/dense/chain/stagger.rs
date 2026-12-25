@@ -430,7 +430,7 @@ fn emit(
     run(&mut a.grid, s, (exit, top + h + 1), height - 1, South)?;
     let (key, rate) = &b.item_outputs[0];
     a.connector(key, *rate, true, (exit, height - 1), South);
-    a.complete(b.machine_count, parts.options, width, height)
+    a.complete(b.machine_count, parts, width, height)
 }
 
 #[cfg(test)]

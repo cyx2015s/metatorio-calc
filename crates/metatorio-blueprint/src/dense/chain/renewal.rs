@@ -1319,7 +1319,7 @@ impl<'a> Arrangement<'a> {
                 &BTreeMap::new(),
             )?;
         }
-        let mut c = a.complete(minimum, parts.options, width, height)?;
+        let mut c = a.complete(minimum, parts, width, height)?;
         crate::layout::freshness::limit_inputs(
             &mut c.blueprint,
             &mut c.layout,

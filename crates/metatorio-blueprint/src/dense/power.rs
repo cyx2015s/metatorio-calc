@@ -308,6 +308,11 @@ pub(super) fn loads<'a>(
     loads
 }
 
+/// A machine with unknown energy metadata is conservatively powered.
+pub(super) fn machine_load(ports: &crate::FluidPortRegistry, name: &str) -> bool {
+    ports.crafting_entity(name).and_then(|p| p.electric) != Some(false)
+}
+
 /// Multi-tile storage blocks poles even when the building is passive.
 /// Any powered buffer must be covered, but is not a production machine.
 pub(super) fn power_layout(
@@ -316,6 +321,7 @@ pub(super) fn power_layout(
     plan: &crate::FactoryPlan,
     report: &crate::LayoutReport,
     mut loads: std::borrow::Cow<'_, [(u32, i32, i32)]>,
+    ports: &crate::FluidPortRegistry,
 ) -> Result<usize, String> {
     let mut access = approaches(report);
     if !plan.transfer_inventories.is_empty() {
@@ -330,7 +336,7 @@ pub(super) fn power_layout(
             }
         }
     }
-    power(bp, options, &loads, &access)
+    power(bp, options, &loads, &access, ports)
 }
 
 /// Machines have explicit footprints. Account for multi-tile logistics
@@ -340,6 +346,7 @@ pub(super) fn power(
     options: &LayoutOptions,
     machines: &[(u32, i32, i32)],
     access: &[Rect],
+    ports: &crate::FluidPortRegistry,
 ) -> Result<usize, String> {
     let sizes: HashMap<_, _> = machines.iter().map(|&(id, w, h)| (id, (w, h))).collect();
     let mut obstacles = Vec::with_capacity(bp.entities.len());
@@ -366,7 +373,8 @@ pub(super) fn power(
         };
         let rect = top_left(e, shape);
         obstacles.push(rect);
-        if size.is_some()
+        // Preserve the complete footprint even for machines that burn fuel.
+        if size.is_some() && machine_load(ports, &e.name)
             || control
             || e.name == options.inserter_name
             || e.name == options.long_inserter_name
@@ -441,6 +449,21 @@ pub(super) fn power(
 mod tests {
     use super::*;
     use crate::verify::verify_blueprint;
+
+    fn power(
+        bp: &mut Blueprint,
+        options: &LayoutOptions,
+        machines: &[(u32, i32, i32)],
+        access: &[Rect],
+    ) -> Result<usize, String> {
+        super::power(
+            bp,
+            options,
+            machines,
+            access,
+            &crate::FluidPortRegistry::default(),
+        )
+    }
 
     #[test]
     fn bury_only_the_untapped_middle_of_a_straight_belt_for_an_unpowered_load() {

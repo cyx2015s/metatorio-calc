@@ -277,7 +277,7 @@ impl<'a> Feeds<'a> {
             p.place(&mut a, &spec, (x, y), true, phase)?;
             x += p.width();
         }
-        a.finish(d, parts.options, x, self.bottom + 1)
+        a.finish(d, parts, x, self.bottom + 1)
     }
 }
 

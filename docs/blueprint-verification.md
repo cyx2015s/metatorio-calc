@@ -21,6 +21,33 @@ foreach ($side in 'north','east','south','west','same') {
 - 省略 `--roboport` 默认不布置平台。可填 `auto` 或可用平台原型名。按占地、建筑半径和连接距离选址，校验电力、同一网络和实体所占每格的建筑覆盖。场地上限包含引入的接驳线、平台和电杆。端口标注和沙盒设施不改变生产区边界。
 - `*.clean.bp.txt` 可直接导入，`*.layout.json` 包含端口位置和平台数。实机验证时，`scenarios[].factorio.construction` 单独记录平台数、网络数、检查格数和漏盖格数。该项与产量验收分开判定。
 
+### 平台占地与双料带
+
+[冶炼矩阵](blueprint-vanilla-smelting-matrix.json)覆盖小阵列、单带和多带。[原矿与长厂矩阵](blueprint-vanilla-site-matrix.json)中的 `l01_line`、`l02_line` 分别要求每秒 22.5 和 30 块铁板，禁用科技加成。以下按生产区外接矩形计格，使用黄带、小电杆、普通和加长机械臂。旧布局取自 `a7088d9d`，平台列同时要求所有入口同侧，固定方向可能使宽高互换。
+
+| 石炉数 | 原无平台 | 原有平台 | 新无平台 | 新有平台 | 新增格数 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 6×9 | 6×12 | 6×8 | 8×8 | 16 |
+| 24 | 26×8 | 30×8 | 26×8 | 28×8 | 16 |
+| 48 | 28×16 | 31×16 | 55×8 | 55×8 | 0 |
+| 72 | 12×199 | 15×199 | 23×32 | 23×32 | 0 |
+| 96 | 12×265 | 15×265 | 29×32 | 29×32 | 0 |
+
+原来的 72、96 炉在超过一条主料带后反复拆成短排，平台还会把整条产线撑宽。现在按带速分成多组，辅料在内部共用并分送。两组产物都能装进半带时，允许从相反的方向汇到同一出口。两条主料带的铁板工厂有三个入口、两个出口，48 炉石砖有三个入口、一个出口，均计入全部分流、汇流和供电。
+
+单带可选中央接驳，分流器的指定半边就是外部入口。两侧成品在平台旁汇合，一侧可经地下带穿过平台下方。较小阵列把两个进料口移到机排上方，短排可向另一端对齐。平台选址同时比较保留电网和重新供电。带电路接线的电杆禁止拆除。所有模式都按原型保留机器占地，对已知不耗电的生产机器不再要求电杆覆盖本体，所以关闭平台后电杆位置和数量也可能变化。
+
+用同一输入和预算分别运行下列四组命令，比较同名场景的 `clean_area`、`port_budget` 和布局报告中的 `total_roboports`。这些结果只验证空间、连接及规划流量的静态可行性。
+
+```powershell
+$matrix = 'docs/blueprint-vanilla-smelting-matrix.json'
+$argsLayout = @('--matrix', $matrix, '--placement-trials', '0', '--skip-factorio')
+& $verify @argsLayout --out-dir target/furnace-free
+& $verify @argsLayout --input-side west --out-dir target/furnace-west
+& $verify @argsLayout --roboport auto --out-dir target/furnace-covered
+& $verify @argsLayout --input-side same --roboport auto --out-dir target/furnace-both
+```
+
 ### 下一轮排查共用煤带
 
 [原矿与长厂矩阵](blueprint-vanilla-site-matrix.json)的 `f07_mix` 同时生产手雷、铁板、铜板和石砖。保持默认输入方向和平台设置，按规划速率供料，冷启动时曾观察到最后一台铜炉到第 116,940 tick 才采样到燃料，约为游戏内 32 分 29 秒。现场反馈只有文字，尚无法确认两者同因。后续对比 `--recovery` 下的 `x14_shared_coal` 与 `x15_burn_coal`，区分规划燃料缺口、实际接线和低速供料时的前排库存。观察命令如下。

@@ -12,19 +12,23 @@
       {"id": "sf02_iron", "targets": {"iron-plate": 0.625}},
       {"id": "sf03_iron", "targets": {"iron-plate": 0.9375}},
       {"id": "sf04_iron", "targets": {"iron-plate": 1.25}},
+      {"id": "sf05_iron", "targets": {"iron-plate": 1.5625}},
       {"id": "sf06_iron", "targets": {"iron-plate": 1.875}},
       {"id": "sf08_iron", "targets": {"iron-plate": 2.5}},
       {"id": "sf12_iron", "targets": {"iron-plate": 3.75}},
       {"id": "sf16_iron", "targets": {"iron-plate": 5.0}},
       {"id": "sf24_iron", "targets": {"iron-plate": 7.5}},
+      {"id": "sf28_iron", "targets": {"iron-plate": 8.75}},
       {"id": "sf32_iron", "targets": {"iron-plate": 10.0}},
       {"id": "sf48_iron", "targets": {"iron-plate": 15.0}},
       {"id": "sf08_copper", "targets": {"copper-plate": 2.5}},
       {"id": "sf24_copper", "targets": {"copper-plate": 7.5}},
       {"id": "sf48_copper", "targets": {"copper-plate": 15.0}},
+      {"id": "sf120_copper", "targets": {"copper-plate": 37.5}},
       {"id": "sf08_bricks", "targets": {"stone-brick": 2.5}},
       {"id": "sf12_bricks", "targets": {"stone-brick": 3.75}},
-      {"id": "sf24_bricks", "targets": {"stone-brick": 7.5}}
+      {"id": "sf24_bricks", "targets": {"stone-brick": 7.5}},
+      {"id": "sf48_bricks", "targets": {"stone-brick": 15.0}}
     ]
   }
 }

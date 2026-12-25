@@ -311,7 +311,22 @@ impl Alternatives {
         } else {
             8
         };
-        if pool.len() >= limit && key(pool.last().unwrap()) <= k {
+        // Port permutations of one small box can crowd out every
+        // layout with room for a station. Keep the ordinary shortlist
+        // intact, plus a few representatives of different dimensions.
+        let extra = if opts.roboport.is_some() {
+            limit / 2
+        } else {
+            0
+        };
+        if pool.len() >= limit
+            && key(&pool[limit - 1]) <= k
+            && (extra == 0
+                || pool
+                    .iter()
+                    .any(|q| q.layout.dimensions() == c.layout.dimensions() && key(q) <= k)
+                || pool.len() == limit + extra && key(pool.last().unwrap()) <= k)
+        {
             return;
         }
         let pins = |p: &ProductionPort| (p.side, p.tile());
@@ -326,7 +341,16 @@ impl Alternatives {
         }
         let idx = pool.partition_point(|q| key(q) <= k);
         pool.insert(idx, c.clone());
-        pool.truncate(limit);
+        let mut i = limit;
+        while i < pool.len() && i < limit + extra {
+            let size = pool[i].layout.dimensions();
+            if pool[..i].iter().any(|q| q.layout.dimensions() == size) {
+                pool.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        pool.truncate(limit + extra);
     }
 
     pub(super) fn finish(
@@ -343,23 +367,7 @@ impl Alternatives {
             ..opts.clone()
         };
         let ceiling = std::cell::Cell::new(MAX_AREA + 1);
-        let mut admit = |c: &Candidate, edge: Option<Direction>| {
-            if best
-                .as_ref()
-                .is_some_and(|(a, _)| a.layout.compact_score() <= c.layout.compact_score())
-            {
-                return true;
-            }
-            let with_stations;
-            let next = if let Some(r) = &opts.roboport {
-                let Some(placed) = construction::install(c, opts, r, edge) else {
-                    return false;
-                };
-                with_stations = placed;
-                &with_stations
-            } else {
-                c
-            };
+        let mut review = |next: &Candidate| {
             if best
                 .as_ref()
                 .is_some_and(|(a, _)| a.layout.compact_score() <= next.layout.compact_score())
@@ -387,6 +395,26 @@ impl Alternatives {
             ceiling.set(next.layout.area());
             best = Some((next.clone(), v));
             true
+        };
+        let mut admit = |c: &Candidate, edge: Option<Direction>| {
+            let Some(r) = &opts.roboport else {
+                return review(c);
+            };
+            if c.layout.area() > ceiling.get() {
+                return true;
+            }
+            let accepted = construction::install(c, opts, r, edge, &[])
+                .as_ref()
+                .is_some_and(&mut review);
+            // Preserve the old grid unless it prevents a fit or enlarges
+            // the installation. A failed rewire never loses the first fit.
+            if (!accepted || c.layout.area() < ceiling.get())
+                && let Some(moved) = construction::refit(c, opts, r, edge, store, ports)
+                && review(&moved)
+            {
+                return true;
+            }
+            accepted
         };
         for c in self.0.into_inner() {
             if opts.input_side == InputSide::Any || inlets(&c.layout).next().is_none() {

@@ -338,7 +338,7 @@ impl<'a> Pattern<'a> {
         }
         let mut c = a.complete(
             node.machine_count,
-            parts.options,
+            parts,
             width,
             (self.height * count as i32).max(header.height),
         )?;
@@ -404,6 +404,67 @@ pub(super) fn pattern<'a>(
     let mut p = Pattern::draw((w, h), faces, out, corners);
     p.pairs = pairs;
     Some(p)
+}
+
+/// Put all inputs on the same face and the discharge around the
+/// corner. This leaves a straight flank for construction coverage
+/// without extending a whole line of machines to the station's width.
+pub(super) fn corner(name: &str, demand: &Demand, parts: &Parts<'_>) -> Option<Candidate> {
+    let [node] = demand.nodes.as_slice() else {
+        return None;
+    };
+    let [(product, rate)] = node.outputs.as_slice() else {
+        return None;
+    };
+    let (w, h) = node.footprint;
+    if node.machine_count != 1
+        || node.is_direct_drop
+        || node.has_return()
+        || !node.fluid_inputs.is_empty()
+        || node.inputs.is_empty()
+        || node.inputs.len() > w as usize
+        || *rate > parts.speed * 0.5 + EPS
+        || node.perishable(parts.ports)
+    {
+        return None;
+    }
+    let mut a = Assembly::new(name, demand);
+    let s = parts.options.effective_belt_spec();
+    a.group(
+        &Row {
+            node,
+            share: 1.,
+            x: vec![2],
+            y: 2,
+        },
+        0,
+        None,
+        false,
+    )
+    .ok()?;
+    for (i, (key, r)) in node.inputs.iter().enumerate() {
+        let (arm, 1) = parts.hands(1, false, key, *r)? else {
+            return None;
+        };
+        let x = 2 + i as i32;
+        a.grid.place_belt_spec(&s, x, 0, South).ok()?;
+        a.grid
+            .place_rect(arm, x, 1, 1, 1, Some(North), |_| {})
+            .ok()?;
+        a.connector(key, *r, false, (x, 0), South);
+    }
+    let out = Tap::new(parts, product, *rate, true)?;
+    if out.hands != 1 {
+        return None;
+    }
+    a.grid
+        .place_rect(out.arm, 1, h + 1, 1, 1, Some(East), |e| {
+            e.override_stack_size = out.limit;
+        })
+        .ok()?;
+    a.grid.place_belt_spec(&s, 0, h + 1, South).ok()?;
+    a.connector(product, *rate, true, (0, h + 1), South);
+    a.finish(demand, parts, w + 2, h + 2).ok()
 }
 
 pub(super) fn search(

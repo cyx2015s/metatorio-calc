@@ -190,7 +190,7 @@ fn place(
         separate(&mut a, &spec, &d.outputs, (end, join), height, sort).map_err(err)?
     };
     a.terminal(&d.inputs[0].0, d.inputs[0].1, false, width, 0);
-    a.finish(d, parts.options, width, height)
+    a.finish(d, parts, width, height)
 }
 
 pub(super) fn build(name: &str, demand: &Demand, parts: &Parts<'_>) -> Result<Candidate, String> {

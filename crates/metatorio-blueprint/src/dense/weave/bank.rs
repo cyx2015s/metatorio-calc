@@ -48,7 +48,7 @@ fn assemble(
         port.side = port.side.opposite();
         a.report.item_ports.push(port);
     }
-    a.finish(demand, parts.options, width, height)
+    a.finish(demand, parts, width, height)
 }
 
 pub(super) fn search(

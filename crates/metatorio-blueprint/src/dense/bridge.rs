@@ -182,7 +182,7 @@ impl Bridge<'_> {
             parts.ports,
             parts.options,
         )?;
-        a.finish(demand, parts.options, width, height).ok()
+        a.finish(demand, parts, width, height).ok()
     }
 }
 

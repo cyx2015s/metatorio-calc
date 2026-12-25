@@ -386,7 +386,7 @@ impl Station<'_> {
         }
         a.finish(
             demand,
-            parts.options,
+            parts,
             w + depth_at(0) + depth_at(2),
             h + depth_at(1) + depth_at(3),
         )

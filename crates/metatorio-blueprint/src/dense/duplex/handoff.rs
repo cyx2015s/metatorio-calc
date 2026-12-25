@@ -54,7 +54,7 @@ pub(super) fn search(
             let mut assembly = Assembly::new(name, demand);
             consider(
                 row.build(&mut assembly, demand, &spec, rows, phase)
-                    .and_then(|(w, h)| assembly.finish(demand, parts.options, w, h)),
+                    .and_then(|(w, h)| assembly.finish(demand, parts, w, h)),
             );
         }
     }

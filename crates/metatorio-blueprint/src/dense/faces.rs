@@ -866,8 +866,7 @@ impl<'a> Scene<'a> {
             self.parts.ports,
             self.parts.options,
         )?;
-        a.finish(self.demand, self.parts.options, width, height)
-            .ok()
+        a.finish(self.demand, self.parts, width, height).ok()
     }
 
     fn complete(

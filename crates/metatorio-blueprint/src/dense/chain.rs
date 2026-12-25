@@ -2032,7 +2032,7 @@ fn finish(
     if links.fit_beacons {
         floor::fit_routed(&mut a, width, height)?;
     }
-    let mut c = a.complete(minimum, parts.options, width, height)?;
+    let mut c = a.complete(minimum, parts, width, height)?;
     c.blueprint.wires.extend(links.wires);
     crate::layout::quota::BankQuota::wire_all(&c.layout.bank_quotas, &mut c.blueprint);
     c.layout.total_wires = c.blueprint.wires.len();

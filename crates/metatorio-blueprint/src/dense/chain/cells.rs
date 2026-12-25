@@ -979,6 +979,7 @@ fn proposal(
         parts.options,
         &super::super::power::loads(&a.machines, &a.report),
         &blocked,
+        parts.ports,
     )?;
     let mut poles = Vec::with_capacity(count);
     for e in bp.entities.iter().rev().take(count) {

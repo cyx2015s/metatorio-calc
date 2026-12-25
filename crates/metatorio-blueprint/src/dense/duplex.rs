@@ -157,7 +157,7 @@ pub(super) fn search(
                         rows,
                         split,
                     )
-                    .and_then(|end| trial.finish(demand, parts.options, end, h));
+                    .and_then(|end| trial.finish(demand, parts, end, h));
                     consider(route);
                 }
             } else {
@@ -167,7 +167,7 @@ pub(super) fn search(
                     ((w - 1, y), East)
                 };
                 assembly.connector(product, *output, true, tile, d);
-                consider(assembly.finish(demand, parts.options, w, h));
+                consider(assembly.finish(demand, parts, w, h));
             }
         }
     }

@@ -2,8 +2,25 @@
 //! Near arms reach one track, long arms reach across it to the other.
 //! If a mixed feed exceeds a single lane for either ingredient, turn a
 //! second pair around and merge the two discharges on opposite sides
-//! of the outlet.
-use super::{Assembly, Candidate, Demand, EPS, East, North, Parts, South, demand, pack};
+//! of the outlet. Repeat the entire pair for multiple full-rate streams,
+//! splitting a common second ingredient inside the installation.
+use super::{Assembly, Candidate, Demand, EPS, East, North, Parts, South, West, demand, pack};
+use crate::{BeltSpec, layout::GridBuilder};
+
+#[derive(Clone, Copy)]
+struct Runs {
+    count: usize,
+    banks: usize,
+    streams: usize,
+    primary: usize,
+    join_outputs: bool,
+}
+
+impl Runs {
+    fn machines(self, stream: usize) -> usize {
+        (self.count + self.streams - 1 - stream) / self.streams
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Contacts {
@@ -16,6 +33,7 @@ pub(in crate::dense) fn search(
     name: &str,
     demand: &Demand,
     parts: &Parts<'_>,
+    station: Option<(i32, i32)>,
     consider: &mut impl FnMut(Result<Candidate, String>),
 ) {
     let [node] = demand.nodes.as_slice() else {
@@ -38,32 +56,54 @@ pub(in crate::dense) fn search(
             .iter()
             .chain(&node.outputs)
             .any(|(item, _)| parts.ports.spoil_ticks(item).is_some())
-        || *total > parts.speed + EPS
-        || node.inputs.iter().any(|(_, r)| *r > parts.speed + EPS)
     {
         return;
     }
     let half = parts.speed * 0.5;
-    let paired = match node.inputs.as_slice() {
-        [_] => false,
-        [(_, a), (_, b)] => a.max(*b) > half + EPS,
+    let belts = |rate: f64| ((rate - EPS) / parts.speed).ceil().max(1.) as usize;
+    let exits = belts(*total);
+    let (banks, primary, streams) = match node.inputs.as_slice() {
+        [(_, r)] if exits == 1 && *r <= parts.speed + EPS => (1, 0, 1),
+        [(_, a), (_, b)] if exits == 1 && a.max(*b) <= parts.speed + EPS => {
+            (if a.max(*b) > half + EPS { 2 } else { 1 }, 0, 1)
+        }
+        [(_, a), (_, b)] if belts(a.min(*b)) == 1 => {
+            let streams = belts(a.max(*b));
+            if streams > n / 4 || !(exits == streams || 2 * exits == streams) {
+                return;
+            }
+            (2, usize::from(b > a), streams)
+        }
         _ => return,
     };
-    let banks = if paired { 2 } else { 1 };
-    let mut count = n;
+    let join_outputs = exits < streams;
     // A single bank fills opposite lanes from its two rows. With two
     // banks the discharge of each bank must fit one side of the exit.
-    let peak = if paired {
+    let peak = if banks == 2 {
         node.inputs.iter().fold(*total, |p, (_, r)| p.max(*r))
     } else {
         *total
     };
-    if peak * n.div_ceil(2) as f64 > half * n as f64 + EPS {
-        count += 1;
-    }
-    if count < 2 * banks || count > 1024 {
+    // Round only when the busiest half-belt would have to carry more
+    // than a lane. The sum of all machine shares stays exactly one.
+    let lanes = 2 * streams;
+    let Some(count) = (n..=n.next_multiple_of(lanes).min(1024)).find(|m| {
+        let capacity = half * *m as f64 + EPS;
+        peak * m.div_ceil(lanes) as f64 <= capacity
+            && (!join_outputs || total * m.div_ceil(streams) as f64 <= capacity)
+    }) else {
+        return;
+    };
+    if count < 2 * banks * streams {
         return;
     }
+    let runs = Runs {
+        count,
+        banks,
+        streams,
+        primary,
+        join_outputs,
+    };
     let share = 1. / count as f64;
     let mut hands = [[""; 2]; 2];
     for (side, pair) in hands.iter_mut().enumerate() {
@@ -100,57 +140,128 @@ pub(in crate::dense) fn search(
         Contacts::Alternating,
         Contacts::AlternatingWithTunnels,
     ] {
-        let a = Assembly::new(name, demand);
-        consider(build(a, node, parts, count, banks, hands, spacing));
+        let pattern = Pattern {
+            node,
+            parts,
+            runs,
+            hands,
+            spacing,
+        };
+        let inlet = if streams > 1 {
+            Inlet::Shared
+        } else {
+            Inlet::Standard
+        };
+        consider(pattern.build(Assembly::new(name, demand), inlet));
+        if banks == 1
+            && node.inputs.len() == 2
+            && let Some((pw, ph)) = station
+        {
+            // The whole production layout can rotate before installation,
+            // while the selected station retains its native dimensions.
+            for (width, height) in [(pw, ph), (ph, pw)] {
+                if height <= h + 2 {
+                    consider(
+                        pattern.build(Assembly::new(name, demand), Inlet::Recessed(width.max(3))),
+                    );
+                }
+                if pw == ph {
+                    break;
+                }
+            }
+        }
+        if banks == 2 && streams == 1 {
+            if parts.options.effective_belt_spec().max_underground_span() >= 5 {
+                consider(pattern.centre(Assembly::new(name, demand)));
+            }
+            // A narrow site may need a vertical stack even if a horizontal
+            // collector is cheaper. The common feed reserves a wider gap.
+            if station.is_some() {
+                consider(pattern.build(Assembly::new(name, demand), Inlet::Shared));
+            }
+        }
     }
 }
 
-fn build(
-    mut a: Assembly,
-    node: &demand::Node,
-    parts: &Parts<'_>,
-    count: usize,
-    banks: usize,
-    hands: [[&str; 2]; 2],
+struct Pattern<'a> {
+    node: &'a demand::Node,
+    parts: &'a Parts<'a>,
+    runs: Runs,
+    hands: [[&'a str; 2]; 2],
     spacing: Contacts,
-) -> Result<Candidate, String> {
-    let s = parts.options.effective_belt_spec();
-    let (w, h) = node.footprint;
-    let stride = 2 * h + 4;
-    let height = banks as i32 * stride;
-    let start = if banks == 2 {
-        3
-    } else if node.inputs.len() == 2 {
-        2
-    } else {
-        0
-    };
-    let end = start + w * count.div_ceil(2 * banks) as i32;
-    let (item, rate) = &node.outputs[0];
+}
 
-    for bank in 0..banks {
-        let y = bank as i32 * stride;
-        let m = (count + banks - 1 - bank) / banks;
-        let first = if bank == 0 { h + 1 } else { height - h - 2 };
-        let second = if bank == 0 { first + 1 } else { first - 1 };
+#[derive(Clone, Copy, PartialEq)]
+enum Facing {
+    Through,
+    UpsideDown,
+    Recessed,
+    LeftWing,
+    RightWing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Inlet {
+    Standard,
+    Shared,
+    Recessed(i32),
+}
+
+struct Bank {
+    start: i32,
+    end: i32,
+    y: i32,
+    machines: usize,
+    facing: Facing,
+}
+
+impl Pattern<'_> {
+    fn bank(&self, a: &mut Assembly, s: &BeltSpec, bank: Bank) -> Result<(), String> {
+        let Bank {
+            start,
+            end,
+            y,
+            machines: m,
+            facing,
+        } = bank;
+        let node = self.node;
+        let (w, h) = node.footprint;
+        let count = self.runs.count;
+        let (_, rate) = &node.outputs[0];
+        let flipped = usize::from(facing == Facing::UpsideDown);
+        let feed = y + h + 1 + flipped as i32;
+        let outlet = y + h + 2 - flipped as i32;
+        // An odd short bank can give part of the first column to
+        // the station. Align the lower row with the far end so both
+        // rows still use the same pickup and drop columns.
+        let stagger = facing == Facing::Recessed && m % 2 == 1;
         let mut contacts = [Vec::new(), Vec::new()];
         for side in 0..2 {
             let top = side == 0;
             let qty = if top { m.div_ceil(2) } else { m / 2 };
+            let skip = usize::from(stagger && !top);
             let row = pack::Row {
                 node,
                 share: qty as f64 / count as f64,
-                x: (0..qty).map(|i| start + i as i32 * w).collect(),
+                x: (skip..skip + qty).map(|i| start + i as i32 * w).collect(),
                 y: if top { y } else { y + h + 4 },
             };
             a.group(&row, 0, None, false)?;
-            let [input, output] = hands[side ^ bank];
+            let [input, output] = self.hands[side ^ flipped];
             let arm_y = if top { y + h } else { y + h + 3 };
             let dir = if top { South } else { North };
             for (i, x) in row.x.into_iter().enumerate() {
-                // Match the pickup columns on both sides. The untapped
-                // cells on the other track remain available to poles.
-                let slot = if spacing != Contacts::Aligned && i % 2 == 1 {
+                // Match pickup columns on both sides so the gaps remain
+                // available to power poles and tunnels.
+                // Anchor the alternating phase at the distributor. In a
+                // short or odd left wing an outside-in phase can force
+                // the only supplier of the last arm into the station bay.
+                let offset = if facing == Facing::LeftWing {
+                    m.div_ceil(2) - i
+                } else {
+                    i + skip
+                };
+                let slot = if self.spacing != Contacts::Aligned && offset % 2 == 1 {
                     w - 1
                 } else {
                     0
@@ -162,7 +273,7 @@ fn build(
                 a.grid
                     .place_rect(input, x + slot, arm_y, 1, 1, Some(dir), |_| {})
                     .map_err(|e| e.to_string())?;
-                let limit = parts.hand_limit(output, true, 1, rate / count as f64);
+                let limit = self.parts.hand_limit(output, true, 1, rate / count as f64);
                 a.grid
                     .place_rect(
                         output,
@@ -176,104 +287,397 @@ fn build(
                     .map_err(|e| e.to_string())?;
             }
         }
-        for (row, taps) in [first, second].into_iter().zip(contacts) {
-            let mut cursor = start;
+        for (row, taps) in [feed, outlet].into_iter().zip(contacts) {
+            let reverse = (row == feed && facing == Facing::LeftWing)
+                || (row == outlet && facing == Facing::RightWing);
+            let dir = if reverse { West } else { East };
+            // The last drop in the left wing is also the entrance to
+            // the collector crossing the central distributor.
+            let stop = end - i32::from(row == outlet && facing == Facing::LeftWing);
+            let mut cursor = if stagger && row == outlet {
+                taps[0]
+            } else {
+                start
+            };
             let mut next = 0;
-            while cursor < end {
+            while cursor < stop {
                 while next < taps.len() && taps[next] <= cursor {
                     next += 1;
                 }
-                if spacing == Contacts::AlternatingWithTunnels
+                if self.spacing == Contacts::AlternatingWithTunnels
                     && let Some(&to) = taps.get(next)
+                    && to < stop
                     && (3..=s.max_underground_span()).contains(&(to - cursor))
                 {
-                    for (x, kind) in [(cursor, "input"), (to, "output")] {
+                    let (from, exit) = if reverse { (to, cursor) } else { (cursor, to) };
+                    for (x, kind) in [(from, "input"), (exit, "output")] {
                         a.grid
-                            .place_underground_spec(&s, x, row, East, kind)
+                            .place_underground_spec(s, x, row, dir, kind)
                             .map_err(|e| e.to_string())?;
                     }
                     cursor = to + 1;
                 } else {
                     a.grid
-                        .place_belt_spec(&s, cursor, row, East)
+                        .place_belt_spec(s, cursor, row, dir)
                         .map_err(|e| e.to_string())?;
                     cursor += 1;
                 }
             }
         }
+        Ok(())
     }
-    let mut belt = |x, y, d| {
-        a.grid
-            .place_belt_spec(&s, x, y, d)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    };
-    let feed = h + 1;
-    let outlet = if banks == 1 { feed + 1 } else { stride - 1 };
-    if banks == 2 {
-        let other = height - feed - 1;
-        // Split both raw feeds before side-loading the two tracks. One
-        // short tunnel crosses the lower mixed inlet, regardless of h.
-        for (x, y, d) in [
-            (0, feed - 2, East),
-            (1, feed - 2, South),
-            (2, feed, East),
-            (0, other + 3, East),
-            (1, other + 3, North),
-            (1, other + 1, North),
-            (1, other, East),
-            (2, other, East),
-        ] {
-            belt(x, y, d)?;
-        }
-        for y in feed..other {
-            belt(1, y, South)?;
-        }
-        let resume = (other - s.max_underground_gap).max(feed + 1);
-        for y in feed + 1..resume {
-            belt(2, y, North)?;
-        }
-        for y in feed + 1..other {
-            belt(
-                end,
-                y,
-                if y < outlet {
-                    South
-                } else if y > outlet {
-                    North
-                } else {
-                    East
+
+    fn build(&self, mut a: Assembly, inlet: Inlet) -> Result<Candidate, String> {
+        let node = self.node;
+        let parts = self.parts;
+        let runs = self.runs;
+        let s = parts.options.effective_belt_spec();
+        let Runs {
+            count,
+            banks,
+            streams,
+            ..
+        } = runs;
+        let (w, h) = node.footprint;
+        let stride = 2 * h + 4;
+        let height = banks as i32 * stride;
+        let common_feed = inlet == Inlet::Shared;
+        let start = if let Inlet::Recessed(width) = inlet {
+            if count % 2 == 1 {
+                (width - w + 1).max(3)
+            } else {
+                width
+            }
+        } else if banks == 2 {
+            3 + i32::from(common_feed)
+        } else if node.inputs.len() == 2 {
+            2
+        } else {
+            0
+        };
+        let end = start + w * count.div_ceil(2 * banks * streams) as i32;
+        let (item, rate) = &node.outputs[0];
+        for i in 0..banks * streams {
+            let bank = i % banks;
+            self.bank(
+                &mut a,
+                &s,
+                Bank {
+                    start,
+                    end,
+                    y: i as i32 * stride,
+                    machines: (runs.machines(i / banks) + banks - 1 - bank) / banks,
+                    facing: if matches!(inlet, Inlet::Recessed(_)) {
+                        Facing::Recessed
+                    } else if bank == 0 {
+                        Facing::Through
+                    } else {
+                        Facing::UpsideDown
+                    },
                 },
             )?;
         }
-        for (y, dir) in [(feed - 1, South), (other + 2, North)] {
-            a.grid
-                .place_rect(&s.splitter_name, 1, y, 2, 1, Some(dir), |_| {})
-                .map_err(|e| e.to_string())?;
+        let feed = h + 1;
+        if banks == 1 {
+            if matches!(inlet, Inlet::Recessed(_)) {
+                // Put both approaches above the feed. The entire lower
+                // half of this header is free for a construction station.
+                for ((key, rate), x) in node.inputs.iter().zip([0, 2]) {
+                    for y in 0..feed - 1 {
+                        a.grid
+                            .place_belt_spec(&s, x, y, South)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    a.connector(key, *rate, false, (x, 0), South);
+                }
+                for (x, dir) in [(0, East), (1, South), (2, West)] {
+                    a.grid
+                        .place_belt_spec(&s, x, feed - 1, dir)
+                        .map_err(|e| e.to_string())?;
+                }
+                for x in 1..start {
+                    a.grid
+                        .place_belt_spec(&s, x, feed, East)
+                        .map_err(|e| e.to_string())?;
+                }
+            } else if node.inputs.len() == 2 {
+                for ((key, rate), (y, dir)) in node
+                    .inputs
+                    .iter()
+                    .zip([(feed - 1, South), (feed + 1, North)])
+                {
+                    a.grid
+                        .place_belt_spec(&s, 0, y, East)
+                        .map_err(|e| e.to_string())?;
+                    a.grid
+                        .place_belt_spec(&s, 1, y, dir)
+                        .map_err(|e| e.to_string())?;
+                    a.terminal(key, *rate, false, end, y);
+                }
+                a.grid
+                    .place_belt_spec(&s, 1, feed, East)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let (key, rate) = &node.inputs[0];
+                a.terminal(key, *rate, false, end, feed);
+            }
+            a.terminal(item, *rate, true, end, feed + 1);
+            return a.complete(node.machine_count, parts, end, height);
         }
-        for (y, kind) in [(other + 1, "input"), (resume, "output")] {
-            a.grid
-                .place_underground_spec(&s, 2, y, North, kind)
-                .map_err(|e| e.to_string())?;
+
+        let width = end + 1 + i32::from(runs.join_outputs);
+        let (main, bulk) = &node.inputs[runs.primary];
+        let (secondary, shared) = &node.inputs[1 - runs.primary];
+        for k in 0..streams {
+            let offset = k as i32 * height;
+            let share = runs.machines(k) as f64 / count as f64;
+            paired_header(
+                &mut a.grid,
+                &s,
+                Header {
+                    y: offset,
+                    height,
+                    end,
+                    feed,
+                    shared: common_feed.then_some(k + 1 < streams),
+                },
+            )?;
+            a.terminal(main, *bulk * share, false, width, offset + feed - 2);
+            let outlet = offset + stride - 1;
+            if !runs.join_outputs {
+                a.terminal(item, *rate * share, true, width, outlet);
+            } else if k % 2 == 1 {
+                // Each stream fits one lane. Side-load its neighbour from
+                // the opposite direction, keeping the minimum output count.
+                let mid = outlet - stride;
+                for y in outlet - height..=outlet {
+                    let dir = if y < mid {
+                        South
+                    } else if y > mid {
+                        North
+                    } else {
+                        East
+                    };
+                    a.grid
+                        .place_belt_spec(&s, end + 1, y, dir)
+                        .map_err(|e| e.to_string())?;
+                }
+                let pair = (runs.machines(k - 1) + runs.machines(k)) as f64 / count as f64;
+                a.terminal(item, *rate * pair, true, width, mid);
+            }
         }
-    } else if node.inputs.len() == 2 {
-        for (y, d) in [(feed - 1, South), (feed + 1, North)] {
-            belt(0, y, East)?;
-            belt(1, y, d)?;
-        }
-        belt(1, feed, East)?;
+        // One external connector even when every full-rate row consumes it.
+        let inlet = if common_feed {
+            feed - 1
+        } else {
+            height - feed + 2
+        };
+        a.terminal(secondary, *shared, false, width, inlet);
+        a.complete(node.machine_count, parts, width, height * streams as i32)
     }
-    let width = end + i32::from(banks == 2);
-    let lanes = if banks == 2 {
-        [feed - 2, height - feed + 2]
-    } else if node.inputs.len() == 2 {
-        [feed - 1, feed + 1]
-    } else {
-        [feed, feed]
+
+    /// Two wings share a pair of inlets. The upper crossing interleaves
+    /// A A B B into A B B A before the opposed side-loads. On the return,
+    /// a tunnel leaves a four-tile square clear below the inlets.
+    fn centre(&self, mut a: Assembly) -> Result<Candidate, String> {
+        let s = self.parts.options.effective_belt_spec();
+        let (w, h) = self.node.footprint;
+        let height = 2 * h + 4;
+        let count = self.runs.count;
+        let left = count.div_ceil(2);
+        let right = count - left;
+        let x = w * left.div_ceil(2) as i32;
+        let width = x + 7 + w * right.div_ceil(2) as i32;
+        self.bank(
+            &mut a,
+            &s,
+            Bank {
+                start: 0,
+                end: x,
+                y: 0,
+                machines: left,
+                facing: Facing::LeftWing,
+            },
+        )?;
+        self.bank(
+            &mut a,
+            &s,
+            Bank {
+                start: x + 7,
+                end: width,
+                y: 0,
+                machines: right,
+                facing: Facing::RightWing,
+            },
+        )?;
+        let top = h - 2;
+        for ((key, rate), (inlet, split)) in self.node.inputs.iter().zip([(0, 0), (4, 3)]) {
+            for y in 0..top {
+                a.grid
+                    .place_belt_spec(&s, x + inlet, y, South)
+                    .map_err(|e| e.to_string())?;
+            }
+            a.grid
+                .place_rect(&s.splitter_name, x + split, top, 2, 1, Some(South), |_| {})
+                .map_err(|e| e.to_string())?;
+            a.connector(key, *rate, false, (x + inlet, 0), South);
+        }
+        // Coordinates are relative to the two splitter bodies.
+        for (dx, dy, dir) in [
+            (0, 1, South),
+            (1, 1, East),
+            (3, 1, South),
+            (4, 1, South),
+            (6, 1, South),
+            (0, 2, East),
+            (1, 2, South),
+            (2, 2, West),
+            (3, 2, West),
+            (4, 2, East),
+            (5, 2, South),
+            (6, 2, West),
+            (0, 3, West),
+            (1, 3, West),
+            (5, 3, East),
+            (6, 3, East),
+            (6, 4, West),
+        ] {
+            a.grid
+                .place_belt_spec(&s, x + dx, top + dy, dir)
+                .map_err(|e| e.to_string())?;
+        }
+        for (from, to, dy) in [(2, 5, 1), (-1, 4, 4)] {
+            for (dx, kind) in [(from, "input"), (to, "output")] {
+                a.grid
+                    .place_underground_spec(&s, x + dx, top + dy, East, kind)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        for y in top + 4..height {
+            a.grid
+                .place_belt_spec(&s, x + 5, y, South)
+                .map_err(|e| e.to_string())?;
+        }
+        let (item, rate) = &self.node.outputs[0];
+        a.connector(item, *rate, true, (x + 5, height - 1), South);
+        a.complete(self.node.machine_count, self.parts, width, height)
+    }
+}
+
+struct Header {
+    y: i32,
+    height: i32,
+    end: i32,
+    feed: i32,
+    /// None for an independent pair, otherwise whether another pair follows.
+    shared: Option<bool>,
+}
+
+fn paired_header(grid: &mut GridBuilder, s: &BeltSpec, header: Header) -> Result<(), String> {
+    let Header {
+        y: offset,
+        height,
+        end,
+        feed,
+        shared,
+    } = header;
+    let left = i32::from(shared.is_some());
+    let other = height - feed - 1;
+    let outlet = height / 2 - 1;
+    // The three parallel tracks can dive together. Leave the centre of
+    // the distributor free for a station or for a large electric pole.
+    let lo = feed + 1;
+    let hi = (lo + s.max_underground_span()).min(other - 2);
+    let buried = shared.is_some() && hi - lo >= 3;
+    let resume = (other - s.max_underground_gap).max(if buried { hi + 1 } else { lo });
+    let mut belt = |x, y, d| {
+        grid.place_belt_spec(s, left + x, offset + y, d)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     };
-    for ((key, rate), y) in node.inputs.iter().zip(lanes) {
-        a.terminal(key, *rate, false, width, y);
+    for (x, y, d) in [
+        (0, feed - 2, East),
+        (1, feed - 2, South),
+        (2, feed, East),
+        (0, other + 3, East),
+        (1, other + 3, North),
+        (1, other + 1, North),
+        (1, other, East),
+        (2, other, East),
+    ] {
+        belt(x, y, d)?;
     }
-    a.terminal(item, *rate, true, width, outlet);
-    a.complete(node.machine_count, parts.options, width, height)
+    if let Some(more) = shared {
+        // The shared riser is one tile further west than the header.
+        // It crosses each new primary inlet in a separate tunnel.
+        belt(-1, feed - 2, East)?;
+        if offset == 0 {
+            belt(-1, feed - 1, East)?;
+            belt(0, feed - 1, South)?;
+            belt(0, feed, West)?;
+        }
+        for y in feed..other + 2 {
+            if !buried || !(lo..=hi).contains(&y) {
+                belt(-1, y, South)?;
+            }
+        }
+        if more {
+            for y in other + 3..height + feed - 3 {
+                belt(-1, y, South)?;
+            }
+        } else {
+            belt(-1, other + 2, South)?;
+            belt(-1, other + 3, East)?;
+        }
+    }
+    for y in feed..other {
+        if !buried || !(lo..=hi).contains(&y) {
+            belt(1, y, South)?;
+        }
+    }
+    for y in feed + 1..resume {
+        if !buried || !(lo..=hi).contains(&y) {
+            belt(2, y, North)?;
+        }
+    }
+    for y in feed + 1..other {
+        belt(
+            end - left,
+            y,
+            if y < outlet {
+                South
+            } else if y > outlet {
+                North
+            } else {
+                East
+            },
+        )?;
+    }
+    let mut split = |x, y, dir| {
+        grid.place_rect(&s.splitter_name, x, offset + y, 2, 1, Some(dir), |_| {})
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    split(left + 1, feed - 1, South)?;
+    split(left + 1, other + 2, North)?;
+    if shared == Some(true) {
+        split(0, other + 2, South)?;
+    }
+    let mut tunnel = |x, start, finish, dir| -> Result<(), String> {
+        for (y, kind) in [(start, "input"), (finish, "output")] {
+            grid.place_underground_spec(s, x, offset + y, dir, kind)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
+    tunnel(left + 2, other + 1, resume, North)?;
+    if buried {
+        tunnel(0, lo, hi, South)?;
+        tunnel(left + 1, lo, hi, South)?;
+        tunnel(left + 2, hi, lo, North)?;
+    }
+    if shared == Some(true) {
+        tunnel(0, height + feed - 3, height + feed - 1, South)?;
+    }
+    Ok(())
 }

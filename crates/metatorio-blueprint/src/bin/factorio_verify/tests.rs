@@ -2255,6 +2255,192 @@ fn facing_rows_share_the_pickup_and_discharge_mouths_in_both_directions() {
 }
 
 #[test]
+fn station_sites_survive_shortlisting_and_unequal_rows() {
+    use metatorio_blueprint::InputSide;
+    let (store, ports) = data();
+    let station = LogisticsCatalog::from_store(store, ports, None)
+        .roboports
+        .into_iter()
+        .find(|r| r.name == "roboport")
+        .unwrap();
+    // The smallest bare candidate is often a strip. A corner discharge
+    // or staggered lower row leaves more useful space after coverage.
+    for (slug, width, height, n) in [
+        ("sf01_iron", 8, 4, 1),
+        ("sf03_iron", 7, 8, 3),
+        ("sf05_iron", 9, 8, 5),
+        ("sf28_iron", 35, 8, 28),
+    ] {
+        let (bp, options) = demand_configured("smelting", slug, 0, |o| {
+            o.input_side = InputSide::North;
+            o.roboport = Some(station.clone());
+            o.search.max_width = Some(width);
+            o.search.max_height = Some(height);
+        });
+        let r = &bp.layout_report;
+        let (w, h) = r.dimensions();
+        assert!(w <= width && h <= height);
+        assert_eq!(
+            (r.total_machines, r.additional_machines, r.total_roboports),
+            (n, 0, 1)
+        );
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+    }
+}
+
+#[test]
+fn small_mixed_feeds_only_pay_for_the_station_footprint() {
+    use metatorio_blueprint::{InputSide, verify_generated};
+    let (store, ports) = data();
+    let station = LogisticsCatalog::from_store(store, ports, None)
+        .roboports
+        .into_iter()
+        .find(|r| r.name == "roboport")
+        .unwrap();
+    for (slug, size) in [("sf04_iron", 48), ("sf06_iron", 64), ("sf24_copper", 208)] {
+        let (free, _) = demand_with_trials("smelting", slug, 0);
+        let (bp, opts) = demand_configured("smelting", slug, 0, |o| {
+            o.input_side = InputSide::Same;
+            o.roboport = Some(station.clone());
+        });
+        let r = &bp.layout_report;
+        assert!(free.layout_report.area() <= size);
+        assert!(
+            r.area() <= free.layout_report.area() + 16,
+            "{slug} {:?}",
+            r.bounding_box
+        );
+        assert_eq!((r.total_roboports, r.item_ports.len()), (1, 3));
+        assert_eq!(r.total_machines, free.layout_report.total_machines);
+        if slug == "sf06_iron" {
+            let port = r.item_ports.iter().find(|p| p.output).unwrap();
+            let mut broken = bp.blueprint.clone();
+            let hood = broken
+                .entities
+                .iter_mut()
+                .find(|e| {
+                    e.position.x == f64::from(port.x) + 0.5
+                        && e.position.y == f64::from(port.y) + 0.5
+                })
+                .unwrap();
+            assert_eq!(hood.name, opts.effective_belt_spec().underground_name);
+            assert_eq!(hood.io_type.as_deref(), Some("output"));
+            hood.io_type = Some("input".into());
+            let check = verify_generated(&broken, &opts, &bp.plan, r, store, ports);
+            assert!(!check.passed && !check.unpaired_undergrounds.is_empty());
+        }
+    }
+}
+
+#[test]
+fn central_splitter_inlets_share_the_full_belt_without_expanding_for_a_station() {
+    use metatorio_blueprint::{InputSide, schema::Direction::*, verify_generated};
+    let (store, ports) = data();
+    let station = LogisticsCatalog::from_store(store, ports, None)
+        .roboports
+        .into_iter()
+        .find(|r| r.name == "roboport")
+        .unwrap();
+    for (side, face, width, height) in [
+        (InputSide::North, North, 55, 8),
+        (InputSide::East, East, 8, 55),
+        (InputSide::South, South, 55, 8),
+        (InputSide::West, West, 8, 55),
+    ] {
+        let (bp, opts) = demand_configured("smelting", "sf48_iron", 0, |o| {
+            o.input_side = side;
+            o.roboport = Some(station.clone());
+            o.search.max_width = Some(width);
+            o.search.max_height = Some(height);
+            o.include_sandbox_io = true;
+        });
+        let r = &bp.layout_report;
+        assert_eq!(
+            (r.total_machines, r.additional_machines, r.total_roboports),
+            (48, 0, 1)
+        );
+        assert_eq!(r.item_ports.len(), 3);
+        let inputs: Vec<_> = r.item_ports.iter().filter(|p| !p.output).collect();
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs.iter().all(|p| p.side == face));
+        let split = opts.effective_belt_spec().splitter_name;
+        for p in inputs {
+            assert!(
+                bp.production_entities(&opts)
+                    .any(|(e, (x, y, w, h))| e.name == split
+                        && (x..x + w).contains(&p.x)
+                        && (y..y + h).contains(&p.y))
+            );
+        }
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &opts).is_minimal());
+        let mut broken = bp.blueprint.clone();
+        let inlet = broken
+            .entities
+            .iter_mut()
+            .find(|e| e.name == split)
+            .unwrap();
+        inlet.output_priority = Some("left".into());
+        let check = verify_generated(&broken, &opts, &bp.plan, r, store, ports);
+        assert!(
+            !check.passed
+                && check
+                    .item_transport_errors
+                    .iter()
+                    .any(|e| e.contains("terminal belt"))
+        );
+    }
+}
+
+#[test]
+fn shared_second_feed_leaves_room_for_a_station_inside_a_full_array() {
+    use metatorio_blueprint::{InputSide, schema::Direction};
+    let (store, ports) = data();
+    let station = LogisticsCatalog::from_store(store, ports, None)
+        .roboports
+        .into_iter()
+        .find(|r| r.name == "roboport")
+        .unwrap();
+    for (matrix, slug, n, width, height, streams, material) in [
+        ("site", "l01_line", 72, 23, 32, 2, "iron-ore"),
+        ("site", "l02_line", 96, 29, 32, 2, "iron-ore"),
+        ("smelting", "sf48_bricks", 48, 18, 32, 2, "stone"),
+        ("smelting", "sf120_copper", 120, 25, 48, 3, "copper-ore"),
+    ] {
+        let (free, _) = demand_with_trials(matrix, slug, 0);
+        assert!(free.layout_report.area() <= i64::from(width * height));
+        let (bp, options) = demand_configured(matrix, slug, 0, |o| {
+            o.input_side = InputSide::North;
+            o.search.max_width = Some(height);
+            o.search.max_height = Some(width);
+            o.roboport = Some(station.clone());
+        });
+        let r = &bp.layout_report;
+        assert!(
+            r.area() <= free.layout_report.area(),
+            "{slug} {:?}",
+            r.bounding_box
+        );
+        assert_eq!((r.total_machines, r.additional_machines), (n, 0));
+        assert_eq!(r.total_roboports, 1);
+        let exits = if slug == "sf48_bricks" { 1 } else { streams };
+        assert_eq!(r.item_ports.len(), streams + 1 + exits);
+        let inputs: Vec<_> = r.item_ports.iter().filter(|p| !p.output).collect();
+        assert!(
+            inputs
+                .iter()
+                .all(|p| p.side == Direction::North && p.y == bp.production.bounds.1)
+        );
+        assert_eq!(
+            inputs.iter().filter(|p| p.resource == material).count(),
+            streams
+        );
+        assert_eq!(inputs.iter().filter(|p| p.resource == "coal").count(), 1);
+        assert!(r.item_ports.iter().all(|p| p.rate <= 15. + 1e-9));
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, r, &options).is_minimal());
+    }
+}
+
+#[test]
 fn alternating_suppliers_feed_both_inputs_of_every_receiver() {
     let (store, ports) = data();
     let (bp, options) = demand_with_trials("interlock", "w08_production-science-pack", 0);

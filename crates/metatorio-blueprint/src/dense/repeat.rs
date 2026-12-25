@@ -550,9 +550,7 @@ impl Plant<'_> {
                     self.parts.ports,
                     self.parts.options,
                 )?;
-                let c = a
-                    .finish(self.full, self.parts.options, total, height)
-                    .ok()?;
+                let c = a.finish(self.full, self.parts, total, height).ok()?;
                 Some(c)
             };
             if let Some(c) = make() {

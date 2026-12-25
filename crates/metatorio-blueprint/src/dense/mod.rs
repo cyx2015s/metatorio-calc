@@ -219,13 +219,13 @@ impl Assembly {
     fn finish(
         self,
         demand: &Demand,
-        options: &LayoutOptions,
+        parts: &Parts<'_>,
         width: i32,
         height: i32,
     ) -> Result<Candidate, String> {
         self.complete(
             demand.nodes.iter().map(|n| n.machine_count).sum(),
-            options,
+            parts,
             width,
             height,
         )
@@ -234,10 +234,11 @@ impl Assembly {
     fn complete(
         self,
         baseline: usize,
-        options: &LayoutOptions,
+        parts: &Parts<'_>,
         width: i32,
         height: i32,
     ) -> Result<Candidate, String> {
+        let options = parts.options;
         let Self {
             grid,
             mut report,
@@ -276,7 +277,8 @@ impl Assembly {
         let loads = power::loads(&machines, &report);
         // A pole can replace the middle of a belt without increasing
         // the entity count. Include every appended pole in the bounds.
-        report.total_poles = power::power_layout(&mut blueprint, options, &plan, &report, loads)?;
+        report.total_poles =
+            power::power_layout(&mut blueprint, options, &plan, &report, loads, parts.ports)?;
         for control in &report.work_clocks {
             blueprint.wires.extend(control.wires());
         }
@@ -308,12 +310,12 @@ fn emit(
     name: &str,
     demand: &Demand,
     design: &Design<'_>,
-    options: &LayoutOptions,
+    parts: &Parts<'_>,
     inputs: &manifold::Side<'_>,
     outputs: &manifold::Side<'_>,
     fit: inset::Fit,
 ) -> Result<Candidate, String> {
-    let spec = options.effective_belt_spec();
+    let spec = parts.options.effective_belt_spec();
     let left = inputs.width;
     let width = fit.width;
     let right = width - outputs.width;
@@ -360,7 +362,7 @@ fn emit(
     for (p, y) in inputs.terminals().chain(outputs.terminals()) {
         assembly.terminal(p.item, p.rate, p.output, width, y);
     }
-    assembly.finish(demand, options, width, design.height)
+    assembly.finish(demand, parts, width, design.height)
 }
 
 /// Construct a compact blueprint subject to the selected site and equipment limits.
@@ -645,7 +647,7 @@ pub fn build_with_budget(
                         &factory.name,
                         demand,
                         &shape,
-                        &clean,
+                        &parts,
                         &inputs,
                         &outputs,
                         fit,
@@ -709,6 +711,11 @@ pub fn build_with_budget(
         if let Some(demand) = demand
             && !feedback
         {
+            if site::enabled(options)
+                && let Some(corner) = rim::corner(&factory.name, demand, &parts)
+            {
+                consider(Ok(corner));
+            }
             rim::search(&factory.name, demand, &parts, &bound, &mut consider);
             if let [node] = demand.nodes.as_slice() {
                 let base = Assembly::new(&factory.name, demand).plan;
@@ -729,7 +736,13 @@ pub fn build_with_budget(
             && !feedback
         {
             comparing_faces.set(true);
-            duplex::facing::search(&factory.name, demand, &parts, &mut consider);
+            duplex::facing::search(
+                &factory.name,
+                demand,
+                &parts,
+                options.roboport.as_ref().map(|r| r.footprint),
+                &mut consider,
+            );
             weave::search(&factory.name, demand, &parts, &bound, &mut consider);
             transfer::search(factory, demand, &parts, store, &bound, &mut consider);
             // Use the same input, surplus and target accounting as the
@@ -1029,7 +1042,7 @@ mod tests {
                     "flush",
                     &demand,
                     &design,
-                    &options,
+                    &parts,
                     &side(false),
                     &side(true),
                     fit,

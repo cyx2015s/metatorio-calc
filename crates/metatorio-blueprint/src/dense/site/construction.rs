@@ -225,11 +225,38 @@ fn select(
     None
 }
 
+/// A single movable pole can block an otherwise perfect site. Reuse the
+/// compactor's lift guard (circuit relays must stay put), then solve the
+/// power cover with all station footprints in the obstacle set.
+pub(super) fn refit(
+    c: &Candidate,
+    opts: &LayoutOptions,
+    spec: &RoboportSpec,
+    edge: Option<Direction>,
+    store: &metatorio_data::store::PrototypeStore,
+    ports: &FluidPortRegistry,
+) -> Option<Candidate> {
+    let bare = super::super::slide::lift_poles(c, opts)?;
+    let geom = Geometry::new(&bare.plan, opts);
+    let loads: Vec<_> = bare
+        .blueprint
+        .entities
+        .iter()
+        .filter(|e| {
+            ports.inserter_reach(&e.name).is_some()
+                || crate::verify::requires_electricity(&e.name, Some(store), Some(ports))
+        })
+        .map(|e| geom.rect(e))
+        .collect();
+    install(&bare, opts, spec, edge, &loads)
+}
+
 pub(super) fn install(
     c: &Candidate,
     opts: &LayoutOptions,
     spec: &RoboportSpec,
     edge: Option<Direction>,
+    loads: &[Rect],
 ) -> Option<Candidate> {
     let geom = Geometry::new(&c.plan, opts);
     let (w, h) = spec.footprint;
@@ -331,6 +358,7 @@ pub(super) fn install(
             .iter()
             .copied()
             .filter(|&rect| supply.suppliers(rect).next().is_none())
+            .chain(loads.iter().copied())
             .collect();
         let first = next_id(&c.blueprint);
         let mut bp = c.blueprint.clone();

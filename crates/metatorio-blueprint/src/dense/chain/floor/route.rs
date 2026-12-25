@@ -1073,7 +1073,7 @@ fn complete_controls(
         (shape.w, shape.h),
         None,
     )?;
-    let mut c = a.complete(minimum, options, shape.w, shape.h)?;
+    let mut c = a.complete(minimum, problem.parts, shape.w, shape.h)?;
     crate::layout::fluid_control::attach(
         &mut c.blueprint,
         &mut c.layout,

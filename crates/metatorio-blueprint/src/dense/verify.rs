@@ -328,7 +328,22 @@ pub(super) fn audit(
                 }
             }
         };
-        if belt.name != spec.belt_name || !outward || face != Some(lane.travel()) {
+        // A plain perimeter splitter can itself receive one external
+        // belt. Do not credit filtered, biased or output-side splitters.
+        let split = inlet
+            && belt.name == spec.splitter_name
+            && belt.input_priority.is_none()
+            && belt.output_priority.is_none()
+            && belt.filter.is_none();
+        // A tunnel can end directly on the perimeter. Its exterior
+        // contact must be open, and the usual pairing check still applies.
+        let hood = belt.name == spec.underground_name
+            && belt.io_type.as_deref() == Some(if inlet { "input" } else { "output" })
+            && !layout.underground_terminals.contains(&id);
+        if !(split || hood || belt.name == spec.belt_name)
+            || !outward
+            || face != Some(lane.travel())
+        {
             return Err(format!("dense: unexpected {item} terminal belt #{id}"));
         }
         if rate > spec.items_per_sec + EPS {
@@ -386,8 +401,10 @@ pub(super) fn audit(
             }
             let source = flow.node(rate, item);
             for point in lanes.points(id) {
-                let ch = Channel::new(&mut flow, item, cap, false);
-                flow.link(source, ch.input[0], cap);
+                // Feed just the declared half, independently on each lane.
+                let ch = Channel::new(&mut flow, item, cap, split);
+                let half = usize::from(super::split_half(belt, tile));
+                flow.link(source, ch.input[half], cap);
                 if channels.insert((point, ""), ch).is_some() {
                     return Err(format!("dense: duplicate {item} input #{id}"));
                 }

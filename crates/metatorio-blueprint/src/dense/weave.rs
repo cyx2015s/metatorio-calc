@@ -179,7 +179,7 @@ impl<'a> Pattern<'a> {
                 arm(out, x + w - 1 - k, sink_y, North, limit)?;
             }
         }
-        a.finish(demand, parts.options, width, height)
+        a.finish(demand, parts, width, height)
     }
 }
 

@@ -9,6 +9,7 @@ use crate::{FluidPortRegistry, LayoutOptions};
 use std::collections::{HashMap, HashSet};
 
 mod electrical;
+pub(super) use electrical::lift as lift_poles;
 mod spacing;
 #[cfg(test)]
 mod tests;
@@ -212,7 +213,9 @@ fn solve(
             poles.push(i);
         } else if branches.contains(name) {
             machines.push(i);
-            loads.push(i);
+            if super::power::machine_load(ports, name) {
+                loads.push(i);
+            }
         } else if let Some(&radius) = fields.get(&(name, e.quality.as_deref().unwrap_or("normal")))
         {
             towers.push((i, radius));
