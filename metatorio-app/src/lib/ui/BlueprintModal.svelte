@@ -26,6 +26,8 @@
   function defaults() {
     const values = {
       manual_logistics: false,
+      output_side: "any" as NonNullable<BlueprintGenerateOptions["output_side"]>,
+      boxed_outputs: [] as NonNullable<BlueprintGenerateOptions["boxed_outputs"]>,
       input_side: "any" as NonNullable<BlueprintGenerateOptions["input_side"]>,
       roboport_name: "",
       belt_name: "auto", underground_name: "auto", splitter_name: "auto", pole_name: "auto",
@@ -63,6 +65,35 @@
   ) ?? catalog?.belts[0]);
   const armGrade = $derived(catalog?.qualities.find(q => q.name === draft.inserter_quality));
   const poleGrade = $derived(catalog?.qualities.find(q => q.name === draft.pole_quality));
+  type Product = NonNullable<BlueprintGenerateOptions["boxed_outputs"]>[number];
+  const productKey = (p: Product) => JSON.stringify([p.id, p.quality]);
+  const productName = (p: Product) => runtime.localizedName("item", p.id)
+    + (p.quality === "normal" ? "" : " · " + runtime.localizedName("quality", p.quality));
+  // Expression terms can become outputs only after solving. Retain the
+  // last successful list if a later layout fails or equipment changes.
+  let solvedProducts = $state.raw<Product[] | null>(null);
+  const products = $derived.by(() => {
+    if (solvedProducts) return solvedProducts;
+    const items = new Map<string, Product>();
+    for (const target of runtime.selectedFactory?.targets ?? []) {
+      if ((target.amount ?? 0) <= 0 || typeof target.flow !== "object" || !target.flow.Item) continue;
+      const p = { id: target.flow.Item.id, quality: target.flow.Item.quality || "normal" };
+      items.set(productKey(p), p);
+    }
+    return [...items.values()];
+  });
+  const boxed = $derived(new Set(draft.boxed_outputs.map(productKey)));
+  function chooseProduct(p: Product, box: boolean) {
+    const next = new Set(boxed);
+    if (box) next.add(productKey(p));
+    else next.delete(productKey(p));
+    setBoxes(products.filter(item => next.has(productKey(item))));
+  }
+  function setBoxes(items: Product[]) {
+    draft.boxed_outputs = items;
+    clearCopy();
+    error = "";
+  }
   const stations = $derived(catalog?.roboports ?? []);
   const station = $derived(stations.find(r => r.name === draft.roboport_name));
   const selectedPole = $derived(catalog?.poles.find(p =>
@@ -105,6 +136,16 @@
     try {
       const answer = await runtime.generateSelectedFactoryBlueprint($state.snapshot(draft));
       if (id !== request || !open || signature !== next) return;
+      const items = new Map<string, Product>();
+      for (const {resource, rate} of answer.ports.target_outputs) {
+        if (resource.kind !== "item" || !rate || rate <= 0) continue;
+        const product = { id: resource.name, quality: resource.quality || "normal" };
+        items.set(productKey(product), product);
+      }
+      // Retain the project order when the solver chooses a different
+      // traversal order for the physical connections.
+      const previous = products.filter(p => items.delete(productKey(p)));
+      solvedProducts = [...previous, ...items.values()];
       result = answer;
       applied = next;
     } catch (e) {
@@ -133,6 +174,7 @@
     try {
       const answer = await runtime.getSelectedFactoryBlueprintCatalog(draft.manual_logistics);
       if (id !== request || !open) return;
+      if (!answer.output_container && draft.boxed_outputs.length) setBoxes([]);
       catalog = answer;
       busy = null;
       if (regenerate) {
@@ -155,10 +197,14 @@
   }
 
   $effect(() => {
-    const key = JSON.stringify([projectId, factoryId, solveKey]);
     if (!open) return;
+    // Swapping targets can preserve both the solution cost and machine
+    // count. A box chosen for the old set must never leak into a new one.
+    const factory = runtime.selectedFactory;
+    const key = JSON.stringify([projectId, factoryId, solveKey, factory?.targets, factory?.target_expressions]);
     untrack(() => {
       if (scope !== key) {
+        solvedProducts = null;
         scope = key;
         draft = defaults();
       }
@@ -215,27 +261,78 @@
           oninput={() => { clearCopy(); error = ""; }}>
           <fieldset disabled={!!busy}>
             <div class="section-head">
-              <h3>布局搜索</h3>
+              <h3>接驳与覆盖</h3>
               <button class="reset" type="button" onclick={reset}>恢复默认</button>
             </div>
             <div class="fields">
-              <label class="wide">输入侧
-                <select bind:value={draft.input_side}>
-                  <option value="any">不限方向</option>
-                  <option value="same">同侧 · 自动选边</option>
-                  <option value="north">全部在北侧（上）</option>
-                  <option value="east">全部在东侧（右）</option>
-                  <option value="south">全部在南侧（下）</option>
-                  <option value="west">全部在西侧（左）</option>
-                </select>
-              </label>
+              {#each ["input_side", "output_side"] as key}
+                {@const side = key as "input_side" | "output_side"}
+                <label>{side === "input_side" ? "输入侧" : "输出侧（传送带）"}
+                  <select bind:value={draft[side]}>
+                    <option value="any">不限方向</option>
+                    <option value="same">同侧 · 自动</option>
+                    <option value="north">北侧（上）</option>
+                    <option value="east">东侧（右）</option>
+                    <option value="south">南侧（下）</option>
+                    <option value="west">西侧（左）</option>
+                  </select>
+                </label>
+              {/each}
+              {#if catalog}
+                <label class="wide">机器人指令平台
+                  <select bind:value={draft.roboport_name} disabled={!stations.length}>
+                    <option value="">{stations.length ? "不布置" : "暂无可用平台"}</option>
+                    {#each stations as r}
+                      <option value={r.name}>{entity(r.name)} · {r.footprint.join("×")}</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
+            </div>
+            {#if draft.input_side !== "any" || draft.output_side !== "any"}
+              <p>输入包括物品和流体。输出方向仅约束外接传送带。</p>
+            {/if}
+            {#if station}
+              <p>建筑半径 {compactNumber(station.construction_radius)} 格。平台自动联网，覆盖整个生产区的建筑。</p>
+            {:else if catalog && !stations.length && !draft.manual_logistics}
+              <p>当前里程碑未提供机器人指令平台。可手动指定模组中的可用设备。</p>
+            {/if}
+            {#if products.length}
+              <div class="section-head">
+                <h3>目标产物去向</h3>
+                {#if products.length > 1 && catalog?.output_container}
+                  <button class="reset" type="button" onclick={() => setBoxes(boxed.size === products.length ? [] : products)}>
+                    {boxed.size === products.length ? "全部接带" : "全部装箱"}
+                  </button>
+                {/if}
+              </div>
+              <div class="products">
+                {#each products as product (productKey(product))}
+                  {@const chosen = boxed.has(productKey(product))}
+                  {@const label = productName(product)}
+                  <div class="product" role="group" aria-label={label + "去向"}>
+                    <Icon type="item" name={product.id} size={20} />
+                    <span title={label}>{label}</span>
+                    <button type="button" aria-pressed={!chosen} onclick={() => chooseProduct(product, false)}>传送带</button>
+                    <button type="button" aria-pressed={chosen} disabled={!catalog?.output_container}
+                      onclick={() => chooseProduct(product, true)}>装箱</button>
+                  </div>
+                {/each}
+              </div>
+              {#if catalog && !catalog.output_container}
+                <p>当前没有可用的 1×1 储物箱。可检查项目里程碑或手动指定物流设备。</p>
+              {:else if catalog?.output_container && boxed.size}
+                <p>{boxed.size} 种目标送入{entity(catalog.output_container)}。高流量物品可能分装多箱，请及时取货。</p>
+              {/if}
+            {/if}
+            <div class="section-head"><h3>布局搜索</h3></div>
+            <div class="fields">
               <label>最大宽度<input type="number" min="1" max="4294967295" placeholder="不限" bind:value={draft.max_width} /></label>
               <label>最大高度<input type="number" min="1" max="4294967295" placeholder="不限" bind:value={draft.max_height} /></label>
               <label class="wide">额外机器上限<input type="number" min="0" placeholder="不限，填 0 禁止增机" bind:value={draft.max_extra_machines} /></label>
               <label>摆位尝试次数<input type="number" min="0" max="4294967295" placeholder={String(catalog?.default_placement_trials ?? "")} bind:value={draft.placement_trials} /></label>
               <label>布局种子<input type="number" min="0" max="4294967295" placeholder={String(catalog?.default_layout_seed ?? "")} bind:value={draft.layout_seed} /></label>
             </div>
-            {#if draft.input_side !== "any"}<p>所有物品和流体从同一条边接入，输出方向不限。</p>{/if}
             <p>宽高按格计，包含物流、供电和机器人指令平台。尝试次数设为 0 时仍会搜索规则布局。</p>
             <label class="toggle">
               <input type="checkbox" bind:checked={draft.fixed_beacons} />
@@ -285,21 +382,7 @@
                     {/each}
                   </select>
                 </label>
-                <label>
-                  <span>机器人指令平台</span>
-                  <select bind:value={draft.roboport_name} disabled={!stations.length}>
-                    <option value="">{stations.length ? "不布置" : "暂无可用平台"}</option>
-                    {#each stations as r}
-                      <option value={r.name}>{entity(r.name)} · {r.footprint.join("×")}</option>
-                    {/each}
-                  </select>
-                </label>
               </div>
-              {#if station}
-                <p>建筑半径 {compactNumber(station.construction_radius)} 格。平台自动联网，覆盖整个生产区的建筑。</p>
-              {:else if !stations.length && !draft.manual_logistics}
-                <p>当前里程碑未提供机器人指令平台。可手动指定模组中的可用设备。</p>
-              {/if}
               {#if catalog.qualities.length}
                 <div class="fields grades">
                   <label>电杆品质
@@ -442,6 +525,15 @@
     border-radius: var(--radius-sm); padding: 6px 7px; height: 32px;
   }
   input[type="number"] { font-variant-numeric: tabular-nums; }
+  .products { display: grid; gap: 6px; }
+  .product { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; }
+  .product span { margin-inline: 6px; overflow-wrap: anywhere; }
+  .product button { padding: 5px 8px; border: 1px solid var(--line-strong); background: var(--input-bg); color: var(--muted); }
+  .product button:first-of-type { border-radius: 5px 0 0 5px; }
+  .product button:last-child { margin-left: -1px; border-radius: 0 5px 5px 0; }
+  .product button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); z-index: 1; }
+  .product button:disabled { opacity: .5; }
+  .product button:hover:not(:disabled) { color: var(--text); }
   .grades { margin-top: 8px; }
   .parts { margin-top: 10px; gap: 7px; }
   .parts label { align-items: center; grid-template-columns: 58px minmax(0,1fr); }

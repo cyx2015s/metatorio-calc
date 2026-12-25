@@ -117,6 +117,14 @@
       const recipe = g.recipe ? " · " + runtime.localizedName("recipe", g.recipe) : "";
       const quality = g.quality ? " · " + runtime.localizedName("quality", g.quality) : "";
       hover = name + quality + recipe + "　" + g.width + " × " + g.height;
+      if (g.kind === "storage") {
+        const box = data.output_chests?.find(d => d.x === tile[0] && d.y === tile[1]);
+        if (box) {
+          const item = box.flow.resource;
+          hover += " · " + runtime.localizedName("item", item.name);
+          if (item.quality) hover += " · " + runtime.localizedName("quality", item.quality);
+        }
+      }
       if (g.kind === "roboport" && data.effective_options.roboport) {
         hover += " · 建筑半径 " + data.effective_options.roboport.construction_radius + " 格";
       }
@@ -172,6 +180,7 @@
         <span style="color:#fa8a78">■ 机械臂</span>
         <span style="color:#dbde79">■ 电杆</span>
         <span style="color:#75dcff">▶ 输入</span>
+        {#if data.output_chests?.length}<span style="color:#ffdc81">■ 成品箱 × {data.output_chests.length}</span>{/if}
         <span style="color:#ffc676">▶ 输出</span>
         <span class="gesture">拖动平移 · 滚轮缩放</span>
       {/if}

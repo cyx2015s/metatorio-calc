@@ -75,17 +75,33 @@ local function hook_drains(surf, case, reasons)
     end
   end
   for _, d in ipairs(case.drains) do
-    bx, by = math.min(bx,d.x), math.min(by,d.y)
+    if not d.storage then bx, by = math.min(bx,d.x), math.min(by,d.y) end
   end
+  -- When every product is boxed, there is no artificial sink to anchor
+  -- the translation. Locate the group by prototype, but only accept and
+  -- empty the exact destinations declared in the production layout.
+  if bx == math.huge and case.drains[1] and case.drains[1].storage then
+    local ref = case.drains[1]
+    bx, by = ref.left, ref.top
+    for _, bin in pairs(surf.find_entities_filtered{name=ref.storage}) do
+      x0, y0 = math.min(x0, math.floor(bin.position.x)), math.min(y0, math.floor(bin.position.y))
+    end
+  end
+  if x0 == math.huge or bx == math.huge then x0, y0, bx, by = 0, 0, 0, 0 end
   local drains, fluids = {}, {}
   local target_keys = {}
   for _, d in ipairs(case.drains) do
     local pos = (d.x - bx + x0) .. "," .. (d.y - by + y0)
-    local chest = actual[pos]
+    local chest
+    if d.storage then
+      chest = surf.find_entity(d.storage, {d.x - bx + x0 + 0.5, d.y - by + y0 + 0.5})
+    else
+      chest = actual[pos]
+    end
     local key = d.name .. "@" .. d.quality
     local fluid = d.name:match("^fluid:(.+)$")
     if chest and (chest.name == "pipe") == (fluid ~= nil) then
-      actual[pos] = nil
+      if not d.storage then actual[pos] = nil end
       if d.target then target_keys[key] = true end
       table.insert(drains, {chest=chest, fluid=fluid, key=key, report={
         x=d.x, y=d.y, name=d.name, quality=d.quality, target=d.target,
@@ -1192,8 +1208,12 @@ end
 local function sample_storage(run, elapsed)
   local surface = game.surfaces[run.surface_name]
   local chests = surface.find_entities_filtered{type="container"}
+  local outlets = {}
+  for _, d in ipairs(run.drain_chests) do
+    if d.chest and d.chest.valid then outlets[d.chest.unit_number] = true end
+  end
   for _,chest in pairs(chests) do
-    if chest.name ~= "infinity-chest" then
+    if chest.name ~= "infinity-chest" and not outlets[chest.unit_number] then
       local inv = chest.get_inventory(defines.inventory.chest)
       if inv then
         local sample = {

@@ -1,6 +1,7 @@
 import type { BlueprintExportResult } from "$lib/runtime/types";
 
-export type Connection = BlueprintExportResult["connections"][number];
+type Port = BlueprintExportResult["connections"][number];
+export type Connection = Port | BlueprintExportResult["output_chests"][number];
 type Receiver = NonNullable<BlueprintExportResult["beacon_adjustments"]>[number]["receivers"][number];
 export type MapFocus = Connection | Receiver;
 export function receiverCenter(receiver: Receiver | null): [number, number] | null {
@@ -20,7 +21,7 @@ export function assignedCapacity(receivers: Receiver[]): number | null {
 export const percent = (v: number | null) => v === null ? "未知" : (v * 100).toFixed(2) + "%";
 
 type Glyph = BlueprintExportResult["glyphs"][number];
-type Side = Connection["side"];
+type Side = Port["side"];
 
 export const cardinal = { north: "北", east: "东", south: "南", west: "西" } satisfies Record<Side, string>;
 const rotation = { north: 0, east: 1, south: 2, west: 3 } satisfies Record<Side, number>;
@@ -242,14 +243,25 @@ export function drawFactory(
     }
     ctx.restore();
   }
-  for (const port of data.connections) {
+  for (const port of [...data.connections, ...(data.output_chests ?? [])]) {
     const x = width / 2 + (port.x + 0.5 - cx) * scale;
     const y = height / 2 + (port.y + 0.5 - cy) * scale;
-    const dir = rotation[port.side];
-    const distance = scale/2 + 8;
-    const color = port.output ? "#ffc676" : "#75dcff";
+    const color = "side" in port ? (port.output ? "#ffc676" : "#75dcff") : "#ffdc81";
     ctx.fillStyle = color;
-    arrow(ctx, x + [0,1,0,-1][dir]*distance, y + [-1,0,1,0][dir]*distance, dir + (port.output ? 0 : 2), 6);
+    if ("side" in port) {
+      const dir = rotation[port.side];
+      const distance = scale/2 + 8;
+      arrow(ctx, x + [0,1,0,-1][dir]*distance, y + [-1,0,1,0][dir]*distance, dir + (port.output ? 0 : 2), 6);
+    } else {
+      const r = Math.max(2.5, Math.min(scale * 0.38, 9));
+      ctx.fillRect(x - r, y - r, r*2, r*2);
+      ctx.strokeStyle = "#563514";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - r, y - r, 2*r, 2*r);
+      ctx.fillStyle = "#563514";
+      ctx.fillRect(x - r, y - r / 3, 2*r, 1.5);
+      ctx.fillRect(x - r / 5, y - r / 3, r*0.4, r*0.85);
+    }
     if (selected === port) {
       ctx.beginPath();
       ctx.arc(x, y, Math.max(scale*0.8, 9), 0, 2*Math.PI);

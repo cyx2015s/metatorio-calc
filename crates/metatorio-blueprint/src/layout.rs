@@ -130,8 +130,8 @@ impl Default for SearchLimits {
         }
     }
 }
-/// The requested edge for every external belt and fluid intake.
-/// `Same` searches all four edges. Exports always remain unconstrained.
+/// A perimeter selection for an independent group of ports. `Same`
+/// searches all four edges and keeps this group on one of them.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -193,6 +193,12 @@ pub struct LayoutOptions {
     pub search: SearchLimits,
     #[serde(default)]
     pub input_side: InputSide,
+    /// External solid outputs only. Fluid outlets retain their original orientation.
+    #[serde(default)]
+    pub output_side: InputSide,
+    /// Selected net product keys (including quality), one decision per product.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub boxed_outputs: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roboport: Option<crate::RoboportSpec>,
     /// Pace a compatible export for random recovery or competing consumers.
@@ -356,6 +362,8 @@ impl Default for LayoutOptions {
             pole_supply_radius: 3,
             pole_spec: None,
             input_side: InputSide::Any,
+            boxed_outputs: Default::default(),
+            output_side: InputSide::Any,
             roboport: None,
             search: Default::default(),
             pace_recovery: default_pacing(),
@@ -429,6 +437,9 @@ pub struct LayoutReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub underground_terminals: Vec<u32>,
     pub item_ports: Vec<ProductionPort>,
+    /// Actual storage destinations, excluded from the external belt budget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_chests: Vec<OutputChest>,
     pub fluid_ports: Vec<ProductionPort>,
     /// Intake positions on the original process network. Extending an
     /// external pipeline must not move a regulated pump or its reader.
@@ -559,6 +570,15 @@ pub struct RecoveryLoop {
     pub units: [u32; 2],
     pub bins: [u32; 2],
     pub hands: [u32; 2],
+}
+
+/// An internal delivery sink. The entity number is bound to a physical
+/// container and survives rigid turns, like the reader of a quota gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputChest {
+    pub resource: String,
+    pub rate: f64,
+    pub entity: u32,
 }
 
 /// One physical connection on a clean blueprint. The side faces out

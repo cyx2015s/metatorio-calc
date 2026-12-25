@@ -68,6 +68,7 @@ pub struct BlueprintLogisticsCatalog {
     pub undergrounds: Vec<BlueprintUndergroundOption>,
     pub splitters: Vec<BlueprintSplitterOption>,
     pub poles: Vec<BlueprintPoleOption>,
+    pub output_container: Option<String>,
     pub roboports: Vec<metatorio_blueprint::RoboportSpec>,
     pub inserters: Vec<BlueprintInserterOption>,
     pub max_achievable_belt_stack_size: u32,
@@ -85,6 +86,8 @@ pub struct BlueprintLogisticsCatalog {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct BlueprintGenerateOptions {
     pub manual_logistics: Option<bool>,
+    pub output_side: Option<metatorio_blueprint::InputSide>,
+    pub boxed_outputs: Option<Vec<metatorio_core::IdWithQuality>>,
     pub input_side: Option<metatorio_blueprint::InputSide>,
     pub roboport_name: Option<String>,
     pub belt_name: Option<String>,
@@ -123,6 +126,15 @@ pub struct BlueprintPortFlow {
     pub resource: BlueprintResourceRef,
     pub temperature: Option<[i32; 2]>,
     pub rate: f64,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct BlueprintOutputChest {
+    pub x: i32,
+    pub y: i32,
+    pub name: String,
+    pub flow: BlueprintPortFlow,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -248,16 +260,23 @@ fn preview(
             Other
         }
     };
+    let outputs: std::collections::HashSet<_> = result
+        .layout_report
+        .output_chests
+        .iter()
+        .map(|d| d.entity)
+        .collect();
     let mut groups = BTreeMap::new();
     for (e, (x, y, w, h)) in result.production_entities(options) {
         let direction = e
             .direction
             .and_then(Direction::from_u8)
             .unwrap_or(Direction::North);
-        let storage = result
-            .plan
-            .transfer_inventories
-            .contains_key(&e.entity_number);
+        let storage = outputs.contains(&e.entity_number)
+            || result
+                .plan
+                .transfer_inventories
+                .contains_key(&e.entity_number);
         let key = (
             &e.name,
             &e.quality,
@@ -385,6 +404,8 @@ pub struct BlueprintVerificationDetail {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintEffectiveOptions {
+    pub output_side: metatorio_blueprint::InputSide,
+    pub boxed_outputs: Vec<metatorio_core::IdWithQuality>,
     pub input_side: metatorio_blueprint::InputSide,
     pub roboport: Option<metatorio_blueprint::RoboportSpec>,
     pub belt_name: String,
@@ -439,6 +460,7 @@ pub struct BlueprintExportResult {
     pub production_poles: usize,
     pub production_wires: usize,
     pub glyphs: Vec<BlueprintGlyph>,
+    pub output_chests: Vec<BlueprintOutputChest>,
     pub connections: Vec<BlueprintConnection>,
     pub minimum_belts: usize,
     pub actual_belts: usize,
@@ -555,7 +577,7 @@ pub async fn get_blueprint_logistics_catalog(
         resolve_blueprint_snapshot_and_dump(state, project, factory).await?;
 
     tokio::task::spawn_blocking(move || {
-        let (_fluid_ports, _access, catalog) =
+        let (fluid_ports, _access, catalog) =
             load_blueprint_logistics_context(&snapshot, &dump_path, manual.unwrap_or_default())?;
         let max_stack = catalog.max_achievable_belt_stack_size();
         let (default_opts, _) =
@@ -569,6 +591,7 @@ pub async fn get_blueprint_logistics_catalog(
         };
 
         Ok(BlueprintLogisticsCatalog {
+            output_container: fluid_ports.output_container().map(str::to_owned),
             roboports: catalog.roboports.clone(),
             qualities: catalog
                 .qualities
@@ -692,6 +715,9 @@ pub async fn generate_factory_blueprint(
             requested_stack,
             pole_proto_name,
         );
+        options.output_side = opts.output_side.unwrap_or_default();
+        let boxed_outputs = opts.boxed_outputs.unwrap_or_default();
+        options.boxed_outputs = boxed_outputs.iter().map(metatorio_blueprint::extract::item_key).collect();
         options.input_side = opts.input_side.unwrap_or_default();
         options.roboport = match opts.roboport_name.as_deref() {
             None | Some("") => None,
@@ -960,9 +986,22 @@ pub async fn generate_factory_blueprint(
                 x: port.x, y: port.y, side: port.side.into(), output: port.output,
                 flow: port_flow(&port.resource,port.rate,fluid),
             }).collect();
+        let mut output_chests = Vec::with_capacity(layout.output_chests.len());
+        if !layout.output_chests.is_empty() {
+            let sites: std::collections::HashMap<_,_> = generated.production_entities(&options)
+                .map(|(e, (x, y, _, _))| (e.entity_number, (x, y, &e.name))).collect();
+            for d in &layout.output_chests {
+                let &(x, y, name) = sites.get(&d.entity).ok_or("成品箱缺少蓝图实体")?;
+                output_chests.push(BlueprintOutputChest {
+                    x, y, name: name.clone(), flow: port_flow(&d.resource, d.rate, false),
+                });
+            }
+        }
         let glyphs = preview(&generated, &options, &catalog);
         let effective_spec = options.effective_belt_spec();
         let effective_options = BlueprintEffectiveOptions {
+            output_side: options.output_side,
+            boxed_outputs,
             input_side: options.input_side,
             roboport: options.roboport.clone(),
             belt_name: effective_spec.belt_name.clone(),
@@ -993,6 +1032,7 @@ pub async fn generate_factory_blueprint(
                 let (w, h) = branch.footprint;
                 branch.machine_count * w as usize * h as usize
             }).sum(),
+            output_chests,
             glyphs,
             connections,
             production_bounds: BlueprintBounds::from_tuple(generated.production.bounds),

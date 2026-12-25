@@ -1,6 +1,6 @@
-//! Route backwards from the original intake, preserving its orientation,
-//! controls and both lanes. Only the outermost new tile becomes a public
-//! terminal. Output approaches and underground spans are separate resources.
+//! Search from each existing mouth towards its selected edge. The search
+//! graph points in the intake direction. For an output, reverse the actual
+//! steps after finding the path, including both ends of every tunnel.
 use super::*;
 use crate::{BeltSpec, belt_routing::BeltPort};
 use std::{cmp::Reverse, collections::BinaryHeap};
@@ -30,7 +30,6 @@ struct Board {
     base: Bounds,
     width: usize,
     cells: Vec<Cell>,
-    edge: Direction,
     spans: [i32; 2],
 }
 
@@ -74,7 +73,7 @@ impl Board {
         opts: &LayoutOptions,
         ports: &FluidPortRegistry,
         bounds: Bounds,
-        edge: Direction,
+        edges: Edges,
         spec: &BeltSpec,
     ) -> Self {
         let mut b = Self {
@@ -82,7 +81,6 @@ impl Board {
             base: Bounds::of(&c.layout),
             width: bounds.rect().2 as usize,
             cells: vec![Cell::default(); bounds.area() as usize],
-            edge,
             spans: [spec.max_underground_span(), ports.underground_pipe_span()],
         };
         let geom = Geometry::new(&c.plan, opts);
@@ -127,7 +125,9 @@ impl Board {
         for (fluid, list) in [(false, &c.layout.item_ports), (true, &c.layout.fluid_ports)] {
             for p in list {
                 let at = p.tile();
-                let fixed = p.output || bounds.aligned(p, edge);
+                let fixed = edges
+                    .goal(p, fluid)
+                    .is_none_or(|edge| bounds.aligned(p, edge));
                 if fixed && fluid {
                     b.pin(at);
                     // No new exposed pipe may touch an outside supply or drain.
@@ -135,7 +135,7 @@ impl Board {
                         b.opening(advance(at, p.side, 1), d);
                     }
                 }
-                let n = if p.output {
+                let n = if fixed {
                     bounds.distance(at, p.side).max(3)
                 } else {
                     1
@@ -163,7 +163,13 @@ impl Board {
         cost.min(2_000) as u32
     }
 
-    fn find(&self, first: Tile, travel: Direction, fluid: bool) -> Option<Vec<Step>> {
+    fn find(
+        &self,
+        first: Tile,
+        travel: Direction,
+        fluid: bool,
+        edge: Direction,
+    ) -> Option<Vec<Step>> {
         if !self.free(first, fluid) {
             return None;
         }
@@ -192,8 +198,8 @@ impl Board {
             let cell = self.cell(p);
             let surface = !fluid || cell.wet == 0 || (p == first && cell.wet & !bit(travel) == 0);
             if surface
-                && d == self.edge.opposite()
-                && self.bounds.distance(p, self.edge) == 0
+                && d == edge.opposite()
+                && self.bounds.distance(p, edge) == 0
                 && !(fluid && cell.fluid_pin)
             {
                 break i;
@@ -207,7 +213,7 @@ impl Board {
                 if next < cost[k] {
                     cost[k] = next;
                     parent[k] = i;
-                    let lower = self.bounds.distance(q, self.edge) as u32 * 4;
+                    let lower = self.bounds.distance(q, edge) as u32 * 4;
                     queue.push(Reverse((next.saturating_add(lower), next, k)));
                 }
             };
@@ -327,16 +333,16 @@ pub(super) fn route(
     c: &Candidate,
     opts: &LayoutOptions,
     ports: &FluidPortRegistry,
-    edge: Direction,
+    edges: Edges,
     depth: i32,
     order: u8,
 ) -> Option<Candidate> {
     let base = Bounds::of(&c.layout);
-    let mut bounds = base.expand(edge, depth);
-    let n = inlets(&c.layout).count() as i32;
+    let mut bounds = edges.expand(base, depth);
+    let n = edges.requests(&c.layout).count() as i32;
     let pad = n.min(128) * 2 + 4;
     for d in DIRECTIONS {
-        if d != edge {
+        if !edges.contains(d) {
             bounds = bounds.expand(d, pad);
         }
     }
@@ -344,7 +350,7 @@ pub(super) fn route(
         return None;
     }
     let spec = opts.effective_belt_spec();
-    let mut board = Board::new(c, opts, ports, bounds, edge, &spec);
+    let mut board = Board::new(c, opts, ports, bounds, edges, &spec);
     let mut next = c.clone();
     let mut serial = next_id(&next.blueprint);
     let mut todo = vec![];
@@ -353,13 +359,15 @@ pub(super) fn route(
         (true, &mut next.layout.fluid_ports),
     ] {
         for p in list {
-            if !p.output && !bounds.aligned(p, edge) {
-                todo.push((p, fluid));
+            if let Some(edge) = edges.goal(p, fluid)
+                && !bounds.aligned(p, edge)
+            {
+                todo.push((p, fluid, edge));
             }
         }
     }
-    todo.sort_by_key(|(p, fluid)| {
-        let dist = bounds.distance(p.tile(), edge);
+    todo.sort_by_key(|(p, fluid, edge)| {
+        let dist = bounds.distance(p.tile(), *edge);
         let corner = if matches!(edge, North | South) {
             (p.x - base.0).min(base.2 - p.x)
         } else {
@@ -372,10 +380,32 @@ pub(super) fn route(
             _ => (!fluid, dist, corner),
         }
     });
-    for (p, fluid) in todo {
+    for (p, fluid, edge) in todo {
         let first = advance(p.tile(), p.side, 1);
-        board.change(first, |c| c.reserved = false);
-        let path = board.find(first, p.travel(), fluid)?;
+        board.change(first, |c| {
+            c.reserved = false;
+            if p.output {
+                // This is the intended continuation of the old outlet.
+                c.discharge = false;
+            }
+        });
+        let mut path = board.find(first, p.side.opposite(), fluid, edge)?;
+        if p.output {
+            // Each search step points to its predecessor. Replace that
+            // direction with the next tile towards the external consumer.
+            let mut travel = edge;
+            for step in &mut path {
+                let incoming = step.direction.opposite();
+                if step.span != 0 {
+                    if travel != incoming {
+                        return None;
+                    }
+                    step.at = advance(step.at, incoming, step.span);
+                }
+                step.direction = travel;
+                travel = incoming;
+            }
+        }
         board.draw(&path, fluid, &spec, &mut next.blueprint, &mut serial)?;
         if fluid {
             next.layout

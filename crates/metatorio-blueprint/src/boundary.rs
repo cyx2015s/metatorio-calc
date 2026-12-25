@@ -75,6 +75,30 @@ pub fn measure(plan: &FactoryPlan, layout: &LayoutReport, options: &LayoutOption
             items.entry((true, key)).or_default().0 += rate;
         }
     }
+    // Only a complete, selected target may leave the belt budget. A
+    // fractional claim or a second terminal for the same item is invalid.
+    let mut stored = BTreeMap::<&str, f64>::new();
+    let mut bins = std::collections::BTreeSet::new();
+    for d in &layout.output_chests {
+        result.complete &= d.rate.is_finite() && d.rate > 0. && bins.insert(d.entity);
+        *stored.entry(&d.resource).or_default() += d.rate;
+    }
+    result.complete &= stored.len() == options.boxed_outputs.len();
+    for key in &options.boxed_outputs {
+        let (Some(delivery), Some((expected, ..))) = (
+            stored.get(key.as_str()),
+            items.remove(&(true, key.as_str())),
+        ) else {
+            result.complete = false;
+            continue;
+        };
+        result.complete &= plan
+            .target_outputs
+            .iter()
+            .any(|(item, r)| item == key && *r > 0.)
+            && expected.is_finite()
+            && (*delivery - expected).abs() <= EPS.max(1e-9 * expected);
+    }
     let mut tiles = std::collections::BTreeSet::new();
     for p in layout.item_ports.iter().chain(&layout.fluid_ports) {
         result.complete &=

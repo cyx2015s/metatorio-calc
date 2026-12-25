@@ -1,0 +1,27 @@
+{
+  "platform_tile": "lab-dark-1",
+  "enable_recipes": true,
+  "belt": "transport-belt",
+  "pole": "small-electric-pole",
+  "inserter": "fast-inserter",
+  "auto_plan": {
+    "no_research_bonuses": true,
+    "free_items": ["iron-plate", "copper-plate"],
+    "machine_preferences": ["assembling-machine-1"],
+    "demands": [
+      {
+        "id": "shop",
+        "targets": {
+          "transport-belt": 0.16666666666666666,
+          "underground-belt": 0.16666666666666666,
+          "splitter": 0.08333333333333333,
+          "long-handed-inserter": 0.16666666666666666,
+          "fast-inserter": 0.16666666666666666
+        }
+      },
+      {"id": "shopTwo", "targets": {"transport-belt": 0.5, "underground-belt": 0.3}},
+      {"id": "gear", "targets": {"iron-gear-wheel": 0.35}},
+      {"id": "gearHigh", "targets": {"iron-gear-wheel": 7.5}}
+    ]
+  }
+}

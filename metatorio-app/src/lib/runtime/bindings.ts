@@ -564,6 +564,8 @@ export type BlueprintConvertedTerrain_Serialize = {
 export type BlueprintEffectiveOptions = BlueprintEffectiveOptions_Serialize | BlueprintEffectiveOptions_Deserialize;
 
 export type BlueprintEffectiveOptions_Deserialize = {
+	output_side: InputSide,
+	boxed_outputs: IdWithQuality[],
 	input_side: InputSide,
 	roboport?: RoboportSpec | null,
 	belt_name: string,
@@ -590,6 +592,8 @@ export type BlueprintEffectiveOptions_Deserialize = {
 };
 
 export type BlueprintEffectiveOptions_Serialize = {
+	output_side: InputSide,
+	boxed_outputs: IdWithQuality[],
 	input_side: InputSide,
 	roboport: RoboportSpec | null,
 	belt_name: string,
@@ -627,6 +631,7 @@ export type BlueprintExportResult_Deserialize = {
 	production_poles: number,
 	production_wires: number,
 	glyphs: BlueprintGlyph_Deserialize[],
+	output_chests: BlueprintOutputChest_Deserialize[],
 	connections: BlueprintConnection_Deserialize[],
 	minimum_belts: number,
 	actual_belts: number,
@@ -661,6 +666,7 @@ export type BlueprintExportResult_Serialize = {
 	production_poles: number,
 	production_wires: number,
 	glyphs: BlueprintGlyph_Serialize[],
+	output_chests: BlueprintOutputChest_Serialize[],
 	connections: BlueprintConnection_Serialize[],
 	minimum_belts: number,
 	actual_belts: number,
@@ -691,6 +697,8 @@ export type BlueprintGenerateOptions = BlueprintGenerateOptions_Serialize | Blue
 
 export type BlueprintGenerateOptions_Deserialize = {
 	manual_logistics?: boolean | null,
+	output_side?: InputSide | null,
+	boxed_outputs?: IdWithQuality[] | null,
 	input_side?: InputSide | null,
 	roboport_name?: string | null,
 	belt_name?: string | null,
@@ -717,6 +725,8 @@ export type BlueprintGenerateOptions_Deserialize = {
 
 export type BlueprintGenerateOptions_Serialize = {
 	manual_logistics: boolean | null,
+	output_side: InputSide | null,
+	boxed_outputs: IdWithQuality[] | null,
 	input_side: InputSide | null,
 	roboport_name: string | null,
 	belt_name: string | null,
@@ -800,6 +810,7 @@ export type BlueprintLogisticsCatalog_Deserialize = {
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
+	output_container?: string | null,
 	roboports: RoboportSpec[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
@@ -819,6 +830,7 @@ export type BlueprintLogisticsCatalog_Serialize = {
 	undergrounds: BlueprintUndergroundOption[],
 	splitters: BlueprintSplitterOption[],
 	poles: BlueprintPoleOption[],
+	output_container: string | null,
 	roboports: RoboportSpec[],
 	inserters: BlueprintInserterOption[],
 	max_achievable_belt_stack_size: number,
@@ -838,6 +850,22 @@ export type BlueprintLogisticsQuality = {
 	supply_distance_bonus: number | null,
 	wire_reach_bonus: number | null,
 	inserter_rates: { [key in string]: number | null },
+};
+
+export type BlueprintOutputChest = BlueprintOutputChest_Serialize | BlueprintOutputChest_Deserialize;
+
+export type BlueprintOutputChest_Deserialize = {
+	x: number,
+	y: number,
+	name: string,
+	flow: BlueprintPortFlow_Deserialize,
+};
+
+export type BlueprintOutputChest_Serialize = {
+	x: number,
+	y: number,
+	name: string,
+	flow: BlueprintPortFlow_Serialize,
 };
 
 export type BlueprintPoleOption = {
@@ -2205,8 +2233,8 @@ export type InfiniteTechLevel_Serialize = {
 };
 
 /**
- *  The requested edge for every external belt and fluid intake.
- *  `Same` searches all four edges. Exports always remain unconstrained.
+ *  A perimeter selection for an independent group of ports. `Same`
+ *  searches all four edges and keeps this group on one of them.
  */
 export type InputSide = "any" | "same" | "north" | "east" | "south" | "west";
 

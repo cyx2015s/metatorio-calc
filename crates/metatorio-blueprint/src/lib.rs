@@ -22,8 +22,8 @@ pub use extract::{
 };
 pub use fluid_ports::{FluidPortDef, FluidPortKind, FluidPortRegistry};
 pub use layout::{
-    BeltSpec, BeltTier, InputSide, LayoutError, LayoutOptions, LayoutReport, ProductionPort,
-    SearchLimits,
+    BeltSpec, BeltTier, InputSide, LayoutError, LayoutOptions, LayoutReport, OutputChest,
+    ProductionPort, SearchLimits,
 };
 pub use schema::{
     Blueprint, CodecError, FACTORIO_2_1_VERSION, decode_blueprint_string, encode_blueprint_string,

@@ -84,7 +84,7 @@ fn check_relief(
 
 // Both lanes of the export must pass the metering gate. No loading or
 // unloading is allowed between a pulse counter and the external drain.
-fn on_export(exit: u32, gate: u32, lanes: &Lanes) -> bool {
+fn on_export(exit: u32, gate: u32, lanes: &Lanes, allowed: &[u32]) -> bool {
     lanes.points(exit).all(|mut cursor| {
         let mut seen = std::collections::HashSet::new();
         while seen.insert(cursor) {
@@ -93,7 +93,11 @@ fn on_export(exit: u32, gate: u32, lanes: &Lanes) -> bool {
                 .get(&cursor)
                 .into_iter()
                 .flatten()
-                .any(|(to, edge)| to.1.is_none() && edge.0.1 >= super::INSERTER_CONTACT)
+                .any(|(to, edge)| {
+                    to.1.is_none()
+                        && edge.0.1 >= super::INSERTER_CONTACT
+                        && (cursor.0 == gate || !allowed.contains(&to.0))
+                })
             {
                 return false;
             }
@@ -374,7 +378,7 @@ pub(super) fn audit(
             && !(if q.diversions.contains(item) {
                 check_relief(id, lanes, by_id, &spec.splitter_name, Some(gate))
             } else {
-                on_export(id, gate, lanes)
+                on_export(id, gate, lanes, &[])
             })
         {
             return Err(format!("dense: {item} bypasses quota gate #{gate}"));
@@ -415,6 +419,65 @@ pub(super) fn audit(
         }
     }
 
+    // A box must be reached through its own powered hand. Keep the hand
+    // in the network and debit the sink only after its capacity edge.
+    let mut boxes = HashMap::new();
+    let mut unloaders = Vec::new();
+    for d in &layout.output_chests {
+        let point = Point(d.entity, None);
+        let Some([(from, _)]) = lanes.incoming.get(&point).map(Vec::as_slice) else {
+            return Err(format!(
+                "dense: missing unique delivery to box #{}",
+                d.entity
+            ));
+        };
+        if lanes.outgoing.contains_key(&point)
+            || !by_id.get(&from.0).is_some_and(|e| {
+                ports.inserter_reach(&e.name).is_some()
+                    && e.control_behavior.is_none()
+                    && e.use_filters != Some(true)
+                    && e.filters.is_empty()
+            })
+            || boxes
+                .insert(d.entity, flow.node(-d.rate, &d.resource))
+                .is_some()
+        {
+            return Err(format!("dense: invalid storage terminal #{}", d.entity));
+        }
+        unloaders.push(from.0);
+    }
+    if let Some(q) = &layout.export_quota {
+        for (d, &arm) in layout.output_chests.iter().zip(&unloaders) {
+            let Some(&gate) = q.gates.get(&d.resource) else {
+                continue;
+            };
+            if q.supplies.contains(&d.resource)
+                || by_id
+                    .get(&gate)
+                    .is_some_and(|e| ports.inserter_reach(&e.name).is_some())
+            {
+                continue;
+            }
+            let pickup = lanes
+                .incoming
+                .get(&Point(arm, None))
+                .and_then(|v| v.first())
+                .map(|v| v.0.0);
+            if !pickup.is_some_and(|id| {
+                if q.diversions.contains(&d.resource) {
+                    check_relief(id, lanes, by_id, &spec.splitter_name, Some(gate))
+                } else {
+                    on_export(id, gate, lanes, &unloaders)
+                }
+            }) {
+                return Err(format!(
+                    "dense: {} storage bypasses gate #{gate}",
+                    d.resource
+                ));
+            }
+        }
+    }
+
     // Each reachable point contributes one capacity bottleneck regardless
     // of how many paths reach it. Keep both pickup sides on a single hand.
     while let Some((point, outputs)) = queue.pop_front() {
@@ -438,6 +501,13 @@ pub(super) fn audit(
                 continue;
             }
             let source = outputs[usize::from(from_port.1 & 1)];
+            if let Some(&sink) = boxes.get(&to.0) {
+                if flow.item[sink] != item {
+                    return Err(format!("dense: unexpected {item} at box #{}", to.0));
+                }
+                flow.link(source, sink, f64::INFINITY);
+                continue;
+            }
             if machines.contains_key(&to.0) {
                 let Some(&sink) = demand.get(&(to.0, item)) else {
                     return Err(format!("dense: unexpected {item} at machine #{}", to.0));

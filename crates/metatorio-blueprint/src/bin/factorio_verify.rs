@@ -1842,6 +1842,10 @@ struct SuiteOptions {
     search: metatorio_blueprint::SearchLimits,
     #[serde(default)]
     input_side: metatorio_blueprint::InputSide,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    boxed_outputs: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    output_side: metatorio_blueprint::InputSide,
     #[serde(default)]
     roboport: Option<String>,
     #[serde(default)]
@@ -2296,8 +2300,13 @@ fn write_factorio_mod(
         data_lua.push_str("      },\n");
         data_lua.push_str("      drains = {\n");
         for d in &c.drains {
+            let storage = d
+                .storage
+                .as_ref()
+                .map(|(name, x, y)| format!(", storage = {name:?}, left = {x}, top = {y}"))
+                .unwrap_or_default();
             data_lua.push_str(&format!(
-                "        {{ x = {}, y = {}, name = {:?}, quality = {:?}, target = {} }},\n",
+                "        {{ x = {}, y = {}, name = {:?}, quality = {:?}, target = {}{storage} }},\n",
                 d.x, d.y, d.resource, d.quality, d.target
             ));
         }
@@ -2913,6 +2922,10 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             .unwrap_or_else(|| layout_options(cfg, &catalog));
         options.search = suite_options.search.clone();
         options.input_side = suite_options.input_side;
+        options
+            .boxed_outputs
+            .clone_from(&suite_options.boxed_outputs);
+        options.output_side = suite_options.output_side;
         options.roboport = roboport.clone();
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();

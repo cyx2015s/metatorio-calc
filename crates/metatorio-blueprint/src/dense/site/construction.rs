@@ -232,7 +232,7 @@ pub(super) fn refit(
     c: &Candidate,
     opts: &LayoutOptions,
     spec: &RoboportSpec,
-    edge: Option<Direction>,
+    edges: super::Edges,
     store: &metatorio_data::store::PrototypeStore,
     ports: &FluidPortRegistry,
 ) -> Option<Candidate> {
@@ -248,14 +248,59 @@ pub(super) fn refit(
         })
         .map(|e| geom.rect(e))
         .collect();
-    install(&bare, opts, spec, edge, &loads)
+    install(&bare, opts, spec, edges, &loads)
+}
+
+/// Cover only the new loads and connect them to the original grid. Keep
+/// rooms on constrained edges closed once routing has picked those edges.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn power_additions(
+    bp: &mut Blueprint,
+    opts: &LayoutOptions,
+    outline: Bounds,
+    edges: Edges,
+    obstacles: &[Rect],
+    need: &[Rect],
+    old: &[(u32, i32, i32)],
+) -> Option<(Bounds, usize)> {
+    let (pw, ph) = opts.pole_size();
+    let mut bounds = outline;
+    let mut added = 0;
+    if !need.is_empty() {
+        let mut rooms = vec![outline];
+        let mut all = outline;
+        for side in DIRECTIONS {
+            if !edges.contains(side) {
+                let extra = if matches!(side, West | East) { pw } else { ph };
+                rooms.push(outline.expand(side, extra));
+                all = all.expand(side, extra);
+            }
+        }
+        rooms.push(all);
+        rooms.sort_by_key(|b| b.area());
+        let grid = rooms.into_iter().find_map(|b| {
+            power::extend_coverage(b.rect(), obstacles, need, next_id(bp), opts, old)
+        })?;
+        added = grid.poles.len();
+        for (id, x, y) in grid.poles {
+            bounds = bounds.add((x, y, pw, ph));
+            bp.entities.push(BlueprintEntity::new(
+                id,
+                &opts.pole_name,
+                x as f64 + pw as f64 / 2.,
+                y as f64 + ph as f64 / 2.,
+            ));
+        }
+        bp.wires.extend(grid.wires);
+    }
+    Some((bounds, added))
 }
 
 pub(super) fn install(
     c: &Candidate,
     opts: &LayoutOptions,
     spec: &RoboportSpec,
-    edge: Option<Direction>,
+    edges: super::Edges,
     loads: &[Rect],
 ) -> Option<Candidate> {
     let geom = Geometry::new(&c.plan, opts);
@@ -263,7 +308,7 @@ pub(super) fn install(
     let base = Bounds::of(&c.layout);
     let mut room = base;
     for side in DIRECTIONS {
-        if Some(side) != edge {
+        if !edges.contains(side) {
             room = room.expand(side, if matches!(side, West | East) { w } else { h });
         }
     }
@@ -370,46 +415,12 @@ pub(super) fn install(
                 y as f64 + h as f64 / 2.,
             ));
         }
-        let (pw, ph) = opts.pole_size();
-        let mut bounds = outline;
-        let mut added = 0;
-        if !need.is_empty() {
-            let mut rooms = vec![outline];
-            let mut all = outline;
-            for side in DIRECTIONS {
-                if Some(side) != edge {
-                    let extra = if matches!(side, West | East) { pw } else { ph };
-                    rooms.push(outline.expand(side, extra));
-                    all = all.expand(side, extra);
-                }
-            }
-            rooms.push(all);
-            rooms.sort_by_key(|b| b.area());
-            let Some(grid) = rooms.into_iter().find_map(|b| {
-                power::extend_coverage(
-                    b.rect(),
-                    &obstacles,
-                    &need,
-                    first + chosen.len() as u32,
-                    opts,
-                    &old,
-                )
-            }) else {
-                continue;
-            };
-            added = grid.poles.len();
-            for (id, x, y) in grid.poles {
-                bounds = bounds.add((x, y, pw, ph));
-                bp.entities.push(BlueprintEntity::new(
-                    id,
-                    &opts.pole_name,
-                    x as f64 + pw as f64 / 2.,
-                    y as f64 + ph as f64 / 2.,
-                ));
-            }
-            bp.wires.extend(grid.wires);
-            opts.set_entity_qualities(&mut bp.entities[c.blueprint.entities.len()..], |_| false);
-        }
+        let Some((bounds, added)) =
+            power_additions(&mut bp, opts, outline, edges, &obstacles, &need, &old)
+        else {
+            continue;
+        };
+        opts.set_entity_qualities(&mut bp.entities[c.blueprint.entities.len()..], |_| false);
         if !bounds.fits(opts) {
             continue;
         }

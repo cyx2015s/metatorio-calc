@@ -80,6 +80,10 @@ pub struct SandboxDrain {
     pub y: i32,
     pub resource: String,
     pub quality: String,
+    /// A production chest instead of an artificial drain. The minimum
+    /// coordinates of all entities of this type align fully boxed plants,
+    /// even if unrelated sorter buffers use the same prototype.
+    pub storage: Option<(String, i32, i32)>,
     pub target: bool,
     pub temperature: Option<[i32; 2]>,
 }
@@ -124,6 +128,34 @@ pub fn attach_with_sources(
         return (drains, sources);
     }
 
+    if options.include_sandbox_io && !report.output_chests.is_empty() {
+        let mut origins = std::collections::HashMap::new();
+        let mut locations = std::collections::HashMap::new();
+        for e in &bp.entities {
+            let (x, y) = (e.position.x.floor() as i32, e.position.y.floor() as i32);
+            let min = origins.entry(&e.name).or_insert((x, y));
+            *min = (min.0.min(x), min.1.min(y));
+            locations.insert(e.entity_number, (&e.name, x, y));
+        }
+        for d in &report.output_chests {
+            if let Some(&(name, x, y)) = locations.get(&d.entity) {
+                let (u, v) = origins[name];
+                let (item, quality) = d
+                    .resource
+                    .split_once('@')
+                    .unwrap_or((&d.resource, "normal"));
+                drains.push(SandboxDrain {
+                    x,
+                    y,
+                    storage: Some((name.clone(), u, v)),
+                    resource: item.to_owned(),
+                    quality: quality.to_owned(),
+                    target: true,
+                    temperature: None,
+                });
+            }
+        }
+    }
     report.production_entities.get_or_insert(base);
     let mut next_id = bp
         .entities
@@ -453,6 +485,7 @@ pub fn attach_with_sources(
                 // Record even an obstructed drain so the test cannot
                 // accidentally credit a different infinity chest instead.
                 drains.push(SandboxDrain {
+                    storage: None,
                     x: cx,
                     y: cy,
                     resource: base_item.to_owned(),
@@ -574,6 +607,7 @@ pub fn attach_with_sources(
                 let fname = fl.resource.clone();
                 let resource = format!("fluid:{fname}");
                 drains.push(SandboxDrain {
+                    storage: None,
                     x: ex + dx,
                     y: ey + dy,
                     target: plan

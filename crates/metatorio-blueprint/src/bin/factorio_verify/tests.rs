@@ -167,6 +167,201 @@ fn site_uses_modded_footprints_and_rejects_disconnected_or_forged_stations() {
 }
 
 #[test]
+fn belt_outputs_and_all_intakes_choose_edges_independently() {
+    use metatorio_blueprint::{InputSide::*, schema::Direction};
+    let (store, ports) = data();
+    for (input, output) in [
+        (West, East),
+        (North, North),
+        (South, West),
+        (Same, Same),
+        (Any, South),
+    ] {
+        let (bp, opts) = demand_configured("delivery", "shop", 440, |o| {
+            o.input_side = input;
+            o.output_side = output;
+            o.include_port_labels = true;
+        });
+        let l = &bp.layout_report;
+        assert_eq!(l.item_ports.len(), 7);
+        assert_eq!(l.total_machines, 11);
+        assert_eq!(l.output_chests.len(), 0);
+        let (x0, y0, x1, y1) = bp.production.bounds;
+        for (outbound, side) in [(true, output), (false, input)] {
+            if side == Any {
+                continue;
+            }
+            let mut ports = l
+                .item_ports
+                .iter()
+                .filter(|p| p.output == outbound)
+                .peekable();
+            let d = ports.peek().unwrap().side;
+            assert!(side.directions().contains(&d));
+            assert!(ports.all(|p| p.side == d
+                && match d {
+                    Direction::North => p.y == y0,
+                    Direction::South => p.y == y1,
+                    Direction::West => p.x == x0,
+                    Direction::East => p.x == x1,
+                }));
+        }
+        let mut wrong = l.clone();
+        let p = wrong.item_ports.iter_mut().find(|p| p.output).unwrap();
+        p.side = p.side.opposite();
+        let bad = metatorio_blueprint::verify_generated(
+            &bp.blueprint,
+            &opts,
+            &bp.plan,
+            &wrong,
+            store,
+            ports,
+        );
+        assert!(!bad.site_errors.is_empty());
+    }
+}
+
+#[test]
+fn shop_chests_consume_only_their_own_metered_outputs() {
+    use metatorio_blueprint::{InputSide, schema::Direction, verify_generated};
+    let (store, ports) = data();
+    let catalog = LogisticsCatalog::from_store(store, ports, None);
+    let mut wanted: std::collections::BTreeSet<String> =
+        ["underground-belt", "fast-inserter", "splitter"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    for all in [false, true] {
+        if all {
+            wanted.extend([
+                "transport-belt".to_string(),
+                "long-handed-inserter".to_string(),
+            ]);
+        }
+        let (bp, options) = demand_configured("delivery", "shop", 440, |o| {
+            o.input_side = InputSide::West;
+            o.output_side = InputSide::East;
+            o.boxed_outputs = wanted.clone();
+            o.roboport = catalog
+                .roboports
+                .iter()
+                .find(|r| r.name == "roboport")
+                .cloned();
+            o.include_port_labels = true;
+            o.include_sandbox_io = !all;
+        });
+        let l = &bp.layout_report;
+        assert_eq!(l.total_roboports, 1);
+        assert_eq!(l.total_machines, 11);
+        let budget = metatorio_blueprint::boundary::measure(&bp.plan, l, &options);
+        assert!(budget.is_minimal());
+        assert_eq!(budget.actual_belts, 7 - wanted.len());
+        assert_eq!(l.output_chests.len(), wanted.len());
+        assert!(l.item_ports.iter().all(|p| if p.output {
+            p.side == Direction::East && !wanted.contains(&p.resource)
+        } else {
+            p.side == Direction::West
+        }));
+        let physical = |id| {
+            bp.blueprint
+                .entities
+                .iter()
+                .find(|e| e.entity_number == id)
+                .unwrap()
+        };
+        let q = l.export_quota.as_ref().unwrap();
+        for d in &l.output_chests {
+            assert!(wanted.contains(&d.resource));
+            let bin = physical(d.entity);
+            assert_eq!(bin.name, ports.output_container().unwrap());
+            let gate = physical(q.gates[&d.resource]);
+            let hand = bp
+                .blueprint
+                .entities
+                .iter()
+                .find(|e| {
+                    if e.name != options.inserter_name {
+                        return false;
+                    }
+                    let (x, y) = Direction::from_u8(e.direction.unwrap_or_default())
+                        .unwrap()
+                        .delta();
+                    bin.position.x == e.position.x - f64::from(x)
+                        && bin.position.y == e.position.y - f64::from(y)
+                })
+                .unwrap();
+            // A disabled circuit reader still allows pickup. Enforce at
+            // least one real belt contact *after* the gate in every turn.
+            assert!(
+                bin.position.x + gate.position.x != 2. * hand.position.x
+                    || bin.position.y + gate.position.y != 2. * hand.position.y
+            );
+            let mut broken = bp.blueprint.clone();
+            let arm = broken
+                .entities
+                .iter_mut()
+                .find(|e| e.entity_number == hand.entity_number)
+                .unwrap();
+            arm.direction = Some((arm.direction.unwrap_or_default() + 8) % 16);
+            assert!(!verify_generated(&broken, &options, &bp.plan, l, store, ports).passed);
+            let arm = broken
+                .entities
+                .iter_mut()
+                .find(|e| e.entity_number == hand.entity_number)
+                .unwrap();
+            arm.direction = hand.direction;
+            arm.use_filters = Some(true);
+            assert!(!verify_generated(&broken, &options, &bp.plan, l, store, ports).passed);
+        }
+        let mut wrong = l.clone();
+        wrong.output_chests[0].rate *= 0.5;
+        assert!(!metatorio_blueprint::boundary::measure(&bp.plan, &wrong, &options).complete);
+        assert!(!verify_generated(&bp.blueprint, &options, &bp.plan, &wrong, store, ports).passed);
+        let mut missing = bp.blueprint.clone();
+        missing
+            .entities
+            .retain(|e| e.entity_number != l.output_chests[0].entity);
+        assert!(!verify_generated(&missing, &options, &bp.plan, l, store, ports).passed);
+    }
+}
+
+#[test]
+fn fast_outputs_require_multiple_independently_powered_chest_loaders() {
+    for (case, count, rate) in [("gear", 1, 0.35), ("gearHigh", 4, 7.5)] {
+        let (bp, opts) = demand_configured("delivery", case, 0, |o| {
+            o.boxed_outputs.insert("iron-gear-wheel".into());
+            o.output_side = metatorio_blueprint::InputSide::North;
+        });
+        let l = &bp.layout_report;
+        assert!(l.item_ports.iter().all(|p| !p.output));
+        assert_eq!(l.output_chests.len(), count);
+        assert!((l.output_chests.iter().map(|d| d.rate).sum::<f64>() - rate).abs() < 1e-8);
+        assert!(metatorio_blueprint::boundary::measure(&bp.plan, l, &opts).is_minimal());
+    }
+}
+
+#[test]
+fn store_one_quality_without_hiding_other_products_of_the_same_recipe() {
+    let bp = generate_configured("x12_", 1., |o| {
+        o.boxed_outputs.insert("iron-plate".into());
+        o.include_port_labels = true;
+    });
+    assert!(
+        bp.layout_report
+            .item_ports
+            .iter()
+            .any(|p| p.output && p.resource == "iron-plate@rare")
+    );
+    assert!(
+        !bp.layout_report
+            .item_ports
+            .iter()
+            .any(|p| p.output && p.resource == "iron-plate")
+    );
+    assert_eq!(bp.layout_report.output_chests[0].resource, "iron-plate");
+}
+
+#[test]
 fn site_turns_a_shared_edge_without_an_extra_perimeter_line() {
     use metatorio_blueprint::{InputSide, schema::Direction};
     let (free, _) = demand_with_trials("ore-early", "oe01_smelt", 0);

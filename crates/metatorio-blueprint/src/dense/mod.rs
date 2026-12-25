@@ -436,13 +436,16 @@ pub fn build_with_budget(
         include_sandbox_io: false,
         include_port_labels: false,
         input_side: crate::InputSide::Any,
+        boxed_outputs: Default::default(),
+        output_side: crate::InputSide::Any,
         roboport: None,
         ..options.clone()
     };
     let alternatives = site::Alternatives::default();
     // A finished floor may take a quarter turn. Do not prune it solely
     // because it fits the requested rectangle in the other orientation.
-    let rotate = options.input_side.directions().len() == 1;
+    let rotate =
+        options.input_side.directions().len() == 1 || options.output_side.directions().len() == 1;
     if rotate {
         let longest = clean
             .search
@@ -788,6 +791,22 @@ pub fn build_with_budget(
     }
     let (mut c, mut v) = best.ok_or(reason)?;
     if site::enabled(options) {
+        for key in &options.boxed_outputs {
+            if key.starts_with("fluid:")
+                || !c
+                    .plan
+                    .target_outputs
+                    .iter()
+                    .any(|(item, rate)| item == key && *rate > 0.)
+            {
+                return Err(format!("「{key}」不是当前可装箱的物品目标。请重新选择。"));
+            }
+        }
+        if !options.boxed_outputs.is_empty() && ports.output_container().is_none() {
+            return Err(
+                "当前物流设置没有可用的 1×1 储物箱。请检查科技里程碑或手动指定物流设备。".into(),
+            );
+        }
         alternatives.record(&c, options);
         (c, v) = alternatives.finish(options, store, ports)?;
     }

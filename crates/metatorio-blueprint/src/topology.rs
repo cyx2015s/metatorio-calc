@@ -731,6 +731,24 @@ fn item_errors(
             ends.sources.push(id);
         }
     }
+    if !layout.output_chests.is_empty() || !options.boxed_outputs.is_empty() {
+        if !crate::boundary::measure(plan, layout, options).complete {
+            errors.push("装箱量与目标或外部接口不匹配".into());
+        }
+        for d in &layout.output_chests {
+            let key = d.resource.as_str();
+            if !by_id
+                .get(&d.entity)
+                .is_some_and(|e| Some(e.name.as_str()) == ports.output_container())
+                || plan.transfer_inventories.contains_key(&d.entity)
+                || terminals_by_id.insert(d.entity, key).is_some()
+            {
+                errors.push(format!("缺少独立的 {key} 成品箱 #{}", d.entity));
+                continue;
+            }
+            items.entry(key).or_default().exports.push(d.entity);
+        }
+    }
     for &item in &exported {
         if items
             .get(item)

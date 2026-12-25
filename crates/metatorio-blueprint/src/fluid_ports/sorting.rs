@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct Sorting {
+    // Finished goods require storage, but no circuit connector.
+    storage: BTreeMap<String, usize>,
     boxes: BTreeMap<String, usize>,
     hoppers: BTreeMap<String, usize>,
     selector: bool,
@@ -50,19 +52,22 @@ impl Sorting {
                 continue;
             };
             for (name, v) in data {
+                if kind == "container"
+                    && visible.contains(name.as_str())
+                    && unit(v, kind)
+                    && v["hidden"] != true
+                    && let Some(slots) = v["inventory_size"].as_u64().filter(|&n| n > 0)
+                {
+                    out.storage.insert(name.clone(), slots as usize);
+                }
                 if !wired(v) || v["circuit_connector"].is_null() {
                     continue;
                 }
                 match kind {
-                    "container"
-                        if visible.contains(name.as_str())
-                            && unit(v, kind)
-                            && v["hidden"] != true =>
-                    {
-                        let Some(slots) = v["inventory_size"].as_u64().filter(|&n| n > 0) else {
-                            continue;
-                        };
-                        out.boxes.insert(name.clone(), slots as usize);
+                    "container" => {
+                        if let Some(&slots) = out.storage.get(name) {
+                            out.boxes.insert(name.clone(), slots);
+                        }
                     }
                     "inserter"
                         if v["wait_for_full_hand"] == true
@@ -92,6 +97,7 @@ impl Sorting {
     }
     pub(super) fn restrict(&mut self, available: impl Fn(&str) -> bool) {
         self.selector &= available("constant-combinator");
+        self.storage.retain(|name, _| available(name));
         self.boxes.retain(|name, _| available(name));
     }
 }
@@ -120,6 +126,14 @@ impl FluidPortRegistry {
             .zip(self.sorting.hands.get(arm))
             .is_some_and(|(a, b)| distance <= a.min(*b) + 1e-6)
     }
+    pub fn output_container(&self) -> Option<&str> {
+        self.sorting
+            .storage
+            .iter()
+            .max_by_key(|(_, slots)| **slots)
+            .map(|(k, _)| k.as_str())
+    }
+
     pub(crate) fn buffer_slots(&self, name: &str) -> Option<usize> {
         self.sorting.boxes.get(name).copied()
     }

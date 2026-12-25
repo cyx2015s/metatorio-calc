@@ -17,13 +17,17 @@
   const inbound = $derived(data.connections.filter(p => !p.output).length);
   const intake = $derived(options.input_side && options.input_side !== "any"
     ? data.connections.find(p => !p.output)?.side : null);
+  const bins = $derived(data.output_chests ?? []);
+  const belts = $derived(data.connections.filter(p => p.output && p.flow.resource.kind === "item"));
+  const outlet = $derived(options.output_side && options.output_side !== "any" ? belts[0]?.side : null);
+  const group = (entry: Connection) => "side" in entry ? Number(entry.output) : 2;
   const unit = $derived(timeScale === "hours" ? "h" : timeScale === "minutes" ? "min" : "s");
   const factor = $derived(unit === "h" ? 3600 : unit === "min" ? 60 : 1);
   const rows = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    return data.connections.filter(({ flow }) =>
+    return [...data.connections, ...bins].filter(({ flow }) =>
       !q || resourceName(flow.resource).toLowerCase().includes(q) || flow.resource.name.toLowerCase().includes(q),
-    ).sort((a, b) => Number(a.output) - Number(b.output) || a.y - b.y || a.x - b.x);
+    ).sort((a, b) => group(a) - group(b) || a.y - b.y || a.x - b.x);
   });
 
   function resourceName(resource: BlueprintResourceRef) {
@@ -41,7 +45,8 @@
     return (lo === hi ? lo : lo + "–" + hi) + " °C";
   }
   function location(port: Connection) {
-    return cardinal[port.side] + "侧　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
+    const label = "side" in port ? cardinal[port.side] + "侧" : entity(port.name);
+    return label + "　" + (port.x - box.min_x) + ", " + (port.y - box.min_y);
   }
   const entity = (key: string) => runtime.localizedName("entity", key);
 </script>
@@ -78,7 +83,7 @@
   </div>
   <nav aria-label="查看生成结果">
     <button type="button" aria-pressed={section === "map"} onclick={() => (section = "map")}>
-      布局与接驳　{inbound} 入 {data.connections.length - inbound} 出
+      布局与接驳　{inbound} 入 {data.connections.length - inbound} 出{#if bins.length} · {bins.length} 箱{/if}
     </button>
     <button type="button" aria-pressed={section === "report"} onclick={() => (section = "report")}>
       启动与校验{#if data.warnings.length}<span class="warn">　{data.warnings.length} 条提醒</span>{/if}
@@ -94,9 +99,12 @@
       <BlueprintMap {data} bind:focused />
       <div class="ports">
         <div class="port-head">
-          <strong>物理接口{intake ? " · " + cardinal[intake] + "侧进料" : ""}</strong>
+          <strong>物理接口{bins.length ? "与成品箱" : ""}</strong>
+          {#if intake || outlet}
+            <small>{[intake && cardinal[intake] + "侧进料", outlet && cardinal[outlet] + "侧出带"].filter(Boolean).join(" · ")}</small>
+          {/if}
           <small>选中定位 · 生产区左上角为 (0, 0)</small>
-          {#if data.connections.length > 6}
+          {#if data.connections.length + bins.length > 6}
             <input type="search" aria-label="筛选接口" placeholder="按物料筛选" bind:value={query} />
           {/if}
         </div>
@@ -106,7 +114,11 @@
               onclick={() => (focused = port === focused ? null : port)}>
               <span class="flow">{@render material(port.flow)}</span>
               <small>
-                <span class:out={port.output}>{port.output ? "输出" : "输入"} · {port.flow.resource.kind === "fluid" ? "管" : "带"}</span>
+                {#if "side" in port}
+                  <span class:out={port.output}>{port.output ? "输出" : "输入"} · {port.flow.resource.kind === "fluid" ? "管" : "带"}</span>
+                {:else}
+                  <span class="out">装箱</span>
+                {/if}
                 {location(port)}
               </small>
             </button>
@@ -178,6 +190,12 @@
           <dt>设备</dt><dd>{data.total_machines} 台生产设备，较求解量逐项取整增加 {data.additional_machines} 台</dd>
           {#if intake}
             <dt>输入侧</dt><dd>全部 {inbound} 个输入位于{cardinal[intake]}侧{options.input_side === "same" ? "（自动选边）" : ""}</dd>
+          {/if}
+          {#if outlet}
+            <dt>输出侧</dt><dd>全部 {belts.length} 条出料带位于{cardinal[outlet]}侧{options.output_side === "same" ? "（自动选边）" : ""}</dd>
+          {/if}
+          {#if bins.length}
+            <dt>成品箱</dt><dd>{bins.length} 个。请定期取走成品，箱满会阻塞生产。</dd>
           {/if}
           {#if options.roboport}
             <dt>机器人指令平台</dt><dd>{entity(options.roboport.name)} × {data.total_roboports} · 建筑半径 {compactNumber(options.roboport.construction_radius)} 格 · 已联网并覆盖生产实体</dd>

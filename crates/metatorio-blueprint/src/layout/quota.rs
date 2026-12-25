@@ -518,6 +518,8 @@ impl ExportQuota {
         }
         self.verify_circuit(bp, indices, options, &rates, &hands, |key, _| {
             hands.contains_key(key.as_str())
+                || (!supplies.contains(key)
+                    && layout.output_chests.iter().any(|d| d.resource == *key))
                 || layout.item_ports.iter().any(|l| {
                     l.output != supplies.contains(key)
                         && l.resource == *key

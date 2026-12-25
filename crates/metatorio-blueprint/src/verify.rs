@@ -534,6 +534,10 @@ pub(crate) fn verify_layout(
             }
         }
     }
+    let products: HashSet<_> = generated
+        .into_iter()
+        .flat_map(|(_, l)| l.output_chests.iter().map(|d| d.entity))
+        .collect();
     let mut cleanup_bins = HashSet::new();
     let closed = match generated {
         Some((plan, layout)) if !layout.recovery_loops.is_empty() => prototypes
@@ -578,6 +582,12 @@ pub(crate) fn verify_layout(
                     || is_belt_like(p),
                     |id| bp.entities[tile_map[&pickup]].entity_number == id,
                 ) && bp.entities[tile_map[&drop]].entity_number == to
+            }
+            (Some(p), Some(d))
+                if products.contains(&bp.entities[tile_map[&drop]].entity_number) =>
+            {
+                prototypes.and_then(crate::FluidPortRegistry::output_container) == Some(d)
+                    && is_belt_like(p)
             }
             (Some(p), Some("steel-chest")) if generated.is_some() => {
                 let i = tile_map[&drop];

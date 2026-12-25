@@ -25,6 +25,7 @@
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
+  import BlueprintModal from "$lib/ui/BlueprintModal.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
   import UniverseInputsPanel from "$lib/ui/UniverseInputsPanel.svelte";
@@ -1836,7 +1837,7 @@
     <aside bind:this={resultsRail} class="col rail rail-right" class:collapsed={hideRight} aria-hidden={hideRight || undefined}>
       <SolvePanel
         bind:activeTab={solveTab}
-        bind:bpOpen={blueprintOpen}
+        onBlueprint={() => (blueprintOpen = true)}
         bind:analysisOpen
         solve={universe ? null : solve}
         universeSolve={universe ? runtime.universeSolve : null}
@@ -1866,6 +1867,18 @@
     </aside>
   </main>
 </div>
+
+<!-- The results rail can be hidden by a breakpoint or a workspace toggle. -->
+<BlueprintModal
+  bind:open={blueprintOpen}
+  projectId={runtime.selectedProjectId}
+  factoryId={runtime.selectedFactoryId}
+  factoryName={runtime.selectedFactory?.name ?? ""}
+  timeScale={project?.settings.time_scale ?? "seconds"}
+  solveKey={solve && "solved" in solve.status
+    ? [(solve.status.solved.cost ?? 0).toFixed(6), solve.status.solved.mechanics.length].join(":")
+    : ""}
+/>
 
 {#if analysisOpen && runtime.selectedProject && (runtime.selectedUniverse || runtime.selectedFactory)}
   {#key [runtime.selectedProjectId, runtime.selectedUniverseId, runtime.selectedFactoryId, runtime.effectiveContextId].join("/")}

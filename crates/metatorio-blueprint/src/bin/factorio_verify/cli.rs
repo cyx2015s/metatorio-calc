@@ -25,6 +25,8 @@ pub(super) const HELP: &str = "factorio_verify [--factorio-exe PATH] [--out-dir 
   [--placement-trials N] Number of placement trials. Zero runs structured packers alone.
   [--fixed-beacons] Require exactly the receiver counts chosen by the planner.
   [--input-side any|same|north|east|south|west] Group all item and fluid intakes.
+  [--output-side any|same|north|east|south|west] Group all external output belts.
+  [--box-output ITEM[@QUALITY]] Store a product in chests. Repeat for more products.
   [--roboport auto|NAME] Require a powered, connected construction network.
   [--layout-seed N] Vary individual-machine placement without changing the map seed.
   [--max-width N] [--max-height N] [--max-extra-machines N] Hard bounds for the clean installation.
@@ -72,6 +74,8 @@ impl Default for SuiteOptions {
             skip_cold_start: false,
             search: Default::default(),
             input_side: Default::default(),
+            boxed_outputs: Default::default(),
+            output_side: Default::default(),
             roboport: None,
             free_output: false,
             high_throughput: false,
@@ -139,10 +143,28 @@ pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Arg
             "--skip-factorio" => options.skip_factorio = true,
             "--placement-trials" => options.search.placement_trials = value(&mut args, &arg)?,
             "--fixed-beacons" => options.search.fixed_beacons = true,
-            "--input-side" => {
+            "--input-side" | "--output-side" => {
                 let side = value(&mut args, &arg)?;
-                options.input_side = serde_json::from_value(serde_json::Value::String(side))
-                    .map_err(|_| "expected --input-side any|same|north|east|south|west")?;
+                let side = serde_json::from_value(serde_json::Value::String(side))
+                    .map_err(|_| format!("expected {arg} any|same|north|east|south|west"))?;
+                if arg == "--input-side" {
+                    options.input_side = side;
+                } else {
+                    options.output_side = side;
+                }
+            }
+            "--box-output" => {
+                let raw = value::<String>(&mut args, &arg)?;
+                let items = super::dynamics::selection(&raw)?;
+                let [key] = items.as_slice() else {
+                    return Err("pass --box-output once per item[@quality]".into());
+                };
+                if key == "*" {
+                    return Err("expected --box-output item[@quality]".into());
+                }
+                options
+                    .boxed_outputs
+                    .insert(key.strip_suffix("@normal").unwrap_or(key).to_owned());
             }
             "--roboport" => options.roboport = Some(value(&mut args, &arg)?),
             "--layout-seed" => options.search.seed = value(&mut args, &arg)?,
@@ -288,6 +310,18 @@ mod tests {
     }
 
     #[test]
+    fn box_output_preserves_quality_and_canonicalizes_default_names() {
+        let options = cli("--input-side same --output-side east --box-output gear@normal --box-output gear --box-output gear@rare")
+            .unwrap().unwrap().options;
+        assert_eq!(options.input_side, metatorio_blueprint::InputSide::Same);
+        assert_eq!(options.output_side, metatorio_blueprint::InputSide::East);
+        assert_eq!(
+            options.boxed_outputs,
+            ["gear".to_owned(), "gear@rare".to_owned()].into()
+        );
+    }
+
+    #[test]
     fn malformed_options_return_usage_errors_without_running_a_suite() {
         for s in [
             "--unknown",
@@ -295,6 +329,12 @@ mod tests {
             "--max-height 0",
             "--max-width 0",
             "--input-side upwards",
+            "--output-side upwards",
+            "--box-output",
+            "--box-output ore@",
+            "--box-output *",
+            "--box-output ore,copper",
+            "--box-output fluid:water",
             "--roboport",
             "--matrix",
             "--mod-directory mods",

@@ -56,6 +56,34 @@ $argsLayout = @('--matrix', $matrix, '--placement-trials', '0', '--skip-factorio
 & $verify --matrix docs/blueprint-vanilla-site-matrix.json --filter f07_ --input-scale 1 --diagnose --warmup-ticks 64800 --window-ticks 21600 --sustain-ticks 36000 --out-dir target/site-fuel
 ```
 
+## 目标装箱和输出侧
+
+`--box-output ITEM` 指定一个普通品质目标装箱，也可写成 `ITEM@normal`。其他品质用 `--box-output ITEM@QUALITY`，每个物品与品质组合单独指定。只允许有正目标流量的物品，不能把中间产物或溢流口当作成品箱。校验会检查容器、机械臂的取放位置、运力和实际外接带数。计量带停转时机械臂仍可抓取格内物品，所以成品必须在计量点下游取走。
+
+`--output-side any|same|north|east|south|west` 约束外接成品带和溢流带，不限制流体出口或成品箱。输入和输出分别选边，两个 `same` 各自自动选择一条边。如果要求进出都在西侧，要显式指定 `--input-side west --output-side west`。
+
+沿用上面的 `$verify`，设置 `$env:FACTORIO_EXE` 指向游戏程序。[前期物流用品矩阵](blueprint-vanilla-delivery-matrix.json)固定使用组装机 1 型、黄带和高速机械臂，无科技加成。要只验证生成、接驳和建筑覆盖，可以在命令中加 `--skip-factorio`。
+
+```powershell
+$matrix = 'docs/blueprint-vanilla-delivery-matrix.json'
+$shop = @('--matrix', $matrix, '--filter', '=shop', '--diagnose', '--warmup-ticks', '36000', '--window-ticks', '18000', '--sustain-ticks', '36000')
+$bins = @('--box-output', 'fast-inserter', '--box-output', 'splitter', '--box-output', 'underground-belt')
+& $verify @shop --out-dir target/shop-belts
+& $verify @shop @bins --input-side west --output-side east --roboport auto --out-dir target/shop-mixed
+& $verify @shop @bins --box-output transport-belt --box-output long-handed-inserter --out-dir target/shop-boxes
+& $verify --matrix $matrix --filter =gearHigh --box-output iron-gear-wheel --diagnose --warmup-ticks 7200 --window-ticks 7200 --sustain-ticks 10800 --out-dir target/gear-boxes
+```
+
+Factorio 2.1.28 中，`shop` 三种布局均有 11 台组装机，其中一台制造齿轮。两条原料带预填后预热 10 分钟，连续统计 5、5、10 分钟。实机脚本按实际坐标核对各成品箱的物品及品质，每 15 tick 取走成品，窗口边界再结算一次。厂内中转箱不参与取货。这个测试假设持续取货，不能证明放任成品堆满时仍能供给其他工序。
+
+| 交付方式 | 生产区 | 外接出料带 | 成品箱 | 三个窗口中各目标的达成率 |
+| --- | ---: | ---: | ---: | ---: |
+| 全接带 | 30×10 | 5 | 0 | 100% |
+| 三种装箱，西进东出，布置一座平台 | 12×35 | 2 | 3 | 100% |
+| 全装箱 | 31×12 | 0 | 5 | 100% |
+
+`gearHigh` 每秒生产 7.5 个铁齿轮，分到四个箱子。预热 2 分钟，后续 2、2、3 分钟分别达到目标的 99.89%、100% 和 100%。[太空探索原矿矩阵](blueprint-se-ore-matrix.json)的 `so03_`、`so04_` 使用西进东出、自动平台和 `--box-output copper-plate`，24 台与 44 台石炉分别使用两个和三个铜板箱。太空探索 0.7.64 实测预热 6 分钟，后续 2、2、1.5 分钟中各产物达成率为 96.67% 至 103.33%。
+
 ## 移除旧总线后的复核
 
 按工况 ID、生产蓝图哈希和目标速率匹配实机记录。默认布局种子 0，摆位预算 440。工况包括常规 88 组、回收 11 组、营养素和易腐品 26 组、高吞吐 7 组，以及原版和太空探索的 `chain`、`network`、`local`、`cluster`、`floorplan`、`fluids`、`tower` 矩阵和太空探索的 `machines`、`remote` 矩阵。按工况去重后共 480 组。

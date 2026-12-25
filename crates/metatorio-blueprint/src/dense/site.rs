@@ -11,6 +11,7 @@ use crate::{
 
 mod construction;
 mod intakes;
+mod storage;
 
 type Tile = (i32, i32);
 type Rect = (i32, i32, i32, i32);
@@ -25,6 +26,98 @@ fn inlets(l: &LayoutReport) -> impl Iterator<Item = &ProductionPort> {
         .iter()
         .chain(&l.fluid_ports)
         .filter(|p| !p.output)
+}
+
+fn outlets(l: &LayoutReport) -> impl Iterator<Item = &ProductionPort> {
+    l.item_ports.iter().filter(|p| p.output)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Edges {
+    input: Option<Direction>,
+    output: Option<Direction>,
+}
+
+impl Edges {
+    fn contains(self, d: Direction) -> bool {
+        self.input == Some(d) || self.output == Some(d)
+    }
+
+    fn expand(self, mut base: Bounds, depth: i32) -> Bounds {
+        for d in DIRECTIONS {
+            if self.contains(d) {
+                base = base.expand(d, depth);
+            }
+        }
+        base
+    }
+
+    fn goal(self, port: &ProductionPort, fluid: bool) -> Option<Direction> {
+        if !port.output {
+            self.input
+        } else if fluid {
+            None
+        } else {
+            self.output
+        }
+    }
+
+    fn requests(self, l: &LayoutReport) -> impl Iterator<Item = (&ProductionPort, Direction)> {
+        inlets(l)
+            .filter_map(move |p| Some((p, self.input?)))
+            .chain(outlets(l).filter_map(move |p| Some((p, self.output?))))
+    }
+
+    fn perimeter(self, l: &LayoutReport) -> Bounds {
+        let base = Bounds::of(l);
+        self.requests(l).fold(base, |b, (p, d)| {
+            if base.aligned(p, d) {
+                return b;
+            }
+            let (x, y) = advance(p.tile(), p.side, 1);
+            b.add((x, y, 1, 1))
+        })
+    }
+
+    fn rotate(self, turn: Direction) -> Self {
+        let rotate = |d| crate::fluid_ports::rotate_direction(d, turn);
+        Self {
+            input: self.input.map(rotate),
+            output: self.output.map(rotate),
+        }
+    }
+
+    /// Choose a whole-factory turn once. A second fixed edge must imply
+    /// the same turn. The two automatic groups can choose independently.
+    fn choices(l: &LayoutReport, opts: &LayoutOptions) -> Vec<(Self, Direction)> {
+        let choices = |active| {
+            if active {
+                DIRECTIONS.map(Some).to_vec()
+            } else {
+                vec![None]
+            }
+        };
+        let ins = choices(opts.input_side != InputSide::Any && inlets(l).next().is_some());
+        let outs = choices(opts.output_side != InputSide::Any && outlets(l).next().is_some());
+        let mut pairs = vec![];
+        for input in ins {
+            for &output in &outs {
+                let edges = Self { input, output };
+                if let Some(turn) = DIRECTIONS.into_iter().find(|&turn| {
+                    let rotated = edges.rotate(turn);
+                    rotated
+                        .input
+                        .is_none_or(|d| opts.input_side.directions().contains(&d))
+                        && rotated
+                            .output
+                            .is_none_or(|d| opts.output_side.directions().contains(&d))
+                }) {
+                    pairs.push((edges, turn));
+                }
+            }
+        }
+        pairs
+    }
 }
 
 /// Inclusive tile coordinates as in LayoutReport.
@@ -123,7 +216,7 @@ pub(crate) fn verify(
     prototypes: Option<&FluidPortRegistry>,
     rect: impl Fn(&BlueprintEntity) -> Rect,
 ) -> Vec<String> {
-    if opts.input_side == InputSide::Any && opts.roboport.is_none() {
+    if !enabled(opts) && layout.is_none_or(|l| l.output_chests.is_empty()) {
         return vec![];
     }
     let mut errors = Vec::new();
@@ -144,15 +237,25 @@ pub(crate) fn verify(
         errors.push("生产占地超出场地限制".into());
     }
     if let Some(l) = layout
-        && opts.input_side != InputSide::Any
+        && (opts.input_side != InputSide::Any || opts.output_side != InputSide::Any)
     {
-        if !opts
-            .input_side
-            .directions()
-            .iter()
-            .any(|&d| inlets(l).all(|p| bounds.aligned(p, d)))
+        if opts.input_side != InputSide::Any
+            && !opts
+                .input_side
+                .directions()
+                .iter()
+                .any(|&d| inlets(l).all(|p| bounds.aligned(p, d)))
         {
             errors.push("物品和流体输入未全部位于指定边界".into());
+        }
+        if opts.output_side != InputSide::Any
+            && !opts
+                .output_side
+                .directions()
+                .iter()
+                .any(|&d| outlets(l).all(|p| bounds.aligned(p, d)))
+        {
+            errors.push("输出传送带未全部位于指定边界".into());
         }
         let spec = opts.effective_belt_spec();
         let ports = l
@@ -160,7 +263,13 @@ pub(crate) fn verify(
             .iter()
             .map(|p| (p, false))
             .chain(l.fluid_ports.iter().map(|p| (p, true)));
-        for (p, fluid) in ports.filter(|(p, _)| !p.output) {
+        for (p, fluid) in ports.filter(|(p, fluid)| {
+            if p.output {
+                !fluid && opts.output_side != InputSide::Any
+            } else {
+                opts.input_side != InputSide::Any
+            }
+        }) {
             if !prod.iter().any(|e| {
                 let (x, y, w, h) = rect(e);
                 if !(x..x + w).contains(&p.x) || !(y..y + h).contains(&p.y) {
@@ -171,7 +280,7 @@ pub(crate) fn verify(
                         || e.name == spec.splitter_name
                         || e.name == spec.underground_name)
                         && dir(e) == p.travel()
-                        && e.io_type.as_deref() != Some("output")
+                        && e.io_type.as_deref() != Some(if p.output { "input" } else { "output" })
                 } else {
                     match e.name.as_str() {
                         "pipe" => true,
@@ -181,7 +290,11 @@ pub(crate) fn verify(
                     }
                 }
             }) {
-                errors.push(format!("{} 在 {:?} 无可接入的实体", p.resource, p.tile()));
+                errors.push(format!(
+                    "{} 在 {:?} 缺少方向匹配的接驳实体",
+                    p.resource,
+                    p.tile()
+                ));
             }
         }
     }
@@ -275,27 +388,15 @@ fn orient(mut c: Candidate, turn: Direction, opts: &LayoutOptions) -> Option<Can
 #[derive(Default)]
 pub(super) struct Alternatives(std::cell::RefCell<Vec<Candidate>>);
 
-fn required_perimeter(c: &Candidate, d: Direction) -> Bounds {
-    let base = Bounds::of(&c.layout);
-    inlets(&c.layout).fold(base, |b, p| {
-        if base.aligned(p, d) {
-            return b;
-        }
-        let (x, y) = advance(p.tile(), p.side, 1);
-        b.add((x, y, 1, 1))
-    })
-}
-
 fn lower_bound(c: &Candidate, opts: &LayoutOptions) -> i64 {
-    if opts.input_side == InputSide::Any {
+    if opts.input_side == InputSide::Any && opts.output_side == InputSide::Any {
         return c.layout.area();
     }
-    // A candidate can still turn to the requested edge after routing.
-    DIRECTIONS
+    Edges::choices(&c.layout, opts)
         .into_iter()
-        .map(|d| required_perimeter(c, d).area())
+        .map(|(edges, _)| edges.perimeter(&c.layout).area())
         .min()
-        .unwrap()
+        .unwrap_or(MAX_AREA)
 }
 
 impl Alternatives {
@@ -329,10 +430,20 @@ impl Alternatives {
         {
             return;
         }
-        let pins = |p: &ProductionPort| (p.side, p.tile());
+        let pins = |p: &ProductionPort| {
+            (
+                p.side,
+                p.tile(),
+                p.output && opts.boxed_outputs.contains(&p.resource),
+            )
+        };
         if let Some(idx) = pool.iter().position(|q| {
             q.layout.bounding_box == c.layout.bounding_box
                 && inlets(&q.layout).map(pins).eq(inlets(&c.layout).map(pins))
+                && (opts.output_side == InputSide::Any && opts.boxed_outputs.is_empty()
+                    || outlets(&q.layout)
+                        .map(pins)
+                        .eq(outlets(&c.layout).map(pins)))
         }) {
             if key(&pool[idx]) <= k {
                 return;
@@ -396,51 +507,48 @@ impl Alternatives {
             best = Some((next.clone(), v));
             true
         };
-        let mut admit = |c: &Candidate, edge: Option<Direction>| {
+        let mut admit = |c: &Candidate, edges: Edges| {
             let Some(r) = &opts.roboport else {
                 return review(c);
             };
             if c.layout.area() > ceiling.get() {
                 return true;
             }
-            let accepted = construction::install(c, opts, r, edge, &[])
+            let accepted = construction::install(c, opts, r, edges, &[])
                 .as_ref()
                 .is_some_and(&mut review);
             // Preserve the old grid unless it prevents a fit or enlarges
             // the installation. A failed rewire never loses the first fit.
             if (!accepted || c.layout.area() < ceiling.get())
-                && let Some(moved) = construction::refit(c, opts, r, edge, store, ports)
+                && let Some(moved) = construction::refit(c, opts, r, edges, store, ports)
                 && review(&moved)
             {
                 return true;
             }
             accepted
         };
-        for c in self.0.into_inner() {
-            if opts.input_side == InputSide::Any || inlets(&c.layout).next().is_none() {
-                admit(&c, None);
-                continue;
-            }
+        for c in self
+            .0
+            .into_inner()
+            .into_iter()
+            .flat_map(|c| storage::variants(c, opts, ports))
+        {
             if c.layout.area() > ceiling.get() {
                 continue;
             }
-            // Compare the natural edge as well. A rigid turn can save a
-            // perimeter-length belt even in a factory with a single intake.
-            let mut edges = DIRECTIONS;
             let base = Bounds::of(&c.layout);
-            edges.sort_by_key(|&edge| {
+            let mut choices = Edges::choices(&c.layout, opts);
+            choices.sort_by_key(|&(edges, turn)| {
                 (
-                    inlets(&c.layout).filter(|p| !base.aligned(p, edge)).count(),
-                    !opts.input_side.directions().contains(&edge),
+                    edges
+                        .requests(&c.layout)
+                        .filter(|(p, d)| !base.aligned(p, *d))
+                        .count(),
+                    turn != North,
                 )
             });
-            for edge in edges {
-                let target = if opts.input_side == InputSide::Same {
-                    edge
-                } else {
-                    opts.input_side.directions()[0]
-                };
-                let turn = Direction::from_u8((16 + target.as_u8() - edge.as_u8()) % 16).unwrap();
+            for (edges, turn) in choices {
+                let target = edges.rotate(turn);
                 let mut raw = opts.clone();
                 if matches!(turn, East | West) {
                     std::mem::swap(&mut raw.search.max_width, &mut raw.search.max_height);
@@ -448,25 +556,25 @@ impl Alternatives {
                 if !base.fits(&raw) {
                     continue;
                 }
-                if inlets(&c.layout).all(|p| base.aligned(p, edge)) {
+                if edges.requests(&c.layout).all(|(p, d)| base.aligned(p, d)) {
                     if let Some(rotated) = orient(c.clone(), turn, opts) {
-                        admit(&rotated, Some(target));
+                        admit(&rotated, target);
                     }
                     continue;
                 }
-                let min = required_perimeter(&c, edge);
+                let min = edges.perimeter(&c.layout);
                 if min.area() > ceiling.get() || !min.fits(&raw) {
                     continue;
                 }
                 let mut found = false;
                 for depth in [0, 1, 2, 4] {
-                    if base.expand(edge, depth).area() > ceiling.get() {
+                    if edges.expand(base, depth).area() > ceiling.get() {
                         break;
                     }
                     for order in 0..4 {
-                        if let Some(q) = intakes::route(&c, &raw, ports, edge, depth, order)
+                        if let Some(q) = intakes::route(&c, &raw, ports, edges, depth, order)
                             && let Some(q) = orient(q, turn, opts)
-                            && admit(&q, Some(target))
+                            && admit(&q, target)
                         {
                             found = true;
                             break;
@@ -479,11 +587,20 @@ impl Alternatives {
             }
         }
         best.ok_or_else(|| {
-            let request = match (opts.input_side, opts.roboport.is_some()) {
-                (InputSide::Any, _) => "机器人指令平台建筑覆盖及联网供电",
-                (_, false) => "物品和流体同侧进料",
-                (_, true) => "同侧进料及机器人指令平台建筑覆盖",
-            };
+            let mut needs = vec![];
+            if opts.input_side != InputSide::Any {
+                needs.push("物品和流体同侧进料");
+            }
+            if opts.output_side != InputSide::Any {
+                needs.push("成品带同侧输出");
+            }
+            if !opts.boxed_outputs.is_empty() {
+                needs.push("目标装箱");
+            }
+            if opts.roboport.is_some() {
+                needs.push("机器人指令平台建筑覆盖及联网供电");
+            }
+            let request = needs.join("、");
             let detail = reason.map(|s| format!(" 校验信息 {s}")).unwrap_or_default();
             format!(
                 "未在当前场地限制内找到满足{request}的布局。请尝试放宽宽高限制或调整设备。{detail}"
@@ -493,5 +610,8 @@ impl Alternatives {
 }
 
 pub(super) fn enabled(opts: &LayoutOptions) -> bool {
-    opts.input_side != InputSide::Any || opts.roboport.is_some()
+    opts.input_side != InputSide::Any
+        || opts.output_side != InputSide::Any
+        || !opts.boxed_outputs.is_empty()
+        || opts.roboport.is_some()
 }

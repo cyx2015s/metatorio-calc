@@ -38,6 +38,11 @@ async function verifyBlueprintEditor(page) {
   await blueprint.getByLabel('额外机器上限').fill('0');
   await blueprint.getByLabel('摆位尝试次数').fill('0');
   await blueprint.getByLabel('布局种子').fill('123');
+  await blueprint.getByLabel('输出侧').selectOption('east');
+  const products = blueprint.locator('.product');
+  assert.equal(await products.count(), 2);
+  const box = index => products.nth(index).getByRole('button', {name:'装箱'});
+  assert.equal(await box(1).isDisabled(), true);
   await blueprint.getByLabel('输入侧').selectOption('west');
   assert.equal(await blueprint.getByLabel('机器人指令平台').isDisabled(), true);
   await blueprint.getByLabel('手动指定可用物流设备').check();
@@ -45,6 +50,11 @@ async function verifyBlueprintEditor(page) {
   await blueprint.getByRole('combobox', {name:'传送带', exact:true}).selectOption('modded-belt');
   await blueprint.getByLabel('电杆品质').selectOption('rare');
   await blueprint.getByLabel('机械臂品质').selectOption('epic');
+  await blueprint.getByRole('button', {name:'全部装箱'}).click();
+  assert.equal(await box(0).getAttribute('aria-pressed'), 'true');
+  assert.equal(await box(1).getAttribute('aria-pressed'), 'true');
+  await products.nth(0).getByRole('button', {name:'传送带'}).click();
+  assert.equal(await box(0).getAttribute('aria-pressed'), 'false');
   await blueprint.getByLabel('机器人指令平台').selectOption('station');
   await blueprint.getByText(/建筑半径 37.5 格/).waitFor();
   await blueprint.getByText('供电半径 4.5 格 · 接线距离 11.5 格').waitFor();
@@ -55,7 +65,17 @@ async function verifyBlueprintEditor(page) {
   assert.deepEqual([opts.max_width,opts.max_height,opts.max_extra_machines,opts.placement_trials,opts.layout_seed], [12,10,0,0,123]);
   assert.deepEqual([opts.pole_quality, opts.inserter_quality], ['rare', 'epic']);
   assert.deepEqual([opts.input_side, opts.roboport_name], ['west', 'station']);
-  assert.match(await blueprint.innerText(), /物理接口 · 西侧进料/);
+  assert.equal(opts.output_side, 'east');
+  assert.deepEqual(opts.boxed_outputs, [{id:'iron-gear-wheel', quality:'rare'}]);
+  assert.match(await blueprint.innerText(), /西侧进料 · 东侧出带/);
+  const bin = blueprint.locator('.port').filter({hasText:'装箱'});
+  assert.match(await bin.innerText(), /4, 5/);
+  const beforeBin = await pixels();
+  await bin.click();
+  assert.equal(await bin.getAttribute('aria-pressed'), 'true');
+  assert.notEqual(await pixels(), beforeBin);
+  await blueprint.getByRole('button', {name:'全景', exact:true}).click();
+
   const field = blueprint.getByRole('button', {name: '建筑范围'});
   const beforeField = await pixels();
   await field.click();
@@ -64,9 +84,22 @@ async function verifyBlueprintEditor(page) {
   await field.click();
   assert.deepEqual([opts.belt_name,opts.manual_logistics,opts.pace_recovery], ['modded-belt',true,false]);
   assert.deepEqual(await page.evaluate(() => window.__logisticsCatalogs), [false,true]);
+  // A modal opened from the results rail must survive the rail being
+  // hidden on a compact display. Keep both the draft and the solved map.
+  const wide = page.viewportSize();
+  await page.setViewportSize({width: 800, height: 700});
+  await page.locator('.rail-right.collapsed').waitFor({state:'attached'});
+  await ready.waitFor();
+  assert.equal(await box(1).getAttribute('aria-pressed'), 'true');
+  assert.equal(await blueprint.getByLabel('输出侧').inputValue(), 'east');
+  assert.equal(await copy.isEnabled(), true);
+  await page.setViewportSize(wide);
+  await page.locator('.rail-right:not(.collapsed)').waitFor({state:'attached'});
   await blueprint.getByRole('button', {name: '恢复默认'}).click();
   await waitFor(async () => (await page.evaluate(() => window.__logisticsCatalogs.length)) === 3);
   assert.equal(await blueprint.getByLabel('机械臂品质').count(), 0);
+  assert.equal(await blueprint.getByLabel('输出侧').inputValue(), 'any');
+  assert.equal(await box(1).getAttribute('aria-pressed'), 'false');
   assert.equal(await blueprint.getByLabel('输入侧').inputValue(), 'any');
   assert.equal(await blueprint.getByLabel('机器人指令平台').inputValue(), '');
   assert.equal(await copy.isDisabled(), true);
@@ -84,6 +117,13 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await page.addInitScript(() => {
       localStorage.setItem('metatorio-ui-font', 'Courier New');
       localStorage.setItem('metatorio-mono-font', 'Consolas');
+      const factory = window.__layoutDocument.projects[0].factories[0];
+      factory.targets = [{id:1, flow:{Item:{id:'iron-gear-wheel', quality:'normal'}}, amount:1.5}];
+      // The rare grade comes from a solved expression. Keep its control
+      // visible if a later attempt exceeds the requested footprint.
+      factory.target_expressions = [{id:2,constant:1.5,terms:[
+        {flow:{Item:{id:'iron-gear-wheel',quality:'rare'}},coefficient:1},
+      ]}];
       const raw = window.__TAURI_INTERNALS__.invoke;
       window.__pngExports = [];
       window.__layoutRequests = [];
@@ -98,6 +138,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const belts = ['transport-belt'];
           if (args.manual) belts.push('modded-belt');
           return {
+            output_container: args.manual ? 'mod-bin' : null,
             belts: belts.map(belt_name => ({belt_name, underground_name: 'underground-belt', splitter_name: 'splitter',
               base_items_per_sec: 15, max_underground_gap: 4})),
             undergrounds: [{name: 'underground-belt', base_items_per_sec: 15, max_underground_gap: 4}],
@@ -119,6 +160,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           const iron = {resource: {kind: 'item', name: 'iron-plate', quality: 'normal'}, rate: 3};
           const water = {resource: {kind: 'fluid', name: 'water'}, rate: 60, temperature: [15, 15]};
           const product = {resource: {kind: 'item', name: 'iron-gear-wheel'}, rate: 1.5};
+          const rare = {...product, resource:{...product.resource,quality:'rare'}};
+          const boxed = args.options.boxed_outputs.some(p => p.quality === 'rare');
           const relief = {resource: {kind: 'item', name: 'ice'}, rate: 0};
           const bounds = {min_x: -5, min_y: -4, max_x: 4, max_y: 5, width: 10, height: 10, area: 100};
           const roboport = args.options.roboport_name ? {name:'station', footprint:[4,2], construction_radius:37.5, connection_distance:12} : null;
@@ -129,7 +172,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
             production_entities: 6, production_poles: 0, production_wires: 0, minimum_belts: 2, actual_belts: 2,
             total_entities: 8, total_machines: 2, total_beacons: 0, total_poles: 0, total_wires: 0,
             total_roboports: roboport ? 1 : 0,
+            output_chests: boxed ? [{name:'mod-bin',x:-1,y:1,flow:rare}] : [],
             glyphs: [
+              ...(boxed ? [{name:'mod-bin',width:1,height:1,kind:'storage',direction:'north',tiles:[[-1,1]]}] : []),
               ...(roboport ? [{name:'station', width:4, height:2, kind:'roboport', direction:'north', tiles:[[-3,3]]}] : []),
               {name: 'assembling-machine-2', width: 3, height: 3, kind: 'machine', direction: 'north',
                 tiles: [[-3, -3], [1, 0]]},
@@ -141,7 +186,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               {x: -5, y: -3, side: 'west', output: false, flow: iron},
               {x: -5, y: 3, side: 'west', output: false, flow: water},
               {x: 4, y: 1, side: 'east', output: true, flow: product},
-              {x: -5, y: 4, side: 'west', output: true, flow: relief},
+              ...(!boxed ? [{x: 4, y: 2, side: 'east', output: true, flow: rare}] : []),
+              {x: 4, y: 4, side: 'east', output: true, flow: relief},
             ],
             cold_start_loops: [{
               recipes: ['bioflux'], loop_items: [{kind: 'item', name: 'nutrients', quality: 'normal'}],
@@ -150,7 +196,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
                 machine_quality: 'normal', resource: {kind: 'item', name: 'nutrients', quality: 'normal'},
                 fuel: true, per_machine: 10, machines: 2}],
             }], converted_terrain_mechanics: [],
-            ports: {external_items: [iron], external_fluids: [water], target_outputs: [product],
+            ports: {external_items: [iron], external_fluids: [water], target_outputs: [product, rare],
               overflow_items: [relief], overflow_fluids: [], terrain_demand_items: [], terrain_demand_fluids: []},
             verification_passed: true, verification_summary: '', warnings: [],
             verification: {passed: true, power_grid_components: 1, max_pipe_extent: 0,
@@ -158,7 +204,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
               tile_collisions: [], unpowered_entities: [], invalid_wires: [],
               invalid_inserters: [], unpaired_undergrounds: [], item_transport_errors: [], fluid_transport_errors: [],
               uncovered_beacons: [], beacon_count_mismatches: []},
-            effective_options: {input_side: args.options.input_side, roboport, pace_recovery: args.options.pace_recovery, belt_name: 'transport-belt',
+            effective_options: {input_side: args.options.input_side, output_side: args.options.output_side, roboport, pace_recovery: args.options.pace_recovery, belt_name: 'transport-belt',
               belt_items_per_sec: 15, stack_size: 1, underground_name: 'underground-belt', splitter_name: 'splitter',
               pole_name: 'small-electric-pole', inserter_name: 'inserter',
               long_inserter_name: 'long-handed-inserter', output_inserter_name: null,

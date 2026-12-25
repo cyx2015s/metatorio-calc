@@ -5367,6 +5367,50 @@ mod tests {
         let decoded =
             metatorio_blueprint::decode_blueprint_string(&result.blueprint_string).unwrap();
         assert_eq!(decoded.entities.len(), result.total_entities);
+        // One target remains externally connected, the other has a
+        // pickup and a normal storage entity at the reported map tile.
+        use metatorio_blueprint::InputSide;
+        let mixed = BlueprintGenerateOptions {
+            input_side: Some(InputSide::West),
+            output_side: Some(InputSide::East),
+            boxed_outputs: Some(vec![IdWithQuality::new("repair-pack", "normal")]),
+            ..options.clone()
+        };
+        let delivered = generate_factory_blueprint(&host, project, factory, mixed)
+            .await
+            .unwrap();
+        assert!(delivered.verification_passed);
+        assert_eq!((delivered.minimum_belts, delivered.actual_belts), (3, 3));
+        assert_eq!(delivered.connections.len(), 3);
+        for p in &delivered.connections {
+            assert_eq!(
+                p.x,
+                if p.output {
+                    delivered.production_bounds.max_x
+                } else {
+                    delivered.production_bounds.min_x
+                }
+            );
+            if p.output {
+                assert_eq!(p.flow.resource.name, "radar");
+            }
+        }
+        let [chest] = delivered.output_chests.as_slice() else {
+            panic!("expected a single product chest")
+        };
+        assert_eq!(chest.flow.resource.name, "repair-pack");
+        assert!((chest.flow.rate - 0.25).abs() < 1e-7);
+        assert_eq!(Some(&chest.name), catalog.output_container.as_ref());
+        let bp = metatorio_blueprint::decode_blueprint_string(&delivered.blueprint_string).unwrap();
+        assert!(bp.entities.iter().any(|e| e.name == chest.name
+            && e.position.x == f64::from(chest.x) + 0.5
+            && e.position.y == f64::from(chest.y) + 0.5));
+        assert!(
+            delivered
+                .glyphs
+                .iter()
+                .any(|g| g.name == chest.name && g.tiles.contains(&[chest.x, chest.y]))
+        );
         // Limits apply to the powered production area. The route may need
         // extra space before the final compaction, and labels sit outside.
         let exact = BlueprintGenerateOptions {

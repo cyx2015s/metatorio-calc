@@ -30,7 +30,6 @@
   } from "$lib/runtime/types";
   import { budgetText, fmt } from "./analysis/analysis";
   import { richTextPlain } from "$lib/rich-text";
-  import BlueprintModal from "./BlueprintModal.svelte";
   import BuildingSummary, {
     aggregateBomBucket,
     unwrapBomEntries,
@@ -65,7 +64,7 @@
     mechanics,
     solutions,
     activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
-    bpOpen = $bindable(false),
+    onBlueprint,
     analysisOpen = $bindable(null),
     activeClusterZone = null,
     currentView = "list",
@@ -92,7 +91,7 @@
     mechanics?: readonly BomRawEntry[];
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
     activeTab?: "flows" | "bom" | "clusters";
-    bpOpen?: boolean;
+    onBlueprint: () => void;
     analysisOpen?: "frontier" | "recipe-loss" | null;
     activeClusterZone?: ActiveClusterZone | null;
     currentView?: MechanicViewMode;
@@ -450,7 +449,7 @@
             class="btn bp-trigger-btn"
             disabled={busy}
             title="为当前已求解工厂配置并生成 Factorio 2.1 蓝图"
-            onclick={() => (bpOpen = true)}
+            onclick={onBlueprint}
           >
             生成蓝图…
           </button>
@@ -663,16 +662,6 @@
     <div class="empty-hint">改动后会用现有机制重新求解。需要重新选择配方时，请点「自动规划」。</div>
   {/if}
 </section>
-
-
-<BlueprintModal
-  bind:open={bpOpen}
-  projectId={runtime.selectedProjectId}
-  factoryId={runtime.selectedFactoryId}
-  factoryName={runtime.selectedFactory?.name ?? ""}
-  {timeScale}
-  {solveKey}
-/>
 
 <style>
   .budget-usage { font-size: 12px; color: var(--muted); margin-top: 8px; }
