@@ -65,6 +65,7 @@
     solutions,
     activeTab = $bindable<"flows" | "bom" | "clusters">("flows"),
     onBlueprint,
+    onReview,
     analysisOpen = $bindable(null),
     activeClusterZone = null,
     currentView = "list",
@@ -92,6 +93,7 @@
     solutions?: ReadonlyMap<number, { amount: number; cost: number }>;
     activeTab?: "flows" | "bom" | "clusters";
     onBlueprint: () => void;
+    onReview: () => void;
     analysisOpen?: "frontier" | "recipe-loss" | null;
     activeClusterZone?: ActiveClusterZone | null;
     currentView?: MechanicViewMode;
@@ -368,6 +370,10 @@
 <section class="panel solve-panel">
   <div class="solve-head">
     <div class="title">生产结果</div>
+    {#if runtime.selectedScope?.mechanics.length && runtime.effectiveContextId}
+      <button class="review" aria-haspopup="dialog" title="检查已启用设备与当前游戏数据的兼容性"
+        onclick={onReview}>设备检查</button>
+    {/if}
     <span class="chip" role="status" class:ok={phase === "solved"} class:warn={phase === "failed"}>
       {phaseLabels[phase]}
     </span>
@@ -688,9 +694,15 @@
     gap: 8px;
   }
   .solve-head {
+    flex-wrap: wrap;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--line);
   }
+  .review {
+    margin-left: auto; padding: 3px 5px; font: inherit; font-size: 12px; cursor: pointer;
+    border: 0; border-radius: 4px; background: transparent; color: var(--accent);
+  }
+  .review:hover { background: var(--card-hover); }
   .solve-head .title {
     margin-bottom: 0;
     font-size: 13px;

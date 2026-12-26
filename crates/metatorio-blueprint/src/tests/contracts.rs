@@ -11,6 +11,8 @@ use metatorio_runtime::{
 
 use crate::{FluidPortRegistry, LayoutOptions, build_factory_blueprint};
 
+mod profile;
+
 fn data() -> &'static (PrototypeStore, FluidPortRegistry) {
     static DATA: OnceLock<(PrototypeStore, FluidPortRegistry)> = OnceLock::new();
     DATA.get_or_init(super::load_test_dump_store_and_ports)

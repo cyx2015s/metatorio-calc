@@ -1,7 +1,9 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { effectiveQualityLimit } from "$lib/runtime/client";
   import {
     type LpSolver,
+    type ProjectAction,
     type ProjectDocument,
     type TimeScale,
   } from "$lib/runtime/types";
@@ -9,19 +11,101 @@
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import RichText from "$lib/ui/RichText.svelte";
   import ProjectEstimates from "$lib/ui/ProjectEstimates.svelte";
+  import SettingsScope from "./SettingsScope.svelte";
+  import { underflowed } from "./input";
   import type { OpenSelectorFn } from "$lib/ui/PlanningPreferencesModal.svelte";
+  import { beginEdit, commitToggle, continueEdit, editGuard, sameEdit } from "./edit-guard";
 
   let {
     project,
+    visible,
     onOpenSelector,
     onOpenPrefs,
+    onNotice,
   }: {
     project: ProjectDocument | null;
+    visible: boolean;
     onOpenSelector: OpenSelectorFn;
     onOpenPrefs: () => void;
+    onNotice: (message: string, tone: "warn") => void;
   } = $props();
 
   let planning = $derived(project?.planning ?? null);
+  const qualities = $derived(runtime.catalogIndex?.qualities ?? []);
+  const local = $derived(runtime.settingsOwner.target != null);
+  // Old documents can rely on a higher implicit quality ceiling. Only
+  // Rust knows which references, including inherited ones, contribute.
+  const limitQuery = $derived.by(() => {
+    if (!visible || !project || project.settings.all_accessible) return null;
+    void runtime.publicationVersion;
+    void runtime.prototypeKey;
+    return { expected: runtime.captureEdit(project.id), target: runtime.settingsOwner.target };
+  });
+  let resolved = $state.raw<{ query: NonNullable<typeof limitQuery>; value: string } | null>(null);
+  const savedLimit = $derived(project?.settings.quality_limit);
+  const missingLimit = $derived(savedLimit && !qualities.includes(savedLimit) ? savedLimit : null);
+  const differentLimit = $derived(resolved && resolved.query === limitQuery
+    && resolved.value !== (savedLimit ?? qualities[0] ?? "normal") ? resolved.value : null);
+  $effect(() => {
+    const query = limitQuery;
+    if (!query) return;
+    let active = true;
+    void effectiveQualityLimit(query.expected, query.target).then(value => {
+      if (active && query === limitQuery && value) resolved = { query, value };
+    }).catch(() => {}); // A stale or offline read cannot establish an effective limit.
+    return () => { active = false; };
+  });
+  const mining = $derived(project?.settings.mining_productivity);
+  const miningPercent = $derived(100 * (mining !== 0 ? (mining ?? NaN) : (runtime.productivityInfo?.auto_mining ?? 0)));
+
+  async function change(field: HTMLInputElement | HTMLSelectElement, read: () => string, action: ProjectAction) {
+    if (!project || !field.isConnected) return;
+    const raw = field.value;
+    if (field instanceof HTMLInputElement && (!Number.isFinite(field.valueAsNumber) || underflowed(field))) {
+      onNotice("请输入有效数字。", "warn");
+      field.value = read();
+      return;
+    }
+    const expected = editGuard(field, project.id);
+    const receipt = await runtime.setSetting(action, expected).catch(() => undefined);
+    if (!sameEdit(field, expected, raw)) return;
+    if (receipt) continueEdit(field, expected, raw, receipt);
+    field.value = read();
+  }
+
+  function pickMajorQuality() {
+    if (!project) return;
+    const expected = runtime.captureEdit(project.id);
+    onOpenSelector({
+      kind: "quality",
+      title: "选择主品质",
+      onSelect: name => {
+        if (runtime.selectedProjectId !== expected.project) {
+          onNotice("项目已切换，请重新选择主品质。", "warn");
+          return;
+        }
+        void runtime.setProjectMajorQuality(name, expected).catch(() => {});
+      },
+    });
+  }
+
+  let qualityRequest = 0;
+  async function changeLimit(field: HTMLSelectElement) {
+    if (!project || !field.isConnected) return;
+    const request = ++qualityRequest, raw = field.value, expected = editGuard(field, project.id);
+    const receipt = await runtime.setQualityLimit(raw || null, expected).catch(() => undefined);
+    if (request !== qualityRequest || runtime.selectedProjectId !== expected.project) return;
+    // The reducer can keep or partially lower the ceiling. A no-op receipt
+    // keeps the previous snapshot, so Svelte may not write the value back.
+    const actual = runtime.settingsProject?.settings.quality_limit ?? "";
+    if (!sameEdit(field, expected, raw) && !sameEdit(field, expected, actual)) return;
+    if (receipt) continueEdit(field, expected, field.value, receipt);
+    field.value = actual;
+    if (receipt && actual !== raw) {
+      const name = runtime.localizedName("quality", actual || qualities[0] || "normal");
+      onNotice(`实际品质上限为「${name}」。主品质、工厂配置或规划偏好可能需要更高品质。`, "warn");
+    }
+  }
 
   /** 科技等级信息（catalogIndex）：base = 名字后缀最低等级，max = 有效上限
    *  （null = 无限）。未知科技返回 null。O(1) Map 查找，避免线性扫描 entries。 */
@@ -45,19 +129,21 @@
 
 {#if project}
   <section class="panel">
+    <SettingsScope />
+  </section>
+  <section class="panel">
     <div class="section-head">
       <span>显示与精度</span>
-      <span class="count">对所有工厂生效</span>
+      <span class="count">{local ? "当前工厂" : "项目默认"}</span>
     </div>
     <div class="field">
       <label for="time-scale">时间刻度</label>
       <select
         id="time-scale"
         value={project.settings.time_scale}
-        onchange={(event) =>
-          runtime
-            .setTimeScale((event.currentTarget as HTMLSelectElement).value as TimeScale)
-            .catch(() => {})}
+        onfocus={event => beginEdit(event.currentTarget, project!.id)}
+        onchange={event => change(event.currentTarget, () => project!.settings.time_scale,
+          { "set-time-scale": { time_scale: event.currentTarget.value as TimeScale } })}
       >
         <option value="seconds">秒</option>
         <option value="minutes">分钟</option>
@@ -65,53 +151,60 @@
       </select>
     </div>
     <div class="field">
-      <label for="major-quality">主品质（项目级）</label>
+      <label for="major-quality">主品质</label>
       <button
         id="major-quality"
         class="btn block"
-        onclick={() =>
-          onOpenSelector({
-            kind: "quality",
-            title: "选择主品质",
-            onSelect: (name) => runtime.setProjectMajorQuality(name),
-          })}
+        onclick={pickMajorQuality}
       >
         {runtime.localizedName("quality", project?.settings.major_quality || "normal")}
       </button>
-      <span class="muted">所有普通工厂与宇宙工厂共享。</span>
     </div>
     <div class="field">
       <label for="lp-solver">线性规划后端</label>
       <select
         id="lp-solver"
         value={project.settings.solver}
-        onchange={(event) =>
-          runtime
-            .setSolver((event.currentTarget as HTMLSelectElement).value as LpSolver)
-            .catch(() => {})}
+        onfocus={event => beginEdit(event.currentTarget, project!.id)}
+        onchange={event => change(event.currentTarget, () => project!.settings.solver,
+          { "set-solver": { solver: event.currentTarget.value as LpSolver } })}
       >
         <option value="highs">HiGHS（推荐）</option>
         <option value="soplex">SoPlex</option>
         <option value="clarabel">Clarabel</option>
         <option value="microlp">microlp</option>
       </select>
-      <span class="muted">项目级设置；切换后重新求解全部工厂。</span>
+      <span class="muted">切换后重新求解受影响的工厂。</span>
     </div>
     <div class="field">
       <label for="quality-limit">品质上限（超出会自动提升）</label>
       <select
         id="quality-limit"
+        aria-describedby={project.settings.all_accessible || differentLimit ? "quality-limit-hint" : undefined}
         value={project.settings.quality_limit ?? ""}
-        onchange={(event) => {
-          const value = (event.currentTarget as HTMLSelectElement).value;
-          runtime.setQualityLimit(value === "" ? null : value).catch(() => {});
-        }}
+        onfocus={event => { if (project) beginEdit(event.currentTarget, project.id); }}
+        onchange={event => void changeLimit(event.currentTarget)}
       >
-        <option value="">{runtime.localizedName("quality", "normal")}（当前上限）</option>
-        {#each runtime.catalogIndex?.qualities ?? [] as q (q)}
+        <option value="">{runtime.localizedName("quality", qualities[0] ?? "normal")}（默认）</option>
+        {#if missingLimit}
+          <option value={missingLimit}>{runtime.localizedName("quality", missingLimit)}</option>
+        {/if}
+        {#each qualities as q (q)}
           <option value={q}>{runtime.localizedName("quality", q)}</option>
         {/each}
       </select>
+      {#if project.settings.all_accessible}
+        <span id="quality-limit-hint" class="muted">当前可用全部品质。关闭「无视可达性」后，上限才会生效。</span>
+      {:else if differentLimit}
+        {@const name = runtime.localizedName("quality", differentLimit)}
+        <span id="quality-limit-hint" class="muted">
+          {#if missingLimit}当前数据中没有存档所选的品质，计算上限为「{name}」。
+          {:else}已有引用将计算时的品质上限提升至「{name}」。{/if}存档设置未改动。
+        </span>
+      {/if}
+      {#if local && !runtime.selectedScope?.overrides?.some(o => o.field === "quality_limit")}
+        <span class="muted">本厂继承项目上限。使用更高品质可能提升共享上限。如需独立控制，请在「管理继承」中复制品质上限。</span>
+      {/if}
     </div>
   </section>
 
@@ -128,8 +221,8 @@
       <input
         type="checkbox"
         checked={project.settings.ignore_productivity}
-        onchange={(event) =>
-          runtime.setIgnoreProductivity((event.currentTarget as HTMLInputElement).checked).catch(() => {})}
+        onchange={e => commitToggle(e.currentTarget, () => project!.settings.ignore_productivity,
+          ignore => runtime.setIgnoreProductivity(ignore))}
       />
       忽略产能加成
     </label>
@@ -146,15 +239,10 @@
             min="0"
             title="采矿产出加成百分比；0 表示使用自动推断值"
             aria-label="采矿产能加成百分比"
-            value={String(100 * (
-              project.settings.mining_productivity !== 0
-                ? (project.settings.mining_productivity ?? NaN)
-                : (runtime.productivityInfo?.auto_mining ?? 0)
-            ))}
-            onchange={(event) => {
-              const value = Number((event.currentTarget as HTMLInputElement).value);
-              if (Number.isFinite(value)) runtime.setMiningProductivity(value / 100).catch(() => {});
-            }}
+            value={String(miningPercent)}
+            onfocus={event => beginEdit(event.currentTarget, project!.id)}
+            onchange={event => change(event.currentTarget, () => String(miningPercent),
+              { "set-mining-productivity": { productivity: event.currentTarget.valueAsNumber / 100 } })}
           />
           <span class="muted badge">{project.settings.mining_productivity !== 0 ? "用户" : "推断"}</span>
         </div>
@@ -166,7 +254,7 @@
       <div class="prefs-list">
         {#each runtime.productivityInfo?.recipes ?? [] as entry (entry.recipe)}
           <div class="prefs-item {entry.source === "user" ? "user-specified" : "inferred"}">
-            <HoverIcon type="recipe" name={entry.recipe} size={22} detailKind="recipe" />
+            <HoverIcon projectDefaults={!local} type="recipe" name={entry.recipe} size={22} detailKind="recipe" />
             <span class="prefs-name"><RichText text={runtime.richName("recipe", entry.recipe)} /></span>
             <input
               class="prod-input"
@@ -175,12 +263,9 @@
               title={`配方产能加成：${runtime.localizedName("recipe", entry.recipe)}（%）`}
               aria-label={`配方产能加成：${runtime.localizedName("recipe", entry.recipe)}`}
               value={String((entry.value ?? NaN) * 100)}
-              onchange={(event) => {
-                const value = Number((event.currentTarget as HTMLInputElement).value);
-                if (Number.isFinite(value)) {
-                  runtime.setRecipeProductivity(entry.recipe, value / 100).catch(() => {});
-                }
-              }}
+              onfocus={event => beginEdit(event.currentTarget, project!.id)}
+              onchange={event => change(event.currentTarget, () => String((entry.value ?? NaN) * 100),
+                { "set-recipe-productivity": { productivity: { recipe: entry.recipe, productivity: event.currentTarget.valueAsNumber / 100 } } })}
             />
             <span class="muted">%</span>
             {#if entry.source === "user"}
@@ -201,12 +286,14 @@
       <button
         class="btn block"
         title="选择配方并添加产能加成"
-        onclick={() =>
+        onclick={() => {
+          const expected = runtime.captureEdit(project!.id);
           onOpenSelector({
             kind: "recipe",
             title: "选择配方",
-            onSelect: (name) => runtime.setRecipeProductivity(name, 0.5),
-          })}
+            onSelect: (name) => void runtime.setRecipeProductivity(name, 0.5, expected).catch(() => {}),
+          });
+        }}
       >+ 添加配方产能</button>
     </div>
 
@@ -215,7 +302,7 @@
       <div class="prefs-list">
         {#each project.settings.infinite_levels as entry (entry.tech)}
           <div class="prefs-item user-specified">
-            <HoverIcon type="technology" name={entry.tech} size={22} detailKind="technology" />
+            <HoverIcon projectDefaults={!local} type="technology" name={entry.tech} size={22} detailKind="technology" />
             <span class="prefs-name"><RichText text={runtime.richName("technology", entry.tech)} /></span>
             <input
               class="prod-input"
@@ -225,6 +312,7 @@
               title={`研究次数：${runtime.localizedName("technology", entry.tech)}`}
               aria-label={`研究次数：${runtime.localizedName("technology", entry.tech)}`}
               value={String(entry.level)}
+              onfocus={event => beginEdit(event.currentTarget, project!.id)}
               onchange={(event) => {
                 const raw = (event.currentTarget as HTMLInputElement).value;
                 let value = Number(raw);
@@ -236,7 +324,11 @@
                 if (max != null) value = Math.min(value, max);
                 value = Math.max(value, base);
                 if (Number.isInteger(value)) {
-                  runtime.setInfiniteTechLevel(entry.tech, value).catch(() => {});
+                  void change(event.currentTarget, () => String(entry.level),
+                    { "set-infinite-tech-level": { level: { tech: entry.tech, level: value } } });
+                } else {
+                  event.currentTarget.value = String(entry.level);
+                  onNotice("研究次数必须是整数。", "warn");
                 }
               }}
             />
@@ -255,7 +347,8 @@
       <button
         class="btn block"
         title="选择可多次研究的科技并设置研究次数"
-        onclick={() =>
+        onclick={() => {
+          const expected = runtime.captureEdit(project!.id);
           onOpenSelector({
             kind: "technology",
             title: "选择无限科技",
@@ -264,9 +357,10 @@
             multiLevelTechOnly: true,
             onSelect: (name) => {
               const info = techInfo(name);
-              runtime.setInfiniteTechLevel(name, (info?.base ?? 0) + 1);
+              void runtime.setInfiniteTechLevel(name, (info?.base ?? 0) + 1, expected).catch(() => {});
             },
-          })}
+          });
+        }}
       >+ 添加无限科技</button>
     </div>
   </section>
@@ -306,6 +400,7 @@
 {/if}
 
 <style>
+  #quality-limit-hint { overflow-wrap: anywhere; }
   .panel {
     padding: 14px 16px;
     background: transparent;

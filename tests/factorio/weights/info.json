@@ -1,0 +1,8 @@
+{
+  "name": "me-weight-lab",
+  "version": "1.0.0",
+  "title": "Item weight check",
+  "factorio_version": "2.1",
+  "author": "Metatorio lab",
+  "dependencies": ["base >= 2.1.28"]
+}

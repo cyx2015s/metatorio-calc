@@ -5,15 +5,19 @@
   export function contextSummary(context: ContextInfo): string {
     const version = context.game_version ?? "版本未知";
     const mods = context.mods.length ? `${context.mods.length} 个 mod` : "无 mod";
-    return `${version} · ${mods}`;
+    const profile = context.profile;
+    return profile
+      ? `${version} · ${mods} · ${profile.force} / ${profile.revision}`
+      : `${version} · ${mods}`;
   }
 </script>
 
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { pickGameExecutable, pickModDir } from "$lib/runtime/client";
+  import { pickDumpFile, pickGameExecutable, pickModDir } from "$lib/runtime/client";
   import type { ProjectDocument } from "$lib/runtime/types";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
+  import { decodeExtension } from "$lib/ui/input";
   import type { ConfirmState } from "$lib/ui/WorkspaceDialogs.svelte";
 
   let {
@@ -37,6 +41,47 @@
   let loadGameError = $state<string | null>(null);
   let pickingExe = $state(false);
   let pickingMod = $state(false);
+  let importing = $state<"picking" | "dump" | "rules">();
+  const importBusy = $derived(!!importing || runtime.contextBusy);
+  const rulePickers: Record<string, HTMLInputElement> = Object.create(null);
+  let importError = $state("");
+  let importNotice = $state("");
+
+  async function importDump() {
+    if (importBusy) return;
+    importing = "picking";
+    importNotice = importError = "";
+    try {
+      const path = await pickDumpFile();
+      if (!path || !dataOpen) return;
+      importing = "dump";
+      // Pass the native path through. The host also finds adjacent locales
+      // and icons, without sending a large data dump through the webview.
+      await runtime.loadContextFromDump(path);
+      importNotice = "原型数据已载入。请核对下方的全局激活和项目绑定，选择「应用」可切换。";
+    } catch (error) {
+      importError = String(error);
+    } finally {
+      importing = undefined;
+    }
+  }
+
+  async function addRules(base: string, picker: HTMLInputElement) {
+    const file = picker.files?.[0];
+    picker.value = "";
+    if (!file || importBusy) return;
+    importing = "rules";
+    importNotice = importError = "";
+    try {
+      // Keep the original numeric literals and any duplicate keys for Rust.
+      await runtime.addProfile(base, decodeExtension(await file.arrayBuffer()));
+      importNotice = "规则副本已就绪。选择「应用」才会切换上下文。";
+    } catch (error) {
+      importError = String(error);
+    } finally {
+      importing = undefined;
+    }
+  }
 
   let prevLoadGameOpen = false;
   $effect(() => {
@@ -93,6 +138,7 @@
   /** 上下文 tooltip：逐条列出启用的 mod 与版本。 */
   function contextTitle(context: ContextInfo): string {
     const lines = [`游戏版本：${context.game_version ?? "未知"}`];
+    lines.push(`ID ${context.id}`);
     if (context.mods.length === 0) {
       lines.push("启用 mod：无（或这份缓存没有记录）");
     } else {
@@ -135,13 +181,24 @@
       </header>
 
       <div class="data-actions">
-        <button data-guide="load" class="btn primary" onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据…</button>
-        <!-- <button
-          class="btn"
-          title="载入应用内置的示例数据（若当前构建包含）"
-          onclick={() => runtime.loadDemoData().catch(() => {})}
-        >载入内置示例</button> -->
+        <button data-guide="load" class="btn primary" disabled={importBusy}
+          onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据…</button>
+        <button class="btn" disabled={importBusy} aria-describedby="dump-hint"
+          onclick={importDump}>导入原型 JSON…</button>
+        <span id="dump-hint" class="muted">选择 dump.json 或 data-raw-dump.json。普通数据将全局激活，已绑定项目不受影响。规则副本需手动应用。</span>
       </div>
+
+      {#if importing === "picking"}
+        <div class="muted" role="status">正在选择原型文件…</div>
+      {:else if importing === "dump"}
+        <div class="muted" role="status">正在载入原型数据和本地资源…</div>
+      {:else if importing === "rules"}
+        <div class="muted" role="status">正在校验规则和生成独立副本…</div>
+      {:else if importError}
+        <div class="warn-strip" role="alert">{importError}</div>
+      {:else if importNotice}
+        <div class="muted" role="status">{importNotice}</div>
+      {/if}
 
       {#if project && project.context_id && !runtime.contexts.some((c) => c.id === project.context_id)}
         <div class="warn-strip">当前项目引用的游戏上下文已删除或不存在，请从下方列表选一个并点「应用」重新绑定。</div>
@@ -151,25 +208,36 @@
         <div class="empty-state">
           <strong>还没有游戏上下文</strong>
           <span class="muted">加载 Factorio 可执行文件，或导入一份数据缓存后即可选择。</span>
-          <button class="btn primary" onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据</button>
+          <button class="btn primary" disabled={importBusy} onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据</button>
         </div>
       {:else}
         <div class="context-list">
           {#each runtime.contexts as context (context.id)}
             <div
               class="ctx-row data-row"
-              class:active={project
-                ? project?.context_id === context.id
-                : runtime.activeContext?.id === context.id}
+              class:active={(project?.context_id ?? runtime.activeContext?.id) === context.id}
             >
               <div class="ctx-main">
                 <div class="ctx-name">
                   <span class="ctx-name-text">{context.name}</span>
                   {#if project?.context_id === context.id}<span class="chip ok">项目使用中</span>{/if}
+                  {#if project && project.context_id == null && runtime.activeContext?.id === context.id}
+                    <span class="chip ok">项目跟随全局</span>
+                  {/if}
                   {#if runtime.activeContext?.id === context.id}<span class="chip">全局激活</span>{/if}
                   {#if !context.loaded}<span class="chip">未载入</span>{/if}
                 </div>
-                <div class="ctx-meta" title={contextTitle(context)}>{contextSummary(context)}</div>
+                <div class="ctx-meta" title={contextTitle(context)}>{contextSummary(context)} · {context.id}</div>
+                {#if context.profile}
+                  {@const profile = context.profile}
+                  <details class="profile">
+                    <summary>规则副本 · {profile.replacements} 条配方替换 · {profile.machine_effects} 项设备效果</summary>
+                    <div>来源 {profile.base_context} · 存档 {profile.save}</div>
+                    {#each profile.choices as [source, choice]}
+                      <div>{source} → {choice}</div>
+                    {/each}
+                  </details>
+                {/if}
                 {#if context.mods.length > 0}
                   <div class="ctx-mods" title={contextTitle(context)}>
                     {context.mods.slice(0, 5).map((mod) => mod.name).join(" · ")}{context.mods.length > 5 ? ` 等 ${context.mods.length} 个` : ""}
@@ -177,6 +245,14 @@
                 {/if}
               </div>
               <div class="ctx-actions">
+                {#if !context.profile}
+                  <input type="file" hidden accept=".json,application/json" bind:this={rulePickers[context.id]}
+                    aria-label={`为 ${context.name} 导入规则`}
+                    onchange={(e) => addRules(context.id, e.currentTarget)} />
+                  <button class="btn" disabled={importBusy}
+                    title="读取与此上下文匹配的 JSON 规则，生成独立副本。保留原文件和项目绑定。"
+                    onclick={() => rulePickers[context.id].click()}>导入规则…</button>
+                {/if}
                 <button
                   class="btn"
                   title={project
@@ -186,9 +262,9 @@
                     : (runtime.activeContext?.id === context.id
                         ? "当前为新项目默认上下文"
                         : "设为新项目默认上下文")}
-                  disabled={project
-                    ? project?.context_id === context.id || runtime.contextBusy
-                    : runtime.activeContext?.id === context.id || runtime.contextBusy}
+                  disabled={importBusy || (project
+                    ? project.context_id === context.id
+                    : runtime.activeContext?.id === context.id)}
                   onclick={() => {
                     const currentProject = project;
                     if (currentProject) {
@@ -198,9 +274,10 @@
                     }
                   }}
                 >应用</button>
-                <button class="icon-btn" title="重命名上下文" aria-label="重命名上下文" onclick={() => onRenameContext(context)}>✎</button>
+                <button class="icon-btn" disabled={importBusy} title="重命名上下文" aria-label="重命名上下文" onclick={() => onRenameContext(context)}>✎</button>
                 <button
                   class="icon-btn danger"
+                  disabled={importBusy}
                   title="删除该上下文的缓存"
                   aria-label="删除上下文缓存"
                   onclick={() =>
@@ -224,7 +301,7 @@
       {/if}
 
       <footer class="modal-foot">
-        <span class="muted">上下文只决定可用原型与图标；项目文档独立保存。</span>
+        <span class="muted">规则副本保留原始数据。更换上下文后请重新检查设备与求解结果。</span>
         <button class="btn ghost" onclick={() => (dataOpen = false)}>关闭</button>
       </footer>
     </div>
@@ -366,6 +443,10 @@
     border-radius: var(--radius-sm);
     font-size: 11px;
     line-height: 1.45;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    max-height: 24vh;
+    user-select: text;
   }
 
   .empty-state {
@@ -446,6 +527,12 @@
     flex-wrap: wrap;
   }
 
+  #dump-hint {
+    flex: 1 1 310px;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
   .context-list {
     display: grid;
     gap: 6px;
@@ -502,6 +589,7 @@
   }
 
   .ctx-meta {
+    user-select: text;
     min-width: 0;
     overflow: hidden;
     color: var(--muted);
@@ -509,6 +597,19 @@
     font-size: 9.5px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .profile {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .profile summary {
+    cursor: pointer;
+    color: var(--text);
   }
 
   .ctx-mods {
@@ -525,6 +626,12 @@
     display: flex;
     align-items: center;
     gap: 3px;
+  }
+
+  @media (max-width: 620px) {
+    .ctx-row { flex-wrap: wrap; }
+    .ctx-main { flex-basis: 100%; }
+    .ctx-actions { flex-wrap: wrap; flex-shrink: 1; }
   }
 
   .modal-foot {

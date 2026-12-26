@@ -1,0 +1,258 @@
+//! Physical module installation limits. Each restriction applies to the
+//! device that actually contains a module, never to a nearby receiver.
+use crate::{BeaconConfig, IdWithQuality, ModuleConfig};
+use metatorio_data::{
+    BeaconComponent, CraftingMachineComponent, EffectReceiver, MiningDrillComponent,
+    ModuleComponent, QualityComponent, RecipeComponent,
+    store::{PrototypeGroup, PrototypeStore},
+    types::{EffectType, EffectTypeLimitation},
+};
+
+/// 配方/机器的插件类别与效果限制（复刻 egui collect_module_limitations）。
+///
+/// 规则：
+/// - 机器或配方的 `allowed_module_categories` 非空时必须包含
+///   插件类别（空/None = 全部支持）；
+/// - `machine_allowed_effects`（allowed_effects）：插件**正面**效果属性
+///   必须被机器允许。正面方向按效果类型区分：速度/产能/品质越高越好
+///   （> 0 触发鉴权），污染/能耗越低越好（< 0 即降低污染/能耗才是正面，
+///   触发鉴权）。反向效果（如品质惩罚、增加能耗）不限制；配方机制还
+///   叠加配方的 allow_speed/allow_productivity/... 开关。
+///
+/// 自动规划枚举与机制卡手动插件选择共用此鉴权。
+pub fn module_allowed(
+    module: &ModuleComponent,
+    machine_categories: &Option<Vec<String>>,
+    machine_allowed_effects: &Option<EffectTypeLimitation>,
+    recipe: Option<&RecipeComponent>,
+) -> bool {
+    let excludes =
+        |categories: &Vec<String>| !categories.is_empty() && !categories.contains(&module.category);
+    if machine_categories.as_ref().is_some_and(excludes)
+        || recipe
+            .and_then(|r| r.allowed_module_categories.as_ref())
+            .is_some_and(excludes)
+    {
+        return false;
+    }
+    let recipe_allowed = |kind: EffectType, recipe_allow: bool| {
+        recipe_allow && machine_allowed_effects.is_none_or(|limits| limits[kind])
+    };
+    let effect = &module.effect;
+    if effect.speed > 0.0
+        && !recipe_allowed(EffectType::Speed, recipe.is_none_or(|r| r.allow_speed))
+    {
+        return false;
+    }
+    if effect.productivity > 0.0
+        && !recipe_allowed(
+            EffectType::Productivity,
+            recipe.is_none_or(|r| r.allow_productivity),
+        )
+    {
+        return false;
+    }
+    if effect.quality > 0.0
+        && !recipe_allowed(EffectType::Quality, recipe.is_none_or(|r| r.allow_quality))
+    {
+        return false;
+    }
+    // 能耗/污染：正面 = 降低（< 0），即减能耗/减污染需要许可。
+    if effect.consumption < 0.0
+        && !recipe_allowed(
+            EffectType::Consumption,
+            recipe.is_none_or(|r| r.allow_consumption),
+        )
+    {
+        return false;
+    }
+    if effect.pollution < 0.0
+        && !recipe_allowed(
+            EffectType::Pollution,
+            recipe.is_none_or(|r| r.allow_pollution),
+        )
+    {
+        return false;
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+pub enum ModuleHost<'a> {
+    Crafting(&'a CraftingMachineComponent, Option<&'a RecipeComponent>),
+    Drill(&'a MiningDrillComponent),
+    Beacon(&'a BeaconComponent),
+}
+
+impl<'a> ModuleHost<'a> {
+    pub fn accepts(self, module: &ModuleComponent) -> bool {
+        match self {
+            Self::Crafting(m, recipe) => module_allowed(
+                module,
+                &m.allowed_module_categories,
+                &m.allowed_effects,
+                recipe,
+            ),
+            Self::Drill(m) => module_allowed(
+                module,
+                &m.allowed_module_categories,
+                &m.allowed_effects,
+                None,
+            ),
+            Self::Beacon(m) => module_allowed(
+                module,
+                &m.allowed_module_categories,
+                &m.allowed_effects,
+                None,
+            ),
+        }
+    }
+
+    pub fn receiver(self) -> Option<&'a EffectReceiver> {
+        match self {
+            Self::Crafting(m, _) => m.effect_receiver.as_ref(),
+            Self::Drill(m) => m.effect_receiver.as_ref(),
+            Self::Beacon(_) => None,
+        }
+    }
+
+    pub fn slots(self, store: &PrototypeStore, quality: &str) -> usize {
+        let q = || {
+            store
+                .get(PrototypeGroup::Quality, quality)?
+                .component::<QualityComponent>()
+        };
+        let (base, bonus) = match self {
+            Self::Crafting(m, _) => (
+                m.module_slots.unwrap_or(0),
+                m.quality_affects_module_slots.then(|| {
+                    // An explicit zero overrides the quality prototype's bonus.
+                    m.module_slots_quality_bonus
+                        .get(quality)
+                        .copied()
+                        .or_else(|| q().map(QualityComponent::crafting_machine_module_slots_bonus))
+                        .unwrap_or_default()
+                }),
+            ),
+            Self::Drill(m) => (
+                m.module_slots.unwrap_or(0),
+                m.quality_affects_module_slots
+                    .then(|| q().map_or(0, QualityComponent::mining_drill_module_slots_bonus)),
+            ),
+            Self::Beacon(m) => (
+                m.module_slots,
+                m.quality_affects_module_slots
+                    .then(|| q().map_or(0, QualityComponent::beacon_module_slots_bonus)),
+            ),
+        };
+        usize::from(base) + usize::from(bonus.unwrap_or(0))
+    }
+
+    /// Missing IDs are handled by the document's context/migration policy.
+    /// Here we reject only demonstrable conflicts with known prototypes.
+    fn check_modules<'b>(
+        self,
+        store: &PrototypeStore,
+        device: &IdWithQuality,
+        copies: usize,
+        modules: impl Iterator<Item = (&'b IdWithQuality, usize)>,
+    ) -> Result<(), String> {
+        let slots = self
+            .slots(store, &device.quality)
+            .checked_mul(copies)
+            .ok_or("插件总槽位数溢出")?;
+        if slots == 0 && matches!(self, Self::Beacon(_)) && store.beacon_slots_missing(&device.id) {
+            // Preserve the tower's power demand. Its effective slot count
+            // remains zero in the effect calculation, so it grants no gain.
+            return Ok(());
+        }
+        let mut remaining = slots;
+        for (id, count) in modules {
+            if count == 0 {
+                continue;
+            }
+            remaining = remaining.checked_sub(count).ok_or_else(|| {
+                format!(
+                    "{}（{}）的插件数量超过 {slots} 槽",
+                    device.id, device.quality
+                )
+            })?;
+            if let Some(module) = store
+                .item(&id.id)
+                .and_then(|r| r.component::<ModuleComponent>())
+                && !self.accepts(module)
+            {
+                return Err(format!(
+                    "{}（{}）的设备或配方不支持插件 {}",
+                    device.id, device.quality, id.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Already-installed modules stay in the document, including disabled
+    /// receivers. Check only those that can affect this row's expansion.
+    pub fn check_installed(
+        self,
+        store: &PrototypeStore,
+        machine: &IdWithQuality,
+        config: &ModuleConfig,
+    ) -> Result<(), String> {
+        if !config.modules.is_empty() && self.receiver().is_none_or(|r| r.uses_module_effects) {
+            self.check_modules(store, machine, 1, config.modules.iter().map(|id| (id, 1)))?;
+        }
+        if !config.beacons.is_empty() && self.receiver().is_none_or(|r| r.uses_beacon_effects) {
+            check_beacons(store, &config.beacons)?;
+        }
+        Ok(())
+    }
+}
+
+impl BeaconConfig {
+    /// A manual row represents its own number of towers. A template
+    /// describes a single tower before placement determines its count.
+    pub fn check_modules(&self, store: &PrototypeStore, towers: usize) -> Result<(), String> {
+        if towers > 0
+            && let Some(tower) = store
+                .entity(&self.beacon.id)
+                .and_then(|r| r.component::<BeaconComponent>())
+        {
+            ModuleHost::Beacon(tower).check_modules(
+                store,
+                &self.beacon,
+                towers,
+                self.modules.iter().map(|(id, count)| (id, *count)),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Each row has its own capacity, even for a repeated beacon prototype.
+pub fn check_beacons(store: &PrototypeStore, beacons: &[BeaconConfig]) -> Result<(), String> {
+    let mut total = 0usize;
+    for b in beacons {
+        total = total.checked_add(b.count).ok_or("插件塔总数溢出")?;
+        b.check_modules(store, b.count)?;
+    }
+    Ok(())
+}
+
+pub fn effective_module_slots(store: &PrototypeStore, machine: &str, quality: &str) -> usize {
+    let Some(record) = store.entity(machine) else {
+        return 0;
+    };
+    record
+        .component::<CraftingMachineComponent>()
+        .map(|m| ModuleHost::Crafting(m, None))
+        .or_else(|| record.component().map(ModuleHost::Drill))
+        .map_or(0, |m| m.slots(store, quality))
+}
+
+pub fn effective_beacon_module_slots(store: &PrototypeStore, id: &IdWithQuality) -> usize {
+    store
+        .entity(&id.id)
+        .and_then(|r| r.component::<BeaconComponent>())
+        .map_or(2, |m| ModuleHost::Beacon(m).slots(store, &id.quality))
+}

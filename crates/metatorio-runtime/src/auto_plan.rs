@@ -1,15 +1,15 @@
-//! 自动规划：完整状态空间枚举（复刻原版 auto.rs + 各机制 auto_populate）。
+//! 自动规划：按规划偏好生成候选，完整模型与延迟定价共用同一组生产族。
 //!
 //! 为每种机制枚举候选实例（配方 × 机器 × 插件组合 × 信塔配置 × 品质），
-//! 一次构建 LP 求解，保留被选中的实例。相比旧实现的"迭代贪婪"，这是
-//! 原版用户实际使用的"枚举全部组合取最优"。
+//! 在这些候选内优化。大插件池或极多槽位可能触发历史限制，见 [ModuleSearchLimit]。
 
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
+    energy::{fluid_input_bounds, integer_temperature_range},
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
-use metatorio_data::types::{EffectType, EffectTypeLimitation, EnergySource, Modifier};
+use metatorio_data::types::{EnergySource, Modifier};
 use metatorio_data::{
     AccumulatorComponent, AssemblingMachineComponent, BoilerComponent, BurnerGeneratorComponent,
     CraftingMachineComponent, EntityComponent, FluidComponent, GeneratorComponent, ItemComponent,
@@ -101,22 +101,10 @@ pub fn best_modules(
 /// 等价时不应回写文档：那会平白 bump revision、触发落盘并让求解缓存失效
 /// （连续两次 auto-plan 会因此都重算）。
 pub fn same_mechanics(existing: &[Mechanic], planned: &[Mechanic]) -> bool {
-    if existing.len() != planned.len() {
-        return false;
-    }
-    // `Mechanic` 只实现 PartialEq（含浮点），用 Debug 串做与顺序无关的等价
-    // 判定：字段顺序固定、浮点 Debug 精确，够用且实现简单。
-    let mut existing: Vec<String> = existing
-        .iter()
-        .map(|mechanic| format!("{mechanic:?}"))
-        .collect();
-    let mut planned: Vec<String> = planned
-        .iter()
-        .map(|mechanic| format!("{mechanic:?}"))
-        .collect();
-    existing.sort();
-    planned.sort();
-    existing == planned
+    existing.len() == planned.len()
+        && existing::assignments(existing.iter().map(Some), planned)
+            .iter()
+            .all(Option::is_some)
 }
 
 /// 枚举候选配置所需的项目级参数。
@@ -148,19 +136,124 @@ pub(crate) fn heat_temperature(flow: &metatorio_core::DualVar) -> Option<f64> {
     }
 }
 
+/// 首个被截断的机器与配方（或资源）。只描述插件组合，不代表机器偏好、科技、
+/// 地表条件等其余选择的覆盖范围。即使求解器收敛，也可能有未搜索的可行解或更优解。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModuleSearchLimit {
+    pub machine: String,
+    pub operation: String,
+    pub slots: usize,
+    pub compatible_modules: usize,
+    pub combinations: usize,
+}
+
+pub(crate) fn with_limit_note(message: String, limit: &Option<ModuleSearchLimit>) -> String {
+    let Some(limit) = limit else { return message };
+    format!(
+        "{message}。插件组合未穷举，可能漏解。例如 {} / {} 有 {} 个槽、{} 种兼容插件，搜索了 {} 种组合，可缩减规划偏好中的插件列表重试。",
+        limit.machine, limit.operation, limit.slots, limit.compatible_modules, limit.combinations
+    )
+}
+
+#[derive(Default)]
+pub struct CandidateSet {
+    pub mechanics: Vec<Mechanic>,
+    pub module_search_limit: Option<ModuleSearchLimit>,
+    pub skipped_locked_recipes: usize,
+}
+
+/// Raw candidates, including locked recipes. Use [enumerate_with_coverage] to
+/// inspect module cutoffs or select only unlocked recipes before materialization.
 pub fn enumerate_all(
     store: &PrototypeStore,
     ctx: &Context,
     options: &EnumerateOptions,
 ) -> Vec<Mechanic> {
-    let environment = SurfaceEnvironment::new(store, options);
-    let mut out = Vec::new();
-    enumerate_recipes(store, ctx, options, &environment, &mut out);
-    enumerate_mining(store, ctx, options, &environment, &mut out);
-    enumerate_simple(store, ctx, options, &environment, &mut out);
-    enumerate_energy(store, ctx, options, &environment, &mut out);
-    enumerate_tiles(store, ctx, options, &environment, &mut out);
-    out
+    enumerate_with_coverage(store, ctx, options, None, false).mechanics
+}
+
+pub fn enumerate_with_coverage(
+    store: &PrototypeStore,
+    ctx: &Context,
+    options: &EnumerateOptions,
+    accessibility: Option<&Accessibility>,
+    recipes_only: bool,
+) -> CandidateSet {
+    enumerate_with_inputs(
+        store,
+        ctx,
+        options,
+        accessibility,
+        recipes_only,
+        Default::default(),
+    )
+}
+
+pub(crate) fn enumerate_with_inputs(
+    store: &PrototypeStore,
+    ctx: &Context,
+    options: &EnumerateOptions,
+    accessibility: Option<&Accessibility>,
+    recipes_only: bool,
+    inputs: fluids::LocalInputs<'_>,
+) -> CandidateSet {
+    let (environment, fixed, mut local) =
+        prepare_candidates(store, ctx, options, accessibility, recipes_only, inputs);
+    let mut set = CandidateSet::default();
+    families::visit_families(
+        store,
+        ctx,
+        options,
+        &environment,
+        |name| {
+            let unlocked = accessibility.is_none_or(|access| recipe_unlocked(store, access, name));
+            set.skipped_locked_recipes += usize::from(!unlocked);
+            unlocked
+        },
+        |family| {
+            if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
+                if !recipes_only {
+                    local.observe(ctx, &family);
+                }
+                family.record_limit(&mut set.module_search_limit);
+                family.enumerate(ctx, &mut set.mechanics);
+            }
+        },
+    );
+    set.mechanics.extend(fixed);
+    if !recipes_only {
+        local.add_converters(ctx, &mut set.mechanics);
+    }
+    set
+}
+
+/// Prepare the local fixed columns and each machine's admissible fuels once,
+/// before either enumerating the full product or compiling delayed groups.
+pub(crate) fn prepare_candidates<'a>(
+    store: &PrototypeStore,
+    ctx: &Context,
+    options: &EnumerateOptions,
+    accessibility: Option<&Accessibility>,
+    recipes_only: bool,
+    mut inputs: fluids::LocalInputs<'a>,
+) -> (SurfaceEnvironment, Vec<Mechanic>, fluids::LocalInputs<'a>) {
+    let mut environment = SurfaceEnvironment::new(store, options);
+    let mut fixed = Vec::new();
+    if !recipes_only {
+        enumerate_simple(store, ctx, options, &environment, &mut fixed);
+        enumerate_energy(store, ctx, options, &environment, &mut fixed);
+        enumerate_tiles(store, ctx, options, &environment, &mut fixed);
+    }
+    fluids::bind(
+        ctx,
+        options,
+        accessibility,
+        &mut environment,
+        &mut fixed,
+        &mut inputs,
+    );
+    (environment, fixed, inputs)
 }
 
 /// 地格抽取机制（抽水 / 抽岩浆 / 抽油…）。
@@ -249,6 +342,7 @@ pub(crate) fn enumerate_tiles(
 
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
 pub(crate) struct SurfaceEnvironment {
+    fuels: fluids::FuelCatalog,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
     available_tiles: Option<std::collections::HashSet<String>>,
@@ -257,10 +351,22 @@ pub(crate) struct SurfaceEnvironment {
 
 impl SurfaceEnvironment {
     pub(crate) fn new(store: &PrototypeStore, options: &EnumerateOptions) -> Self {
-        let planet = options.planet.as_deref();
-        let surface = options.surface.as_deref();
-        let available_tiles = (!options.ignore_surface_conditions)
-            .then(|| crate::planet::surface_available_tiles(store, planet, surface));
+        Self::at(
+            store,
+            options.planet.as_deref(),
+            options.surface.as_deref(),
+            options.ignore_surface_conditions,
+        )
+    }
+
+    fn at(
+        store: &PrototypeStore,
+        planet: Option<&str>,
+        surface: Option<&str>,
+        ignore: bool,
+    ) -> Self {
+        let available_tiles =
+            (!ignore).then(|| crate::planet::surface_available_tiles(store, planet, surface));
         let tiles = available_tiles
             .as_ref()
             .filter(|_| planet.is_some() || surface.is_some())
@@ -276,7 +382,8 @@ impl SurfaceEnvironment {
                     .collect()
             });
         Self {
-            properties: if options.ignore_surface_conditions {
+            fuels: Default::default(),
+            properties: if ignore {
                 None
             } else {
                 crate::planet::surface_properties_of(store, planet, surface)
@@ -350,6 +457,27 @@ pub(crate) fn entity_available(
         })
 }
 
+/// A tower is a preference, not a hard constraint. Validate its own sockets
+/// before expanding machine combinations. Receiver limits apply per family.
+pub(crate) fn check_beacon_plan(
+    store: &PrototypeStore,
+    plan: &crate::document::AutoBeaconPlan,
+) -> Result<(), crate::RuntimeError> {
+    let rows = &plan.module_config.beacons;
+    if plan.strategy == crate::BeaconLayoutStrategy::Custom {
+        metatorio_core::modules::check_beacons(store, rows)
+    } else {
+        // Old templates can carry placeholder counts/shares. Geometry
+        // replaces these fields. Only one tower of modules is installed.
+        match rows.as_slice() {
+            [] => Ok(()),
+            [tower] => tower.check_modules(store, 1),
+            _ => Err("自动布局只支持一行单塔配置".into()),
+        }
+    }
+    .map_err(crate::RuntimeError::InvalidValue)
+}
+
 /// 当前表面可用的枚举插件塔方案：方案里**每个**插件塔实体都要能在此建造。
 pub(crate) fn buildable_beacon_plans<'a>(
     store: &PrototypeStore,
@@ -359,6 +487,7 @@ pub(crate) fn buildable_beacon_plans<'a>(
     options
         .enumerate_beacons
         .iter()
+        .filter(|plan| check_beacon_plan(store, plan).is_ok())
         .filter(|plan| {
             plan.module_config.beacons.iter().all(|bc| {
                 store
@@ -386,87 +515,7 @@ fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> 
         .and_then(|record| record.component())
 }
 
-pub(crate) fn machine_fits_recipe(machine: &CraftingMachineComponent, recipe: &RecipeComponent) -> bool {
-    if !machine.supports_recipe_fluid_input(recipe) {
-        return false;
-    }
-    let required = effective_recipe_categories(recipe);
-    if required.is_empty() {
-        return true;
-    }
-    machine
-        .crafting_categories
-        .iter()
-        .any(|available| required.contains(available))
-}
-
-use crate::prototype::effective_recipe_categories;
-
-/// 配方/机器的插件类别与效果限制（复刻 egui collect_module_limitations）。
-///
-/// 规则：
-/// - `machine_categories`（allowed_module_categories）：非空时必须包含
-///   插件类别（空/None = 全部支持）；
-/// - `machine_allowed_effects`（allowed_effects）：插件**正面**效果属性
-///   必须被机器允许。正面方向按效果类型区分：速度/产能/品质越高越好
-///   （> 0 触发鉴权），污染/能耗越低越好（< 0 即降低污染/能耗才是正面，
-///   触发鉴权）。反向效果（如品质惩罚、增加能耗）不限制；配方机制还
-///   叠加配方的 allow_speed/allow_productivity/... 开关。
-///
-/// 自动规划枚举与机制卡手动插件选择共用此鉴权。
-pub fn module_allowed(
-    module: &ModuleComponent,
-    machine_categories: &Option<Vec<String>>,
-    machine_allowed_effects: &Option<EffectTypeLimitation>,
-    recipe: Option<&RecipeComponent>,
-) -> bool {
-    if let Some(categories) = machine_categories
-        && !categories.is_empty()
-        && !categories.contains(&module.category)
-    {
-        return false;
-    }
-    let recipe_allowed = |kind: EffectType, recipe_allow: bool| {
-        recipe_allow && machine_allowed_effects.is_none_or(|limits| limits[kind])
-    };
-    let effect = &module.effect;
-    if effect.speed > 0.0
-        && !recipe_allowed(EffectType::Speed, recipe.is_none_or(|r| r.allow_speed))
-    {
-        return false;
-    }
-    if effect.productivity > 0.0
-        && !recipe_allowed(
-            EffectType::Productivity,
-            recipe.is_none_or(|r| r.allow_productivity),
-        )
-    {
-        return false;
-    }
-    if effect.quality > 0.0
-        && !recipe_allowed(EffectType::Quality, recipe.is_none_or(|r| r.allow_quality))
-    {
-        return false;
-    }
-    // 能耗/污染：正面 = 降低（< 0），即减能耗/减污染需要许可。
-    if effect.consumption < 0.0
-        && !recipe_allowed(
-            EffectType::Consumption,
-            recipe.is_none_or(|r| r.allow_consumption),
-        )
-    {
-        return false;
-    }
-    if effect.pollution < 0.0
-        && !recipe_allowed(
-            EffectType::Pollution,
-            recipe.is_none_or(|r| r.allow_pollution),
-        )
-    {
-        return false;
-    }
-    true
-}
+pub use metatorio_core::modules::module_allowed;
 
 /// 选取至多 alternative_count 台不同机器：项目偏好优先（**保留用户指定
 /// 的品质**），其次分数（复刻原版 measure_crafter：速度/碰撞箱面积 ×
@@ -568,70 +617,6 @@ pub(crate) fn miner_score(
     score
 }
 
-/// 弱组合：长度为 `parts`、和为 `sum` 的非负整数向量（含零）。
-fn compositions(parts: usize, sum: usize) -> Vec<Vec<usize>> {
-    let mut out = Vec::new();
-    let mut current = vec![0usize; parts];
-    fn rec(
-        parts: usize,
-        index: usize,
-        remaining: usize,
-        current: &mut Vec<usize>,
-        out: &mut Vec<Vec<usize>>,
-    ) {
-        if index == parts - 1 {
-            current[index] = remaining;
-            out.push(current.clone());
-            return;
-        }
-        for value in 0..=remaining {
-            current[index] = value;
-            rec(parts, index + 1, remaining - value, current, out);
-        }
-    }
-    rec(parts, 0, sum, &mut current, &mut out);
-    out
-}
-
-/// 插件组合枚举（复刻 egui recipe.rs:1320-1345 的状态空间降级策略）。
-/// 返回 (每插件数量向量, 每插件重复系数 dup)。
-pub(crate) fn module_combinations(
-    allowed_modules: usize,
-    module_slots: usize,
-    quality_involved: bool,
-) -> Vec<(Vec<usize>, usize)> {
-    if allowed_modules == 0 {
-        return vec![(Vec::new(), 1)];
-    }
-    if allowed_modules > 5 {
-        // 只枚举单一插件的重复配置，避免状态空间爆炸
-        let dup = module_slots.min(24);
-        return (0..allowed_modules)
-            .map(|module| {
-                let mut comb = vec![0usize; allowed_modules];
-                comb[module] = 1;
-                (comb, dup)
-            })
-            .collect();
-    }
-    let parts = if quality_involved {
-        allowed_modules + 1
-    } else {
-        allowed_modules.max(1)
-    };
-    let mut slots = module_slots;
-    if allowed_modules > 2 && module_slots > 16 {
-        slots = 16;
-    }
-    if allowed_modules > 1 && module_slots > 24 {
-        slots = 24;
-    }
-    compositions(parts, slots)
-        .into_iter()
-        .map(|comb| (comb, 1usize))
-        .collect()
-}
-
 /// Resolve geometry once per machine/recipe, before expanding quality and module combinations.
 pub(crate) fn beacon_variants(
     store: &PrototypeStore,
@@ -643,7 +628,8 @@ pub(crate) fn beacon_variants(
     let mut variants = vec![Vec::new()];
     if uses_beacons {
         for plan in plans {
-            if let Some(config) = crate::beacon_strategy::resolve_auto_beacon_plan(store, plan, machine, recipe)
+            if let Some(config) =
+                crate::beacon_strategy::resolve_auto_beacon_plan(store, plan, machine, recipe)
                 && !variants.contains(&config)
             {
                 variants.push(config);
@@ -653,274 +639,9 @@ pub(crate) fn beacon_variants(
     variants
 }
 
-fn push_with_beacons(
-    out: &mut Vec<Mechanic>,
-    base: Mechanic,
-    modules: Vec<IdWithQuality>,
-    variants: &[Vec<metatorio_core::BeaconConfig>],
-) {
-    for beacons in variants {
-        let mut candidate = base.clone();
-        let config = match &mut candidate {
-            Mechanic::Recipe(m) => &mut m.module_config,
-            Mechanic::Mining(m) => &mut m.module_config,
-            _ => unreachable!("only recipes and drills enumerate modules"),
-        };
-        *config = ModuleConfig { modules: modules.clone(), beacons: beacons.clone() };
-        out.push(candidate);
-    }
-}
-
-// ── 配方 ──────────────────────────────────────────────────────────
-
-fn enumerate_recipes(
-    store: &PrototypeStore,
-    ctx: &Context,
-    options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
-    out: &mut Vec<Mechanic>,
-) {
-    let quality_range = options.quality_limit + 1;
-    let major_quality = quality_name(ctx, options.major_quality);
-    // 表面条件：配方与机器都要满足当前星球/地表属性（自动规划才校验，
-    // 手动模式认为所有配方可用）。
-    // 只在能建造的插件塔方案里枚举（插件塔实体本身也有表面条件）。
-    let beacons = buildable_beacon_plans(store, options, environment);
-    for record in store.group(PrototypeGroup::Recipe) {
-        if metatorio_solver::control::check_cancelled().is_err() {
-            return;
-        }
-        let Some(recipe) = record.component::<RecipeComponent>() else {
-            continue;
-        };
-        if let Some(properties) = &environment.properties
-            && !crate::planet::surface_condition_satisfied(
-                store,
-                &recipe.surface_conditions,
-                properties,
-            )
-        {
-            continue;
-        }
-        // 有物品原料的配方按品质展开；纯流体配方只有 normal。
-        let has_item_ingredient = recipe
-            .ingredients
-            .iter()
-            .any(|ingredient| matches!(ingredient, metatorio_data::types::Ingredient::Item(_)));
-        let recipe_quality_range = if has_item_ingredient {
-            quality_range
-        } else {
-            1
-        };
-        // 机器候选：配方类别匹配 **且** 能在当前表面建造（表面条件在候选
-        // 选取阶段就过滤，保证挑出的前 N 台都是可落地的）。
-        let machines = pick_machines(
-            store.group(PrototypeGroup::Entity),
-            &options.machine_preferences,
-            options.alternative_count,
-            &major_quality,
-            |record| {
-                record
-                    .component::<CraftingMachineComponent>()
-                    .is_some_and(|machine| machine_fits_recipe(machine, recipe))
-                    && entity_available(store, record, options, environment)
-            },
-            |record| {
-                record
-                    .component::<CraftingMachineComponent>()
-                    .zip(record.component::<EntityComponent>())
-                    .map(|(machine, entity)| {
-                        let slots = crate::prototype::effective_module_slots(store, &record.name, &major_quality);
-                        crafter_score(machine, Some(entity), slots)
-                    })
-                    .unwrap_or(0.0)
-            },
-        );
-        for machine in &machines {
-            let machine_name = &machine.id;
-            let Some(machine_record) = store.get(PrototypeGroup::Entity, machine_name) else {
-                continue;
-            };
-            let Some(machine_component) = machine_record.component::<CraftingMachineComponent>()
-            else {
-                continue;
-            };
-            let receiver = machine_component.effect_receiver.as_ref();
-            // 不吃插件效果的机器（EffectReceiver）不枚举对应配置。
-            let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
-            let uses_beacons = receiver.is_none_or(|receiver| receiver.uses_beacon_effects);
-            let allowed_modules: Vec<IdWithQuality> = if uses_modules {
-                options
-                    .enumerate_modules
-                    .iter()
-                    .filter(|module_name| {
-                        store
-                            .get(PrototypeGroup::Item, &module_name.id)
-                            .and_then(|record| record.component::<ModuleComponent>())
-                            .is_some_and(|module| {
-                                module_allowed(
-                                    module,
-                                    &machine_component.allowed_module_categories,
-                                    &machine_component.allowed_effects,
-                                    Some(recipe),
-                                )
-                            })
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let quality_involved = allowed_modules.iter().any(|module_name| {
-                store
-                    .get(PrototypeGroup::Item, &module_name.id)
-                    .and_then(|record| record.component::<ModuleComponent>())
-                    .is_some_and(|module| module.effect.quality > 0.0)
-            });
-            let module_slots =
-                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
-            let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
-            let variants = beacon_variants(store, &beacons, &machine.id, Some(recipe), uses_beacons);
-            for (comb, dup) in combos {
-                for quality in 0..recipe_quality_range {
-                    let mut modules = Vec::new();
-                    for (module_id, module) in allowed_modules.iter().enumerate() {
-                        for _ in 0..(comb.get(module_id).copied().unwrap_or(0) * dup) {
-                            modules.push(module.clone());
-                        }
-                    }
-                    // 机器品质：用户偏好命中用偏好品质，否则主品质
-                    let base = Mechanic::Recipe(metatorio_core::RecipeMechanic {
-                        recipe: IdWithQuality::new(record.name.clone(), quality_name(ctx, quality)),
-                        machine: machine.clone(),
-                        module_config: ModuleConfig::default(),
-                        fuel: None,
-                    });
-                    push_with_beacons(out, base, modules, &variants);
-                }
-            }
-        }
-    }
-}
-
-// ── 采矿 ──────────────────────────────────────────────────────────
-
-fn enumerate_mining(
-    store: &PrototypeStore,
-    ctx: &Context,
-    options: &EnumerateOptions,
-    environment: &SurfaceEnvironment,
-    out: &mut Vec<Mechanic>,
-) {
-    // 平台的星岩已作为星块物品输入，不存在下方星球的地面矿藏。
-    if !environment.allows_ground() {
-        return;
-    }
-    let major_quality = quality_name(ctx, options.major_quality);
-    let beacons = buildable_beacon_plans(store, options, environment);
-    for record in store.group(PrototypeGroup::Entity) {
-        if metatorio_solver::control::check_cancelled().is_err() {
-            return;
-        }
-        if record.type_ != "resource" {
-            continue;
-        }
-        let Some(resource) = record.component::<ResourceEntityComponent>() else {
-            continue;
-        };
-        if !buildable_on_surface(store, record, environment) {
-            continue;
-        }
-        let category = if resource.category.is_empty() {
-            "basic-solid".to_string()
-        } else {
-            resource.category.clone()
-        };
-        // 采矿机候选：资源类别匹配 **且** 能在当前表面建造。
-        let machines = pick_machines(
-            store.group(PrototypeGroup::Entity),
-            &options.machine_preferences,
-            options.alternative_count,
-            &major_quality,
-            |drill_record| {
-                drill_record
-                    .component::<MiningDrillComponent>()
-                    .is_some_and(|drill| drill.resource_categories.contains(&category))
-                    && entity_available(store, drill_record, options, environment)
-            },
-            |drill_record| {
-                drill_record
-                    .component::<MiningDrillComponent>()
-                    .zip(drill_record.component::<EntityComponent>())
-                    .map(|(miner, entity)| {
-                        let slots = crate::prototype::effective_module_slots(store, &drill_record.name, &major_quality);
-                        miner_score(miner, Some(entity), slots)
-                    })
-                    .unwrap_or(0.0)
-            },
-        );
-        for machine in machines {
-            let machine_name = &machine.id;
-            let Some(drill_record) = store.get(PrototypeGroup::Entity, machine_name) else {
-                continue;
-            };
-            let Some(drill) = drill_record.component::<MiningDrillComponent>() else {
-                continue;
-            };
-            let receiver = drill.effect_receiver.as_ref();
-            let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
-            let uses_beacons = receiver.is_none_or(|receiver| receiver.uses_beacon_effects);
-            let allowed_modules: Vec<IdWithQuality> = if uses_modules {
-                options
-                    .enumerate_modules
-                    .iter()
-                    .filter(|module_name| {
-                        store
-                            .get(PrototypeGroup::Item, &module_name.id)
-                            .and_then(|record| record.component::<ModuleComponent>())
-                            .is_some_and(|module| {
-                                module_allowed(
-                                    module,
-                                    &drill.allowed_module_categories,
-                                    &drill.allowed_effects,
-                                    None,
-                                )
-                            })
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let quality_involved = allowed_modules.iter().any(|module_name| {
-                store
-                    .get(PrototypeGroup::Item, &module_name.id)
-                    .and_then(|record| record.component::<ModuleComponent>())
-                    .is_some_and(|module| module.effect.quality > 0.0)
-            });
-            let module_slots =
-                crate::prototype::effective_module_slots(store, &machine.id, &machine.quality);
-            let combos = module_combinations(allowed_modules.len(), module_slots, quality_involved);
-            let variants = beacon_variants(store, &beacons, &machine.id, None, uses_beacons);
-            for (comb, dup) in combos {
-                let mut modules = Vec::new();
-                for (module_id, module) in allowed_modules.iter().enumerate() {
-                    for _ in 0..(comb.get(module_id).copied().unwrap_or(0) * dup) {
-                        modules.push(module.clone());
-                    }
-                }
-                let base = Mechanic::Mining(metatorio_core::MiningMechanic {
-                    resource: record.name.clone(),
-                    machine: machine.clone(),
-                    module_config: ModuleConfig::default(),
-                    fuel: None,
-                });
-                // 矿藏没有品质；产出品质由插件效果在展开层决定，勿按品质上限重复同一配置。
-                push_with_beacons(out, base, modules, &variants);
-            }
-        }
-    }
-}
+pub(crate) mod existing;
+pub(crate) mod families;
+pub(crate) mod fluids;
 
 // ── 简单机制（无机器/插件） ───────────────────────────────────────
 
@@ -1012,7 +733,7 @@ pub(crate) fn enumerate_simple(
                 fluid: record.name.clone(),
             }));
         }
-        // 提热流体：用最高温度（高于默认温度才产热）
+        // 保留最高温档。外供和当地可生产的其他档位由 fluids::bind 补齐。
         let temperature = fluid.max_temperature.unwrap_or(fluid.default_temperature);
         if temperature > fluid.default_temperature {
             out.push(Mechanic::FluidHeat(metatorio_core::FluidHeatMechanic {
@@ -1056,6 +777,16 @@ pub(crate) fn enumerate_energy(
             let Some(fluid_name) = generator.fluid_box.filter.clone() else {
                 continue;
             };
+            let Some(fluid) = fluid_record(ctx, &fluid_name) else {
+                continue;
+            };
+            let Some([lo, hi]) = integer_temperature_range(fluid_input_bounds(
+                fluid,
+                generator.minimum_input_temperature,
+                generator.maximum_input_temperature,
+            )) else {
+                continue;
+            };
             // 燃料型发电机（burns_fluid = true）：出力来自 fluid.fuel_value，与温度
             // **无关**——加热不增加任何电量。所以不逐温度枚举，只出一个候选，由
             // expand_generator 展开成"覆盖整个可行温度区间"的流体温度变量；具体
@@ -1081,12 +812,6 @@ pub(crate) fn enumerate_energy(
                 // 这也是唯一不违反热力学第二定律的做法：想要某个温度只能由原型声明的
                 // 产出点提供（锅炉 target_temperature / 配方产物温度 / 流体默认温度），
                 // 不能靠消耗热量凭空升温——升温边已从 `add_conversion_flows` 移除。
-                let Some(fluid) = fluid_record(ctx, &fluid_name) else {
-                    continue;
-                };
-                let floor = generator
-                    .minimum_input_temperature
-                    .unwrap_or(fluid.default_temperature);
                 // maximum_temperature 只封顶出力；maximum_input_temperature 才是输入硬上限。
                 // 未指定输入硬上限时，发电机自己会处理温度溢出（超出的品位只是被浪费掉），
                 // 但全局上不能假设「喂低温更划算」：高温流体可能本来就是你想要的某个链的
@@ -1100,15 +825,11 @@ pub(crate) fn enumerate_energy(
                     .iter()
                     .copied()
                     .filter(|temperature| {
-                        let temperature = f64::from(*temperature);
                         // 温度型发电机：≤ 默认温度的档在 get_output 里
                         // (temperature - default).max(0) 恒为 0，不产电，滤掉；
                         // 流体盒声明的最低温度是硬约束。
-                        temperature > fluid.default_temperature
-                            && temperature >= floor
-                            && generator
-                                .maximum_input_temperature
-                                .is_none_or(|max| temperature <= max)
+                        f64::from(*temperature) > fluid.default_temperature
+                            && (lo..=hi).contains(temperature)
                     })
                     .collect();
                 if temperatures.is_empty() {
@@ -1119,11 +840,8 @@ pub(crate) fn enumerate_energy(
                     } else {
                         fluid.default_temperature
                     };
-                    if fallback > fluid.default_temperature
-                        && fallback >= floor
-                        && generator
-                            .maximum_input_temperature
-                            .is_none_or(|max| fallback <= max)
+                    if f64::from(fallback as i32) > fluid.default_temperature
+                        && (lo..=hi).contains(&(fallback as i32))
                     {
                         temperatures.push(fallback as i32);
                     }
@@ -1141,10 +859,7 @@ pub(crate) fn enumerate_energy(
             // 烧燃料发电机：无流体可枚举，交给用户手动配置
         }
         if let Some(boiler) = record.component::<BoilerComponent>() {
-            match boiler
-                .mode
-                .unwrap_or(metatorio_data::types::BoilerMode::HeatFluidInside)
-            {
+            match boiler.mode() {
                 metatorio_data::types::BoilerMode::OutputToSeparatePipe => {
                     // 换流体的锅炉（水→蒸汽）：输出温度由原型的
                     // `target_temperature` 决定，枚举一个候选即可。
@@ -1211,6 +926,11 @@ pub(crate) fn enumerate_energy(
         if let Some(generator) = record.component::<metatorio_data::FusionGeneratorComponent>()
             && let Some(name) = generator.input_fluid_box.filter.as_deref()
             && let Some(fluid) = fluid_record(ctx, name)
+            && let Some([lo, hi]) = integer_temperature_range(fluid_input_bounds(
+                fluid,
+                generator.minimum_input_temperature,
+                generator.maximum_input_temperature,
+            ))
         {
             if generator.burns_fluid && fluid.fuel_value().amount > 0.0 {
                 out.push(Mechanic::FusionGenerator(
@@ -1225,15 +945,7 @@ pub(crate) fn enumerate_energy(
                     .map(Vec::as_slice)
                     .unwrap_or_default()
                 {
-                    let t = f64::from(temperature);
-                    if t > 0.0
-                        && t >= generator
-                            .minimum_input_temperature
-                            .unwrap_or(fluid.default_temperature)
-                        && generator
-                            .maximum_input_temperature
-                            .is_none_or(|max| t <= max)
-                    {
+                    if temperature > 0 && (lo..=hi).contains(&temperature) {
                         out.push(Mechanic::FusionGenerator(
                             metatorio_core::FusionGeneratorMechanic {
                                 generator: IdWithQuality::new(
@@ -1370,9 +1082,8 @@ pub fn mechanic_accessible(
     recipe_unlocked(store, accessible, &mechanic.recipe.id)
 }
 
-/// 当前配方可用性仅取决于配方 ID，与插件、机器或品质变体无关。
-/// 在当前不可变规划快照内缓存结果（后续项目/里程碑会重新计算）；
-/// 原地保留/过滤向量，避免 LP 求解期间同时存在两份大数组。
+/// 旧版先展开后过滤的对照实现。实际规划在展开前按配方检查一次。
+#[cfg(test)]
 pub(crate) fn filter_accessible_candidates(
     store: &PrototypeStore,
     accessible: &Accessibility,
@@ -1400,7 +1111,9 @@ pub(crate) fn filter_accessible_candidates(
 /// bioport→guano 等 hidden+enabled=false 配方属此类）。
 pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name: &str) -> bool {
     let Some(record) = store.get(PrototypeGroup::Recipe, name) else {
-        return true;
+        // Missing mod prototypes are tolerated. A retired recipe is a known
+        // prohibition, even if a milestone, fixed machine or technology names it.
+        return store.recipe_replacement(name).is_none();
     };
     let Some(recipe) = record.component::<RecipeComponent>() else {
         return true;
@@ -1445,6 +1158,7 @@ mod tests {
     use super::*;
     use crate::document::AutoBeaconPlan;
     use crate::id::MechanicId;
+    use crate::prototype::effective_recipe_categories;
     use metatorio_core::BeaconConfig;
 
     /// 用给定 dump 在当前表面枚举全部候选。
@@ -1884,9 +1598,17 @@ mod tests {
     fn cached_candidate_filter_preserves_variants_order_and_changed_milestones() {
         let store = PrototypeStore::load(&serde_json::json!({
             "recipe": {
-                "enabled": {"type":"recipe","name":"enabled","enabled":true},
-                "blocked": {"type":"recipe","name":"blocked","enabled":true},
-                "locked": {"type":"recipe","name":"locked","enabled":false}
+                "enabled": {"type":"recipe","name":"enabled","enabled":true,"category":"basic","allow_speed":true},
+                "blocked": {"type":"recipe","name":"blocked","enabled":true,"category":"wide","allow_speed":true},
+                "locked": {"type":"recipe","name":"locked","enabled":false,"category":"basic","allow_speed":true}
+            },
+            "assembling-machine": {
+                "standard": {"crafting_categories":["basic"],"module_slots":2,"allowed_effects":["speed"]},
+                "many-slots": {"crafting_categories":["wide"],"module_slots":30,"allowed_effects":["speed"]}
+            },
+            "module": {
+                "speed": {"category":"boost","effect":{"speed":0.1}},
+                "faster": {"category":"boost","effect":{"speed":0.2}}
             },
             "technology": {
                 "unlocker": {"type":"technology","name":"unlocker","enabled":true,
@@ -1937,6 +1659,34 @@ mod tests {
                 filter_accessible_candidates(&store, &accessibility, candidates.clone());
             assert_eq!(actual, expected);
             assert_eq!(dropped, candidates.len() - expected.len());
+
+            // Compare actual variants, in order, with the previous eager algorithm.
+            // A locked high-slot machine must not taint an otherwise exact search.
+            let game = metatorio_core::GameState::default();
+            let ctx = Context::new(&store, &game);
+            let planning = EnumerateOptions {
+                heat_temperatures: Vec::new(),
+                ignore_surface_conditions: false,
+                alternative_count: 3,
+                machine_preferences: Vec::new(),
+                enumerate_modules: ["speed", "faster"]
+                    .map(|id| IdWithQuality::new(id, "normal"))
+                    .to_vec(),
+                enumerate_beacons: Vec::new(),
+                quality_limit: 0,
+                major_quality: 0,
+                planet: None,
+                surface: None,
+                accessibility: None,
+            };
+            let raw = enumerate_all(&store, &ctx, &planning);
+            assert_eq!(recipe_machines(&raw, "enabled").len(), 6);
+            assert_eq!(recipe_machines(&raw, "blocked").len(), 325);
+            let (reference, _) = filter_accessible_candidates(&store, &accessibility, raw);
+            let actual =
+                enumerate_with_coverage(&store, &ctx, &planning, Some(&accessibility), false);
+            assert_eq!(actual.mechanics, reference);
+            assert_eq!(actual.module_search_limit.is_some(), options.all_accessible);
         }
     }
 

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "se:script-deliveries",
+  "label": "SE 脚本产物外供",
+  "unit": "件/s",
+  "assumptions": [
+    "统计五种普通品质物品的外供量，每件权重相同。库存内再利用不计入外供。",
+    "须先在工厂中声明这些外部输入。指标不模拟事件的触发概率、延迟、发射或天体生成。"
+  ],
+  "terms": [
+    { "measure": { "supply": { "Item": { "id": "se-satellite-telemetry", "quality": "normal" } } }, "factor": 1 },
+    { "measure": { "supply": { "Item": { "id": "se-belt-probe-data", "quality": "normal" } } }, "factor": 1 },
+    { "measure": { "supply": { "Item": { "id": "se-star-probe-data", "quality": "normal" } } }, "factor": 1 },
+    { "measure": { "supply": { "Item": { "id": "se-void-probe-data", "quality": "normal" } } }, "factor": 1 },
+    { "measure": { "supply": { "Item": { "id": "se-arcosphere", "quality": "normal" } } }, "factor": 1 }
+  ]
+}

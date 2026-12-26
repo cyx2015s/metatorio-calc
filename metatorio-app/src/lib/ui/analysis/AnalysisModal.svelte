@@ -1,16 +1,22 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { diagnosticFrom } from "../../diagnostic";
   import { universeView } from "../../mechanics/located";
   import { richTextPlain } from "../../rich-text";
   import { analyzeFactory, cancelAnalysis, onAnalysisProgress, universePreview } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
   import type {
     AnalysisProgress, AnalysisReport_Serialize as Report, AnalysisRequest_Deserialize as Request,
-    Budget_Serialize as Budget, Indicator_Serialize as Indicator, Resource_Serialize as Resource,
+    Budget_Serialize as Budget, Indicator_Serialize as Indicator, LinearIndicator_Serialize as Definition,
+    Resource_Serialize as Resource,
   } from "../../runtime/bindings";
   import { createBackdropClose } from "../modal-backdrop";
+  import { underflowed } from "../input";
   import { budgetText, metricLabel, validateBudget } from "./analysis";
   import Frontier from "./Frontier.svelte";
+  import LinearIndicators from "./LinearIndicators.svelte";
+  import ModuleSearchNotice from "../ModuleSearchNotice.svelte";
   import RecipeLoss from "./RecipeLoss.svelte";
 
   type Mode = "frontier" | "recipe-loss";
@@ -28,24 +34,99 @@
   const quotes = $derived(scope === "quotes" && mode === "recipe-loss");
   let x = $state<Indicator>("cost");
   let y = $state<Indicator>("power");
-  let budgets = $state<Budget[]>(untrack(() => $state.snapshot(factory.budgets ?? [])));
+  // Compare and commit against the draft's starting point, even if a newer
+  // document arrives while the request is in flight.
+  let expected = $state.raw<Budget[]>(untrack(() => $state.snapshot(factory.budgets ?? [])));
+  let draftGuard = untrack(() => runtime.captureEdit(project.id));
+  let review = $state(false);
+  let budgets = $state<Budget[]>(untrack(() => structuredClone(expected)));
+  // Number inputs expose an incomplete exponent as the *same* empty value
+  // as a deliberate clear. Keep the DOM validity separate from the wire data.
+  const invalidFields = new SvelteSet<HTMLInputElement>();
+  function trackBudgetField(field: HTMLInputElement, set: (value: number | null) => void) {
+    function check() {
+      if (field.validity.badInput || underflowed(field)) {
+        invalidFields.add(field);
+        return;
+      }
+      invalidFields.delete(field);
+      // Keep the last valid value if this input unmounts on a mode change.
+      set(field.value === "" ? null : field.valueAsNumber);
+    }
+    field.addEventListener("input", check);
+    return { destroy() {
+      field.removeEventListener("input", check);
+      invalidFields.delete(field);
+    } };
+  }
+  let imported = $state.raw<Definition[]>([]);
+  let reading = $state(false);
+  const definitions = $derived.by(() => {
+    const items = new Map(imported.map(m => [m.id, m]));
+    for (const { metric } of factory.budgets ?? []) {
+      if (typeof metric === "object" && metric.linear) items.set(metric.linear.id, metric.linear);
+    }
+    return Array.from(items.values());
+  });
+  function choose(m: Definition) {
+    if (!definitions.some(d => d.id === m.id)) imported = [...imported, m];
+    if (typeof x !== "object" || x.linear?.id !== m.id) y = { linear: m };
+  }
   let budget = $state(48);
   let tolerance = $state(1e-6);
   let sources = $state.raw<Resource[]>([]);
   let running = $state(false);
   let saving = $state(false);
+  const locked = $derived(saving || reading);
   let progress = $state.raw<AnalysisProgress>();
   let report = $state.raw<Report>();
   let error = $state("");
   let hint = $state("");
   let runId = "";
-  let previousQuery = "";
-  let previousInputs = "";
-  const inputs = $derived(JSON.stringify([project.context_id, project.settings, project.planning, universe ?? factory]));
+  let previousQuery: readonly unknown[] | undefined;
+  // Snapshot reconciliation retains unchanged branches. Include planning separately:
+  // candidate policies can change without affecting an ordinary factory solve.
+  const settings = $derived(project.settings);
+  const planning = $derived(project.planning);
+  const selected = $derived(universe ?? factory);
+  const version = $derived(runtime.analysisVersion({
+    project: project.id, factory: factory.id, kind: universe ? "universe" : undefined,
+  }));
+  const game = $derived.by(() => {
+    void runtime.prototypeKey;
+    return runtime.captureEdit(project.id).context_generation;
+  });
+  const context = $derived(runtime.effectiveContextId);
+  const inputs = $derived({ selected, settings, planning, version, context, game });
+  let previousInputs = untrack(() => inputs);
   let disposed = false;
-  const modified = $derived(JSON.stringify(budgets) !== JSON.stringify(factory.budgets ?? []));
-  const activeQuery = $derived(JSON.stringify([mode, scope, mode === "frontier" && [x,y,budgets,budget,tolerance]]));
+  // Definitions are immutable here. Imports and refreshed snapshots replace
+  // them, including when the same ID arrives with different terms. Avoid
+  // walking thousands of reactive terms for every keystroke in a limit.
+  const definitionKeys = new WeakMap<Definition, string>();
+  function metricKey(metric: Indicator) {
+    if (typeof metric !== "object" || !metric.linear) return JSON.stringify(metric);
+    let key = definitionKeys.get(metric.linear);
+    if (key === undefined) {
+      key = JSON.stringify(metric);
+      definitionKeys.set(metric.linear, key);
+    }
+    return key;
+  }
+  function budgetKeys({ metric, ...limits }: Budget) {
+    return [metricKey(metric), JSON.stringify(limits)];
+  }
+  function sameKeys(a: readonly unknown[], b: readonly unknown[]) {
+    return a.length === b.length && a.every((value, i) => value === b[i]);
+  }
+  const draftKeys = $derived(budgets.flatMap(budgetKeys));
+  const baselineKeys = $derived(expected.flatMap(budgetKeys));
+  const modified = $derived(!sameKeys(draftKeys, baselineKeys));
+  const activeQuery = $derived(mode === "frontier"
+    ? [mode, scope, metricKey(x), metricKey(y), budget, tolerance, invalidFields.size, ...draftKeys]
+    : [mode, scope]);
   const validation = $derived.by(() => {
+    if (invalidFields.size) return "预算或罚值输入不完整，或数值超出可表示范围";
     for (const [i, b] of budgets.entries()) {
       const issue = validateBudget(b);
       if (issue) return `预算 ${i + 1} · ${issue}`;
@@ -56,7 +137,7 @@
     return "";
   });
   const problem = $derived(mode !== "frontier" ? "" : validation ||
-    (JSON.stringify(x) === JSON.stringify(y) ? "请选择两个不同的指标" :
+    (metricKey(x) === metricKey(y) ? "请选择两个不同的指标" :
     budgets.some(b => b.penalty != null) && x !== "cost" && y !== "cost" ? "软预算需要把总成本设为一个指标" :
     !Number.isInteger(budget) || budget < 4 || budget > 512 ? "求解次数上限应为 4–512 的整数" :
     budget < 6 && x !== "cost" && y !== "cost" ? "不含总成本时至少需要 6 次求解（含折点成本复算）" :
@@ -66,7 +147,7 @@
     const groups = new Map<string, Map<string, { metric: Indicator; label: string }>>();
     const added = new Set<string>();
     function add(group: string, metric: Indicator) {
-      const key = JSON.stringify(metric);
+      const key = metricKey(metric);
       if (added.has(key)) return;
       added.add(key);
       if (!groups.has(group)) groups.set(group, new Map());
@@ -95,6 +176,7 @@
         add("单种设备", { machine: { id: entry.name, quality } });
       }
     }
+    for (const linear of definitions) add("线性指标", { linear });
     for (const b of factory.budgets ?? []) add("已有约束", b.metric);
     return groups;
   });
@@ -117,23 +199,48 @@
   }
   $effect(() => {
     const current = activeQuery;
-    if (previousQuery && previousQuery !== current) clear();
+    if (previousQuery && !sameKeys(previousQuery, current)) clear();
     previousQuery = current;
   });
 
   // An MCP edit can arrive while the dialog is open. Do not leave a stale
   // price list visible or let an old budget draft silently replace new limits.
+  function startDraft(keep = false) {
+    error = "";
+    draftGuard = runtime.captureEdit(project.id);
+    expected = $state.snapshot(factory.budgets ?? []);
+    if (!keep) budgets = structuredClone(expected);
+    review = false;
+  }
+
+  function syncInputs(current: typeof inputs) {
+    if (previousInputs === current) return;
+    const changedGame = current.game !== previousInputs.game || current.context !== previousInputs.context
+      || draftGuard.session !== runtime.captureEdit(project.id).session;
+    const changedLimits = previousInputs.selected.budgets !== current.selected.budgets;
+    const dirty = modified || !!invalidFields.size;
+    previousInputs = current;
+    clear();
+    if (changedGame || changedLimits || !dirty) startDraft();
+    else review = true;
+    if (changedGame || changedLimits) imported = [];
+    if (typeof x === "object" || typeof y === "object") {
+      x = "cost";
+      y = "power";
+    }
+    previousQuery = activeQuery;
+    hint = changedGame ? "游戏数据已更换，已重新读取工厂预算。请重新分析。"
+      : "工厂或规划偏好已更改，请核对预算后重新分析。";
+  }
+
   $effect(() => {
     const current = inputs;
-    if (previousInputs && previousInputs !== current && !untrack(() => saving)) {
-      clear();
-      budgets = $state.snapshot(factory.budgets ?? []);
-      previousQuery = untrack(() => activeQuery);
-      hint = "工厂或规划偏好已更改，已更新预算。请重新分析。";
-    }
-    previousInputs = current;
+    // Success closes the dialog. On failure, save() refreshes the document
+    // and handles all pending changes before displaying the original error.
+    untrack(() => { if (!saving) syncInputs(current); });
     if (universe) {
       let valid = true;
+      sources = [];
       void universePreview(project.id, universe.id)
         .then(p => { if (valid) sources = p.sources; })
         .catch(() => { if (valid) sources = []; });
@@ -142,9 +249,10 @@
   });
 
   async function analyze() {
-    if (running || saving || problem || disposed) return;
+    if (running || locked || problem || disposed || previousInputs !== inputs || (review && mode === "frontier")) return;
     clear();
-    previousQuery = activeQuery;
+    const origin = inputs, query = activeQuery;
+    previousQuery = query;
     const id = crypto.randomUUID();
     const request: Request = {
       project: project.id,
@@ -160,31 +268,56 @@
         void cancelAnalysis(id).catch(() => {});
         return;
       }
+      if (origin !== inputs || !sameKeys(query, activeQuery) || result.revision < (origin.version?.since ?? 0)) {
+        clear();
+        hint = "分析结果已过期，请重新分析。";
+        return;
+      }
       report = result;
     } catch (e) {
-      if (id === runId) error = String(e);
+      if (id === runId) error = diagnosticFrom(e).message;
     } finally {
       if (id === runId) running = false;
     }
   }
 
   async function save(index?: number) {
-    if (saving || running || disposed) return;
+    if (locked || running || disposed || review || validation || previousInputs !== inputs) return;
+    if (index != null && (!runId || !report?.result.frontier?.points[index])) return;
     saving = true;
     error = "";
+    hint = "";
     try {
       if (index != null) {
-        await runtime.applyFrontier(runId, index);
+        await runtime.applyFrontier(runId, index, expected);
         runId = "";
       } else {
-        const action = { "set-budgets": { budgets: $state.snapshot(budgets) } };
-        await runtime.send(universe
-          ? { scope: "universe", action: { project: project.id, universe: factory.id, action } }
-          : { scope: "factory", action: { project: project.id, factory: factory.id, action } });
+        const action = { "set-budgets": { budgets: $state.snapshot(budgets), expected } };
+        if (universe) await runtime.dispatchUniverse(project.id, universe.id, action, draftGuard);
+        else await runtime.send({ scope: "factory", action: { project: project.id, factory: factory.id, action } }, draftGuard);
       }
-      close();
+      if (!disposed) close();
     } catch (e) {
-      error = String(e);
+      const diagnostic = diagnosticFrom(e);
+      let message = diagnostic.message;
+      try {
+        await runtime.refresh();
+      } catch (refreshError) {
+        message += `。刷新工厂失败，${diagnosticFrom(refreshError).message}`;
+      }
+      if (!disposed) {
+        // A submitted frontier handle may already have been consumed.
+        if (index != null) clear();
+        syncInputs(inputs);
+        // An edit generation can advance without changing the solve or
+        // the budget bytes (e.g. rename + undo). Keep the draft for review,
+        // but never retry the rejected guard or silently renew it.
+        if (diagnostic.code === "stale-edit" && modified) {
+          clear();
+          review = true;
+        }
+        error = message;
+      }
     } finally {
       saving = false;
     }
@@ -202,7 +335,7 @@
   });
 
   function switchMode(next: Mode) {
-    if (mode === next || saving) return;
+    if (mode === next || locked) return;
     clear();
     if (scope === "quotes") scope = "current";
     mode = next;
@@ -211,7 +344,7 @@
 </script>
 
 {#snippet indicator(label: string, value: Indicator, set: (m: Indicator) => void)}
-  <select aria-label={label} value={JSON.stringify(value)}
+  <select aria-label={label} value={metricKey(value)}
     onchange={e => {
       for (const group of options.values()) {
         const option = group.get(e.currentTarget.value);
@@ -232,17 +365,17 @@
   <div class="analysis">
     <header>
       <nav aria-label="分析方式">
-        <button aria-pressed={mode === "frontier"} onclick={() => switchMode("frontier")}>帕累托前沿</button>
-        <button aria-pressed={mode === "recipe-loss"} onclick={() => switchMode("recipe-loss")}>配方亏模度</button>
+        <button aria-pressed={mode === "frontier"} disabled={locked} onclick={() => switchMode("frontier")}>帕累托前沿</button>
+        <button aria-pressed={mode === "recipe-loss"} disabled={locked} onclick={() => switchMode("recipe-loss")}>配方亏模度</button>
       </nav>
       <span class="factory" title={factory.name}>{factory.name}</span>
       <button class="btn close" aria-label="关闭工厂分析" disabled={saving} onclick={dismiss}>×</button>
     </header>
     <div class="workspace">
-      <div class="toolbar">
+      <fieldset class="toolbar" aria-label="分析设置" disabled={locked}>
         <div class="row">
           <label>机制范围
-            <select aria-label="机制范围" bind:value={scope} disabled={saving}>
+            <select aria-label="机制范围" bind:value={scope}>
               <option value="current">当前启用 · {active} 项</option>
               {#if mode === "recipe-loss"}
                 <option value="quotes">新增候选 · 沿用当前影子价</option>
@@ -257,10 +390,17 @@
           {#if running}
             <button class="btn" onclick={() => { clear(); hint = "已取消，未更改工厂。"; }}>取消计算</button>
           {:else}
-            <button class="btn primary" disabled={!!problem || saving} onclick={analyze}>{report ? "重新计算" : "开始分析"}</button>
+            <button class="btn primary" disabled={!!problem || (review && mode === "frontier")} onclick={analyze}>{report ? "重新计算" : "开始分析"}</button>
           {/if}
         </div>
         {#if mode === "frontier"}
+          {#if review}
+            <div class="row">
+              <span>工厂输入已变化。已保留未保存的预算，请先核对草稿。</span>
+              <button class="btn" onclick={() => startDraft(true)}>沿用预算草稿</button>
+              <button class="btn" onclick={() => startDraft()}>读取工厂预算</button>
+            </div>
+          {/if}
           <details class="settings">
             <summary>预算与精度 · {budgets.length} 项约束{modified ? "（预览）" : ""} · 最多 {budget ?? "—"} 次求解 · 容差 {tolerance ?? "—"}</summary>
             <div class="row">
@@ -271,15 +411,20 @@
                 <button class="btn" onclick={() => budgets = []}>清空预览预算</button>
               {/if}
               {#if modified}
-                <button class="btn" disabled={saving || running || !!validation} onclick={() => save()}>仅保存预算并重算</button>
+                <button class="btn" disabled={review || running || !!validation} onclick={() => save()}>仅保存预算并重算</button>
               {/if}
             </div>
-            {#each budgets as b, i}
+            {#key inputs}
+              <LinearIndicators {definitions} {name} bind:loading={reading} locked={saving || running} universe={!!universe}
+                select={choose}
+                addBudget={linear => budgets.push({ metric: { linear }, min: null, max: null, penalty: null })} />
+            {/key}
+            {#each budgets as b, i (b)}
               <div class="row limit">
                 {@render indicator(`预算 ${i+1} 指标`, b.metric, m => b.metric = m)}
-                <label>下限<input type="number" step="any" placeholder="不限" bind:value={b.min} /></label>
-                <label>上限<input type="number" step="any" placeholder="不限" bind:value={b.max} /></label>
-                <label>超限单价<input type="number" step="any" min="0" placeholder="硬约束" bind:value={b.penalty} /></label>
+                <label>下限<input type="number" step="any" placeholder="不限" defaultValue={b.min} use:trackBudgetField={v => b.min = v} /></label>
+                <label>上限<input type="number" step="any" placeholder="不限" defaultValue={b.max} use:trackBudgetField={v => b.max = v} /></label>
+                <label>超限单价<input type="number" step="any" min="0" placeholder="硬约束" defaultValue={b.penalty} use:trackBudgetField={v => b.penalty = v} /></label>
                 <button class="btn" aria-label={`删除预算 ${i+1}`} onclick={() => budgets.splice(i,1)}>删除</button>
               </div>
             {/each}
@@ -299,8 +444,10 @@
         {#if project.planning.ignore_surface_conditions}
           <p class="surface-warning">已开启“忽略表面条件”。候选可跨表面与地砖限制，实际建造需核对地点。可在项目规划偏好中关闭。</p>
         {/if}
-        {#if problem || error}<p class="error" role="alert">{problem || error}</p>{/if}
-      </div>
+        {#if problem}<p class="error" role="alert">{problem}</p>{/if}
+        {#if error}<p class="error" role="alert">{error}</p>{/if}
+        {#if hint && (error || problem)}<p role="status">{hint}</p>{/if}
+      </fieldset>
 
       {#if report}
         <div class="meta">
@@ -308,11 +455,16 @@
           <span>{report.strict_source ? "严格供给" : "允许缺供"} · {report.strict_sink ? "严格消耗" : "允许剩余"}</span>
           <span>版本 {report.revision}</span>
         </div>
+        <ModuleSearchNotice limit={report.module_search_limit} />
         {#if report.result.frontier}
-          <Frontier result={report.result.frontier} {x} {y} {budgets} {name} {candidates} {saving} preserve={project.planning.preserve_existing_mechanics} apply={save} />
+          <Frontier result={report.result.frontier} {x} {y} {budgets} {name} {candidates} {saving} {reading} preserve={project.planning.preserve_existing_mechanics} apply={save} />
         {:else if report.result["recipe-loss"]}
           <RecipeLoss result={report.result["recipe-loss"]} {name}
-            reveal={scope === "current" && onRevealMechanic ? (id: number) => { close(); onRevealMechanic?.(id); } : undefined} />
+            reveal={scope === "current" && onRevealMechanic ? (id: number) => {
+              if (previousInputs !== inputs || disposed) return;
+              close();
+              onRevealMechanic?.(id);
+            } : undefined} />
         {/if}
       {:else if running}
         <div class="empty" role="status">
@@ -363,7 +515,7 @@
   .factory { color: var(--muted); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .close { font-size: 20px; line-height: 1; padding: 3px 8px; }
   .workspace { flex: 1; overflow: auto; padding: 14px 18px; }
-  .toolbar { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .toolbar { min-inline-size: 0; margin: 0; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--line); }
   .row, .meta { flex-wrap: wrap; }
   .row > .primary { margin-left: auto; }
   label { gap: 6px; color: var(--muted); white-space: nowrap; min-width: 0; }

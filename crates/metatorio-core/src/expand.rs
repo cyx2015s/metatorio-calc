@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::NORMAL_QUALITY;
 use crate::context::Context;
 use crate::dual_var::DualVar;
-use crate::energy::{FluidFuelSpec, FuelSpec, ItemFuelSpec, energy_source_as_flow};
+use crate::energy::{
+    FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, fluid_input_bounds,
+    integer_temperature_range,
+};
 use crate::id::IdWithQuality;
 use crate::mechanic::{
     BoilerMechanic, FluidFuelMechanic, FluidHeatMechanic, Fuel, FusionGeneratorMechanic,
@@ -90,7 +93,7 @@ pub fn expand<'a, C>(
 
 /// 每单位机制实际占用实体的持续供暖功率（W）。独立于工作速度、插件能耗
 /// 和品质；在机制展开后叠加，避免被产出倍率缩放或覆盖已有热流。
-fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
+pub fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
     if !ctx.game.entities_require_heating {
         return 0.0;
     }
@@ -104,40 +107,26 @@ fn mechanic_heating(ctx: &Context, mechanic: &Mechanic) -> f64 {
             .map(|beacon| entity(&beacon.beacon.id) * beacon.count as f64 / beacon.share.max(1.0))
             .sum::<f64>()
     };
-    match mechanic {
-        Mechanic::Recipe(mechanic) => {
-            entity(&mechanic.machine.id) + beacons(&mechanic.module_config)
-        }
-        Mechanic::Mining(mechanic) => {
-            entity(&mechanic.machine.id) + beacons(&mechanic.module_config)
-        }
-        Mechanic::TileExtract(mechanic) => entity(&mechanic.machine.id),
-        Mechanic::Generator(mechanic) => entity(&mechanic.generator.id),
-        Mechanic::Boiler(mechanic) => entity(&mechanic.boiler.id),
-        Mechanic::Reactor(mechanic) | Mechanic::FusionReactor(mechanic) => {
-            entity(&mechanic.reactor.id)
-        }
-        Mechanic::FusionGenerator(mechanic) => entity(&mechanic.generator.id),
-        Mechanic::Solar(mechanic) => {
-            entity(&mechanic.solar_panel.id)
-                + solar_balance(ctx, mechanic).map_or(0.0, |balance| {
-                    balance.recommended_accumulators * entity(&mechanic.accumulator.id)
+    let refs = mechanic.references();
+    if let Some(machine) = refs.machine {
+        let main = entity(&machine.id);
+        return match mechanic {
+            Mechanic::Solar(panel) => {
+                main + solar_balance(ctx, panel).map_or(0.0, |balance| {
+                    balance.recommended_accumulators * entity(&panel.accumulator.id)
                 })
-        }
-        // 种植变量代表一株生长中的植物，没有额外建模农业塔或机械臂。
-        Mechanic::Plant(mechanic) => item_record(ctx, &mechanic.seed.id)
-            .and_then(|seed| seed.plant_result.as_deref())
-            .map_or(0.0, entity),
-        // 这些变量是物品/能量转换，不代表另一台实体。发射所消耗的运力
-        // 已由火箭井配方生产，本体供暖也在那里计入，不能按发射次数重计。
-        Mechanic::ItemLaunch(_)
-        | Mechanic::ItemFuel(_)
-        | Mechanic::FluidFuel(_)
-        | Mechanic::FluidHeat(_)
-        | Mechanic::Spoil(_)
-        | Mechanic::TileDispose(_)
-        | Mechanic::VirtualScience(_) => 0.0,
+            }
+            _ => main + refs.modules.map_or(0.0, beacons),
+        };
     }
+    // A growing plant is heated, not an extra tower. Commodity conversions
+    // and launches have no additional equipment. Silo costs belong to its recipe.
+    if let Mechanic::Plant(plant) = mechanic {
+        return item_record(ctx, &plant.seed.id)
+            .and_then(|seed| seed.plant_result.as_deref())
+            .map_or(0.0, entity);
+    }
+    0.0
 }
 
 /// 实体碰撞箱面积（用于成本，复科旧实现）。
@@ -165,27 +154,14 @@ pub fn instance_cost(store: &PrototypeStore, mechanic: &Mechanic) -> f64 {
             .map(|beacon| area(&beacon.beacon.id) * beacon.count as f64 / beacon.share.max(1.0))
             .sum()
     };
+    let refs = mechanic.references();
+    if let Some(machine) = refs.machine {
+        return area(&machine.id) + refs.modules.map_or(0.0, beacon_area);
+    }
     match mechanic {
-        Mechanic::Recipe(mechanic) => {
-            area(&mechanic.machine.id) + beacon_area(&mechanic.module_config)
-        }
-        Mechanic::Mining(mechanic) => {
-            area(&mechanic.machine.id) + beacon_area(&mechanic.module_config)
-        }
-        Mechanic::Generator(mechanic) => area(&mechanic.generator.id),
-        Mechanic::Boiler(mechanic) => area(&mechanic.boiler.id),
-        Mechanic::TileExtract(mechanic) => area(&mechanic.machine.id),
         // 每秒销毁 1 个物品 ≈ 1/16 格（一台机械臂/一段传送带的吞吐量级）。
         // 纯估计值：真实吞吐依赖 mod 的机械臂与传送带数值。
-        Mechanic::TileDispose(mechanic) => {
-            let _ = mechanic;
-            1.0 / 16.0
-        }
-        Mechanic::Reactor(mechanic) | Mechanic::FusionReactor(mechanic) => {
-            area(&mechanic.reactor.id)
-        }
-        Mechanic::FusionGenerator(mechanic) => area(&mechanic.generator.id),
-        Mechanic::Solar(mechanic) => area(&mechanic.solar_panel.id),
+        Mechanic::TileDispose(_) => 1.0 / 16.0,
         Mechanic::Spoil(mechanic) => store
             .item(&mechanic.item.id)
             .and_then(|record| {
@@ -231,14 +207,16 @@ fn quality_level(ctx: &Context, name: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn quality_count(ctx: &Context) -> usize {
+/// Number of quality levels addressable by this game and its prototypes.
+pub fn quality_count(ctx: &Context) -> usize {
     ctx.prototype
         .quality_order()
         .len()
         .max(ctx.game.qualities.len())
 }
 
-fn quality_limit(ctx: &Context) -> usize {
+/// Inclusive quality ceiling applied to every production distribution.
+pub fn quality_limit(ctx: &Context) -> usize {
     ctx.game
         .max_quality
         .min(quality_count(ctx).saturating_sub(1))
@@ -330,12 +308,6 @@ fn explicit_fuel<'a>(ctx: &Context, fuel: Option<&'a Fuel>) -> Option<FuelSpec<'
     }
 }
 
-fn effective_energy_usage(usage: EnergyAmount, multiplier: f64) -> EnergyAmount {
-    EnergyAmount {
-        amount: usage.amount * multiplier,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn add_energy(
     ctx: &Context,
@@ -346,8 +318,8 @@ fn add_energy(
     fuel: Option<&FuelSpec<'_>>,
     is_assembling_machine: bool,
     fulfillment: &mut f64,
-) {
-    for (key, value) in energy_source_as_flow(
+) -> Option<()> {
+    for (key, value) in checked_energy_flow(
         ctx,
         source,
         usage,
@@ -355,16 +327,52 @@ fn add_energy(
         fuel,
         is_assembling_machine,
         fulfillment,
-    ) {
+    )? {
         temp.add(key, value);
     }
+    Some(())
 }
 
-fn add_machine_effects(effects: &mut Effect, receiver: Option<&metatorio_data::EffectReceiver>) {
-    if let Some(receiver) = receiver {
-        *effects = *effects + receiver.base_effect.unwrap_or_default();
+/// Apply the receiver only after aggregating modules, beacons and base effects.
+/// With no custom productivity limits, preserve the original addition order
+/// (including its exact bits) for existing projects and pricing deduplication.
+fn machine_effects(
+    mut effects: Effect,
+    receiver: Option<&metatorio_data::EffectReceiver>,
+    research: f64,
+) -> Effect {
+    if receiver.is_none_or(|r| r.productivity_limits.is_none()) {
+        effects.productivity += research;
     }
-    *effects = effects.clamped();
+    let Some(receiver) = receiver else {
+        return effects.clamped();
+    };
+    let total = effects + receiver.base_effect.unwrap_or_default();
+    let mut result = total.clamped();
+    // PrototypeStore checks the bounds at load time. Avoid a panicking clamp
+    // for callers constructing components directly.
+    let limit = |value: f64, range: metatorio_data::ext::EffectValueRange| {
+        value.max(range.low).min(range.high)
+    };
+    if receiver.speed_limits.is_some() {
+        result.speed = limit(total.speed, receiver.speed_limits());
+    }
+    if receiver.consumption_limits.is_some() {
+        result.consumption = limit(total.consumption, receiver.consumption_limits());
+    }
+    if receiver.pollution_limits.is_some() {
+        result.pollution = limit(total.pollution, receiver.pollution_limits());
+    }
+    if receiver.quality_limits.is_some() {
+        result.quality = limit(total.quality, receiver.quality_limits());
+    }
+    if receiver.productivity_limits.is_some() {
+        // EffectReceiver.productivity_limits precedes research. The recipe
+        // maximum, where applicable, bounds the final result.
+        result.productivity =
+            (limit(total.productivity, receiver.productivity_limits()) + research).max(0.);
+    }
+    result
 }
 
 fn restrict_effect(
@@ -408,6 +416,41 @@ fn restrict_effect(
     effect
 }
 
+/// Apply the craft's and the machine's effect limits in simulation order.
+/// Accept a precomputed raw module sum so candidate deduplication uses the
+/// exact same transformation as physical expansion.
+pub fn recipe_effects(
+    machine: &CraftingMachineComponent,
+    recipe: &RecipeComponent,
+    technology_productivity: f64,
+    raw: Effect,
+) -> Effect {
+    let mut effects = restrict_effect(raw, machine.allowed_effects.as_ref(), Some(recipe));
+    effects.pollution += recipe.emissions_multiplier - 1.0;
+    let mut effects = machine_effects(
+        effects,
+        machine.effect_receiver.as_ref(),
+        technology_productivity,
+    );
+    effects.productivity = effects.productivity.clamp(0.0, recipe.maximum_productivity);
+    effects
+}
+
+/// As for recipes, mining productivity is applied after module restrictions.
+pub fn mining_effects(
+    machine: &MiningDrillComponent,
+    mining_productivity: f64,
+    raw: Effect,
+) -> Effect {
+    let effects = restrict_effect(raw, machine.allowed_effects.as_ref(), None);
+    let research = if machine.uses_force_mining_productivity_bonus {
+        mining_productivity
+    } else {
+        0.0
+    };
+    machine_effects(effects, machine.effect_receiver.as_ref(), research)
+}
+
 fn recipe_output_quality(
     ctx: &Context,
     base: usize,
@@ -432,6 +475,10 @@ fn recipe_output_quality(
     )
 }
 
+mod recipe;
+use recipe::expand_recipe_into;
+pub use recipe::{RecipeProduct, RecipeTerms};
+
 fn expand_recipe(mechanic: &RecipeMechanic, ctx: &Context) -> Option<Flow> {
     let mut net = TempFlow::new();
     expand_recipe_into(mechanic, ctx, &mut net, None)?;
@@ -447,189 +494,16 @@ pub fn recipe_port_flows(mechanic: &RecipeMechanic, ctx: &Context) -> Option<(Fl
     Some((inputs.into_flow(), products.into_flow()))
 }
 
-fn expand_recipe_into(
-    mechanic: &RecipeMechanic,
-    ctx: &Context,
-    temp: &mut TempFlow,
-    products: Option<&mut TempFlow>,
-) -> Option<()> {
-    let recipe = ctx
-        .prototype
-        .get(PrototypeGroup::Recipe, &mechanic.recipe.id)
-        .and_then(|record| record.component::<RecipeComponent>())?;
-    let crafter = ctx.prototype.entity(&mechanic.machine.id)?;
-    let machine = crafter.component::<CraftingMachineComponent>()?;
-    if !machine.supports_recipe_fluid_input(recipe) {
-        return None;
-    }
-    let recipe_time = if recipe.energy_required > 0.0 {
-        recipe.energy_required
-    } else {
-        0.5
-    };
-
-    let recipe_quality = quality_level(ctx, &mechanic.recipe.quality);
-    let mut effects = restrict_effect(
-        mechanic
-            .module_config
-            .get_effect_for(ctx, machine.effect_receiver.as_ref()),
-        machine.allowed_effects.as_ref(),
-        Some(recipe),
-    );
-    effects.productivity += ctx
-        .game
-        .recipe_productivity
-        .get(&mechanic.recipe.id)
-        .copied()
-        .unwrap_or_default();
-    effects.pollution += recipe.emissions_multiplier - 1.0;
-    add_machine_effects(&mut effects, machine.effect_receiver.as_ref());
-
-    let speed_multiplier = machine
-        .crafting_speed_quality_multiplier
-        .get(&mechanic.machine.quality)
-        .copied()
-        .or_else(|| {
-            quality_by_level(ctx, quality_level(ctx, &mechanic.machine.quality))
-                .map(|q| q.crafting_machine_speed_multiplier())
-        })
-        .unwrap_or(1.0);
-    let energy_multiplier = if machine.quality_affects_energy_usage {
-        quality_by_level(ctx, quality_level(ctx, &mechanic.machine.quality))
-            .map(|quality| quality.crafting_machine_energy_usage_multiplier)
-            .unwrap_or(1.0)
-    } else {
-        1.0
-    };
-
-    let mut base_speed = machine.crafting_speed * speed_multiplier / recipe_time;
-    let mut fulfillment = 1.0;
-    let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
-    add_energy(
-        ctx,
-        temp,
-        &machine.energy_source,
-        effective_energy_usage(machine.energy_usage, energy_multiplier),
-        &effects,
-        fuel.as_ref(),
-        true,
-        &mut fulfillment,
-    );
-
-    let module_consumption = mechanic
-        .module_config
-        .get_consumption_for(ctx, machine.effect_receiver.as_ref());
-    if module_consumption > 0.0 {
-        temp.add(DualVar::Electricity, -module_consumption);
-    }
-
-    effects.productivity = effects.productivity.clamp(0.0, recipe.maximum_productivity);
-    effects = effects.clamped();
-    base_speed *= (1.0 + effects.speed).max(0.0);
-    let scale = base_speed * fulfillment;
-
-    for ingredient in &recipe.ingredients {
-        match ingredient {
-            Ingredient::Item(item) => {
-                let item_quality = bounded_quality(
-                    ctx,
-                    recipe_quality,
-                    i32::from(item.quality_change),
-                    item.quality_min.as_ref(),
-                    item.quality_max.as_ref(),
-                );
-                temp.add(
-                    DualVar::Item(IdWithQuality::new(
-                        &item.name,
-                        quality_name(ctx, item_quality),
-                    )),
-                    -f64::from(item.amount) * scale,
-                );
-            }
-            Ingredient::Fluid(fluid) => {
-                let default_temp = fluid_temperature(ctx, &fluid.name);
-                let max_temp = fluid_max_temperature(ctx, &fluid.name);
-                let lo = fluid
-                    .temperature
-                    .or(fluid.minimum_temperature)
-                    .unwrap_or(default_temp);
-                let hi = fluid
-                    .temperature
-                    .or(fluid.maximum_temperature)
-                    .unwrap_or(max_temp);
-                add_fluid_interval(temp, &fluid.name, -fluid.amount * scale, lo, hi);
-            }
-        }
-    }
-
-    let temp = products.unwrap_or(temp);
-    let quality_distribution =
-        calc_quality_distribution(ctx, effects.quality, recipe_quality, quality_limit(ctx));
-    if let Some(silo) = crafter.component::<RocketSiloComponent>() {
-        let parts = silo.rocket_parts_required.max(1) as f64;
-        if silo.launch_to_space_platforms {
-            let lift_weight = if silo.lift_weight > 0.0 {
-                silo.lift_weight
-            } else {
-                ctx.prototype.weight_constants().default_rocket_lift_weight
-            };
-            temp.add(DualVar::RocketWeightCapacity, lift_weight / parts * scale * (1.0 + effects.productivity));
-        } else {
-            let slots = silo
-                .to_be_inserted_to_rocket_inventory_size
-                .unwrap_or_default() as f64;
-            temp.add(DualVar::RocketSlotCapacity, slots / parts * scale * (1.0 + effects.productivity));
-        }
-    } else {
-        for result in &recipe.results {
-            match result {
-                Product::Item(item) => {
-                    let output = item.normalized_output();
-                    let amount = (output.base + output.productivity * effects.productivity) * scale;
-                    for (level, probability) in quality_distribution.iter().copied().enumerate() {
-                        if probability == 0.0 {
-                            continue;
-                        }
-                        let output_quality =
-                            recipe_output_quality(ctx, recipe_quality, item, level);
-                        temp.add(
-                            DualVar::Item(IdWithQuality::new(
-                                &item.name,
-                                quality_name(ctx, output_quality),
-                            )),
-                            amount * probability,
-                        );
-                    }
-                }
-                Product::Fluid(fluid) => {
-                    let temperature = fluid
-                        .temperature
-                        .unwrap_or_else(|| fluid_temperature(ctx, &fluid.name));
-                    let output = fluid.normalized_output();
-                    add_fluid_interval(
-                        temp,
-                        &fluid.name,
-                        (output.base + output.productivity * effects.productivity) * scale,
-                        temperature,
-                        temperature,
-                    );
-                }
-            }
-        }
-    }
-    Some(())
-}
-
 fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
     let machine_record = ctx.prototype.entity(&mechanic.machine.id)?;
     let machine = machine_record.component::<MiningDrillComponent>()?;
+    crate::modules::ModuleHost::Drill(machine)
+        .check_installed(ctx.prototype, &mechanic.machine, &mechanic.module_config)
+        .ok()?;
     let resource_record = ctx.prototype.entity(&mechanic.resource)?;
     let resource = resource_record.component::<EntityComponent>()?;
     if let Some(resource_type) = resource_record.component::<ResourceEntityComponent>()
-        && !machine.resource_categories.is_empty()
-        && !machine
-            .resource_categories
-            .contains(&resource_type.category)
+        && machine.supports_resource(resource_type) == Some(false)
     {
         return None;
     }
@@ -639,19 +513,13 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
     }
 
     let machine_quality = quality_level(ctx, &mechanic.machine.quality);
-    let mut effects = restrict_effect(
+    let effects = mining_effects(
+        machine,
+        ctx.game.mining_productivity,
         mechanic
             .module_config
             .get_effect_for(ctx, machine.effect_receiver.as_ref()),
-        machine.allowed_effects.as_ref(),
-        None,
     );
-    effects.productivity += if machine.uses_force_mining_productivity_bonus {
-        ctx.game.mining_productivity
-    } else {
-        0.0
-    };
-    add_machine_effects(&mut effects, machine.effect_receiver.as_ref());
     let drain_rate = machine.resource_drain_rate_percent.unwrap_or(100) as f64 / 100.0
         * quality_by_level(ctx, machine_quality)
             .map(|quality| quality.mining_drill_resource_drain_multiplier)
@@ -669,7 +537,7 @@ fn expand_mining(mechanic: &MiningMechanic, ctx: &Context) -> Option<Flow> {
         fuel.as_ref(),
         false,
         &mut fulfillment,
-    );
+    )?;
 
     let base_speed = machine.mining_speed / minable.mining_time;
     let scale = base_speed * (1.0 + effects.speed).max(0.0) * fulfillment;
@@ -989,6 +857,24 @@ fn expand_item_launch(mechanic: &ItemLaunchMechanic, ctx: &Context) -> Option<Fl
     Some(temp.into_flow())
 }
 
+/// The power of a burner depends on the fuel value, but the inlet still
+/// restricts the temperature. A pinned grade must meet the same limits.
+fn generator_inlet(
+    fluid: &metatorio_data::FluidComponent,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    burns_fluid: bool,
+    selected: Option<i32>,
+) -> Option<[i32; 2]> {
+    let [lo, hi] = integer_temperature_range(fluid_input_bounds(fluid, minimum, maximum))?;
+    let point = match selected {
+        Some(t) => t,
+        None if burns_fluid => return Some([lo, hi]),
+        None => integer_temperature_range([fluid.default_temperature; 2])?[0],
+    };
+    (lo..=hi).contains(&point).then_some([point; 2])
+}
+
 fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow> {
     let generator = ctx
         .prototype
@@ -1000,76 +886,34 @@ fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow>
         .as_deref()
         .unwrap_or(&mechanic.fluid);
     let fluid = fluid_record(ctx, fluid_name)?;
-    // 燃料型发电机（burns_fluid = true）的出力只取决于 fluid.fuel_value，与温度
-    // **无关**：它的输入就是"任意温度的燃料流体"，所以用**一个覆盖整个可行温度
-    // 区间**的变量，具体温度交给辅助的温度转换去挑（枚举层因此只需一个候选）。
-    // 温度型发电机（burns_fluid = false）出力随温度变化，必须钉在一个点上。
-    let (lower, upper) = match mechanic.temperature {
-        Some(temperature) => (f64::from(temperature), f64::from(temperature)),
-        None if generator.burns_fluid => (
-            generator
-                .minimum_input_temperature
-                .unwrap_or(fluid.default_temperature)
-                .max(fluid.default_temperature),
-            generator
-                .maximum_input_temperature
-                .unwrap_or_else(|| fluid.max_temperature())
-                .min(fluid.max_temperature()),
-        ),
-        None => (fluid.default_temperature, fluid.default_temperature),
-    };
-    if upper < lower {
-        return None;
-    }
-    let output = generator.get_output(fluid_name, fluid, lower);
+    let temperature = generator_inlet(
+        fluid,
+        generator.minimum_input_temperature,
+        generator.maximum_input_temperature,
+        generator.burns_fluid,
+        mechanic.temperature,
+    )?;
+    let output = generator.get_output(fluid_name, fluid, f64::from(temperature[0]));
     let mut temp = TempFlow::new();
-    add_fluid_interval(
-        &mut temp,
-        fluid_name,
+    temp.add(
+        DualVar::Fluid {
+            name: fluid_name.to_owned(),
+            temperature,
+        },
         -output.fluid_used_per_second,
-        lower,
-        upper,
     );
     temp.add(DualVar::Electricity, output.power_per_second);
-    add_generator_spent_fluid(
-        &mut temp,
-        ctx,
-        generator,
-        fluid,
-        output.fluid_used_per_second,
-    );
+    if let Some(spent) = generator.effective_spent_fluid(fluid) {
+        temp.add(
+            crate::energy::spent_fluid_key(ctx, spent),
+            output.fluid_used_per_second * spent.amount,
+        );
+    }
     for (name, amount) in &generator.energy_source.emissions_per_minute {
         temp.add(DualVar::Pollution { name: name.clone() }, amount / 60.0);
     }
     temp.scale(default_quality_multiplier(ctx, &mechanic.generator.quality));
     Some(temp.into_flow())
-}
-
-fn add_generator_spent_fluid(
-    temp: &mut TempFlow,
-    ctx: &Context,
-    generator: &GeneratorComponent,
-    input: &metatorio_data::FluidComponent,
-    used: f64,
-) {
-    let spent = generator
-        .spent_fluid
-        .as_ref()
-        .or(input.spent_fluid.as_ref());
-    let Some(spent) = spent else {
-        return;
-    };
-    if spent.amount <= 0.0 || spent.name.is_empty() {
-        return;
-    }
-    let temperature = fluid_temperature(ctx, &spent.name);
-    add_fluid_interval(
-        temp,
-        &spent.name,
-        used * spent.amount,
-        temperature,
-        temperature,
-    );
 }
 
 /// The grade and sustainable throughput for a heat-powered boiler.
@@ -1143,10 +987,10 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
             fuel.as_ref(),
             false,
             &mut fulfillment,
-        );
+        )?;
     }
 
-    match boiler.mode.unwrap_or(BoilerMode::HeatFluidInside) {
+    match boiler.mode() {
         BoilerMode::HeatFluidInside => {
             // 连续加热：**同一个流体**从输入温度升到输出温度（原型不换流体，
             // 也不声明 target_temperature）。输出温度可以任选——升得越高，
@@ -1347,11 +1191,6 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
         return None;
     }
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
-    if let EnergySource::Burner(source) = &reactor.energy_source
-        && !valid_burner_fuel(ctx, source, fuel.as_ref())
-    {
-        return None;
-    }
     let mut temp = TempFlow::new();
     let mut fulfillment = 1.0;
     add_energy(
@@ -1363,7 +1202,7 @@ fn expand_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
         fuel.as_ref(),
         false,
         &mut fulfillment,
-    );
+    )?;
 
     let neighbour_multiplier = 1.0
         + f64::from(mechanic.neighbours.unwrap_or_else(|| {
@@ -1783,26 +1622,6 @@ mod tests {
     }
 }
 
-/// 无效的显式燃料绝不能让反应堆变成免费产热/等离子体。
-fn valid_burner_fuel(
-    ctx: &Context,
-    source: &metatorio_data::types::BurnerEnergySource,
-    fuel: Option<&FuelSpec<'_>>,
-) -> bool {
-    match fuel {
-        None => true,
-        Some(FuelSpec::Item(spec)) => item_record(ctx, spec.name).is_some_and(|item| {
-            item.fuel_value().amount > 0.0
-                && source
-                    .fuel_categories
-                    .iter()
-                    .any(|c| item.fuel_categories.contains(c))
-                && (item.burnt_result.is_empty() || source.burnt_inventory_size.unwrap_or(0) > 0)
-        }),
-        Some(FuelSpec::Fluid(_)) => false,
-    }
-}
-
 fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Flow> {
     let reactor = ctx
         .prototype
@@ -1836,9 +1655,6 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
         return None;
     }
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
-    if !valid_burner_fuel(ctx, &reactor.burner, fuel.as_ref()) {
-        return None;
-    }
     let lower = reactor
         .minimum_input_temperature
         .unwrap_or(input_fluid.default_temperature)
@@ -1863,7 +1679,7 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
         fuel.as_ref(),
         false,
         &mut fulfillment,
-    );
+    )?;
     add_fluid_interval(&mut temp, input, -rate, lower, upper);
     add_fluid_interval(
         &mut temp,
@@ -1883,7 +1699,7 @@ fn expand_fusion_reactor(mechanic: &ReactorMechanic, ctx: &Context) -> Option<Fl
         None,
         false,
         &mut fulfillment,
-    );
+    )?;
     Some(temp.into_flow())
 }
 
@@ -1901,27 +1717,18 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
     let (Some(fluid), Some(spent)) = (fluid_record(ctx, input), fluid_record(ctx, output)) else {
         return None;
     };
-    let minimum = generator
-        .minimum_input_temperature
-        .unwrap_or(fluid.default_temperature)
-        .max(fluid.default_temperature);
-    let maximum = generator
-        .maximum_input_temperature
-        .unwrap_or_else(|| fluid.max_temperature())
-        .min(fluid.max_temperature());
-    let (lower, upper) = match mechanic.temperature {
-        Some(t) => (f64::from(t), f64::from(t)),
-        None if generator.burns_fluid => (minimum, maximum),
-        None => (fluid.default_temperature, fluid.default_temperature),
-    };
-    if lower < minimum || upper > maximum || lower > upper {
-        return None;
-    }
+    let temperature = generator_inlet(
+        fluid,
+        generator.minimum_input_temperature,
+        generator.maximum_input_temperature,
+        generator.burns_fluid,
+        mechanic.temperature,
+    )?;
     // 与普通蒸汽发电机不同，聚变发电机按绝对温度（而非温差 ΔT）核算能量。
     let energy = if generator.burns_fluid {
         fluid.fuel_value().amount
     } else {
-        fluid.heat_capacity().amount * lower
+        fluid.heat_capacity().amount * f64::from(temperature[0])
     };
     let energy = energy * generator.effectivity;
     let limit = generator
@@ -1936,7 +1743,13 @@ fn expand_fusion_generator(mechanic: &FusionGeneratorMechanic, ctx: &Context) ->
         return None;
     }
     let mut temp = TempFlow::new();
-    add_fluid_interval(&mut temp, input, -rate, lower, upper);
+    temp.add(
+        DualVar::Fluid {
+            name: input.to_owned(),
+            temperature,
+        },
+        -rate,
+    );
     add_fluid_interval(
         &mut temp,
         output,

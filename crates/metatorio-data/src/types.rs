@@ -1129,15 +1129,15 @@ pub struct UnlockSpaceLocationModifier {
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Effect {
-    /// 运行时能耗倍率（不含待机/漏电功耗），总和下限为 -80%。
+    /// 运行时能耗修正，默认下限为 -80%。
     pub consumption: f64,
-    /// 运行时污染系数倍率，总和下限为 -80%。
+    /// 运行时污染系数修正，默认下限为 -80%。
     pub pollution: f64,
-    /// 与已完成工作量相乘并累加到额外产出（如额外制作一次或即时科研加成），总和下限为 0%。
+    /// 按已完成的工作量增加产出。应用机器限制和研究加成后，最终产能修正不低于 0。
     pub productivity: f64,
-    /// 增加产出更高品质物品的额外概率，总和下限为 0%。
+    /// 品质变化概率修正。默认下限为 0，机器允许负数时可降级。
     pub quality: f64,
-    /// 制作速度、研究速度等速率修正，总和下限为 -80%。
+    /// 制作速度、研究速度等速率修正，默认下限为 -80%。
     pub speed: f64,
 }
 
@@ -1170,7 +1170,7 @@ impl std::ops::Add for Effect {
 }
 
 impl Effect {
-    /// 钳制到游戏允许的取值域：
+    /// 未指定机器效果范围时的传统下限：
     /// speed/consumption/pollution ≥ -0.8，productivity/quality ≥ 0。
     pub fn clamped(mut self) -> Effect {
         self.speed = self.speed.max(-0.8);

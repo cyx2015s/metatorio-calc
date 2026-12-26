@@ -7,10 +7,16 @@
 //! target 键（headless-{os}-{arch}）。--check-update 只查，--self-update 查并就地
 //! 替换自己（需要外部守护进程/手动重启才生效）。见 docs/updates.md。
 
+mod activities;
+mod analysis;
+mod exchange;
+mod files;
+mod profile;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use metatorio_shell::app::AppState;
 use metatorio_shell::host::Host;
 use metatorio_shell::mcp::{self, ServerConfig};
@@ -23,10 +29,30 @@ const DEFAULT_UPDATE_ENDPOINT: &str =
     "https://github.com/cyx2015s/metatorio-calc/releases/latest/download/latest.json";
 const DEFAULT_UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE4OEFFQTI1RUM5QTc4RjIKUldUeWVKcnNKZXFLcUhvTzJPNUR1dlFKdCtGWERveFFJd3ZDMXpJYkwwNUozemsrdjVBVjBqQkUK";
 
-/// 异星工厂规划工具：纯 MCP 服务（无界面）。
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// 离线使用已安装的加载器调整、预览或求解独立生产模型。
+    Activities(activities::Args),
+    /// 离线复算工厂分析请求，并在前沿点上执行已安装的只读检查。
+    Analyze(analysis::Args),
+    /// 离线联合求解一个普通工厂和一份外部生产模型，只输出报告。
+    Exchange(exchange::Args),
+    /// 检查 Factorio 数据 ID，或将伴随 Mod 提供的选择应用到独立的数据副本。
+    Profile(profile::Args),
+}
+
+/// 无界面规划工具。默认启动 MCP 服务。
 #[derive(Debug, Parser)]
-#[command(name = "metatorio-headless", version, about, long_about = None)]
+#[command(
+    name = "metatorio-headless",
+    version,
+    about,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// MCP 监听地址：默认 127.0.0.1（只有本机能连）。
     #[arg(long, env = "METATORIO_MCP_BIND", default_value_t = metatorio_shell::DEFAULT_MCP_BIND.to_string())]
     mcp_bind: String,
@@ -152,8 +178,35 @@ fn handle_update(cli: &Cli) -> Option<i32> {
     }
 }
 
+fn parse_cli() -> Cli {
+    let mut parser = Cli::command();
+    // Root arguments conflict with subcommands, but clap still validates
+    // their environment defaults (e.g. a malformed MCP port) unless removed.
+    if std::env::args_os().nth(1).is_some_and(|name| {
+        parser
+            .get_subcommands()
+            .any(|command| command.get_name() == name)
+    }) {
+        parser = parser.mut_args(|arg| arg.env(None));
+    }
+    Cli::from_arg_matches_mut(&mut parser.get_matches()).unwrap_or_else(|error| error.exit())
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = parse_cli();
+    if let Some(command) = cli.command {
+        let result = match command {
+            Command::Activities(args) => activities::run(args),
+            Command::Analyze(args) => analysis::run(args),
+            Command::Exchange(args) => exchange::run(args),
+            Command::Profile(args) => profile::run(args),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(code) = handle_update(&cli) {
         std::process::exit(code);
     }
@@ -180,5 +233,23 @@ fn main() {
 
     loop {
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_modes_stay_independent_of_offline_commands() {
+        let server = Cli::try_parse_from(["headless", "--mcp-port", "9123"]).unwrap();
+        assert!(server.command.is_none());
+        assert_eq!(server.mcp_port, 9123);
+        for update in ["--check-update", "--self-update"] {
+            let cli = Cli::try_parse_from(["headless", update]).unwrap();
+            assert!(cli.command.is_none());
+            assert!(cli.check_update || cli.self_update);
+            assert!(Cli::try_parse_from(["headless", update, "activities", "-"]).is_err());
+        }
     }
 }

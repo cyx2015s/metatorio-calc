@@ -1,0 +1,635 @@
+use egui::{Context, Event, FullOutput, ImeEvent, RawInput, Rect, Shape, Vec2};
+use metatorio_core::Mechanic;
+use metatorio_native::{
+    editor::{Editor, Intent},
+    project::{Scope, View},
+    scenario,
+    session::Session,
+};
+use metatorio_runtime::*;
+use metatorio_shell::{app, host::Solution};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[path = "workbench/exchange.rs"]
+mod exchange;
+#[path = "workbench/review.rs"]
+mod review;
+#[path = "workbench/settings.rs"]
+mod settings;
+
+fn run_worker(workers: &tokio::runtime::Runtime) {
+    workers.block_on(async {
+        let start = Instant::now();
+        while workers.metrics().num_alive_tasks() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::task::yield_now().await;
+        }
+    });
+}
+
+fn input(events: Vec<Event>) -> RawInput {
+    RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Default::default(),
+            Vec2::new(1024., 650.),
+        )),
+        events,
+        ..Default::default()
+    }
+}
+
+fn text(output: &FullOutput, key: &str) -> Option<egui::Pos2> {
+    output.shapes.iter().find_map(|s| {
+        if let Shape::Text(t) = &s.shape
+            && t.galley.text() == key
+        {
+            let pos = t.pos + t.galley.size() * 0.5;
+            return s.clip_rect.contains(pos).then_some(pos);
+        }
+        None
+    })
+}
+
+struct Frame {
+    ctx: Context,
+    view: View,
+    editor: Editor,
+    action: Option<Intent>,
+}
+impl Frame {
+    fn new(runtime: &Runtime) -> Self {
+        let ctx = Context::default();
+        metatorio_native::configure(&ctx);
+        let mut f = Self {
+            ctx,
+            view: View::capture(runtime),
+            editor: Editor::default(),
+            action: None,
+        };
+        f.events(vec![]);
+        f
+    }
+    fn events(&mut self, events: Vec<Event>) -> FullOutput {
+        self.ctx.run(input(events), |ctx| {
+            if let Some(a) = self.editor.show(ctx, &self.view) {
+                assert!(self.action.is_none());
+                self.action = Some(a);
+            }
+        })
+    }
+    fn click(&mut self, label: &str) {
+        click(|events| self.events(events), label);
+    }
+    fn type_in(&mut self, label: &str, value: &str) {
+        self.click(label);
+        self.events(replace_text(value));
+    }
+}
+
+fn click(mut events: impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
+    let output = events(vec![]);
+    let pos = text(&output, label).unwrap_or_else(|| panic!("not visible: {label}"));
+    let click = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    events(vec![Event::PointerMoved(pos), click(true)]);
+    events(vec![click(false)]);
+}
+
+fn replace_text(value: &str) -> Vec<Event> {
+    vec![
+        Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        Event::Paste(value.into()),
+    ]
+}
+
+#[test]
+fn enter_on_the_conflict_frame_cannot_submit_a_stale_temperature() {
+    for change in [
+        "current",
+        "edited",
+        "reinstalled",
+        "activated",
+        "unrelated",
+        "pinned-late",
+        "pinned-cycle",
+        "other-default",
+        "other-removed",
+        "default-cycle",
+    ] {
+        let mut doc = scenario::document(7);
+        if matches!(change, "pinned-late" | "pinned-cycle" | "other-default") {
+            doc.projects[0].context_id = Some("test".into());
+        }
+        let mut runtime = Runtime::from_document(doc);
+        let store = || metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap();
+        if change == "reinstalled" {
+            runtime.install_context("test".into(), store());
+            runtime.set_active_context(Some("test".into()));
+        }
+        let mut ui = Frame::new(&runtime);
+        ui.type_in("15", "23");
+        assert!(ui.editor.has_draft());
+        assert!(ui.ctx.memory(|m| m.focused().is_some()));
+        match change {
+            "edited" => {
+                runtime
+                    .dispatch(scenario::cycle(7, 0)[0].1.clone())
+                    .unwrap();
+            }
+            "reinstalled" | "unrelated" | "pinned-late" => {
+                runtime.install_context("test".into(), store());
+            }
+            "pinned-cycle" | "other-removed" => {
+                runtime.install_context("test".into(), store());
+                runtime.remove_context("test");
+            }
+            "other-default" | "activated" | "default-cycle" => {
+                runtime.install_context("other".into(), store());
+                runtime.set_active_context(Some("other".into()));
+                if change == "default-cycle" {
+                    runtime.set_active_context(None);
+                }
+            }
+            _ => {}
+        }
+        ui.view = View::capture(&runtime);
+        ui.events(vec![Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let current = matches!(
+            change,
+            "current" | "unrelated" | "other-default" | "other-removed"
+        );
+        assert_eq!(ui.action.is_some(), current, "{change}");
+        if !current {
+            assert!(ui.editor.has_draft());
+            assert!(text(&ui.events(vec![]), "23").is_some());
+        }
+    }
+}
+
+#[test]
+fn draft_follows_its_id_through_sibling_edits_and_sorting_but_not_aba() {
+    let mut r = Runtime::from_document(scenario::document(7));
+    let mut ui = Frame::new(&r);
+    ui.type_in("15", "23");
+    r.dispatch(scenario::cycle(7, 0)[1].1.clone()).unwrap();
+    r.dispatch(AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+            mechanic: MechanicId(10),
+            position: 3,
+        }),
+    })
+    .unwrap();
+    ui.view = View::capture(&r);
+    assert!(text(&ui.events(vec![]), "23").is_some());
+    ui.click("应用");
+    let Some(Intent::Apply { message, base }) = ui.action.take() else {
+        panic!("sibling edit must not invalidate this row");
+    };
+    assert_eq!(
+        base.revision, 0,
+        "keep the original displayed values as the edit base"
+    );
+    assert!(r.dispatch_checked(&base, message.clone()).unwrap().changed);
+    let row = &r.state.document.projects[0].factories[0].mechanics[3];
+    assert_eq!(row.id, MechanicId(10));
+    assert!(matches!(&row.mechanic, Mechanic::Boiler(m) if m.temperature == Some(23)));
+    r.state.undo().unwrap();
+    assert_eq!(
+        r.dispatch_checked(&base, message).unwrap_err().code,
+        "stale-edit"
+    );
+    ui.view = View::capture(&r);
+    ui.events(vec![]);
+    ui.click("应用");
+    assert!(ui.action.is_none());
+}
+
+#[test]
+fn temperature_drafts_are_local_and_never_overwrite_a_concurrent_edit() {
+    let mut r = Runtime::from_document(scenario::document(100));
+    let mut ui = Frame::new(&r);
+    ui.type_in("15", "-");
+    ui.click("应用");
+    assert!(ui.editor.has_draft() && ui.action.is_none());
+    assert_eq!(r.state.revision, 0);
+    ui.type_in("-", "23");
+    ui.editor.scroll_to(90);
+    ui.events(vec![]);
+    assert!(ui.editor.has_draft());
+    r.dispatch(scenario::cycle(100, 0)[0].1.clone()).unwrap();
+    ui.view = View::capture(&r);
+    assert!(text(&ui.events(vec![]), "23").is_some());
+    ui.click("应用");
+    assert!(ui.action.is_none());
+    ui.click("放弃草稿");
+    ui.type_in("35", "31");
+    ui.click("应用");
+    let Some(Intent::Apply {
+        message: action, ..
+    }) = ui.action.take()
+    else {
+        panic!("no temperature edit")
+    };
+    assert_eq!(
+        action,
+        Scope::factory(ProjectId(1), FactoryId(2)).edit(
+            MechanicId(10),
+            MechanicAction::SetTemperature(TemperatureEdit::Input(Some(31)))
+        )
+    );
+    r.dispatch(action).unwrap();
+    let Mechanic::Boiler(boiler) = &r.state.document.projects[0].factories[0].mechanics[0].mechanic
+    else {
+        panic!()
+    };
+    assert_eq!(boiler.temperature, Some(31));
+}
+
+#[test]
+fn a_10k_list_handles_composition_and_scroll_without_materializing_all_rows() {
+    let mut doc = scenario::document(10_000);
+    let Mechanic::Recipe(row) = &mut doc.projects[0].factories[0].mechanics[9_999].mechanic else {
+        panic!()
+    };
+    row.recipe.id = "铜线".into();
+    let r = Runtime::from_document(doc);
+    let mut ui = Frame::new(&r);
+    let n = ui.editor.visible_range().len();
+    assert!((8..20).contains(&n));
+    ui.editor.scroll_to(9_992);
+    ui.events(vec![]);
+    ui.events(vec![]);
+    assert!(ui.editor.visible_range().contains(&9_999));
+    ui.click("搜索配方、机器、品质、地点或插件");
+    for event in [
+        ImeEvent::Enabled,
+        ImeEvent::Preedit("tong".into()),
+        ImeEvent::Commit("铜线".into()),
+        ImeEvent::Disabled,
+    ] {
+        ui.events(vec![Event::Ime(event)]);
+    }
+    assert_eq!(ui.editor.match_count(), 1);
+    assert!(text(&ui.events(vec![]), "铜线").is_some());
+    assert!(ui.action.is_none());
+}
+
+fn loaded() -> Runtime {
+    let mut r = Runtime::from_document(scenario::demo());
+    let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    r.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
+    r.set_active_context(Some("game".into()));
+    r
+}
+
+#[test]
+fn changing_a_slot_requires_applying_or_discarding_the_first_slot() {
+    let mut runtime = loaded();
+    let install = scenario::cycle(7, 0)[2].1.clone();
+    runtime.dispatch(install).unwrap();
+    let mut ui = Frame::new(&runtime);
+    ui.click("iron-plate");
+    ui.click("speed-module");
+    ui.click("空槽");
+    assert!(ui.editor.has_draft());
+    ui.click("2");
+    assert!(ui.editor.has_draft());
+    ui.click("应用插件");
+    let Some(Intent::Apply {
+        message: action, ..
+    }) = ui.action.take()
+    else {
+        panic!("lost the edit to the first slot")
+    };
+    assert_eq!(action, scenario::cycle(7, 1)[2].1);
+    assert!(runtime.dispatch(action).unwrap().changed);
+}
+
+fn tick(session: &mut Session, ctx: &Context) -> FullOutput {
+    ctx.run(input(vec![]), |ctx| assert!(session.frame(ctx).is_none()))
+}
+
+#[test]
+fn selection_survives_reorder_between_apply_and_receipt_and_the_next_edit() {
+    // Advance the command worker without drawing a frame. The next frame will
+    // receive both the local success and an external edit of the row order.
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ctx = Context::default();
+    metatorio_native::configure(&ctx);
+    let runtime = Runtime::from_document(scenario::document(7));
+    let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+    let host = session.host();
+    tick(&mut session, &ctx);
+    for (before, after) in [("15", "23"), ("23", "31")] {
+        let mut frame =
+            |events| ctx.run(input(events), |ctx| assert!(session.frame(ctx).is_none()));
+        click(&mut frame, before);
+        frame(replace_text(after));
+        click(&mut frame, "应用");
+        assert_eq!(session.pending(), 1);
+        workers.block_on(async {
+            let start = Instant::now();
+            while workers.metrics().num_alive_tasks() != 0 {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                tokio::task::yield_now().await;
+            }
+        });
+        if before == "15" {
+            let move_row = AppMessage::Factory {
+                project: ProjectId(1),
+                factory: FactoryId(2),
+                action: FactoryAction::MechanicList(MechanicListAction::Reorder {
+                    mechanic: MechanicId(10),
+                    position: 3,
+                }),
+            };
+            assert!(
+                workers
+                    .block_on(app::dispatch(&host, move_row))
+                    .unwrap()
+                    .changed
+            );
+        }
+        let output = tick(&mut session, &ctx);
+        assert_eq!(session.pending(), 0);
+        assert!(
+            text(&output, "机制  #10").is_some(),
+            "lost selection after {before} → {after}"
+        );
+        assert!(text(&output, after).is_some());
+    }
+    let doc = workers.block_on(app::get_document(&host)).unwrap();
+    let row = &doc.projects[0].factories[0].mechanics[3];
+    assert_eq!(row.id, MechanicId(10));
+    assert!(matches!(&row.mechanic, Mechanic::Boiler(m) if m.temperature == Some(31)));
+}
+
+#[test]
+fn selection_does_not_jump_to_the_replacement_of_a_deleted_row() {
+    for dirty in [false, true] {
+        let mut runtime = Runtime::from_document(scenario::demo());
+        let mut ui = Frame::new(&runtime);
+        if dirty {
+            ui.type_in("15", "23");
+        }
+        runtime
+            .dispatch(AppMessage::Factory {
+                project: ProjectId(1),
+                factory: FactoryId(2),
+                action: FactoryAction::MechanicList(MechanicListAction::Remove {
+                    mechanic: MechanicId(10),
+                }),
+            })
+            .unwrap();
+        ui.view = View::capture(&runtime);
+        if dirty {
+            ui.click("星际 · Nauvis → Fulgora");
+            assert_eq!(
+                ui.editor.current(),
+                Some(Scope::factory(ProjectId(1), FactoryId(2)))
+            );
+            ui.click("应用");
+            assert!(ui.action.is_none() && ui.editor.has_draft());
+            ui.click("放弃草稿");
+        }
+        let frame = ui.events(vec![]);
+        assert!(text(&frame, "机制 #10 已移除，请重新选择。").is_some());
+        assert!(text(&frame, "机制  #11").is_none());
+        runtime.state.undo().unwrap();
+        ui.view = View::capture(&runtime);
+        let restored = ui.events(vec![]);
+        assert!(text(&restored, "机制  #10").is_some());
+        assert!(text(&restored, "15").is_some());
+        runtime.state.redo().unwrap();
+        ui.view = View::capture(&runtime);
+        assert!(text(&ui.events(vec![]), "机制 #10 已移除，请重新选择。").is_some());
+        ui.click("copper-plate");
+        // An explicit selection supersedes even a later restore of #10.
+        runtime.state.undo().unwrap();
+        ui.view = View::capture(&runtime);
+        assert!(text(&ui.events(vec![]), "机制  #12").is_some());
+        ui.click("星际 · Nauvis → Fulgora");
+        assert!(text(&ui.events(vec![]), "机制  #22").is_some());
+    }
+}
+
+fn finish(session: &mut Session, ctx: &Context) {
+    let start = Instant::now();
+    while session.pending() != 0 {
+        tick(session, ctx);
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "background worker timed out"
+        );
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    tick(session, ctx);
+}
+
+#[test]
+fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are_scoped() {
+    if !LpSolver::default().is_available() {
+        return;
+    }
+    let mut r = loaded();
+    let version = r.input_version();
+    let ordinary = Scope::factory(ProjectId(1), FactoryId(2));
+    let delivery = Scope::universe(ProjectId(1), UniverseId(21));
+    let solved = r.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
+    let SolveStatus::Solved { cost, .. } = solved.status else {
+        panic!("{:?}", solved.status)
+    };
+    let located = r.solve_universe(ProjectId(1), UniverseId(21)).unwrap();
+    let UniverseSolveStatus::Solved {
+        cost: remote,
+        ref mechanics,
+        ..
+    } = located.status
+    else {
+        panic!("{:?}", located.status)
+    };
+    for id in [24, 25] {
+        assert!(
+            mechanics
+                .iter()
+                .any(|m| m.mechanic == MechanicId(id) && (m.amount - 1.).abs() < 1e-7)
+        );
+    }
+    let ctx = Context::default();
+    metatorio_native::configure(&ctx);
+    let workers = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut session = Session::new(r, &ctx, workers.handle().clone()).unwrap();
+    tick(&mut session, &ctx);
+    session.send(ordinary.solve());
+    session.editor.select(delivery);
+    finish(&mut session, &ctx);
+    assert_eq!(session.editor.cost(), None);
+    session.send(delivery.solve());
+    finish(&mut session, &ctx);
+    assert_eq!(session.editor.cost(), Some(remote));
+    session.host().publish_solution(Solution::Factory(&solved));
+    tick(&mut session, &ctx);
+    assert_eq!(session.editor.cost(), Some(remote));
+    session.editor.select(ordinary);
+    tick(&mut session, &ctx);
+    assert_eq!(session.editor.cost(), Some(cost));
+    let host = session.host();
+    let original = workers.block_on(app::get_document(&host)).unwrap();
+    session.send(scenario::cycle(7, 0)[0].1.clone());
+    finish(&mut session, &ctx);
+    let edited = workers.block_on(app::get_document(&host)).unwrap();
+    assert_ne!(original, edited);
+    let after = session.editor.cost().expect("editor should recompute");
+    assert!((cost - after).abs() > 1e-5);
+    host.publish_solution(Solution::Factory(&solved));
+    tick(&mut session, &ctx);
+    assert_eq!(session.editor.cost(), Some(after));
+    let stale = workers
+        .block_on(app::dispatch_at(
+            &host,
+            Some(version),
+            ordinary.toggle(MechanicId(10), false),
+        ))
+        .unwrap_err();
+    assert_eq!(stale.code, "stale-document");
+    assert_eq!(workers.block_on(app::get_document(&host)).unwrap(), edited);
+    for (action, expected) in [
+        (HistoryAction::Undo, &original),
+        (HistoryAction::Redo, &edited),
+    ] {
+        session.send(AppMessage::History(action));
+        finish(&mut session, &ctx);
+        assert_eq!(
+            &workers.block_on(app::get_document(&host)).unwrap(),
+            expected
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("factory.metatorio");
+    session.send(AppMessage::Application(ApplicationAction::SaveProjectAs {
+        project: ProjectId(1),
+        path: path.to_string_lossy().into_owned(),
+    }));
+    finish(&mut session, &ctx);
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<AppDocument>(&saved).unwrap(),
+        edited
+    );
+    session.open_copy(path.to_string_lossy().into_owned());
+    finish(&mut session, &ctx);
+    let copy = session.editor.current().unwrap();
+    assert_ne!(copy.project, ProjectId(1));
+    assert!(app::project_save_path(host.state(), copy.project).is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+}
+
+#[test]
+fn context_changes_reject_late_solutions_and_drafts_at_the_same_revision() {
+    if !LpSolver::default().is_available() {
+        return;
+    }
+    let mut runtime = loaded();
+    let original = runtime.input_version();
+    let result = runtime.solve_factory(ProjectId(1), FactoryId(2)).unwrap();
+    let located = runtime
+        .solve_universe(ProjectId(1), UniverseId(21))
+        .unwrap();
+    let ctx = Context::default();
+    metatorio_native::configure(&ctx);
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+    let host = session.host();
+    let factory = Scope::factory(ProjectId(1), FactoryId(2));
+    let universe = Scope::universe(ProjectId(1), UniverseId(21));
+    session.editor.select(factory);
+    host.publish_solution(Solution::Factory(&result));
+    assert!(text(&tick(&mut session, &ctx), "重新求解").is_some());
+    assert!(session.editor.cost().is_some());
+    // Leave and re-enter the same context. Neither the project ID, document
+    // revision nor context name can establish input freshness here.
+    for context in [None, Some("game".to_owned())] {
+        let _receipt = workers
+            .block_on(app::dispatch(
+                &host,
+                AppMessage::Application(ApplicationAction::SetActiveContext { context }),
+            ))
+            .unwrap();
+        tick(&mut session, &ctx);
+        let version = host
+            .state()
+            .try_read(Runtime::input_version)
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.revision, version.revision);
+        assert_ne!(original.accessibility_epoch, version.accessibility_epoch);
+        let err = workers
+            .block_on(app::dispatch_at(
+                &host,
+                Some(original),
+                factory.toggle(MechanicId(10), false),
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "stale-document");
+        host.publish_solution(Solution::Factory(&result));
+        host.publish_solution(Solution::Universe(&located));
+        for scope in [factory, universe] {
+            session.editor.select(scope);
+            tick(&mut session, &ctx);
+            assert_eq!(session.editor.cost(), None);
+        }
+    }
+}
+
+#[test]
+fn persistence_and_solve_errors_survive_the_same_frame() {
+    let ctx = Context::default();
+    metatorio_native::configure(&ctx);
+    let workers = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut session = Session::new(Runtime::new(), &ctx, workers.handle().clone()).unwrap();
+    let host = session.host();
+    host.emit(
+        "command-error",
+        serde_json::json!([
+            Diagnostic::new("save", "不能写入工程"),
+            Diagnostic::new("solve", "求解被中断"),
+        ]),
+    );
+    tick(&mut session, &ctx);
+    let frame = tick(&mut session, &ctx);
+    assert!(text(&frame, "[save] 不能写入工程").is_some());
+    assert!(text(&frame, "[solve] 求解被中断").is_some());
+}

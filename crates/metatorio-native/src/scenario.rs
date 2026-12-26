@@ -1,0 +1,237 @@
+//! Deterministic input shared by both frame drivers. The desktop does not
+//! evaluate a second implementation of the edits or the undo/redo rules.
+use metatorio_core::{BoilerMechanic, DualVar, Fuel, IdWithQuality, Mechanic, RecipeMechanic};
+use metatorio_runtime::*;
+
+fn item(id: &str) -> IdWithQuality {
+    IdWithQuality::new(id, "normal")
+}
+
+/// A small, editable project, including a located recipe and a two-leg
+/// delivery. Source material and rocket capacity are explicit purchases.
+pub fn demo() -> AppDocument {
+    use metatorio_core::{
+        LocalLocatedMechanic, LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic,
+    };
+    use metatorio_runtime::document::LocatedExternalInput;
+
+    let mut document = document(7);
+    let project = &mut document.projects[0];
+    let f = &mut project.factories[0];
+    f.name = "冶炼与电路".into();
+    for (row, (recipe, machine)) in f.mechanics[2..].iter_mut().zip([
+        ("copper-plate", "electric-furnace"),
+        ("steel-plate", "electric-furnace"),
+        ("iron-gear-wheel", "assembling-machine-2"),
+        ("copper-cable", "assembling-machine-2"),
+        ("electronic-circuit", "assembling-machine-2"),
+    ]) {
+        row.mechanic = Mechanic::Recipe(RecipeMechanic {
+            recipe: item(recipe),
+            machine: item(machine),
+            ..Default::default()
+        });
+    }
+    f.external_inputs.push(ExternalInput {
+        id: ExternalInputId(17),
+        flow: DualVar::Item(item("copper-ore")),
+        penalty: 1.,
+    });
+    for (i, product) in ["steel-plate", "iron-gear-wheel", "electronic-circuit"]
+        .into_iter()
+        .enumerate()
+    {
+        f.targets.push(FlowTarget {
+            id: TargetId(18 + i as u64),
+            flow: DualVar::Item(item(product)),
+            amount: 2.,
+        });
+    }
+    let origin = Location::planet("nauvis");
+    let destination = Location::planet("fulgora");
+    let cargo = |location: Location| OrbitalCargoMechanic {
+        location,
+        item: item("iron-plate"),
+    };
+    let local = |index: usize| {
+        LocatedMechanic::Local(LocalLocatedMechanic {
+            location: origin.clone(),
+            mechanic: f.mechanics[index].mechanic.clone(),
+        })
+    };
+    let mut u = UniverseDocument {
+        id: UniverseId(21),
+        name: "Nauvis → Fulgora".into(),
+        strict_source: true,
+        mechanics: [
+            local(0),
+            local(1),
+            LocatedMechanic::RocketExport(cargo(origin.clone())),
+            LocatedMechanic::OrbitalDrop(cargo(destination.clone())),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mechanic)| UniverseMechanicEntry {
+            id: MechanicId(22 + i as u64),
+            enabled: true,
+            mechanic,
+        })
+        .collect(),
+        targets: vec![
+            FlowTarget {
+                id: TargetId(26),
+                flow: LocatedDualVar::new(destination, f.targets[0].flow.clone()),
+                amount: 1.,
+            },
+            FlowTarget {
+                id: TargetId(27),
+                flow: LocatedDualVar::new(origin.clone(), f.targets[1].flow.clone()),
+                amount: 60.,
+            },
+        ],
+        external_inputs: f
+            .external_inputs
+            .iter()
+            .enumerate()
+            .map(|(i, input)| LocatedExternalInput {
+                id: ExternalInputId(28 + i as u64),
+                flow: LocatedDualVar::new(origin.clone(), input.flow.clone()),
+                penalty: input.penalty,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    u.external_inputs.push(LocatedExternalInput {
+        id: ExternalInputId(34),
+        flow: LocatedDualVar::new(origin, DualVar::RocketWeightCapacity),
+        penalty: 0.,
+    });
+    project.universes.push(u);
+    document
+}
+
+pub fn document(rows: usize) -> AppDocument {
+    assert!(rows >= 3);
+    let fluid = |name: &str, t| DualVar::Fluid {
+        name: name.into(),
+        temperature: [t; 2],
+    };
+    let furnace = Mechanic::Recipe(RecipeMechanic {
+        recipe: item("iron-plate"),
+        machine: item("electric-furnace"),
+        ..Default::default()
+    });
+    let boiler = Mechanic::Boiler(BoilerMechanic {
+        boiler: item("boiler"),
+        fluid: "water".into(),
+        temperature: Some(15),
+        fuel: Some(Fuel::Item { item: item("coal") }),
+        ..Default::default()
+    });
+    let factory = FactoryDocument {
+        id: FactoryId(2),
+        name: "铁板与蒸汽".into(),
+        settings: FactorySettings {
+            planet: Some("nauvis".into()),
+            ..Default::default()
+        },
+        mechanics: (0..rows)
+            .map(|i| MechanicEntry {
+                id: MechanicId(10 + i as u64),
+                enabled: true,
+                mechanic: if i == 0 {
+                    boiler.clone()
+                } else {
+                    furnace.clone()
+                },
+            })
+            .collect(),
+        strict_source: true,
+        targets: vec![
+            FlowTarget {
+                id: TargetId(3),
+                flow: DualVar::Item(item("iron-plate")),
+                amount: 10.,
+            },
+            FlowTarget {
+                id: TargetId(4),
+                flow: fluid("steam", 165),
+                amount: 60.,
+            },
+        ],
+        external_inputs: [
+            (DualVar::Item(item("iron-ore")), 1.),
+            (DualVar::Item(item("coal")), 1.),
+            (DualVar::Electricity, 1e-6),
+            (fluid("water", 15), 0.),
+            (fluid("water", 35), 0.),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (flow, penalty))| ExternalInput {
+            id: ExternalInputId(5 + i as u64),
+            flow,
+            penalty,
+        })
+        .collect(),
+        ..Default::default()
+    };
+    AppDocument {
+        projects: vec![ProjectDocument {
+            id: ProjectId(1),
+            name: "冶炼试验线".into(),
+            settings: ProjectSettings {
+                all_accessible: true,
+                ..Default::default()
+            },
+            factories: vec![factory],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+pub fn cycle(rows: usize, round: usize) -> [(&'static str, AppMessage); 5] {
+    let even = round.is_multiple_of(2);
+    let factory = |action| AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action,
+    };
+    [
+        (
+            "temperature",
+            factory(FactoryAction::Mechanic {
+                mechanic: MechanicId(10),
+                action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(if even {
+                    35
+                } else {
+                    15
+                }))),
+            }),
+        ),
+        (
+            "enabled",
+            factory(FactoryAction::MechanicList(
+                MechanicListAction::SetEnabled {
+                    mechanic: MechanicId(9 + rows as u64),
+                    enabled: !even,
+                },
+            )),
+        ),
+        (
+            "modules",
+            factory(FactoryAction::Mechanic {
+                mechanic: MechanicId(11),
+                action: MechanicAction::Recipe(RecipeMechanicAction::Module(
+                    ModuleAction::SetModuleSlot {
+                        slot: 0,
+                        module: even.then(|| item("speed-module")),
+                    },
+                )),
+            }),
+        ),
+        ("undo", AppMessage::History(HistoryAction::Undo)),
+        ("redo", AppMessage::History(HistoryAction::Redo)),
+    ]
+}

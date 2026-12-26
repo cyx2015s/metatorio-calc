@@ -3,18 +3,22 @@
   import { networkRate } from "$lib/mechanics/network";
   import { runtime } from "$lib/runtime/store.svelte";
   import type { FlowTarget } from "$lib/runtime/types";
+  import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import { parseTargetRate, rateFactor, rateUnit } from "$lib/target-rate";
+  import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
+  import { publishedValue } from "./input";
 
-  let { target, onAmount, large = false }: {
+  let { target, inputs, large = false }: {
     target: FlowTarget;
-    onAmount: (target: FlowTarget, amount: number) => Promise<boolean>;
+    inputs: PlanningInputs;
     large?: boolean;
   } = $props();
 
-  const scale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
+  const scale = $derived(runtime.projectFor(inputs.scope)?.settings.time_scale ?? "seconds");
   const energy = $derived(isEnergyFlow(target.flow));
   const hint = $derived(energy ? "可输入 5 MW 或 2*500 kW" : "支持算式与速率，例如 45*4、60/min 或 2/s");
   let invalid = $state(false);
+  let cancelled = false;
   $effect(() => {
     void target.amount;
     void target.flow;
@@ -28,14 +32,17 @@
   }
 
   async function commit(input: HTMLInputElement) {
+    if (!input.isConnected || cancelled) return;
     const amount = parseTargetRate(input.value, scale, energy);
     invalid = amount === null;
     input.value = format(amount ?? target.amount);
     if (amount === null || amount === target.amount) return;
+    const expected = editGuard(input, inputs.scope.project);
     const formatted = input.value;
-    if (!await onAmount(target, amount) && input.value === formatted) {
-      input.value = format(target.amount);
-    }
+    const receipt = await inputs.setAmount(target, amount, expected);
+    if (!sameEdit(input, expected, formatted)) return;
+    if (receipt) continueEdit(input, expected, formatted, receipt);
+    input.value = format(target.amount);
   }
 </script>
 
@@ -47,11 +54,13 @@
     aria-invalid={invalid || undefined}
     title={hint}
     spellcheck="false"
-    value={format(target.amount)}
-    oninput={() => (invalid = false)}
+    use:publishedValue={format(target.amount)}
+    onfocus={e => { cancelled = false; beginEdit(e.currentTarget, inputs.scope.project); }}
+    oninput={() => invalid = false}
     onkeydown={(event) => {
       if (event.isComposing) return;
       if (event.key === "Escape") {
+        cancelled = true;
         event.currentTarget.value = format(target.amount);
         invalid = false;
       } else if (event.key !== "Enter") return;

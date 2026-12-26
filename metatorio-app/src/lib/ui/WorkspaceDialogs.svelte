@@ -1,5 +1,6 @@
 <script module lang="ts">
   import type { MechanicScope } from "$lib/runtime/mechanic-commands";
+  import type { EditGuard } from "$lib/runtime/store.svelte.ts";
   export { backdropKeydown } from "$lib/ui/modal-backdrop";
 
   export type ConfirmState = {
@@ -7,6 +8,7 @@
     action: () => void;
     confirmLabel?: string;
     danger?: boolean;
+    expected?: EditGuard;
   };
 
   export type RenameContextState = {
@@ -15,12 +17,14 @@
   };
 
   export type FactoryTab = { scope: MechanicScope; name: string };
+  export type FactoryTarget = FactoryTab & { expected: EditGuard };
+  export type NewFactoryState = { kind: "factory" | "universe"; expected: EditGuard };
   export type RenameTargetState =
-    | { kind: "project"; name: string }
-    | ({ kind: "factory" } & FactoryTab);
+    | { kind: "project"; name: string; expected: EditGuard }
+    | ({ kind: "factory" } & FactoryTarget);
 
   export type CloseProjectState = {
-    project: number;
+    expected: EditGuard;
     name: string;
   };
 </script>
@@ -32,16 +36,16 @@
 
   let {
     newProjectOpen = $bindable(false),
-    newFactoryOpen = $bindable(false),
-    newUniverseOpen = $bindable(false),
+    newFactory = $bindable<NewFactoryState | null>(null),
+    onNotice,
     confirmState = $bindable<ConfirmState | null>(null),
     renameCtx = $bindable<RenameContextState | null>(null),
     renameTarget = $bindable<RenameTargetState | null>(null),
     closeProjectState = $bindable<CloseProjectState | null>(null),
   }: {
     newProjectOpen: boolean;
-    newFactoryOpen: boolean;
-    newUniverseOpen: boolean;
+    newFactory: NewFactoryState | null;
+    onNotice: (message: string, tone: "warn") => void;
     confirmState: ConfirmState | null;
     renameCtx: RenameContextState | null;
     renameTarget: RenameTargetState | null;
@@ -49,8 +53,7 @@
   } = $props();
 
   let newProjectName = $state("新项目");
-  let newFactoryName = $state("新工厂");
-  let newUniverseName = $state("新宇宙工厂");
+  const factoryNames = $state({ factory: "新工厂", universe: "新宇宙工厂" });
   let renameCtxName = $state("");
   let renameTargetName = $state("");
 
@@ -73,26 +76,31 @@
     }
   }
 
-  async function createUniverse() {
-    const name = newUniverseName.trim();
-    if (!name) return;
-    newUniverseOpen = false;
-    try {
-      await runtime.addUniverse(name);
-    } catch {
-      // runtime store 已直接暴露本次命令错误，此处无需重复弹窗。
-    }
+  // 撤销、打开外部文件都可能改变焦点。代际与版本由提交端继续核对。
+  function stillSelected(expected: EditGuard) {
+    if (expected.project === runtime.selectedProjectId) return true;
+    onNotice("当前项目已切换，操作已取消。请在目标项目中重新操作。", "warn");
+    return false;
   }
 
-  async function createFactory() {
-    const name = newFactoryName.trim();
+  function createFactory() {
+    if (!newFactory) return;
+    const { kind, expected } = newFactory;
+    const name = factoryNames[kind].trim();
     if (!name) return;
-    newFactoryOpen = false;
-    try {
-      await runtime.addFactory(name);
-    } catch {
-      /* lastError 已展示 */
-    }
+    newFactory = null;
+    if (!stillSelected(expected)) return;
+    const created = kind === "universe"
+      ? runtime.addUniverse(name, expected)
+      : runtime.addFactory(name, expected);
+    created.catch(() => {});
+  }
+
+  function closeProject(decision: "save" | "discard") {
+    if (!closeProjectState) return;
+    const { expected } = closeProjectState;
+    closeProjectState = null;
+    if (stillSelected(expected)) runtime.closeProject(decision, expected).catch(() => {});
   }
 
   function confirmRename() {
@@ -104,8 +112,7 @@
   }
 
   const newProjectBackdrop = createBackdropClose(() => (newProjectOpen = false));
-  const newUniverseBackdrop = createBackdropClose(() => (newUniverseOpen = false));
-  const newFactoryBackdrop = createBackdropClose(() => (newFactoryOpen = false));
+  const newFactoryBackdrop = createBackdropClose(() => (newFactory = null));
   const confirmBackdrop = createBackdropClose(() => (confirmState = null));
   const renameCtxBackdrop = createBackdropClose(() => (renameCtx = null));
   const renameTargetBackdrop = createBackdropClose(() => (renameTarget = null));
@@ -124,14 +131,14 @@
 
   function confirmRenameTarget() {
     const name = renameTargetName.trim();
-    if (!renameTarget || !name) {
+    if (!renameTarget || !name || !stillSelected(renameTarget.expected)) {
       renameTarget = null;
       return;
     }
     if (renameTarget.kind === "project") {
-      runtime.setProjectName(name).catch(() => {});
+      runtime.setProjectName(name, renameTarget.expected).catch(() => {});
     } else {
-      runtime.setFactoryName(name, renameTarget.scope).catch(() => {});
+      runtime.setFactoryName(name, renameTarget.scope, renameTarget.expected).catch(() => {});
     }
     renameTarget = null;
   }
@@ -156,38 +163,20 @@
   </div>
 {/if}
 
-{#if newUniverseOpen}
-  <div class="backdrop" role="button" tabindex="0" {...newUniverseBackdrop}>
-    <div class="mini-modal">
-      <div class="mini-title">新建宇宙工厂</div>
-      <input
-        use:autoSelect
-        bind:value={newUniverseName}
-        onkeydown={(event) => {
-          if (event.key === "Enter" && !event.isComposing) createUniverse();
-        }}
-      />
-      <div class="mini-actions">
-        <button class="btn ghost" onclick={() => (newUniverseOpen = false)}>取消</button>
-        <button class="btn primary" onclick={createUniverse}>创建</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if newFactoryOpen}
+{#if newFactory}
+  {@const adding = newFactory}
   <div class="backdrop" role="button" tabindex="0" {...newFactoryBackdrop}>
     <div class="mini-modal">
-      <div class="mini-title">新建工厂</div>
+      <div class="mini-title">{adding.kind === "universe" ? "新建宇宙工厂" : "新建工厂"}</div>
       <input
         use:autoSelect
-        bind:value={newFactoryName}
+        bind:value={factoryNames[adding.kind]}
         onkeydown={(event) => {
           if (event.key === "Enter" && !event.isComposing) createFactory();
         }}
       />
       <div class="mini-actions">
-        <button class="btn ghost" onclick={() => (newFactoryOpen = false)}>取消</button>
+        <button class="btn ghost" onclick={() => (newFactory = null)}>取消</button>
         <button class="btn primary" onclick={createFactory}>创建</button>
       </div>
     </div>
@@ -205,7 +194,7 @@
         <button
           class="btn {confirm.danger ? 'danger' : 'primary'}"
           onclick={() => {
-            confirm.action();
+            if (!confirm.expected || stillSelected(confirm.expected)) confirm.action();
             confirmState = null;
           }}
         >{confirm.confirmLabel ?? "确定"}</button>
@@ -262,20 +251,8 @@
       </div>
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (closeProjectState = null)}>取消</button>
-        <button
-          class="btn"
-          onclick={() => {
-            runtime.closeProject("save").catch(() => {});
-            closeProjectState = null;
-          }}
-        >保存并关闭</button>
-        <button
-          class="btn danger"
-          onclick={() => {
-            runtime.closeProject("discard").catch(() => {});
-            closeProjectState = null;
-          }}
-        >不保存关闭</button>
+        <button class="btn" onclick={() => closeProject("save")}>保存并关闭</button>
+        <button class="btn danger" onclick={() => closeProject("discard")}>不保存关闭</button>
       </div>
     </div>
   </div>

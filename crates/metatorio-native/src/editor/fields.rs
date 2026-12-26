@@ -1,0 +1,322 @@
+//! Local drafts survive redraws and failed validations. No view can hold
+//! a mutable reference into the document or apply a stale draft.
+use super::{ACCENT, WARN};
+use crate::project::{Content, Row, Scope};
+use egui::{ComboBox, RichText, TextEdit, Ui};
+use metatorio_core::{IdWithQuality, Mechanic};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{
+    AppMessage, EditGuard, MechanicAction, MechanicId, MiningMechanicAction, ModuleAction,
+    RecipeMechanicAction, TemperatureEdit,
+    prototype::{ModuleTarget, allowed_modules, effective_module_slots},
+};
+
+struct Temperature {
+    kind: TemperatureEdit,
+    original: String,
+    text: String,
+}
+
+impl Temperature {
+    fn new(kind: TemperatureEdit) -> Self {
+        use TemperatureEdit::*;
+        let original = match kind {
+            Input(n) | Output(n) | Fuel(n) => n.map(|n| n.to_string()),
+            Heat(n) => n.map(|n| n.to_string()),
+        }
+        .unwrap_or_default();
+        Self {
+            kind,
+            text: original.clone(),
+            original,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        use TemperatureEdit::*;
+        match self.kind {
+            Input(_) => "输入温度",
+            Output(_) => "输出温度",
+            Heat(_) => "热源温度",
+            Fuel(_) => "燃料温度",
+        }
+    }
+
+    fn parse(&self) -> Result<TemperatureEdit, &'static str> {
+        use TemperatureEdit::*;
+        let s = self.text.trim();
+        let integer = || {
+            (!s.is_empty())
+                .then(|| s.parse::<i32>())
+                .transpose()
+                .map_err(|_| "流体温度需要整数")
+        };
+        Ok(match self.kind {
+            Input(_) => Input(integer()?),
+            Output(_) => Output(integer()?),
+            Fuel(_) => Fuel(integer()?),
+            Heat(_) => Heat(if s.is_empty() {
+                None
+            } else {
+                Some(
+                    s.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("热源温度需要有限数值")?,
+                )
+            }),
+        })
+    }
+}
+
+struct Slots {
+    crafting: bool,
+    installed: Vec<IdWithQuality>,
+    capacity: usize,
+    index: usize,
+    choices: Vec<String>,
+    qualities: Vec<String>,
+    chosen: Option<IdWithQuality>,
+}
+
+impl Slots {
+    fn read(store: Option<&PrototypeStore>, m: &Mechanic) -> Option<Self> {
+        let store = store?;
+        let refs = m.references();
+        let machine = refs.machine?;
+        let installed = refs.modules?.modules.clone();
+        let capacity = effective_module_slots(store, &machine.id, &machine.quality);
+        if capacity == 0 && installed.is_empty() {
+            return None;
+        }
+        let target = match m {
+            Mechanic::Recipe(_) => ModuleTarget::Crafting,
+            Mechanic::Mining(_) => ModuleTarget::Drill,
+            _ => return None,
+        };
+        let choices = allowed_modules(
+            store,
+            target,
+            &machine.id,
+            refs.recipe.map(|r| r.id.as_str()),
+        );
+        Some(Self {
+            crafting: matches!(target, ModuleTarget::Crafting),
+            capacity,
+            index: 0,
+            choices,
+            qualities: store.quality_order().to_vec(),
+            chosen: installed.first().cloned(),
+            installed,
+        })
+    }
+
+    fn changed(&self) -> bool {
+        self.chosen.as_ref() != self.installed.get(self.index)
+    }
+
+    fn show(&mut self, ui: &mut Ui) -> Option<MechanicAction> {
+        ui.separator();
+        ui.strong(format!(
+            "插件   {} / {}",
+            self.installed.len(),
+            self.capacity
+        ));
+        ui.horizontal_wrapped(|ui| {
+            if self.changed() {
+                ui.disable();
+            }
+            // The next empty slot is editable. Adding it never implicitly
+            // fills another slot or erases a later module.
+            for i in 0..(self.installed.len() + usize::from(self.installed.len() < self.capacity)) {
+                if ui
+                    .selectable_label(self.index == i, (i + 1).to_string())
+                    .clicked()
+                    && self.index != i
+                {
+                    self.index = i;
+                    self.chosen = self.installed.get(i).cloned();
+                }
+            }
+        });
+        ComboBox::from_id_salt("module")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(self.chosen.as_ref().map_or("空槽", |m| m.id.as_str()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.chosen, None, "空槽");
+                for name in &self.choices {
+                    let quality = self
+                        .chosen
+                        .as_ref()
+                        .map_or("normal", |m| m.quality.as_str())
+                        .to_string();
+                    ui.selectable_value(
+                        &mut self.chosen,
+                        Some(IdWithQuality::new(name, quality)),
+                        name,
+                    );
+                }
+            });
+        if let Some(module) = &mut self.chosen {
+            ComboBox::from_id_salt("quality")
+                .width(ui.available_width())
+                .selected_text(&module.quality)
+                .show_ui(ui, |ui| {
+                    for q in &self.qualities {
+                        ui.selectable_value(&mut module.quality, q.clone(), q);
+                    }
+                });
+        }
+        let available = self.chosen.as_ref().is_none_or(|v| {
+            self.index < self.capacity
+                && self.choices.contains(&v.id)
+                && self.qualities.contains(&v.quality)
+        });
+        if !available {
+            ui.colored_label(WARN, "当前原型不支持此插件、槽位或品质。");
+        }
+        if ui
+            .add_enabled(self.changed() && available, egui::Button::new("应用插件"))
+            .clicked()
+        {
+            let edit = ModuleAction::SetModuleSlot {
+                slot: self.index,
+                module: self.chosen.clone(),
+            };
+            return Some(if self.crafting {
+                MechanicAction::Recipe(RecipeMechanicAction::Module(edit))
+            } else {
+                MechanicAction::Mining(MiningMechanicAction::Module(edit))
+            });
+        }
+        None
+    }
+}
+
+pub(super) struct Draft {
+    pub scope: Scope,
+    pub id: MechanicId,
+    pub base: EditGuard,
+    fields: Vec<Temperature>,
+    heat_min: Option<f64>,
+    slots: Option<Slots>,
+    title: String,
+    detail: String,
+}
+
+impl Draft {
+    pub fn current(&self, view: &crate::project::View, index: usize) -> bool {
+        self.scope
+            .rows(view)
+            .is_some_and(|rows| index < rows.len() && rows.row(index).id == self.id)
+            && view.current_row(&self.base, self.scope, self.id)
+    }
+
+    pub fn read(
+        scope: Scope,
+        row: Row<'_>,
+        base: EditGuard,
+        store: Option<&PrototypeStore>,
+    ) -> Self {
+        let mut fields = Vec::new();
+        let mut heat_min = None;
+        let mut slots = None;
+        if let Content::Local(m) = row.content {
+            // One editable row, only when selected or changed. Use exactly
+            // the same capability check as the reducer, including fuel mode.
+            let mut copy = m.clone();
+            let supported = copy.temperature_fields_mut(store);
+            if let Some(v) = supported.input {
+                fields.push(Temperature::new(TemperatureEdit::Input(*v)))
+            }
+            if let Some(v) = supported.output {
+                fields.push(Temperature::new(TemperatureEdit::Output(*v)))
+            }
+            if let Some(v) = supported.fuel {
+                fields.push(Temperature::new(TemperatureEdit::Fuel(*v)))
+            }
+            if let Some((v, min)) = supported.heat {
+                heat_min = Some(min);
+                fields.push(Temperature::new(TemperatureEdit::Heat(*v)));
+            }
+            slots = Slots::read(store, m);
+        }
+        Self {
+            scope,
+            id: row.id,
+            base,
+            fields,
+            slots,
+            heat_min,
+            title: row.title().to_owned(),
+            detail: row.detail(),
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.fields.iter().any(|f| f.original != f.text)
+            || self.slots.as_ref().is_some_and(Slots::changed)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<AppMessage> {
+        let mut action = None;
+        ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
+        ui.weak(&self.detail);
+        if self.fields.is_empty() && self.slots.is_none() {
+            ui.label("此行没有可用的温度或插件设置。");
+        }
+        if !self.fields.is_empty() {
+            ui.add_space(5.);
+            ui.weak("单位为 °C，留空恢复默认。");
+        }
+        let pending = self.fields.iter().position(|f| f.text != f.original);
+        let module_pending = self.slots.as_ref().is_some_and(Slots::changed);
+        for (i, field) in self.fields.iter_mut().enumerate() {
+            ui.add_enabled_ui(!module_pending && pending.is_none_or(|j| i == j), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(field.label());
+                    let input = ui.add(
+                        TextEdit::singleline(&mut field.text)
+                            .id_salt(i)
+                            .hint_text("默认")
+                            .desired_width(86.),
+                    );
+                    let active = field.text != field.original;
+                    // Disabling a field can also surrender focus. A key sent
+                    // to the modal or a newer row must not apply this draft.
+                    let enter = input.enabled()
+                        && input.lost_focus()
+                        && ui.memory(|m| m.allows_interaction(input.layer_id))
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let edit = field.parse();
+                    let clicked = ui
+                        .add_enabled(active && edit.is_ok(), egui::Button::new("应用"))
+                        .clicked();
+                    if active
+                        && (clicked || enter)
+                        && let Ok(value) = edit
+                    {
+                        action = Some(MechanicAction::SetTemperature(value));
+                    }
+                });
+                if let Err(e) = field.parse() {
+                    ui.colored_label(WARN, e);
+                }
+                if let TemperatureEdit::Heat(_) = field.kind
+                    && let Some(min) = self.heat_min
+                {
+                    ui.weak(format!("运行温度需高于 {min} °C。"));
+                }
+            });
+        }
+        if let Some(slots) = &mut self.slots {
+            ui.add_enabled_ui(pending.is_none(), |ui| {
+                if let Some(op) = slots.show(ui) {
+                    action = Some(op);
+                }
+            });
+        }
+        action.map(|a| self.scope.edit(self.id, a))
+    }
+}

@@ -1,10 +1,12 @@
-use metatorio_core::{Accessible, DualVar, Fuel, IdWithQuality, LocatedDualVar, Location};
+use metatorio_core::{
+    Accessible, BeaconConfig, DualVar, Fuel, IdWithQuality, LocatedDualVar, Location, ModuleConfig,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
-    AutoBeaconPlan, BeaconLayoutStrategy, FlowTarget, InfiniteTechLevel, MechanicKind, RecipeProductivity,
-    TargetExpression, TargetTerm, TimeScale,
+    AutoBeaconPlan, BeaconLayoutStrategy, FlowTarget, InfiniteTechLevel, MechanicKind,
+    RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
 };
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -26,6 +28,18 @@ pub enum AppMessage {
         factory: FactoryId,
         action: FactoryAction,
     },
+    /// 普通工厂和宇宙工厂共用的局部设置。未覆盖的属性跟随项目。
+    Settings {
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+        action: crate::SettingAction,
+    },
+    /// 只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。
+    DisableIncompatible {
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+        mechanics: Vec<MechanicId>,
+    },
     /// 宇宙工厂：与普通工厂并列，使用 LocatedMechanic / LocatedDualVar。
     Universe {
         project: ProjectId,
@@ -37,7 +51,30 @@ pub enum AppMessage {
     History(HistoryAction),
 }
 
+impl AppMessage {
+    /// The scope owner for acquiring a game context or an editor guard.
+    /// Application commands and history have separate lifetime checks.
+    pub fn project(&self) -> Option<ProjectId> {
+        match self {
+            Self::Application(_) | Self::History(_) => None,
+            Self::Project { project, .. }
+            | Self::Settings { project, .. }
+            | Self::DisableIncompatible { project, .. }
+            | Self::Factory { project, .. }
+            | Self::Universe { project, .. } => Some(*project),
+        }
+    }
+}
+
 pub type RuntimeMessage = AppMessage;
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalPrice<F> {
+    pub flow: F,
+    pub penalty: f64,
+}
 
 /// 撤销/重做动作（scope = "history"）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -211,7 +248,7 @@ pub enum ProjectAction {
     SetQualityLimit {
         quality: Option<String>,
     },
-    /// 项目级主品质（所有工厂/宇宙工厂共享）。
+    /// 主品质。项目默认值可以在单个工厂中单独覆盖。
     SetMajorQuality {
         quality: String,
     },
@@ -248,6 +285,9 @@ pub enum FactoryAction {
     /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
     SetBudgets {
         budgets: Vec<crate::analysis::Budget>,
+        /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Vec<crate::analysis::Budget>>,
         #[serde(skip)]
         #[cfg_attr(feature = "specta", specta(skip))]
         plan: Option<Vec<metatorio_core::Mechanic>>,
@@ -283,12 +323,19 @@ pub enum UniverseAction {
     /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
     SetBudgets {
         budgets: Vec<crate::analysis::Budget>,
+        /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Vec<crate::analysis::Budget>>,
         #[serde(skip)]
         #[cfg_attr(feature = "specta", specta(skip))]
         plan: Option<Vec<metatorio_core::LocatedMechanic>>,
     },
     Solve(SolveAction),
     Cleanup(CleanupAction),
+    /// 一次写入同一宇宙的外供价格。只更新指定资源，包含地点。
+    SetExternalPrices {
+        prices: Vec<ExternalPrice<LocatedDualVar>>,
+    },
     AddExternalInput {
         flow: LocatedDualVar,
         penalty: f64,
@@ -484,6 +531,11 @@ pub enum TargetExpressionAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExternalInputAction {
+    /// 显式设价。更新已有行或新增，整组只写一次历史。
+    SetPrices {
+        prices: Vec<ExternalPrice<DualVar>>,
+    },
+    /// 已有相同资源时保留原价格并返回 existing_external_input。
     Add {
         input: crate::document::ExternalInput,
     },
@@ -541,15 +593,29 @@ pub enum MechanicListAction {
     },
 }
 
-/// 对某一个机制的操作，按机制种类分支。
-///
-/// 每个变体只带该种类支持的操作（与 core 里对应的 `Mechanic` 结构字段集一致）：
-/// 配方机制不可能收到采矿操作，反之亦然——种类不匹配时 reducer 直接报错，
-/// 不动文档。
+/// 温度（℃）。传 null 恢复该字段的默认行为，不得省略要编辑的字段。
+/// 流体流的身份使用整数温度，热网供热温度保留小数。
+/// - Input 选择输入流体或等离子体温度，默认按原型决定。
+/// - Output 选择连续加热的输出流体温度，默认使用最高温度。
+/// - Fuel 选择指定流体燃料的温度，默认按流体原型决定。
+/// - Heat 限制热源的可用温度，默认按额定负荷运行。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TemperatureEdit {
+    Input(Option<i32>),
+    Output(Option<i32>),
+    Fuel(Option<i32>),
+    Heat(Option<f64>),
+}
+
+/// 对一个机制的操作。跨机制的编辑由目标能力分派；旧的按种类分派的
+/// 消息仍要求种类匹配，防止过期或错误的操作写入其他类型的机制。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum MechanicAction {
+    SetTemperature(TemperatureEdit),
     VirtualScience(ItemFuelMechanicAction),
     Recipe(RecipeMechanicAction),
     Mining(MiningMechanicAction),
@@ -709,11 +775,66 @@ pub enum FluidHeatMechanicAction {
     SetTemperature { temperature: Option<i32> },
 }
 
-/// 插件配置操作：用「槽位 + 稳定列表下标」表达，而不是旧 ModuleConfigEditor 的鼠标按钮。
+/// 整组替换必须明确给出两列及每座塔的所有字段。存档里的默认值仅适用于迁移，
+/// 不能让命令中漏写或拼错的字段清空已有配置。
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleConfigInput {
+    pub modules: Vec<IdWithQuality>,
+    pub beacons: Vec<BeaconConfigInput>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BeaconConfigInput {
+    pub modules: Vec<(IdWithQuality, usize)>,
+    pub beacon: IdWithQuality,
+    pub count: usize,
+    pub share: f64,
+}
+
+impl From<ModuleConfig> for ModuleConfigInput {
+    fn from(config: ModuleConfig) -> Self {
+        let ModuleConfig { modules, beacons } = config;
+        let beacons = beacons
+            .into_iter()
+            .map(|b| BeaconConfigInput {
+                modules: b.modules,
+                beacon: b.beacon,
+                count: b.count,
+                share: b.share,
+            })
+            .collect();
+        Self { modules, beacons }
+    }
+}
+
+impl From<ModuleConfigInput> for ModuleConfig {
+    fn from(input: ModuleConfigInput) -> Self {
+        let ModuleConfigInput { modules, beacons } = input;
+        let beacons = beacons
+            .into_iter()
+            .map(|b| BeaconConfig {
+                modules: b.modules,
+                beacon: b.beacon,
+                count: b.count,
+                share: b.share,
+            })
+            .collect();
+        Self { modules, beacons }
+    }
+}
+
+/// ReplaceConfig 以一次编辑替换整套插件和插件塔，其余操作按槽位或列表下标编辑。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModuleAction {
+    ReplaceConfig {
+        config: ModuleConfigInput,
+    },
     SetModuleSlot {
         slot: usize,
         module: Option<IdWithQuality>,
@@ -885,8 +1006,8 @@ pub enum SolveAction {
     AutoPlan,
 }
 
-/// reducer 应用完一条 AppMessage 后请求执行的副作用。把它们显式列出来，
-/// Tauri 适配层才能保持又薄又可测。
+/// 编辑回执。检查类命令记录本次编辑请求的检查，有原型时在同一事务内完成。
+/// 宿主只执行落盘、求解等后续副作用，不能拿着旧检查命令再编辑当前文档。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -915,18 +1036,18 @@ pub enum RuntimeCommand {
         project: ProjectId,
         factory: FactoryId,
     },
-    /// 机制主字段（配方/资源）变化后，由外层校验机器兼容性并回退。
+    /// 提交前检查机器兼容性，必要时按偏好回退。
     EnsureMachineCompat {
         project: ProjectId,
         factory: FactoryId,
         mechanic: MechanicId,
     },
-    /// 文档变更后，由外层校验项目品质上限是否低于文档中出现的品质
+    /// 提交前校验项目品质上限是否低于文档中出现的品质
     /// （目标/外部输入/机制），低于则自动提升。
     EnsureQualityLimit {
         project: ProjectId,
     },
-    /// 机器变化后，由外层按机器槽位上限钳制插件数量。
+    /// 提交前按实际机器槽位上限钳制插件数量。
     ClampModules {
         project: ProjectId,
         factory: FactoryId,

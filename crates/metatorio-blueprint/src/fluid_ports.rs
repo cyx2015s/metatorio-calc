@@ -4,13 +4,16 @@
 //! or modded crafting machine (`assembling-machine`, `chemical-plant`, `oil-refinery`,
 //! `foundry`, `electromagnetic-plant`, `cryogenic-plant`, `biochamber`, etc.).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
+use metatorio_data::profile::{ProfileId, read_projection};
 use serde::{Deserialize, Serialize};
 
 use crate::schema::Direction;
 
 mod assignment;
+mod energy;
 mod reclamation;
 pub use reclamation::ReclamationWork;
 mod sorting;
@@ -184,6 +187,12 @@ fn construction_sites_ignore_helpers_and_relay_only_chargers() {
     assert_eq!(bases[0].connection_distance, 9.);
 }
 
+#[derive(Debug)]
+struct PortProfile {
+    id: ProfileId,
+    replacements: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FluidPortRegistry {
     // Some control-stage mods disable a machine even when its ordinary
@@ -196,6 +205,9 @@ pub struct FluidPortRegistry {
     // A modded fluid box may have more than one physical connection. Recipe
     // indices count boxes (per direction), not those individual connections.
     port_boxes: HashMap<String, Vec<usize>>,
+    // Energy boxes are physically connected, but never take a recipe's
+    // fluidbox_index or participate in automatic ingredient assignment.
+    energy: HashMap<String, energy::Interface>,
     inserters: Option<std::collections::BTreeMap<String, InserterSpec>>,
     underground_pipe_span: Option<i32>,
     pub(crate) underground_pipe_volume: f64,
@@ -204,6 +216,9 @@ pub struct FluidPortRegistry {
     pub(crate) pump_wire_reach: Option<f64>,
     /// Usable circuit range and fluid volume of an ordinary pipe.
     pub(crate) pipe_sensor: Option<(f64, f64)>,
+    // An imported blueprint can be checked without a typed PrototypeStore.
+    // Keep invalid projections distinct from ordinary, unprojected dumps.
+    profile: Option<Result<Arc<PortProfile>, String>>,
     recipe_stats: HashMap<String, RecipeOutputStats>,
     variable_results: HashMap<String, HashMap<String, RecipeOutputStats>>,
     item_stacks: HashMap<String, u32>,
@@ -285,6 +300,7 @@ impl FluidPortRegistry {
         let mut crafting = HashMap::new();
         let mut ports = HashMap::new();
         let mut port_boxes = HashMap::new();
+        let mut energy = HashMap::new();
         let categories = ["assembling-machine", "furnace", "boiler", "generator"];
         for cat in categories {
             let Some(table) = dump.get(cat).and_then(|v| v.as_object()) else {
@@ -294,9 +310,9 @@ impl FluidPortRegistry {
                 if matches!(cat, "assembling-machine" | "furnace") {
                     crafting.insert(name.clone(), CraftingEntity::from_raw(proto, cat));
                 }
-                let Some(fbs) = proto.get("fluid_boxes").and_then(|v| v.as_array()) else {
-                    continue;
-                };
+                let fbs = proto["fluid_boxes"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
                 let mut list = Vec::new();
                 let mut boxes = Vec::new();
                 for (box_idx, fb) in fbs.iter().enumerate() {
@@ -345,6 +361,16 @@ impl FluidPortRegistry {
                             });
                         }
                     }
+                }
+                if matches!(cat, "assembling-machine" | "furnace")
+                    && let Some(interface) = energy::Interface::parse(
+                        &proto["energy_source"],
+                        fbs.len(),
+                        &mut list,
+                        &mut boxes,
+                    )
+                {
+                    energy.insert(name.clone(), interface);
                 }
                 if !list.is_empty() {
                     port_boxes.insert(name.clone(), boxes);
@@ -642,6 +668,15 @@ impl FluidPortRegistry {
             crafting,
             ports,
             port_boxes,
+            energy,
+            profile: match read_projection(dump) {
+                Ok(None) => None,
+                Ok(Some(p)) => Some(Ok(Arc::new(PortProfile {
+                    id: p.id,
+                    replacements: p.replacements,
+                }))),
+                Err(err) => Some(Err(err)),
+            },
             recipe_stats,
             variable_results,
             item_stacks,
@@ -653,6 +688,34 @@ impl FluidPortRegistry {
             recipe_fluid_in_indices,
             recipe_fluid_out_indices,
         }
+    }
+
+    pub(crate) fn check_profile(
+        &self,
+        store: Option<&metatorio_data::store::PrototypeStore>,
+    ) -> Result<Option<ProfileId>, String> {
+        let id = match &self.profile {
+            Some(Ok(profile)) => Some(profile.id),
+            Some(Err(message)) => return Err(message.clone()),
+            _ => None,
+        };
+        if store.is_some_and(|s| s.profile_id() != id) {
+            return Err("蓝图设备数据与生产原型的规则档不同，请从同一份游戏数据重新加载。".into());
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn recipe_replacement<'a>(
+        &'a self,
+        store: Option<&'a metatorio_data::store::PrototypeStore>,
+        old: &str,
+    ) -> Option<&'a str> {
+        store.and_then(|s| s.recipe_replacement(old)).or_else(|| {
+            let Some(Ok(profile)) = &self.profile else {
+                return None;
+            };
+            profile.replacements.get(old).map(String::as_str)
+        })
     }
 
     pub(crate) fn crafting_entity(&self, name: &str) -> Option<CraftingEntity> {

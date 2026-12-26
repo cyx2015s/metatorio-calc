@@ -37,7 +37,15 @@ impl Host for TestHost {
 }
 fn host() -> Arc<TestHost> {
     let host = Arc::new(TestHost::default());
-    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"solver":"microlp","all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap();
+    // Exercise the original microlp scenario whenever that backend is built.
+    // These tests also run in a HiGHS-only host, with the same model and checks.
+    use metatorio_solver::LpSolver;
+    let solver = if LpSolver::Microlp.is_available() {
+        LpSolver::Microlp
+    } else {
+        LpSolver::default()
+    };
+    let doc:AppDocument=serde_json::from_value(json!({"projects":[{"id":1,"settings":{"solver":solver,"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap();
     let mut runtime = Runtime::from_document(doc);
     runtime.install_context("test".into(),metatorio_data::store::PrototypeStore::load(&json!({
  "item":{"ore":{"stack_size":100},"plate":{"stack_size":100}},"module":{"speed":{"stack_size":50,"category":"speed","tier":1,"effect":{"speed":0.2}}},
@@ -187,7 +195,13 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
         } else {
             project.factories[0].target_expressions.push(serde_json::from_value(json!({"id":98,"constant":1,"terms":[{"id":99,"flow":{"Item":{"id":"plate","quality":"rare"}},"coefficient":1}]})).unwrap());
         }
-        app::ensure_quality_limit(&concrete.state, &mut runtime, ProjectId(1)).unwrap();
+        // The quality check runs in the edit itself, without host commands.
+        runtime
+            .dispatch(metatorio_runtime::AppMessage::Project {
+                project: ProjectId(1),
+                action: metatorio_runtime::ProjectAction::SetQualityLimit { quality: None },
+            })
+            .unwrap();
         assert_eq!(
             runtime.state.document.projects[0]
                 .settings

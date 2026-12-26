@@ -21,6 +21,7 @@ pub(crate) mod feedback;
 mod header;
 mod inset;
 mod manifold;
+mod operating_point;
 mod pack;
 mod pipes;
 mod placements;
@@ -85,6 +86,8 @@ struct Assembly {
 impl Assembly {
     fn new(name: &str, demand: &Demand) -> Self {
         let plan = FactoryPlan {
+            profile_id: demand.profile_id,
+            unverified_production: vec![],
             name: name.to_owned(),
             branches: vec![],
             transfer_inventories: Default::default(),
@@ -397,6 +400,7 @@ pub fn build_with_budget(
     options: &LayoutOptions,
     placement_trials: usize,
 ) -> Result<GeneratedBlueprint, String> {
+    crate::extract::check_profile_recipes(factory, store, ports).map_err(|e| e.to_string())?;
     options.check_qualities(store)?;
     if let Some(r) = &options.roboport
         && !ports.roboports.contains(r)
@@ -405,6 +409,11 @@ pub fn build_with_budget(
     }
     let registry = ports.at_inserter_speed(options.inserter_multiplier());
     let ports = registry.as_ref();
+    let loads = metatorio_runtime::analysis::SolvedLoads::new(
+        factory,
+        status,
+        metatorio_core::Context::new(store, game),
+    );
     let assembly = demand::extract(factory, status, store, ports, game);
     let cross = chain::accepts(factory, status, store);
     let demand = match &assembly {
@@ -476,6 +485,9 @@ pub fn build_with_budget(
         speed,
     };
     let mut best: Option<(Candidate, crate::VerificationReport)> = None;
+    // A material-equivalent layout with unproved budgets must not prune a
+    // slightly larger one that preserves the solved operating point.
+    let mut partial: Option<(Candidate, crate::VerificationReport)> = None;
     let mut reason = String::from("未找到可行的紧凑布局");
     let spec = clean.effective_belt_spec();
 
@@ -606,8 +618,18 @@ pub fn build_with_budget(
             });
             let v = verify_generated(&c.blueprint, staging, &c.plan, &c.layout, store, ports);
 
-            if !v.passed {
+            if !v.routing_passed() {
                 reason = format!("紧凑布局未通过校验 {v:?}");
+                return;
+            }
+            if operating_point::check(&loads, &c).is_err() {
+                if !outside
+                    && partial.as_ref().is_none_or(|(old, _)| {
+                        c.layout.compact_score() < old.layout.compact_score()
+                    })
+                {
+                    partial = Some((c, v));
+                }
                 return;
             }
             if !outside {
@@ -806,6 +828,7 @@ pub fn build_with_budget(
             break;
         }
     }
+    let best = best.or(partial);
     if best.is_none()
         && let Some((_, _, _, w, h, extra)) = closest
     {
@@ -843,7 +866,7 @@ pub fn build_with_budget(
         crate::layout::quota::intakes::attach(&c.blueprint, &c.layout, &c.plan, &installed, ports)
     {
         let verified = verify_generated(&blueprint, &installed, &c.plan, &layout, store, ports);
-        if verified.passed {
+        if verified.routing_passed() {
             c.blueprint = blueprint;
             c.layout = layout;
             v = verified;
@@ -851,6 +874,16 @@ pub fn build_with_budget(
     }
     c.layout.routed_candidates = routed;
     c.layout.rejected_by_limits = excluded;
+    c.plan.record_heating(game, store, Some(&c.blueprint));
+    if let Err(reason) = operating_point::check(&loads, &c) {
+        c.plan
+            .unverified_production
+            .push(if c.layout.beacon_adjustments.is_empty() {
+                reason
+            } else {
+                format!("信标覆盖已调整，{reason}。请核对负载或固定原覆盖。")
+            });
+    }
     export(c, v, store, ports, options)
 }
 
@@ -914,9 +947,18 @@ fn export(
             options,
         );
         verification = verify_generated(&blueprint, options, &plan, &layout, store, ports);
-        if !verification.passed {
+        if !verification.routing_passed() {
             return Err(format!("紧凑布局接驳校验失败 {verification:?}"));
         }
+    }
+    verification.include_plan(&plan);
+    if !verification.unverified.is_empty() {
+        verification.passed = false;
+        let notes = verification.unverified.join("\n");
+        blueprint.description = Some(match blueprint.description.take() {
+            Some(text) if !text.is_empty() => format!("{text}\n{notes}"),
+            _ => notes,
+        });
     }
     let blueprint_string = encode_blueprint_string(&blueprint).map_err(|e| e.to_string())?;
     Ok(GeneratedBlueprint {
@@ -1044,6 +1086,7 @@ mod tests {
         ];
         let outputs = vec![("automation-science-pack".into(), 2.5)];
         let demand = Demand {
+            profile_id: None,
             inferred_fuels: vec![],
             surplus: vec![],
             fluids: vec![],

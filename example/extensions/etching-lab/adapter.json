@@ -1,0 +1,28 @@
+{
+  "api": 1,
+  "id": "etching-lab",
+  "label": "退蚀液闭环",
+  "description": "蚀刻废液必须再生或中和，按氯排放限额与干式加工共同优化。",
+  "script": "etch.lua",
+  "example": {"label":"订单 12 片/秒","file":"order.json"},
+  "parameters": [
+    {"path":"/boards","label":"板材订单","kind":"number","unit":"片/s"},
+    {"path":"/chloride","label":"氯排放限额","kind":"number","unit":"g/s"},
+    {"path":"/Fe~1Cl/throughput","label":"再生塔容量","kind":"number","unit":"mol/s"},
+    {"path":"/route","label":"可用路线","kind":"choice","options":[
+      {"value":"hybrid","label":"自动组合"},
+      {"value":"etch","label":"只允许湿式蚀刻"},
+      {"value":"dry","label":"只允许干式加工"}
+    ]},
+    {"path":"/Fe~1Cl/supply","label":"补液","kind":"choice","options":[
+      {"value":"tank","label":"允许购买"},
+      {"value":"sealed","label":"禁止购买"}
+    ]},
+    {"path":"/Fe~1Cl/offers","per_key":true,"label":"补液报价","kind":"number","unit":"credit/mol"},
+    {"path":"/Fe~1Cl/assay","label":"再生率","kind":"choice","options":[
+      {"value":"measured","label":"实测 75%"},
+      {"value":"ideal","label":"假设无损"},
+      {"value":"batch","label":"分批启停"}
+    ]}
+  ]
+}

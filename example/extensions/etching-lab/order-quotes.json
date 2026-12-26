@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "boards": 12,
+  "chloride": 13,
+  "route": "hybrid",
+  "Fe/Cl": {
+    "throughput": 4,
+    "supply": "tank",
+    "assay": "measured",
+    "offers": {
+      "a/b~c": 0.5,
+      "a~1b~0c": 3
+    }
+  }
+}

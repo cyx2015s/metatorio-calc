@@ -13,11 +13,18 @@ struct Rule {
     seconds: f64,
 }
 
-#[derive(Default, Debug, Clone)]
-pub(super) struct Catalog {
+#[derive(Debug, Clone)]
+struct Furnace {
     /// None is an ambiguous or unsupported input. A second matching
     /// recipe must not silently replace the first one.
-    machines: BTreeMap<String, BTreeMap<String, Option<Rule>>>,
+    rules: BTreeMap<String, Option<Rule>>,
+    productivity_floor: f64,
+    forced_quality: bool,
+}
+
+#[derive(Default, Debug, Clone)]
+pub(super) struct Catalog {
+    machines: BTreeMap<String, Furnace>,
 }
 
 fn names<'a>(v: &'a Value, one: &'a Value) -> impl Iterator<Item = &'a str> {
@@ -118,15 +125,30 @@ impl Catalog {
                     .or_insert(rule);
             }
             if !rules.is_empty() {
-                catalog.machines.insert(name.clone(), rules);
+                let floor = |field: &str| {
+                    furnace["effect_receiver"][field]["low"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        .max(0.)
+                };
+                catalog.machines.insert(
+                    name.clone(),
+                    Furnace {
+                        rules,
+                        productivity_floor: floor("productivity_limits"),
+                        forced_quality: floor("quality_limits") > 0.,
+                    },
+                );
             }
         }
         catalog
     }
 
     pub(super) fn restrict(&mut self, allowed: impl Fn(&str) -> bool) {
-        for rules in self.machines.values_mut() {
-            rules.retain(|_, r| r.as_ref().is_some_and(|r| allowed(&r.recipe)));
+        for furnace in self.machines.values_mut() {
+            furnace
+                .rules
+                .retain(|_, r| r.as_ref().is_some_and(|r| allowed(&r.recipe)));
         }
     }
 }
@@ -222,6 +244,7 @@ impl FluidPortRegistry {
             .reclamation
             .machines
             .get(machine)?
+            .rules
             .get(name)?
             .as_ref()?;
         Some(&rule.recipe)
@@ -258,7 +281,12 @@ impl FluidPortRegistry {
         {
             return None;
         }
-        let rules = self.reclamation.machines.get(&b.machine)?;
+        let furnace = self.reclamation.machines.get(&b.machine)?;
+        // This standby proof is for normal quality only. Keep automatic
+        // recipe lookup available even if the loop cannot be certified.
+        if furnace.forced_quality {
+            return None;
+        }
         let slots = self.buffer_slots(self.buffer(16)?)?;
         let mut keys = vec![key];
         let mut indices = BTreeMap::from([(key, 0)]);
@@ -269,8 +297,11 @@ impl FluidPortRegistry {
             if self.spoil_ticks(item).is_some() || keys.len() > slots / 2 {
                 return None;
             }
-            let r = rules.get(item)?.as_ref()?;
-            let productivity = bonus(&r.recipe);
+            let r = furnace.rules.get(item)?.as_ref()?;
+            // Load excludes positive module and base productivity. A positive
+            // receiver minimum still applies before research. Ignoring recipe
+            // caps remains conservative for this upper bound on returns.
+            let productivity = furnace.productivity_floor + bonus(&r.recipe);
             if !productivity.is_finite() {
                 return None;
             }
@@ -350,6 +381,26 @@ mod tests {
         let mut p = p;
         std::sync::Arc::make_mut(&mut p.reclamation).restrict(|r| r != "fines");
         assert!(!p.can_reclaim(&b, "part", |_| 0.));
+    }
+
+    #[test]
+    fn receiver_floors_can_close_a_return_loop_or_change_its_quality() {
+        let (mut d, b) = fixture();
+        d["recipe"]["fines"]["results"][0]["probability"] = json!(0.8);
+        let with_floor = |mut d: Value, field: &str, low: f64| {
+            d["furnace"]["mill"]["effect_receiver"][field] = json!({"low": low});
+            FluidPortRegistry::from_raw_dump(&d)
+        };
+        let critical = with_floor(d.clone(), "productivity_limits", 0.25);
+        // 0.8 * (1 + 0.25) = 1 even before research.
+        assert!(!critical.can_reclaim(&b, "dust", |_| 0.));
+        let safe = with_floor(d.clone(), "productivity_limits", 0.125);
+        let load = safe.reclamation_work(&b, "dust", |_| 0.).unwrap();
+        assert!((load.crafts.iter().sum::<f64>() - 10.).abs() < 1e-10);
+        assert!(!safe.can_reclaim(&b, "dust", |_| 0.125));
+        let upgrades = with_floor(d, "quality_limits", 0.1);
+        assert!(!upgrades.can_reclaim(&b, "dust", |_| 0.));
+        assert_eq!(upgrades.automatic_recipe("mill", "dust"), Some("fines"));
     }
 
     #[test]

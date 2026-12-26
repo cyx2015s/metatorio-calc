@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
   import type { ProjectDocument, ProjectAction, OrbitalTransportCosts } from "$lib/runtime/types";
   import Selector from "./Selector.svelte";
   import RichText from "./RichText.svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
   import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
+  import { underflowed } from "./input";
+  import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
 
   let { project }: { project: ProjectDocument } = $props();
   let pending = $state(false);
   let error = $state("");
-  let picking = $state(false);
+  let picking = $state.raw<EditGuard | null>(null);
   let transportCosts = $derived({ ...DEFAULT_ORBITAL_TRANSPORT_COSTS, ...project.settings.orbital_transport_costs });
   const costs: { key: keyof OrbitalTransportCosts; label: string; unit: string }[] = [
     { key: "rocket_export_per_kg", label: "火箭出口成本", unit: "每 kg 物品" },
@@ -18,13 +20,12 @@
     { key: "item_flow_penalty_per_sec", label: "单机物品流速惩罚", unit: "每 物品/秒（输入+输出之和）" },
   ];
 
-  async function save(action: ProjectAction) {
+  async function save(action: ProjectAction, expected = runtime.captureEdit(project.id)) {
     if (pending) return;
-    const id = project.id;
     pending = true;
     error = "";
     try {
-      await runtime.send({ scope: "project", action: { project: id, action } });
+      return await runtime.setSetting(action, expected);
     } catch (cause) {
       error = diagnosticFrom(cause).message;
     } finally {
@@ -32,28 +33,33 @@
     }
   }
 
-  function number(event: Event, previous: number | null, maximum = Infinity): number | null {
-    const input = event.currentTarget as HTMLInputElement;
-    const raw = input.value.trim();
-    const value = Number(raw);
-    if (!raw || !Number.isFinite(value) || value < 0 || value > maximum || (maximum === 255 && !Number.isInteger(value))) {
+  async function changeNumber(input: HTMLInputElement, read: () => number | null, action: (n: number) => ProjectAction) {
+    if (!input.isConnected) return;
+    const maximum = input.max ? Number(input.max) : Infinity;
+    const value = input.valueAsNumber;
+    if (!Number.isFinite(value) || underflowed(input) || value < 0 || value > maximum || (maximum === 255 && !Number.isInteger(value))) {
       error = maximum === 255 ? "邻接数量必须是 0–255 的整数。" : "成本必须是有限的非负数。";
-      input.value = previous === null ? "" : String(previous);
-      return null;
+      input.value = String(read() ?? "");
+      return;
     }
-    return value;
+    const raw = input.value;
+    const expected = editGuard(input, project.id);
+    const receipt = await save(action(value), expected);
+    if (!sameEdit(input, expected, raw)) return;
+    if (receipt) continueEdit(input, expected, raw, receipt);
+    input.value = String(read() ?? "");
   }
 
-  function setNeighbours(name: string, value: number | null) {
-    const estimates = { ...project.settings.reactor_neighbours };
+  function neighbours(name: string, value: number | null): ProjectAction {
+    const current = project.settings.reactor_neighbours;
+    const estimates = value === null ? { ...current } : { ...current, [name]: value };
     if (value === null) delete estimates[name];
-    else estimates[name] = value;
-    return save({ "set-reactor-neighbours": { estimates } });
+    return { "set-reactor-neighbours": { estimates } };
   }
 </script>
 
 <section class="panel" aria-label="项目估算设置">
-  <div class="section-head"><span>反应堆与轨道运输</span><span class="count">项目级估算</span></div>
+  <div class="section-head"><span>反应堆与轨道运输</span><span class="count">{runtime.settingsOwner.target ? "本厂估算" : "项目默认"}</span></div>
   <fieldset disabled={pending}>
     <legend>反应堆邻接数量</legend>
     <p class="muted">按原型设置，裂变与聚变共用；未覆盖时为 3。单个机制显式指定的邻接数量优先。</p>
@@ -62,21 +68,17 @@
         <span><RichText text={runtime.richName("entity", name)} /></span>
         <input type="number" min="0" max="255" step="1" value={value}
           aria-label={`邻接数量：${name}`}
-          onchange={async (event) => {
-            const input = event.currentTarget;
-            const next = number(event, value, 255);
-            if (next !== null) {
-              await setNeighbours(name, next);
-              input.value = String(project.settings.reactor_neighbours[name] ?? 3);
-            }
-          }} />
+          onfocus={event => beginEdit(event.currentTarget, project.id)}
+          onchange={event => changeNumber(event.currentTarget, () => project.settings.reactor_neighbours[name] ?? 3,
+            next => neighbours(name, next))} />
         <button class="icon-btn danger" aria-label={`恢复默认邻接数量：${name}`}
-          title="移除覆盖，恢复默认值 3" onclick={() => setNeighbours(name, null)}>×</button>
+          title="移除覆盖，恢复默认值 3" onclick={() => save(neighbours(name, null))}>×</button>
       </div>
     {:else}
       <p class="muted">所有反应堆使用默认估算。</p>
     {/each}
-    <button class="btn block" disabled={!runtime.activeContext} onclick={() => (picking = true)}>添加反应堆估算…</button>
+    <button class="btn block" disabled={!runtime.contexts.some(c => c.id === runtime.effectiveContextId)}
+      onclick={() => (picking = runtime.captureEdit(project.id))}>添加反应堆估算…</button>
     {#if Object.keys(project.settings.reactor_neighbours ?? {}).length}
       <button class="btn block" onclick={() => save({ "set-reactor-neighbours": { estimates: {} } })}>恢复全部默认邻接数量</button>
     {/if}
@@ -87,15 +89,10 @@
     {#each costs as { key, label, unit } (key)}
       <label class="field">
         <span>{label}</span>
-        <input type="number" min="0" step="any" value={transportCosts[key]}
-          aria-label={label} onchange={async (event) => {
-            const input = event.currentTarget;
-            const next = number(event, transportCosts[key]);
-            if (next !== null) {
-              await save({ "set-orbital-transport-costs": { costs: { ...transportCosts, [key]: next } } });
-              input.value = String(transportCosts[key] ?? "");
-            }
-          }} />
+        <input type="number" min="0" step="any" value={transportCosts[key]} aria-label={label}
+          onfocus={event => beginEdit(event.currentTarget, project.id)}
+          onchange={event => changeNumber(event.currentTarget, () => transportCosts[key],
+            next => ({ "set-orbital-transport-costs": { costs: { ...transportCosts, [key]: next } } }))} />
         <span class="muted">{unit}</span>
       </label>
     {/each}
@@ -105,12 +102,12 @@
 </section>
 
 {#if picking}
-  <Selector kind="reactor" title="选择反应堆" respectAccessibility={false}
+  {@const expected = picking}
+  <Selector kind="reactor" title="选择反应堆" respectAccessibility={false} projectDefaults={runtime.settingsOwner.target == null}
     kindOptions={[{ kind: "reactor", label: "裂变反应堆" }, { kind: "fusion-reactor", label: "聚变反应堆" }]}
     onSelect={(name) => {
-      picking = false;
-      if (!(name in (project.settings.reactor_neighbours ?? {}))) void setNeighbours(name, 3);
-    }} onClose={() => (picking = false)} />
+      if (!Object.hasOwn(project.settings.reactor_neighbours ?? {}, name)) void save(neighbours(name, 3), expected);
+    }} onClose={() => (picking = null)} />
 {/if}
 
 <style>

@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+mod edit_generation;
 mod import_location_tests;
+mod inspection_tests;
+mod plan_publication;
 mod project_regressions;
 
 const BASE: &str = "data-raw-dump.json";
@@ -428,6 +431,207 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
 }
 
 #[tokio::test]
+async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
+    use metatorio_runtime::{AppDocument, HistoryAction, RuntimeState};
+
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let state = mcp.host.state();
+    let detail = prototype_detail(
+        state,
+        "asset".into(),
+        "boiler".into(),
+        "heat-exchanger".into(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(detail.heat_working_temperature, Some(500.));
+    assert_eq!(
+        detail.boiler_mode.as_deref(),
+        Some("output-to-separate-pipe")
+    );
+    let doc: AppDocument = serde_json::from_value(json!({
+        "projects": [{"id": 1, "context_id": "asset", "settings":{"all_accessible": true},
+            "factories": [{"id": 2, "mechanics": [{"id": 3, "mechanic":{
+                "type":"boiler", "boiler":{"id":"heat-exchanger","quality":"normal"}, "fluid":"water"
+            }}]}]
+        }]
+    })).unwrap();
+    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exchanger.metatorio");
+    state
+        .project_paths
+        .lock()
+        .unwrap()
+        .insert(ProjectId(1), path.to_string_lossy().into());
+    let read = || serde_json::from_slice::<AppDocument>(&std::fs::read(&path).unwrap()).unwrap();
+    let args = |value| {
+        Parameters(
+            serde_json::from_value(json!({
+                "request_id":"temperature-attempt",
+                "message":{"scope":"factory", "action":{"project":1,"factory":2,"action":{
+                    "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":value}}}
+                }}}
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(mcp.dispatch(args(500.)).await.is_err());
+    assert!(!path.exists());
+    let base = state.runtime.lock().unwrap().input_version();
+    let saved = payload(mcp.dispatch(args(500.01)).await.unwrap());
+    assert_eq!(saved["changed"], true);
+    let edited = read();
+    let projected = serde_json::to_value(&edited.projects[0].factories[0].mechanics[0]).unwrap();
+    assert_eq!(projected["mechanic"]["heat_temperature"], 500.01);
+    let delta = crate::app::sync_document(&mcp.host, Some(0)).await.unwrap();
+    // An in-process editor was drafting another temperature at revision 0
+    // while the MCP client committed. It must not overwrite the newer value.
+    let stale = crate::app::dispatch_at(
+        &mcp.host,
+        Some(base),
+        serde_json::from_value(json!({
+            "scope":"factory","action":{"project":1,"factory":2,"action":{
+                "mechanic":{"mechanic":3,"action":{"set-temperature":{"heat":515.0}}}
+            }}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale.code, "stale-document");
+    assert_eq!(read(), edited);
+    assert_eq!(state.runtime.lock().unwrap().state.revision, delta.revision);
+    assert_eq!(
+        serde_json::to_value(&delta.update).unwrap(),
+        json!({
+            "kind":"factory-row", "project":1, "factory":2, "base":0, "index":0, "entry":projected
+        })
+    );
+    let undo = crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
+        .await
+        .unwrap();
+    assert_eq!(
+        undo.history.focus.unwrap().factory,
+        Some(metatorio_runtime::FactoryId(2))
+    );
+    let restored = crate::app::sync_document(&mcp.host, Some(delta.revision))
+        .await
+        .unwrap();
+    assert_eq!(restored.revision, undo.revision);
+    assert!(restored.history.can_redo);
+    assert_eq!(
+        serde_json::to_value(&restored.update).unwrap()["entry"],
+        serde_json::to_value(&doc.projects[0].factories[0].mechanics[0]).unwrap()
+    );
+    assert_eq!(read(), doc);
+    let replay = payload(mcp.dispatch(args(500.01)).await.unwrap());
+    assert_eq!(replay["idempotent_replay"], true);
+    assert_eq!(state.runtime.lock().unwrap().state.document, doc);
+    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
+        .await
+        .unwrap();
+    assert_eq!(read(), edited);
+}
+
+#[tokio::test]
+async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
+    use metatorio_runtime::{AppDocument, HistoryAction, RuntimeState, analysis::LinearIndicator};
+
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let state = mcp.host.state();
+    let area = LinearIndicator::parse(include_str!(
+        "../../../../example/extensions/furnace-area.json"
+    ))
+    .unwrap();
+    let metric = json!({"linear": area});
+    let doc: AppDocument = serde_json::from_value(json!({
+        "projects": [{"id":1,"context_id":"asset","settings":{"all_accessible":true},
+            "factories": [{"id":2, "settings":{"planet":"nauvis"}, "strict_source":true,
+                "mechanics":[{"id":3, "enabled":true, "mechanic":{
+                    "type":"recipe","machine":{"id":"electric-furnace","quality":"normal"},
+                    "recipe":{"id":"iron-plate","quality":"normal"}
+                }}],
+                "targets":[{"id":4,"flow":{"Item":{"id":"iron-plate","quality":"normal"}},"amount":10.}],
+                "external_inputs":[
+                    {"id":5,"flow":{"Item":{"id":"iron-ore","quality":"normal"}},"penalty":1.},
+                    {"id":6,"flow":"Electricity","penalty":1e-6}
+                ]
+            }]
+        }]
+    })).unwrap();
+    state.runtime.lock().unwrap().state = RuntimeState::new(doc.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("furnaces.metatorio");
+    state
+        .project_paths
+        .lock()
+        .unwrap()
+        .insert(ProjectId(1), path.to_string_lossy().into());
+    let analyze = |id, budgets: Value| {
+        Parameters(serde_json::from_value(json!({
+        "run_id":id,"point":0,"request":{"project":1,"scope":{"factory":2},"candidates":false,
+            "query":{"frontier":{"x":metric,"y":"cost","budget":12,"tolerance":1e-6,"budgets":budgets}}}
+    })).unwrap())
+    };
+    // 10 plates/s * 3.2 s per craft / speed 2 * 9 tiles per furnace = 144.
+    assert!(
+        mcp.analyze_factory(analyze("short", json!([{"metric":metric,"max":143.}])))
+            .await
+            .is_err()
+    );
+    let result = payload(
+        mcp.analyze_factory(analyze("layout", json!([])))
+            .await
+            .unwrap(),
+    );
+    let point = &result["report"]["result"]["frontier"]["points"][0];
+    assert!(
+        (point["x"].as_f64().unwrap() - 144.).abs() < 1e-6,
+        "{result}"
+    );
+    assert!((point["mechanics"][0]["amount"].as_f64().unwrap() - 16.).abs() < 1e-6);
+    assert_eq!(point["inspections"][0]["id"], "factory:equipment");
+    assert!(
+        (point["inspections"][0]["facts"][0]["value"]
+            .as_f64()
+            .unwrap()
+            - 16.)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(point["inspections"].as_array().unwrap().len(), 1);
+    assert!(!path.exists());
+    assert_eq!(state.runtime.lock().unwrap().state.document, doc);
+    let choice = || {
+        Parameters(FrontierSelection {
+            run_id: "layout".into(),
+            index: 0,
+        })
+    };
+    assert_eq!(
+        payload(mcp.apply_frontier(choice()).await.unwrap())["changed"],
+        true
+    );
+    assert!(mcp.apply_frontier(choice()).await.is_err());
+    let read = || serde_json::from_slice::<AppDocument>(&std::fs::read(&path).unwrap()).unwrap();
+    let applied = read();
+    let budget = &applied.projects[0].factories[0].budgets[0];
+    assert_eq!(serde_json::to_value(&budget.metric).unwrap(), metric);
+    assert!((budget.max.unwrap() - 144.).abs() < 1e-6);
+    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Undo))
+        .await
+        .unwrap();
+    assert_eq!(read(), doc);
+    crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
+        .await
+        .unwrap();
+    assert_eq!(read(), applied);
+}
+
+#[tokio::test]
 async fn repeated_planning_keeps_equivalent_document_revision() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);
@@ -446,12 +650,7 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
             runtime.state.factory(project, factory).unwrap().clone(),
         )
     };
-    spawn_auto_plan(
-        mcp.host.clone(),
-        project,
-        factory,
-        RuntimeCommand::AutoPlan { project, factory },
-    );
+    spawn_auto_plan(mcp.host.clone(), project, factory, None);
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
     let runtime = mcp.host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state.factory(project, factory).unwrap(), &before);
@@ -823,14 +1022,33 @@ async fn modded_large_plastic_target_preserves_solvability() {
 
 #[tokio::test]
 async fn epic_large_circuit_with_shared_beacons_preserves_solvability() {
-    // The historical 1e-6/s target loses required upstream support at solver tolerances.
-    // Keep the same quality/beacon configuration at a numerically useful target scale.
     success(BASE, epic_beacon_request(1e6)).await;
 }
 
 #[tokio::test]
 async fn epic_unit_circuit_with_shared_beacons_preserves_solvability() {
     success(BASE, epic_beacon_request(1.0)).await;
+}
+
+// Absolute feasibility tolerances used to accept missing fusion cells at
+// 1e-6/s, and a negative producer at 1/s. Check the compact persisted LP,
+// not just a successful phase II status or an absolute cost tolerance.
+#[cfg(feature = "highs")]
+#[tokio::test]
+async fn epic_shared_beacon_unit_cost_is_stable_at_micro_rates() {
+    let _permit = GATE.acquire().await.unwrap();
+    let mcp = handler(BASE);
+    let mut reference = None;
+    for amount in [1e6, 1., 0.005, 0.002, 0.001, 1e-6, 1e-9, 1e-12] {
+        let ids = start(&mcp, epic_beacon_request(amount)).await;
+        let cost = assert_solved(&mcp, &ids, &finish(&mcp, &ids).await) / amount;
+        let expected: f64 = *reference.get_or_insert(cost);
+        assert!(expected > 0.);
+        assert!(
+            (cost - expected).abs() <= 1e-8 * expected,
+            "{amount}/s: {cost} vs {expected}"
+        );
+    }
 }
 
 fn epic_beacon_request(amount: f64) -> Value {

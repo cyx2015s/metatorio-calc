@@ -1,6 +1,8 @@
 //! The solver uses virtual columns between fuel supplies and compatible burners.
 //! Reconstruct a feasible allocation in watts before materializing item ports.
+mod fluid;
 mod import;
+pub(super) use fluid::restore_fluid_inputs;
 
 use std::collections::{BTreeMap, VecDeque};
 

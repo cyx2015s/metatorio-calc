@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import {locationKey, locationLabel} from "$lib/mechanics/located";
   import LocationIcon from "./LocationIcon.svelte";
   import { dndzone } from 'svelte-dnd-action';
@@ -37,13 +38,12 @@
     onRevealInNetwork?: (mechanicId: number) => void;
   } & MechanicViewProps = $props();
   let filterActive = $derived(visibleIds !== null || !!locationFilter);
-  let dragMechanics = $state<MechanicEntry[]>(untrack(() => entries));
-  $effect(() => { dragMechanics = entries; });
+  const virtualize = $derived(entries.length > 80);
   let visibleMechanics = $derived.by(() => {
     const ids = visibleIds !== null ? new Set(visibleIds) : null;
     const locKey = locationFilter ? locationKey(locationFilter) : null;
-    if (ids === null && locKey === null) return dragMechanics;
-    return dragMechanics.filter(entry =>
+    if (ids === null && locKey === null) return entries;
+    return entries.filter(entry =>
       (ids === null || ids.has(entry.id)) &&
       (locKey === null || locationKey(entry.location) === locKey)
     );
@@ -59,7 +59,7 @@
     return machine ? runtime.localizedName('entity', machine) || machine : '';
   }
   /** 聚合键：合并开启时仅 recipe 按 (配方, 机器) 聚合；其余类型各自独立。 */
-  function mechGroupKey(entry: import("$lib/runtime/types").MechanicEntry): string {
+  function mechGroupKey(entry: MechanicEntry): string {
     if (!mergeRecipes) return `single:${entry.id}`;
     const m = entry.mechanic;
     if (m.type === "recipe") return `recipe:${JSON.stringify(entry.location)}:${m.recipe?.id ?? ""}:${m.machine?.id ?? ""}`;
@@ -67,30 +67,51 @@
     return `single:${entry.id}`;
   }
 
-  /** 网格分组：保持原始顺序，同键条目聚成一组（不同品质放一行）。 */
-  let mechGroups = $derived(
-    (() => {
-      const groups: {
-        key: string;
-        entries: import("$lib/runtime/types").MechanicEntry[];
-      }[] = [];
-      const index = new Map<string, number>();
-      for (const entry of visibleMechanics) {
-        const key = mechGroupKey(entry);
-        const existing = index.get(key);
-        if (existing !== undefined) {
-          groups[existing].entries.push(entry);
-        } else {
-          index.set(key, groups.length);
-          groups.push({ key, entries: [entry] });
-        }
+  type MechanicGroup = { key: string; entries: MechanicEntry[] };
+  type DragItem = { id: string; key: string };
+  const grouped = $derived.by(() => {
+    const byKey = new Map<string, MechanicGroup>();
+    for (const entry of visibleMechanics) {
+      const key = mechGroupKey(entry);
+      const group = byKey.get(key);
+      if (group) group.entries.push(entry);
+      else byKey.set(key, { key, entries: [entry] });
+    }
+    const groups = Array.from(byKey.values());
+    if (groupLocations) {
+      groups.sort((a, b) => locationKey(a.entries[0].location).localeCompare(locationKey(b.entries[0].location)));
+    }
+    return { byKey, groups };
+  });
+
+  // The action copies key into its pointer placeholder but replaces id.
+  // Only structural changes should re-register the zone's listeners.
+  const contents = new SvelteMap(untrack(() => grouped.byKey));
+  const keys = (groups: MechanicGroup[]) => groups.map(({ key }) => ({ id: key, key }));
+  let committed = untrack(() => keys(grouped.groups));
+  let dragGroups = $state.raw<DragItem[]>(committed);
+  $effect.pre(() => {
+    const { byKey, groups } = grouped;
+    const locked = filterActive || groupLocations;
+    untrack(() => {
+      let rebind = committed.length !== groups.length;
+      for (const [i, group] of groups.entries()) {
+        const { key, entries: rows } = group;
+        if (committed[i]?.key !== key) rebind = true;
+        const old = contents.get(key)?.entries;
+        if (old === rows || (old?.length === rows.length && old.every((entry, j) => entry === rows[j]))) continue;
+        // A group wrapper and a single keyed row are different zone children.
+        const single = old?.length === 1 ? old[0].id : null;
+        if (single !== (rows.length === 1 ? rows[0].id : null)) rebind = true;
+        contents.set(key, group);
       }
-      return groupLocations ? [...groups].sort((a,b)=>locationKey(a.entries[0].location).localeCompare(locationKey(b.entries[0].location))) : groups;
-    })(),
-  );
-  type MechanicGroup = { id: string; key: string; entries: import("$lib/runtime/types").MechanicEntry[] };
-  let dragGroups = $state<MechanicGroup[]>(untrack(() => mechGroups.map((group) => ({ ...group, id: group.key }))));
-  $effect(() => { dragGroups = mechGroups.map((group) => ({ ...group, id: group.key })); });
+      if (rebind) {
+        for (const { key } of committed) if (!byKey.has(key)) contents.delete(key);
+        committed = keys(groups);
+      }
+      if (rebind || locked) dragGroups = committed;
+    });
+  });
 
   let collapsedGroups = $state<Record<string, boolean>>({});
   function isCollapsed(key: string): boolean {
@@ -129,7 +150,7 @@
     let frame1 = 0;
     let frame2 = 0;
     untrack(() => {
-      const ownerGroup = dragGroups.find((group) => group.entries.some((entry) => entry.id === targetId));
+      const ownerGroup = dragGroups.find(({ key }) => contents.get(key)?.entries.some((entry) => entry.id === targetId));
       if (ownerGroup && collapsedGroups[ownerGroup.key]) {
         collapsedGroups = { ...collapsedGroups, [ownerGroup.key]: false };
       }
@@ -159,22 +180,28 @@
     };
   });
 
-  function handleMechanicsConsider(event: CustomEvent<{ items: MechanicGroup[] }>) {
+  function handleMechanicsConsider(event: CustomEvent<{ items: DragItem[] }>) {
     if (filterActive || groupLocations) return;
+    if (event.detail.items.some(item => !contents.has(item.key))) return;
     dragGroups = event.detail.items;
   }
-  function handleMechanicsFinalize(event: CustomEvent<{ items: MechanicGroup[] }>) {
+  function handleMechanicsFinalize(event: CustomEvent<{ items: DragItem[] }>) {
     if (filterActive || groupLocations) return;
-    dragGroups = event.detail.items;
-    dragMechanics = event.detail.items.flatMap((group) => group.entries);
-    actions.commands.reorderMechanics(dragMechanics.map((entry) => entry.id)).catch(() => {});
+    const { items } = event.detail;
+    if (items.length !== committed.length || items.some(item => !contents.has(item.key))) {
+      dragGroups = committed;
+      return;
+    }
+    dragGroups = items;
+    const order = items.flatMap(({ key }) => contents.get(key)!.entries.map(entry => entry.id));
+    actions.commands.reorderMechanics(order).catch(() => { dragGroups = committed; });
   }
 </script>
 
 {#snippet row(entry: MechanicEntry, draggable: boolean)}
   <MechanicRow
     mechanicId={entry.id}
-    virtualize={entries.length > 80}
+    {virtualize}
     {draggable}
     highlighted={activeHighlightId === entry.id}
   >
@@ -249,11 +276,12 @@
         onconsider={handleMechanicsConsider}
         onfinalize={handleMechanicsFinalize}
       >
-        {#each dragGroups as group, i (group.id)}
+        {#each dragGroups as item, i (item.id)}
+          {@const group = contents.get(item.key)!}
           {@const location = group.entries[0].location}
           {#if groupLocations}
           <div class="mechanic-list-item">
-          {#if groupLocations && location && (i === 0 || locationKey(dragGroups[i-1].entries[0].location) !== locationKey(location))}
+          {#if groupLocations && location && (i === 0 || locationKey(contents.get(dragGroups[i-1].key)!.entries[0].location) !== locationKey(location))}
             <div class="location-heading"><LocationIcon {location} size={24}/><strong>{locationLabel(location,(k,n)=>runtime.localizedName(k,n))}</strong></div>
           {/if}
           {@render renderGroup(group)}

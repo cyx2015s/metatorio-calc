@@ -1,0 +1,483 @@
+//! Hand-solvable stress-constrained operation sharing a real factory's
+//! material, electricity, price and budget rows. No script engine required.
+use metatorio_core::{DualVar, IdWithQuality};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{
+    analysis::{
+        Budget, Indicator, LinearIndicator, LinearTerm, Measure, Resource,
+        exchange::{
+            self,
+            Direction::{FromFactory, ToFactory},
+            Port, Report,
+        },
+    },
+    *,
+};
+use metatorio_solver::activities::{Builder, Program, Row};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+
+fn item(id: &str) -> DualVar {
+    DualVar::Item(id.into())
+}
+
+fn factory() -> Runtime {
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"order":"a","next":"rare"},"rare":{"level":1,"order":"b"}},
+        "item":{"ore":{},"ingot":{},"part":{}},
+        "recipe":{"finish":{
+            "energy_required":1,
+            "ingredients":[{"type":"item","name":"ingot","amount":1}],
+            "results":[{"type":"item","name":"part","amount":1}]
+        }},
+        "assembling-machine":{"press":{
+            "crafting_categories":["crafting"],"crafting_speed":1,
+            "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]
+        }}
+    }))
+    .unwrap();
+    let mut rt=Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P, "context_id":"fixture",
+        "settings":{"all_accessible":true, "solver":LpSolver::default()},
+        "factories":[{
+            "id":F, "strict_source":true,"strict_sink":true,
+            "targets":[{"id":3, "flow":item("part"), "amount":4}],
+            "external_inputs":[
+                {"id":4, "flow":item("ore"), "penalty":2.0},
+                {"id":5, "flow":DualVar::Electricity, "penalty":1e-6}
+            ],
+            "mechanics":[{"id":6,"enabled":true,"mechanic":{
+                "type":"recipe","recipe":IdWithQuality::from("finish"),"machine":IdWithQuality::from("press")
+            }}]
+        }]
+    }]})).unwrap());
+    rt.install_context("fixture".into(), store);
+    rt
+}
+
+fn snapshot() -> SolveSnapshot {
+    factory().solve_snapshot_inputs(P, F).unwrap()
+}
+
+fn program() -> Program<String, String> {
+    let mut b = Builder::new();
+    for name in ["feed", "grid", "out"] {
+        b.row(name.to_owned(), Row::Equal(0.)).unwrap();
+    }
+    b.row("stress".into(), Row::AtMost(5.)).unwrap();
+    b.row("minimum".into(), Row::AtLeast(1.)).unwrap();
+    // Every unit makes one ingot. Including purchased ore and power the
+    // fast route costs 4 per unit, the other costs 8.25.
+    for (id, cost, ore, power, stress, minimum) in [
+        ("fast", 1., 1., 1_000_000., 2., 0.),
+        ("slow", 4., 2., 250_000., 0.5, 1.),
+    ] {
+        b.activity(
+            id.to_owned(),
+            cost,
+            [
+                ("feed".into(), -ore),
+                ("grid".into(), -power),
+                ("out".into(), 1.),
+                ("stress".into(), stress),
+                ("minimum".into(), minimum),
+            ],
+        )
+        .unwrap();
+    }
+    b.finish().unwrap()
+}
+
+fn ports() -> Vec<Port> {
+    vec![
+        Port {
+            row: "feed".into(),
+            flow: item("ore"),
+            direction: FromFactory,
+        },
+        Port {
+            row: "grid".into(),
+            flow: DualVar::Electricity,
+            direction: FromFactory,
+        },
+        Port {
+            row: "out".into(),
+            flow: item("ingot"),
+            direction: ToFactory,
+        },
+    ]
+}
+
+fn run(snapshot: &SolveSnapshot) -> Report {
+    exchange::solve(snapshot, &program(), &ports()).unwrap()
+}
+fn close(got: f64, want: f64) {
+    assert!(
+        (got - want).abs() < 1e-6 * want.abs().max(1.),
+        "{got} != {want}"
+    );
+}
+fn cap(metric: Indicator, max: f64) -> Budget {
+    Budget {
+        metric,
+        min: None,
+        max: Some(max),
+        penalty: None,
+    }
+}
+
+#[test]
+fn computes_a_single_optimum_without_changing_the_original_factory() {
+    let mut rt = factory();
+    assert!(matches!(
+        rt.solve_factory(P, F).unwrap().status,
+        SolveStatus::NotSolved { .. }
+    ));
+    let before = rt.state.clone();
+    let s = rt.solve_snapshot_inputs(P, F).unwrap();
+    let report = run(&s);
+    assert_eq!(report.revision, s.revision);
+    // x+y=4, 2x+0.5y<=5, y>=1, so (x,y)=(2,2). Native press costs 4.
+    close(report.cost, 28.5);
+    assert_eq!(report.mechanics.len(), 1);
+    assert_eq!(report.mechanics[0].id, MechanicId(6));
+    close(report.mechanics[0].amount, 4.);
+    close(report.mechanics[0].unit_cost, 1.);
+    assert_eq!(report.activities.len(), 2);
+    assert_eq!(report.activities[0].id, "fast");
+    close(report.activities[0].amount, 2.);
+    close(report.activities[1].amount, 2.);
+    close(report.activities[1].unit_cost, 4.);
+    for (t, want) in report.ports.iter().zip([6., 2_500_000., 4.]) {
+        close(t.amount, want);
+    }
+    close(report.supplies.iter().map(|s| s.cost).sum(), 14.5);
+    assert_eq!(report.rows.len(), 5);
+    close(report.rows[3].total, 5.);
+    close(report.rows[4].residual, 1.);
+    close(report.max_violation, 0.);
+    assert_eq!(before, rt.state);
+    assert!(matches!(
+        rt.solve_factory(P, F).unwrap().status,
+        SolveStatus::NotSolved { .. }
+    ));
+}
+
+#[test]
+fn separate_purchase_competes_with_both_operations_and_pays_native_prices() {
+    let mut s = snapshot();
+    s.factory_doc.external_inputs.push(ExternalInput {
+        id: ExternalInputId(7),
+        flow: item("ingot"),
+        penalty: 7.5,
+    });
+    let report = run(&s);
+    // Cheapest fast route consumes the remaining stress after one slow
+    // operation. Purchasing the last 0.75 is cheaper than a second slow one.
+    close(report.activities[0].amount, 2.25);
+    close(report.activities[1].amount, 1.);
+    close(report.ports[2].amount, 3.25);
+    let purchased = report
+        .supplies
+        .iter()
+        .find(|s| s.resource.flow == item("ingot"))
+        .unwrap();
+    close(purchased.amount, 0.75);
+    close(purchased.cost, 5.625);
+    close(report.cost, 26.875);
+}
+
+#[test]
+fn boundary_contributes_to_power_net_flows_and_real_supply_but_is_not_a_machine() {
+    let mut s = snapshot();
+    let terms = [
+        (Measure::NetInput(item("ore")), 1.),
+        (Measure::NetOutput(item("ingot")), 2.),
+        (Measure::NetInput(DualVar::Electricity), 4.),
+    ]
+    .into_iter()
+    .map(|(measure, factor)| LinearTerm {
+        location: None,
+        measure,
+        factor,
+    })
+    .collect();
+    let weighted = Indicator::Linear(Box::new(LinearIndicator {
+        version: 1,
+        id: "demo:port".into(),
+        label: "边界流".into(),
+        unit: "份".into(),
+        assumptions: vec![],
+        terms,
+    }));
+    for metric in [cap(Indicator::Power, 1.75), cap(weighted, 22.)] {
+        s.factory_doc.budgets = vec![
+            metric,
+            cap(Indicator::Machines, 4.),
+            cap(Indicator::ExternalCost, 16.),
+            cap(
+                Indicator::Supply(Resource {
+                    location: None,
+                    flow: item("ore"),
+                }),
+                7.,
+            ),
+        ];
+        let report = run(&s);
+        // Electrical demand in MW = 1 + 0.75x, ore = 8 - x.
+        // The linear observable is (8-x)+8+4(1+0.75x) = 20+2x.
+        close(report.activities[0].amount, 1.);
+        close(report.activities[1].amount, 3.);
+        close(report.cost, 32.75);
+        close(
+            report.limits[0].value,
+            s.factory_doc.budgets[0].max.unwrap(),
+        );
+        close(report.limits[1].value, 4.);
+        close(report.limits[2].value, 15.75);
+        close(report.limits[3].value, 7.);
+    }
+}
+
+#[test]
+fn cost_cap_includes_activity_costs_and_soft_budget_excess() {
+    let mut s = snapshot();
+    let mut soft = cap(Indicator::Power, 1.75);
+    soft.penalty = Some(4.);
+    s.factory_doc.budgets = vec![cap(Indicator::Cost, 31.5), soft];
+    let report = run(&s);
+    close(report.cost, 31.5);
+    close(report.limits[0].value, 31.5);
+    close(report.limits[1].charge, 3.);
+    s.factory_doc.budgets[0].max = Some(31.);
+    assert!(exchange::solve(&s, &program(), &ports()).is_err());
+}
+
+#[test]
+fn direct_and_expression_targets_use_exact_item_qualities() {
+    let mut s = snapshot();
+    s.factory_doc.mechanics[0].enabled = false;
+    s.factory_doc.targets[0].flow = item("ingot");
+    let report = run(&s);
+    assert!(report.mechanics.is_empty());
+    close(report.cost, 24.5);
+    let rare = DualVar::Item(IdWithQuality::new("ingot", "rare"));
+    s.factory_doc.targets[0].flow = rare.clone();
+    assert!(exchange::solve(&s, &program(), &ports()).is_err());
+    s.factory_doc.targets.clear();
+    s.factory_doc.target_expressions = vec![TargetExpression {
+        id: TargetExpressionId(7),
+        constant: 8.,
+        terms: vec![TargetTerm {
+            id: TargetTermId(8),
+            flow: rare.clone(),
+            coefficient: 2.,
+        }],
+    }];
+    let mut p = ports();
+    p[2].flow = rare;
+    let report = exchange::solve(&s, &program(), &p).unwrap();
+    close(report.ports[2].amount, 4.);
+    close(report.cost, 24.5);
+}
+
+#[test]
+fn generated_watts_can_supply_the_factory_and_do_not_count_as_demand() {
+    let mut b = Builder::new();
+    b.row("feed".to_owned(), Row::Equal(0.)).unwrap();
+    b.row("grid".to_owned(), Row::Equal(0.)).unwrap();
+    b.activity(
+        "generate".to_owned(),
+        3.,
+        [("feed".into(), -2.), ("grid".into(), 200_000.)],
+    )
+    .unwrap();
+    let mut s = snapshot();
+    s.factory_doc.mechanics.clear();
+    s.factory_doc
+        .external_inputs
+        .retain(|e| e.flow != DualVar::Electricity);
+    s.factory_doc.targets[0].flow = DualVar::Electricity;
+    s.factory_doc.targets[0].amount = 300_000.;
+    s.factory_doc.budgets = vec![cap(Indicator::Power, 0.)];
+    let mut p = ports();
+    p.pop();
+    p[1].direction = ToFactory;
+    let report = exchange::solve(&s, &b.finish().unwrap(), &p).unwrap();
+    close(report.ports[1].amount, 300_000.);
+    close(report.limits[0].value, 0.);
+    close(report.cost, 10.5); // 1.5 * 3 + 3 * 2
+}
+
+#[test]
+fn private_equalities_and_strict_sink_can_block_an_otherwise_free_disposal() {
+    let mut b = Builder::new();
+    b.row("part".to_owned(), Row::Equal(0.)).unwrap();
+    b.row("waste".to_owned(), Row::Equal(0.)).unwrap();
+    b.activity(
+        "produce".to_owned(),
+        1.,
+        [("part".into(), 1.), ("waste".into(), 1.)],
+    )
+    .unwrap();
+    let model = b.finish().unwrap();
+    let mut s = snapshot();
+    s.factory_doc.mechanics.clear();
+    let mut p = vec![Port {
+        row: "part".into(),
+        flow: item("part"),
+        direction: ToFactory,
+    }];
+    assert!(exchange::solve(&s, &model, &p).is_err());
+    p.push(Port {
+        row: "waste".into(),
+        flow: item("ingot"),
+        direction: ToFactory,
+    });
+    assert!(exchange::solve(&s, &model, &p).is_err());
+    s.factory_doc.strict_sink = false;
+    close(exchange::solve(&s, &model, &p).unwrap().cost, 4.);
+}
+
+#[test]
+fn a_port_is_not_an_unlimited_source_even_for_a_tiny_input() {
+    let mut s = snapshot();
+    s.factory_doc.external_inputs.clear();
+    s.factory_doc.mechanics.clear();
+    let mut p = ports();
+    p.remove(1);
+    p[1].flow = item("part");
+    for ore in [1., 1e-12] {
+        let mut b = Builder::new();
+        b.row("feed".to_owned(), Row::Equal(0.)).unwrap();
+        b.row("out".to_owned(), Row::Equal(0.)).unwrap();
+        b.activity(
+            "make".to_owned(),
+            1.,
+            [("feed".into(), -ore), ("out".into(), 1.)],
+        )
+        .unwrap();
+        let model = b.finish().unwrap();
+        let result = exchange::solve(&s, &model, &p);
+        assert!(result.is_err(), "free ore at {ore}: {result:?}");
+    }
+}
+
+#[test]
+fn exchange_ports_require_named_fields_and_explicit_item_quality() {
+    let ore = json!({"Item":{"id":"iron-ore","quality":"rare"}});
+    let input = json!({"row":"ore","flow":ore,"direction":"from-factory"});
+    let output = json!({"row":"grid","flow":"Electricity","direction":"to-factory"});
+    for (wire, flow, direction) in [
+        (
+            &input,
+            DualVar::Item(IdWithQuality::new("iron-ore", "rare")),
+            FromFactory,
+        ),
+        (&output, DualVar::Electricity, ToFactory),
+    ] {
+        let port: Port = serde_json::from_str(&wire.to_string()).unwrap();
+        assert_eq!(port.flow, flow);
+        assert_eq!(port.direction, direction);
+        assert_eq!(&serde_json::to_value(&port).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Port>(wire.clone()).unwrap(), port);
+    }
+    let reject = |wire: serde_json::Value| {
+        assert!(
+            serde_json::from_str::<Port>(&wire.to_string()).is_err(),
+            "{wire}"
+        );
+        assert!(
+            serde_json::from_value::<Port>(wire.clone()).is_err(),
+            "{wire}"
+        );
+    };
+    reject(json!(["ore",{"Item":["iron-ore","normal"]},"from-factory"]));
+    reject(json!(["ore", ore, "from-factory"]));
+    reject(json!({"row":"ore","flow":ore,"direction":{"from-factory":null}}));
+    reject(json!({"row":"grid","flow":"Electricity","direction":"to-factory","ignored":true}));
+    for flow in [
+        json!({"Item":["iron-ore","normal"]}),
+        json!({"Item":{"id":"iron-ore"}}),
+        json!({"Item":{"id":"iron-ore","quality":" "}}),
+        json!({"Item":{"id":"","quality":"normal"}}),
+        json!({"Item":{"id":"iron-ore","quality":"normal","extra":false}}),
+        json!({"Item":ore["Item"],"other":null}),
+        json!({"Electricity":null}),
+        json!("electricity"),
+        json!("Heat"),
+        json!({"Fluid":{"name":"water","temperature":[15,15]}}),
+    ] {
+        reject(json!({"row":"ore","flow":flow,"direction":"from-factory"}));
+    }
+    // Raw text must reject duplicates before conversion to a JSON value.
+    for wire in [
+        r#"{"row":"ore","flow":{"Item":{"id":"iron-ore","quality":"normal","quality":"rare"}},"direction":"from-factory"}"#,
+        r#"{"row":"ore","flow":{"Item":{"id":"iron-ore","quality":"normal"},"Item":{"id":"iron-ore","quality":"rare"}},"direction":"from-factory"}"#,
+        r#"{"row":"grid","flow":"Electricity","direction":"from-factory","direction":"to-factory"}"#,
+    ] {
+        assert!(serde_json::from_str::<Port>(wire).is_err(), "{wire}");
+    }
+    // Existing project data still uses the ordinary DualVar decoder.
+    assert_eq!(
+        serde_json::from_str::<DualVar>(r#"{"Item":["iron-ore","normal"]}"#).unwrap(),
+        item("iron-ore")
+    );
+    assert_eq!(
+        serde_json::from_str::<DualVar>(r#"{"Electricity":null}"#).unwrap(),
+        DualVar::Electricity
+    );
+}
+
+#[test]
+fn stale_machine_caps_cannot_disappear_in_joint_optimization() {
+    let mut s = snapshot();
+    s.factory_doc.budgets = vec![Budget {
+        metric: Indicator::Machine(IdWithQuality::new("press", "uncomon")),
+        min: None,
+        max: Some(0.),
+        penalty: None,
+    }];
+    let err = exchange::solve(&s, &program(), &ports()).unwrap_err();
+    assert!(err.to_string().contains("uncomon"), "{err}");
+}
+
+#[test]
+fn bindings_are_typed_and_require_one_unambiguous_direction() {
+    let mut s = snapshot();
+    let model = program();
+    let fail = |ports: &[Port], msg: &str| {
+        let err = exchange::solve(&s, &model, ports).unwrap_err();
+        assert!(err.to_string().contains(msg), "{err}");
+    };
+    fail(&[], "至少");
+    let mut p = ports();
+    assert_eq!(p[0].expected_unit().unwrap(), "item/s");
+    assert_eq!(p[1].expected_unit().unwrap(), "W");
+    let mut value = serde_json::to_value(&p[0]).unwrap();
+    assert_eq!(value["direction"], "from-factory");
+    value["flow"]["Item"]["ignored"] = json!(true);
+    assert!(serde_json::from_value::<Port>(value).is_err());
+    p[0].flow = DualVar::Heat;
+    fail(&p, "电力");
+    p[0].flow = item("absent");
+    fail(&p, "absent");
+    p[0].flow = DualVar::Item(IdWithQuality::new("ore", "mythical"));
+    fail(&p, "mythical");
+    p[0].flow = item("ore");
+    p[0].row = "stress".into();
+    fail(&p, "等式");
+    p[0].row = "grid".into();
+    fail(&p, "重复");
+    p[0].row = "feed".into();
+    p[0].flow = DualVar::Electricity;
+    fail(&p, "重复");
+    p[0].flow = item("ore");
+    p[0].direction = ToFactory;
+    fail(&p, "单向");
+    s.factory_doc.strict_source = false;
+    let err = exchange::solve(&s, &model, &ports()).unwrap_err();
+    assert!(err.to_string().contains("严格供给"));
+}

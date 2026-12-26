@@ -155,6 +155,23 @@ pub fn calculation_detail(store: &PrototypeStore, record: &PrototypeRecord) -> C
             Seconds,
         );
     }
+    // Receiver effects are intrinsic, before the module sum and its limits.
+    // Keep quality-specific rated values separate. A force can explicitly
+    // reset an existing bonus to zero, which is useful to see on hover.
+    if let Some(base) = record
+        .component::<CraftingMachineComponent>()
+        .and_then(|machine| machine.effect_receiver.as_ref())
+        .and_then(|receiver| receiver.base_effect)
+    {
+        for (key, value) in [
+            ("effect-base-speed", base.speed),
+            ("effect-base-consumption", base.consumption),
+        ] {
+            if value != 0. || store.profile_id().is_some() {
+                stat(&mut detail.stats, key, value, Percent);
+            }
+        }
+    }
     if let Some(drill) = record.component::<MiningDrillComponent>() {
         stat(
             &mut detail.stats,
@@ -239,16 +256,10 @@ pub fn calculation_detail(store: &PrototypeStore, record: &PrototypeRecord) -> C
             .and_then(|r| r.component::<QualityComponent>());
         let mut stats = Vec::new();
         if let Some(machine) = record.component::<CraftingMachineComponent>() {
-            let speed = machine
-                .crafting_speed_quality_multiplier
-                .get(name)
-                .copied()
-                .or_else(|| quality.map(QualityComponent::crafting_machine_speed_multiplier))
-                .unwrap_or(1.0);
             stat(
                 &mut stats,
                 "crafting-speed",
-                machine.crafting_speed * speed,
+                machine.speed_at_quality(name, quality),
                 Number,
             );
             stat(
@@ -258,15 +269,10 @@ pub fn calculation_detail(store: &PrototypeStore, record: &PrototypeRecord) -> C
                     as f64,
                 Number,
             );
-            let energy = if machine.quality_affects_energy_usage {
-                quality.map_or(1.0, |q| q.crafting_machine_energy_usage_multiplier)
-            } else {
-                1.0
-            };
             stat(
                 &mut stats,
                 "power",
-                machine.energy_usage.amount * 60.0 * energy,
+                machine.energy_at_quality(name, quality).amount * 60.0,
                 Watts,
             );
         }
@@ -471,6 +477,42 @@ mod tests {
             .find(|s| s.key == key)
             .unwrap()
             .value
+    }
+    #[test]
+    fn projected_machine_base_effects_are_separate_from_nominal_quality_facts() {
+        let raw = serde_json::to_vec(&json!({
+            "quality":{"normal":{"level":0,"order":"a","next":"rare"},"rare":{"level":2,"order":"b"}},
+            "assembling-machine":{"press":{
+                "crafting_speed":1,"energy_usage":"100kW","crafting_speed_quality_multiplier":{"rare":2},
+                "quality_affects_energy_usage":true, "energy_usage_quality_multiplier":{"rare":1.6},
+                "effect_receiver":{"base_effect":{"speed":0.1,"consumption":0.2}}
+            }}
+        })).unwrap();
+        for consumption in [0.3, 0.] {
+            let rules = json!({
+                "version":1,"base_context":metatorio_data::profile::context_id(&raw),
+                "save":"fixture","force":"player","revision":"1",
+                "selections":[{"source":"demo","choice":"press","machine_base_effects":[
+                    {"machine":"press","speed":0.25,"consumption":consumption}
+                ]}]
+            });
+            let store = metatorio_data::profile::prepare(&raw, &rules.to_string())
+                .unwrap()
+                .store;
+            let detail = calculation_detail(&store, store.entity("press").unwrap());
+            assert_eq!(value(&detail, "normal", "crafting-speed"), 1.);
+            assert_eq!(value(&detail, "rare", "crafting-speed"), 2.);
+            assert!((value(&detail, "normal", "power") - 100_000.).abs() < 1e-8);
+            assert!((value(&detail, "rare", "power") - 160_000.).abs() < 1e-8);
+            for (key, expected) in [
+                ("effect-base-speed", 0.25),
+                ("effect-base-consumption", consumption),
+            ] {
+                let fact = detail.stats.iter().find(|s| s.key == key).unwrap();
+                assert!(matches!(fact.unit, StatUnit::Percent));
+                assert_eq!(fact.value, expected);
+            }
+        }
     }
     #[test]
     fn quality_facts_respect_overrides_and_existing_helpers() {

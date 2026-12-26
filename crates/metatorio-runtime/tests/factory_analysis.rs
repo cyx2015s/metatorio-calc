@@ -6,6 +6,13 @@ use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{analysis::*, document::LocatedExternalInput, *};
 use serde_json::json;
 
+#[path = "factory_analysis/linear.rs"]
+mod linear;
+#[path = "factory_analysis/references.rs"]
+mod references;
+#[path = "factory_analysis/support.rs"]
+mod support;
+
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);
 const UNIVERSE: UniverseId = UniverseId(3);
@@ -43,9 +50,12 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} != {b}");
 }
 fn fixture() -> Runtime {
+    fixture_with_items(json!({"ore":{},"copper":{},"gear":{},"exotic":{}}))
+}
+fn fixture_with_items(items: serde_json::Value) -> Runtime {
     // Both routes use both inputs so their purchase prices are pinned even when lean is idle.
     let store=PrototypeStore::load(&json!({
-        "item":{"ore":{},"copper":{},"gear":{},"exotic":{}},
+        "item":items,
         "planet":{"nauvis":{}},
         "assembling-machine":{"assembler":{"crafting_speed":1,"crafting_categories":["crafting"],"energy_usage":"0J","energy_source":{"type":"void"}}},
         "recipe":{
@@ -156,6 +166,7 @@ fn save(runtime: &mut Runtime, budgets: Vec<Budget>) {
             project: PROJECT,
             factory: FACTORY,
             action: FactoryAction::SetBudgets {
+                expected: None,
                 budgets,
                 plan: None,
             },
@@ -423,6 +434,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
                 project: PROJECT,
                 factory: FACTORY,
                 action: FactoryAction::SetBudgets {
+                    expected: None,
                     budgets,
                     plan: None
                 }
@@ -439,6 +451,7 @@ fn invalid_budget_edits_are_rejected_before_history_or_document_changes() {
                 project: PROJECT,
                 universe: UNIVERSE,
                 action: UniverseAction::SetBudgets {
+                    expected: None,
                     budgets: vec![Budget { metric, ..cap(2.) }],
                     plan: None
                 }

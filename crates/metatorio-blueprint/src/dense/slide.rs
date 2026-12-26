@@ -478,7 +478,7 @@ pub(super) fn compact(
 ) -> Option<(Candidate, crate::VerificationReport)> {
     for q in placements(c, opts, ports) {
         let v = crate::verify_generated(&q.blueprint, opts, &q.plan, &q.layout, store, ports);
-        if v.passed {
+        if v.routing_passed() {
             return Some((q, v));
         }
     }

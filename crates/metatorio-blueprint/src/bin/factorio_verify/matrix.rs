@@ -508,7 +508,24 @@ mod tests {
                 &spec.logistics(&catalog).unwrap(),
             )
             .unwrap();
-            assert!(bp.verification.passed);
+            // Keep all of the original layout checks on all three planets.
+            // Importing Heat pays the operating cost, not a physical heat
+            // connection. The native Aquilo case has a further obligation.
+            let verified = &bp.verification;
+            assert!(verified.routing_passed(), "{recipe}: {verified:?}");
+            let issues = super::super::verification_issues(verified);
+            if location == "aquilo" {
+                assert!(game.entities_require_heating);
+                assert!(!verified.passed);
+                assert_eq!(
+                    verified.unverified,
+                    ["当前表面的设备需要防冻供暖，蓝图未布置或验证供暖热网。"]
+                );
+                assert_eq!(issues, verified.unverified);
+            } else {
+                assert!(verified.passed, "{recipe}: {verified:?}");
+                assert!(issues.is_empty(), "{issues:?}");
+            }
             if recipe == "biolab" {
                 let meters = &bp.layout_report.metered_inputs;
                 assert_eq!(meters.len(), 1);

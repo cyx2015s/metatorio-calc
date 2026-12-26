@@ -83,6 +83,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
       const document = structuredClone(window.__layoutDocument), requests = [], messages = [];
       const host = {
         document, selectedProjectId: 1, selectedFactoryId: 2, effectiveContextId: 'test',
+        captureEdit: project => ({session: 'browser', project, revision: 0, context_generation: 0}),
         mechanicFactory: ({project, factory}) => document.projects.find(p=>p.id===project)?.factories.find(f=>f.id===factory) ?? null,
         getDetail: async () => ({categories: ['crafting']}),
         localizedName: (_kind, name) => name,
@@ -165,5 +166,190 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5200) }, async (browser, 
     await search().press('Enter');
     await modal.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
+    await page.close();
+    await checkMechanicEdits(browser, url);
     console.log('Selector sessions passed: draft lifecycle, shared editor policies, tile purposes, scoped callbacks, keyboard loop and stale asynchronous requests.');
 }).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkMechanicEdits(browser, url) {
+  const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await seed(page, 5, true);
+  await page.addInitScript(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const game = window.game = {
+      revision: 1, writes: [], rows: window.__layoutDocument.projects[0].factories[0].mechanics,
+    };
+    ipc.invoke = async (command, args) => {
+      if (command === 'sync_document') {
+        return {...await invoke(command, args), revision: game.revision, context_generations: [[1, 20]]};
+      }
+      if (command === 'prototype_detail' && args.kind === 'machine') {
+        return {...await invoke(command, args), machine_energy_source: 'burner', burner_fuel_categories: ['chemical']};
+      }
+      if (command === 'allowed_modules' && game.hold) {
+        game.waiting = true;
+        await game.hold;
+      }
+      if (command === 'dispatch' && args.message.action?.action?.['mechanic-list']?.add) {
+        game.rows.push({...structuredClone(game.rows[0]), id:901});
+        game.revision++;
+        await new Promise(resolve => game.releaseAdd = resolve);
+        return {revision:game.revision, changed:true, history:{}, commands:[], created:{mechanics:[901]}};
+      }
+      const edit = args?.message?.action?.action?.mechanic;
+      if (command !== 'dispatch' || !edit) return invoke(command, args);
+      const {expected} = args;
+      game.writes.push({expected, edit});
+      if (expected && expected.revision !== game.revision) throw {code: 'stale-edit', message: '文档已更新'};
+      const row = game.rows.find(r => r.id === edit.mechanic).mechanic;
+      if (edit.action['set-temperature']) row.temperature = edit.action['set-temperature'].input;
+      if (edit.action.reactor) row.neighbours = edit.action.reactor['set-neighbours'].neighbours;
+      if (edit.action.recipe?.['set-machine']) row.machine = edit.action.recipe['set-machine'].machine;
+      if (edit.action.recipe?.['set-recipe']) row.recipe = edit.action.recipe['set-recipe'].recipe;
+      if (edit.action.recipe?.['set-fuel']) row.fuel = edit.action.recipe['set-fuel'].fuel;
+      return {revision: ++game.revision, changed: true, history: {}, commands: [], created: []};
+    };
+  });
+  await page.goto(url);
+  await page.locator('.mech-card').first().waitFor();
+  await page.evaluate(async () => {
+    window.game.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime;
+  });
+  const card = id => page.locator('[data-mechanic-id="' + id + '"]');
+  const modal = page.locator('.backdrop [aria-modal="true"]');
+  const writes = () => page.evaluate(() => window.game.writes);
+  const committed = n => page.waitForFunction(n => window.game.writes.length >= n && !window.game.runtime.busy, n);
+  const guard = revision => ({session: 'browser', project: 1, revision, context_generation: 20});
+
+  await card(4).locator('.settings-button').click();
+  const temp = page.getByRole('dialog', {name: '锅炉设置'}).getByLabel('温度', {exact: true});
+  await temp.focus();
+  await page.evaluate(async () => {
+    const game = window.game;
+    game.rows[3].mechanic.temperature = 39;
+    game.revision++;
+    await game.runtime.refresh();
+  });
+  await temp.fill('48');
+  await temp.press('Tab');
+  await committed(1);
+  assert.deepEqual((await writes())[0].expected, guard(1));
+  assert.equal(await temp.inputValue(), '39', 'failed change restores the newest value');
+  await page.keyboard.press('Escape');
+
+  await card(5).locator('.settings-button').click();
+  const neighbours = page.getByLabel('反应堆邻居数');
+  await neighbours.fill('1e-400');
+  await neighbours.press('Tab');
+  await neighbours.focus();
+  await neighbours.press('Control+a');
+  await neighbours.pressSequentially('1e');
+  await neighbours.press('Tab');
+  assert.equal((await writes()).length, 1, 'a partial number and an underflow are neither zero nor blank');
+  await neighbours.fill('0');
+  await neighbours.press('Tab');
+  await committed(2);
+  await neighbours.fill('');
+  await neighbours.press('Tab');
+  await committed(3);
+  const changes = (await writes()).slice(1);
+  assert.deepEqual(changes.map(c => c.expected), [guard(2), guard(3)]);
+  assert.deepEqual(changes.map(c => c.edit.action.reactor['set-neighbours'].neighbours), [0, null]);
+  await page.keyboard.press('Escape');
+
+  await card(1).locator('.machine-button').click();
+  await modal.locator('.q-chip[aria-label="传说"]').click();
+  await page.evaluate(async () => {
+    const game = window.game;
+    game.rows[0].mechanic.machine.quality = 'rare';
+    game.revision++;
+    await game.runtime.refresh();
+  });
+  await modal.locator('.foot-actions .primary').click();
+  await committed(4);
+  assert.deepEqual((await writes())[3].expected, guard(4));
+  assert.equal(await page.evaluate(() => window.game.rows[0].mechanic.machine.quality), 'rare');
+
+  // An old permission lookup may finish after the menu closed and even
+  // after another request opened a different picker in the same factory.
+  for (const reopen of [false, true]) {
+    await card(1).locator('.config-preview').click();
+    await page.evaluate(() => {
+      const game = window.game;
+      game.waiting = false;
+      game.hold = new Promise(resolve => game.release = resolve);
+    });
+    await page.locator('.module-editor [aria-label^="插件槽 1"]').click();
+    await page.waitForFunction(() => window.game.waiting);
+    await page.keyboard.press('Escape');
+    await page.locator('.module-editor').waitFor({state: 'detached'});
+    if (reopen) {
+      await card(1).locator('.primary').click();
+      await modal.waitFor();
+    }
+    await page.evaluate(async () => {
+      window.game.release();
+      await window.game.hold;
+      await new Promise(requestAnimationFrame);
+    });
+    if (reopen) assert.match(await modal.innerText(), /选择配方/);
+    else assert.equal(await modal.count(), 0);
+  }
+  assert.equal((await writes()).length, 4);
+  await page.keyboard.press('Escape');
+
+  // No compatible fuel means an empty choice, never a free-form flow picker.
+  await card(1).locator('.settings-button').click();
+  const fuel = page.getByRole('button', {name: '燃料：自动', exact: true});
+  await fuel.click();
+  await page.getByText('当前目录没有符合设备要求的物品燃料', {exact: true}).waitFor();
+  assert.equal(await modal.count(), 0);
+  await page.evaluate(() => {
+    const {runtime} = window.game;
+    const entries = runtime.catalogIndex.entries.map(entry => {
+      if (entry.kind !== 'item') return entry;
+      if (entry.name === 'coal') return {...entry, fuel_value_j: 4e6, fuel_categories: ['chemical']};
+      if (entry.name === 'iron-ore') return {...entry, fuel_value_j: 4e6, fuel_categories: ['nuclear']};
+      return entry;
+    });
+    runtime.catalogIndex = {...runtime.catalogIndex, entries};
+  });
+  await fuel.click();
+  await modal.waitFor();
+  assert.equal(await modal.locator('.kind-tabs').count(), 0, 'only item fuel can be selected');
+  assert.deepEqual(await modal.locator('.sg-items > button').evaluateAll(
+    buttons => buttons.map(button => button.getAttribute('aria-label'))), ['煤炭']);
+  await modal.locator('.q-chip[aria-label="稀有"]').click();
+  await modal.getByRole('button', {name: '煤炭', exact: true}).click();
+  await committed(5);
+  const choice = (await writes())[4];
+  assert.deepEqual(choice.expected, guard(5));
+  assert.deepEqual(choice.edit.action.recipe['set-fuel'].fuel, {kind: 'item', item: {id: 'coal', quality: 'rare'}});
+  await page.getByRole('button', {name: '恢复自动', exact: true}).click();
+  await committed(6);
+  assert.equal((await writes())[5].edit.action.recipe['set-fuel'].fuel, null);
+  await page.keyboard.press('Escape');
+
+  // The first dispatch receipt can arrive after the next writer's change
+  // notification. The new-row picker must still belong to our own addition.
+  await page.getByTitle('选择机制类型并添加到当前工厂').click();
+  await page.locator('.mech-add-menu').getByRole('button', {name:'配方', exact:true}).click();
+  await page.waitForFunction(() => !!window.game.releaseAdd);
+  await page.evaluate(async () => {
+    const game = window.game;
+    game.rows.push({...structuredClone(game.rows.at(-1)), id:902});
+    game.revision++;
+    await game.runtime.refresh();
+    game.releaseAdd();
+  });
+  await modal.getByLabel('搜索原型').fill('steel-plate');
+  await modal.getByRole('button', {name:'钢材', exact:true}).dblclick();
+  await committed(7);
+  assert.equal((await writes())[6].edit.mechanic, 901);
+  assert.deepEqual(await page.evaluate(() => window.game.rows.slice(-2).map(r => r.mechanic.recipe.id)),
+    ['steel-plate', 'iron-plate']);
+  assert.deepEqual(errors, []);
+}

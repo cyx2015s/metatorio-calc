@@ -1,0 +1,293 @@
+//! The project version is a property of what is saved, not the whole session.
+use metatorio_runtime::{
+    AppDocument, ProjectId, ProjectImport, Runtime, SettingKey, write_document_file,
+};
+use serde_json::{Value, json};
+use std::fs;
+
+fn read_json(file: &std::path::Path) -> Value {
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+}
+
+fn parse(input: &Value) -> AppDocument {
+    ProjectImport::parse(&input.to_string())
+        .unwrap()
+        .into_document()
+        .unwrap()
+}
+
+fn mixed() -> Value {
+    json!({"schema_version":3,"projects":[
+        {"id":41,"factories":[{"id":42,"overrides":[]}],"universes":[{"id":43}]},
+        {"id":51,"settings":{"quality_limit":"epic","milestones":[{"node":{"Item":"ore"},"unlocked":true}]},
+         "factories":[{"id":52,"overrides":[
+            {"field":"quality_limit","value":null},
+            {"field":"milestones","value":[]},
+            {"field":"mining_productivity","value":1}
+         ]}]},
+        {"id":61,"universes":[{"id":62,"overrides":[
+            {"field":"alternative_count","value":6},
+            {"field":"reactor_neighbours","value":{"a":0,"b":1}}
+        ]}]}
+    ]})
+}
+
+#[test]
+fn save_selects_the_smallest_safe_version_for_each_project_and_for_collections() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("selection.metatorio");
+    let mut document = parse(&mixed());
+    let rt = Runtime::from_document(document.clone());
+    for (id, version) in [(41, 2), (51, 3), (61, 3)] {
+        let saved = rt.document_for_save(ProjectId(id)).unwrap();
+        assert_eq!(saved.schema_version, version);
+        write_document_file(&saved, &file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(bytes, serde_json::to_vec_pretty(&saved).unwrap());
+        assert_eq!(
+            ProjectImport::read(&file).unwrap().into_document().unwrap(),
+            saved
+        );
+        if id == 41 {
+            assert!(!std::str::from_utf8(&bytes).unwrap().contains("overrides"));
+        }
+    }
+    // A caller can graft a scope into an older in-memory snapshot or remove
+    // the last override after obtaining a snapshot. Do not trust stale headers.
+    document.schema_version = 2;
+    write_document_file(&document, &file).unwrap();
+    assert_eq!(read_json(&file)["schema_version"], 3);
+    assert_eq!(parse(&read_json(&file)), parse(&mixed()));
+    document.projects.truncate(1);
+    document.schema_version = 3;
+    write_document_file(&document, &file).unwrap();
+    assert_eq!(read_json(&file)["schema_version"], 2);
+
+    let bytes = fs::read(&file).unwrap();
+    document.schema_version = 4;
+    assert!(write_document_file(&document, &file).is_err());
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
+    let raw = mixed();
+    let doc = parse(&raw);
+    let p = &doc.projects[1];
+    let local = &p.factories[0].overrides;
+    assert!(local.contains(SettingKey::QualityLimit));
+    assert!(local.contains(SettingKey::Milestones));
+    let resolved = local.resolve(p);
+    assert!(resolved.settings.quality_limit.is_none());
+    assert!(resolved.settings.milestones.is_empty());
+    assert_eq!(resolved.settings.mining_productivity, 1.);
+    assert_eq!(p.settings.quality_limit.as_deref(), Some("epic"));
+    assert_eq!(p.settings.milestones.len(), 1);
+    assert_eq!(p.id.0, 51);
+    assert_eq!(p.factories[0].id.0, 52);
+    assert_eq!(doc.projects[2].universes[0].id.0, 62);
+
+    let mut r = Runtime::new();
+    r.import_document_value(raw).unwrap();
+    assert_eq!(r.document_for_save(ProjectId(51)).unwrap().projects[0], *p);
+    assert!(
+        ProjectImport::parse(r#"{"proj":{},"factories":[]}"#)
+            .unwrap()
+            .into_document()
+            .is_err()
+    );
+}
+
+#[test]
+fn every_setting_round_trips_in_an_unordered_sparse_layer() {
+    let overrides = json!([
+        {"field":"solver","value":"highs"},
+        {"field":"alternative_count","value":4},
+        {"field":"quality_limit","value":null},
+        {"field":"milestones","value":[{"node":{"Item":"iron-ore"},"unlocked":false}]},
+        {"field":"all_accessible","value":false},
+        {"field":"infinite_levels","value":[{"tech":"mining-productivity","level":3}]},
+        {"field":"ignore_productivity","value":true},
+        {"field":"mining_productivity","value":0.125},
+        {"field":"recipe_productivity","value":[{"recipe":"iron-gear-wheel","productivity":0}]},
+        {"field":"major_quality","value":"uncommon"},
+        {"field":"time_scale","value":"minutes"},
+        {"field":"reactor_neighbours","value":{"reactor":0}},
+        {"field":"orbital_transport_costs","value":{"orbital_drop_per_stack":4}},
+        {"field":"preserve_existing_mechanics","value":true},
+        {"field":"ignore_surface_conditions","value":false},
+        {"field":"machine_preferences","value":[{"id":"furnace","quality":"normal"}]},
+        {"field":"enumerate_modules","value":[]},
+        {"field":"enumerate_beacons","value":[{"strategy":"custom","module_config":{
+            "modules":[{"id":"speed","quality":"normal"}],"beacons":[]
+        }}]}
+    ]);
+    let doc = parse(&json!({"schema_version":3,"projects":[{"id":10,
+        "factories":[{"id":11,"overrides":overrides}],
+        "universes":[{"id":12,"overrides":overrides}]
+    }]}));
+    let project = &doc.projects[0];
+    let layer = &project.factories[0].overrides;
+    assert_eq!(layer, &project.universes[0].overrides);
+    assert!(SettingKey::ALL.iter().all(|key| layer.contains(*key)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("all.metatorio");
+    write_document_file(&doc, &path).unwrap();
+    assert_eq!(
+        ProjectImport::read(&path).unwrap().into_document().unwrap(),
+        doc
+    );
+}
+
+fn reject_both(text: &str) {
+    let mut rt = Runtime::from_document(parse(&mixed()));
+    let before = rt.state.clone();
+    assert!(ProjectImport::parse(text).is_err(), "accepted raw {text}");
+    let value = serde_json::from_str(text).unwrap();
+    assert!(
+        rt.import_document_value(value).is_err(),
+        "accepted value {text}"
+    );
+    assert_eq!(rt.state, before);
+}
+
+#[test]
+fn nonempty_layers_require_an_explicit_v3_for_both_kinds_of_scope() {
+    for scope in ["factories", "universes"] {
+        for v in [None, Some(1), Some(2), Some(4)] {
+            // An otherwise valid first project must not be partially imported.
+            let mut value = json!({"projects":[{"name":"other"},{
+                scope:[{"overrides":[{"field":"quality_limit","value":null}]}]
+            }]});
+            if let Some(version) = v {
+                value["schema_version"] = json!(version)
+            }
+            reject_both(&value.to_string());
+        }
+    }
+    for version in [1, 2, 3] {
+        let old = json!({"schema_version":version,"projects":[{"id":42,"factories":[{}],"universes":[{}]}]});
+        assert_eq!(
+            Runtime::from_document(parse(&old))
+                .document_for_save(ProjectId(42))
+                .unwrap()
+                .schema_version,
+            2
+        );
+    }
+}
+
+#[test]
+fn no_hidden_missing_duplicate_or_invalid_settings() {
+    let project = |entries: &str| {
+        format!(
+            r#"{{"schema_version":3,"projects":[{{"factories":[{{"overrides":[{entries}]}}]}}]}}"#
+        )
+    };
+    for bad in [
+        r#"{"field":"quality_limit"}"#,
+        r#"{"field":"quality_limit","value":null,"ignored":1}"#,
+        r#"{"field":"quality_limit","value":null},{"value":"rare","field":"quality_limit"}"#,
+        r#"{"field":"major_quality","value":null}"#,
+        r#"{"field":"all_accessible","value":1}"#,
+        r#"{"field":"alternative_count","value":0}"#,
+        r#"{"field":"mining_productivity","value":-0.01}"#,
+        r#"{"field":"recipe_productivity","value":[{"recipe":"gear","productivity":-1}]}"#,
+        r#"{"field":"orbital_transport_costs","value":[]}"#,
+        r#"{"field":"enumerate_beacons","value":[{"module_config":[]}]}"#,
+        r#"{"field":"solver","value":"rust-based"}"#,
+        r#"{"value":{"item_flow_penalty_per_sec":1,"hard_cap":0},"field":"orbital_transport_costs"}"#,
+        r#"{"field":"machine_preferences","value":[{"id":"kiln","quality":"normal","rank":1}]}"#,
+        r#"{"value":[{"module_config":{"modules":[{"id":"speed","quality":"rare","tier":2}]}}],"field":"enumerate_beacons"}"#,
+        r#"{"field":"fictional","value":false}"#,
+    ] {
+        reject_both(&project(bad));
+    }
+
+    // Only the raw entry point still has the original number spellings and
+    // duplicate JSON members. A decoded Value cannot recover either.
+    for bad in [
+        r#"{"field":"mining_productivity","value":1e-500}"#,
+        r#"{"field":"reactor_neighbours","value":{"x":3,"\u0078":1}}"#,
+        r#"{"field":"quality_limit","value":"epic","value":null}"#,
+    ] {
+        assert!(ProjectImport::parse(&project(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn positional_documents_keep_the_old_indices_and_check_reordered_tags() {
+    let input = r#"[3,[[1,"project",{},{},null,[
+        [2,"factory",{},[],[],[],[[3,true,{"type":"recipe"}]],true,false,[],
+         [{"value":{"rocket_export_per_kg":2},"field":"orbital_transport_costs"},
+          {"field":"quality_limit","value":null}]]
+    ],[
+        [4,"universe",[[5,true,{"type":"local","mechanic":{"type":"mining"}}]],[],[],[],true,false,[],
+         [{"value":[{"tech":"mining","level":2}],"field":"infinite_levels"}]]
+    ]]]]"#;
+    let doc = ProjectImport::parse(input)
+        .unwrap()
+        .into_document()
+        .unwrap();
+    assert_eq!(doc.projects[0].factories[0].mechanics[0].id.0, 3);
+    assert_eq!(doc.projects[0].universes[0].mechanics[0].id.0, 5);
+    for (a, b) in [
+        (
+            r#""rocket_export_per_kg":2"#,
+            r#""rocket_export_per_kg":2,"extra":42"#,
+        ),
+        (r#""level":2"#, r#""level":2,"extra":42"#),
+        (r#""type":"mining""#, r#""type":"mining","extra":42"#),
+        (r#""type":"recipe""#, r#""type":"recipe","extra":42"#),
+    ] {
+        reject_both(&input.replace(a, b));
+    }
+}
+
+#[test]
+fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() {
+    let legacy = |a, b| {
+        json!({"schema_version":2, "projects":[{"id":11, "factories":[
+            {"id":12, "settings":{"major_quality":a}},
+            {"id":13, "settings":{"major_quality":b}},
+            {"id":14}
+        ]}]})
+    };
+    let same = parse(&legacy("rare", "rare"));
+    assert_eq!(same.schema_version, 2);
+    let choices = parse(&legacy("rare", "epic"));
+    assert_eq!(choices.schema_version, 3);
+    let p = &choices.projects[0];
+    assert_eq!(p.settings.major_quality, "rare");
+    assert!(p.factories[0].overrides.is_empty() && p.factories[2].overrides.is_empty());
+    assert_eq!(
+        p.factories[1].overrides.resolve(p).settings.major_quality,
+        "epic"
+    );
+    assert!(
+        p.factories
+            .iter()
+            .all(|f| f.settings.legacy_major_quality.is_empty())
+    );
+    let mut encoded = serde_json::to_value(&choices).unwrap();
+    assert_eq!(parse(&encoded), choices);
+    encoded["projects"][0]["factories"][1]["settings"]["major_quality"] = json!("rare");
+    assert!(ProjectImport::parse(&encoded.to_string()).is_err());
+    let mut explicit = legacy("rare", "epic");
+    explicit["projects"][0]["settings"] = json!({"major_quality":"legendary"});
+    let mut raw = Runtime::new();
+    raw.state
+        .import_projects(&serde_json::from_value(explicit).unwrap());
+    let p = &raw.state.document.projects[0];
+    assert_eq!(p.settings.major_quality, "legendary");
+    assert_eq!(
+        p.factories[0].overrides.resolve(p).settings.major_quality,
+        "rare"
+    );
+    assert_eq!(
+        p.factories[1].overrides.resolve(p).settings.major_quality,
+        "epic"
+    );
+    assert_eq!(raw.state.document.schema_version, 3);
+}

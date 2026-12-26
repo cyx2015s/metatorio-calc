@@ -1,0 +1,543 @@
+//! Same factory, different research and planning scenarios. Assertions on
+//! solutions, prepared plans, edit lifetimes and visibility use one fixture.
+use metatorio_core::{Accessible, IdWithQuality};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const A: Scope = Scope::Factory(FactoryId(2));
+const B: Scope = Scope::Factory(FactoryId(3));
+const U: Scope = Scope::Universe(UniverseId(4));
+
+fn setup() -> Runtime {
+    let raw = json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1,"next":"legendary"},"legendary":{"level":2}},
+        "item":{"ore":{},"part":{},"science":{}},
+        "recipe":{"part":{"category":"crafting","enabled":true,"energy_required":1,
+            "ingredients":[{"type":"item","name":"ore","amount":1}],
+            "results":[{"type":"item","name":"part","amount":1}]}},
+        "module":{"boost":{"category":"speed","tier":1,"effect":{"speed":0.5}}},
+        "lab":{"lab":{"inputs":["science"],"energy_source":{"type":"void"}}},
+        "technology":{"efficiency":{"prerequisites":[],"enabled":true,"max_level":"infinite",
+            "effects":[{"type":"change-recipe-productivity","recipe":"part","change":0.1}],
+            "unit":{"count":1,"time":1,"ingredients":[]}}},
+        "assembling-machine":{
+            "slow":{"crafting_speed":1.0,"crafting_categories":["crafting"],"energy_source":{"type":"void"},
+                "allowed_effects":["speed","productivity"],"module_slots":1},
+            "fast":{"crafting_speed":3.0,"crafting_categories":["crafting"],"energy_source":{"type":"void"},
+                "allowed_effects":["speed","productivity"],"module_slots":1}
+        }
+    });
+    let part = json!({"Item":IdWithQuality::from("part")});
+    let ore = json!({"Item":IdWithQuality::from("ore")});
+    let row = json!({"type":"recipe","recipe":IdWithQuality::from("part"),"machine":IdWithQuality::from("slow")});
+    let space = json!({"kind":"space"});
+    let factory = |id: u32| {
+        json!({"id":id,"strict_source":true,
+            "mechanics":[{"id":id*10,"enabled":true,"mechanic":row}],
+            "targets":[{"id":id*10+1,"flow":part,"amount":12.0}],
+            "external_inputs":[{"id":id*10+2,"flow":ore,"penalty":2.0}]
+        })
+    };
+    let document=serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
+        "settings":{"ignore_productivity":true},
+        "factories":[factory(2),factory(3)],"universes":[{"id":4,"strict_source":true,
+            "mechanics":[{"id":40,"enabled":true,"mechanic":{"type":"local","location":space,"mechanic":row}}],
+            "targets":[{"id":41,"amount":12.0,"flow":{"location":space,"flow":part}}],
+            "external_inputs":[{"id":42,"penalty":2.0,"flow":{"location":space,"flow":ore}}]
+        }]}]})).unwrap();
+    let mut r = Runtime::from_document(document);
+    r.install_context("game".into(), PrototypeStore::load(&raw).unwrap());
+    r
+}
+
+fn message(target: Scope, action: SettingAction) -> AppMessage {
+    AppMessage::Settings {
+        project: P,
+        target,
+        action,
+    }
+}
+fn edit(target: Scope, action: ProjectAction) -> AppMessage {
+    message(target, SettingAction::Set(Box::new(action)))
+}
+fn project(action: ProjectAction) -> AppMessage {
+    AppMessage::Project { project: P, action }
+}
+fn localize(target: Scope, fields: &[SettingKey]) -> AppMessage {
+    message(
+        target,
+        SettingAction::Localize {
+            fields: fields.to_vec(),
+        },
+    )
+}
+fn inherit(target: Scope, fields: &[SettingKey]) -> AppMessage {
+    message(
+        target,
+        SettingAction::Inherit {
+            fields: fields.to_vec(),
+        },
+    )
+}
+fn tech(level: u32) -> ProjectAction {
+    ProjectAction::SetInfiniteTechLevel {
+        level: InfiniteTechLevel {
+            tech: "efficiency".into(),
+            level,
+        },
+    }
+}
+fn effective(r: &Runtime, target: Scope) -> ProjectSnapshot {
+    r.settings_snapshot(P, Some(target)).unwrap()
+}
+fn stamps(r: &Runtime) -> [u64; 3] {
+    [A, B, U].map(|s| r.state.generations().solve(P, s).unwrap())
+}
+fn requests(receipt: &DispatchResult) -> Vec<Scope> {
+    receipt
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RuntimeCommand::Recompute { factory, .. } => Some(Scope::Factory(*factory)),
+            RuntimeCommand::RecomputeUniverse { universe, .. } => Some(Scope::Universe(*universe)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_field_can_be_detached_and_reattached_without_invalidating_unchanged_lps() {
+    let mut r = setup();
+    let start = r.state.document.clone();
+    let p = r.state.project(P).unwrap();
+    let keys = SettingKey::ALL;
+    let count = |v: serde_json::Value| v.as_object().unwrap().len();
+    assert_eq!(
+        keys.len(),
+        count(json!(p.settings)) + count(json!(p.planning))
+    );
+    for scope in [A, U] {
+        let message = localize(scope, keys);
+        let first = r.dispatch(message.clone()).unwrap();
+        assert!(first.changed);
+        assert_eq!(requests(&first), []);
+        assert_eq!(r.state.document.schema_version, 3);
+        let layer = r.state.project(P).unwrap().overrides(scope).unwrap();
+        assert_eq!(layer.iter().count(), keys.len());
+        let wire = serde_json::to_value(layer).unwrap();
+        for key in keys {
+            let encoded = serde_json::to_value(key).unwrap();
+            let field = encoded.as_str().unwrap();
+            let expected = if let Some(value) = json!(start.projects[0].settings).get(field) {
+                value.clone()
+            } else {
+                json!(start.projects[0].planning)[field].clone()
+            };
+            let entry = wire
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["field"] == field)
+                .unwrap();
+            assert_eq!(entry.get("value"), Some(&expected), "{field}");
+        }
+        assert_eq!(
+            *layer,
+            serde_json::from_value::<LocalSettings>(wire).unwrap()
+        );
+        assert!(!r.dispatch(message).unwrap().changed);
+        let undo = r.state.undo().unwrap();
+        assert_eq!(requests(&undo), []);
+        assert_eq!(r.state.document, start);
+        r.state.redo().unwrap();
+        r.dispatch(inherit(scope, keys)).unwrap();
+        assert_eq!(r.state.document, start);
+        assert_eq!(stamps(&r), [0, 0, 0]);
+    }
+}
+
+#[test]
+fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
+    let mut r = setup();
+    let initial = r.state.clone();
+    for failure in [
+        edit(A, ProjectAction::SetContext { context: None }),
+        edit(
+            A,
+            ProjectAction::RemoveFactory {
+                factory: FactoryId(3),
+            },
+        ),
+        edit(
+            U,
+            ProjectAction::SetMiningProductivity {
+                productivity: -0.25,
+            },
+        ),
+        edit(
+            A,
+            ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 0 }),
+        ),
+        edit(
+            A,
+            ProjectAction::Planning(PlanningAction::RemoveEnumeratedBeacon { beacon: 44 }),
+        ),
+        edit(
+            U,
+            ProjectAction::SetMajorQuality {
+                quality: "no-such-quality".into(),
+            },
+        ),
+        edit(Scope::Factory(FactoryId(4)), tech(10)),
+        edit(Scope::Universe(UniverseId(2)), tech(10)),
+    ] {
+        assert!(r.dispatch(failure).is_err());
+        assert_eq!(r.state, initial);
+    }
+    let guard = r.edit_guard(P).unwrap();
+    r.dispatch_checked(&guard, edit(A, tech(3))).unwrap();
+    r.dispatch_checked(&guard, edit(B, tech(6))).unwrap();
+    r.dispatch_checked(&guard, edit(U, tech(8))).unwrap();
+    assert!(r.dispatch_checked(&guard, edit(A, tech(9))).is_err());
+    r.state.undo().unwrap();
+    assert!(r.dispatch_checked(&guard, edit(U, tech(12))).is_err());
+    assert_eq!(stamps(&r), [1, 2, 4]);
+}
+
+#[test]
+fn only_followers_observe_project_updates_including_history_and_paused_calculations() {
+    let mut r = setup();
+    let fields = [SettingKey::InfiniteLevels];
+    r.dispatch(localize(A, &fields)).unwrap();
+    let a_before = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let u_before = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
+    let independent = r.edit_guard(P).unwrap();
+    let project_change = r.dispatch(project(tech(7))).unwrap();
+    assert_eq!(requests(&project_change), [B, U]);
+    assert_eq!(stamps(&r), [0, 2, 2]);
+    assert!(r.document_matches(&a_before));
+    assert!(!r.universe_document_matches(&u_before));
+    assert_eq!(requests(&r.state.undo().unwrap()), [B, U]);
+    assert_eq!(requests(&r.state.redo().unwrap()), [B, U]);
+    assert_eq!(stamps(&r), [0, 4, 4]);
+    assert!(r.document_matches(&a_before));
+    assert!(!r.universe_document_matches(&u_before));
+    r.dispatch_checked(&independent, edit(A, tech(10))).unwrap();
+    assert!(!r.document_matches(&a_before));
+    let reset = r.dispatch(inherit(A, &fields)).unwrap();
+    assert_eq!(requests(&reset), [A]);
+    assert_eq!(
+        effective(&r, A).project_doc.settings.infinite_levels[0].level,
+        7
+    );
+    r.state.undo().unwrap();
+    assert_eq!(
+        effective(&r, A).project_doc.settings.infinite_levels[0].level,
+        10
+    );
+    assert_eq!(
+        r.state.project(P).unwrap().settings.infinite_levels[0].level,
+        7
+    );
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn different_levels_in_one_project_are_visible_in_productivity_and_both_lps() {
+    let mut r = setup();
+    r.dispatch(project(tech(2))).unwrap();
+    r.dispatch(edit(A, tech(5))).unwrap();
+    r.dispatch(edit(U, tech(10))).unwrap();
+    for (scope, rate, bonus) in [(A, 8.0, 0.5), (B, 10.0, 0.2), (U, 6.0, 1.0)] {
+        let input = effective(&r, scope);
+        let view = productivity_view(&input, &input.resolve_accessibility());
+        let recipe = view.recipes.iter().find(|e| e.recipe == "part").unwrap();
+        assert!((recipe.value - bonus).abs() < 1e-10);
+        let actual = match scope {
+            Scope::Factory(id) => {
+                let result = r.solve_factory(P, id).unwrap();
+                let SolveStatus::Solved { mechanics, .. } = result.status else {
+                    panic!("{result:?}")
+                };
+                mechanics
+                    .iter()
+                    .find(|m| m.mechanic == MechanicId(id.0 * 10))
+                    .unwrap()
+                    .rate
+            }
+            Scope::Universe(id) => {
+                let result = r.solve_universe(P, id).unwrap();
+                let UniverseSolveStatus::Solved { mechanics, .. } = result.status else {
+                    panic!("{result:?}")
+                };
+                mechanics
+                    .iter()
+                    .find(|m| m.mechanic == MechanicId(id.0 * 10))
+                    .unwrap()
+                    .rate
+            }
+        };
+        assert!(
+            (actual - rate).abs() < 1e-9,
+            "{scope:?}: {actual} vs {rate}"
+        );
+    }
+}
+
+#[test]
+fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id() {
+    let mut r = setup();
+    let ore = Accessible::Item("ore".into());
+    let force = |unlocked| ProjectAction::AddMilestone {
+        node: ore.clone(),
+        unlocked,
+    };
+    let unlock = ProjectAction::SetMilestoneUnlocked {
+        node: ore.clone(),
+        unlocked: true,
+    };
+    r.dispatch(project(force(false))).unwrap();
+    r.dispatch(edit(A, unlock)).unwrap();
+    r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
+        .unwrap();
+    for targets in [[U, B, A], [A, B, U], [B, U, A]] {
+        for target in targets {
+            let snap = effective(&r, target);
+            let access = snap.resolve_accessibility();
+            assert_eq!(access.is_accessible(&ore), target != B);
+            let cold =
+                solve::make_game_state_with_accessibility(&snap.store, &snap.project_doc, &access);
+            let mut copy = setup();
+            copy.state = RuntimeState::new(r.state.document.clone());
+            let isolated = effective(&copy, target).resolve_accessibility();
+            assert_eq!(isolated.accessible(), access.accessible());
+            assert!(r.cache_accessibility_if_current(&snap, access.clone()));
+            let cached = effective(&r, target);
+            assert!(cached.has_cached_accessibility());
+            let replay = cached.resolve_accessibility();
+            assert!(std::ptr::eq(access.accessible(), replay.accessible()));
+            assert_eq!(
+                cold,
+                solve::make_game_state_with_accessibility(
+                    &cached.store,
+                    &cached.project_doc,
+                    &replay
+                )
+            );
+            assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
+        }
+    }
+    let stale = effective(&r, A);
+    r.dispatch(edit(
+        A,
+        ProjectAction::RemoveMilestone { node: ore.clone() },
+    ))
+    .unwrap();
+    assert!(effective(&r, A).project_doc.settings.milestones.is_empty());
+    assert!(!r.cache_accessibility_if_current(&stale, stale.resolve_accessibility()));
+    assert_eq!(
+        effective(&r, B).project_doc.settings.milestones[0].node,
+        ore
+    );
+    r.dispatch(edit(A, ProjectAction::SetDefaultMilestones))
+        .unwrap();
+    assert_eq!(
+        effective(&r, A).project_doc.settings.milestones[0].node,
+        Accessible::Item("science".into())
+    );
+    r.dispatch(inherit(A, &[SettingKey::Milestones])).unwrap();
+    assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
+    let previous = effective(&r, U);
+    r.install_context(
+        "game".into(),
+        PrototypeStore::load(&json!({"item":{"other":{}}})).unwrap(),
+    );
+    assert!(!r.cache_accessibility_if_current(&previous, previous.resolve_accessibility()));
+    assert!(!effective(&r, U).resolve_accessibility().is_accessible(&ore));
+}
+
+#[test]
+fn detached_quality_limits_bound_only_their_own_requirements() {
+    let mut r = setup();
+    let major = |q: &str| ProjectAction::SetMajorQuality { quality: q.into() };
+    let limit = |q: &str| ProjectAction::SetQualityLimit {
+        quality: Some(q.into()),
+    };
+    let ceiling = |r: &Runtime| {
+        [A, B, U].map(|t| {
+            let input = effective(r, t);
+            solve::make_game_state_with_accessibility(
+                &input.store,
+                &input.project_doc,
+                &input.resolve_accessibility(),
+            )
+            .max_quality
+        })
+    };
+    r.dispatch(project(limit("rare"))).unwrap();
+    r.dispatch(localize(A, &[SettingKey::QualityLimit]))
+        .unwrap();
+    r.dispatch(edit(U, ProjectAction::SetQualityLimit { quality: None }))
+        .unwrap();
+    assert_eq!(ceiling(&r), [1, 1, 0]);
+    let receipt = r.dispatch(edit(A, major("legendary"))).unwrap();
+    assert_eq!(requests(&receipt), [A]);
+    assert_eq!(ceiling(&r), [2, 1, 0]);
+    let unchanged = r.state.clone();
+    let constrained = r.dispatch(edit(A, limit("rare"))).unwrap();
+    assert!(!constrained.changed);
+    assert_eq!(r.state, unchanged);
+    r.dispatch(project(major("rare"))).unwrap();
+    assert_eq!(ceiling(&r), [2, 1, 1]);
+    r.dispatch(edit(U, ProjectAction::SetAllAccessible { enabled: true }))
+        .unwrap();
+    assert_eq!(ceiling(&r), [2, 1, 2]);
+    r.state.undo().unwrap();
+    r.state.undo().unwrap();
+    assert_eq!(ceiling(&r), [2, 1, 0]);
+    assert_eq!(
+        r.state
+            .project(P)
+            .unwrap()
+            .settings
+            .quality_limit
+            .as_deref(),
+        Some("rare")
+    );
+    r.dispatch(inherit(
+        A,
+        &[SettingKey::MajorQuality, SettingKey::QualityLimit],
+    ))
+    .unwrap();
+    assert_eq!(ceiling(&r), [1, 1, 0]);
+}
+
+#[test]
+fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths() {
+    for s in [A, U] {
+        let mut r = setup();
+        let preserve = |flag| {
+            ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics { preserve: flag })
+        };
+        let snapshot = r.analysis_snapshot(P, s).unwrap();
+        r.dispatch(edit(s, preserve(true))).unwrap();
+        assert!(!snapshot.current(&r));
+        assert_eq!(stamps(&r), [0, 0, 0]);
+        let before = r.state.document.clone();
+        let unchanged = match s {
+            Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
+            Scope::Universe(u) => {
+                r.publish_universe_plan(&r.universe_snapshot_inputs(P, u).unwrap(), vec![])
+            }
+        }
+        .unwrap();
+        assert!(!unchanged.changed);
+        assert_eq!(r.state.document, before);
+        r.dispatch(edit(s, preserve(false))).unwrap();
+        let replaced = match s {
+            Scope::Factory(f) => r.publish_plan(&r.solve_snapshot_inputs(P, f).unwrap(), vec![]),
+            Scope::Universe(u) => {
+                r.publish_universe_plan(&r.universe_snapshot_inputs(P, u).unwrap(), vec![])
+            }
+        }
+        .unwrap();
+        assert!(replaced.changed);
+        assert_eq!(requests(&replaced), [s]);
+        r.dispatch(edit(s, ProjectAction::SetAllAccessible { enabled: true }))
+            .unwrap();
+        r.dispatch(edit(
+            s,
+            ProjectAction::Planning(PlanningAction::UseBestModules {
+                quality: "normal".into(),
+            }),
+        ))
+        .unwrap();
+        let actual = effective(&r, s);
+        assert_eq!(
+            actual.project_doc.planning.enumerate_modules,
+            [IdWithQuality::from("boost")]
+        );
+        assert!(
+            effective(&r, B)
+                .project_doc
+                .planning
+                .enumerate_modules
+                .is_empty()
+        );
+        let a = r.solve_snapshot_inputs(P, FactoryId(3)).unwrap();
+        r.dispatch(edit(
+            s,
+            ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: 1 }),
+        ))
+        .unwrap();
+        assert_eq!(effective(&r, s).project_doc.planning.alternative_count, 1);
+        assert_eq!(effective(&r, B).project_doc.planning.alternative_count, 3);
+        assert!(r.document_matches(&a));
+    }
+}
+
+#[test]
+fn unmasking_a_field_observes_only_the_default_it_is_about_to_read_even_after_undo() {
+    for target in [A, U] {
+        let mut r = setup();
+        let fields = [SettingKey::InfiniteLevels, SettingKey::AlternativeCount];
+        r.dispatch(localize(target, &fields)).unwrap();
+        let before = r.edit_guard(P).unwrap();
+        r.dispatch(project(tech(7))).unwrap();
+        let restore = inherit(target, &fields[..1]);
+        let check = |r: &mut Runtime| {
+            let snapshot = r.state.clone();
+            assert_eq!(
+                r.dispatch_checked(&before, restore.clone())
+                    .unwrap_err()
+                    .code,
+                "stale-edit"
+            );
+            assert_eq!(r.state, snapshot);
+        };
+        check(&mut r);
+        r.state.undo().unwrap();
+        check(&mut r);
+        // A masked technology change did not affect the requested limit.
+        r.dispatch_checked(&before, inherit(target, &fields[1..]))
+            .unwrap();
+        let current = r.edit_guard(P).unwrap();
+        assert!(r.dispatch_checked(&current, restore).unwrap().changed);
+    }
+}
+
+#[test]
+fn external_editors_can_use_the_same_field_address_for_a_single_write_and_a_batch() {
+    let mut r = setup();
+    let factory = match A {
+        Scope::Factory(f) => f.0,
+        _ => unreachable!(),
+    };
+    let send = |r: &mut Runtime, action: serde_json::Value| {
+        let message = serde_json::from_value::<AppMessage>(serde_json::json!({
+            "scope":"settings","action":{"project":P.0,"target":{"factory":factory},"action":action}
+        }))
+        .unwrap();
+        let guard = r.edit_guard(P).unwrap();
+        assert!(r.dispatch_checked(&guard, message).unwrap().changed);
+    };
+    send(
+        &mut r,
+        serde_json::json!({"localize":{"fields":["quality_limit","infinite_levels"]}}),
+    );
+    send(
+        &mut r,
+        serde_json::json!({"set":{"set-infinite-tech-level":{"level":{"tech":"efficiency","level":5}}}}),
+    );
+    assert_eq!(
+        effective(&r, A).project_doc.settings.infinite_levels[0].level,
+        5
+    );
+    send(
+        &mut r,
+        serde_json::json!({"inherit":{"fields":["quality_limit","infinite_levels"]}}),
+    );
+    assert!(!r.state.project(P).unwrap().has_local_settings());
+}

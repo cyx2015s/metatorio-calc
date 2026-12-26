@@ -1,0 +1,943 @@
+use super::*;
+use crate::app::{dispatch, execute_command, project_save_path};
+use metatorio_runtime::message::{AppMessage, ApplicationAction, CloseDecision, ProjectAction};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex, task::Poll};
+use tokio::sync::oneshot;
+
+struct FileHost {
+    state: AppState,
+    dir: tempfile::TempDir,
+    errors: Mutex<Vec<serde_json::Value>>,
+}
+
+impl Host for FileHost {
+    fn state(&self) -> &AppState {
+        &self.state
+    }
+    fn app_data_dir(&self) -> PathBuf {
+        self.dir.path().to_owned()
+    }
+    fn emit(&self, event: &str, value: serde_json::Value) {
+        if event == "document-changed" {
+            assert!(value.is_u64());
+            // A host can query the document or open another file from here.
+            assert!(self.state.project_io.try_lock().is_ok());
+            assert!(self.state.runtime.try_lock().is_ok());
+            assert!(self.state.project_paths.try_lock().is_ok());
+        }
+        if event == "command-error" {
+            self.errors.lock().unwrap().push(value);
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn project_paths_must_not_alias_after_replacing_an_invalid_character() {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    let invalid = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    };
+    #[cfg(windows)]
+    let invalid = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xd800])
+    };
+    let invalid = Path::new(&invalid);
+    let replacement = Path::new("\u{fffd}");
+    assert_eq!(
+        invalid.to_string_lossy(),
+        project_path_text(replacement).unwrap()
+    );
+    assert!(project_path_text(invalid).is_err());
+}
+
+fn fixture() -> (Arc<dyn Host>, Arc<FileHost>, ProjectId) {
+    let file = Arc::new(FileHost {
+        state: AppState::default(),
+        dir: tempfile::tempdir().unwrap(),
+        errors: Mutex::default(),
+    });
+    let project = create(&file.state, "original");
+    (file.clone(), file, project)
+}
+
+fn create(state: &AppState, name: &str) -> ProjectId {
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .state
+        .dispatch(AppMessage::Application(ApplicationAction::NewProject {
+            name: name.into(),
+        }))
+        .unwrap()
+        .created
+        .projects[0]
+}
+
+fn rename(state: &AppState, project: ProjectId, name: &str) {
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .state
+        .dispatch(AppMessage::Project {
+            project,
+            action: ProjectAction::SetName { name: name.into() },
+        })
+        .unwrap();
+}
+
+fn dirty(state: &AppState, project: ProjectId) -> bool {
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .state
+        .dirty_projects
+        .contains(&project)
+}
+
+fn disk_name(path: &Path) -> String {
+    let mut runtime = Runtime::new();
+    runtime.load_document_file(path).unwrap();
+    runtime.state.document.projects[0].name.clone()
+}
+
+fn save_as(path: &Path) -> SaveTo {
+    SaveTo::As(path.to_string_lossy().into_owned())
+}
+
+/// Hold a real writer strictly between snapshot and serialization. Dropping
+/// the sender on a test failure also releases the blocking thread.
+async fn paused(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    destination: SaveTo,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<Vec<RuntimeCommand>, String>>,
+) {
+    let (started, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+    let app = host.clone();
+    let task = tokio::spawn(async move {
+        let observer = app.clone();
+        persist_with(&app, project, destination, None, move |doc, path| {
+            assert!(observer.state().runtime.try_lock().is_ok());
+            assert!(observer.state().project_paths.try_lock().is_ok());
+            started.send(()).unwrap();
+            wait.blocking_recv().map_err(|e| e.to_string())?;
+            metatorio_runtime::stage_document_file(doc, path).map_err(|e| e.to_string())
+        })
+        .await
+    });
+    ready.await.unwrap();
+    (release, task)
+}
+
+async fn queue<F: Future>(mut operation: Pin<&mut F>) {
+    std::future::poll_fn(|cx| {
+        assert!(operation.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn importing_a_copy_has_a_new_revision_and_no_automatic_destination() {
+    let (host, file, original) = fixture();
+    let source = file.dir.path().join("sample.metatorio");
+    persist_project(&host, original, save_as(&source))
+        .await
+        .unwrap();
+    let before = file.state.runtime.lock().unwrap().state.revision;
+    let copy = import_project_copy(&host, source.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert!(!copy.reused);
+    let detached = copy.projects[0];
+    assert_ne!(original, detached);
+    let snapshot = crate::app::sync_document(&host, Some(before))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.revision, before + 1);
+    assert!(matches!(
+        snapshot.update,
+        metatorio_runtime::DocumentUpdate::Full { tracked: true, .. }
+    ));
+    assert_eq!(project_save_path(&file.state, detached), None);
+    rename(&file.state, detached, "new");
+    persist_project(&host, detached, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&source), "original");
+    let opened = open_project_file(&host, source.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert!(opened.reused);
+    assert_eq!(opened.projects, [original]);
+}
+
+#[tokio::test]
+async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
+    let (host, file, original) = fixture();
+    let source = file.dir.path().join("branch.metatorio");
+    persist_project(&host, original, save_as(&source))
+        .await
+        .unwrap();
+    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    // Creating a project truncates the redo stack. The shell still has
+    // the source path, and an outside client may still address 'original'.
+    create(&file.state, "new branch");
+    let path = source.to_str().unwrap().to_owned();
+    let copy = import_project_copy(&host, path.clone())
+        .await
+        .unwrap()
+        .projects[0];
+    rename(&file.state, copy, "must not overwrite the source");
+    persist_project(&host, copy, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&source), "original");
+    assert_ne!(original, copy);
+    assert_eq!(project_save_path(&file.state, copy), None);
+    let reopened = open_project_file(&host, path).await.unwrap();
+    assert!(!reopened.reused);
+    assert_ne!(reopened.projects, [copy]);
+}
+
+#[tokio::test]
+async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("current.metatorio");
+    let (release, task) = paused(&host, p, save_as(&path)).await;
+    rename(&file.state, p, "new edit");
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(dirty(&file.state, p));
+    assert_eq!(disk_name(&path), "original");
+    assert_eq!(
+        project_save_path(&file.state, p).unwrap(),
+        canonical_destination(&path).unwrap()
+    );
+    let (release, task) = paused(&host, p, SaveTo::Current).await;
+    let other = create(&file.state, "unrelated");
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(!dirty(&file.state, p));
+    assert!(dirty(&file.state, other));
+    assert_eq!(disk_name(&path), "new edit");
+}
+
+#[tokio::test]
+async fn queued_saves_and_open_follow_a_save_as_even_after_its_waiter_is_cancelled() {
+    let (host, file, p) = fixture();
+    let old = file.dir.path().join("old.metatorio");
+    let new = file.dir.path().join("new.metatorio");
+    persist_project(&host, p, save_as(&old)).await.unwrap();
+    rename(&file.state, p, "at save as");
+    let (release, task) = paused(&host, p, save_as(&new)).await;
+
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    rename(&file.state, p, "latest");
+    let auto = RuntimeCommand::Persist {
+        project: p,
+        path: None,
+    };
+    let explicit = RuntimeCommand::SaveProject { project: p };
+    let mut auto = std::pin::pin!(execute_command(&host, &file.state, &auto));
+    let mut explicit = std::pin::pin!(execute_command(&host, &file.state, &explicit));
+    let mut open = std::pin::pin!(open_project_file(&host, new.to_string_lossy().into_owned()));
+    queue(auto.as_mut()).await;
+    queue(explicit.as_mut()).await;
+    queue(open.as_mut()).await;
+    release.send(()).unwrap();
+    let (a, b, opened) = tokio::join!(auto, explicit, open);
+    assert!(a.errors.is_empty() && b.errors.is_empty());
+    let opened = opened.unwrap();
+    assert!(opened.reused);
+    assert_eq!(opened.projects, [p]);
+    assert_eq!(project_save_path(&file.state, p).unwrap(), opened.path);
+    assert_eq!(disk_name(&old), "original");
+    assert_eq!(disk_name(&new), "latest");
+    assert!(!dirty(&file.state, p));
+}
+
+#[tokio::test]
+async fn two_projects_cannot_take_the_same_destination_or_a_collection() {
+    let (host, file, p) = fixture();
+    let other = create(&file.state, "other");
+    let path = file.dir.path().join("claimed.metatorio");
+    let alias = file.dir.path().join(".").join("claimed.metatorio");
+    let before = file.dir.path().join("other.metatorio");
+    persist_project(&host, other, save_as(&before))
+        .await
+        .unwrap();
+    rename(&file.state, other, "unsaved");
+    let (release, first) = paused(&host, p, save_as(&path)).await;
+    let mut second = std::pin::pin!(persist_project(&host, other, save_as(&alias)));
+    queue(second.as_mut()).await;
+    release.send(()).unwrap();
+    first.await.unwrap().unwrap();
+    let error = second.await.unwrap_err();
+    assert!(
+        error.contains("其他项目") && error.contains("claimed.metatorio"),
+        "{error}"
+    );
+    assert_eq!(disk_name(&path), "original");
+    assert!(dirty(&file.state, other));
+    assert_eq!(
+        project_save_path(&file.state, other).unwrap(),
+        canonical_destination(&before).unwrap()
+    );
+    let collection = file.dir.path().join("collection.metatorio");
+    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    metatorio_runtime::write_document_file(&document, &collection).unwrap();
+    let imported = open_project_file(&host, collection.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    // Even when only one member remains, this file is still a collection.
+    persist_project(
+        &host,
+        imported.projects[0],
+        save_as(&file.dir.path().join("split.metatorio")),
+    )
+    .await
+    .unwrap();
+    assert!(
+        persist_project(&host, imported.projects[1], save_as(&collection))
+            .await
+            .unwrap_err()
+            .contains("合集")
+    );
+    let mut runtime = Runtime::new();
+    runtime.load_document_file(&collection).unwrap();
+    assert_eq!(runtime.state.document, document);
+}
+
+#[tokio::test]
+async fn save_as_preserves_unbound_collections_and_keeps_the_previous_autosave_path() {
+    let (host, file, project) = fixture();
+    let bound = file.dir.path().join("current.metatorio");
+    persist_project(&host, project, save_as(&bound))
+        .await
+        .unwrap();
+    create(&file.state, "second");
+    let target = file.dir.path().join("collection.json");
+    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    metatorio_runtime::write_document_file(&document, &target).unwrap();
+    let before = std::fs::read(&target).unwrap();
+
+    // Even an unopened file is protected. A failed Save As cannot redirect
+    // the next automatic write or mark the current project clean.
+    rename(&file.state, project, "edited");
+    let error = persist_project(&host, project, save_as(&target))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("合集") && error.contains("collection.json"),
+        "{error}"
+    );
+    assert!(dirty(&file.state, project));
+    assert_eq!(disk_name(&bound), "original");
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&bound), "edited");
+    assert!(!dirty(&file.state, project));
+
+    // The native shell can import all members without binding the source.
+    let copy = import_project_copy(&host, target.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert_eq!(copy.projects.len(), 2);
+    let member = copy.projects[0];
+    rename(&file.state, member, "detached");
+    let error = persist_project(&host, member, save_as(&target))
+        .await
+        .unwrap_err();
+    assert!(error.contains("合集"), "{error}");
+    assert_eq!(project_save_path(&file.state, member), None);
+    persist_project(&host, member, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert!(dirty(&file.state, member));
+    assert_eq!(std::fs::read(target).unwrap(), before);
+}
+
+#[tokio::test]
+async fn bound_file_same_size_and_mtime_change_blocks_automatic_current_and_close() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("changed.metatorio");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let outside = original.replacen("original", "external", 1);
+    assert_ne!(outside, original);
+    assert_eq!(outside.len(), original.len());
+    std::fs::write(&path, &outside).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+
+    rename(&file.state, p, "my edit");
+    for destination in [SaveTo::Automatic, SaveTo::Current] {
+        let err = persist_project(&host, p, destination).await.unwrap_err();
+        assert!(
+            err.contains("changed.metatorio") && err.contains("另存"),
+            "{err}"
+        );
+    }
+    dispatch(
+        &host,
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: p,
+            decision: CloseDecision::Save,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(file.state.runtime.lock().unwrap().state.project(p).is_ok());
+    assert!(dirty(&file.state, p));
+    assert_eq!(file.errors.lock().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), outside);
+
+    let alternate = file.dir.path().join("recovered.metatorio");
+    persist_project(&host, p, save_as(&alternate))
+        .await
+        .unwrap();
+    rename(&file.state, p, "next edit");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&alternate), "next edit");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), outside);
+}
+
+#[tokio::test]
+async fn bound_file_replaced_with_a_collection_while_saving_is_not_lost() {
+    let (host, file, _) = fixture();
+    let path = file.dir.path().join("switched.metatorio");
+    std::fs::write(
+        &path,
+        "\u{feff}{\"projects\":[{\"id\":20,\"name\":\"base\"}]}",
+    )
+    .unwrap();
+    let p = open_project_file(&host, path.to_str().unwrap().to_owned())
+        .await
+        .unwrap()
+        .projects[0];
+    rename(&file.state, p, "my edit");
+    let (release, save) = paused(&host, p, SaveTo::Automatic).await;
+    let collection = file.state.runtime.lock().unwrap().state.document.clone();
+    assert_eq!(collection.projects.len(), 2);
+    metatorio_runtime::write_document_file(&collection, &path).unwrap();
+    let outside = std::fs::read(&path).unwrap();
+    release.send(()).unwrap();
+    let err = save.await.unwrap().unwrap_err();
+    assert!(
+        err.contains("switched.metatorio") && err.contains("另存"),
+        "{err}"
+    );
+    assert!(
+        persist_project(&host, p, save_as(&path))
+            .await
+            .unwrap_err()
+            .contains("合集")
+    );
+    assert!(dirty(&file.state, p));
+    assert_eq!(std::fs::read(&path).unwrap(), outside);
+    assert_eq!(std::fs::read_dir(file.dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn bound_file_cross_editor_conflict_keeps_clean_project_open_for_explicit_save_as() {
+    let (first, source, a) = fixture();
+    let path = source.dir.path().join("shared.metatorio");
+    persist_project(&first, a, save_as(&path)).await.unwrap();
+    // A separate app has its own queue, IDs and copy of the opened file.
+    let (second, editor, _) = fixture();
+    let b = open_project_file(&second, path.to_str().unwrap().to_owned())
+        .await
+        .unwrap()
+        .projects[0];
+    assert!(!dirty(&editor.state, b));
+    rename(&source.state, a, "changed in first editor");
+    persist_project(&first, a, SaveTo::Automatic).await.unwrap();
+    assert!(
+        persist_project(&second, b, SaveTo::BeforeClose)
+            .await
+            .is_err()
+    );
+    assert!(dirty(&editor.state, b));
+    assert_eq!(disk_name(&path), "changed in first editor");
+
+    // Explicitly naming an existing single-project destination still
+    // authorizes replacing it. The other app will detect that revision.
+    rename(&editor.state, b, "chosen version");
+    persist_project(&second, b, save_as(&path)).await.unwrap();
+    assert!(persist_project(&first, a, SaveTo::Current).await.is_err());
+    assert_eq!(disk_name(&path), "chosen version");
+}
+
+#[tokio::test]
+async fn bound_file_new_save_as_path_is_not_claimed_if_another_writer_got_there_first() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("not-there-yet.metatorio");
+    let (release, save) = paused(&host, p, save_as(&path)).await;
+    let outside = r#"{"projects":[{"id":18,"name":"the other editor"}]}"#;
+    std::fs::write(&path, outside).unwrap();
+    release.send(()).unwrap();
+    assert!(save.await.unwrap().is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), outside);
+    assert_eq!(project_save_path(&file.state, p), None);
+}
+
+#[tokio::test]
+async fn bound_file_tracks_the_opened_bytes_and_can_be_recreated_after_deletion() {
+    let (host, file, _) = fixture();
+    let path = file.dir.path().join("restored.metatorio");
+    // The imported ID collides with the in-memory project. Comparing a
+    // re-serialized snapshot to disk would falsely report a conflict.
+    std::fs::write(
+        &path,
+        "\u{feff}{\"projects\":[{\"id\":1,\"name\":\"original\"}]}",
+    )
+    .unwrap();
+    let p = open_project_file(&host, path.to_str().unwrap().to_owned())
+        .await
+        .unwrap()
+        .projects[0];
+    assert_ne!(p, ProjectId(1));
+    rename(&file.state, p, "autosaved");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert_eq!(disk_name(&path), "autosaved");
+    std::fs::remove_file(&path).unwrap();
+    rename(&file.state, p, "recreated");
+    persist_project(&host, p, SaveTo::Current).await.unwrap();
+    assert_eq!(disk_name(&path), "recreated");
+    assert!(!dirty(&file.state, p));
+}
+
+#[test]
+fn bound_file_versions_match_the_parser_input_across_reader_boundaries() {
+    use std::io::Write;
+    let mut file = tempfile::tempfile().unwrap();
+    let bytes: Vec<u8> = (0..(2 * 65536 + 17)).map(|i| (i % 211) as u8).collect();
+    file.write_all(&bytes).unwrap();
+    for len in [bytes.len(), 65537, 65536, 65535, 241, 240, 17, 0] {
+        file.set_len(len as u64).unwrap();
+        assert_eq!(
+            DiskVersion::read(&mut file).unwrap(),
+            DiskVersion::of(&bytes[..len])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_single_project_can_be_explicitly_replaced_and_autosaved() {
+    let (host, file, project) = fixture();
+    let target = file.dir.path().join("existing.metatorio");
+    let document = file.state.runtime.lock().unwrap().state.document.clone();
+    metatorio_runtime::write_document_file(&document, &target).unwrap();
+    rename(&file.state, project, "replaced");
+    persist_project(&host, project, save_as(&target))
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&target), "replaced");
+    rename(&file.state, project, "next edit");
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert_eq!(disk_name(&target), "next edit");
+    assert!(!dirty(&file.state, project));
+}
+
+#[test]
+fn collection_guard_handles_bom_positional_and_nested_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.json");
+    for (raw, collection) in [
+        ("\u{feff}{\"projects\":[{},{}]}", true),
+        ("[2,[{},{}]]", true),
+        (r#"{"projects":[{"extra":{"projects":[{},{}]}}]}"#, false),
+    ] {
+        // Scanning a potential destination is independent of permission to
+        // import it. Unknown nested fields are unsafe to strip on import.
+        assert_eq!(
+            metatorio_runtime::ProjectImport::parse(raw).is_ok(),
+            !raw.contains("extra")
+        );
+        std::fs::write(&path, raw).unwrap();
+        assert_eq!(is_collection(&path).unwrap(), collection);
+    }
+}
+
+#[tokio::test]
+async fn close_only_after_successful_current_save_but_discard_still_works() {
+    let (host, file, p) = fixture();
+    let close = |decision| {
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: p,
+            decision,
+        })
+    };
+    let still_open = || file.state.runtime.lock().unwrap().state.project(p).is_ok();
+    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(still_open());
+    assert_eq!(file.errors.lock().unwrap().len(), 1);
+    let path = file.dir.path().join("save.metatorio");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    rename(&file.state, p, "needs saving");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(still_open() && dirty(&file.state, p));
+    assert_eq!(file.errors.lock().unwrap().len(), 2);
+    std::fs::remove_dir(&path).unwrap();
+    let (release, task) = paused(&host, p, SaveTo::BeforeClose).await;
+    rename(&file.state, p, "edited while saving");
+    release.send(()).unwrap();
+    assert!(task.await.unwrap().unwrap_err().contains("已修改"));
+    assert!(still_open() && dirty(&file.state, p));
+    dispatch(&host, close(CloseDecision::Save)).await.unwrap();
+    assert!(!still_open());
+    assert_eq!(disk_name(&path), "edited while saving");
+    let other = create(&file.state, "discard");
+    dispatch(
+        &host,
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: other,
+            decision: CloseDecision::Discard,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .document
+            .projects
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn undo_restoring_a_discarded_project_cannot_overwrite_an_imported_file() {
+    use metatorio_runtime::HistoryAction;
+
+    for same_path in [false, true] {
+        let (host, file, p) = fixture();
+        let first = file.dir.path().join("A.metatorio");
+        let second = if same_path {
+            first.clone()
+        } else {
+            file.dir.path().join("B.metatorio")
+        };
+        persist_project(&host, p, save_as(&first)).await.unwrap();
+        let mut unrelated = file.state.runtime.lock().unwrap().state.document.clone();
+        unrelated.projects[0].name = "different project, same file-local ID".into();
+        dispatch(
+            &host,
+            AppMessage::Application(ApplicationAction::CloseProject {
+                project: p,
+                decision: CloseDecision::Discard,
+            }),
+        )
+        .await
+        .unwrap();
+        metatorio_runtime::write_document_file(&unrelated, &second).unwrap();
+        let opened = open_project_file(&host, second.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            dispatch(&host, AppMessage::History(HistoryAction::Undo))
+                .await
+                .unwrap();
+        }
+        let name = |id| {
+            file.state
+                .runtime
+                .lock()
+                .unwrap()
+                .state
+                .project(id)
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(name(p), "original");
+        assert_eq!(
+            disk_name(&second),
+            unrelated.projects[0].name,
+            "opened IDs {:?}",
+            opened.projects
+        );
+        assert_ne!(opened.projects, [p]);
+        if same_path {
+            assert_eq!(project_save_path(&file.state, p), None);
+        }
+        for _ in 0..2 {
+            dispatch(&host, AppMessage::History(HistoryAction::Redo))
+                .await
+                .unwrap();
+        }
+        assert_eq!(name(opened.projects[0]), unrelated.projects[0].name);
+        assert_eq!(disk_name(&second), unrelated.projects[0].name);
+    }
+}
+
+#[tokio::test]
+async fn undo_after_saving_and_closing_allows_explicit_save_to_the_same_file() {
+    use metatorio_runtime::HistoryAction;
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("undo.metatorio");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    dispatch(
+        &host,
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: p,
+            decision: CloseDecision::Save,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(project_save_path(&file.state, p), None);
+    dispatch(&host, AppMessage::History(HistoryAction::Undo))
+        .await
+        .unwrap();
+    rename(&file.state, p, "restored");
+    persist_project(&host, p, save_as(&path)).await.unwrap();
+    assert_eq!(disk_name(&path), "restored");
+}
+
+#[tokio::test]
+async fn migrated_quotes_are_opened_once_as_a_protected_copy_and_resave_cleanly() {
+    let (host, file, _) = fixture();
+    let source = file.dir.path().join("prices.metatorio");
+    let output = file.dir.path().join("unique.metatorio");
+    let old = serde_json::from_value(serde_json::json!({
+        "projects":[{"id":11,"name":"old","factories":[{"id":12,"name":"kilns",
+            "external_inputs":[{"id":13,"flow":"Heat","penalty":7},{"id":14,"flow":"HeatSupply","penalty":3}]}]}]
+    })).unwrap();
+    metatorio_runtime::write_document_file(&old, &source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let open = || open_project_file(&host, source.to_string_lossy().into_owned());
+    let opened = open().await.unwrap();
+    let p = opened.projects[0];
+    assert!(!opened.reused);
+    assert!(
+        opened
+            .notices
+            .iter()
+            .any(|d| d.code == "merged-external-price" && d.message.contains("价格 3"))
+    );
+    assert_eq!(project_save_path(&file.state, p), None);
+    rename(&file.state, p, "after");
+    persist_project(&host, p, SaveTo::Automatic).await.unwrap();
+    assert!(dirty(&file.state, p));
+    let again = open().await.unwrap();
+    assert!(again.reused);
+    assert_eq!(again.projects, [p]);
+    assert_eq!(again.notices, opened.notices);
+    assert!(
+        persist_project(&host, p, save_as(&source))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+    persist_project(&host, p, save_as(&output)).await.unwrap();
+    assert_eq!(disk_name(&output), "after");
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&output).unwrap();
+    let saved = &fresh.state.document.projects[0];
+    assert!(fresh.state.import_notices(saved.id).is_empty());
+    let rows = &saved.factories[0].external_inputs;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].penalty, 3.0);
+}
+
+#[tokio::test]
+async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project() {
+    let (host, file, p) = fixture();
+    let target = file.dir.path().join("close.metatorio");
+    persist_project(&host, p, save_as(&target)).await.unwrap();
+    rename(&file.state, p, "visible to dialog");
+    let guard = file.state.runtime.lock().unwrap().edit_guard(p).unwrap();
+    let gate = file.state.project_io.clone().lock_owned().await;
+    let mut close = Box::pin(crate::app::dispatch_edit(
+        &host,
+        Some(guard),
+        AppMessage::Application(ApplicationAction::CloseProject {
+            project: p,
+            decision: CloseDecision::Save,
+        }),
+    ));
+    queue(close.as_mut()).await;
+    rename(&file.state, p, "edited elsewhere");
+    drop(gate);
+    close.await.unwrap();
+    assert_eq!(disk_name(&target), "original");
+    assert_eq!(
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .project(p)
+            .unwrap()
+            .name,
+        "edited elsewhere"
+    );
+    assert!(dirty(&file.state, p));
+    assert_eq!(file.errors.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo() {
+    use metatorio_runtime::{SettingAction, SettingKey, analysis::AnalysisScope};
+
+    let (host, file, plain) = fixture();
+    let v2 = file.dir.path().join("plain.metatorio");
+    let local = file.dir.path().join("local.metatorio");
+    persist_project(&host, plain, save_as(&v2)).await.unwrap();
+    fs::write(
+        &local,
+        r#"{"schema_version":3,"projects":[{"id":40,"settings":{"quality_limit":"rare"},
+          "universes":[{"id":41,"overrides":[{"field":"quality_limit","value":null}]}]}]}"#,
+    )
+    .unwrap();
+    let opened = open_project_file(&host, local.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let project = opened.projects[0];
+    let on_disk = |path: &Path| {
+        metatorio_runtime::ProjectImport::read(path)
+            .unwrap()
+            .into_document()
+            .unwrap()
+    };
+    rename(&file.state, plain, "still compatible");
+    persist_project(&host, plain, SaveTo::Automatic)
+        .await
+        .unwrap();
+    assert_eq!(on_disk(&v2).schema_version, 2);
+
+    let universe = on_disk(&local).projects[0].universes[0].id;
+    file.state
+        .runtime
+        .lock()
+        .unwrap()
+        .dispatch(AppMessage::Settings {
+            project,
+            target: AnalysisScope::Universe(universe),
+            action: SettingAction::Inherit {
+                fields: vec![SettingKey::QualityLimit],
+            },
+        })
+        .unwrap();
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    let inherited = on_disk(&local);
+    assert_eq!(inherited.schema_version, 2);
+    assert!(inherited.projects[0].universes[0].overrides.is_empty());
+
+    file.state.runtime.lock().unwrap().state.undo().unwrap();
+    persist_project(&host, project, SaveTo::Automatic)
+        .await
+        .unwrap();
+    let restored = on_disk(&local);
+    assert_eq!(restored.schema_version, 3);
+    let scoped = &restored.projects[0];
+    assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
+    let layer = &scoped.universes[0].overrides;
+    assert!(layer.contains(SettingKey::QualityLimit));
+    assert_eq!(layer.resolve(scoped).settings.quality_limit, None);
+    assert_eq!(on_disk(&v2).schema_version, 2);
+}
+
+#[tokio::test]
+async fn legacy_template_conflicts_are_scoped_to_the_import_and_protect_the_original() {
+    let (host, file, existing) = fixture();
+    {
+        let mut r = file.state.runtime.lock().unwrap();
+        r.install_context(
+            "game".into(),
+            metatorio_data::store::PrototypeStore::load(&serde_json::json!({})).unwrap(),
+        );
+        r.set_active_context(Some("game".into()));
+    }
+    let path = file.dir.path().join("legacy.fpp");
+    let copy = file.dir.path().join("current.metatorio");
+    let raw = serde_json::json!({"proj":{}, "factories":[
+        {"name":"ore","mechanics":[
+            {"type":"factorio:recipe","alternative_count":2,"instances":[]},
+            {"type":"factorio:mining","alternative_count":1,"instances":[]}
+        ]},
+        {"name":"bars","mechanics":[
+            {"type":"factorio:recipe","alternative_count":4,"instances":[]}
+        ]}
+    ]})
+    .to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let opened = open_project_file(&host, path.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    assert_eq!(opened.notices.len(), 1);
+    assert_eq!(opened.notices[0].code, "legacy-planning-conflict");
+    assert!(opened.notices[0].message.contains("ore"));
+    let id = opened.projects[0];
+    assert_ne!(existing, id);
+    assert!(
+        file.state
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .import_notices(existing)
+            .is_empty()
+    );
+    assert_eq!(project_save_path(&file.state, id), None);
+    rename(&file.state, id, "reviewed");
+    persist_project(&host, id, SaveTo::Automatic).await.unwrap();
+    assert!(
+        persist_project(&host, id, save_as(&path))
+            .await
+            .unwrap_err()
+            .contains("另存")
+    );
+    persist_project(&host, id, save_as(&copy)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    let mut fresh = Runtime::new();
+    fresh.load_document_file(&copy).unwrap();
+    let p = &fresh.state.document.projects[0];
+    assert!(fresh.state.import_notices(p.id).is_empty());
+    assert_eq!(
+        p.factories[0]
+            .overrides
+            .resolve(p)
+            .planning
+            .alternative_count,
+        2
+    );
+    assert_eq!(
+        p.factories[1]
+            .overrides
+            .resolve(p)
+            .planning
+            .alternative_count,
+        4
+    );
+}

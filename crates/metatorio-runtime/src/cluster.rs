@@ -229,7 +229,8 @@ pub fn extract_factory_graph(
     store: &PrototypeStore,
     belt_speed: f64,
 ) -> Result<FactoryGraph, String> {
-    let mut game = make_game_state(store, project);
+    let selected = project.for_factory_draft(store, factory);
+    let mut game = make_game_state(store, &selected);
     apply_environment_to_game_state(
         store,
         &mut game,

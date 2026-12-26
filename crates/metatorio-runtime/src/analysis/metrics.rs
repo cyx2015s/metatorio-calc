@@ -1,6 +1,6 @@
 //! Shared coefficients for ordinary, located and fully enumerated models.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
 use metatorio_solver::{
@@ -10,7 +10,8 @@ use metatorio_solver::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BudgetUsage, PlanColumn, RuntimeError, analysis_error};
+use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
+use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
 use crate::{
     ExpandedVarId, FactoryDocument, MechanicId, UniverseDocument, universe::UniverseVarId,
 };
@@ -22,27 +23,36 @@ pub struct Resource {
     pub flow: DualVar,
 }
 
+/// Cost includes soft-budget penalties, external cost includes supply charges only.
+/// Power counts gross electrical load in MW without generation. Machines count
+/// continuous equivalents of primary equipment. Pollutants have distinct units.
+/// Supply measures actual external columns per second (MW for energy). Linear
+/// indicators are versioned definitions evaluated on expanded columns in Rust.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Indicator {
-    /// Existing cost, including any penalties on soft budgets.
     Cost,
-    /// External supply penalties only.
     ExternalCost,
-    /// Gross electrical load in MW. Generation is excluded.
     Power,
-    /// Continuous equivalents of physical production equipment.
     Machines,
-    Machine(IdWithQuality),
-    /// Keep pollutants in different units separate.
+    Machine(
+        #[serde(deserialize_with = "super::linear::strict")]
+        #[cfg_attr(feature = "specta", specta(type = IdWithQuality))]
+        IdWithQuality,
+    ),
     Pollution(String),
-    /// Actual external column, quantities/s, energy in MW.
-    Supply(Resource),
+    Supply(
+        #[serde(deserialize_with = "super::linear::strict")]
+        #[cfg_attr(feature = "specta", specta(type = Resource))]
+        Resource,
+    ),
+    Linear(Box<LinearIndicator>),
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Budget {
     pub metric: Indicator,
     pub min: Option<f64>,
@@ -51,8 +61,94 @@ pub struct Budget {
     pub penalty: Option<f64>,
 }
 
+/// Requests must spell out which bound is being set. A positional record
+/// such as ["cost", 13, null, null] otherwise installs a lower bound even
+/// though the frontier is normally used to set upper bounds. Keep the
+/// historical Budget decoder for saved documents. Forward the original map
+/// so duplicate fields cannot collapse before Budget checks them.
+pub(super) fn requested_budgets<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<Budget>, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    struct Named(Budget);
+    impl<'de> Deserialize<'de> for Named {
+        fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            struct Record;
+            impl<'de> Visitor<'de> for Record {
+                type Value = Named;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("预算对象，请用 min 或 max 指明下限或上限")
+                }
+
+                fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Named, M::Error> {
+                    Budget::deserialize(MapAccessDeserializer::new(map)).map(Named)
+                }
+            }
+            input.deserialize_map(Record)
+        }
+    }
+    Vec::<Named>::deserialize(input).map(|items| items.into_iter().map(|item| item.0).collect())
+}
+
+impl Indicator {
+    /// Only an explicit supply term needs that location's natural sources.
+    /// A power, recipe or product measurement does not create external inputs.
+    pub(crate) fn supply_locations(&self) -> impl Iterator<Item = &Location> {
+        let (direct, terms) = match self {
+            Self::Supply(resource) => (resource.location.as_ref(), &[][..]),
+            Self::Linear(definition) => (None, definition.terms.as_slice()),
+            _ => (None, &[][..]),
+        };
+        direct.into_iter().chain(terms.iter().filter_map(|term| {
+            if matches!(term.measure, Measure::Supply(_)) {
+                term.location.as_ref()
+            } else {
+                None
+            }
+        }))
+    }
+    pub(crate) fn check_supplies<K: Key>(
+        &self,
+        available: &metatorio_solver::Flow<K>,
+    ) -> Result<(), RuntimeError> {
+        let kind = self;
+        use Indicator::*;
+        if let Supply(r) = kind
+            && !available.keys().any(|i| i.matches(r))
+        {
+            return Err(RuntimeError::InvalidValue(
+                "所选流没有外部供给列，请检查地点和外部输入".into(),
+            ));
+        }
+        if let Linear(definition) = kind {
+            let mut keys = None;
+            for term in &definition.terms {
+                if let Measure::Supply(flow) = &term.measure {
+                    let sources = keys.get_or_insert_with(|| {
+                        available
+                            .keys()
+                            .map(Key::supply_key)
+                            .collect::<HashSet<_>>()
+                    });
+                    if !sources.contains(&(term.location.as_ref(), flow)) {
+                        return Err(RuntimeError::InvalidValue(format!(
+                            "指标 {} 所选流没有外部供给列：{:?} {flow:?}",
+                            definition.id, term.location
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Budget {
     pub fn validate(&self) -> Result<(), RuntimeError> {
+        if let Indicator::Linear(metric) = &self.metric {
+            metric.validate()?;
+        }
         if matches!(&self.metric, Indicator::Pollution(name) if name.trim().is_empty()) {
             return Err(RuntimeError::InvalidValue("请指定排放物".into()));
         }
@@ -69,7 +165,30 @@ impl Budget {
         Ok(())
     }
 
+    pub(crate) fn validate_edit(
+        current: &[Self],
+        expected: Option<&[Self]>,
+        budgets: &[Self],
+        located: bool,
+    ) -> Result<(), RuntimeError> {
+        if expected.is_some_and(|old| old != current) {
+            return Err(RuntimeError::Diagnostic(Box::new(crate::Diagnostic::new(
+                "stale-budgets",
+                "预算已被其他操作修改，请核对最新预算后再保存",
+            ))));
+        }
+        // Structural constraints also apply while the prototype store is offline.
+        Self::validate_all(budgets)?;
+        for budget in budgets {
+            if let Indicator::Linear(metric) = &budget.metric {
+                metric.validate_scope(located)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_all(budgets: &[Budget]) -> Result<(), RuntimeError> {
+        validate_definitions(budgets.iter().map(|b| &b.metric))?;
         // A lower bound on a cost that itself includes slack would allow the
         // solver to buy artificial excess, breaking the visible penalty audit.
         if budgets.iter().any(|b| b.penalty.is_some())
@@ -119,7 +238,7 @@ impl Budget {
             .min
             .into_iter()
             .chain(self.max)
-            .any(|v| (v - value).abs() <= 1e-7 * v.abs().max(1.));
+            .any(|v| (v - value).abs() <= 1e-7 * v.abs().max(value.abs()));
         BudgetUsage {
             value,
             excess,
@@ -129,7 +248,7 @@ impl Budget {
     }
 }
 
-pub(super) trait Key: ItemIdent {
+pub(crate) trait Key: ItemIdent {
     fn flow(&self) -> &DualVar;
     fn location(&self) -> Option<&Location>;
     fn resource(&self) -> Resource {
@@ -138,12 +257,19 @@ pub(super) trait Key: ItemIdent {
             flow: self.flow().clone(),
         }
     }
+    fn supply_key(&self) -> (Option<&Location>, &DualVar) {
+        let flow = match self.flow() {
+            DualVar::HeatSupply => &DualVar::Heat,
+            flow => flow,
+        };
+        (self.location(), flow)
+    }
     fn supply_resource(&self) -> Resource {
-        let mut resource = self.resource();
-        if resource.flow == DualVar::HeatSupply {
-            resource.flow = DualVar::Heat;
+        let (location, flow) = self.supply_key();
+        Resource {
+            location: location.cloned(),
+            flow: flow.clone(),
         }
-        resource
     }
     fn matches(&self, r: &Resource) -> bool {
         self.location() == r.location.as_ref()
@@ -182,27 +308,41 @@ impl<'a> Origin<'a> {
             _ => None,
         }
     }
-    fn machine(self) -> Option<&'a IdWithQuality> {
-        match self.local()?.0 {
-            Mechanic::Recipe(r) => Some(&r.machine),
-            Mechanic::Mining(m) => Some(&m.machine),
-            Mechanic::TileExtract(m) => Some(&m.machine),
-            Mechanic::Generator(m) => Some(&m.generator),
-            Mechanic::Boiler(m) => Some(&m.boiler),
-            Mechanic::Reactor(m) | Mechanic::FusionReactor(m) => Some(&m.reactor),
-            Mechanic::FusionGenerator(m) => Some(&m.generator),
-            Mechanic::Solar(m) => Some(&m.solar_panel),
-            _ => None,
+    pub(super) fn machine(self) -> Option<&'a IdWithQuality> {
+        self.local()?.0.references().machine
+    }
+    pub(super) fn owned(self) -> PlanColumn {
+        match self {
+            Self::Factory(m) => PlanColumn::Factory(m.clone()),
+            Self::Universe(m) => PlanColumn::Universe(m.clone()),
         }
     }
-    /// The same activity coefficient prices new columns and builds budget rows.
-    pub(super) fn coefficient<K: Key>(
-        self,
+}
+
+/// Build the evaluator once before walking the columns. The analysis objective,
+/// budget rows and quotes for additional recipes use exactly the same function.
+pub(crate) struct Evaluator<'a> {
+    kind: &'a Indicator,
+    weights: Option<Box<WeightsByKind<'a>>>,
+}
+
+impl<'a> Evaluator<'a> {
+    pub(crate) fn new(kind: &'a Indicator) -> Self {
+        let weights = match kind {
+            Indicator::Linear(metric) => Some(Box::new(WeightsByKind::new(metric))),
+            _ => None,
+        };
+        Self { kind, weights }
+    }
+
+    pub(super) fn coefficient<'o, K: Key>(
+        &self,
+        origin: impl Into<Option<Origin<'o>>>,
         spec: &metatorio_solver::FlowSpec<K>,
-        kind: &Indicator,
-    ) -> f64 {
+    ) -> Result<f64, RuntimeError> {
         use Indicator::*;
-        match kind {
+        let origin = origin.into();
+        Ok(match self.kind {
             Power => spec
                 .coefficients
                 .iter()
@@ -215,17 +355,45 @@ impl<'a> Origin<'a> {
                 .filter(|(k, _)| matches!(k.flow(),DualVar::Pollution{name:n} if n==name))
                 .map(|(_, v)| *v)
                 .sum(),
-            Machines => f64::from(self.machine().is_some()),
-            Machine(m) => f64::from(self.machine() == Some(m)),
+            Machines | Machine(_) => self.equipment(origin.and_then(Origin::machine), None),
             Cost => spec.cost,
             ExternalCost | Supply(_) => 0.,
+            Linear(_) => return self.weights.as_ref().unwrap().activity(origin, spec),
+        })
+    }
+
+    /// Part independent of module loadout. The remaining terms may only be
+    /// omitted after proving they are constant or belong to supply columns.
+    pub(crate) fn equipment(
+        &self,
+        machine: Option<&IdWithQuality>,
+        recipe: Option<&IdWithQuality>,
+    ) -> f64 {
+        match self.kind {
+            Indicator::Machines => f64::from(machine.is_some()),
+            Indicator::Machine(m) => f64::from(machine == Some(m)),
+            Indicator::Linear(_) => self
+                .weights
+                .as_ref()
+                .unwrap()
+                .equipment(None, machine, recipe)
+                .value(),
+            _ => 0.,
         }
     }
 
-    pub(super) fn owned(self) -> PlanColumn {
-        match self {
-            Self::Factory(m) => PlanColumn::Factory(m.clone()),
-            Self::Universe(m) => PlanColumn::Universe(m.clone()),
+    pub(crate) fn supply<K: Key>(&self, k: &K, cost: f64) -> f64 {
+        match self.kind {
+            Indicator::ExternalCost => cost,
+            Indicator::Supply(r) if k.matches(r) => {
+                if k.flow().is_energy() {
+                    1e-6
+                } else {
+                    1.
+                }
+            }
+            Indicator::Linear(_) => self.weights.as_ref().unwrap().supply(k),
+            _ => 0.,
         }
     }
 }
@@ -274,36 +442,40 @@ impl<R: ItemIdent> Columns<'_, R> {
         model: &Model<K, R>,
         kind: &Indicator,
     ) -> Result<Metric, RuntimeError> {
-        use Indicator::*;
-        if let Supply(r) = kind
-            && !model.data().sources.keys().any(|i| i.matches(r))
-        {
-            return Err(RuntimeError::InvalidValue(
-                "所选流没有外部供给列，请检查地点和外部输入".into(),
-            ));
-        }
-        if *kind == Cost {
+        self.project_metric(model, kind, |id| Some(id))
+    }
+
+    fn project_metric<K: Key, C: ItemIdent>(
+        &self,
+        model: &Model<K, C>,
+        kind: &Indicator,
+        native: impl Fn(&C) -> Option<&R>,
+    ) -> Result<Metric, RuntimeError> {
+        if *kind == Indicator::Cost {
             return Ok(model.cost());
         }
-        Ok(model.metric(
+        kind.check_supplies(&model.data().sources)?;
+        let evaluator = Evaluator::new(kind);
+        let mut count = 0usize;
+        model.try_metric(
             |id, spec| {
-                let Some(&(_, origin)) = self.0.get(id) else {
-                    return 0.;
-                };
-                origin.coefficient(spec, kind)
-            },
-            |k, c| match kind {
-                ExternalCost => c,
-                Supply(r) if k.matches(r) => {
-                    if k.flow().is_energy() {
-                        1e-6
-                    } else {
-                        1.
-                    }
+                if count.is_multiple_of(4096) {
+                    crate::solve::check_solve_cancelled()?;
                 }
-                _ => 0.,
+                count += 1;
+                let origin = match native(id) {
+                    // Native conversions are internal bookkeeping. A boundary
+                    // column, in contrast, has physical flows but no machine.
+                    Some(key) => match self.0.get(key) {
+                        Some(&(_, origin)) => Some(origin),
+                        None => return Ok(0.),
+                    },
+                    None => None,
+                };
+                evaluator.coefficient(origin, spec)
             },
-        ))
+            |k, c| Ok(evaluator.supply(k, c)),
+        )
     }
 
     pub fn constrain<K: Key>(
@@ -311,13 +483,22 @@ impl<R: ItemIdent> Columns<'_, R> {
         model: &mut Model<K, R>,
         budgets: &[Budget],
     ) -> Result<Vec<BudgetRows>, RuntimeError> {
+        self.constrain_projected(model, budgets, |id| Some(id))
+    }
+
+    pub(super) fn constrain_projected<K: Key, C: ItemIdent>(
+        &self,
+        model: &mut Model<K, C>,
+        budgets: &[Budget],
+        native: impl Fn(&C) -> Option<&R>,
+    ) -> Result<Vec<BudgetRows>, RuntimeError> {
         Budget::validate_all(budgets)?;
         // Penalties must already be in the objective when a cost bound is built.
         let mut metrics = Vec::with_capacity(budgets.len());
         for (i, b) in budgets.iter().enumerate() {
             metrics.push(BudgetRows {
                 metric: self
-                    .metric(model, &b.metric)
+                    .project_metric(model, &b.metric, &native)
                     .map_err(|e| RuntimeError::InvalidValue(format!("预算 {}：{e}", i + 1)))?,
                 min: None,
                 max: None,

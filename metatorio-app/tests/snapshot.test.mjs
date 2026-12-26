@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reconcileSnapshot } from '../src/lib/runtime/snapshot.ts';
+import { mergeDocument, reconcileSnapshot } from '../src/lib/runtime/snapshot.ts';
 import { mechanicFlowSettings } from '../src/lib/runtime/flow-settings.ts';
 
 const fixture = () => ({ projects: [{ id: 1, settings: { time_scale: 'seconds', mining_productivity: 0 }, factories: [
@@ -53,4 +53,47 @@ test('removal, ordering, null and type changes preserve the exact incoming JSON'
     assert.deepEqual(reconcileSnapshot(before, next), expected);
     assert.deepEqual(before, saved);
   }
+});
+
+test('document updates replace the addressed row and retain all other identities', () => {
+  for (const located of [false, true]) {
+    const previous = fixture();
+    const project = previous.projects[0];
+    project.universes = [{ id: 5, mechanics: [{id: 3, mechanic: { type: 'local', location: {kind: 'space'} }}] }];
+    const scope = located ? 'universes' : 'factories';
+    const row = project[scope][0].mechanics[0];
+    const saved = structuredClone(previous);
+    const next = structuredClone(saved);
+    const entry = next.projects[0][scope][0].mechanics[0];
+    entry.enabled = false;
+    const update = { kind: located ? 'universe-row' : 'factory-row', project: 1, base: 8,
+      ...(located ? {universe: 5} : {factory: 2}), index: 0, entry: structuredClone(entry) };
+    const merged = mergeDocument(previous, 8, {revision: 9, update});
+    assert.deepEqual(merged, next);
+    assert.deepEqual(previous, saved);
+    assert.notEqual(previous, merged);
+    const changed = merged.projects[0];
+    assert.equal(changed[scope][0].mechanics[0].mechanic, row.mechanic);
+    assert.equal(changed.settings, project.settings);
+    const other = located ? 'factories' : 'universes';
+    assert.equal(changed[other], project[other]);
+    assert.equal(mergeDocument(merged, 9, {revision: 9, update: {kind: 'current', base: 9}}), merged);
+    assert.equal(mergeDocument(merged, 9, {revision: 9, update: {kind: 'full', document: next}}), merged);
+  }
+});
+
+test('wrong revisions, positions, IDs and scopes request a complete snapshot without mutation', () => {
+  const previous = fixture(), saved = structuredClone(previous);
+  const update = {kind: 'factory-row', project: 1, factory: 2, base: 5, index: 0, entry:{id: 3, enabled: false}};
+  for (const patch of [
+    {base: 2}, {project: 4}, {factory: 9}, {factory: 4}, {index: -1}, {index: 0.5},
+    {index: 1}, {entry: {id: 6}}, {kind: 'universe-row', universe: 2}, {kind: 'current'},
+  ]) {
+    assert.equal(mergeDocument(previous, 5, {revision: 6, update: {...update,...patch}}), undefined);
+  }
+  assert.equal(mergeDocument(null, 5, {revision: 6, update}), undefined);
+  assert.equal(mergeDocument(previous, null, {revision: 6, update}), undefined);
+  assert.equal(mergeDocument(previous, 5, {revision: 5, update}), undefined);
+  assert.equal(mergeDocument(previous, 5, {revision: 4, update: {kind:'full',document:fixture()}}), undefined);
+  assert.deepEqual(previous, saved);
 });

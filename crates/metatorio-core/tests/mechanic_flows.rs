@@ -326,10 +326,12 @@ fn exchanger_uses_its_heat_source_threshold_independently_of_the_steam_target() 
     );
     assert!((flow[&DualVar::heat_at(4999.75 + 560. / 60.)] + 560e6).abs() < 1e-6);
     assert!(!flow.contains_key(&DualVar::Heat));
-    assert!(flow[&DualVar::Fluid {
-        name: "steam".into(),
-        temperature: [5000, 5000],
-    }] > 0.);
+    assert!(
+        flow[&DualVar::Fluid {
+            name: "steam".into(),
+            temperature: [5000, 5000],
+        }] > 0.
+    );
 }
 
 /// heat-fluid-inside 模式：原型不换流体，把**同一种流体**从输入温度加热到

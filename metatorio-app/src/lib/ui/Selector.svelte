@@ -43,6 +43,7 @@
     tilePurpose,
     allowedNames,
     respectAccessibility = true,
+    projectDefaults = false,
     multiLevelTechOnly = false,
     initialTab,
     initialName,
@@ -64,6 +65,7 @@
     /** 按项目可达性过滤（不可达条目隐藏）；项目"无视可达性"时自动跳过。
      *  需要完全不受可达性约束的调用方置 false。 */
     respectAccessibility?: boolean;
+    projectDefaults?: boolean;
     /** 仅显示"可多次研究"的科技（无限科技选择器用）：max_level 为
      *  null（无限）或 >= 2；普通/单次研究科技隐藏。 */
     multiLevelTechOnly?: boolean;
@@ -172,8 +174,12 @@
   // （`kind/name` 集合）。未就绪（null）时不过滤，避免误隐藏。
   let accessibleKeys = $state<Set<string> | null>(null);
   $effect(() => {
-    if (respectAccessibility && !runtime.allAccessible) {
-      runtime.ensureAccessibility().then((nodes) => {
+    const allAccessible = projectDefaults ? runtime.projectDefaults?.settings.all_accessible : runtime.allAccessible;
+    accessibleKeys = null;
+    if (respectAccessibility && !allAccessible) {
+      let active = true;
+      runtime.ensureAccessibility(projectDefaults ? null : runtime.selectedTarget).then((nodes) => {
+        if (!active) return;
         accessibleKeys =
           nodes == null
             ? null
@@ -181,8 +187,7 @@
                 nodes.map((node) => `${accessibleKind(node)}/${accessibleName(node)}`),
               );
       });
-    } else {
-      accessibleKeys = null;
+      return () => { active = false; };
     }
   });
   /** 目录 kind → 可达性 kind（见 types.accessibleKindFor；无对应则不过滤）。 */
@@ -711,7 +716,7 @@
               aria-label={runtime.localizedName("quality", q)}
               onclick={() => pickQuality(q)}
             >
-              <HoverIcon type="quality" name={q} size={22} detailKind="quality" title={runtime.localizedName("quality", q)} />
+              <HoverIcon {projectDefaults} type="quality" name={q} size={22} detailKind="quality" title={runtime.localizedName("quality", q)} />
               <span class="q-name"><RichText text={runtime.richName("quality", q)} /></span>
             </button>
           {/each}
@@ -863,6 +868,7 @@
 
 {#if hover}
   <HoverCard
+    {projectDefaults}
     kind={hover.kind}
     detail={hoverDetail}
     x={hoverPos.x}

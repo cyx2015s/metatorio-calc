@@ -11,6 +11,7 @@
 //!     与前端渲染及外壳环境完全解耦，可在无头环境独立测试；
 //! - **组合搜索与行列生成**：提供模块化的模型裁剪、变量生成与增量求解基础设施。
 
+pub mod activities;
 pub mod analysis;
 #[cfg(feature = "highs")]
 pub mod column_gen;
@@ -20,12 +21,14 @@ pub mod control;
 pub mod lp;
 pub mod lp_model;
 pub mod lp_solver;
+mod numerics;
+pub mod solver;
 #[cfg(feature = "soplex")]
 mod soplex_backend;
-pub mod solver;
 
 pub use comb::*;
 pub use concept::*;
 pub use lp::*;
 pub use lp_solver::LpSolver;
+pub use numerics::Sum as CompensatedSum;
 pub use solver::*;

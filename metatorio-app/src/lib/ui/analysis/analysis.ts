@@ -5,6 +5,7 @@ import type { Localize } from "../../display-labels.ts";
 import type { IdWithQuality, Location, ModuleConfig } from "../../runtime/types";
 import type {
   Budget_Serialize as Budget, Indicator_Serialize as Indicator,
+  LinearTerm_Serialize as LinearTerm,
   PlanUsage_Serialize as Usage, RecipePrice_Serialize as Recipe,
   RecipeStatus, Resource_Serialize as Resource,
 } from "../../runtime/bindings";
@@ -84,7 +85,18 @@ export function metricLabel(m: Indicator, name: Localize): string {
   }[m];
   if (m.machine) return qualityName("machine", m.machine, name) + " · 台";
   if (m.supply) return `外供 ${resourceLabel(m.supply, name)} · ${isEnergyFlow(m.supply.flow) ? "MW" : "/s"}`;
+  if (m.linear) return `${m.linear.label} · ${m.linear.unit} · ${m.linear.id}`;
   return `净排放 ${name("airborne-pollutant", m.pollution!)} · /s`;
+}
+
+export function termLabel({ measure: m, factor, location }: LinearTerm, name: Localize) {
+  // Preserve the author's factor exactly, even when it is very small.
+  const weight = `${factor} × `;
+  if (m.machine) return weight + place(location, name) + "设备台数 · " + qualityName("machine", m.machine, name);
+  if (m.recipe) return weight + place(location, name) + "配方运行台数 · " + qualityName("recipe", m.recipe, name);
+  const flow = m.supply ?? m["net-input"] ?? m["net-output"]!;
+  const kind = m.supply ? "外供" : m["net-input"] ? "逐机制净消耗" : "逐机制净产出";
+  return weight + kind + " · " + resourceLabel({ location, flow }, name) + (isEnergyFlow(flow) ? " · MW" : " · /s");
 }
 
 export function budgetText(b: Budget, name: Localize) {

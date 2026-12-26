@@ -1,0 +1,467 @@
+//! The cold document is the oracle for every incremental publication.
+use metatorio_runtime::*;
+use serde_json::{Value, json};
+
+fn state(n: u64) -> RuntimeState {
+    let rows: Vec<_> = (0..n)
+        .map(|i| {
+            json!({
+                "id": 10+i, "enabled": true,
+                "mechanic": {"type":"recipe","machine":{"id":"electric-furnace","quality":"normal"},
+                             "recipe":{"id":"iron-plate","quality":"normal"}}
+            })
+        })
+        .collect();
+    RuntimeState::new(
+        serde_json::from_value(json!({
+            "projects":[{"id":1,"context_id":"game",
+                "factories":[{"id":2,"mechanics":rows}],
+                "universes":[{"id":3,"mechanics":[
+                    {"id":4,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
+                                                      "mechanic":{"type":"boiler"}}}
+                ]}]
+            }]
+        }))
+        .unwrap(),
+    )
+}
+
+fn factory(action: MechanicListAction) -> AppMessage {
+    AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action: FactoryAction::MechanicList(action),
+    }
+}
+
+fn enabled(id: u64, enabled: bool) -> AppMessage {
+    factory(MechanicListAction::SetEnabled {
+        mechanic: MechanicId(id),
+        enabled,
+    })
+}
+
+fn rename(name: &str) -> AppMessage {
+    AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::SetName { name: name.into() },
+    }
+}
+
+#[test]
+fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
+    let mut runtime = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects": [
+                {"id":1,"context_id":"a","factories":[{"id":2}],"universes":[{"id":3}]},
+                {"id":4},{"id":5,"context_id":"b"}
+            ]
+        }))
+        .unwrap(),
+    );
+    let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
+    let base = runtime.state.revision;
+    let saved = serde_json::to_value(&runtime.state.document).unwrap();
+    let stamps = |runtime: &Runtime| {
+        let sync = runtime.sync_document(Some(base));
+        assert_eq!(sync.revision, base);
+        assert!(matches!(sync.update, DocumentUpdate::Current { .. }));
+        sync.context_generations
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    assert!(stamps(&runtime).is_empty());
+    runtime.install_context("a".into(), store());
+    runtime.set_active_context(Some("a".into()));
+    let first = stamps(&runtime);
+    assert_eq!(first.len(), 2);
+    let pinned = first[&ProjectId(1)];
+    let factory = runtime
+        .solve_snapshot_inputs(ProjectId(1), FactoryId(2))
+        .unwrap();
+    let universe = runtime
+        .universe_snapshot_inputs(ProjectId(1), UniverseId(3))
+        .unwrap();
+    runtime.install_context("b".into(), store());
+    assert_eq!(stamps(&runtime)[&ProjectId(4)], first[&ProjectId(4)]);
+    runtime.set_active_context(Some("b".into()));
+    runtime.set_active_context(Some("a".into()));
+    let switched = stamps(&runtime);
+    assert_eq!(switched[&ProjectId(1)], pinned);
+    assert_ne!(switched[&ProjectId(4)], first[&ProjectId(4)]);
+    runtime.install_context("a".into(), store());
+    let replaced = stamps(&runtime);
+    assert_ne!(replaced[&ProjectId(1)], pinned);
+    assert_ne!(replaced[&ProjectId(4)], switched[&ProjectId(4)]);
+    assert_eq!(replaced[&ProjectId(5)], switched[&ProjectId(5)]);
+    // Finishing an old job after a reinstall must never give it the new stamp.
+    let ordinary = solve_snapshot(&factory).unwrap();
+    let located = universe.solve_with(&Default::default()).unwrap();
+    for report in [ordinary.report, located.report] {
+        assert_eq!(report.context_generation, Some(pinned));
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["context_generation"],
+            pinned
+        );
+    }
+    runtime.remove_context("a");
+    assert_eq!(stamps(&runtime).len(), 1);
+    assert_eq!(
+        serde_json::to_value(&runtime.state.document).unwrap(),
+        saved
+    );
+}
+
+fn verify(state: &RuntimeState, old: &RuntimeState, kind: &str) {
+    let sync = state.sync_document(Some(old.revision));
+    assert_eq!(sync.revision, state.revision);
+    assert_eq!(sync.history, state.history_status());
+    let update = serde_json::to_value(&sync.update).unwrap();
+    assert_eq!(update["kind"], kind);
+    let mut actual = serde_json::to_value(&old.document).unwrap();
+    if kind != "full" {
+        assert_eq!(update["base"], old.revision);
+    }
+    match kind {
+        "full" => {
+            assert_eq!(update["tracked"], true);
+            actual = update["document"].clone();
+        }
+        "current" => assert_eq!(sync.revision, old.revision),
+        _ => {
+            let project = &mut actual["projects"][0];
+            assert_eq!(update["project"], project["id"]);
+            let scope = if kind == "factory-row" {
+                "factory"
+            } else {
+                "universe"
+            };
+            let container = &mut project[if scope == "factory" {
+                "factories"
+            } else {
+                "universes"
+            }][0];
+            assert_eq!(container["id"], update[scope]);
+            let row = &mut container["mechanics"][update["index"].as_u64().unwrap() as usize];
+            assert_eq!(row["id"], update["entry"]["id"]);
+            *row = update["entry"].clone();
+        }
+    }
+    let cold = state.sync_document(None);
+    let wire: Value = serde_json::to_value(cold).unwrap();
+    assert_eq!(actual, wire["update"]["document"]);
+    assert_eq!(actual, serde_json::to_value(&state.document).unwrap());
+}
+
+#[test]
+fn either_scope_and_history_navigation_match_fresh_snapshots() {
+    let mut s = state(3);
+    let start = s.clone();
+    verify(&s, &start, "current");
+    s.dispatch(enabled(12, false)).unwrap();
+    verify(&s, &start, "factory-row");
+    let edited = s.clone();
+    s.dispatch(enabled(12, false)).unwrap();
+    verify(&s, &edited, "current");
+    s.undo().unwrap();
+    verify(&s, &edited, "factory-row");
+    let undone = s.clone();
+    s.redo().unwrap();
+    verify(&s, &undone, "factory-row");
+    // Revisiting a history slot retires the revision that used to occupy it.
+    verify(&s, &start, "full");
+    let redone = s.clone();
+    s.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::SetMechanicEnabled {
+            mechanic: MechanicId(4),
+            enabled: false,
+        },
+    })
+    .unwrap();
+    verify(&s, &redone, "universe-row");
+    let old_branch = s.clone();
+    s.undo().unwrap();
+    verify(&s, &old_branch, "universe-row");
+    s.dispatch(enabled(10, false)).unwrap();
+    verify(&s, &old_branch, "full");
+    assert!(!s.history_status().can_redo);
+}
+
+#[test]
+fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
+    use metatorio_core::IdWithQuality;
+    let mut s = state(3);
+    let original = s.clone();
+    let slot = |slot| AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action: FactoryAction::Mechanic {
+            mechanic: MechanicId(11),
+            action: MechanicAction::Recipe(RecipeMechanicAction::Module(
+                ModuleAction::SetModuleSlot {
+                    slot,
+                    module: Some(IdWithQuality::new("speed-module", "normal")),
+                },
+            )),
+        },
+    };
+    for invalid in [usize::MAX, 2 * usize::from(u16::MAX)] {
+        assert!(s.dispatch(slot(invalid)).is_err());
+        verify(&s, &original, "current");
+    }
+    let receipt = s.dispatch(slot(1)).unwrap();
+    assert!(receipt.changed && receipt.history.can_undo);
+    assert!(
+        receipt
+            .commands
+            .iter()
+            .any(|c| matches!(c, RuntimeCommand::Recompute { .. }))
+    );
+    assert_eq!(
+        s.document.projects[0].factories[0].mechanics[1]
+            .mechanic
+            .references()
+            .modules
+            .unwrap()
+            .modules,
+        vec![IdWithQuality::new("speed-module", "normal"); 2]
+    );
+    verify(&s, &original, "factory-row");
+    let edited = s.clone();
+    assert!(!s.dispatch(slot(0)).unwrap().changed);
+    verify(&s, &edited, "current");
+    s.undo().unwrap();
+    assert_eq!(s.document, original.document);
+    verify(&s, &edited, "factory-row");
+    s.redo().unwrap();
+    assert_eq!(s.document, edited.document);
+}
+
+#[test]
+fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
+    let start = state(3);
+    for message in [
+        rename("settings"),
+        factory(MechanicListAction::Reorder {
+            mechanic: MechanicId(12),
+            position: 0,
+        }),
+        factory(MechanicListAction::Clone {
+            mechanic: MechanicId(10),
+        }),
+        enabled(10, false),
+        AppMessage::Universe {
+            project: ProjectId(1),
+            universe: UniverseId(3),
+            action: UniverseAction::SetMechanicEnabled {
+                mechanic: MechanicId(4),
+                enabled: false,
+            },
+        },
+    ] {
+        let mut s = start.clone();
+        s.dispatch(enabled(11, false)).unwrap();
+        s.dispatch(message).unwrap();
+        verify(&s, &start, "full");
+    }
+    let mut s = start.clone();
+    s.import_projects(&start.document);
+    assert_eq!(s.revision, start.revision + 1);
+    verify(&s, &start, "full");
+    let imported = s.clone();
+    s.undo().unwrap();
+    verify(&s, &imported, "full");
+    for i in 0..140 {
+        s.dispatch(rename(&format!("v{i}"))).unwrap();
+    }
+    verify(&s, &start, "full");
+}
+
+#[test]
+fn immutable_views_share_the_commit_and_survive_history_eviction() {
+    use std::sync::Arc;
+    let mut s = state(1);
+    let first = s.document_snapshot();
+    assert!(Arc::ptr_eq(&first, &s.document_snapshot()));
+    s.dispatch(enabled(10, false)).unwrap();
+    let second = s.document_snapshot();
+    assert!(!Arc::ptr_eq(&first, &second));
+    s.undo().unwrap();
+    assert!(Arc::ptr_eq(&first, &s.document_snapshot()));
+    s.redo().unwrap();
+    assert!(Arc::ptr_eq(&second, &s.document_snapshot()));
+    s.document.projects[0].name = "outside transaction".into();
+    assert_eq!(*s.document_snapshot(), s.document);
+    for i in 0..140 {
+        s.dispatch(rename(&format!("updated {i}"))).unwrap();
+    }
+    assert!(first.projects[0].factories[0].mechanics[0].enabled);
+    assert!(!second.projects[0].factories[0].mechanics[0].enabled);
+    assert_eq!(first.projects[0].name, second.projects[0].name);
+}
+
+#[test]
+fn a_non_transactional_write_cannot_create_a_patch_base() {
+    let mut s = state(1);
+    s.document.projects[0].factories[0].mechanics[0].enabled = false;
+    for base in [None, Some(s.revision), Some(u64::MAX)] {
+        let DocumentUpdate::Full {
+            tracked: false,
+            document,
+        } = s.sync_document(base).update
+        else {
+            panic!("untracked changes must be explicit")
+        };
+        assert_eq!(s.document, document);
+    }
+}
+
+#[test]
+#[ignore = "time and bytes, run with --release --ignored --nocapture"]
+fn document_sync_10k() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    let mut s = state(10_000);
+    let base = s.revision;
+    s.dispatch(enabled(10_009, false)).unwrap();
+    assert!(matches!(
+        s.sync_document(Some(base)).update,
+        DocumentUpdate::FactoryRow { index: 9999, .. }
+    ));
+    for (mode, version) in [
+        ("full", None),
+        ("row", Some(base)),
+        ("current", Some(s.revision)),
+    ] {
+        let mut times = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..51 {
+            let now = Instant::now();
+            let json = serde_json::to_vec(&black_box(&s).sync_document(version)).unwrap();
+            times.push(now.elapsed());
+            bytes = black_box(json).len();
+        }
+        times.sort_unstable();
+        println!(
+            "{mode}: {bytes} bytes, median {:?}, p95 {:?}",
+            times[25], times[48]
+        );
+    }
+}
+
+/// The reference timeline stores an independent, deep document copy on
+/// every change. It must never pin the live snapshot for the unshared path.
+#[test]
+fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
+    use std::sync::Arc;
+    for pin_interval in [0, 1, 17] {
+        let mut s = state(6);
+        let mut history = vec![(s.document.clone(), None)];
+        let mut cursor: usize = 0;
+        let mut pin = None;
+        let mut seed: u32 = 37;
+        for step in 0..1350 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let old = s.revision;
+            if pin_interval > 0 && step % pin_interval == 0 {
+                pin = Some((s.document_snapshot(), s.document.clone()));
+            }
+            // Cross the eviction boundary at both ends of a row-only run,
+            // then mix structural and row changes, discarding redo branches.
+            let op = match step {
+                0..180 => 9,
+                180..315 => 0,
+                315..450 => 1,
+                1080..1215 => 0,
+                1215.. => 1,
+                _ => seed % 13,
+            };
+            match op {
+                0 | 2 | 3 => {
+                    s.undo().unwrap();
+                    cursor = cursor.saturating_sub(1);
+                }
+                1 | 4 => {
+                    s.redo().unwrap();
+                    cursor = (cursor + 1).min(history.len() - 1);
+                }
+                _ => {
+                    let p = &s.document.projects[0];
+                    let rows = &p.factories[0].mechanics;
+                    let row = &rows[(seed as usize >> 8) % rows.len()];
+                    let mechanic = row.id;
+                    let message = match op {
+                        5 => rename(&format!("revision {step}")),
+                        6 if rows.len() < 10 => factory(MechanicListAction::Clone { mechanic }),
+                        7 if rows.len() > 2 => factory(MechanicListAction::Remove { mechanic }),
+                        8 if rows[0].id != mechanic => factory(MechanicListAction::Reorder {
+                            mechanic,
+                            position: 0,
+                        }),
+                        10 => AppMessage::Universe {
+                            project: p.id,
+                            universe: p.universes[0].id,
+                            action: UniverseAction::SetMechanicEnabled {
+                                mechanic: MechanicId(4),
+                                enabled: !p.universes[0].mechanics[0].enabled,
+                            },
+                        },
+                        _ => enabled(mechanic.0, !row.enabled),
+                    };
+                    let result = s.dispatch(message).unwrap();
+                    assert_ne!(s.revision, old);
+                    history.truncate(cursor + 1);
+                    history.push((s.document.clone(), result.history.undo_label));
+                    if history.len() > 128 {
+                        history.remove(0);
+                        history[0].1 = None; // its predecessor is no longer available
+                    }
+                    cursor = history.len() - 1;
+                }
+            }
+            let status = s.history_status();
+            assert_eq!(status.can_undo, cursor > 0);
+            assert_eq!(status.can_redo, cursor + 1 < history.len());
+            assert_eq!(status.undo_label, history[cursor].1);
+            assert_eq!(
+                status.redo_label,
+                history.get(cursor + 1).and_then(|x| x.1.clone())
+            );
+            assert_eq!(s.document, history[cursor].0, "step {step}");
+            assert_eq!(*s.document_snapshot(), s.document);
+            assert!(matches!(
+                s.sync_document(Some(s.revision)).update,
+                DocumentUpdate::Current { .. }
+            ));
+            if let Some((pinned, saved)) = &pin {
+                assert_eq!(Arc::as_ref(pinned), saved, "pinned snapshot at step {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
+    let mut s = state(2);
+    let original = s.clone();
+    for toggle in [false, true, false] {
+        s.dispatch(enabled(10, toggle)).unwrap();
+    }
+    verify(&s, &original, "factory-row");
+    let latest = s.clone();
+    for _ in 0..3 {
+        s.undo().unwrap();
+    }
+    verify(&s, &latest, "factory-row");
+    s.redo().unwrap();
+    let unmodified = s.document.clone();
+    s.redo().unwrap();
+    s.document.projects.clear();
+    s.undo().unwrap();
+    assert_eq!(s.document, unmodified);
+    s.dispatch(rename("checkpoint")).unwrap();
+    s.dispatch(enabled(10, true)).unwrap();
+    verify(&s, &latest, "full");
+}

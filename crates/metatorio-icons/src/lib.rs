@@ -37,6 +37,12 @@ pub use utility::{
     UtilityParse, UtilityReport, UtilitySprite, parse_utility_sprites, render_utility_icons,
 };
 
+/// Icon IDs become a *single* path component on both the exporting and
+/// importing host. A mod-provided name is never a relative path.
+pub fn valid_icon_key(key: &str) -> bool {
+    !matches!(key, "" | "." | "..") && !key.contains(['/', '\\', ':', '\0'])
+}
+
 /// 测试辅助：从一份最小 dump 建原型仓库（加载失败要带出失败明细，不能静默）。
 #[cfg(test)]
 pub(crate) mod test_support {

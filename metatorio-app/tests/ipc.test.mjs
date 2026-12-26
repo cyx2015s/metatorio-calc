@@ -21,13 +21,24 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
   await client.loadGameContext('factorio.exe');
   const message = { scope: 'application', action: { 'new-project': { name: 'test' } } };
   await client.dispatch(message);
+  await client.dispatch(message, null);
+  const expected = { session: 'browser', project: 1, revision: 12, context_generation: 9 };
+  const prices = [{flow: 'Electricity', penalty: 0}, {flow, penalty: 4.5}];
+  const edit = { scope: 'factory', action: { project: 1, factory: 2, action: {
+    'external-input': { 'set-prices': { prices } },
+  } } };
+  await client.dispatch(edit, expected);
   assert.deepEqual(calls, [
     ['prototype_detail', { contextId: 'ctx', kind: 'item', name: 'iron-plate' }],
     ['suggest', { contextId: 'ctx', flow }],
     ['allowed_modules', { contextId: 'ctx', machineKind: 'machine', machine: 'assembler', recipe: null }],
     ['load_game_context', { executablePath: 'factorio.exe', modDir: null }],
-    ['dispatch', { message }],
+    ['dispatch', { message, expected: undefined }],
+    ['dispatch', { message, expected: null }],
+    ['dispatch', { message: edit, expected }],
   ]);
+  // The legacy one-argument JS call omits undefined on Tauri's JSON boundary.
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[4][1])), {message});
 });
 
 test('string and structured command errors still reject without result wrapping', async () => {

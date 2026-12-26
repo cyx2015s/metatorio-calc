@@ -305,6 +305,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     )))
     .unwrap();
     rt.dispatch(message(FactoryAction::SetBudgets {
+        expected: None,
         budgets: vec![Budget {
             metric: Indicator::Supply(Resource {
                 location: None,
@@ -430,12 +431,27 @@ fn exact_grade_and_downgrades_share_one_conserved_heat_budget() {
 }
 #[test]
 fn an_ungraded_external_input_pays_and_uses_its_limit_once_across_grades() {
+    check_ungraded_input(metatorio_solver::LpSolver::default());
+}
+
+#[cfg(feature = "microlp")]
+#[test]
+fn microlp_prices_a_binding_mw_budget_in_a_watt_balance() {
+    check_ungraded_input(metatorio_solver::LpSolver::Microlp);
+}
+
+fn check_ungraded_input(solver: metatorio_solver::LpSolver) {
     let mut rt = fixture(
         &[],
         &[("hot", 1.), ("cool", 2.), ("heating", MW)],
         &[DualVar::Heat],
         false,
     );
+    rt.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetSolver { solver },
+    })
+    .unwrap();
     let metric = Indicator::Supply(Resource {
         flow: DualVar::Heat,
         location: None,
@@ -445,6 +461,7 @@ fn an_ungraded_external_input_pays_and_uses_its_limit_once_across_grades() {
             project: P,
             factory: F,
             action: FactoryAction::SetBudgets {
+                expected: None,
                 budgets: vec![Budget {
                     metric: metric.clone(),
                     min: None,
@@ -459,6 +476,7 @@ fn an_ungraded_external_input_pays_and_uses_its_limit_once_across_grades() {
             assert!(matches!(solve(&mut rt), SolveStatus::Solved { .. }));
             let p = prices(&rt, AnalysisScope::Factory(F));
             close(p.budgets[0].usage.value, 4.);
+            close(p.cost, p.dual_cost);
             close(prices(&rt, AnalysisScope::Universe(U)).cost, p.cost);
         } else {
             assert!(matches!(solve(&mut rt), SolveStatus::NotSolved { .. }));

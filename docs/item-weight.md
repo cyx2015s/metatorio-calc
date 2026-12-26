@@ -46,7 +46,15 @@ item-weight / stack-weight，以及使用默认火箭运力的 rocket-item-capac
 - `cargo test -p metatorio-shell --lib prototype_calculation::tests --no-default-features`：悬停数据与缓存一致。
 - `pnpm test:item-weight` / `pnpm test:item-weight-browser`：单位、品质选择、真实 Svelte 悬停排版。
 
-需要游戏核对时，在隔离目录通过测试模组导出原始 dump 和 `prototypes.item[name].weight`，
+有 Factorio 2.1.28 和对应 DLC 时，可以在仓库根目录通过[实机检查](../tests/factorio/weights.py)分别核对原版、品质及太空时代。请先关闭游戏，将示例中的可执行文件路径替换为实际路径。只测原版可省略 `--extended`。
+
+```powershell
+python -B tests/factorio/weights.py --game 'D:\Factorio\bin\x64\factorio.exe' --extended
+```
+
+每组使用 `target` 下独立的配置、写入目录、Mod 列表和测试地图，保留结果供排查。脚本先核对启用的官方 Mod，再把运行时物品重量和本次原型 dump 交给 Rust 测试，用相同物品名逐条比较。它不会使用或修改个人存档。`1/65536` 是 Rust 对照测试原有的绝对容差，单位为克。
+
+若要手工复核，在隔离目录通过测试模组导出原始 dump 和 `prototypes.item[name].weight`，
 设置 `METATORIO_WEIGHT_REFERENCE_DUMP` / `METATORIO_WEIGHT_REFERENCE_WEIGHTS` 后运行：
 
 ```powershell

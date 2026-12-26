@@ -75,6 +75,7 @@ fn build_nauvis_doc(
 
     let factory = FactoryDocument {
         id: factory_id,
+        overrides: Default::default(),
         name: name.to_string(),
         settings: FactorySettings {
             planet: Some("nauvis".to_string()),
@@ -155,6 +156,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
 
     let factory = FactoryDocument {
         id: factory_id,
+        overrides: Default::default(),
         name: name.to_string(),
         settings: FactorySettings {
             planet: Some("fulgora".to_string()),

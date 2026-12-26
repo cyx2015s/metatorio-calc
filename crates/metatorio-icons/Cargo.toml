@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 metatorio-data = { path = "../metatorio-data" }
-serde_json = "1"
+serde_json.workspace = true
 png = "0.17"
 # 只解压 deflate（Factorio 的 mod zip 就是标准 deflate），其余压缩后端不要。
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }

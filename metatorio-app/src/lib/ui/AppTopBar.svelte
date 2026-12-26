@@ -13,6 +13,7 @@
   import { contextSummary } from "$lib/ui/GameDataModal.svelte";
   import type {
     FactoryTab,
+    FactoryTarget,
     CloseProjectState,
     ConfirmState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
@@ -28,6 +29,7 @@
     onOpenData,
     onOpenLoadGame,
     onOpenFontSettings,
+    onOpenActivityCatalog,
     onMilestones,
     onNewProject,
     onNewFactory,
@@ -54,12 +56,13 @@
     onOpenData: () => void;
     onOpenLoadGame: () => void;
     onOpenFontSettings: () => void;
+    onOpenActivityCatalog: () => void;
     onMilestones: () => void;
     onNewProject: () => void;
     onNewFactory: () => void;
     onNewUniverse: () => void;
     onRenameProject: () => void;
-    onRenameFactory: (tab: FactoryTab) => void;
+    onRenameFactory: (tab: FactoryTarget) => void;
     onCloseProject: (state: CloseProjectState) => void;
     onRequestConfirm: (state: ConfirmState) => void;
     onShowNotice: (message: string) => void;
@@ -76,7 +79,7 @@
   let projectMenuOpen = $state(false);
   let factoryMenuOpen = $state(false);
   let barWidth = $state(0);
-  let factoryTarget = $state.raw<FactoryTab | null>(null);
+  let factoryTarget = $state.raw<FactoryTarget | null>(null);
   let menuAnchor = $state<HTMLElement>();
   let factoryMenu = $state<HTMLDivElement>();
   let menuLeft = $state(0);
@@ -98,19 +101,20 @@
     menuAnchor = event.currentTarget as HTMLElement;
     const rect = menuAnchor.getBoundingClientRect();
     menuLeft = context ? rect.left : rect.right - 232;
-    factoryTarget = tab;
+    factoryTarget = tab ? { ...tab, expected: runtime.captureEdit(tab.scope.project) } : null;
     factoryMenuOpen = true;
     void tick().then(() => factoryMenu?.querySelector("button")?.focus());
   }
 
-  function confirmRemove(tab: FactoryTab) {
+  function confirmRemove(tab: FactoryTarget) {
     closeMenus();
     const name = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂";
     onRequestConfirm({
       message: `确定删除${name}「${tab.name}」？`,
       confirmLabel: "删除",
       danger: true,
-      action: () => void runtime.removeFactory(tab.scope).catch(() => {}),
+      expected: tab.expected,
+      action: () => void runtime.removeFactory(tab.scope, tab.expected).catch(() => {}),
     });
   }
   let factorySpace = $state(0);
@@ -252,6 +256,10 @@
           disabled={runtime.busy}
           onclick={() => { projectMenuOpen = false; runtime.openProject().catch(() => {}); }}
         >导入项目…</button>
+        <button
+          title="从 JSON 预览和求解独立模型，不修改项目"
+          onclick={() => { projectMenuOpen = false; onOpenActivityCatalog(); }}
+        >外部生产模型…</button>
         {#if project}
           {@const currentProject = project}
           <div class="menu-sep"></div>
@@ -286,7 +294,7 @@
             class="danger"
             onclick={() => {
               projectMenuOpen = false;
-              onCloseProject({ project: currentProject.id, name: currentProject.name });
+              onCloseProject({ expected: runtime.captureEdit(currentProject.id), name: currentProject.name });
             }}
           >关闭项目…</button>
         {/if}
@@ -389,7 +397,7 @@
                 {@const noun = tab.scope.kind === "universe" ? "宇宙工厂" : "工厂"}
                 <div class="menu-label" title={tab.name}>{tab.name}</div>
                 <button onclick={() => { closeMenus(); onRenameFactory(tab); }}>重命名{noun}…</button>
-                <button onclick={() => { closeMenus(); runtime.cloneFactory(tab.scope).catch(() => {}); }}>克隆{noun}</button>
+                <button onclick={() => { closeMenus(); runtime.cloneFactory(tab.scope, tab.expected).catch(() => {}); }}>克隆{noun}</button>
                 <button class="danger" onclick={() => confirmRemove(tab)}>删除{noun}…</button>
               {/if}
             </div>
@@ -412,7 +420,7 @@
           class="scale-btn"
           class:active={project.settings.time_scale === opt.id}
           aria-pressed={project.settings.time_scale === opt.id}
-          title={`时间刻度：${opt.title}`}
+          title={`时间刻度：${opt.title} · ${runtime.shortcutTarget("time_scale") ? "仅当前工厂" : "项目默认"}`}
           disabled={runtime.busy}
           onclick={() => runtime.setTimeScale(opt.id).catch(() => {})}
         >{opt.label}</button>

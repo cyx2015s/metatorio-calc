@@ -43,9 +43,23 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      for(const type of ['rocket-export','orbital-drop']) if(a[`add-${type}`]){const entry={id:next++,enabled:true,mechanic:{type,...a[`add-${type}`]}};created.push(entry.id);u.mechanics.push(entry);}
      if(a['add-local-mechanic']){const entry=local(next++,a['add-local-mechanic'].location);created.push(entry.id);u.mechanics.push(entry);}
      if(a['reorder-external-input']){const v=a['reorder-external-input'],i=u.external_inputs.findIndex(e=>e.id===v.input);u.external_inputs.splice(v.position,0,...u.external_inputs.splice(i,1));}
-     if(a['add-external-input'])u.external_inputs.push({id:next++,...a['add-external-input']});
+     const findInput=flow=>u.external_inputs.find(i=>JSON.stringify(i.flow)===JSON.stringify(flow));
+     if(a['add-external-input']){
+      const old=findInput(a['add-external-input'].flow);
+      if(old)return {revision:1,changed:false,created:{external_inputs:[]},
+       existing_external_input:{id:old.id,penalty:old.penalty},commands:[],history:{can_undo:true,can_redo:false}};
+      u.external_inputs.push({id:next++,...a['add-external-input']});
+     }
+     for(const price of a['set-external-prices']?.prices??[]){
+      const old=findInput(price.flow);
+      if(old)old.penalty=price.penalty;else u.external_inputs.push({id:next++,...price});
+     }
      if(a['set-external-input-penalty']){const v=a['set-external-input-penalty'];u.external_inputs.find(i=>i.id===v.input).penalty=v.penalty;}
-     if(a['set-external-input-flow']){const v=a['set-external-input-flow'];u.external_inputs.find(i=>i.id===v.input).flow=v.flow;}
+     if(a['set-external-input-flow']){
+      const v=a['set-external-input-flow'],old=findInput(v.flow);
+      if(old&&old.id!==v.input)throw Error('该地点已有相同资源，拒绝更换');
+      u.external_inputs.find(i=>i.id===v.input).flow=v.flow;
+     }
      if(a['remove-external-input'])u.external_inputs=u.external_inputs.filter(i=>i.id!==a['remove-external-input'].input);
      const find=id=>u.mechanics.find(e=>e.id===id);
      if(a['set-mechanic-enabled']){const v=a['set-mechanic-enabled'];find(v.mechanic).enabled=v.enabled;}
@@ -88,6 +102,7 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await inputsPanel.locator('.implicit').first().getByRole('spinbutton').press('Tab');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===1));
   await waitFor(async()=>(await inputsPanel.locator('.implicit').count())===2);
+  assert.equal(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].penalty),120);
   await inputsPanel.getByRole('button',{name:'外部输入地点',exact:true}).click();
   await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.location.kind==='space'));
@@ -97,6 +112,9 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.length===2));
   assert.ok(await page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs.every(i=>i.penalty===0&&i.flow.location.name==='nauvis')));
   assert.equal(await inputsPanel.getByRole('button',{name:'已接入免费电力与热量',exact:true}).isDisabled(),true);
+  assert.deepEqual(await page.evaluate(()=>window.__universeWrites.at(-1).action.action), {
+    'set-external-prices': {prices: ['Electricity','Heat'].map(flow => ({flow: {location: {kind: 'planet', name: 'nauvis'}, flow}, penalty: 0}))},
+  });
   const beforeInputReorder=await page.evaluate(()=>window.__universeWrites.filter(w=>w.action.action['reorder-external-input']).length);
   const inputRows=inputsPanel.locator('.input-row:not(.implicit)');await waitFor(async()=>(await inputRows.count())===2);await inputRows.first().focus();await page.keyboard.press('Space');await page.keyboard.press('ArrowDown');await page.keyboard.press('Space');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
@@ -117,6 +135,33 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await temperature.fill('');
   await applyHeat.click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs[0].flow.flow==='Heat'));
+  const readInputs=()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].external_inputs);
+  const heatCost=inputRows.first().getByRole('spinbutton');
+  await heatCost.fill('2.5');
+  await heatCost.press('Tab');
+  await waitFor(async()=>(await readInputs())[0].penalty===2.5e-6);
+  const localInputs=await readInputs();
+  await inputsPanel.getByRole('button',{name:'+ 添加外部输入',exact:true}).click();
+  await page.getByRole('dialog',{name:'添加外部输入流'}).getByRole('button',{name:'热',exact:true}).click();
+  await applyHeat.click();
+  await page.getByText(/已保留原价 2\.5（每 MW）/).waitFor();
+  await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await readInputs(),localInputs);
+  const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
+  await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
+  await waitFor(async()=>(await readInputs()).length===4);
+  const allInputs=await readInputs();
+  assert.deepEqual(allInputs.slice(0,2),localInputs,'free space supplies must preserve planet prices');
+  assert.deepEqual(allInputs.slice(2).map(({flow, penalty})=>({flow, penalty})),
+    ['Electricity','Heat'].map(flow=>({flow:{location:{kind:'space'},flow},penalty:0})));
+  await inputRows.first().getByRole('button',{name:'外部输入地点',exact:true}).click();
+  await page.getByRole('dialog',{name:'外部输入地点',exact:true}).getByRole('button',{name:'太空',exact:true}).click();
+  await page.getByText(/该地点已有相同资源，拒绝更换/).first().waitFor();
+  assert.deepEqual(await readInputs(),allInputs);
+  await defaults.click();
+  await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'nauvis',exact:true}).click();
   const card=page.locator('[data-mechanic-id="101"]');
   const ordinaryBeforeModuleEdit=await page.evaluate(()=>JSON.stringify(window.__layoutDocument.projects[0].factories));
   await card.locator('button.config-preview').click();
@@ -182,7 +227,16 @@ withBrowser({ port: 5214 }, async (browser, url) => {
     return bytes;
   }
   await exportUniversePng();
-  await page.getByLabel('按地点聚类').check();
+  // Confirm no export can observe the old graph in the 100 ms debounce
+  // window. Sample immediately after Svelte flushes the change, before ELK.
+  const regroup = await page.getByLabel('按地点聚类').evaluate(async toggle => {
+    toggle.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const view = document.querySelector('.network-view');
+    const png = [...view.querySelectorAll('button')].find(b => b.textContent.trim() === '导出 PNG');
+    return [toggle.checked, view.dataset.networkReady, png.disabled];
+  });
+  assert.deepEqual(regroup, [true, 'false', true]);
   await waitFor(async()=>canvas.evaluate(el=>el._cyreg.cy.nodes('[kind="location"]').length===3));
   assert.ok(await canvas.evaluate(el=>el._cyreg.cy.nodes().filter(n=>n.data('kind')!=='location').every(n=>n.parent().length===1)));
   await exportUniversePng();

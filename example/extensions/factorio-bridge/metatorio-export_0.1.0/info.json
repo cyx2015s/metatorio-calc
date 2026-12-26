@@ -1,0 +1,10 @@
+{
+  "name": "metatorio-export",
+  "version": "0.1.0",
+  "title": "Metatorio profile export",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1.0"
+  ]
+}

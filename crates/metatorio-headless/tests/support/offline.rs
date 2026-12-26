@@ -1,0 +1,57 @@
+//! Invoke the real binary. No server, inherited extensions or shared cache.
+use metatorio_shell::extensions::{LUA_ADAPTERS, LUA_INSPECTORS};
+use serde_json::Value;
+use std::{
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+pub fn run(
+    dir: &str,
+    args: &[&str],
+    input: Option<&str>,
+    scripts: &[(&str, PathBuf)],
+) -> Result<Value, Value> {
+    let data = std::env::temp_dir().join(format!(
+        "metatorio-offline-test-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_metatorio-headless"));
+    command
+        .current_dir(dir)
+        .args(args)
+        .env("METATORIO_MCP_PORT", "invalid-in-offline-mode")
+        .env("HOME", &data)
+        .env("APPDATA", &data)
+        .env("XDG_DATA_HOME", &data)
+        .env_remove(LUA_ADAPTERS)
+        .env_remove(LUA_INSPECTORS);
+    for (key, path) in scripts {
+        command.env(key, std::env::join_paths([path]).unwrap());
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(text) = input {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!data.exists(), "offline command created an app directory");
+    if output.status.success() {
+        return Ok(serde_json::from_slice(&output.stdout).unwrap());
+    }
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    Err(serde_json::from_str(stderr.lines().last().unwrap()).unwrap())
+}

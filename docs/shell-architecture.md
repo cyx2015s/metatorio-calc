@@ -1,91 +1,50 @@
-# 分层与「核心 / 外壳」不变量
+# 外壳架构与宿主边界
 
-这份文档记录一次重构后的边界：**业务核心与 GUI 外壳彻底分开**。它约束的是
-「谁能依赖谁」，而不是某个具体功能怎么做。
+维护工程编辑、求解、文件和扩展时，先确定**谁拥有状态，谁能提交变更，谁负责把结果交给用户**。同一宿主中的多个入口应共享一次工程会话。独立程序即使使用相同的数据目录，也不共享内存中的文档、撤销栈、任务或版本凭据。
 
-## 分层
+## 入口与共享范围
 
-```
-┌──────────────────────────┐   ┌──────────────────────────┐
-│ metatorio-app (Tauri)    │   │ metatorio-headless       │
-│  窗口 / 插件 / 对话框     │   │  纯 MCP 服务（无前端）    │
-│  TauriHost               │   │  HeadlessHost            │
-└───────────┬──────────────┘   └───────────┬──────────────┘
-            │        Arc<dyn Host>          │
-            └──────────────┬────────────────┘
-                           ▼
-              ┌────────────────────────────┐
-              │ metatorio-shell            │
-              │  AppState / 上下文 / 目录    │
-              │  命令实现 / 副作用循环 / MCP  │
-              └───────────┬────────────────┘
-                          ▼
-     metatorio-core / data / solver / icons / runtime
-```
+| 入口 | 共享部分 | 宿主自己的职责 |
+| --- | --- | --- |
+| [Tauri 桌面端](../metatorio-app/src-tauri/src/lib.rs) | `TauriHost` 把同一份 `AppState` 交给桌面命令和启用的 MCP 服务 | 窗口、文件选择、系统打开请求、更新器和 [TypeScript 绑定](typed-ipc.md)。Svelte 保留选中对象、草稿与显示缓存 |
+| [独立无界面服务](../crates/metatorio-headless/src/main.rs) | 默认启动同一套 [MCP 工具](../crates/metatorio-shell/src/mcp.rs)，从共享应用数据目录恢复上下文 | `HeadlessHost` 丢弃界面事件，工具调用者读取结构化回执。该二进制不链接 Tauri。桌面端的 `--headless` 仍使用桌面二进制 |
+| [原生实验编辑器](../crates/metatorio-native/src/session.rs) | `NativeHost` 通过 `AppState::from_runtime` 建立独立会话，复用编辑、历史、求解与文件服务 | egui 帧内用 `try_read` 获取视图，锁忙时安排重绘，后台提交命令。工程以副本导入，另存后才绑定路径。运行桌面窗口需 `desktop` feature，范围见[原生编辑器](native-editor.md) |
+| [离线活动命令](../crates/metatorio-headless/src/activities.rs) | `metatorio-headless activities` 直接装配内置扩展，与两个界面的试算台共用加载器 | 读文件或标准输入，向标准输出写结果。此分支不启动 MCP，不加载 Factorio 工程。原生端也可用 `--processes` 独立运行试算台 |
 
-## 不变量（被破坏时要当成 bug）
+`metatorio-shell`、`metatorio-runtime` 及其领域依赖保持无 GUI。把窗口、WebView、egui 控件和系统对话框留在宿主。检查新的普通依赖时可用 `cargo tree -p metatorio-headless -e normal`，重点查看是否间接引入 Tauri、GTK、WebKit 或 egui。MCP 参数与部署见 [MCP 说明](mcp-design.md)，桌面与独立服务的发布渠道见[更新机制](updates.md)。
 
-1. **核心永不依赖 GUI crate。** `metatorio-shell` 及它下面的所有 crate，
-   依赖树里不能出现 `tauri` / `wry` / `webkit2gtk` / `gtk` / `egui` …
-   验证：`cargo tree -p metatorio-headless -e normal | Select-String 'tauri|gtk|webkit|wry'`
-   必须为空。这条保证了 Linux 上的 headless 不需要 GTK/xvfb。
-2. **GUI 外壳可替换。** 任何 GUI 只需实现 [`Host`] 并提供窗口，就能复用整套
-   逻辑；`metatorio-app` 只是其中一种（Tauri）。
-3. **唯一状态源。** 同一进程里只有一份 `Arc<AppState>`：GUI 命令、Tauri
-   setup、MCP 工具处理器拿到的都是它。不要各自 `new` 一个。
-4. **命令只有一份实现。** 逻辑写在 `metatorio-shell::app`（`pub` 函数，
-   签名 `(&Arc<dyn Host>, &AppState, …)`）；GUI 侧只做参数转换的薄包装。
-   不要在外壳里复制业务逻辑。
+## 新功能应放在哪里
 
-## `Host`：外壳能力的最小集合
+| 需求 | 先看这里 |
+| --- | --- |
+| 增加生产机制、改变流量或模型 | [领域展开](../crates/metatorio-core/src/lib.rs)、[求解器](../crates/metatorio-solver/src/lib.rs)和 [Runtime](../crates/metatorio-runtime/src/lib.rs)。手选、自动规划、预览与蓝图都要核对同一生产语义 |
+| 修改工程、撤销、重做 | [AppMessage 与 RuntimeCommand](../crates/metatorio-runtime/src/message.rs)、[状态事务](../crates/metatorio-runtime/src/state.rs)和[编辑代次](../crates/metatorio-runtime/src/state/generations.rs)。普通与宇宙工厂均需检查[继承与本地覆盖](settings-scopes.md) |
+| 查询游戏、检查设备、批量预览 | [app.rs](../crates/metatorio-shell/src/app.rs) 和 [app/flow.rs](../crates/metatorio-shell/src/app/flow.rs)。使用选定项目的有效上下文与工厂输入，避免从当前窗口的全局选择反推目标 |
+| 调度求解、规划、分析或蓝图 | [solve_jobs.rs](../crates/metatorio-shell/src/solve_jobs.rs)、[app/analysis.rs](../crates/metatorio-shell/src/app/analysis.rs)、[app/blueprint.rs](../crates/metatorio-shell/src/app/blueprint.rs)。长任务读取快照，提交或展示前校验输入 |
+| 导入、迁移、路径归属与保存 | [Runtime 文件解析](../crates/metatorio-runtime/src/solve/files.rs)负责格式与语义。[Shell 文件队列](../crates/metatorio-shell/src/app/project_io.rs)负责来源、保存目的地及磁盘变更检查 |
+| 新游戏、专用参数表单、只读分析插件 | [扩展装配](../crates/metatorio-shell/src/extensions.rs)和[扩展开发指南](extension-development.md)。优先确认是否需要影响现有 Factorio 优化模型 |
 
-核心只通过这些方法触碰「只有外壳能做的事」：
+## 写入与回执
 
-```rust
-pub trait Host: Send + Sync + 'static {
-    fn state(&self) -> &AppState;                 // 共享状态
-    fn app_data_dir(&self) -> PathBuf;            // 落盘位置
-    fn emit(&self, event: &str, payload: Value);  // 通知前端（无前端时 no-op）
-}
-```
+[Host](../crates/metatorio-shell/src/host.rs) 通过 `state()` 借用宿主拥有的 `AppState`，通过 `app_data_dir()` 提供数据目录，通过 `emit()` 发送事件。需要跨任务保留宿主时使用 `Arc<dyn Host>`。`publish_solution` 默认把普通或宇宙求解结果序列化为事件。原生宿主覆盖此方法，直接从借用的 `Solution` 提取显示数据，避免整份解经 JSON 往返。只有该回调的借用期能直接访问这份结果。
 
-- 对话框 / 打开链接 / 更新器 / 窗口**不在** trait 里：它们天然属于某个具体
-  GUI，留在各自外壳（`metatorio-app` 的 `pick_*` 命令）。
-- 若将来 headless 也要某个外壳能力（例如主动打开文件），再往 trait 上加，
-  并在 `HeadlessHost` 里给出合理降级（返回 `None` / no-op），不要塞 GUI 类型。
+以一次目标数量编辑为例。
 
-## 为什么是 `Arc<dyn Host>` 而不是引用
+1. 界面在开始编辑时捕获 `EditGuard` 和目标地址。Tauri 和原生端使用 `app::dispatch_edit`。MCP 的 `dispatch_message` 另管请求去重、分页和工具回执。带 `EditGuard` 的路径都在运行时锁内调用 [Runtime::dispatch_checked](../crates/metatorio-runtime/src/solve/edit.rs)，把校验和修改放在同一个临界区。进程内需要严格匹配整份输入的命令另有 `dispatch_at` 和 `InputVersion`。
+2. 运行时根据操作核对项目、会话、游戏数据和相关行或范围的版本。目标、外供、机制以及表达式项可以有相同的数字 ID，必须带上种类和所属范围。批量修改、相对位置和跨行操作可能要求整个工厂未变。旧调用仍可省略凭据，这条兼容路径没有草稿冲突保护。
+3. 文档事务返回 `DispatchResult` 和待执行的 `RuntimeCommand`。桌面与 MCP 共用 `run_dispatch_commands` 汇总副作用。新增命令应核对 `execute_guarded_command` 的分支、失败诊断和发布方式。部分兼容修复标记只保留调用轨迹，实际修复已在发布文档前完成。
+4. 编辑成功与后续求解、落盘成功应分别处理。桌面 `finish_dispatch` 可以先广播 `document-changed`，命令失败再报告 `command-error`。最终回执的版本也可能已经包含其他编辑。MCP 调用者要检查 `errors`、`diagnostics` 和工具错误标志。收到失败后先重读相关状态，避免重复提交已生效的变更。
 
-shell 与 tauri 不保证同一线程，也不保证谁先销毁；两边都可能把任务丢进线程池
-（`spawn_blocking`）里继续用状态。因此统一用 `Arc` 共享，绝不用借用跨过
-异步/线程边界。
+需要禁用不兼容设备时，先用 `app::machine_review` 检查启用行。MCP 对应 `get_planning_state(check_machines=true)`，同时指定项目和一个普通或宇宙工厂。让用户确认具体行后，用检查时的凭据提交一次 `disable-incompatible`。这个动作会进入历史，也可能触发自动保存。禁用后仍需检查求解可行性。
 
-## 多前端 / 多包发布
+## 长任务与文件
 
-`metatorio-app` 与 `metatorio-headless` 是**两个独立包/二进制**，更新走同一份
-`latest.json`、同一把 minisign 密钥，只用不同的 `target` 键区分：
+- **计算与回写。** `AppState` 分开管理普通、宇宙工厂的求解与规划任务。数值重算可复用仍有效的结果。规划和清理涉及写入，必须核对原快照，不能换一份输入自动重放。超时会请求取消，若底层调用尚未退出，同一任务槽位仍可能在等待。锁与快照细节见 [Runtime 并发](runtime-concurrency.md)。
+- **分析。** 通过同一 `AppState` 提交的工厂分析和活动查询共用任务标识空间。每次请求使用新 `run_id`，关闭或替换时调用 `cancel_analysis`。已完成的前沿预览仅在当前会话限量保留，应用时校验快照及调用方传入的预期预算。过期后重新计算。见[工厂分析](factory-analysis.md)。
+- **文件。** `open_project_file` 可复用已打开项目，`import_project_copy` 导入不绑定保存路径的副本。读取 `ProjectFileOpen.projects`、`reused` 和 `notices`，不要用当前选中项猜测导入结果。合集与带迁移提示的来源文件不会成为单项目自动保存目的地。保存和另存共用会话内的队列。已绑定文件有磁盘版本检查，跨进程写入仍需协调。参见[工程文件](project-files.md)。
 
-- GUI → 默认键（`windows-x86_64-nsis` / `linux-x86_64-appimage`），**配置不变**；
-- headless → `headless-{os}-{arch}`，由 `metatorio-shell::update` 处理
-  （headless 不链接 tauri，所以自带一份等价的查/验/替换逻辑）。
+## 扩展装配与限制
 
-细节（清单格式、CI 如何合并条目、如何加第三个产物）见
-[updates.md](updates.md)。
+`Extensions::bundled()` 通过 [ecs-app](../vendor/ecs-app/src/lib.rs) 组合内置提供者。`Extensions::assemble` 领取加载器、配套编辑器和前沿分析器，拒绝未被消费的注册项。自定义宿主可以用 `AppState::with_extensions` 注入成功装配的集合。注册表在启动时确定，工程事务、撤销和后台调度仍归 Runtime 与 Shell 管理。
 
-## 文件地图
-
-工程文件打开由 shell 的 `open_project_file` 统一处理；GUI 返回项目 ID 并管理选中状态，
-系统参数／拖放请求则由 Tauri 原生队列保存到前端就绪。关联、去重和读写边界详见
-[工程文件与加载链路](project-files.md)。
-
-| 关注点 | 位置 |
-|---|---|
-| 共享状态 `AppState`、上下文注册表、目录/详情/本地化 | `crates/metatorio-shell/src/app.rs` |
-| 19 个命令实现（`pub` 函数） | 同上，文件末尾 |
-| 副作用循环 `execute_command`、自动规划 | 同上 |
-| MCP 服务端（rmcp + axum） | `crates/metatorio-shell/src/mcp.rs` |
-| `Host` trait | `crates/metatorio-shell/src/host.rs` |
-| 启动选项 / 端点常量 | `crates/metatorio-shell/src/options.rs` |
-| 求解调度器 | `crates/metatorio-shell/src/solve_jobs.rs` |
-| Tauri 适配（`TauriHost` + 薄包装 + `run`） | `metatorio-app/src-tauri/src/lib.rs` |
-| headless 入口（`HeadlessHost`） | `crates/metatorio-headless/src/main.rs` |
+[独立活动加载器](../crates/metatorio-activity-io/src/loaders.rs) 可以保留游戏自己的文档、资源键、编辑与导出规则，试算结果不会自动并入 Factorio 工厂。MCP 暂无对应的独立活动工具。[前沿分析器](../crates/metatorio-insights/src/lib.rs) 只读已求得的折点。若目标是在现有工厂中改变成本或约束，应先评估[线性指标](factory-analysis.md)能否表达。当前没有任意外部脚本热加载接口，也没有通过加载器注册新 Factorio 机制的通道。

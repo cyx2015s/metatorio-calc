@@ -1,0 +1,799 @@
+// Run from metatorio-app after pnpm install:
+//   node tests/document-sync-browser.cjs
+//   SYNC_MODE=production SYNC_ROWS=1000,10000 node tests/document-sync-browser.cjs
+//   SYNC_MODE=production SYNC_FIXTURES=small.json,large.json SYNC_OUT=result.json node tests/document-sync-browser.cjs
+//   SYNC_MODE=production SYNC_FIXTURES=small.json,large.json SYNC_SEARCH=only node tests/document-sync-browser.cjs
+// Generate the UTF-8 fixtures from the workspace root for N = 32 and 10000:
+//   cargo run --release --locked -p metatorio-native --example document_replay -- N > fixture.json
+// Set PLAYWRIGHT_MODULE if playwright is installed outside the app.
+// A fixture is {document, revision, history, edits: DocumentSync[], tasks: string[]}.
+// Use matching Rust replies in order, never synthesize edits for those runs.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const { withBrowser, waitFor } = require('./browser-harness.cjs');
+const { seed } = require('./mechanic-layout.cjs');
+
+const root = path.resolve(__dirname, '..');
+const mode = process.env.SYNC_MODE ?? 'development';
+const port = Number(process.env.UI_TEST_PORT ?? 5371);
+const list = s => s?.split(',').filter(Boolean) ?? [];
+const output = { mode, samples: [] };
+
+// Isolated SvelteKit client hook. Both modes import the singleton used by
+// +page.svelte. The test neither patches the built bundle nor exposes the
+// store in the installed application. All documents cross the mock IPC.
+async function withSite(run) {
+  assert.ok(['development', 'production'].includes(mode));
+  const scratch = process.env.SYNC_HOST_DIR || path.resolve(root, '../target/web-compare');
+  fs.mkdirSync(scratch, {recursive: true});
+  const cwd = fs.mkdtempSync(path.join(scratch, mode + '-'));
+  for (const name of ['src', 'static', 'vite.config.js', 'svelte.config.js', 'package.json', 'tsconfig.json']) {
+    fs.cpSync(path.join(root, name), path.join(cwd, name), { recursive: true });
+  }
+  fs.writeFileSync(path.join(cwd, 'src/hooks.client.ts'), [
+    'import { runtime } from "$lib/runtime/store.svelte";',
+    'import { tick } from "svelte";',
+    'Object.assign(window, { __syncProbe: { runtime, tick } });',
+  ].join('\n'), { flag: 'wx' });
+  const modules = path.join(cwd, 'node_modules');
+  const vite = path.join(root, 'node_modules/vite/bin/vite.js');
+  fs.symlinkSync(path.join(root, 'node_modules'), modules, 'junction');
+  let server;
+  try {
+    const opts = { cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] };
+    execFileSync(process.execPath, [path.join(root, 'node_modules/@sveltejs/kit/svelte-kit.js'), 'sync'], opts);
+    const production = mode === 'production';
+    if (production) execFileSync(process.execPath, [vite, 'build'], opts);
+    server = spawn(process.execPath, [vite, production ? 'preview' : 'dev',
+      '--host', '127.0.0.1', '--port', String(port), '--strictPort'], opts);
+    await withBrowser({ externalUrl: 'http://127.0.0.1:' + port }, async (browser, url) => {
+      assert.equal(server.exitCode, null);
+      output.chromium = browser.version();
+      await run(browser, url);
+    });
+  } finally {
+    if (server?.exitCode === null) {
+      const closed = new Promise(resolve => server.once('close', resolve));
+      server.kill();
+      await closed;
+    }
+    // Remove only our own link, leaving the regular app build and all
+    // installed dependencies untouched.
+    fs.unlinkSync(modules);
+  }
+}
+
+// This function runs in Chromium. The server owns independent state. A
+// response is encoded and decoded just once, including for the full path.
+function installServer({fixture, games}) {
+  const ipc = window.__TAURI_INTERNALS__;
+  const raw = ipc.invoke;
+  const callback = ipc.transformCallback;
+  const callbacks = new Map();
+  ipc.transformCallback = fn => {
+    const id = callback(fn);
+    callbacks.set(id, fn);
+    return id;
+  };
+  const document = fixture?.document ?? window.__layoutDocument;
+  const project = document.projects[0], factory = project.factories[0];
+  const rows = factory.mechanics;
+  const universeVersions = new Map(), transports = [];
+  if (games) project.universes = [7, 9].map(id => ({
+    id, name:'外星' + id, strict_source:true, strict_sink:false,
+    external_inputs:['Electricity','Heat'].map((flow, i) => ({
+      id:10 * id + i, flow:{location:{kind:'space'},flow}, penalty:0,
+    })),
+    mechanics:[], targets:[], target_expressions:[],
+  }));
+  const listeners = new Map();
+  const session = fixture?.session ?? 'sync-browser';
+  let versions = fixture?.context_generations ?? [[project.id, 1]];
+  let inputs = fixture?.solve_generations;
+  let revision = fixture?.revision ?? 0;
+  let history = fixture?.history ?? { can_undo: false, can_redo: false };
+  let patch, forced, hold, changed, response, rejectSolve = false;
+  const previous = [], future = [];
+  const stats = [];
+  function apply(index, entry) {
+    if (entry.id !== rows[index].id) throw Error('unrelated row');
+    rows[index] = entry;
+    patch = { kind:'factory-row', base:revision, project:project.id, factory:factory.id, index, entry };
+    revision++;
+    history = { can_undo:!!previous.length, can_redo:!!future.length, undo_label:'edit-' + revision };
+  }
+  function edit(index, enabled) {
+    previous.push([index, rows[index]]);
+    future.length = 0;
+    apply(index, {...rows[index], enabled});
+  }
+  function replay(i) {
+    const next = fixture.edits[i];
+    const { update } = next;
+    if (update.kind !== 'factory-row' || update.base !== revision ||
+        update.project !== project.id || update.factory !== factory.id ||
+        update.entry.id !== rows[update.index]?.id) throw Error('incompatible fixture at ' + i);
+    ({revision, history, context_generations: versions, solve_generations: inputs, update: patch} = next);
+    rows[patch.index] = patch.entry;
+    return patch;
+  }
+  function delay(command) {
+    let start, release;
+    const started = new Promise(resolve => start = resolve);
+    const gate = new Promise(resolve => release = resolve);
+    hold = {command, start, gate};
+    return {started, release};
+  }
+  async function reply(command, value) {
+    if (hold?.command === command) {
+      const blocked = hold;
+      hold = null;
+      blocked.start();
+      await blocked.gate;
+    }
+    return value;
+  }
+  window.__server = {
+    stats, rows, edit, replay, delay, transports, notify: () => changed({payload:revision}),
+    install: generation => versions = generation == null ? [] : [[project.id, generation]],
+    emit: (event, payload) => listeners.get(event)({payload}),
+    rejectNextSolve: () => rejectSolve = true,
+    change(index, diff) {
+      const entry = rows[index];
+      previous.push([index, entry]);
+      future.length = 0;
+      apply(index, {...entry, mechanic: {...entry.mechanic, ...diff}});
+    },
+    force: kind => forced = kind,
+    get revision() { return revision; },
+    get history() { return history; },
+    get response() { return response; },
+  };
+  ipc.invoke = async (command, args = {}) => {
+    if (command === 'plugin:event|listen') {
+      listeners.set(args.event, callbacks.get(args.handler));
+      if (args.event === 'document-changed') changed = callbacks.get(args.handler);
+      // The layout fixture schedules an unrelated solve 100 ms after launch.
+      if (args.event === 'solve-result') return args.handler;
+    }
+    if (command === 'sync_document') {
+      const base = args.base;
+      let update = { kind:'full', document, tracked:true };
+      if (base === revision && forced !== 'full') update = { kind:'current', base };
+      else if (patch && patch.base === base && forced !== 'full') {
+        update = forced === 'bad-base' ? {...patch, base:base + 1} : patch;
+      }
+      const solve_generations = inputs ?? {
+        factories:[[project.id, factory.id, revision]],
+        universes: (project.universes ?? []).map(u => [project.id, u.id, universeVersions.get(u.id) ?? 0]),
+      };
+      const value = {session, revision, history, offline_generations:fixture?.offline_generations
+          ?? (games && !versions.length ? [[project.id,44],[8,89]] : []),
+        context_generations: versions, solve_generations, update};
+      const start = performance.now();
+      response = JSON.stringify(value);
+      const sent = performance.now();
+      const copy = JSON.parse(response);
+      const received = performance.now();
+      stats.push({ kind:update.kind, base, encode:sent-start, decode:received-sent });
+      return reply(command, copy);
+    }
+    if (games && command === 'solve_universe') {
+      if (rejectSolve) {
+        rejectSolve = false;
+        await reply(command, null);
+        throw Error('late failure for obsolete numerical inputs');
+      }
+      return reply(command, {revision, project:1, universe:args.universe,
+        report:{context_generation:versions[0]?.[1]},
+        status:{status:'solved', cost:37, mechanics:[], flows:[]}});
+    }
+    if (command === 'dispatch') {
+      const { message } = args;
+      const action = message.action?.action;
+      const list = action?.['mechanic-list'];
+      if (games && message.scope === 'universe') {
+        const u = project.universes.find(u => u.id === message.action.universe);
+        const move = action['reorder-external-input'];
+        const cargo = action['add-rocket-export'] ?? action['add-orbital-drop'];
+        const receipt = {revision, history, changed:false, commands:[], created:{mechanics:[]}};
+        if (move) {
+          const i = u.external_inputs.findIndex(row => row.id === move.input);
+          if (i < 0) throw Error('removed input');
+          u.external_inputs.splice(move.position, 0, ...u.external_inputs.splice(i, 1));
+        } else if (action['set-strict-source']) {
+          const {strict} = action['set-strict-source'];
+          if (strict === u.strict_source) return receipt;
+          u.strict_source = strict;
+        } else if (cargo) {
+          transports.push({universe:u.id, expected:args.expected, cargo});
+          const id = 700 + transports.length;
+          receipt.created.mechanics.push(id);
+          const type = action['add-rocket-export'] ? 'rocket-export' : 'orbital-drop';
+          u.mechanics.push({id, enabled:true, mechanic:{type, ...cargo}});
+        } else throw Error('unexpected edit ' + JSON.stringify(message));
+        receipt.revision = ++revision;
+        receipt.changed = true;
+        if (!move) {
+          universeVersions.set(u.id, revision);
+          receipt.universe_solve = {revision, project:1, universe:u.id,
+            report:{context_generation:versions[0]?.[1]},
+            status:{status:'solved', cost:73, mechanics:[], flows:[]}};
+        }
+        return reply(command, receipt);
+      }
+      if (action?.solve && rejectSolve) {
+        rejectSolve = false;
+        await reply(command, null);
+        throw Error('delayed failure from the old game');
+      }
+      if (message.scope === 'history') {
+        const undo = message.action === 'undo';
+        const [index, entry] = (undo ? previous : future).pop();
+        (undo ? future : previous).push([index, rows[index]]);
+        apply(index, entry);
+      } else if (list?.['set-enabled']) {
+        const { mechanic, enabled } = list['set-enabled'];
+        edit(rows.findIndex(m => m.id === mechanic), enabled);
+      } else if (list?.reorder) {
+        const {mechanic, position} = list.reorder;
+        rows.splice(position, 0, ...rows.splice(rows.findIndex(m => m.id === mechanic), 1));
+        revision++;
+        patch = undefined;
+      } else if (!action?.solve) throw Error('unexpected dispatch ' + JSON.stringify(message));
+      return reply(command, structuredClone({ revision, history, changed:!action?.solve, commands:[], created:{} }));
+    }
+    if (command === 'mechanic_flow_batch') {
+      if (args.project !== project.id || args.factory !== factory.id || args.revision !== revision ||
+          args.rows.some(([index, id]) => rows[index]?.id !== id)) throw Error('incorrect snapshot address');
+      return reply(command, await raw(command, args));
+    }
+    if (command === 'mechanic_flow' && !fixture) {
+      const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.temperature === 15;
+      if (boiler || args.mechanic === rows.at(-1).id) {
+        return [[{Item:{id:'steel-plate',quality:'normal'}},1]];
+      }
+    }
+    return raw(command, args);
+  };
+}
+
+async function open(browser, url, n, fixture = null, games = false) {
+  const page = await browser.newPage({viewport:{width:1416,height:911}});
+  const errors = [];
+  page.on('pageerror', e => { errors.push(String(e)); console.error(e.message); });
+  await seed(page, fixture ? 4 : n);
+  await page.addInitScript(installServer, {fixture, games});
+  await page.goto(url);
+  await page.waitForFunction(() => window.__syncProbe?.runtime.ready);
+  await page.locator('.mech-card').first().waitFor();
+  await page.evaluate(async () => {
+    await window.__syncProbe.tick();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.locator('[data-mechanic-row]').count(), n);
+  return {page, async close() { await page.close(); assert.deepEqual(errors, []); }};
+}
+
+async function ungroup(page) {
+  await page.getByRole('button', {name:'更多机制操作', exact:true}).click();
+  await page.getByRole('button', {name:'配方合并'}).click();
+  await page.locator('.menu-catcher').click({position:{x:2,y:2}});
+  await waitFor(async () => await page.locator('.mech-group').count() === 0);
+}
+
+// Public commands and document-changed may race. No test writes to the store.
+async function regressions(browser, url) {
+  const {page, close} = await open(browser, url, 96);
+  const state = await page.evaluate(async () => {
+    const {runtime:r, tick} = window.__syncProbe, s = window.__server;
+    const rows = () => r.selectedFactory.mechanics;
+    const before = rows(), unaffected = document.querySelector('[data-mechanic-row="2"]');
+    const first = document.querySelector('[data-mechanic-id="1"]');
+    const start = s.stats.length;
+    s.force('bad-base');
+    s.edit(0, false);
+    await r.refresh();
+    s.force(null);
+    await tick();
+    const retry = s.stats.slice(start).map(m => [m.kind,m.base]);
+    const identity = [rows()[1] === before[1], rows()[0] !== before[0], before[0].enabled,
+      unaffected === document.querySelector('[data-mechanic-row="2"]'), first.classList.contains('off')];
+    await r.undo();
+    const undo = [rows()[0].enabled, r.history.can_redo];
+    await r.redo();
+    const redo = [!rows()[0].enabled, r.history.can_undo];
+    const pending = s.delay('dispatch');
+    const commands = r.mechanicCommands({project:1, factory:2});
+    const older = commands.setMechanicEnabled(2, false);
+    await pending.started;
+    await commands.setMechanicEnabled(3, false);
+    const latest = r.history.undo_label;
+    pending.release();
+    await older;
+    const ack = [r.revision === s.revision, latest === r.history.undo_label,
+      latest === s.history.undo_label, !r.busy, !rows()[1].enabled, !rows()[2].enabled];
+    const slow = s.delay('sync_document');
+    s.edit(3, false);
+    const updating = r.refresh();
+    await slow.started;
+    s.edit(4, false);
+    s.notify();
+    slow.release();
+    await updating;
+    await tick();
+    const external = [r.revision === s.revision, !rows()[3].enabled, !rows()[4].enabled,
+      rows()[0] !== before[0], rows().at(-1) === before.at(-1)];
+    return {retry, identity, undo, redo, ack, external};
+  });
+  assert.deepEqual(state.retry, [['factory-row',0],['full',null]]);
+  for (const [key, values] of Object.entries(state)) {
+    if (key !== 'retry') assert.ok(values.every(Boolean), key + ': ' + JSON.stringify(values));
+  }
+  const toggle = page.locator('.mech-group-toggle').first();
+  await toggle.click();
+  assert.match(await toggle.textContent(), /10\/12 启用/);
+  await page.evaluate(async () => {
+    window.__server.edit(0, true);
+    await window.__syncProbe.runtime.refresh();
+  });
+  assert.match(await toggle.textContent(), /11\/12 启用/);
+  await toggle.click();
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const panel = page.getByRole('region',{name:'机制流筛选'});
+  await panel.getByRole('button',{name:'选择产出对象',exact:true}).click();
+  await panel.getByRole('textbox',{name:'搜索筛选对象'}).fill('钢材');
+  await panel.locator('.flow-option').getByText('钢材',{exact:true}).click();
+  const rows = page.locator('[data-mechanic-row]');
+  await waitFor(async () => await rows.count() === 1);
+  assert.equal(await rows.first().getAttribute('data-mechanic-row'), '96');
+  assert.equal(await rows.locator('.drag-handle').count(), 0);
+  // A hidden boiler changes externally. Its remounted editor and a second
+  // change while the editor is pinned must both see the latest inputs.
+  const temperature = value => page.evaluate(async n => {
+    window.__server.change(3, {temperature:n});
+    await window.__syncProbe.runtime.refresh();
+  }, value);
+  await temperature(35);
+  await panel.getByRole('button',{name:'清除筛选',exact:true}).click();
+  await waitFor(async () => await rows.count() === 96);
+  await ungroup(page);
+  assert.ok(await page.locator('.row-placeholder').count() > 50, 'virtual rows remain lazy');
+  await page.locator('[data-mechanic-id="4"] .settings-button').click();
+  const field = page.getByRole('dialog',{name:'锅炉设置'}).getByLabel('温度',{exact:true});
+  assert.equal(await field.inputValue(), '35');
+  await temperature(65);
+  assert.equal(await field.inputValue(), '65');
+  await page.keyboard.press('Escape');
+  // The actual keyboard action swaps adjacent groups and dispatches a write.
+  await rows.first().focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Space');
+  await waitFor(() => page.evaluate(() => window.__server.rows[0].id === 2 && !window.__syncProbe.runtime.busy));
+  assert.equal(await rows.first().getAttribute('data-mechanic-row'), '2');
+  // A pointer drag creates a shadow item. Verify the placeholder continues
+  // to render the original entry and releasing it preserves all identities.
+  await rows.first().locator('.drag-handle').hover();
+  const box = await rows.first().locator('.drag-handle').boundingBox();
+  const second = await rows.nth(1).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, second.y + second.height / 2, {steps:12});
+  // The action samples the pointer asynchronously. Releasing it immediately
+  // can end a drag before its first observation on a busy machine.
+  await waitFor(() => page.evaluate(() =>
+    document.querySelector('.mech-list [data-mechanic-row]')?.dataset.mechanicRow === '1'
+      && !!document.querySelector('#dnd-action-dragged-el')));
+  await page.mouse.up();
+  await waitFor(() => page.evaluate(() => window.__server.rows[0].id === 1 && !window.__syncProbe.runtime.busy));
+  await waitFor(async () => await rows.count() === 96);
+  const dom = await rows.evaluateAll(nodes => nodes.map(n => Number(n.dataset.mechanicRow)));
+  assert.deepEqual(dom, await page.evaluate(() => window.__server.rows.map(r => r.id)));
+  assert.equal(new Set(dom).size, 96);
+  await close();
+  console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
+}
+
+async function gameRaces(browser, url) {
+  const {page, close} = await open(browser, url, 8, null, true);
+  const state = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const revision = s.revision, before = r.document;
+    const publish = async (event, payload) => {
+      await s.emit(event, {revision, project:1, ...payload});
+      await r.refresh();
+    };
+    const factory = (gen, cost) => publish('solve-result', {
+      factory:2, report:{context_generation:gen}, status:{solved:{cost, mechanics:[], flows:[]}},
+    });
+    const universe = (gen, cost) => publish('universe-solve-result', {
+      universe:7, report:{context_generation:gen}, status:{status:'solved', cost, mechanics:[], flows:[]},
+    });
+    await factory(1, 11);
+    await universe(1, 21);
+    const initial = r.solve?.status.solved.cost;
+    // The old event's sync reply has also been delayed. A newer refresh
+    // must invalidate it without replacing the unchanged document.
+    const slow = s.delay('sync_document');
+    const old = factory(1, 99);
+    await slow.started;
+    s.install(3);
+    const current = r.refresh();
+    slow.release();
+    await Promise.all([current, old]);
+    const cleared = r.solve === null;
+    // The dispatch promise may reject even later than the error event.
+    s.rejectNextSolve();
+    const rejected = s.delay('dispatch');
+    const recompute = r.recompute().then(() => false, () => true);
+    await rejected.started;
+    await factory(3, 13);
+    await factory(1, 91);
+    await publish('solve-error', {factory:2, context_generation:1, message:'stale'});
+    await publish('solve-error', {factory:2, message:'old unavailable game'});
+    rejected.release();
+    const failed = await recompute;
+    const fresh = [r.solve?.status.solved.cost, r.solveError, failed];
+    await universe(1, 92);
+    await r.selectUniverse(7);
+    // A stale cached universe would prevent the first fresh solve.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const automatic = r.universeSolve?.status.cost;
+    await universe(3, 23);
+    await publish('universe-solve-error', {universe:7, context_generation:1, message:'stale'});
+    await publish('universe-solve-error', {universe:7, message:'old unavailable game'});
+    const latest = [r.universeSolve?.status.cost, r.universeSolveError];
+    const held = s.delay('solve_universe');
+    const pending = r.solveSelectedUniverse();
+    await held.started;
+    s.install(null);
+    await r.refresh();
+    held.release();
+    await pending;
+    await universe(3, 93);
+    // Offline edit versions are not valid numerical result versions.
+    await universe(44, 944);
+    const offline = [r.captureEdit(1).context_generation, r.captureEdit(8).context_generation];
+    const removed = r.universeSolve === null;
+    // The first request after removal can itself lazily load a pinned game.
+    // Its response is the first notification of generation 4.
+    s.install(4);
+    await r.solveSelectedUniverse();
+    const loaded = [r.universeSolve?.report.context_generation, r.universeSolve?.status.cost];
+    return {initial, cleared, fresh, automatic, latest, removed, loaded, offline,
+      idle:!r.universeSolving, unchanged:r.document === before && revision === r.revision};
+  });
+  assert.deepEqual(state, {initial:11, cleared:true, fresh:[13,null,true], automatic:37,
+    latest:[23,null], removed:true, loaded:[4,37], offline:[44,89], idle:true, unchanged:true});
+  await close();
+  console.log(mode, 'late solve, error, cache, reinstall and removal at one revision passed');
+}
+
+async function universeEdits(browser, url) {
+  const {page, close} = await open(browser, url, 8, null, true);
+  const state = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const move = input => r.dispatchUniverse(1, 7, {'reorder-external-input':{input,position:1}});
+    const strict = value => r.dispatchUniverse(1, 7, {'set-strict-source':{strict:value}});
+    const result = () => [r.universeSolve?.status.cost, r.universeSolving];
+    // First visit. Reordering distinct sources commits a document revision
+    // but neither changes the numerical generation nor requests another LP.
+    const first = s.delay('solve_universe');
+    await r.selectUniverse(7);
+    await first.started;
+    await move(70);
+    const order = r.selectedUniverse.external_inputs.map(row => row.id);
+    const waiting = r.universeSolving;
+    first.release();
+    await new Promise(requestAnimationFrame);
+    const initial = result();
+    const second = s.delay('solve_universe');
+    const retry = r.solveSelectedUniverse();
+    await second.started;
+    const noOp = await strict(true);
+    const rejected = await move(9999).then(() => false, () => true);
+    second.release();
+    await retry;
+    const unchanged = result();
+    const third = s.delay('solve_universe');
+    const previous = r.solveSelectedUniverse();
+    await third.started;
+    await strict(false);
+    third.release();
+    await previous;
+    const replaced = result();
+    // The edit is committed but its reply is still blocked. Neither kind of
+    // obsolete solve response should appear before the new receipt arrives.
+    const racing = [];
+    for (const fail of [false, true]) {
+      if (fail) s.rejectNextSolve();
+      const solve = s.delay('solve_universe');
+      const old = r.solveSelectedUniverse();
+      await solve.started;
+      const write = s.delay('dispatch');
+      const receipt = strict(!r.selectedUniverse.strict_source);
+      await write.started;
+      solve.release();
+      await old;
+      racing.push([r.universeSolve === null, r.universeSolveError, r.universeSolving]);
+      write.release();
+      await receipt;
+    }
+    return {order, waiting, initial, noOp:noOp.changed, rejected, unchanged, replaced, racing, latest:result()};
+  });
+  assert.deepEqual(state, {order:[71,70], waiting:true, initial:[37,false],
+    noOp:false, rejected:true, unchanged:[37,false], replaced:[73,false],
+    racing:[[true,null,false],[true,null,false]], latest:[73,false]});
+
+  // A picker stays attached to its opening universe. A background edit of
+  // another factory advances the document, but cannot renew that edit guard.
+  for (const label of ['火箭发运', '轨道投送']) {
+    await page.evaluate(() => window.__syncProbe.runtime.selectUniverse(7));
+    const before = await page.evaluate(() => window.__syncProbe.runtime.captureEdit(1));
+    await page.getByRole('button',{name:'+ ' + label, exact:true}).click();
+    const picker = page.getByRole('dialog',{name:'选择' + label + '物品',exact:true});
+    await picker.waitFor();
+    await page.evaluate(async () => {
+      const {runtime:r} = window.__syncProbe, s = window.__server;
+      s.edit(0, !s.rows[0].enabled);
+      await r.refresh();
+      await r.selectUniverse(9);
+    });
+    await picker.getByLabel('搜索原型').fill('iron-plate');
+    await picker.getByRole('button',{name:'铁板',exact:true}).dblclick();
+    await picker.waitFor({state:'detached'});
+    await page.waitForFunction(() => !window.__syncProbe.runtime.busy);
+    const write = await page.evaluate(() => window.__server.transports.at(-1));
+    assert.equal(write.universe, 7);
+    assert.equal(write.cargo.item.id, 'iron-plate');
+    assert.deepEqual(write.expected, before);
+    assert.equal(await page.evaluate(() => window.__syncProbe.runtime.selectedUniverse.mechanics.length), 0);
+  }
+  await close();
+  console.log(mode, 'universe first solve, numerical invalidation and captured transport destination passed');
+}
+
+async function previewRaces(browser, url) {
+  const {page, close} = await open(browser, url, 1200);
+  await page.evaluate(() => { window.__held = window.__server.delay('mechanic_flow_batch'); });
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  await page.evaluate(() => window.__held.started);
+  const panel = page.getByRole('region',{name:'机制流筛选'});
+  assert.match(await panel.textContent(), /正在读取/);
+  // Page one, including off-screen boiler #84, was captured at revision
+  // zero. Its delayed response must not be joined by the new generation.
+  await page.evaluate(async () => {
+    window.__server.change(83, {temperature:35});
+    await window.__syncProbe.runtime.refresh();
+  });
+  const ready = () => waitFor(async () => !/正在读取|读取失败/.test(await panel.textContent()));
+  await ready();
+  await panel.getByRole('button',{name:'选择产出对象',exact:true}).click();
+  await panel.getByRole('textbox',{name:'搜索筛选对象'}).fill('钢材');
+  await panel.locator('.flow-option').getByText('钢材',{exact:true}).click();
+  const ids = () => page.locator('[data-mechanic-row]').evaluateAll(
+    nodes => nodes.map(node => Number(node.dataset.mechanicRow)));
+  assert.deepEqual(await ids(), [1200]);
+  await page.evaluate(async () => {
+    window.__held.release();
+    await new Promise(requestAnimationFrame);
+  });
+  assert.deepEqual(await ids(), [1200]);
+  await page.evaluate(() => window.__syncProbe.runtime.undo());
+  await ready();
+  assert.deepEqual(await ids(), [84,1200]);
+  await page.evaluate(() => window.__syncProbe.runtime.redo());
+  await ready();
+  assert.deepEqual(await ids(), [1200]);
+  const requests = await page.evaluate(() => window.__layoutCalls
+    .filter(c => c.command === 'mechanic_flow_batch').map(c => c.args));
+  assert.equal(requests.filter(c => c.revision === 1).length, 3);
+  for (const revision of [2,3]) {
+    assert.deepEqual(requests.filter(c => c.revision === revision).flatMap(c => c.rows), [[83,84]]);
+  }
+  await close();
+  console.log(mode, 'preview pages, stale replies, sparse refresh and undo/redo passed');
+}
+
+// Force layout after Svelte's reactive work. RAF is the next frame callback,
+// including any wait for vsync. It does not measure the end of painting.
+async function measure({tasks, full, count}) {
+  const s = window.__server, {runtime:r, tick} = window.__syncProbe;
+  const first = document.querySelector('.mech-card');
+  const encoder = new TextEncoder();
+  const samples = [];
+  await new Promise(requestAnimationFrame);
+  const steps = tasks ?? Array.from({length:count + 4}, () => full ? ['tail'] : ['tail','unchanged']).flat();
+  const warming = tasks ? 4 * new Set(tasks).size : full ? 4 : 8;
+  s.force(full ? 'full' : null);
+  for (const [i, task] of steps.entries()) {
+    const doc = r.document;
+    const old = r.selectedFactory.mechanics;
+    const index = tasks ? s.replay(i).index : old.length - 1;
+    const entry = old[index], stable = index === 0 ? 1 : 0;
+    const unchanged = task === 'unchanged';
+    if (!tasks && !unchanged) s.edit(index, !entry.enabled);
+    const j = s.stats.length, t0 = performance.now();
+    await r.refresh();
+    const refreshed = performance.now();
+    await tick();
+    const height = first.getBoundingClientRect().height;
+    const ready = performance.now();
+    await new Promise(requestAnimationFrame);
+    const frame = performance.now();
+    const { kind, encode, decode } = s.stats[j];
+    if (s.stats.length !== j+1 || kind !== (full ? 'full' : unchanged ? 'current' : 'factory-row')) {
+      throw Error('unexpected IPC ' + JSON.stringify(s.stats.slice(j)));
+    }
+    const next = r.selectedFactory.mechanics;
+    if (!height || !first.isConnected || old[stable] !== next[stable] || old[index] !== entry ||
+        unchanged !== (r.document === doc) || r.revision !== s.revision ||
+        r.history.can_undo !== s.history.can_undo || r.history.can_redo !== s.history.can_redo ||
+        JSON.stringify(next[index]) !== JSON.stringify(s.rows[index])) {
+      throw Error('inconsistent snapshot or remounted card at ' + i);
+    }
+    if (tasks && index === 1) {
+      const label = document.querySelector('[data-mechanic-id="' + entry.id + '"] .config-preview')?.ariaLabel;
+      const n = next[index].mechanic.module_config.modules.length;
+      if (!label?.includes('：' + n + ' 个机器插件')) throw Error('stale module preview ' + label);
+    }
+    if (i >= warming) {
+      samples.push({task, bytes:encoder.encode(s.response).length, encode, decode,
+        refresh:refreshed-t0, ready:ready-t0, client:ready-t0-encode-decode, raf:frame-t0});
+    }
+  }
+  return samples;
+}
+
+async function memory(session) {
+  await session.send('HeapProfiler.collectGarbage');
+  const {metrics} = await session.send('Performance.getMetrics');
+  const {nodes, jsEventListeners} = await session.send('Memory.getDOMCounters');
+  return {nodes, jsEventListeners, jsHeap:metrics.find(m => m.name === 'JSHeapUsedSize').value};
+}
+
+// Count real registrations on one extra refresh, without instrumenting the
+// timed series. Scroll only after the series, so tail edits stay off-screen.
+async function listenersAndTail(page) {
+  const result = await page.evaluate(async () => {
+    const s = window.__server, {runtime:r, tick} = window.__syncProbe;
+    const add = EventTarget.prototype.addEventListener;
+    const list = document.querySelector('.mech-list');
+    let added = 0;
+    EventTarget.prototype.addEventListener = function(...args) {
+      if (this.parentElement === list) added++;
+      return add.apply(this,args);
+    };
+    const tail = s.rows.at(-1);
+    try {
+      s.force(null);
+      s.edit(s.rows.length-1, !tail.enabled);
+      await r.refresh();
+      await tick();
+    } finally {
+      EventTarget.prototype.addEventListener = add;
+    }
+    return {added, children:list.children.length, tail:tail.id, off:tail.enabled};
+  });
+  const row = page.locator('[data-mechanic-row="' + result.tail + '"]');
+  await row.scrollIntoViewIfNeeded();
+  await row.locator('.mech-card').waitFor();
+  assert.equal(await row.locator('.mech-card.off').count(), Number(result.off));
+  return result;
+}
+
+
+// The desktop list has no numbered pages. After searching, scroll one
+// viewport and check the newly visible virtualized row, then clear the query.
+async function searchAndScroll(page, n) {
+  const opened = await page.evaluate(() => performance.now());
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const field = page.getByRole('textbox',{name:'即时搜索机制'});
+  await field.waitFor();
+  await page.waitForFunction(() => !document.querySelector('.filter-status')?.textContent.includes('正在读取'),
+    null, {timeout:120000});
+  const result = await field.evaluate(async (input, {opened,n}) => {
+    const {tick} = window.__syncProbe;
+    const index = performance.now() - opened;
+    const calls = window.__layoutCalls;
+    const pages = calls.filter(c => c.command === 'mechanic_flow_batch');
+    const requests = pages.length + calls.filter(c => c.command === 'mechanic_flow' && !c.args.viaBatch).length;
+    const pageSizes = pages.map(p => p.args.rows.length);
+    const center = document.querySelector('.center');
+    const list = document.querySelector('.mech-list');
+    const search = [], scroll = [];
+    async function change(value) {
+      input.value = value;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      await tick();
+      void list.offsetHeight;
+    }
+    for (let i=0; i<24; i++) {
+      await new Promise(requestAnimationFrame);
+      const t0 = performance.now();
+      await change('iron-plate');
+      const t1 = performance.now();
+      const rows = list.querySelectorAll('[data-mechanic-row]');
+      if (rows.length !== n-1 || rows[0].dataset.mechanicRow !== '11') throw Error('wrong filter result');
+      await new Promise(requestAnimationFrame);
+      const t2 = performance.now();
+      const y = center.scrollTop;
+      center.scrollTop += center.clientHeight;
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const t3 = performance.now();
+      const box = center.getBoundingClientRect();
+      if (center.scrollTop <= y || !Array.from(list.querySelectorAll('.mech-card')).some(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.top > box.top && rect.bottom < box.bottom;
+      })) throw Error('virtual rows not visible after scrolling');
+      if (i >= 4) { search.push(t1-t0); scroll.push(t3-t2); }
+      center.scrollTop = y;
+      await change('');
+    }
+    return {index, requests, pageSizes, search, scroll};
+  }, {opened,n});
+  assert.ok(result.pageSizes.length && result.pageSizes.every(size => size <= 512));
+  assert.ok(result.requests <= Math.ceil(n/512) + 5, 'bounded flow preview requests');
+  assert.equal(await page.locator('[data-mechanic-row]').count(), n);
+  return result;
+}
+
+function summary(samples) {
+  return Object.fromEntries([...new Set(samples.map(s => s.task))].map(task => {
+    const rows = samples.filter(s => s.task === task);
+    const pairs = {};
+    for (const key of ['bytes','encode','decode','refresh','ready','client','raf']) {
+      const vals = rows.map(r => r[key]).sort((a,b) => a-b);
+      pairs[key] = [0.5,0.95].map(p => +vals[Math.ceil(p * vals.length)-1].toFixed(3));
+    }
+    return [task, {n:rows.length, ...pairs}];
+  }));
+}
+
+async function benchmark(browser, url, n, fixture, merged, full) {
+  const {page, close} = await open(browser, url, n, fixture);
+  const initialReady = await page.evaluate(() => performance.now());
+  if (!merged) await ungroup(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const before = await memory(cdp);
+  const samples = await page.evaluate(measure, {tasks:fixture?.tasks, full, count:Number(process.env.SYNC_COUNT ?? 20)});
+  const after = await memory(cdp);
+  const drag = await listenersAndTail(page);
+  const result = {kind:fixture ? 'rust' : 'seed', rows:n, merged, full, initialReady,
+    summary:summary(samples), before, after, drag};
+  console.log(JSON.stringify(result));
+  output.samples.push({...result, samples});
+  await close();
+}
+
+withSite(async (browser, url) => {
+  await regressions(browser,url);
+  await gameRaces(browser,url);
+  await universeEdits(browser,url);
+  await previewRaces(browser,url);
+  for (const n of list(process.env.SYNC_ROWS).map(Number)) {
+    for (const full of [false,true]) await benchmark(browser,url,n,null,true,full);
+  }
+  for (const file of list(process.env.SYNC_FIXTURES)) {
+    const fixture = JSON.parse(fs.readFileSync(file,'utf8'));
+    const n = fixture.document.projects[0].factories[0].mechanics.length;
+    assert.equal(fixture.edits.length, fixture.tasks.length);
+    if (process.env.SYNC_SEARCH) {
+      const {page, close} = await open(browser, url, n, fixture);
+      const timings = await searchAndScroll(page,n);
+      (output.search ??= []).push({n,...timings});
+      console.log('filter + scroll', n, JSON.stringify(timings));
+      await close();
+      if (process.env.SYNC_SEARCH === 'only') continue;
+    }
+    for (const merged of [true,false]) {
+      for (const full of [false,true]) await benchmark(browser,url,n,fixture,merged,full);
+    }
+  }
+  if (process.env.SYNC_OUT) fs.writeFileSync(process.env.SYNC_OUT, JSON.stringify(output));
+}).catch(e => { console.error(e); process.exitCode = 1; });

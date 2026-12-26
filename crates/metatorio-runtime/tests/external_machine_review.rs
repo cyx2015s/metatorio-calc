@@ -1,0 +1,111 @@
+//! Real SE regression with archived prices and a pinned set of invalid
+//! configurations. Input files never become save destinations.
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope, *};
+use std::{fs, path::PathBuf, time::Instant};
+
+#[test]
+#[ignore = "requires the archived SE projects and their game dump"]
+fn disable_only_the_known_fixed_recipe_conflicts() {
+    let path = PathBuf::from(std::env::var_os("METATORIO_SE_EXAMPLES").unwrap());
+    let dump = std::env::var_os("METATORIO_CONTEXT_DUMP").unwrap();
+    let store =
+        PrototypeStore::load(&serde_json::from_slice(&fs::read(dump).unwrap()).unwrap()).unwrap();
+    let out = std::env::var_os("METATORIO_REVIEW_COPIES").map(PathBuf::from);
+    if let Some(dir) = &out {
+        fs::create_dir(dir).unwrap(); // Always a new directory
+    }
+    for (name, ids, expected_cost) in [
+        (
+            "current-factory",
+            &[1004, 1005, 1356, 1842, 1844, 1848, 1849, 1881, 1882, 2210][..],
+            1_340_023.545_919_775_3,
+        ),
+        ("default", &[3273, 3274], 1_776.567_825_604_563_3),
+        ("default-relaxed", &[4718, 4719], 1_776.567_825_604_563_3),
+    ] {
+        let filename = format!("{name}.metatorio");
+        let input = path.join(&filename);
+        let raw = fs::read(&input).unwrap();
+        let mut runtime = Runtime::new();
+        runtime.load_document_file(&input).unwrap();
+        let before = runtime.state.document.clone();
+        let owner = &before.projects[0];
+        let p = owner.id;
+        let f = owner.factories[0].id;
+        runtime.install_context(owner.context_id.clone().unwrap(), store.clone());
+        assert!(
+            runtime
+                .solve_factory(p, f)
+                .unwrap_err()
+                .to_string()
+                .contains("固定使用配方")
+        );
+        let target = AnalysisScope::Factory(f);
+        let time = Instant::now();
+        let review = runtime
+            .machine_review_snapshot(p, target)
+            .unwrap()
+            .inspect()
+            .unwrap();
+        let check = time.elapsed();
+        let selected = review
+            .issues
+            .iter()
+            .map(|issue| issue.mechanic.0)
+            .collect::<Vec<_>>();
+        assert_eq!(selected, ids);
+        let edit = AppMessage::DisableIncompatible {
+            project: p,
+            target,
+            mechanics: ids.iter().copied().map(MechanicId).collect(),
+        };
+        let time = Instant::now();
+        runtime.dispatch_checked(&review.guard, edit).unwrap();
+        let commit = time.elapsed();
+        let mut expected = before.clone();
+        for row in &mut expected.projects[0].factories[0].mechanics {
+            if ids.contains(&row.id.0) {
+                row.enabled = false;
+            }
+        }
+        assert_eq!(expected, runtime.state.document);
+        runtime
+            .dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+        assert_eq!(runtime.state.document, before);
+        runtime
+            .dispatch(AppMessage::History(HistoryAction::Redo))
+            .unwrap();
+        assert_eq!(runtime.state.document, expected);
+        let SolveStatus::Solved {
+            cost,
+            mechanics,
+            flows,
+        } = runtime.solve_factory(p, f).unwrap().status
+        else {
+            panic!("{name} infeasible")
+        };
+        println!(
+            "{name}: check {check:?}, commit {commit:?}, disabled {selected:?}, cost {cost:.13}, active {}, flows {}",
+            mechanics
+                .iter()
+                .filter(|m| m.amount > 0. && !m.is_virtual)
+                .count(),
+            flows.len()
+        );
+        assert!((cost - expected_cost).abs() < 1e-8);
+        assert!(
+            mechanics
+                .iter()
+                .all(|m| m.is_virtual || !ids.contains(&m.mechanic.0))
+        );
+        if let Some(dir) = &out {
+            let file = dir.join(&filename);
+            runtime.save_document_file(p, &file).unwrap();
+            let saved = ProjectImport::read(&file).unwrap().into_document().unwrap();
+            assert_eq!(saved.projects, expected.projects);
+        }
+        assert_eq!(raw, fs::read(&input).unwrap());
+    }
+}

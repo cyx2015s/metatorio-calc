@@ -1,6 +1,7 @@
 import { untrack } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import type { Location, MechanicEntry } from '../runtime/types';
-import { matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
+import { FLOW_PAGE_SIZE, matchesMechanic, type ExpandedFlow, type FlowFilter } from '../mechanic-filter';
 import { normalizeSearch } from '../rich-text';
 import { locationKey, locationLabel, transportLabel } from './located';
 import { mechanicKindLabels, mechanicPrimary } from './presentation';
@@ -70,7 +71,7 @@ export class MechanicWorkspaceState {
   private filters = $state<{input: FlowFilter | null; output: FlowFilter | null}>({input: null, output: null});
   textQuery = $state('');
   locationFilter = $state<Location | null>(null);
-  index = $state<Map<number, ExpandedFlow[]>>(new Map());
+  index = $state.raw(new SvelteMap<number, ExpandedFlow[]>());
   failures = $state<number[]>([]);
   completed = $state(0);
   retry = $state(0);
@@ -94,33 +95,34 @@ export class MechanicWorkspaceState {
     const scope = scopeKey ?? `${project ?? 0}:${factory ?? 0}`;
     if (scope === this.previousScope) return;
     this.previousScope = scope;
-    untrack(() => { this.clearFilters(); this.index = new Map(); this.failures = []; this.completed = 0; });
+    untrack(() => { this.clearFilters(); this.index = new SvelteMap(); this.failures = []; this.completed = 0; });
   }
 
   /** Called by a host effect; its cleanup prevents stale batches from publishing. */
   loadIndex() {
     const {project, factory, entries, expanded, needsAllFlows, environmentKey} = this.source();
     if ((!expanded && !this.flowFilterActive && !needsAllFlows) || project === null || factory === null) return;
-    const snapshot = entries.map(entry => ({id: entry.id, mechanic: JSON.parse(JSON.stringify(entry.mechanic))}));
     void environmentKey;
     void this.retry;
-    untrack(() => { this.index = new Map(); this.failures = []; this.completed = 0; });
+    // Entries belong to an immutable document. Keep one reactive index
+    // for this generation; publishing a page must not copy earlier pages.
+    const index = new SvelteMap<number, ExpandedFlow[]>();
+    this.index = index;
+    this.failures = [];
+    this.completed = 0;
     let alive = true;
     void (async () => {
-      for (let offset = 0; offset < snapshot.length && alive; offset += 6) {
-        const batch = await Promise.allSettled(snapshot.slice(offset, offset + 6).map(async entry => ({
-          id: entry.id, flows: await untrack(() => this.loadFlow(project, factory, entry.id, entry.mechanic)),
-        })));
+      for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
+        const batch = await Promise.allSettled(entries.slice(offset, offset + FLOW_PAGE_SIZE).map(
+          entry => untrack(() => this.loadFlow(project, factory, entry.id, entry.mechanic)),
+        ));
         if (!alive) return;
-        const next = new Map(untrack(() => this.index));
-        const errors = [...untrack(() => this.failures)];
         batch.forEach((result, i) => {
-          if (result.status === 'fulfilled') next.set(result.value.id, result.value.flows);
-          else errors.push(snapshot[offset + i].id);
+          const id = entries[offset + i].id;
+          if (result.status === 'fulfilled') index.set(id, result.value);
+          else this.failures.push(id);
         });
-        this.index = next;
-        this.failures = errors;
-        this.completed = Math.min(offset + batch.length, snapshot.length);
+        this.completed = offset + batch.length;
       }
     })();
     return () => { alive = false; };

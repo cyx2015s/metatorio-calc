@@ -7,9 +7,9 @@
   } from "../../runtime/bindings";
   import { budgetText, chartAxis, differences, fmt, markerOffsets, metricLabel, resourceLabel, signed, usageLabel } from "./analysis";
 
-  let { result, x, y, budgets, name, candidates, preserve, saving, apply }: {
+  let { result, x, y, budgets, name, candidates, preserve, saving, reading, apply }: {
     result: Report; x: Indicator; y: Indicator; budgets: Budget[]; name: Localize;
-    candidates: boolean; preserve: boolean; saving: boolean; apply: (index: number) => void;
+    candidates: boolean; preserve: boolean; saving: boolean; reading: boolean; apply: (index: number) => void;
   } = $props();
 
   let selected = $state(0);
@@ -48,7 +48,7 @@
     && (!filter || (r.label + r.hint).toLowerCase().includes(filter.trim().toLowerCase()))));
 
   function select(i: number) {
-    if (i === selected) return;
+    if (saving || i === selected) return;
     compare = selected;
     selected = i;
     confirm = false;
@@ -81,7 +81,7 @@
             <i style:width={Math.hypot(off.dx, off.dy)+"px"} style:transform={"rotate("+Math.atan2(off.dy, off.dx)+"rad)"}></i>
           </div>
         {/if}
-        <button class="dot" class:offset={!!off.dy} class:picked={i === selected} aria-pressed={i === selected}
+        <button class="dot" class:offset={!!off.dy} class:picked={i === selected} aria-pressed={i === selected} disabled={saving}
           aria-label={`折点 ${i+1}，${xLabel} ${fmt(p.x)}，${yLabel} ${fmt(p.y)}`}
           title={`#${i+1} · ${fmt(p.x)}，${fmt(p.y)}`}
           style:left={"calc(" + pos.x + "% + " + off.dx + "px)"}
@@ -98,7 +98,7 @@
       <span title="相邻折点之间 −Δ纵轴 / Δ横轴">边际交换量</span>
     </div>
     {#each points as p, i}
-      <button class="columns" aria-pressed={i === selected} onclick={() => select(i)}>
+      <button class="columns" aria-pressed={i === selected} disabled={saving} onclick={() => select(i)}>
         <span>{i+1}</span><span title={String(p.x)}>{fmt(p.x)}</span><span title={String(p.y)}>{fmt(p.y)}</span><span>{fmt(p.exchange)}</span>
       </button>
     {/each}
@@ -119,7 +119,7 @@
     </label>
     <span class="change">横轴 {signed(point.x! - other.x!)} · 纵轴 {signed(point.y! - other.y!)}</span>
   {/if}
-  <button class="btn primary" disabled={saving} onclick={() => confirm = !confirm}>{confirm ? "返回比较" : "应用此折点…"}</button>
+  <button class="btn primary" disabled={saving || reading} onclick={() => confirm = !confirm}>{confirm ? "返回比较" : "应用此折点…"}</button>
 </div>
 {#if confirm}
   <div class="confirm">
@@ -130,7 +130,7 @@
         : "将用本点的非零机制替换当前机制列表并启用严格供给。"}
       可一次撤销。连续台数供规划参考，蓝图按实际布局另算。
     </div>
-    <button class="btn primary" disabled={saving} onclick={() => apply(selected)}>{saving ? "正在应用…" : "确认应用并重算"}</button>
+    <button class="btn primary" disabled={saving || reading} onclick={() => apply(selected)}>{saving ? "正在应用…" : "确认应用并重算"}</button>
   </div>
 {/if}
 {#each point.limits as limit, i}
@@ -141,6 +141,27 @@
     {#if limit.excess! > 0} · 超限 {fmt(limit.excess)} · 罚值 {fmt(limit.charge)}{/if}
   </div>
 {/each}
+
+{#if point.inspections?.length}
+  <section class="inspections" aria-label={"折点 " + (selected + 1) + " 的扩展检查"}>
+    {#each point.inspections as inspection}
+      <article>
+        <h4>{inspection.title} <small>{inspection.id}</small></h4>
+        {#if inspection.facts.length}
+          <dl>
+            {#each inspection.facts as fact}
+              <div>
+                <dt>{fact.label}</dt>
+                <dd title={String(fact.value)}>{fmt(fact.value)} {fact.unit}</dd>
+              </div>
+            {/each}
+          </dl>
+        {/if}
+        {#each inspection.notes as note}<p>{note}</p>{/each}
+      </article>
+    {/each}
+  </section>
+{/if}
 
 <div class="tools">
   <div class="tabs">
@@ -215,6 +236,15 @@
   .selection { margin: 14px 0; }
   .selection button { margin-left: auto; }
   .limit { margin: 6px 0; }
+  .inspections { display: grid; gap: 8px; margin: 12px 0; font-size: 12px; overflow-wrap: anywhere; }
+  .inspections article { min-width: 0; padding: 10px 12px; border-radius: 6px; background: var(--panel-elev); }
+  .inspections h4 { margin: 0; font-size: 13px; }
+  .inspections small { margin-left: 6px; font-weight: normal; }
+  .inspections dl { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 8px 0 0; }
+  .inspections dl div { display: flex; flex-wrap: wrap; gap: 3px 8px; min-width: 0; }
+  .inspections dt { color: var(--muted); }
+  .inspections dd { margin: 0; font-family: var(--mono); }
+  .inspections p { padding: 5px 0 0; white-space: pre-wrap; }
   .confirm { background: var(--accent-dim); padding: 10px; border-radius: 6px; line-height: 1.7; margin-bottom: 10px; }
   .confirm div { flex: 1 1 300px; }
   .tools { gap: 8px; margin: 10px 0; }

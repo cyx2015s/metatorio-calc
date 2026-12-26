@@ -9,11 +9,9 @@
 //!
 //! - **同 `(project, factory)` 串行、不同工厂并行**：每个键一把异步锁，
 //!   求解在 `spawn_blocking` 上执行，不持有 runtime 锁。
-//! - **latest-wins 合并**：快照在**拿到键锁之后**才取，排队中的请求因此
-//!   看到的是最新文档；若其身份（文档版本 + 可达性代次 + store 实例）与上次
-//!   求解相同，直接复用结果，不再重算——拖滑块产生的连串重算合并成一次。
-//! - **求解期间文档又变了 → 再算一轮**（最多 `MAX_ROUNDS` 轮，避免活锁），
-//!   保证返回结果尽量新鲜。
+//! - 普通只读求解在获得键锁后捕获输入。数值输入变化才重试。
+//!   文档读取仍以全局版本为准。两种结果不能交叉复用。
+//! - 自动规划和清理固定提交时的输入，由写回入口核对生命周期。
 //! - 失败结果不缓存（避免一次瞬时失败被后续请求反复命中）。
 
 use std::collections::HashMap;
@@ -57,22 +55,24 @@ struct Slot<R> {
     last: Option<Cached<R>>,
 }
 
-/// 一次成功求解的缓存条目。
-///
-/// 身份 = 文档版本 + 可达性失效代次 + 原型仓库实例。三者都相同意味着求解
-/// 输入完全相同（求解是纯函数），可以安全复用结果。
+/// Identity of one numerical problem, not of a view. Untracked legacy
+/// documents may be read, but their results must not enter the cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Basis {
+    Document(u64, u64),
+    Inputs(u64, u64),
+    Untracked(u64, u64),
+}
+
 struct Cached<R> {
-    revision: u64,
-    accessibility_epoch: u64,
+    basis: Basis,
     store: Arc<PrototypeStore>,
     result: R,
 }
 
 impl<R> Cached<R> {
-    fn matches(&self, snapshot: &impl JobSnapshot) -> bool {
-        self.revision == snapshot.revision()
-            && self.accessibility_epoch == snapshot.epoch()
-            && Arc::ptr_eq(&self.store, snapshot.store())
+    fn matches(&self, basis: Basis, store: &Arc<PrototypeStore>) -> bool {
+        self.basis == basis && Arc::ptr_eq(&self.store, store)
     }
 }
 
@@ -158,92 +158,147 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
             .clone()
     }
 
-    /// 跑一次（或复用一次）求解。
-    ///
-    /// - `take_snapshot`：在 runtime 锁内取快照（微秒级），每次调用都会重新取。
-    /// - `compute`：锁外纯计算，跑在阻塞线程池上；应自行回填可达性缓存。
-    pub async fn run<F, G>(&self, key: SolveKey, take_snapshot: F, compute: G) -> Result<R, E>
-    where
-        F: Fn() -> Result<S, E> + Send + Sync + 'static,
-        G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
-    {
+    async fn reserve(&self, key: SolveKey) -> Result<tokio::sync::OwnedMutexGuard<Slot<R>>, E> {
         let slot = self.slot(key).await;
-        // 同键串行：等锁期间文档可能已被别人算过，因此快照要在拿到锁之后取。
-        let mut slot = tokio::time::timeout(self.timeout, slot.lock_owned())
+        tokio::time::timeout(self.timeout, slot.lock_owned())
             .await
-            .map_err(|_| E::from("求解排队超时：同一工厂的前次任务尚未退出，请稍后重试".into()))?;
+            .map_err(|_| E::from("求解排队超时：同一工厂的前次任务尚未退出，请稍后重试".into()))
+    }
 
-        let compute = Arc::new(compute);
-        let mut snapshot = take_snapshot()?;
-        let mut round = 0usize;
-        loop {
-            if let Some(cached) = &slot.last
-                && cached.matches(&snapshot)
-            {
-                return Ok(cached.result.clone());
-            }
-            let result = {
-                let task_snapshot = snapshot.clone();
-                let compute = compute.clone();
-                let cancellation = CancellationToken::default();
-                // 当调用方丢弃/中止该 future 时同步触发取消；工作线程在真正退出前
-                // （包括不可中断的预处理与原生后端调用）始终持有该工厂键锁。
-                struct CancelOnDrop(CancellationToken);
-                impl Drop for CancelOnDrop {
-                    fn drop(&mut self) {
-                        self.0.cancel();
-                    }
-                }
-                let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-                let handle = tokio::task::spawn_blocking(move || {
-                    let result = cancellation.scope(|| compute(&task_snapshot));
-                    (slot, result)
-                });
-                match tokio::time::timeout(self.timeout, handle).await {
-                    Ok(joined) => {
-                        let (returned_slot, result) = joined
-                            .map_err(|error| E::from(format!("求解任务 join 失败: {error}")))?;
-                        slot = returned_slot;
-                        result
-                    }
-                    Err(_) => {
-                        return Err(format!(
-                            "求解超时（等待超过 {} 秒，已请求取消；退出前同键重试将等待）：请稍后重试，\
-                             或先缩小目标 / 关闭自动规划后重算",
-                            self.timeout.as_secs()
-                        )
-                        .into());
-                    }
-                }
-            };
-            match result {
-                Ok(result) => {
-                    slot.last = Some(Cached {
-                        revision: snapshot.revision(),
-                        accessibility_epoch: snapshot.epoch(),
-                        store: snapshot.store().clone(),
-                        result: result.clone(),
-                    });
-                    // 求解期间文档又变了：用新快照再算一轮（latest-wins）。
-                    let next = take_snapshot()?;
-                    if next.revision() == snapshot.revision()
-                        && next.epoch() == snapshot.epoch()
-                        && Arc::ptr_eq(next.store(), snapshot.store())
-                    {
-                        return Ok(result);
-                    }
-                    if round + 1 >= MAX_ROUNDS {
-                        return Err(E::from(
-                            "求解期间文档持续变化，已丢弃过期结果，请重试".into(),
-                        ));
-                    }
-                    snapshot = next;
-                    round += 1;
-                }
-                // 失败不缓存：瞬时失败（如上下文尚未载入）不应粘住后续请求。
-                Err(error) => return Err(error),
+    async fn run_locked<T: Send + 'static>(
+        &self,
+        slot: tokio::sync::OwnedMutexGuard<Slot<R>>,
+        task: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<Slot<R>>, Result<T, E>), E> {
+        let cancellation = CancellationToken::default();
+        // Retain the key until the worker actually exits, including after an
+        // aborted future or a timeout in a non-interruptible native call.
+        struct CancelOnDrop(CancellationToken);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.cancel();
             }
         }
+        let _cancel_on_drop = CancelOnDrop(cancellation.clone());
+        let handle = tokio::task::spawn_blocking(move || (slot, cancellation.scope(task)));
+        match tokio::time::timeout(self.timeout, handle).await {
+            Ok(joined) => joined.map_err(|error| E::from(format!("求解任务 join 失败: {error}"))),
+            Err(_) => Err(format!(
+                "求解超时（等待超过 {} 秒，已请求取消；退出前同键重试将等待）：请稍后重试，\
+                 或先缩小目标 / 关闭自动规划后重算",
+                self.timeout.as_secs()
+            )
+            .into()),
+        }
+    }
+
+    /// Cleanup acts on the snapshot captured at dispatch. Never replay a
+    /// destructive edit on newer input or put the edit in the result cache.
+    pub(crate) async fn run_once<T: Send + 'static>(
+        &self,
+        key: SolveKey,
+        task: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E> {
+        let slot = self.reserve(key).await?;
+        let (_, result) = self.run_locked(slot, task).await?;
+        result
+    }
+
+    /// Planning writes are bound to the displayed inputs. The plan and
+    /// its snapshot move together and are checked under the publication
+    /// lock. Never retry a write against another document or cache the
+    /// entire prior project as part of a numerical solution.
+    pub(crate) async fn plan<T: Send + 'static>(
+        &self,
+        key: SolveKey,
+        take: impl FnOnce() -> Result<S, E> + Send,
+        compute: impl FnOnce(&S) -> Result<T, E> + Send + 'static,
+    ) -> Result<(S, T), E> {
+        let snapshot = take()?;
+        self.run_once(key, move || {
+            let value = compute(&snapshot)?;
+            Ok((snapshot, value))
+        })
+        .await
+    }
+
+    /// Whole-document clients retain revision semantics. Only callers
+    /// that depend solely on the numerical model use run_numeric.
+    pub async fn run<F, G>(&self, key: SolveKey, take: F, compute: G) -> Result<R, E>
+    where
+        F: FnMut() -> Result<S, E> + Send,
+        G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
+    {
+        self.read(key, take, compute, |s| {
+            Basis::Document(s.revision(), s.epoch())
+        })
+        .await
+        .map(|v| v.0)
+    }
+
+    /// The second return value is the document revision at which the
+    /// numerical result was validated. Its game origin never changes.
+    pub(crate) async fn run_numeric<F, G>(
+        &self,
+        key: SolveKey,
+        take: F,
+        compute: G,
+    ) -> Result<(R, u64), E>
+    where
+        F: FnMut() -> Result<S, E> + Send,
+        G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
+        S: std::ops::Deref<Target = metatorio_runtime::ProjectSnapshot>,
+    {
+        self.read(key, take, compute, |s| match s.solve_generation {
+            Some(rev) => Basis::Inputs(rev, s.context_generation),
+            None => Basis::Untracked(s.revision(), s.epoch()),
+        })
+        .await
+    }
+
+    async fn read<F, G>(
+        &self,
+        key: SolveKey,
+        mut take: F,
+        compute: G,
+        basis: fn(&S) -> Basis,
+    ) -> Result<(R, u64), E>
+    where
+        F: FnMut() -> Result<S, E> + Send,
+        G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
+    {
+        let mut slot = self.reserve(key).await?;
+        let compute = Arc::new(compute);
+        let mut snapshot = take()?;
+        for _ in 0..MAX_ROUNDS {
+            let token = basis(&snapshot);
+            let store = snapshot.store().clone();
+            if let Some(cached) = &slot.last
+                && cached.matches(token, &store)
+            {
+                return Ok((cached.result.clone(), snapshot.revision()));
+            }
+            let task = compute.clone();
+            let (returned, result) = self.run_locked(slot, move || task(&snapshot)).await?;
+            slot = returned;
+            let result = result?;
+            // Re-read while still holding the per-factory slot. A different
+            // UI revision may still have the same input generation.
+            snapshot = take()?;
+            if token == basis(&snapshot) && Arc::ptr_eq(&store, snapshot.store()) {
+                if !matches!(token, Basis::Untracked(..)) {
+                    slot.last = Some(Cached {
+                        basis: token,
+                        store,
+                        result: result.clone(),
+                    });
+                }
+                return Ok((result, snapshot.revision()));
+            }
+        }
+        Err(E::from(
+            "求解期间文档持续变化，已丢弃过期结果，请重试".into(),
+        ))
     }
 }
 
@@ -324,7 +379,179 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cleanup_neither_reuses_nor_replaces_an_ordinary_solve() {
+        let (runtime, project, factory) = demo_runtime();
+        let runtime = Arc::new(runtime);
+        let jobs = SolveJobs::<SolveResult>::default();
+        let key = (project, factory);
+        jobs.run(key, snapshot_fn(&runtime, project, factory), move |_| {
+            Ok(fake_result(project, factory, 7.))
+        })
+        .await
+        .unwrap();
+        for n in [1, 2] {
+            assert_eq!(jobs.run_once(key, move || Ok(n)).await.unwrap(), n);
+        }
+        let solved = jobs
+            .run(key, snapshot_fn(&runtime, project, factory), |_| {
+                panic!("the cached solve should still be valid")
+            })
+            .await
+            .unwrap();
+        assert_eq!(cost_of(&solved), 7.);
+    }
+
+    #[tokio::test]
+    async fn cancelled_cleanup_holds_the_key_until_the_worker_exits() {
+        let key = (ProjectId(1), FactoryId(2));
+        let jobs = Arc::new(SolveJobs::<SolveResult>::default());
+        let slot = jobs.slot(key).await;
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (finished, cancelled) = tokio::sync::oneshot::channel();
+        let worker = jobs.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .run_once(key, move || {
+                    let _ = started.send(());
+                    let _ = blocked.recv();
+                    let _ = finished.send(metatorio_solver::control::check_cancelled().is_err());
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(
+            slot.try_lock().is_err(),
+            "aborting a future must not release a busy key"
+        );
+        release.send(()).unwrap();
+        assert!(cancelled.await.unwrap());
+        jobs.run_once(key, || Ok(())).await.unwrap();
+    }
+
     /// 同一文档版本重复请求：只算一次。
+    #[tokio::test]
+    async fn reorder_mid_solve_and_duplicate_add_reuse_prices_while_repricing_invalidates() {
+        use metatorio_core::DualVar;
+        use metatorio_runtime::{ExternalInputAction as Change, ExternalPrice};
+        let (runtime, project, factory) = demo_runtime();
+        let runtime = Arc::new(runtime);
+        let jobs = SolveJobs::<usize>::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let action = move |change| AppMessage::Factory {
+            project,
+            factory,
+            action: FactoryAction::ExternalInput(change),
+        };
+        let price = move |cost| {
+            action(Change::SetPrices {
+                prices: vec![
+                    ExternalPrice {
+                        flow: DualVar::Electricity,
+                        penalty: cost,
+                    },
+                    ExternalPrice {
+                        flow: DualVar::Heat,
+                        penalty: 2.0,
+                    },
+                ],
+            })
+        };
+        let id = {
+            let mut r = runtime.lock().unwrap();
+            r.dispatch(price(5.0)).unwrap();
+            r.state.factory(project, factory).unwrap().external_inputs[1].id
+        };
+        let frozen = snapshot_fn(&runtime, project, factory)().unwrap();
+        let run = || {
+            let calls = calls.clone();
+            let transient = runtime.clone();
+            jobs.run_numeric(
+                (project, factory),
+                snapshot_fn(&runtime, project, factory),
+                move |_| {
+                    let i = calls.fetch_add(1, Ordering::SeqCst);
+                    if i == 0 {
+                        let mut r = transient.lock().unwrap();
+                        r.dispatch(action(Change::Reorder {
+                            input: id,
+                            position: 0,
+                        }))
+                        .unwrap();
+                    }
+                    Ok(i)
+                },
+            )
+        };
+        let revision = frozen.revision;
+        assert_eq!(run().await.unwrap(), (0, revision + 1));
+        {
+            let mut r = runtime.lock().unwrap();
+            assert!(r.document_matches(&frozen));
+            let again = r
+                .dispatch(AppMessage::Factory {
+                    project,
+                    factory,
+                    action: FactoryAction::Flow(
+                        metatorio_runtime::FlowAction::AddToExternalInput {
+                            flow: DualVar::Electricity,
+                            penalty: 999.0,
+                        },
+                    ),
+                })
+                .unwrap();
+            assert!(!again.changed);
+            assert_eq!(again.existing_external_input.unwrap().penalty, 5.0);
+        }
+        assert_eq!(run().await.unwrap(), (0, revision + 1));
+        runtime.lock().unwrap().dispatch(price(8.0)).unwrap();
+        assert_eq!(run().await.unwrap(), (1, revision + 2));
+        assert!(!runtime.lock().unwrap().document_matches(&frozen));
+        runtime.lock().unwrap().state.undo().unwrap();
+        assert_eq!(run().await.unwrap(), (2, revision + 3));
+        assert!(!runtime.lock().unwrap().document_matches(&frozen));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_plan_never_runs_against_a_different_configuration_after_aba() {
+        let (runtime, project, factory) = demo_runtime();
+        let runtime = Arc::new(runtime);
+        let transient = runtime.clone();
+        let jobs = SolveJobs::<()>::for_auto_plan();
+        let (snapshot, ()) = jobs
+            .plan(
+                (project, factory),
+                snapshot_fn(&runtime, project, factory),
+                move |_| {
+                    let mut r = transient.lock().unwrap();
+                    r.dispatch(AppMessage::Factory {
+                        project,
+                        factory,
+                        action: FactoryAction::SetStrictSource { strict: true },
+                    })
+                    .unwrap();
+                    r.state.undo().unwrap();
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        let mut r = runtime.lock().unwrap();
+        assert_eq!(snapshot.revision + 2, r.state.revision);
+        assert_eq!(
+            r.state.factory(project, factory).unwrap(),
+            &snapshot.factory_doc
+        );
+        let before = r.state.clone();
+        assert!(r.publish_plan(&snapshot, Vec::new()).is_err());
+        assert_eq!(before, r.state);
+    }
+
     #[tokio::test]
     async fn identical_requests_reuse_the_cached_result() {
         let (runtime, project, factory) = demo_runtime();

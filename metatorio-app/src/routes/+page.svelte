@@ -20,11 +20,14 @@
   import SecondaryMenu from "$lib/ui/SecondaryMenu.svelte";
   import { isEmptyPlan } from "$lib/diagnostic";
   import { createPlanningInputs } from "$lib/planning-inputs.svelte";
+  import type { MechanicScope } from "$lib/runtime/mechanic-commands";
   import PlanningStart from "$lib/ui/PlanningStart.svelte";
   import MechanicWorkspace from "$lib/ui/MechanicWorkspace.svelte";
   import FactorySidebar from "$lib/ui/FactorySidebar.svelte";
   import FactoryTargetsPanel from "$lib/ui/FactoryTargetsPanel.svelte";
   import AnalysisModal from "$lib/ui/analysis/AnalysisModal.svelte";
+  import MachineReviewDialog, { type ReviewOwner } from "$lib/ui/MachineReviewDialog.svelte";
+  import ActivityCatalog from "$lib/ui/analysis/ActivityCatalog.svelte";
   import BlueprintModal from "$lib/ui/BlueprintModal.svelte";
   import SolvePanel, { phaseLabels, type SolvePhase } from "$lib/ui/SolvePanel.svelte";
   import LocationPicker from "$lib/ui/LocationPicker.svelte";
@@ -33,6 +36,7 @@
   import FirstRunGuide from "$lib/ui/FirstRunGuide.svelte";
   import AppTopBar from "$lib/ui/AppTopBar.svelte";
   import ErrorBanner from "$lib/ui/ErrorBanner.svelte";
+  import ModuleSearchNotice from "$lib/ui/ModuleSearchNotice.svelte";
   import FactoryExternalInputsPanel from "$lib/ui/FactoryExternalInputsPanel.svelte";
   import ProjectMilestones from "$lib/ui/ProjectMilestones.svelte";
   import ProjectSettingsPanel from "$lib/ui/ProjectSettingsPanel.svelte";
@@ -46,6 +50,7 @@
   import WorkspaceDialogs, {
     type CloseProjectState,
     type ConfirmState,
+    type NewFactoryState,
     type RenameContextState,
     type RenameTargetState,
   } from "$lib/ui/WorkspaceDialogs.svelte";
@@ -67,6 +72,7 @@
   const LEFT_WIDTH_KEY = "metatorio.leftRailWidth";
   const RIGHT_WIDTH_KEY = "metatorio.rightRailWidth";
 
+  const transportKinds = ["rocket-export", "orbital-drop"] as const;
   const mechKindGroups: {
     label: string;
     items: { kind: MechanicKind; label: string }[];
@@ -176,8 +182,7 @@
   /** 左栏编辑范围：工厂（目标/输入/环境）或项目（全局设置）。 */
   let leftTab = $state<"factory" | "project">("factory");
   let newProjectOpen = $state(false);
-  let newFactoryOpen = $state(false);
-  let newUniverseOpen = $state(false);
+  let newFactory = $state.raw<NewFactoryState | null>(null);
   let commandPaletteOpen = $state(false);
   // 规划偏好弹窗（机器偏好/替代数量/枚举插件与插件塔）
   let prefsOpen = $state(false);
@@ -202,10 +207,10 @@
   }
 
   // 应用内确认/重命名弹窗（Tauri WebView2 不支持 window.confirm/prompt，会阻塞）
-  let confirmState = $state<ConfirmState | null>(null);
+  let confirmState = $state.raw<ConfirmState | null>(null);
   let renameCtx = $state<RenameContextState | null>(null);
-  let renameTarget = $state<RenameTargetState | null>(null);
-  let closeProjectState = $state<CloseProjectState | null>(null);
+  let renameTarget = $state.raw<RenameTargetState | null>(null);
+  let closeProjectState = $state.raw<CloseProjectState | null>(null);
 
   // 轻量提示（自动消失）；noticeTone 传给 ErrorBanner Toast
   let notice = $state<string | null>(null);
@@ -239,6 +244,25 @@
     selector = { kinds: [], ...request };
   };
 
+  const openSettingsSelector: OpenSelectorFn = request => {
+    const owner = runtime.settingsOwner;
+    function current() {
+      if (owner === runtime.settingsOwner) return true;
+      showNotice(owner.project !== runtime.selectedProjectId
+        ? `项目已切换，请重新${request.title}。`
+        : "工厂或编辑范围已切换，请重新选择。", "warn");
+      return false;
+    }
+    openSelector({
+      ...request,
+      projectDefaults: owner.target == null,
+      onSelect: (name, quality) => { if (current()) request.onSelect(name, quality); },
+      onPickKind: request.onPickKind && ((kind, name, quality) => {
+        if (current()) request.onPickKind?.(kind, name, quality);
+      }),
+    });
+  };
+
   function renameContextPrompt(context: ContextInfo) {
     renameCtx = { id: context.id, name: context.name };
   }
@@ -246,7 +270,12 @@
   function promptRenameProject() {
     const item = runtime.selectedProject;
     if (!item) return;
-    renameTarget = { kind: "project", name: item.name };
+    renameTarget = { kind: "project", name: item.name, expected: runtime.captureEdit(item.id) };
+  }
+
+  function promptNewFactory(kind: NewFactoryState["kind"]) {
+    const item = runtime.selectedProject;
+    if (item) newFactory = { kind, expected: runtime.captureEdit(item.id) };
   }
 
   // ── 派生数据 ────────────────────────────────────────────────────
@@ -287,6 +316,7 @@
   const autoPlanning = $derived(universeBusy || runtime.autoPlanning);
   const canPlan = $derived(!!factory && !!projectContext && hasGoals && !autoPlanning);
   let targetsOpen = $state(true);
+  let inputsOpen = $state(true);
   let actions = $derived(
     mechanicProjectId !== null && mechanicFactoryId !== null
       ? createMechanicActions(
@@ -305,8 +335,17 @@
       : null,
   );
 
+  // A different selector session or workspace supersedes pending lookups.
+  // Already-open callbacks retain their own captured destination.
+  $effect(() => {
+    const owner = actions;
+    void selector;
+    void flowSelector;
+    return () => owner?.cancelPending();
+  });
+
   const planningInputs = $derived(actions
-    ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request))
+    ? createPlanningInputs(actions.commands.scope, (request) => (flowSelector = request), showNotice, revealInput)
     : null);
 
   async function runPlan() {
@@ -332,6 +371,14 @@
   let solveTab = $state<"flows" | "bom" | "clusters">("flows");
   let blueprintOpen = $state(false);
   let analysisOpen = $state<"frontier" | "recipe-loss" | null>(null);
+  let reviewOwner = $state.raw<ReviewOwner | null>(null);
+  function reviewMachines() {
+    const target = runtime.selectedTarget, selected = runtime.selectedScope;
+    if (!project || !target || !selected) return;
+    const kind = target.universe != null ? "宇宙工厂" : "工厂";
+    reviewOwner = { project: project.id, target, label: `${project.name} / ${kind} · ${selected.name}` };
+  }
+  let activityCatalogOpen = $state(false);
   let activeClusterZone = $state<ActiveClusterZone | null>(null);
 
   let solve = $derived(universe ? null : runtime.solve);
@@ -764,39 +811,14 @@
   }
 
   function handleAddExternalInputFromDiagnostic(flow: DualVar, location?: Location) {
-    if (!project || !factory) return;
-    if (universe) {
-      const loc = location ?? runtime.universeAddLocation;
-      runtime
-        .dispatchUniverse(project.id, universe.id, {
-          "add-external-input": { flow: { location: loc, flow }, penalty: 1 },
-        })
-        .then(() => showNotice("已添加外部输入"))
-        .catch(() => {});
-      return;
-    }
-    runtime
-      .addExternalInputFlow(flow, 1)
-      .then(() => showNotice("已添加外部输入"))
-      .catch(() => {});
+    void planningInputs?.addFlow(flow, location);
   }
 
   function handleAddTargetFromDiagnostic(flow: DualVar, location?: Location) {
-    if (!project || !factory) return;
-    if (universe) {
-      const loc = location ?? runtime.universeAddLocation;
-      runtime
-        .dispatchUniverse(project.id, universe.id, {
-          "add-target": { flow: { location: loc, flow }, amount: 1 },
-        })
-        .then(() => showNotice("已添加生产目标"))
-        .catch(() => {});
-      return;
-    }
-    runtime
-      .addTargetFlow(flow, 1)
-      .then(() => showNotice("已添加生产目标"))
-      .catch(() => {});
+    void planningInputs?.writeTarget(
+      { flow: { "add-to-target": { flow, amount: 1 } } },
+      { "add-target": { flow: { location: location ?? runtime.universeAddLocation, flow }, amount: 1 } },
+    ).then(saved => { if (saved) showNotice("已添加生产目标"); });
   }
 
   function handleDisableStrictSink() {
@@ -817,21 +839,16 @@
   }
 
   // ── 添加机制并尝试自动打开主原型选择器 ──────────────────────────
+  let latestAdd = 0;
   async function addMechanicAndPick(kind: MechanicKind) {
     const currentActions = actions;
     if (!currentActions) return;
-    const scope = currentActions.commands.scope;
-    const beforeIds = new Set(
-      (runtime.mechanicFactory(scope)?.mechanics ?? []).map((entry) => entry.id),
-    );
-    await currentActions.commands.addMechanic(kind);
-    const stillSameScope =
-      runtime.selectedProjectId === scope.project &&
-      (scope.kind === "universe" ? runtime.selectedUniverseId : runtime.selectedFactoryId) ===
-        scope.factory;
-    if (!stillSameScope) return;
-    const afterMechanics = runtime.mechanicFactory(scope)?.mechanics ?? [];
-    const added = afterMechanics.filter((entry) => !beforeIds.has(entry.id)).at(-1);
+    const request = ++latestAdd, source = runtime.prototypeKey;
+    const id = await currentActions.commands.addMechanic(kind);
+    // A refresh may also contain another window's additions to the same list.
+    if (id == null || request !== latestAdd || currentActions !== actions ||
+        source !== runtime.prototypeKey || selector || flowSelector) return;
+    const added = currentActions.commands.getEntry(id);
     if (!added) return;
     const primary = mechanicPrimary(added.mechanic);
     await currentActions.pick(added.id, primary.kind);
@@ -856,6 +873,19 @@
       input?.select();
       input?.scrollIntoView({ block: "center", inline: "nearest" });
     });
+  }
+
+  async function revealInput(scope: MechanicScope, id: number) {
+    if (actions?.commands.scope !== scope || hasOpenModal()) return;
+    showFactoryInputs();
+    inputsOpen = true;
+    await tick();
+    if (actions?.commands.scope !== scope || hasOpenModal()) return;
+    const input = workspaceEl?.querySelector<HTMLInputElement>(
+      `[data-external-input-id="${id}"] input[type="number"]`,
+    );
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center", inline: "nearest" });
   }
 
   function jumpToTarget(index: number) {
@@ -1142,6 +1172,8 @@
       commandPaletteOpen ||
         blueprintOpen ||
         analysisOpen !== null ||
+        reviewOwner ||
+        activityCatalogOpen ||
         selector ||
         flowSelector ||
         prefsOpen ||
@@ -1150,8 +1182,7 @@
         loadGameOpen ||
         fontSettingsOpen ||
         newProjectOpen ||
-        newFactoryOpen ||
-        newUniverseOpen ||
+        newFactory ||
         confirmState ||
         renameCtx ||
         renameTarget ||
@@ -1177,6 +1208,12 @@
       target?.isContentEditable === true;
     const mod = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
+
+    // Never send project shortcuts behind an independent file or a pending review.
+    if (activityCatalogOpen || reviewOwner) {
+      if (mod && (key === "s" || key === "k" || (reviewOwner && (key === "y" || key === "z")))) event.preventDefault();
+      return;
+    }
 
     if (mod && !event.altKey) {
       if (key === "k" && !event.shiftKey) {
@@ -1256,9 +1293,10 @@
     onOpenData={() => (dataOpen = true)}
     onOpenLoadGame={() => (loadGameOpen = true)}
     onOpenFontSettings={() => (fontSettingsOpen = true)}
+    onOpenActivityCatalog={() => (activityCatalogOpen = true)}
     onNewProject={() => (newProjectOpen = true)}
-    onNewFactory={() => (newFactoryOpen = true)}
-    onNewUniverse={() => (newUniverseOpen = true)}
+    onNewFactory={() => promptNewFactory("factory")}
+    onNewUniverse={() => promptNewFactory("universe")}
     onRenameProject={promptRenameProject}
     onRenameFactory={(tab) => (renameTarget = { kind: "factory", ...tab })}
     onMilestones={() => (milestonesOpen = true)}
@@ -1290,6 +1328,13 @@
       clearTimeout(noticeTimer);
       notice = null;
     }}
+  />
+
+  <ModuleSearchNotice
+    limit={(universe ? runtime.universeSolve : solve)?.report?.module_search_limit}
+    temperatureWitnesses={(universe ? runtime.universeSolve : solve)?.report?.temperature_witnesses}
+    notices={(universe ? runtime.universeSolve : solve)?.report?.planning_notices}
+    openPreferences={() => (prefsOpen = true)}
   />
 
   {#if compact.current && project}
@@ -1327,17 +1372,17 @@
       >
         {#snippet factoryContent()}
           {#if factory && actions && planningInputs}
-            <FactoryTargetsPanel
-              bind:targetsOpen
-              scope={actions.commands.scope}
-              {targets}
-              expressions={targetExpressions}
-              selectFlow={(request) => (flowSelector = request)}
-              onSuggest={openSuggestions}
-              onAddTarget={() => addTarget(false)}
-              onEditTarget={planningInputs.editTarget}
-              onAmount={planningInputs.setAmount}
-            />
+            {#key planningInputs}
+              <FactoryTargetsPanel
+                bind:targetsOpen
+                inputs={planningInputs}
+                {targets}
+                expressions={targetExpressions}
+                selectFlow={(request) => (flowSelector = request)}
+                onSuggest={openSuggestions}
+                onAddTarget={() => addTarget(false)}
+              />
+            {/key}
             {#if universe}
               <details class="panel universe-settings">
                 <summary>环境与约束 <span>跨星球 · 太空</span></summary>
@@ -1467,21 +1512,25 @@
                 </label>
               </details>
             {/if}
-            {#if universe && project}
-              <UniverseInputsPanel
-                project={project.id}
-                {universe}
-                {planningInputs}
-                selectFlow={(request) => (flowSelector = { ...request, respectAccessibility: false })}
-              />
-            {:else if project}
-              <FactoryExternalInputsPanel
-                {project}
-                {factory}
-                inputs={planningInputs}
-                selectFlow={(request) => (flowSelector = request)}
-              />
-            {/if}
+            {#key actions?.commands.scope}
+              {#if universe && project}
+                <UniverseInputsPanel
+                  project={project.id}
+                  {universe}
+                  {planningInputs}
+                  bind:open={inputsOpen}
+                  selectFlow={(request) => (flowSelector = { ...request, respectAccessibility: false })}
+                />
+              {:else if project}
+                <FactoryExternalInputsPanel
+                  {project}
+                  {factory}
+                  inputs={planningInputs}
+                  bind:open={inputsOpen}
+                  selectFlow={(request) => (flowSelector = request)}
+                />
+              {/if}
+            {/key}
           {:else}
             <div class="rail-empty">
               <strong>还没有选中的工厂</strong>
@@ -1490,11 +1539,15 @@
           {/if}
         {/snippet}
         {#snippet projectContent()}
+          {#key runtime.settingsOwner}
           <ProjectSettingsPanel
-            {project}
-            onOpenSelector={openSelector}
+            visible={!hideLeft}
+            project={runtime.settingsProject}
+            onNotice={showNotice}
+            onOpenSelector={openSettingsSelector}
             onOpenPrefs={() => (prefsOpen = true)}
           />
+          {/key}
         {/snippet}
       </FactorySidebar>
     </aside>
@@ -1566,7 +1619,7 @@
               {/snippet}
             </SecondaryMenu>
             {#if universe}
-              {#each ["rocket-export", "orbital-drop"] as direction}
+              {#each transportKinds as direction}
                 <button
                   class="btn"
                   disabled={runtime.universeAddLocation.kind !== "planet"}
@@ -1577,19 +1630,7 @@
                     : direction === "rocket-export"
                       ? `从当前所选星球发往太空；消耗物品与火箭载荷；每件成本：重量（kg）× ${project?.settings.orbital_transport_costs?.rocket_export_per_kg ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.rocket_export_per_kg}`
                       : `从太空投送到当前所选星球；每件成本：${project?.settings.orbital_transport_costs?.orbital_drop_per_stack ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_per_stack} ÷ 堆叠数量；变质物品额外成本：${project?.settings.orbital_transport_costs?.orbital_drop_spoil_penalty ?? DEFAULT_ORBITAL_TRANSPORT_COSTS.orbital_drop_spoil_penalty} ÷ 有效变质时间（tick）`}
-                  onclick={() => {
-                    const location = runtime.universeAddLocation;
-                    if (location.kind !== "planet") return;
-                    selector = {
-                      kind: "item",
-                      kinds: [],
-                      title: direction === "rocket-export" ? "选择火箭发运物品" : "选择轨道投送物品",
-                      onSelect: (name, quality) =>
-                        direction === "rocket-export"
-                          ? runtime.addUniverseRocketExport(location, { id: name, quality })
-                          : runtime.addUniverseOrbitalDrop(location, { id: name, quality }),
-                    };
-                  }}
+                  onclick={() => actions?.pickTransport(direction)}
                 >
                   + {direction === "rocket-export" ? "火箭发运" : "轨道投送"}
                 </button>
@@ -1675,7 +1716,7 @@
                 {#if planning}
                   <label
                     class="menu-check"
-                    title="项目级设置。忽略配方和机器的表面条件、地砖限制与种植地点限制。不会改变当地天然资源。"
+                    title={`${runtime.shortcutTarget("ignore_surface_conditions") ? "仅当前工厂" : "项目默认"}。忽略配方和机器的表面条件、地砖限制与种植地点限制。不会改变当地天然资源。`}
                   >
                     <input
                       type="checkbox"
@@ -1688,7 +1729,7 @@
                   </label>
                   <label
                     class="menu-check"
-                    title="开启后，已有的已启用机制也参与优化并保留原列表，只追加新机制；未使用的机制可用「移除未用」清理。"
+                    title={`${runtime.shortcutTarget("preserve_existing_mechanics") ? "仅当前工厂" : "项目默认"}。开启后，已有的已启用机制也参与优化并保留原列表，只追加新机制。`}
                   >
                     <input
                       type="checkbox"
@@ -1771,17 +1812,19 @@
       {/if}
 
       {#snippet planningStart()}
-        <PlanningStart
-          inputs={planningInputs}
-          {targets}
-          expressions={targetExpressions.length}
-          supplyCount={factory?.external_inputs?.length ?? 0}
-          hasData={!!projectContext}
-          onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
-          onCreate={() => project ? (newFactoryOpen = true) : (newProjectOpen = true)}
-          onAddTarget={() => addTarget(true)}
-          plan={planButton}
-        />
+        {#key planningInputs}
+          <PlanningStart
+            inputs={planningInputs}
+            {targets}
+            expressions={targetExpressions.length}
+            supplyCount={factory?.external_inputs?.length ?? 0}
+            hasData={!!projectContext}
+            onData={() => runtime.contexts.length ? (dataOpen = true) : (loadGameOpen = true)}
+            onCreate={() => project ? promptNewFactory("factory") : (newProjectOpen = true)}
+            onAddTarget={() => addTarget(true)}
+            plan={planButton}
+          />
+        {/key}
       {/snippet}
       <MechanicWorkspace
         start={startVisible ? planningStart : undefined}
@@ -1836,6 +1879,7 @@
     <!-- 右栏：求解结果（数据上下文移到顶部「数据」入口） -->
     <aside bind:this={resultsRail} class="col rail rail-right" class:collapsed={hideRight} aria-hidden={hideRight || undefined}>
       <SolvePanel
+        onReview={reviewMachines}
         bind:activeTab={solveTab}
         onBlueprint={() => (blueprintOpen = true)}
         bind:analysisOpen
@@ -1875,13 +1919,18 @@
   factoryId={runtime.selectedFactoryId}
   factoryName={runtime.selectedFactory?.name ?? ""}
   timeScale={project?.settings.time_scale ?? "seconds"}
-  solveKey={solve && "solved" in solve.status
-    ? [(solve.status.solved.cost ?? 0).toFixed(6), solve.status.solved.mechanics.length].join(":")
-    : ""}
 />
 
+{#if activityCatalogOpen}
+  <ActivityCatalog close={() => (activityCatalogOpen = false)} />
+{/if}
+
+{#if reviewOwner}
+  <MachineReviewDialog owner={reviewOwner} onReveal={handleRevealInList} close={() => (reviewOwner = null)} />
+{/if}
+
 {#if analysisOpen && runtime.selectedProject && (runtime.selectedUniverse || runtime.selectedFactory)}
-  {#key [runtime.selectedProjectId, runtime.selectedUniverseId, runtime.selectedFactoryId, runtime.effectiveContextId].join("/")}
+  {#key [runtime.selectedProjectId, runtime.selectedUniverseId, runtime.selectedFactoryId].join("/")}
     <AnalysisModal bind:mode={analysisOpen} close={() => (analysisOpen = null)} onRevealMechanic={handleRevealMechanic} />
   {/key}
 {/if}
@@ -1900,8 +1949,8 @@
   />
 {/if}
 
-{#if milestonesOpen && project && !selector}
-  <ProjectMilestones {project} onOpenSelector={openSelector} close={() => (milestonesOpen = false)} />
+{#if milestonesOpen && runtime.settingsProject && !selector}
+  <ProjectMilestones project={runtime.settingsProject} onOpenSelector={openSettingsSelector} close={() => (milestonesOpen = false)} />
 {/if}
 
 <GameDataModal
@@ -1930,6 +1979,7 @@
       onSelect={selector.onSelect}
       onPickKind={selector.onPickKind}
       respectAccessibility={selector.respectAccessibility}
+      projectDefaults={selector.projectDefaults}
       multiLevelTechOnly={selector.multiLevelTechOnly}
       onClose={() => (selector = null)}
     />
@@ -1955,8 +2005,8 @@
 
 <WorkspaceDialogs
   bind:newProjectOpen
-  bind:newFactoryOpen
-  bind:newUniverseOpen
+  bind:newFactory
+  onNotice={showNotice}
   bind:confirmState
   bind:renameCtx
   bind:renameTarget
@@ -1965,8 +2015,8 @@
 
 <PlanningPreferencesModal
   bind:prefsOpen
-  {project}
-  onOpenSelector={openSelector}
+  project={runtime.settingsProject}
+  onOpenSelector={openSettingsSelector}
   onNotice={showNotice}
 />
 

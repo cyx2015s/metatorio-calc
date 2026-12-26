@@ -1,6 +1,6 @@
 //! Small, opt-in regression probes for backend variable bounds.
 //! Run with --features highs -- --ignored.
-//! These probes exercise the adapter directly; there is no post-solve validation.
+//! Exercise both the unit conversion and the original-model witness check.
 
 use metatorio_solver::{
     LpSolver,

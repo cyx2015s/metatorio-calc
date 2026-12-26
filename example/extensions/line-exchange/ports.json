@@ -1,0 +1,13 @@
+[
+  {
+    "row": "ore",
+    "flow": { "Item": { "id": "iron-ore", "quality": "normal" } },
+    "direction": "from-factory"
+  },
+  { "row": "power", "flow": "Electricity", "direction": "from-factory" },
+  {
+    "row": "plate",
+    "flow": { "Item": { "id": "iron-plate", "quality": "normal" } },
+    "direction": "to-factory"
+  }
+]

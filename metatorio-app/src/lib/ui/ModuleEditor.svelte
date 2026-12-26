@@ -1,20 +1,24 @@
 <script module lang="ts">
-  import type { ModuleConfig } from "$lib/runtime/types";
+  import type { ModuleConfigInput } from "$lib/runtime/bindings";
 
   // 模块级共享内存剪贴板：在任意机制卡之间一键复制/粘贴插件与插件塔配置。
-  let copiedConfig = $state<ModuleConfig | null>(null);
+  let copiedConfig = $state.raw<ModuleConfigInput | null>(null);
 </script>
 
 <script lang="ts">
   // 插件配置编辑器（复刻旧 egui ModuleConfigEditor）：
   // - 机器插件槽：已填槽图标（点击更换，右键 / × 移除）+ 空槽（点击添加），
-  //   槽位上限来自机器原型的 module_slots（后端 ClampModules 兜底钳制）。
+  //   展示当前品质的实际槽数。整组配置由后端统一校验和提交。
   // - 插件塔：插件塔实体（点击选择）、数量、共享比例、塔内插件（图标 + 数量）。
   import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { onDestroy, untrack } from "svelte";
+  import { diagnosticFrom } from "$lib/diagnostic";
+  import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
-  import type { MechanicActions } from "$lib/mechanics/actions";
-  import type { MechanicEntry, PrototypeDetail } from "$lib/runtime/types";
+  import { underflowed } from "./input";
+  import { moduleSlots, type MechanicActions } from "$lib/mechanics/actions";
+  import type { MechanicEntry, ModuleAction, PrototypeDetail } from "$lib/runtime/types";
 
   let {
     entry,
@@ -33,7 +37,13 @@
     onAddBeacon: () => void;
   } = $props();
 
-  let machineDetail = $state<PrototypeDetail | null>(null);
+  const machineId = $derived(entry.mechanic.machine?.id);
+  const quality = $derived(entry.mechanic.machine?.quality ?? "normal");
+  const detailKind = $derived(entry.mechanic.type === "mining" ? "mining-machine" : "machine");
+  const machineKey = $derived(JSON.stringify([runtime.prototypeKey, actions.commands.scope, entry.id, detailKind, machineId, quality]));
+  let mounted = true;
+  onDestroy(() => { mounted = false; });
+  let machineDetail = $state.raw<PrototypeDetail | null>(null);
   /** #15：插件塔数量/插件数量校验失败时的可见提示（原先只有 console.warn，用户看不到）。 */
   let beaconWarning = $state<string | null>(null);
   let batchBusy = $state(false);
@@ -41,189 +51,144 @@
 
   let modules = $derived(entry.mechanic.module_config?.modules ?? []);
   let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
-  let slotCount = $derived(Math.max(machineDetail?.module_slots ?? 0, modules.length));
+  let slotCount = $derived(Math.max(moduleSlots(machineDetail, quality) ?? 0, modules.length));
   /** 机器是否吃插件塔效果（EffectReceiver.uses_beacon_effects，未声明按 true）。
    *  false 时不允许添加插件塔——加了也不生效（后端同样忽略其效果与耗电）。 */
   let usesBeaconEffects = $derived(machineDetail?.uses_beacon_effects ?? true);
 
-  // 机器变化时拉取槽位信息。
+  // 只随设备或原型库变化刷新，普通插件编辑不重置批量操作和输入。
   $effect(() => {
-    void entry.id;
+    const target = machineKey;
+    const id = machineId, kind = detailKind;
     batchNotice = null;
-    const machineId = entry.mechanic.machine?.id;
-    const detailKind = entry.mechanic.type === "mining" ? "mining-machine" : "machine";
-    if (!machineId) {
-      machineDetail = null;
-      return;
-    }
+    beaconWarning = null;
+    machineDetail = null;
+    if (!id) return;
     let alive = true;
-    runtime.getDetail(detailKind, machineId).then((detail) => {
-      if (alive) machineDetail = detail;
+    untrack(() => runtime.getDetail(kind, id)).then((detail) => {
+      if (alive && target === machineKey) machineDetail = detail;
     });
     return () => {
       alive = false;
     };
   });
 
-  async function fillRemainingSlots() {
-    if (batchBusy || modules.length === 0 || modules.length >= slotCount) return;
-    const last = modules[modules.length - 1];
-    batchBusy = true;
-    batchNotice = null;
-    try {
-      for (let slot = modules.length; slot < slotCount; slot++) {
-        await actions.commands.setModuleSlot(entry.id, slot, last.id, last.quality);
-      }
-    } catch {
-      batchNotice = "填满剩余插件槽失败";
-    } finally {
-      batchBusy = false;
-    }
-  }
-
-  async function clearAllModules() {
-    if (batchBusy || modules.length === 0) return;
-    batchBusy = true;
-    batchNotice = null;
-    try {
-      await actions.commands.clearModules(entry.id);
-    } catch {
-      batchNotice = "清空插件失败";
-    } finally {
-      batchBusy = false;
-    }
+  // Capture the actual command destination and revision before looking up a prototype.
+  function destination(input?: HTMLInputElement) {
+    const { scope } = actions.commands;
+    const expected = input ? editGuard(input, scope.project) : runtime.captureEdit(scope.project);
+    const commands = runtime.mechanicCommands(scope, expected);
+    const id = entry.id, key = machineKey;
+    const active = () => mounted && key === machineKey && scope.project === runtime.selectedProjectId
+      && scope.factory === (scope.kind === "universe" ? runtime.selectedUniverseId : runtime.selectedFactoryId);
+    return { expected, active, send: (action: ModuleAction) => commands.moduleMessage(id, action) };
   }
 
   function copyModuleConfig() {
-    copiedConfig = JSON.parse(
-      JSON.stringify({
-        modules: entry.mechanic.module_config?.modules ?? [],
-        beacons: entry.mechanic.module_config?.beacons ?? [],
-      }),
-    ) as ModuleConfig;
+    copiedConfig = $state.snapshot({ modules, beacons });
     batchNotice = "已复制整套插件配置";
   }
 
-  async function pasteModuleConfig() {
-    if (batchBusy || !copiedConfig) return;
+  async function applyBatch(mode: "fill" | "paste" | "clear") {
+    if (batchBusy) return;
+    const edit = destination();
+    if (!edit.active()) return;
     batchBusy = true;
     batchNotice = null;
     beaconWarning = null;
     try {
-      const snapshot = JSON.parse(JSON.stringify(copiedConfig)) as ModuleConfig;
-      const machineId = entry.mechanic.machine?.id;
-      const detailKind = entry.mechanic.type === "mining" ? "mining-machine" : "machine";
-      const detail = machineDetail ?? (machineId ? await runtime.getDetail(detailKind, machineId) : null);
-      const maxSlots = detail?.module_slots ?? 0;
-      const allowBeacons = detail?.uses_beacon_effects ?? true;
-      const targetModules = snapshot.modules.slice(0, maxSlots);
-      const truncated = snapshot.modules.length > maxSlots;
-
-      if (modules.length > 0) {
-        await actions.commands.clearModules(entry.id);
+      if (mode === "clear") {
+        await edit.send("clear-modules");
+        return;
       }
-      for (let slot = 0; slot < targetModules.length; slot++) {
-        const mod = targetModules[slot];
-        await actions.commands.setModuleSlot(entry.id, slot, mod.id, mod.quality);
+      const source = mode === "paste" ? copiedConfig : $state.snapshot({ modules, beacons });
+      if (!source) return;
+      const detail = machineId ? await runtime.getDetail(detailKind, machineId) : null;
+      if (!edit.active()) return;
+      if (!detail) {
+        batchNotice = "设备或游戏数据不可用，已保留当前插件配置";
+        return;
       }
-
-      let skippedBeacons = false;
-      if (allowBeacons) {
-        for (let bi = beacons.length - 1; bi >= 0; bi--) {
-          await actions.commands.moduleMessage(entry.id, { "remove-beacon": { beacon: bi } });
-        }
-        for (let bi = 0; bi < snapshot.beacons.length; bi++) {
-          const beaconCfg = snapshot.beacons[bi];
-          await actions.commands.moduleMessage(entry.id, {
-            "add-beacon": { beacon: { id: beaconCfg.beacon.id, quality: beaconCfg.beacon.quality } },
-          });
-          await actions.commands.moduleMessage(entry.id, {
-            "set-beacon-count": { beacon: bi, count: beaconCfg.count },
-          });
-          await actions.commands.moduleMessage(entry.id, {
-            "set-beacon-share": { beacon: bi, share: beaconCfg.share },
-          });
-          for (let mi = 0; mi < beaconCfg.modules.length; mi++) {
-            const [mod, count] = beaconCfg.modules[mi];
-            await actions.commands.moduleMessage(entry.id, {
-              "add-beacon-module": { beacon: bi, module: { id: mod.id, quality: mod.quality } },
-            });
-            await actions.commands.moduleMessage(entry.id, {
-              "set-beacon-module-count": { beacon: bi, module: mi, count },
-            });
-          }
-        }
-      } else if (snapshot.beacons.length > 0) {
-        skippedBeacons = true;
-      }
-
+      const maxSlots = moduleSlots(detail, quality) ?? 0;
       const notes: string[] = [];
-      if (truncated) notes.push(`机器插件已按 ${maxSlots} 槽上限截断`);
-      if (skippedBeacons) notes.push("当前机器不受插件塔影响，已跳过插件塔");
-      batchNotice = notes.length > 0 ? `已粘贴配置（${notes.join("；")}）` : "已粘贴插件配置";
-    } catch {
-      batchNotice = "粘贴配置失败";
+      const config: ModuleConfigInput = { modules: source.modules.slice(), beacons: source.beacons };
+      if (mode === "fill") {
+        const start = config.modules.length;
+        if (!start || start >= maxSlots) return;
+        config.modules.length = maxSlots;
+        config.modules.fill(config.modules[start - 1], start);
+      } else {
+        if (config.modules.length > maxSlots) {
+          config.modules.length = maxSlots;
+          notes.push(`机器插件已按 ${maxSlots} 槽上限截断`);
+        }
+        if (config.beacons.length && detail.uses_beacon_effects === false) {
+          config.beacons = [];
+          notes.push("当前机器不受插件塔影响，已跳过插件塔");
+        }
+      }
+      await edit.send({ "replace-config": { config } });
+      if (edit.active() && mode === "paste") {
+        batchNotice = notes.length ? `已粘贴配置（${notes.join("；")}）` : "已粘贴插件配置";
+      }
+    } catch (error) {
+      if (edit.active()) batchNotice = diagnosticFrom(error).message;
     } finally {
       batchBusy = false;
     }
   }
 
-  function beaconCountChange(beacon: number, event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const value = Number(input.value);
-    if (Number.isFinite(value) && value > 0) {
-      beaconWarning = null;
-      actions.commands.moduleMessage(entry.id, { "set-beacon-count": { beacon, count: value } });
+  function focusNumber(event: FocusEvent) {
+    beginEdit(event.currentTarget as HTMLInputElement, actions.commands.scope.project);
+  }
+
+  async function changeNumber(input: HTMLInputElement, beacon: number, field: "count" | "share" | number) {
+    const edit = destination(input);
+    const row = beacons[beacon];
+    if (!row || !edit.active()) return;
+    const raw = input.value, value = input.valueAsNumber;
+    const read = () => typeof field === "number"
+      ? beacons[beacon]?.modules[field]?.[1] ?? 0
+      : beacons[beacon]?.[field] ?? 1;
+    const unchanged = () => edit.active() && sameEdit(input, edit.expected, raw);
+    function reject(message: string) {
+      if (!unchanged()) return;
+      input.value = String(read());
+      beaconWarning = message;
+    }
+
+    let action: ModuleAction;
+    if (field === "count") {
+      if (!Number.isSafeInteger(value) || value <= 0) return reject("插件塔座数必须是大于 0 的整数");
+      action = { "set-beacon-count": { beacon, count: value } };
+    } else if (field === "share") {
+      if (!Number.isFinite(value) || value <= 0) return reject("共享比例必须大于 0");
+      action = { "set-beacon-share": { beacon, share: value } };
     } else {
-      // 拒绝写入时把输入框还原，避免界面上的数字与文档不一致。
-      input.value = String(beacons[beacon]?.count ?? 1);
-      beaconWarning = "插件塔座数必须是大于 0 的整数";
-    }
-  }
-
-  function beaconShareChange(beacon: number, event: Event) {
-    const value = Number((event.currentTarget as HTMLInputElement).value);
-    if (Number.isFinite(value) && value > 0) {
-      actions.commands.moduleMessage(entry.id, { "set-beacon-share": { beacon, share: value } });
-    }
-  }
-
-  function beaconModuleCountChange(beacon: number, module: number, event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const value = Number(input.value);
-    const beaconCfg = beacons[beacon];
-    if (!beaconCfg) return;
-    const current = beaconCfg.modules[module]?.[1] ?? 0;
-    if (!Number.isFinite(value) || value < 0) {
-      input.value = String(current);
-      beaconWarning = "插件数量必须是不小于 0 的整数";
-      return;
-    }
-    void (async () => {
-      const perBeacon = await beaconSlotsOf(beaconCfg.beacon.id);
-      const slots = perBeacon * beaconCfg.count;
-      if (slots > 0) {
-        const total =
-          beaconCfg.modules.reduce((sum, [, count], index) => {
-            return sum + (index === module ? 0 : count);
-          }, 0) + value;
-        if (total > slots) {
-          input.value = String(current);
-          beaconWarning = `插件数量超出槽位上限：${beaconCfg.count} 座塔 × 每塔 ${perBeacon} 槽 = ${slots}`;
-          return;
+      if (!Number.isSafeInteger(value) || value < 0 || underflowed(input)) {
+        return reject("插件数量必须是不小于 0 的整数");
+      }
+      if (value > 0) {
+        const detail = await runtime.getDetail("beacon", row.beacon.id);
+        if (!unchanged()) return;
+        const perBeacon = moduleSlots(detail, row.beacon.quality);
+        if (perBeacon == null) return reject("插件塔或游戏数据已变更或不可用，请重新确认数量");
+        const capacity = perBeacon * row.count;
+        const total = row.modules.reduce((sum, [, count], i) => sum + (i === field ? 0 : count), value);
+        if (total > capacity) {
+          return reject(`插件数量超出槽位上限：${row.count} 座塔 × 每塔 ${perBeacon} 槽 = ${capacity}`);
         }
       }
-      beaconWarning = null;
-      actions.commands.moduleMessage(entry.id, {
-        "set-beacon-module-count": { beacon, module, count: value },
-      });
-    })();
-  }
-
-  /** 插件塔原型插件槽数（getDetail 异步；未知默认 2）。 */
-  async function beaconSlotsOf(beaconId: string): Promise<number> {
-    const detail = await runtime.getDetail("beacon", beaconId);
-    return detail?.beacon_module_slots ?? detail?.module_slots ?? 2;
+      action = { "set-beacon-module-count": { beacon, module: field, count: value } };
+    }
+    beaconWarning = null;
+    if (value === read()) return;
+    try {
+      const result = await edit.send(action);
+      if (edit.active()) continueEdit(input, edit.expected, raw, result);
+    } catch (error) {
+      reject(diagnosticFrom(error).message);
+    }
   }
 </script>
 
@@ -272,14 +237,14 @@
           class="btn me-batch-btn"
           disabled={batchBusy || modules.length === 0 || modules.length >= slotCount}
           title="用当前最后一个插件填满所有空槽"
-          onclick={fillRemainingSlots}
+          onclick={() => applyBatch("fill")}
         >填满剩余槽</button>
         <button
           type="button"
           class="btn ghost me-batch-btn"
           disabled={batchBusy || modules.length === 0}
-          title="清空全部机器插件"
-          onclick={clearAllModules}
+          title="清空全部机器插件及插件塔"
+          onclick={() => applyBatch("clear")}
         >清空</button>
       {/if}
       <button
@@ -294,7 +259,7 @@
         class="btn ghost me-batch-btn"
         disabled={batchBusy || !copiedConfig}
         title="粘贴已复制的插件与插件塔配置（按槽位上限截断）"
-        onclick={pasteModuleConfig}
+        onclick={() => applyBatch("paste")}
       >粘贴配置</button>
     </div>
     {#if batchNotice}
@@ -347,7 +312,8 @@
                 min="1"
                 value={String(beacon.count)}
                 title="插件塔的座数（不是塔内插件数）"
-                onchange={(event) => beaconCountChange(bi, event)}
+                onfocus={focusNumber}
+                onchange={(event) => changeNumber(event.currentTarget, bi, "count")}
               />
             </label>
             <label class="me-num" title="每座插件塔平均覆盖的机器数；1 表示不共享。只用于分摊耗电和面积，不改变插件效果">
@@ -357,7 +323,8 @@
                 min="0.1"
                 step="0.1"
                 value={String(beacon.share)}
-                onchange={(event) => beaconShareChange(bi, event)}
+                onfocus={focusNumber}
+                onchange={(event) => changeNumber(event.currentTarget, bi, "share")}
               />
             </label>
             <button
@@ -378,7 +345,8 @@
                   min="0"
                   value={String(count)}
                   title="该插件在全部插件塔中的总数；上限 = 塔数 × 每塔插件槽数"
-                  onchange={(event) => beaconModuleCountChange(bi, mi, event)}
+                  onfocus={focusNumber}
+                  onchange={(event) => changeNumber(event.currentTarget, bi, mi)}
                 />
                 <button
                   class="btn ghost danger"

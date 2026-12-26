@@ -1,0 +1,199 @@
+// Exercise the actual menu, command encoder and refresh path. The Rust integration
+// tests cover validation and history. This IPC fixture records every attempted write.
+const assert = require('node:assert/strict');
+const { withBrowser } = require('./browser-harness.cjs');
+const { seed } = require('./mechanic-layout.cjs');
+
+withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, url) => {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await seed(page, 3);
+  await page.addInitScript(() => {
+    const project = window.__layoutDocument.projects[0];
+    const [source, target, mining] = project.factories[0].mechanics;
+    source.mechanic.machine.quality = mining.mechanic.machine.quality = 'rare';
+    target.mechanic.machine.id = 'limited-machine';
+    target.mechanic.module_config = { modules: [], beacons: [] };
+    const location = { kind: 'planet', name: 'nauvis' };
+    const local = { id: 101, enabled: true, mechanic: { type: 'local', location, mechanic: structuredClone(mining.mechanic) } };
+    project.universes = [{ id: 7, name: '宇宙工厂', external_inputs: [], strict_source: true, strict_sink: false,
+      mechanics: [local], targets: [], target_expressions: [] }];
+
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const game = window.game = { revision: 1, generation: 7, attempts: [] };
+    ipc.invoke = async (command, args) => {
+      if (command === 'sync_document') {
+        return { ...await invoke(command, args), revision: game.revision, context_generations: [[1, game.generation]] };
+      }
+      if (command === 'prototype_detail') {
+        const detail = await invoke(command, args);
+        if (args.kind === 'beacon') return { ...detail, beacon_module_slots: 2, module_slots_by_quality: { rare: 3 } };
+        if (args.kind === 'machine' || args.kind === 'mining-machine') {
+          if (game.hold) await game.hold;
+          return { ...detail, module_slots: 2, module_slots_by_quality: { rare: 5 },
+            uses_beacon_effects: args.name !== 'limited-machine' };
+        }
+        return detail;
+      }
+      if (command === 'universe_preview') return { mechanics: [{ id: 101, flows: [] }], sources: [] };
+      if (command === 'solve_universe') return { project: 1, universe: 7, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
+      const mutation = args?.message?.action?.action?.mechanic;
+      if (command !== 'dispatch' || !mutation) return invoke(command, args);
+
+      const { message, expected } = args;
+      const mechanic = message.scope === 'universe' ? local.mechanic.mechanic
+        : project.factories[0].mechanics.find(entry => entry.id === mutation.mechanic).mechanic;
+      const action = mutation.action[mechanic.type].module;
+      game.attempts.push(structuredClone({ expected, message, action }));
+      if (game.pauseCommit) await game.pauseCommit;
+      if (expected?.session !== 'browser' || expected.project !== 1 || expected.revision !== game.revision
+          || expected.context_generation !== game.generation) throw { code: 'stale-edit', message: '原配置已更新' };
+      if (game.reject) throw { code: 'invalid-config', message: '此设备不支持该插件' };
+      const row = mechanic.module_config.beacons[0];
+      if (action['replace-config']) mechanic.module_config = structuredClone(action['replace-config'].config);
+      else if (action['set-beacon-count']) row.count = action['set-beacon-count'].count;
+      else if (action['set-beacon-share']) row.share = action['set-beacon-share'].share;
+      else if (action['set-beacon-module-count']) row.modules[0][1] = action['set-beacon-module-count'].count;
+      else throw Error('unexpected module action: ' + JSON.stringify(action));
+      const revision = ++game.revision;
+      if (game.interleave) game.revision++;
+      return { revision, changed: true, created: [], commands: [], history: { can_undo: true, can_redo: false } };
+    };
+  });
+  await page.goto(url);
+  const panel = page.getByRole('dialog', { name: '插件与插件塔', exact: true });
+  const button = name => panel.getByRole('button', { name, exact: true });
+  const open = async id => {
+    await page.locator('[data-mechanic-id="' + id + '"] .config-preview').click();
+    await panel.waitFor();
+  };
+  const attempts = () => page.evaluate(() => window.game.attempts);
+  const idle = () => page.waitForFunction(() => !window.game.runtime.busy);
+  const original = await page.evaluate(async () => {
+    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+    window.game.runtime = runtime;
+    return window.__layoutDocument.projects[0].factories[0].mechanics[0].mechanic.module_config;
+  });
+  await open(1);
+  await button('空插件槽 5').waitFor();
+  const picker = page.locator('.backdrop [aria-modal="true"]');
+  // Both base capacities are already full. The rare variants still have room.
+  await button('空插件槽 4').click();
+  await picker.getByText('选择插件', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await button('+ 塔内插件').click();
+  await picker.getByText('选择塔内插件', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await button('填满剩余槽').click();
+  await panel.locator('.me-slot').nth(4).waitFor();
+  const filled = { ...original, modules: [...original.modules, original.modules.at(-1), original.modules.at(-1)] };
+  const [first] = await attempts();
+  assert.equal((await attempts()).length, 1);
+  assert.deepEqual(first.action, { 'replace-config': { config: filled } }, 'one write preserves towers and last module quality');
+  assert.deepEqual(first.expected, { session: 'browser', project: 1, revision: 1, context_generation: 7 });
+  await button('复制配置').click();
+
+  const total = panel.locator('.me-beacon-module input');
+  await total.fill('25');
+  await total.press('Tab');
+  await panel.getByText(/每塔 3 槽/).waitFor();
+  assert.equal(await total.inputValue(), '16');
+  await total.fill('24');
+  await total.press('Enter');
+  await total.press('Tab');
+  await idle();
+  assert.equal((await attempts()).length, 2, 'Enter followed by blur commits once');
+  assert.equal((await attempts()).at(-1).action['set-beacon-module-count'].count, 24);
+
+  const count = panel.locator('.me-num input').first();
+  await count.fill('9');
+  await count.press('Enter');
+  await idle();
+  await count.fill('10');
+  await count.press('Enter');
+  await idle();
+  assert.deepEqual((await attempts()).slice(2).map(a => a.expected.revision), [3, 4]);
+  assert.equal(await count.inputValue(), '10', 'consecutive changes can advance after a confirmed receipt');
+
+  // A second window changes the document before blur, then between receipt and refresh.
+  await count.focus();
+  await page.evaluate(async () => { window.game.revision++; await window.game.runtime.refresh(); });
+  await count.fill('11');
+  await count.press('Tab');
+  await panel.getByText('原配置已更新').waitFor();
+  assert.equal((await attempts()).at(-1).expected.revision, 5);
+  assert.equal(await count.inputValue(), '10');
+  await page.evaluate(() => window.game.interleave = true);
+  await count.fill('12');
+  await count.press('Enter');
+  await idle();
+  await count.fill('13');
+  await count.press('Tab');
+  await idle();
+  assert.deepEqual((await attempts()).slice(-2).map(a => a.expected.revision), [6, 6]);
+  assert.equal(await count.inputValue(), '12', 'an intervening edit cannot be mistaken for our own receipt');
+  await page.evaluate(() => window.game.interleave = false);
+
+  // The text alone does not identify a draft. A re-focused control can contain
+  // the same value when a previous request eventually fails.
+  await page.evaluate(() => {
+    const game = window.game;
+    game.reject = true;
+    game.pauseCommit = new Promise(resolve => game.resume = resolve);
+  });
+  await count.fill('14');
+  await count.press('Tab');
+  await page.waitForFunction(() => window.game.runtime.busy);
+  await count.focus();
+  await count.fill('14');
+  await page.evaluate(() => window.game.resume());
+  await idle();
+  assert.equal(await count.inputValue(), '14', 'a late failure cannot erase a newer draft');
+  await count.fill('12');
+  await count.press('Tab');
+
+  await page.keyboard.press('Escape');
+  await open(2);
+  await button('空插件槽 2').waitFor();
+  const before = (await attempts()).length;
+  await page.evaluate(() => window.game.reject = true);
+  await button('粘贴配置').click();
+  await panel.getByText('此设备不支持该插件').waitFor();
+  assert.equal(await panel.locator('.me-slot').count(), 0, 'rejected replacement cannot partially change the menu');
+  await page.evaluate(() => window.game.reject = false);
+  await button('粘贴配置').click();
+  await panel.getByText(/按 2 槽上限截断.*已跳过插件塔/).waitFor();
+  assert.equal((await attempts()).length, before + 2);
+  assert.deepEqual((await attempts()).at(-1).action['replace-config'].config, {
+    modules: filled.modules.slice(0, 2), beacons: [],
+  });
+
+  // Closing the menu while the next generation of data is loading cancels the paste.
+  await page.evaluate(async () => {
+    const game = window.game;
+    game.hold = new Promise(resolve => game.release = resolve);
+    game.generation++;
+    await game.runtime.refresh();
+  });
+  await button('粘贴配置').click();
+  assert.ok(await button('粘贴配置').isDisabled());
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.game.release());
+  await page.getByRole('button', { name: '宇宙工厂', exact: true }).click();
+  await open(101);
+  assert.equal((await attempts()).length, before + 2, 'closed menu cannot commit a late lookup');
+  await button('粘贴配置').click();
+  await panel.getByText('已粘贴插件配置').waitFor();
+  const writes = await attempts();
+  assert.equal(writes.length, before + 3);
+  assert.deepEqual(writes.at(-1).message, { scope: 'universe', action: {
+    project: 1, universe: 7, action: { mechanic: { mechanic: 101, action: {
+      mining: { module: { 'replace-config': { config: filled } } },
+    } } },
+  } }, 'original clipboard survives target truncation and later edits');
+  assert.deepEqual(errors, []);
+  console.log('Atomic module editor passed: factory and universe, quality slots, focus guards and delayed responses.');
+}).catch(error => { console.error(error); process.exitCode = 1; });

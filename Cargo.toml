@@ -1,15 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
+    "vendor/ecs-app",
     "crates/metatorio-solver",
+    "crates/metatorio-activity-io",
+    "crates/metatorio-json",
+    "crates/metatorio-lua",
+    "crates/metatorio-foundry",
     "crates/metatorio-data",
     "crates/metatorio-data-codegen", 
     "crates/metatorio-core",
     "crates/metatorio-runtime",
+    "crates/metatorio-insights",
     "crates/metatorio-blueprint",
     "crates/metatorio-icons",
     "crates/metatorio-shell",
     "crates/metatorio-headless",
+    "crates/metatorio-native",
     "metatorio-app/src-tauri",
 ]
 
@@ -28,4 +35,9 @@ opt-level = 3
 opt-level = 3
 
 [workspace.dependencies]
+ecs-app = { path = "vendor/ecs-app" }
+metatorio-json = { path = "crates/metatorio-json" }
+# Temperatures are exact flow keys. Saved coefficients and optimistic edit
+# preconditions must also survive a deserialize → serialize → deserialize cycle.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 specta = { version = "=2.0.0-rc.26", features = ["derive", "serde_json", "indexmap"] }

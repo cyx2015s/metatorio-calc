@@ -35,10 +35,15 @@ event_contracts! {
 pub(super) fn builder() -> Builder<tauri::Wry> {
     register_events(
         Builder::new()
+            .constant(
+                "MECHANIC_FLOW_BATCH_LIMIT",
+                metatorio_shell::app::MECHANIC_FLOW_BATCH_LIMIT,
+            )
             .commands(tauri_specta::collect_commands![
                 load_bundled_dump,
                 load_game_context,
                 load_dump,
+                install_profile,
                 list_contexts,
                 pick_game_executable,
                 pick_dump_file,
@@ -49,9 +54,18 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 suggest,
                 implicit_sources,
                 mechanic_flow,
+                mechanic_flow_batch,
                 solar_balance,
                 allowed_modules,
                 dispatch,
+                parse_linear_indicator,
+                activity_loaders,
+                configure_activity,
+                evaluate_activity_catalog,
+                prepare_activity_file,
+                inspect_activity_project,
+                parse_exchange_ports,
+                analyze_exchange,
                 analyze_factory,
                 cancel_analysis,
                 apply_frontier,
@@ -62,8 +76,11 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 auto_plan_universe,
                 universe_preview,
                 get_document,
+                sync_document,
                 history_state,
                 accessibility,
+                machine_review,
+                effective_quality_limit,
                 milestones_ordered,
                 productivity,
                 pick_project_file,

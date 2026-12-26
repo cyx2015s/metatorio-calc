@@ -589,7 +589,11 @@ pub fn render_all_icons(
             let derived = !has_icon_definition(record);
             match render_record_icon_with(store, record, sources, options) {
                 Ok(image) => {
-                    let dir = out_dir.join(output_folder(record));
+                    let folder = output_folder(record);
+                    if !crate::valid_icon_key(folder) || !crate::valid_icon_key(&record.name) {
+                        return Err(format!("无效的图标目录或名称 {folder:?} {:?}", record.name));
+                    }
+                    let dir = out_dir.join(folder);
                     std::fs::create_dir_all(&dir)
                         .map_err(|error| format!("创建 {} 失败: {error}", dir.display()))?;
                     let path = dir.join(format!("{}.png", record.name));

@@ -27,6 +27,8 @@ pub mod crafting;
 pub mod fusion;
 /// 基于配方推导的物品重量及计算依据追踪。
 pub mod item_weight;
+/// Resolve explicitly selected Factorio rules into an independent prototype dump.
+pub mod profile;
 
 /// 原型组件扩展方法、默认值访问与便捷属性 getter。
 pub mod ext;

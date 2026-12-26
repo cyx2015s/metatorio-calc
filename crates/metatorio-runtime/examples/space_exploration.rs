@@ -333,6 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         project: ProjectId(1),
         factory: full,
         action: FactoryAction::SetBudgets {
+            expected: None,
             budgets: vec![],
             plan: Some(candidates),
         },
@@ -369,6 +370,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Verified {} reduced costs using current-factory scope",
         current.recipes.len()
     );
+    verify_script_inputs(&mut runtime, full, &output)?;
     // Compare a fresh project's native technology inference with the
     // all-accessible survey. The surface toggle must not grant missing tech.
     runtime.dispatch(AppMessage::Project {
@@ -415,6 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             project: ProjectId(1),
             factory,
             action: FactoryAction::SetBudgets {
+                expected: None,
                 budgets: vec![],
                 plan: Some(candidates),
             },
@@ -436,6 +439,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // remapping and detects stale references to targets or budgets.
     let mut exports = vec![
         ("current-factory".to_owned(), "prices-1".to_owned()),
+        (
+            "script-inputs".to_owned(),
+            "prices-script-inputs".to_owned(),
+        ),
         ("default".to_owned(), "prices-default".to_owned()),
         (
             "default-relaxed".to_owned(),
@@ -492,6 +499,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         exports.len()
     );
     verify_universe(&mut runtime, &output, query)?;
+    Ok(())
+}
+
+/// All supply variables are nonnegative. With the five direct import prices
+/// set to zero, charging 100 per unit above a combined limit of zero is
+/// mathematically identical to scenario 3. Exercise both independent paths.
+fn verify_script_inputs(
+    runtime: &mut Runtime,
+    factory: FactoryId,
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use metatorio_runtime::analysis::{Budget, LinearIndicator};
+    let metric = LinearIndicator::parse(include_str!(
+        "../../../example/extensions/se-script-inputs.json"
+    ))?;
+    let before = runtime.state.document.clone();
+    runtime.dispatch(AppMessage::Factory {
+        project: ProjectId(1),
+        factory,
+        action: FactoryAction::SetBudgets {
+            expected: Some(vec![]),
+            budgets: vec![Budget {
+                metric: Indicator::Linear(Box::new(metric)),
+                min: None,
+                max: Some(0.),
+                penalty: Some(100.),
+            }],
+            plan: None,
+        },
+    })?;
+    let report = runtime
+        .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(factory))?
+        .analyze(false, &AnalysisQuery::RecipeLoss, |_, _| {})?;
+    let AnalysisResult::RecipeLoss(actual) = &report.result else {
+        unreachable!()
+    };
+    let data: Value = serde_json::from_slice(&fs::read(output.join("prices-3.json"))?)?;
+    let reference = data["result"]["recipe-loss"]["cost"]
+        .as_f64()
+        .ok_or("缺少加价对照")?;
+    assert_eq!(actual.budgets.len(), 1);
+    let usage = &actual.budgets[0].usage;
+    assert!(usage.value > 0. && (usage.charge - 100. * usage.value).abs() < 1e-6);
+    assert!(
+        (reference - actual.cost).abs() < 1e-5,
+        "{reference} vs {}",
+        actual.cost
+    );
+    let solved = runtime.solve_factory(ProjectId(1), factory)?;
+    let SolveStatus::Solved { cost, .. } = solved.status else {
+        return Err("外部指标工厂无法求解".into());
+    };
+    assert!((reference - cost).abs() < 1e-5);
+    assert!((solved.report.budgets[0].value - usage.value).abs() < 1e-6);
+    fs::write(
+        output.join("prices-script-inputs.json"),
+        serde_json::to_vec(&report)?,
+    )?;
+    let mut doc = runtime.document_for_save(ProjectId(1))?;
+    doc.projects[0].name = "太空探索 · 脚本产物外供".into();
+    doc.projects[0].factories.retain(|f| f.id == factory);
+    write_document_file(&doc, &output.join("script-inputs.metatorio"))?;
+    runtime.dispatch(AppMessage::History(HistoryAction::Undo))?;
+    assert_eq!(runtime.state.document, before);
+    println!(
+        "Verified scripted inputs {:.9}/s, charge {:.9}, cost {:.9} vs {:.9} direct",
+        usage.value, usage.charge, actual.cost, reference
+    );
     Ok(())
 }
 
@@ -594,6 +669,23 @@ fn verify_universe(
         assert!((prices.cost - vertex.cost).abs() <= 1e-6 * vertex.cost.abs().max(1.));
         assert!((prices.budgets[0].usage.value - vertex.x).abs() < 1e-6);
         assert!((prices.budgets[1].usage.value - vertex.y).abs() < 1e-6);
+        // Unlike the empty starting template, these snapshots contain the
+        // selected production network and both applied constraints. Exercise
+        // the same file and fresh runtime an independent host will open.
+        let saved = runtime.document_for_save(pid)?;
+        let path = output.join(format!("universe-point-{index}.metatorio"));
+        write_document_file(&saved, &path)?;
+        let mut reopened = Runtime::new();
+        reopened.load_document_file(&path)?;
+        assert_eq!(reopened.document_for_save(pid)?, saved);
+        let game = saved.projects[0].context_id.clone().ok_or("缺少上下文")?;
+        reopened.install_context(game, runtime.context_store(pid)?.clone());
+        let restored = reopened.solve_universe(pid, uid)?;
+        let metatorio_runtime::UniverseSolveStatus::Solved { cost: actual, .. } = restored.status
+        else {
+            return Err(format!("重新打开宇宙工厂折点 {} 后求解失败", index + 1).into());
+        };
+        assert!((actual - cost).abs() <= 1e-6 * cost.abs().max(1.));
         println!(
             "Universe #{}: replay cost {}, dual {}, 6 targets OK",
             index + 1,

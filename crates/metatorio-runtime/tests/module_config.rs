@@ -1,0 +1,598 @@
+//! A whole module paste is one transaction, including all beacon rows.
+use metatorio_core::{BeaconConfig, IdWithQuality, ModuleConfig};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::*;
+use serde_json::json;
+
+fn normal(name: &str) -> IdWithQuality {
+    IdWithQuality::new(name, "normal")
+}
+
+fn runtime() -> Runtime {
+    let document = serde_json::from_value(json!({
+        "projects": [{
+            "id":1, "context_id":"game",
+            "planning":{"enumerate_beacons":[{},{"strategy":"single-column-dense"}]},
+            "factories":[{"id":2,"mechanics":[{"id":3,"mechanic":{
+                "type":"recipe","recipe":normal("part"),
+                "machine":{"id":"assembler","quality":"rare"}
+            }}]}],
+            "universes":[{"id":4,"mechanics":[
+                {"id":5,"mechanic":{"type":"local","location":{"kind":"space"},"mechanic":{
+                    "type":"mining","machine":{"id":"drill","quality":"rare"}
+                }}},
+                {"id":6,"mechanic":{"type":"orbital-drop","location":{"kind":"planet","name":"nauvis"}}}
+            ]}]
+        }]
+    })).unwrap();
+    let mut rt = Runtime::from_document(document);
+    let store = PrototypeStore::load(&json!({
+        "quality": {
+            "normal":{"level":0,"next":"rare"},
+            "rare":{"level":1,"beacon_module_slots_bonus":1,"mining_drill_module_slots_bonus":1}
+        },
+        "item":{"coal":{}},
+        "module":{
+            "speed":{"category":"boost","effect":{"speed":0.2}},
+            "red":{"category":"other","effect":{"speed":0.2}},
+            "yield":{"category":"boost","effect":{"productivity":0.1}}
+        },
+        "recipe":{"part":{"allow_speed":true},"locked":{"allow_speed":false}},
+        "assembling-machine":{
+            "assembler":{"module_slots":1,"quality_affects_module_slots":true,
+                "module_slots_quality_bonus":{"rare":1},
+                "allowed_module_categories":["boost"],"allowed_effects":["speed"]},
+            "sealed":{"module_slots":2,"effect_receiver":{"uses_module_effects":false,"uses_beacon_effects":false}}
+        },
+        "mining-drill":{
+            "drill":{"module_slots":1,"quality_affects_module_slots":true,
+                "allowed_module_categories":["boost"],"allowed_effects":["speed"]}
+        },
+        "beacon":{"tower":{"module_slots":2,"quality_affects_module_slots":true,
+            "allowed_module_categories":["boost"],"allowed_effects":["speed"]}}
+    })).unwrap();
+    rt.install_context("game".into(), store);
+    rt
+}
+
+fn config() -> ModuleConfig {
+    let tower = BeaconConfig {
+        beacon: normal("tower"),
+        count: 2,
+        share: 1.5,
+        modules: vec![
+            (normal("speed"), 2),
+            (normal("speed"), 2),
+            (normal("speed"), 0),
+        ],
+    };
+    let rare = BeaconConfig {
+        beacon: IdWithQuality::new("tower", "rare"),
+        modules: vec![(normal("speed"), 3)],
+        ..Default::default()
+    };
+    ModuleConfig {
+        modules: vec![normal("speed"); 2],
+        beacons: vec![tower, rare],
+    }
+}
+
+fn edit(row: u64, action: ModuleAction) -> AppMessage {
+    let mechanic = MechanicId(row);
+    if row == 3 {
+        AppMessage::Factory {
+            project: ProjectId(1),
+            factory: FactoryId(2),
+            action: FactoryAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Recipe(RecipeMechanicAction::Module(action)),
+            },
+        }
+    } else {
+        AppMessage::Universe {
+            project: ProjectId(1),
+            universe: UniverseId(4),
+            action: UniverseAction::Mechanic {
+                mechanic,
+                action: MechanicAction::Mining(MiningMechanicAction::Module(action)),
+            },
+        }
+    }
+}
+
+fn replace(row: u64, config: ModuleConfig) -> AppMessage {
+    edit(
+        row,
+        ModuleAction::ReplaceConfig {
+            config: config.into(),
+        },
+    )
+}
+
+fn plan(index: usize, config: ModuleConfig) -> AppMessage {
+    AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+            beacon: index,
+            action: ModuleAction::ReplaceConfig {
+                config: config.into(),
+            },
+        }),
+    }
+}
+
+fn reject(rt: &mut Runtime, msg: AppMessage) {
+    let before = rt.state.clone();
+    let version = rt.input_version();
+    assert!(
+        rt.dispatch(msg.clone()).is_err(),
+        "accepted invalid edit {msg:?}"
+    );
+    assert_eq!(rt.input_version(), version);
+    assert_eq!(rt.state.document, before.document);
+    assert_eq!(rt.state.history_status(), before.history_status());
+    assert_eq!(rt.state.dirty_projects, before.dirty_projects);
+}
+
+#[test]
+fn both_scopes_match_individual_edits_with_one_history_step() {
+    use ModuleAction::*;
+    for (row, raised) in [(3, false), (5, false), (3, true), (5, true)] {
+        // A new project-wide quality ceiling invalidates both scopes.
+        // With the ceiling already set, preserve the single-scope check.
+        let setup = || {
+            let mut r = runtime();
+            if !raised {
+                let mut doc = r.state.document.clone();
+                doc.projects[0].settings.quality_limit = Some("rare".into());
+                r.state = RuntimeState::new(doc);
+            }
+            r
+        };
+        let mut rt = setup();
+        let before = rt.state.document.clone();
+        let target = config();
+        let mut reference = setup();
+        let mut issue = |action| reference.dispatch(edit(row, action)).unwrap();
+        for (slot, m) in target.modules.iter().enumerate() {
+            issue(SetModuleSlot {
+                slot,
+                module: Some(m.clone()),
+            });
+        }
+        for (beacon, b) in target.beacons.iter().enumerate() {
+            issue(AddBeacon {
+                beacon: b.beacon.clone(),
+            });
+            issue(SetBeaconCount {
+                beacon,
+                count: b.count,
+            });
+            issue(SetBeaconShare {
+                beacon,
+                share: b.share,
+            });
+            for (module, (m, n)) in b.modules.iter().enumerate() {
+                issue(AddBeaconModule {
+                    beacon,
+                    module: m.clone(),
+                });
+                issue(SetBeaconModuleCount {
+                    beacon,
+                    module,
+                    count: *n,
+                });
+            }
+        }
+        let msg = replace(row, target);
+        let wire = serde_json::to_string(&msg).unwrap();
+        let first = rt.dispatch(serde_json::from_str(&wire).unwrap()).unwrap();
+        assert!(first.changed);
+        assert_eq!(first.revision, 1);
+        assert_eq!(
+            first
+                .commands
+                .iter()
+                .filter(|c| matches!(
+                    c,
+                    RuntimeCommand::Recompute { .. } | RuntimeCommand::RecomputeUniverse { .. }
+                ))
+                .count(),
+            if raised { 2 } else { 1 }
+        );
+        assert_eq!(
+            first.commands.contains(&RuntimeCommand::Recompute {
+                project: ProjectId(1),
+                factory: FactoryId(2),
+            }),
+            raised || row == 3
+        );
+        assert_eq!(
+            first.commands.contains(&RuntimeCommand::RecomputeUniverse {
+                project: ProjectId(1),
+                universe: UniverseId(4),
+            }),
+            raised || row == 5
+        );
+        assert_eq!(
+            rt.state.document.projects[0]
+                .settings
+                .quality_limit
+                .as_deref(),
+            Some("rare")
+        );
+        assert_eq!(rt.state.document, reference.state.document);
+        let after = rt.state.document.clone();
+        let repeat = rt.dispatch(msg).unwrap();
+        assert!(!repeat.changed && repeat.commands.is_empty());
+        assert_eq!(repeat.revision, first.revision);
+        rt.dispatch(AppMessage::History(HistoryAction::Undo))
+            .unwrap();
+        assert_eq!(rt.state.document, before);
+        assert!(!rt.state.history_status().can_undo);
+        let mut invalid = config();
+        invalid.beacons[1].share = f64::INFINITY;
+        reject(&mut rt, replace(row, invalid));
+        rt.dispatch(AppMessage::History(HistoryAction::Redo))
+            .unwrap();
+        assert_eq!(rt.state.document, after);
+    }
+}
+
+#[test]
+fn no_partial_writes_even_when_the_last_tower_is_invalid() {
+    let mut rt = runtime();
+    for row in [3, 5] {
+        rt.dispatch(edit(
+            row,
+            ModuleAction::SetModuleSlot {
+                slot: 0,
+                module: Some(normal("speed")),
+            },
+        ))
+        .unwrap();
+        let changes: &[fn(&mut ModuleConfig)] = &[
+            |c: &mut ModuleConfig| c.modules.push(normal("speed")),
+            |c: &mut ModuleConfig| c.modules[1] = normal("coal"),
+            |c: &mut ModuleConfig| c.modules[1] = normal("red"),
+            |c: &mut ModuleConfig| c.modules[1] = normal("yield"),
+            |c: &mut ModuleConfig| c.modules[1].quality = "unknown".into(),
+            |c: &mut ModuleConfig| c.beacons[1].beacon = normal("tower"),
+            |c: &mut ModuleConfig| c.beacons[1].beacon = normal("assembler"),
+            |c: &mut ModuleConfig| c.beacons[1].share = f64::NAN,
+            |c: &mut ModuleConfig| c.beacons[1].share = 0.,
+            |c: &mut ModuleConfig| c.beacons[1].count = 0,
+            |c: &mut ModuleConfig| c.beacons[1].count = usize::MAX,
+            |c: &mut ModuleConfig| c.beacons[1].count = usize::MAX / 2,
+            |c: &mut ModuleConfig| c.beacons[1].modules[0].0 = normal("red"),
+            |c: &mut ModuleConfig| c.beacons[1].modules[0].0 = normal("yield"),
+            |c: &mut ModuleConfig| c.beacons[1].modules[0].0 = normal("coal"),
+            |c: &mut ModuleConfig| c.beacons[0].modules[2].1 = 1,
+            |c: &mut ModuleConfig| c.beacons[0].modules[2].1 = usize::MAX,
+        ];
+        for change in changes {
+            let mut invalid = config();
+            change(&mut invalid);
+            reject(&mut rt, replace(row, invalid));
+        }
+    }
+    reject(&mut rt, replace(6, config()));
+}
+
+#[test]
+fn single_tower_edits_observe_capacity_and_allow_repair_of_legacy_overloads() {
+    use ModuleAction::*;
+    let units = |count| SetBeaconCount { beacon: 0, count };
+    let quantity = |module, count| SetBeaconModuleCount {
+        beacon: 0,
+        module,
+        count,
+    };
+    for row in [3, 5] {
+        let mut rt = runtime();
+        rt.dispatch(replace(row, config())).unwrap();
+        reject(&mut rt, edit(row, units(1)));
+        reject(&mut rt, edit(row, units(usize::MAX)));
+        reject(&mut rt, edit(row, quantity(2, 1)));
+        // New rows start empty, even when all slots are already occupied.
+        rt.dispatch(edit(
+            row,
+            AddBeaconModule {
+                beacon: 0,
+                module: normal("speed"),
+            },
+        ))
+        .unwrap();
+        reject(&mut rt, edit(row, quantity(3, 1)));
+        rt.dispatch(edit(row, quantity(1, 0))).unwrap();
+        rt.dispatch(edit(row, units(1))).unwrap();
+        let mut rare = config();
+        rare.beacons.remove(0);
+        rt.dispatch(replace(row, rare)).unwrap();
+        let downgrade = || {
+            edit(
+                row,
+                SetBeacon {
+                    beacon: 0,
+                    value: normal("tower"),
+                },
+            )
+        };
+        reject(&mut rt, downgrade());
+        rt.dispatch(edit(row, quantity(0, 2))).unwrap();
+        rt.dispatch(downgrade()).unwrap();
+
+        // A second tower with more slots can overflow slots × total count
+        // even though each tower's own count and capacity fit separately.
+        let mut huge = config();
+        huge.beacons.truncate(1);
+        huge.beacons[0].count = usize::MAX / 3;
+        rt.dispatch(replace(row, huge)).unwrap();
+        let add = AddBeacon {
+            beacon: IdWithQuality::new("tower", "rare"),
+        };
+        reject(&mut rt, edit(row, add));
+    }
+
+    // Without prototypes the old scalar edits remain available. Reinstall
+    // data with an overfilled row and repair it gradually, without clearing it.
+    let mut rt = runtime();
+    rt.dispatch(replace(3, config())).unwrap();
+    let mut offline = Runtime::from_document(rt.state.document.clone());
+    offline.dispatch(edit(3, units(1))).unwrap();
+    offline.dispatch(edit(3, quantity(0, 6))).unwrap();
+    rt.state = offline.state;
+    rt.dispatch(edit(3, units(2))).unwrap();
+    rt.dispatch(edit(3, quantity(0, 4))).unwrap();
+    reject(&mut rt, edit(3, quantity(0, 5)));
+    rt.dispatch(edit(3, quantity(0, 2))).unwrap();
+    assert!(!rt.dispatch(replace(3, config())).unwrap().changed);
+}
+
+#[test]
+fn automatic_templates_have_one_tower_of_slots_even_for_scalar_edits() {
+    let mut rt = runtime();
+    let mut towers = config();
+    towers.modules.clear();
+    towers.beacons.truncate(1);
+    towers.beacons[0].modules.truncate(1);
+    let change = |beacon| AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+            beacon,
+            action: ModuleAction::SetBeaconModuleCount {
+                beacon: 0,
+                module: 0,
+                count: 3,
+            },
+        }),
+    };
+    rt.dispatch(plan(0, towers.clone())).unwrap();
+    rt.dispatch(plan(1, towers)).unwrap();
+    rt.dispatch(change(0)).unwrap();
+    reject(&mut rt, change(1));
+}
+
+#[test]
+fn legacy_plan_commands_observe_the_resolvers_actual_input_shape() {
+    use BeaconLayoutStrategy::*;
+    let set = |strategy, module_config| AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::SetEnumeratedBeacon {
+            beacon: 1,
+            plan: AutoBeaconPlan {
+                strategy,
+                module_config,
+            },
+        }),
+    };
+    let change = |action| AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::EnumeratedBeaconModule {
+            beacon: 1,
+            action,
+        }),
+    };
+    let mut rt = runtime();
+    let mut towers = config();
+    towers.modules.clear();
+    reject(&mut rt, set(SingleColumnDense, towers.clone()));
+    towers.beacons.truncate(1);
+    reject(&mut rt, set(SingleColumnDense, towers.clone()));
+    let mut offline = Runtime::from_document(rt.state.document.clone());
+    offline
+        .dispatch(set(SingleColumnDense, towers.clone()))
+        .unwrap();
+    towers.beacons[0].modules.truncate(1);
+    rt.dispatch(set(SingleColumnDense, towers.clone())).unwrap();
+    reject(
+        &mut rt,
+        change(ModuleAction::AddBeacon {
+            beacon: IdWithQuality::new("tower", "rare"),
+        }),
+    );
+    reject(
+        &mut rt,
+        change(ModuleAction::SetModuleSlot {
+            slot: 0,
+            module: Some(normal("speed")),
+        }),
+    );
+
+    // Same tower, two different mixes in a pre-existing custom template.
+    let mut other = towers.beacons[0].clone();
+    other.modules = vec![(IdWithQuality::new("speed", "rare"), 1)];
+    towers.beacons.push(other);
+    rt.dispatch(set(Custom, towers.clone())).unwrap();
+    towers.beacons[1].share = 2.;
+    rt.dispatch(plan(1, towers.clone())).unwrap();
+    let store = rt.context_arc(ProjectId(1)).unwrap();
+    let saved = &rt.state.document.projects[0].planning.enumerate_beacons[1];
+    let resolved =
+        beacon_strategy::resolve_auto_beacon_plan(&store, saved, "assembler", None).unwrap();
+    assert_eq!(resolved, towers.beacons);
+}
+
+#[test]
+fn new_input_is_complete_but_legacy_documents_still_have_defaults() {
+    let legacy: ModuleConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy, ModuleConfig::default());
+    for config in [
+        json!({}),
+        json!({"modules":[]}),
+        json!({"beacons":[]}),
+        json!({"modules":[],"beacons":[],"moduels":[]}),
+        json!({"modules":[],"beacons":[{"beacon":normal("tower"),"count":1,"modules":[]}]}),
+        json!({"modules":[],"beacons":[{"beacon":normal("tower"),"count":1,"modules":[],"share":1,"extra":1}]}),
+    ] {
+        assert!(
+            serde_json::from_value::<ModuleAction>(json!({"replace-config":{"config":config}}))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn no_data_allows_only_identical_or_empty_replacements() {
+    let mut rt = runtime();
+    rt.dispatch(replace(3, config())).unwrap();
+    let mut offline = Runtime::from_document(rt.state.document);
+    let equal = offline.dispatch(replace(3, config())).unwrap();
+    assert!(!equal.changed);
+    reject(&mut offline, replace(5, config()));
+    assert!(
+        offline
+            .dispatch(replace(3, ModuleConfig::default()))
+            .unwrap()
+            .changed
+    );
+}
+
+#[test]
+fn planning_templates_have_towers_but_no_machine_or_recipe() {
+    let mut rt = runtime();
+    reject(&mut rt, plan(0, config()));
+    let mut towers = config();
+    towers.modules.clear();
+    rt.dispatch(plan(0, towers.clone())).unwrap();
+    reject(&mut rt, plan(1, towers.clone()));
+    towers.beacons.truncate(1);
+    reject(&mut rt, plan(1, towers.clone()));
+    towers.beacons[0].modules.truncate(1);
+    rt.dispatch(plan(1, towers)).unwrap();
+}
+
+#[test]
+fn switching_to_automatic_layout_must_not_discard_custom_towers_or_extra_modules() {
+    use BeaconLayoutStrategy::*;
+    let switch = |strategy| AppMessage::Project {
+        project: ProjectId(1),
+        action: ProjectAction::Planning(PlanningAction::SetEnumeratedBeaconStrategy {
+            beacon: 0,
+            strategy,
+        }),
+    };
+    let mut rt = runtime();
+    let mut towers = config();
+    towers.modules.clear();
+    rt.dispatch(plan(0, towers.clone())).unwrap();
+    // The old automatic resolver would silently ignore the second row.
+    reject(&mut rt, switch(SingleColumnDense));
+    towers.beacons.truncate(1);
+    rt.dispatch(plan(0, towers.clone())).unwrap();
+    // Four modules fit across two towers but not in one automatic template.
+    reject(&mut rt, switch(DualColumnSandwich));
+    let mut offline = Runtime::from_document(rt.state.document.clone());
+    offline.dispatch(switch(SingleColumnDense)).unwrap();
+    towers.beacons[0].modules.truncate(1);
+    rt.dispatch(plan(0, towers)).unwrap();
+    let before = rt.state.document.clone();
+    rt.dispatch(switch(SingleColumnDense)).unwrap();
+    rt.dispatch(switch(DualColumnSandwich)).unwrap();
+    rt.dispatch(switch(Custom)).unwrap();
+    assert_eq!(rt.state.document, before);
+}
+
+#[test]
+fn recipe_permissions_and_receivers_belong_to_the_current_target() {
+    let mut rt = runtime();
+    let set = |action| AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action: FactoryAction::Mechanic {
+            mechanic: MechanicId(3),
+            action: MechanicAction::Recipe(action),
+        },
+    };
+    rt.dispatch(set(RecipeMechanicAction::SetRecipe {
+        recipe: normal("locked"),
+    }))
+    .unwrap();
+    reject(&mut rt, replace(3, config()));
+    rt.dispatch(set(RecipeMechanicAction::SetRecipe {
+        recipe: normal("part"),
+    }))
+    .unwrap();
+    rt.dispatch(set(RecipeMechanicAction::SetMachine {
+        machine: normal("sealed"),
+    }))
+    .unwrap();
+    let mut modules = config();
+    modules.beacons.clear();
+    reject(&mut rt, replace(3, modules));
+    let mut towers = config();
+    towers.modules.clear();
+    reject(&mut rt, replace(3, towers));
+}
+
+#[test]
+fn vanilla_gear_assembler_consumes_the_committed_module_and_beacon_effects() {
+    use metatorio_core::{Context, GameState, Mechanic};
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let source: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut selected = json!({});
+    for (kind, name) in [
+        ("assembling-machine", "assembling-machine-2"),
+        ("recipe", "iron-gear-wheel"),
+        ("module", "speed-module"),
+        ("module", "productivity-module"),
+        ("beacon", "beacon"),
+        ("quality", "normal"),
+    ] {
+        selected[kind][name] = source[kind][name].clone();
+    }
+    drop(source);
+    let mut document = runtime().state.document;
+    let Mechanic::Recipe(row) = &mut document.projects[0].factories[0].mechanics[0].mechanic else {
+        unreachable!()
+    };
+    row.machine = normal("assembling-machine-2");
+    row.recipe = normal("iron-gear-wheel");
+    let mut rt = Runtime::from_document(document);
+    rt.install_context("game".into(), PrototypeStore::load(&selected).unwrap());
+    let mut modules = ModuleConfig {
+        modules: vec![normal("productivity-module"); 2],
+        beacons: vec![BeaconConfig {
+            beacon: normal("beacon"),
+            modules: vec![(normal("speed-module"), 2)],
+            count: 1,
+            share: 1.5,
+        }],
+    };
+    rt.dispatch(replace(3, modules.clone())).unwrap();
+    modules.beacons[0].modules[0].0 = normal("productivity-module");
+    reject(&mut rt, replace(3, modules));
+    let store = rt.context_arc(ProjectId(1)).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let Mechanic::Recipe(row) = &rt.state.document.projects[0].factories[0].mechanics[0].mechanic
+    else {
+        unreachable!()
+    };
+    let effects = row.module_config.get_effect(&ctx);
+    assert!((effects.productivity - 0.08).abs() < 1e-10);
+    // Two -5% penalties plus 2 × 20% × 1.5 from one beacon.
+    assert!((effects.speed - 0.50).abs() < 1e-10);
+    assert!((row.module_config.get_consumption(&ctx) - 320_000.).abs() < 1e-6);
+}

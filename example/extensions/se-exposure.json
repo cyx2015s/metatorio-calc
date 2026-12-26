@@ -1,0 +1,7 @@
+{
+  "api": 1,
+  "id": "se:supply-exposure",
+  "title": "SE 脚本产物的外供集中度",
+  "script": "se-exposure.lua",
+  "data": "se-script-inputs.json"
+}

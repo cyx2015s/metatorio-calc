@@ -16,6 +16,7 @@ pub mod expand;
 pub mod id;
 pub mod location;
 pub mod mechanic;
+pub mod modules;
 pub mod planet;
 pub mod prim_var;
 pub mod productivity;

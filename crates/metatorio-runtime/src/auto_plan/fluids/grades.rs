@@ -1,0 +1,132 @@
+//! Local physical outlets that can support another thermal inlet or a heat converter.
+use super::*;
+
+fn outputs(ctx: &Context<'_>, grades: &mut Grades, m: &Mechanic) {
+    for col in metatorio_core::expand::expand([((), m)], ctx).variables {
+        for (key, amount) in col.flow {
+            if amount > 0. {
+                include_grade(grades, &key);
+            }
+        }
+    }
+}
+
+impl LocalInputs<'_> {
+    /// Only an enabled column with positive net production can introduce
+    /// a local grade. A catalyst may break even on the seed and first appear
+    /// with productivity. Stop as soon as each declared outlet is witnessed.
+    pub(crate) fn observe(&mut self, ctx: &Context<'_>, family: &families::Family<'_>) {
+        use metatorio_data::types::Product;
+        let (products, energy): (&[Product], _) = match family.operation {
+            families::Operation::Recipe { recipe, machine } => {
+                (&recipe.results, &machine.energy_source)
+            }
+            families::Operation::Mining(drill) => {
+                let Some(minable) = ctx
+                    .prototype
+                    .entity(family.name)
+                    .and_then(|r| r.component::<EntityComponent>())
+                    .and_then(EntityComponent::minable)
+                else {
+                    return;
+                };
+                (&minable.results, &drill.energy_source)
+            }
+        };
+        let mut missing = Vec::new();
+        let mut consider = |name: &str, t: i32| {
+            if !self
+                .grades
+                .get(name)
+                .is_some_and(|points| points.contains(&t))
+                && let Some(f) = fluid_record(ctx, name)
+                && f64::from(t) > f.default_temperature
+                && t < f.max_temperature() as i32
+            {
+                missing.push((name.to_owned(), t));
+            }
+        };
+        for product in products {
+            if let Product::Fluid(f) = product
+                && let Some(t) = f.temperature
+            {
+                consider(&f.name, t as i32);
+            }
+        }
+        if let EnergySource::Fluid(s) = energy
+            && s.output_fluid_box.is_some()
+        {
+            for fuel in family.fuels {
+                if let Some(Fuel::Fluid { fluid, .. }) = fuel.as_deref()
+                    && let Some(input) = fluid_record(ctx, fluid)
+                    && let Some(spent) = s.effective_spent_fluid(input)
+                {
+                    consider(
+                        &spent.name,
+                        ctx.prototype.spent_fluid_temperature(spent) as i32,
+                    );
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        family.visit_candidates(ctx, |candidate| {
+            if !self.disabled.contains(&&candidate) {
+                outputs(ctx, &mut self.grades, &candidate);
+                missing.retain(|(name, t)| !self.grades.get(name).is_some_and(|v| v.contains(t)));
+            }
+            !missing.is_empty()
+        });
+    }
+
+    pub(crate) fn add_converters(self, ctx: &Context<'_>, out: &mut Vec<Mechanic>) {
+        for (name, points) in self.grades {
+            let Some(f) = fluid_record(ctx, &name) else {
+                continue;
+            };
+            for point in points {
+                // The fixed list already contains the maximum point.
+                if f64::from(point) > f.default_temperature
+                    && point < f.max_temperature() as i32
+                    && f.heat_capacity().amount > 0.
+                {
+                    let converter = Mechanic::FluidHeat(FluidHeatMechanic {
+                        fluid: name.clone(),
+                        temperature: Some(point),
+                    });
+                    if !self.disabled.contains(&&converter) {
+                        out.push(converter);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn observe_fixed(&mut self, ctx: &Context<'_>, fixed: &[Mechanic]) {
+        // Exclusions apply to generated columns. A disabled duplicate
+        // cannot erase the physical outlet of an enabled manual row.
+        for m in fixed
+            .iter()
+            .filter(|m| is_producer(m) && !self.disabled.contains(m))
+            .chain(self.retained.iter().copied())
+        {
+            if metatorio_solver::control::check_cancelled().is_err() {
+                return;
+            }
+            outputs(ctx, &mut self.grades, m);
+        }
+    }
+}
+
+pub(super) fn is_producer(m: &Mechanic) -> bool {
+    matches!(
+        m,
+        Mechanic::Boiler(_)
+            | Mechanic::Reactor(_)
+            | Mechanic::FusionReactor(_)
+            | Mechanic::Generator(_)
+            | Mechanic::FusionGenerator(_)
+            | Mechanic::Plant(_)
+    )
+}

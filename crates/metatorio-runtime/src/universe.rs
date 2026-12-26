@@ -4,6 +4,8 @@
 //! 本地机制按所在地点环境展开；火箭发运消耗本地物品与火箭重量运力，轨道投送消耗太空
 //! 物品并送往指定行星；项目级估算价格分别按千克与按堆叠计入发运和空投成本。
 
+pub(crate) mod cargo;
+
 use std::collections::{BTreeSet, HashMap};
 
 use metatorio_core::{
@@ -12,7 +14,7 @@ use metatorio_core::{
 use metatorio_data::store::PrototypeGroup;
 use metatorio_data::store::PrototypeStore;
 
-use metatorio_solver::{Flow as SolverFlow, SolverData, SolverSolution, TargetSpec};
+use metatorio_solver::{Flow as SolverFlow, SolverData, SolverSolution};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{ProjectDocument, UniverseDocument};
@@ -135,8 +137,13 @@ pub(crate) fn planet_source_flows(store: &PrototypeStore, planet: &str) -> Flow 
     crate::planet::implicit_source_flows(store, planet, None)
 }
 
-/// 返回机制与目标涉及的全部空间位置。
-pub(crate) fn used_locations(universe: &UniverseDocument) -> BTreeSet<Location> {
+/// 保留预算/分析轴所引用的可达自然来源，不能依赖某个零用量机制恰好位于该星球。
+fn used_locations<'a>(
+    store: &PrototypeStore,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+    metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+) -> BTreeSet<Location> {
     let mut locations = BTreeSet::new();
     // 太空始终纳入：星块是全局隐式来源，即使没有显式太空机制也能直接供给星球目标。
     locations.insert(Location::Space);
@@ -152,6 +159,20 @@ pub(crate) fn used_locations(universe: &UniverseDocument) -> BTreeSet<Location> 
     for expression in &universe.target_expressions {
         for term in &expression.terms {
             locations.insert(term.flow.location.clone());
+        }
+    }
+    // Never synthesize a source from a metric. As in auto-planning, a
+    // metric-only planet must be unlocked and have actual map resources.
+    for location in metrics
+        .into_iter()
+        .flat_map(|metric| metric.supply_locations())
+    {
+        if let Location::Planet(name) = location
+            && !locations.contains(location)
+            && store.get(PrototypeGroup::Planet, name).is_some()
+            && accessibility.is_accessible(&metatorio_core::Accessible::Planet(name.clone()))
+        {
+            locations.insert(location.clone());
         }
     }
     locations
@@ -237,83 +258,27 @@ pub fn expand_located_mechanic_with_costs(
                     .variables
                     .into_iter()
                     .map(|v| {
-                        let pen = crate::solve::recipe_item_flow_penalty(&local.mechanic, &v.flow, costs);
+                        let pen =
+                            crate::solve::recipe_item_flow_penalty(&local.mechanic, &v.flow, costs);
                         (locate_flow(&local.location, v.flow), v.cost + pen)
                     })
                     .collect(),
             )
         }
-        LocatedMechanic::RocketExport(transfer) => {
-            if !matches!(transfer.location, Location::Planet(_)) {
-                return Err("火箭发运的起点必须是星球".into());
-            }
-            let weight = store
-                .item_weight(&transfer.item.id)
-                .map(|w| w.weight)
-                .unwrap_or(store.weight_constants().default_item_weight);
-            if weight <= 0.0 {
-                return Err(format!(
-                    "火箭发运物品 {} 的重量必须大于 0",
-                    transfer.item.id
-                ));
-            }
-            let mut flow = SolverFlow::default();
-            flow.insert(
-                LocatedDualVar::new(
-                    transfer.location.clone(),
-                    DualVar::Item(transfer.item.clone()),
-                ),
-                -1.0,
-            );
-            flow.insert(
-                LocatedDualVar::new(transfer.location.clone(), DualVar::RocketWeightCapacity),
-                -weight,
-            );
-            flow.insert(
-                LocatedDualVar::new(Location::Space, DualVar::Item(transfer.item.clone())),
-                1.0,
-            );
-            Ok(vec![(flow, weight / 1000.0 * costs.rocket_export_per_kg)])
-        }
-        LocatedMechanic::OrbitalDrop(cargo) => {
-            if !matches!(cargo.location, Location::Planet(_)) {
-                return Err("轨道投送的终点必须是星球".into());
-            }
-            let item = store
-                .get(PrototypeGroup::Item, &cargo.item.id)
-                .and_then(|record| record.component::<metatorio_data::ItemComponent>())
-                .filter(|item| item.stack_size > 0)
-                .ok_or_else(|| format!("轨道投送物品 {} 缺少有效堆叠数量", cargo.item.id))?;
-            let spoil_penalty = if let Some(ticks) = item.spoil_ticks.filter(|ticks| *ticks > 0) {
-                let multiplier = store
-                    .get(PrototypeGroup::Quality, &cargo.item.quality)
-                    .and_then(|record| record.component::<metatorio_data::QualityComponent>())
-                    .map(|quality| quality.spoil_ticks_multiplier())
-                    .unwrap_or(1.0);
-                let duration = f64::from(ticks) * multiplier;
-                if !duration.is_finite() || duration <= 0.0 {
-                    return Err(format!(
-                        "轨道投送物品 {} 的有效变质时间必须为有限正数",
-                        cargo.item.id
-                    ));
-                }
-                costs.orbital_drop_spoil_penalty / duration
+        LocatedMechanic::RocketExport(cargo) | LocatedMechanic::OrbitalDrop(cargo) => {
+            let route = if matches!(mechanic, LocatedMechanic::RocketExport(_)) {
+                cargo::Route::Export
             } else {
-                0.0
+                cargo::Route::Drop
             };
-            let mut flow = SolverFlow::default();
-            flow.insert(
-                LocatedDualVar::new(Location::Space, DualVar::Item(cargo.item.clone())),
-                -1.0,
-            );
-            flow.insert(
-                LocatedDualVar::new(cargo.location.clone(), DualVar::Item(cargo.item.clone())),
-                1.0,
-            );
-            Ok(vec![(
-                flow,
-                costs.orbital_drop_per_stack / f64::from(item.stack_size) + spoil_penalty,
-            )])
+            let (coefficients, cost) = cargo::CargoItem::new(store, &cargo.item.id).column(
+                route,
+                &cargo.location,
+                &cargo.item,
+                cargo::spoil_multiplier(store, &cargo.item.quality),
+                costs,
+            )?;
+            Ok(vec![(coefficients.collect(), cost)])
         }
     }
 }
@@ -349,12 +314,39 @@ fn located_solar_balance(
     metatorio_core::solar_balance(&Context::new(store, &game), solar)
 }
 
+/// Standalone APIs accept both raw projects and settings-only snapshots.
+/// The supplied universe owns its rows and overrides, even for a draft
+/// with the same ID as a different version still present in the project.
+/// Keep caller-provided reachability unless the local settings change its
+/// inputs. Runtime snapshots already carry the matching choices and graph.
+pub(crate) fn scoped_inputs(
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+) -> (ProjectDocument, metatorio_core::Accessibility) {
+    use crate::solve::project_accessibility_options;
+    let selected = project.for_universe_draft(store, universe);
+    if !universe.overrides.is_empty() {
+        let local = project_accessibility_options(&selected);
+        if local != project_accessibility_options(project) {
+            return (
+                selected,
+                metatorio_core::compute_accessibility(store, &local),
+            );
+        }
+    }
+    (selected, accessibility.clone())
+}
+
+/// Preview using this universe's effective settings, as in [`solve_universe`].
 pub fn preview_universe(
     store: &PrototypeStore,
     project: &ProjectDocument,
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
 ) -> UniversePreview {
+    let (project, accessibility) = &scoped_inputs(store, project, universe, accessibility);
     let base = make_game_state_with_accessibility(store, project, accessibility);
     let mechanics = universe
         .mechanics
@@ -397,18 +389,29 @@ pub fn preview_universe(
             }
         })
         .collect();
-    let sources = used_locations(universe)
-        .iter()
-        .flat_map(|location| {
-            let flow = match location {
-                Location::Planet(name) => planet_source_flows(store, name),
-                Location::Space => space_source_flows(store),
-            };
-            locate_flow(location, flow).into_keys()
-        })
-        .collect();
+    let sources = used_locations(
+        store,
+        universe,
+        accessibility,
+        universe.budgets.iter().map(|b| &b.metric),
+    )
+    .iter()
+    .flat_map(|location| {
+        let flow = match location {
+            Location::Planet(name) => planet_source_flows(store, name),
+            Location::Space => space_source_flows(store),
+        };
+        locate_flow(location, flow).into_keys()
+    })
+    .collect();
     UniversePreview { mechanics, sources }
 }
+
+type UniverseProblem = (
+    SolverData<LocatedDualVar, UniverseVarId>,
+    HashMap<UniverseVarId, MechanicId>,
+    u64,
+);
 
 /// 构建宇宙工厂的 LP 求解数据与变量来源映射（供普通求解与列生成共用）。
 pub(crate) fn build_universe_problem(
@@ -416,7 +419,35 @@ pub(crate) fn build_universe_problem(
     project: &ProjectDocument,
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
-) -> Result<(SolverData<LocatedDualVar, UniverseVarId>, HashMap<UniverseVarId, MechanicId>, u64), String> {
+) -> Result<UniverseProblem, String> {
+    build_universe_problem_with_metrics(
+        store,
+        project,
+        universe,
+        accessibility,
+        universe.budgets.iter().map(|b| &b.metric),
+    )
+}
+
+/// Analysis can temporarily replace saved budgets and introduce new axes.
+pub(crate) fn build_universe_problem_with_metrics<'a>(
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+    metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+) -> Result<UniverseProblem, String> {
+    let locations = used_locations(store, universe, accessibility, metrics);
+    build_in_locations(store, project, universe, accessibility, locations)
+}
+
+fn build_in_locations(
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+    locations: BTreeSet<Location>,
+) -> Result<UniverseProblem, String> {
     let base = make_game_state_with_accessibility(store, project, accessibility);
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =
         metatorio_core::AIndexMap::default();
@@ -433,6 +464,8 @@ pub(crate) fn build_universe_problem(
         }
         let expanded = match &entry.mechanic {
             LocatedMechanic::Local(local) => {
+                crate::validate::configured_machine(store, entry.id, &local.mechanic)
+                    .map_err(|e| e.to_string())?;
                 let game = env_games.entry(local.location.clone()).or_insert_with(|| {
                     let (planet, surface) = environment_for(&local.location);
                     let mut g = base.clone();
@@ -468,7 +501,6 @@ pub(crate) fn build_universe_problem(
         }
     }
 
-    let locations = used_locations(universe);
     let mut sources: SolverFlow<LocatedDualVar> = SolverFlow::default();
     for location in &locations {
         let source_flow = match location {
@@ -479,22 +511,10 @@ pub(crate) fn build_universe_problem(
             sources.insert(flow, penalty);
         }
     }
-    for input in &universe.external_inputs {
-        if !input.penalty.is_finite() || input.penalty < 0.0 {
-            return Err("外部输入成本必须为非负有限数".into());
-        }
-        sources.insert(
-            LocatedDualVar {
-                location: input.flow.location.clone(),
-                flow: crate::solve::external_source_key(&input.flow.flow),
-            },
-            input.penalty,
-        );
-    }
-    let mut target: SolverFlow<LocatedDualVar> = SolverFlow::default();
-    for target_entry in &universe.targets {
-        *target.entry(target_entry.flow.clone()).or_insert(0.0) += target_entry.amount;
-    }
+    let explicit =
+        crate::supply::explicit_prices(&universe.external_inputs).map_err(|e| e.to_string())?;
+    sources.extend(explicit);
+    let target = crate::solve::inputs::targets(&universe.targets);
     let mut expression_flows: SolverFlow<LocatedDualVar> = SolverFlow::default();
     for expression in &universe.target_expressions {
         for term in &expression.terms {
@@ -527,20 +547,13 @@ pub(crate) fn build_universe_problem(
         }
     }
 
-    let expression_targets: Vec<TargetSpec<LocatedDualVar>> = universe
-        .target_expressions
-        .iter()
-        .map(|expression| TargetSpec {
-            constant: expression.constant,
-            coefficients: expression
-                .terms
-                .iter()
-                .map(|term| (term.flow.clone(), term.coefficient))
-                .collect(),
-        })
-        .collect();
     let mut problem = SolverData::new_simple(target, flows);
-    problem.target.extend(expression_targets);
+    problem.target.extend(
+        universe
+            .target_expressions
+            .iter()
+            .map(crate::solve::inputs::expression),
+    );
     problem.sources = sources;
     problem.strict_source = universe.strict_source;
     problem.strict_sink = universe.strict_sink;
@@ -549,7 +562,8 @@ pub(crate) fn build_universe_problem(
     Ok((problem, var_to_mechanic, next_id))
 }
 
-/// 使用项目选定的后端构建并求解宇宙工厂。
+/// 使用该宇宙工厂的有效设置求解。传入的工厂可以是独立草稿。
+/// 若局部设置改变了项目可达性选项，将按该工厂的里程碑等重新计算可达性。
 pub fn solve_universe(
     store: &PrototypeStore,
     project: &ProjectDocument,
@@ -565,7 +579,27 @@ pub fn solve_universe_with_progress(
     accessibility: &metatorio_core::Accessibility,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
-    solve_universe_inner(store, project, universe, accessibility, None, progress)
+    let (project, accessibility) = &scoped_inputs(store, project, universe, accessibility);
+    solve_universe_inner(
+        store,
+        project,
+        universe,
+        accessibility,
+        None,
+        None,
+        progress,
+    )
+}
+
+/// A probe must keep the original snapshot's effective settings. Adding or
+/// dropping columns must not re-resolve an implicit quality limit.
+pub(crate) fn solve_universe_probe(
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    universe: &UniverseDocument,
+    accessibility: &metatorio_core::Accessibility,
+) -> Result<UniverseSolveResult, String> {
+    solve_universe_inner(store, project, universe, accessibility, None, None, |_| {})
 }
 
 pub(crate) fn solve_universe_inner(
@@ -574,10 +608,22 @@ pub(crate) fn solve_universe_inner(
     universe: &UniverseDocument,
     accessibility: &metatorio_core::Accessibility,
     session: Option<&metatorio_solver::EditSession>,
+    witnesses: Option<&mut Vec<MechanicId>>,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+    crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
+        .map_err(|e| e.to_string())?;
     let (problem, mapping, _) = build_universe_problem(store, project, universe, accessibility)?;
+    let cooling = witnesses
+        .as_ref()
+        .map(|_| {
+            crate::solve::support::TemperatureSupport::collect(&problem, |id| {
+                mapping.contains_key(id)
+            })
+        })
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let entries: HashMap<_, _> = universe
         .mechanics
         .iter()
@@ -624,8 +670,18 @@ pub(crate) fn solve_universe_inner(
         SolverSolution::NotSolved {
             no_provider,
             no_consumer,
-            description,
+            mut description,
         } => {
+            if witnesses.is_none() {
+                crate::auto_plan::fluids::explain_inlets(
+                    &mut description,
+                    store,
+                    universe.mechanics.iter().filter_map(|e| match &e.mechanic {
+                        LocatedMechanic::Local(local) if e.enabled => Some(&local.mechanic),
+                        _ => None,
+                    }),
+                );
+            }
             return Ok(UniverseSolveResult {
                 revision: 0,
                 project: project.id,
@@ -635,11 +691,17 @@ pub(crate) fn solve_universe_inner(
                     no_provider,
                     no_consumer,
                 },
-                report: SolveDiagnostics::default(),
+                report: SolveDiagnostics {
+                    solver: project.settings.solver,
+                    ..SolveDiagnostics::default()
+                },
             });
         }
     };
 
+    if let (Some(cooling), Some(witnesses)) = (cooling, witnesses) {
+        witnesses.extend(cooling.active(&prim).map(|id| mapping[id]));
+    }
     let mut mechanic_amounts: HashMap<MechanicId, (Location, f64, f64, f64)> = HashMap::new();
     for (id, value) in &prim {
         if let Some(origin) = origins.get(id) {
@@ -743,6 +805,7 @@ mod tests {
             }),
         };
         let universe = UniverseDocument {
+            overrides: Default::default(),
             id: UniverseId(3),
             name: "test".into(),
             mechanics: vec![
@@ -812,6 +875,7 @@ mod tests {
                     &edited,
                     &Default::default(),
                     Some(&session),
+                    None,
                     |_| {},
                 )
                 .unwrap();
@@ -865,6 +929,7 @@ mod tests {
             ..ProjectDocument::default()
         };
         let universe = UniverseDocument {
+            overrides: Default::default(),
             id: UniverseId(3),
             name: "transfer".into(),
             mechanics: vec![
@@ -951,6 +1016,7 @@ mod tests {
             ..ProjectDocument::default()
         };
         let mut universe = UniverseDocument {
+            overrides: Default::default(),
             id: UniverseId(3),
             name: "source".into(),
             mechanics: Vec::new(),

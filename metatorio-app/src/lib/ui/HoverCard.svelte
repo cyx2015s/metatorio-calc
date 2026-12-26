@@ -9,10 +9,11 @@
   import Icon from "./Icon.svelte";
   import RichText from "./RichText.svelte";
 
-  let { kind, detail, x, y, flow, quality = "normal", flowRate, rateBasis, match, hint, onEnter, onLeave }: {
+  let { kind, detail, x, y, flow, quality = "normal", flowRate, rateBasis, match, hint, onEnter, onLeave, projectDefaults = false }: {
     kind: string; detail: PrototypeDetail | null; x: number; y: number;
     flow?: DualVar; quality?: string; flowRate?: number; rateBasis?: "solution" | "unit"; onEnter?: () => void; onLeave?: () => void;
     match?: FlowMatch; hint?: string;
+    projectDefaults?: boolean;
   } = $props();
   const labels: Record<string, string> = {item:"物品",fluid:"流体",recipe:"配方",module:"插件",machine:"制造机","mining-machine":"采矿机","offshore-pump":"抽水机",generator:"发电机",boiler:"锅炉",reactor:"反应堆",beacon:"插件塔",resource:"资源",entity:"实体",technology:"科技",planet:"星球",surface:"地表",quality:"品质",tile:"地格","solar-panel":"太阳能板",accumulator:"蓄电器"};
   const flowHelp: Record<string,string> = {
@@ -37,16 +38,17 @@
   let properties = $derived(Object.entries(detail?.calculation?.surface_properties ?? {}));
   let tile = $derived(detail?.calculation?.tile);
   let actualPower = $derived(flow ? isEnergyFlow(flow) : false);
+  const settings = $derived((projectDefaults ? runtime.projectDefaults : runtime.selectedProject)?.settings);
   let accessibleState = $state<"accessible" | "inaccessible" | "unknown">("unknown");
   $effect(() => {
     accessibleState = "unknown";
     const current = detail;
     if (!current) return;
-    if (runtime.allAccessible) { accessibleState = "accessible"; return; }
+    if (settings?.all_accessible) { accessibleState = "accessible"; return; }
     const mapped = accessibleKindFor(current.kind);
     if (!mapped) return;
     let alive = true;
-    runtime.ensureAccessibility().then((nodes) => {
+    runtime.ensureAccessibility(projectDefaults ? null : runtime.selectedTarget).then((nodes) => {
       if (alive && nodes) accessibleState = nodes.some((node) => `${accessibleKind(node)}/${accessibleName(node)}` === `${mapped}/${current.name}`) ? "accessible" : "inaccessible";
     });
     return () => { alive = false; };
@@ -132,7 +134,7 @@
     if (entry.min_temperature != null || entry.max_temperature != null) notes.push(`${entry.min_temperature ?? "不限"}～${entry.max_temperature ?? "不限"}℃`);
     return notes.join(" · ");
   }
-  let scale = $derived(runtime.selectedProject?.settings.time_scale ?? "seconds");
+  let scale = $derived(settings?.time_scale ?? "seconds");
   let factor = $derived(scale === "minutes" ? 60 : scale === "hours" ? 3600 : 1);
   let unit = $derived(scale === "minutes" ? "/min" : scale === "hours" ? "/h" : "/s");
 </script>

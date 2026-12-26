@@ -1,0 +1,101 @@
+//! Stage a new planning project off the host lock. No provisional ID,
+//! history entry or partial configuration is visible to other clients.
+use super::{Arc, DispatchResult, ProjectDocument, PrototypeStore, Runtime, RuntimeError};
+use crate::{
+    AppMessage, FactoryAction, FactoryId, FactoryTemplate, ProjectAction, ProjectId, RuntimeCommand,
+};
+
+pub struct PreparedProject {
+    source: Arc<PrototypeStore>,
+    project: ProjectDocument,
+}
+
+impl PreparedProject {
+    /// Configure one new factory through the same validated reducer used
+    /// by interactive edits. Commands needing a host are never dropped.
+    /// IDs passed to `configure` are local to this private draft.
+    pub fn build(
+        context_id: String,
+        source: Arc<PrototypeStore>,
+        name: String,
+        factory_name: String,
+        template: FactoryTemplate,
+        configure: impl FnOnce(ProjectId, FactoryId) -> Vec<AppMessage>,
+    ) -> Result<Self, RuntimeError> {
+        let mut draft = Runtime::new();
+        draft.install_shared(context_id.clone(), source.clone());
+        draft.set_active_context(Some(context_id));
+        let (project, factory) = draft.state.create_project(name, factory_name, template);
+        for message in configure(project, factory) {
+            match &message {
+                AppMessage::Project {
+                    action: ProjectAction::SetContext { .. },
+                    ..
+                }
+                | AppMessage::Factory {
+                    action: FactoryAction::Cleanup(_) | FactoryAction::Solve(_),
+                    ..
+                }
+                | AppMessage::Application(_)
+                | AppMessage::History(_)
+                | AppMessage::DisableIncompatible { .. }
+                | AppMessage::Universe { .. } => {
+                    return Err(RuntimeError::InvalidOperation(
+                        "新项目草稿只接受当前项目及工厂的配置",
+                    ));
+                }
+                AppMessage::Project { .. }
+                | AppMessage::Settings { .. }
+                | AppMessage::Factory { .. } => {}
+            }
+            let receipt = draft.dispatch(message)?;
+            for command in &receipt.commands {
+                if !matches!(
+                    command,
+                    RuntimeCommand::Persist { path: None, .. }
+                        | RuntimeCommand::EnsureQualityLimit { .. }
+                        | RuntimeCommand::EnsureMachineCompat { .. }
+                        | RuntimeCommand::ClampModules { .. }
+                        | RuntimeCommand::Recompute { .. }
+                ) {
+                    return Err(RuntimeError::InvalidValue(format!(
+                        "新项目草稿不能执行外部命令 {command:?}"
+                    )));
+                }
+            }
+        }
+        let project = draft
+            .state
+            .document
+            .projects
+            .pop()
+            .expect("the draft owns one project");
+        if !matches!(project.factories.as_slice(),[f] if f.id==factory)
+            || !project.universes.is_empty()
+        {
+            return Err(RuntimeError::InvalidOperation(
+                "草稿需要保留最初创建的单个工厂",
+            ));
+        }
+        crate::supply::explicit_prices(&project.factories[0].external_inputs)?;
+        Ok(Self { source, project })
+    }
+
+    /// Install only after checking the exact prototype store that resolved
+    /// the names, capabilities and quality order. An unrelated document
+    /// edit is fine. A same-name game replacement invalidates this draft.
+    pub fn publish(self, runtime: &mut Runtime) -> Result<DispatchResult, RuntimeError> {
+        if !self
+            .project
+            .context_id
+            .as_deref()
+            .and_then(|id| runtime.context_arc_by_id(id))
+            .is_some_and(|live| Arc::ptr_eq(&live, &self.source))
+        {
+            return Err(RuntimeError::InvalidOperation(
+                "配置期间游戏数据已更换，请重试",
+            ));
+        }
+        runtime.state.publish_project(self.project)
+    }
+}

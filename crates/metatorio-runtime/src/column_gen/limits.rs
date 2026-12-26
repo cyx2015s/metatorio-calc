@@ -1,0 +1,169 @@
+//! Independent rows on a factory restricted master. A family fixes its recipe,
+//! mining operation, machine and qualities. Neither modules nor beacons can
+//! change those identities. Supply is priced on the original source column.
+
+use super::{Activity, DualVar, ExpandedVarId, Mechanic, PricingGroup, SolverData};
+use crate::analysis::{Budget, Indicator, Measure, metrics::Evaluator};
+use metatorio_solver::{CompensatedSum, Flow, analysis::metric_scale, column_gen::SideRow};
+
+type SeedRow = SideRow<DualVar, ExpandedVarId>;
+
+/// Anything depending on the actual flows, soft slacks or the objective
+/// still goes through full enumeration and the ordinary analysis compiler.
+pub(crate) fn supports(budgets: &[Budget]) -> bool {
+    budgets.iter().all(|b| {
+        b.penalty.is_none()
+            && match &b.metric {
+                Indicator::Machines
+                | Indicator::Machine(_)
+                | Indicator::Supply(_)
+                | Indicator::ExternalCost => true,
+                Indicator::Linear(d) => d.terms.iter().all(|t| {
+                    matches!(
+                        t.measure,
+                        Measure::Machine(_) | Measure::Recipe(_) | Measure::Supply(_)
+                    )
+                }),
+                Indicator::Cost | Indicator::Power | Indicator::Pollution(_) => false,
+            }
+    })
+}
+
+/// Dense only over (family, budget), never (combination, budget).
+#[derive(Default)]
+pub(super) struct GroupRows {
+    width: usize,
+    coefficients: Vec<f64>,
+}
+
+impl GroupRows {
+    pub fn compile(
+        budgets: &[Budget],
+        seed: &SolverData<DualVar, ExpandedVarId>,
+        active: &[Mechanic],
+        groups: &[PricingGroup],
+    ) -> Result<(Vec<SeedRow>, Self), String> {
+        if budgets.is_empty() {
+            return Ok((vec![], Self::default()));
+        }
+        if !supports(budgets) || seed.target.is_empty() {
+            return Err("预算需要完整候选模型".into());
+        }
+        Budget::validate_all(budgets).map_err(|e| e.to_string())?;
+        // Do not change the relative price of a tiny supply by using a
+        // different objective normalization than the full model.
+        if seed
+            .sources
+            .values()
+            .chain(seed.flows.values().map(|s| &s.cost))
+            .any(|p| *p != 0. && p.abs() < 1e-7)
+        {
+            return Err("小额成本需要完整模型的目标缩放".into());
+        }
+        let width = budgets.len();
+        let mut coefficients =
+            vec![0.; width.checked_mul(groups.len()).ok_or("预算矩阵过大")?];
+        let mut rows = Vec::with_capacity(width);
+        for (i, budget) in budgets.iter().enumerate() {
+            metatorio_solver::control::check_cancelled()?;
+            budget
+                .metric
+                .check_supplies(&seed.sources)
+                .map_err(|e| e.to_string())?;
+            let evaluator = Evaluator::new(&budget.metric);
+            let mut activities = Flow::default();
+            for id in seed.flows.keys() {
+                let Some(index) = id.mechanic() else { continue };
+                let refs = active
+                    .get(index.0 as usize)
+                    .ok_or("种子列缺少配置")?
+                    .references();
+                let amount = evaluator.equipment(refs.machine, refs.recipe);
+                if amount != 0. {
+                    activities.insert(*id, amount);
+                }
+            }
+            let mut supplies: Flow<_> = seed
+                .sources
+                .iter()
+                .filter_map(|(key, cost)| {
+                    let c = evaluator.supply(key, *cost);
+                    (c != 0.).then(|| (key.clone(), c))
+                })
+                .collect();
+            for (group, chunk) in groups.iter().zip(coefficients.chunks_exact_mut(width)) {
+                let recipe = match &group.activity {
+                    Activity::Recipe(id) => Some(id),
+                    Activity::Mining(_) => None,
+                };
+                chunk[i] = evaluator.equipment(Some(&group.machine), recipe);
+            }
+            let scale = metric_scale(
+                activities
+                    .values()
+                    .chain(supplies.values())
+                    .chain(coefficients.iter().skip(i).step_by(width))
+                    .copied(),
+            );
+            for c in activities
+                .values_mut()
+                .chain(supplies.values_mut())
+                .chain(coefficients.iter_mut().skip(i).step_by(width))
+            {
+                *c *= scale;
+                if !c.is_finite() || (*c != 0. && (c.abs() <= 1e-9 || c.abs() >= 1e15)) {
+                    return Err("预算系数跨度过大".into());
+                }
+            }
+            let min = budget.min.map(|v| v * scale);
+            let max = budget.max.map(|v| v * scale);
+            if min
+                .into_iter()
+                .chain(max)
+                .any(|v| v != 0. && v.abs() < 1e-7)
+            {
+                return Err("极小边界需要完整模型复核".into());
+            }
+            rows.push(SideRow {
+                min,
+                max,
+                activities,
+                supplies,
+            });
+        }
+        Ok((
+            rows,
+            Self {
+                width,
+                coefficients,
+            },
+        ))
+    }
+
+    pub fn column(&self, group: usize) -> &[f64] {
+        &self.coefficients[group * self.width..(group + 1) * self.width]
+    }
+
+    /// Contribution to c - A'π. Only c vanishes in Phase I.
+    pub fn adjustments(&self, duals: &[f64]) -> Result<Vec<f64>, String> {
+        if self.width != duals.len() {
+            return Err("预算对偶价格不完整".into());
+        }
+        if self.width == 0 {
+            return Ok(vec![]);
+        }
+        self.coefficients
+            .chunks_exact(self.width)
+            .map(|column| {
+                let mut sum = CompensatedSum::default();
+                for (&c, &p) in column.iter().zip(duals) {
+                    sum.add(-c * p);
+                }
+                if !sum.value().is_finite() {
+                    return Err("预算检验数溢出".into());
+                }
+                Ok(sum.value())
+            })
+            .collect()
+    }
+}

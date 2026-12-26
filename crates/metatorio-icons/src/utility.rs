@@ -214,6 +214,9 @@ pub fn render_utility_icons(
         if let Some(scale) = sprite.scale {
             image = image.scaled(scale);
         }
+        if !crate::valid_icon_key(&sprite.name) {
+            return Err(format!("无效的界面图标名称 {:?}", sprite.name));
+        }
         let dir = out_dir.join("utility");
         std::fs::create_dir_all(&dir)
             .map_err(|error| format!("创建 {} 失败: {error}", dir.display()))?;

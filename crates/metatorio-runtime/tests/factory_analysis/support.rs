@@ -1,0 +1,677 @@
+//! Candidate filtering may discard a zero-load column but must not erase
+//! a location's natural supply or a temperature grade used by the solution.
+
+use super::*;
+use metatorio_core::Accessible;
+use metatorio_runtime::universe::{UniverseSolveStatus, preview_universe};
+use metatorio_solver::LpSolver;
+
+fn setup(
+    solver: LpSolver,
+    preserve: bool,
+    cooling: bool,
+    edit: impl FnOnce(&mut ProjectDocument),
+) -> Runtime {
+    let data = PrototypeStore::load(&json!({
+        "planet":{"nauvis":{"surface_properties":{"pressure":1000}}, "remote":{"surface_properties":{"pressure":0},"map_gen_settings":{"autoplace_settings":{"entity":{"settings":{"patch":{}}}}}}},
+        "technology":{"survey":{"unit":{"count":1,"time":1,"ingredients":[["science",1]]},"effects":[{"type":"unlock-space-location","space_location":"remote"}]}},
+        "resource":{"patch":{"autoplace":{"control":"patch"},"minable":{"mining_time":1,"result":"ore","count":1}}},
+        "item":{"plate":{"stack_size":100},"ore":{"stack_size":100},"science":{"stack_size":100}},
+        "quality":{"normal":{"level":0}},
+        "fluid":{"steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J"}},
+        "recipe":{
+            "smelt":{"enabled":true,"category":"crafting","energy_required":1,"ingredients":[],"results":[{"type":"item","name":"plate","amount":1}]},
+            "witness":{"enabled":true,"category":"crafting","surface_conditions":[{"property":"pressure","min":1}],"energy_required":1,"ingredients":[],"results":[{"type":"fluid","name":"steam","temperature":165,"amount":1}]}
+        },
+        "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":0,
+            "fluid_boxes":[{"production_type":"output","volume":100,"pipe_connections":[]}],
+            "energy_usage":"100W","energy_source":{"type":"electric"},"collision_box":[[0,0],[1,1]]}}
+    })).unwrap();
+    let site = Location::planet("nauvis");
+    let located = |flow| LocatedDualVar::new(site.clone(), flow);
+    let mut targets = vec![item("plate")];
+    let mut inputs = vec![DualVar::Electricity];
+    if cooling {
+        targets.push(DualVar::Fluid {
+            name: "steam".into(),
+            temperature: [120, 200],
+        });
+        inputs.push(DualVar::Fluid {
+            name: "steam".into(),
+            temperature: [500, 500],
+        });
+    }
+    let mut factory = FactoryDocument {
+        id: FACTORY,
+        strict_source: true,
+        ..Default::default()
+    };
+    factory.settings.planet = Some("nauvis".into());
+    let mut universe = UniverseDocument {
+        id: UNIVERSE,
+        strict_source: true,
+        ..Default::default()
+    };
+    for (i, flow) in targets.into_iter().enumerate() {
+        factory.targets.push(FlowTarget {
+            id: TargetId(10 + i as u64),
+            amount: 1.,
+            flow: flow.clone(),
+        });
+        universe.targets.push(LocatedTarget {
+            id: TargetId(20 + i as u64),
+            amount: 1.,
+            flow: located(flow),
+        });
+    }
+    for (i, flow) in inputs.into_iter().enumerate() {
+        factory.external_inputs.push(ExternalInput {
+            id: ExternalInputId(30 + i as u64),
+            penalty: 0.,
+            flow: flow.clone(),
+        });
+        universe.external_inputs.push(LocatedExternalInput {
+            id: ExternalInputId(40 + i as u64),
+            penalty: 0.,
+            flow: located(flow),
+        });
+    }
+    let mut project = ProjectDocument {
+        id: PROJECT,
+        settings: ProjectSettings {
+            all_accessible: true,
+            solver,
+            ..Default::default()
+        },
+        context_id: Some("ctx".into()),
+        factories: vec![factory],
+        universes: vec![universe],
+        ..Default::default()
+    };
+    project.planning.preserve_existing_mechanics = preserve;
+    edit(&mut project);
+    let mut runtime = Runtime::from_document(AppDocument {
+        projects: vec![project],
+        ..Default::default()
+    });
+    runtime.install_context("ctx".into(), data);
+    runtime
+}
+
+fn recipe(name: &str) -> Mechanic {
+    Mechanic::Recipe(RecipeMechanic {
+        recipe: id(name),
+        machine: id("assembler"),
+        module_config: Default::default(),
+        fuel: None,
+    })
+}
+
+fn resource_metric(linear: bool) -> Indicator {
+    let location = Some(Location::planet("remote"));
+    let flow = DualVar::Entity(id("patch"));
+    if linear {
+        Indicator::Linear(Box::new(LinearIndicator {
+            version: 1,
+            id: "test:supply".into(),
+            label: "矿脉".into(),
+            unit: "/s".into(),
+            assumptions: vec![],
+            terms: vec![LinearTerm {
+                location,
+                measure: Measure::Supply(flow),
+                factor: 2.,
+            }],
+        }))
+    } else {
+        Indicator::Supply(Resource { location, flow })
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
+    use metatorio_runtime::message::CleanupAction;
+    for (temperature, destination) in [(165, [120, 200]), (500, [165, 165])] {
+        let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
+            let f = &mut p.factories[0];
+            f.strict_source = false;
+            f.targets.remove(0);
+            f.targets[0].flow = DualVar::Fluid {
+                name: "steam".into(),
+                temperature: destination,
+            };
+            f.external_inputs.clear();
+            f.mechanics.push(MechanicEntry {
+                id: MechanicId(77),
+                enabled: true,
+                mechanic: Mechanic::FluidHeat(metatorio_core::mechanic::FluidHeatMechanic {
+                    fluid: "steam".into(),
+                    temperature: Some(temperature),
+                }),
+            });
+        });
+        let revision = rt.state.revision;
+        close(cost(&mut rt), 0.);
+        let outcome = rt
+            .run_command(&RuntimeCommand::Cleanup {
+                project: PROJECT,
+                factory: FACTORY,
+                action: CleanupAction::RemoveUnused,
+            })
+            .unwrap();
+        let solve::CommandEffect::Solve(solved) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(solved.report.temperature_witnesses, Some(1));
+        assert_eq!(rt.state.revision, revision);
+        assert!(!rt.state.document.projects[0].factories[0].strict_source);
+        close(cost(&mut rt), 0.);
+    }
+}
+
+fn budget(metric: Indicator) -> Budget {
+    Budget {
+        metric,
+        min: None,
+        max: Some(2.),
+        penalty: None,
+    }
+}
+
+fn check_history(rt: &mut Runtime, before: AppDocument) {
+    let after = rt.state.document.clone();
+    assert_ne!(before, after);
+    rt.state.undo().unwrap();
+    assert_eq!(rt.state.document, before);
+    rt.state.redo().unwrap();
+    assert_eq!(rt.state.document, after);
+}
+
+// These checks distinguish an exactly idle witness from an arbitrarily
+// small but necessary positive flow. Run them on vertex solvers. Clarabel
+// keeps a dense interior solution and has a separate replay check below.
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+fn vertex_solvers() -> impl Iterator<Item = LpSolver> {
+    [LpSolver::Highs, LpSolver::Microlp, LpSolver::Soplex]
+        .into_iter()
+        .filter(|s| s.is_available())
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms() {
+    use metatorio_runtime::{message::CleanupAction, solve::CommandEffect};
+
+    for action in [CleanupAction::RemoveUnused, CleanupAction::RemoveUnsolvable] {
+        let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |p| {
+            for (i, name) in ["witness", "smelt", "witness"].into_iter().enumerate() {
+                let mechanic = recipe(name);
+                p.factories[0].mechanics.push(MechanicEntry {
+                    id: MechanicId(50 + i as u64),
+                    enabled: true,
+                    mechanic: mechanic.clone(),
+                });
+                p.universes[0].mechanics.push(UniverseMechanicEntry {
+                    id: MechanicId(60 + i as u64),
+                    enabled: true,
+                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                        location: Location::planet("nauvis"),
+                        mechanic,
+                    }),
+                });
+            }
+            p.factories[0].budgets = vec![budget(Indicator::Machines)];
+        });
+        let f = RuntimeCommand::Cleanup {
+            project: PROJECT,
+            factory: FACTORY,
+            action,
+        };
+        let u = RuntimeCommand::CleanupUniverse {
+            project: PROJECT,
+            universe: UNIVERSE,
+            action,
+        };
+        let before = rt.state.document.clone();
+        let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
+            panic!()
+        };
+        assert_eq!(result.report.temperature_witnesses, Some(1));
+        let ids: Vec<_> = rt.state.document.projects[0].factories[0]
+            .mechanics
+            .iter()
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(ids, [50, 51]);
+        close(result.report.budgets[0].value, 1.);
+        check_history(&mut rt, before);
+        close(cost(&mut rt), 1.);
+        let before = rt.state.document.clone();
+        let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
+            panic!()
+        };
+        assert_eq!(result.report.temperature_witnesses, Some(1));
+        let ids: Vec<_> = rt.state.document.projects[0].universes[0]
+            .mechanics
+            .iter()
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(ids, [60, 61]);
+        assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+        check_history(&mut rt, before);
+        let revision = rt.state.revision;
+        rt.run_command(&f).unwrap();
+        rt.run_command(&u).unwrap();
+        assert_eq!(rt.state.revision, revision);
+    }
+}
+
+#[test]
+fn stale_or_cancelled_cleanup_cannot_remove_later_edits() {
+    use metatorio_runtime::message::CleanupAction;
+    let mut rt = setup(LpSolver::default(), false, false, |p| {
+        p.factories[0].mechanics.push(MechanicEntry {
+            id: MechanicId(81),
+            enabled: true,
+            mechanic: recipe("smelt"),
+        });
+    });
+    let stale = snapshot(&rt)
+        .prepare_cleanup(CleanupAction::RemoveUnused)
+        .unwrap();
+    save(&mut rt, vec![budget(Indicator::Machines)]);
+    let before = rt.state.document.clone();
+    let revision = rt.state.revision;
+    assert!(stale.apply(&mut rt).is_err());
+    let pending = snapshot(&rt)
+        .prepare_cleanup(CleanupAction::RemoveUnused)
+        .unwrap();
+    let token = metatorio_solver::control::CancellationToken::default();
+    token.cancel();
+    assert!(token.scope(|| pending.apply(&mut rt)).is_err());
+    assert!(
+        token
+            .scope(|| snapshot(&rt).prepare_cleanup(CleanupAction::RemoveUnused))
+            .is_err()
+    );
+    assert_eq!(rt.state.document, before);
+    assert_eq!(rt.state.revision, revision);
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn unused_remote_cards_can_be_removed_without_invalidating_natural_supply_budgets() {
+    for linear in [false, true] {
+        for enabled in [false, true] {
+            let mut rt = setup(vertex_solvers().next().unwrap(), false, false, |project| {
+                let doc = &mut project.universes[0];
+                doc.mechanics.push(UniverseMechanicEntry {
+                    id: MechanicId(88),
+                    enabled,
+                    mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                        location: Location::planet("remote"),
+                        mechanic: recipe("smelt"),
+                    }),
+                });
+                doc.budgets = vec![budget(resource_metric(linear))];
+            });
+            let before = rt.state.document.clone();
+            let result = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+            assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+            close(result.report.budgets[0].value, 0.);
+            assert_eq!(
+                rt.state.document.projects[0].universes[0].mechanics.len(),
+                1
+            );
+            check_history(&mut rt, before);
+            let snapshot = rt.universe_snapshot_inputs(PROJECT, UNIVERSE).unwrap();
+            let preview = preview_universe(
+                &snapshot.store,
+                &snapshot.project_doc,
+                &snapshot.universe_doc,
+                &snapshot.resolve_accessibility(),
+            );
+            assert!(preview.sources.contains(&LocatedDualVar::new(
+                Location::planet("remote"),
+                DualVar::Entity(id("patch"))
+            )));
+            assert!(matches!(
+                rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
+                UniverseSolveStatus::Solved { .. }
+            ));
+        }
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
+    // 500 -> 165 releases heat. 165 can then satisfy [120,200]. Removing the
+    // unused recipe that observes 165 breaks this path in the compact LP.
+    for solver in vertex_solvers() {
+        for budgeted in [false, true] {
+            for existing in [false, true] {
+                let mut rt = setup(solver, existing, true, |p| {
+                    if budgeted {
+                        p.factories[0].budgets = vec![budget(Indicator::Machines)];
+                        p.universes[0].budgets = vec![budget(Indicator::Machines)];
+                    }
+                    if existing {
+                        p.factories[0].mechanics.push(MechanicEntry {
+                            id: MechanicId(78),
+                            enabled: true,
+                            mechanic: recipe("witness"),
+                        });
+                        p.universes[0].mechanics.push(UniverseMechanicEntry {
+                            id: MechanicId(79),
+                            enabled: true,
+                            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                                location: Location::planet("nauvis"),
+                                mechanic: recipe("witness"),
+                            }),
+                        });
+                    }
+                });
+                let before = rt.state.document.clone();
+                let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+                let SolveStatus::Solved {
+                    cost: objective, ..
+                } = f.status
+                else {
+                    panic!("{f:?}")
+                };
+                close(objective, 1.);
+                assert_eq!(f.report.candidates_used, 1);
+                assert_eq!(f.report.temperature_witnesses, (!existing).then_some(1));
+                if budgeted {
+                    close(f.report.budgets[0].value, 1.);
+                }
+                assert_eq!(
+                    rt.state.document.projects[0].factories[0].mechanics.len(),
+                    2
+                );
+                check_history(&mut rt, before);
+                close(cost(&mut rt), 1.);
+                let before = rt.state.document.clone();
+                let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+                let UniverseSolveStatus::Solved {
+                    cost: objective, ..
+                } = u.status
+                else {
+                    panic!("{u:?}")
+                };
+                close(objective, 1.);
+                assert_eq!(u.report.candidates_used, 1);
+                assert_eq!(u.report.temperature_witnesses, (!existing).then_some(1));
+                if budgeted {
+                    close(u.report.budgets[0].value, 1.);
+                }
+                let entries = &rt.state.document.projects[0].universes[0].mechanics;
+                assert_eq!(entries.len(), 2);
+                assert!(
+                    entries
+                        .iter()
+                        .all(|e| e.mechanic.location() == &Location::planet("nauvis"))
+                );
+                check_history(&mut rt, before);
+                assert!(matches!(
+                    rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
+                    UniverseSolveStatus::Solved { .. }
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn disabled_factory_candidate_is_not_resurrected_to_supply_a_temperature() {
+    for solver in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
+        for budgeted in [false, true] {
+            let mut rt = setup(solver, true, true, |p| {
+                p.factories[0].mechanics.push(MechanicEntry {
+                    id: MechanicId(99),
+                    enabled: false,
+                    mechanic: recipe("witness"),
+                });
+                if budgeted {
+                    p.factories[0].budgets = vec![budget(Indicator::Machines)];
+                }
+            });
+            let before = rt.state.document.clone();
+            let revision = rt.state.revision;
+            assert!(rt.auto_plan(PROJECT, FACTORY).is_err());
+            assert_eq!(rt.state.document, before);
+            assert_eq!(rt.state.revision, revision);
+        }
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
+    for solver in vertex_solvers() {
+        let mut rt = setup(solver, false, true, |p| {
+            p.factories[0].targets[1].flow = DualVar::Fluid {
+                name: "steam".into(),
+                temperature: [165, 165],
+            };
+        });
+        let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+        assert!(matches!(f.status, SolveStatus::Solved { .. }));
+        assert_eq!(f.report.temperature_witnesses, None);
+        assert_eq!(
+            rt.state.document.projects[0].factories[0].mechanics.len(),
+            1
+        );
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn applying_a_candidate_vertex_retains_its_temperature_support() {
+    for scope in [
+        AnalysisScope::Factory(FACTORY),
+        AnalysisScope::Universe(UNIVERSE),
+    ] {
+        let mut rt = setup(vertex_solvers().next().unwrap(), false, true, |_| {});
+        let before = rt.state.document.clone();
+        let query = frontier(Indicator::Machines, vec![]);
+        let snapshot = rt.analysis_snapshot(PROJECT, scope).unwrap();
+        let report = snapshot.analyze(true, &query, |_, _| {}).unwrap();
+        let AnalysisResult::Frontier(frontier) = &report.result else {
+            panic!()
+        };
+        let point = &frontier.points[0];
+        assert_eq!(point.mechanics.len(), 2);
+        assert_eq!(point.mechanics.iter().filter(|m| m.amount == 0.).count(), 1);
+        close(point.x, 1.);
+        close(point.cost, 1.);
+        snapshot.apply(&mut rt, true, &query, &report, 0).unwrap();
+        check_history(&mut rt, before);
+        match scope {
+            AnalysisScope::Factory(_) => close(cost(&mut rt), 1.),
+            AnalysisScope::Universe(_) => {
+                let u = rt.solve_universe(PROJECT, UNIVERSE).unwrap();
+                assert!(matches!(u.status, UniverseSolveStatus::Solved { .. }));
+                close(u.report.budgets[0].value, 1.);
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn an_axis_can_measure_a_real_remote_source_before_any_budget_has_been_saved() {
+    let mut rt = setup(vertex_solvers().next().unwrap(), false, false, |project| {
+        project.universes[0].mechanics.push(UniverseMechanicEntry {
+            id: MechanicId(88),
+            enabled: true,
+            mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
+                location: Location::planet("nauvis"),
+                mechanic: recipe("smelt"),
+            }),
+        });
+    });
+    let before = rt.state.document.clone();
+    let query = frontier(resource_metric(true), vec![]);
+    let snapshot = rt
+        .analysis_snapshot(PROJECT, AnalysisScope::Universe(UNIVERSE))
+        .unwrap();
+    let report = snapshot.analyze(false, &query, |_, _| {}).unwrap();
+    snapshot.apply(&mut rt, false, &query, &report, 0).unwrap();
+    check_history(&mut rt, before);
+    close(
+        rt.solve_universe(PROJECT, UNIVERSE).unwrap().report.budgets[0].value,
+        0.,
+    );
+}
+
+#[test]
+fn measuring_a_supply_never_unlocks_a_planet_or_creates_a_nonexistent_source() {
+    for locked in [false, true] {
+        let mut rt = setup(LpSolver::default(), false, false, |project| {
+            let metric = if locked {
+                project.settings.all_accessible = false;
+                project.settings.milestones = [
+                    (Accessible::Tech("survey".into()), false),
+                    (Accessible::Item("plate".into()), true),
+                    (Accessible::Entity("assembler".into()), true),
+                    (Accessible::Recipe("smelt".into()), true),
+                ]
+                .into_iter()
+                .map(|(node, unlocked)| document::Milestone { node, unlocked })
+                .collect();
+                resource_metric(false)
+            } else {
+                Indicator::Supply(Resource {
+                    location: Some(Location::planet("remote")),
+                    flow: item("ore"),
+                })
+            };
+            project.universes[0].budgets = vec![budget(metric)];
+        });
+        let before = rt.state.document.clone();
+        let revision = rt.state.revision;
+        let e = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap_err();
+        assert!(e.to_string().contains("外部供给列"), "{e}");
+        assert_eq!(rt.state.document, before);
+        assert_eq!(rt.state.revision, revision);
+    }
+}
+
+#[test]
+fn a_temperature_witness_must_be_eligible_at_the_same_location() {
+    for solver in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
+        for budgeted in [true, false] {
+            let mut rt = setup(solver, false, true, |p| {
+                let u = &mut p.universes[0];
+                // The 165° recipe is only available on the pressurized planet.
+                // Both the 500° supply and [120,200] target are elsewhere.
+                u.targets[1].flow.location = Location::planet("remote");
+                u.external_inputs[1].flow.location = Location::planet("remote");
+                if budgeted {
+                    u.budgets = vec![budget(resource_metric(false))];
+                }
+            });
+            let before = rt.state.document.clone();
+            let revision = rt.state.revision;
+            assert!(rt.auto_plan_universe(PROJECT, UNIVERSE).is_err());
+            assert_eq!(rt.state.revision, revision);
+            assert_eq!(rt.state.document, before);
+        }
+    }
+}
+
+#[cfg(any(feature = "highs", feature = "microlp", feature = "soplex"))]
+#[test]
+fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
+    for solver in vertex_solvers() {
+        let mut rt = setup(solver, false, true, |p| {
+            let heat = DualVar::FluidHeat {
+                filter: "steam".into(),
+            };
+            let released = (500. - 165.) * 200.;
+            p.factories[0].strict_sink = true;
+            p.factories[0].targets.push(FlowTarget {
+                id: TargetId(70),
+                flow: heat.clone(),
+                amount: released,
+            });
+            p.universes[0].strict_sink = true;
+            p.universes[0].targets.push(LocatedTarget {
+                id: TargetId(71),
+                flow: LocatedDualVar::new(Location::planet("nauvis"), heat),
+                amount: released,
+            });
+        });
+        let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+        let SolveStatus::Solved { cost, flows, .. } = f.status else {
+            panic!("{f:?}")
+        };
+        close(cost, 1.);
+        let heat = flows
+            .iter()
+            .find(|f| matches!(f.flow, DualVar::FluidHeat { .. }))
+            .unwrap();
+        close(heat.amount, 67000.);
+        assert_eq!(f.report.temperature_witnesses, Some(1));
+        let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+        let UniverseSolveStatus::Solved { cost, flows, .. } = u.status else {
+            panic!("{u:?}")
+        };
+        close(cost, 1.);
+        let heat = flows
+            .iter()
+            .find(|f| matches!(f.flow.flow, DualVar::FluidHeat { .. }))
+            .unwrap();
+        close(heat.amount, 67000.);
+        assert_eq!(u.report.temperature_witnesses, Some(1));
+    }
+}
+
+#[cfg(feature = "clarabel")]
+#[test]
+fn dense_backend_replays_without_cutting_small_positive_amounts() {
+    for budgeted in [false, true] {
+        let mut rt = setup(LpSolver::Clarabel, false, true, |p| {
+            if budgeted {
+                p.factories[0].budgets = vec![budget(Indicator::Machines)];
+                p.universes[0].budgets = vec![budget(Indicator::Machines)];
+            }
+        });
+        let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
+        let SolveStatus::Solved {
+            cost: objective, ..
+        } = f.status
+        else {
+            panic!("{f:?}")
+        };
+        close(objective, 1.);
+        let entries = &rt.state.document.projects[0].factories[0].mechanics;
+        assert!(entries.iter().any(|e| e.mechanic == recipe("witness")));
+        assert_eq!(
+            entries.len(),
+            f.report.candidates_used + f.report.temperature_witnesses.unwrap_or_default()
+        );
+        close(cost(&mut rt), 1.);
+        let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
+        let UniverseSolveStatus::Solved {
+            cost: objective, ..
+        } = u.status
+        else {
+            panic!("{u:?}")
+        };
+        close(objective, 1.);
+        let entries = &rt.state.document.projects[0].universes[0].mechanics;
+        assert!(entries.iter().any(|e|matches!(&e.mechanic,LocatedMechanic::Local(local) if local.location==Location::planet("nauvis") && local.mechanic==recipe("witness"))));
+        assert_eq!(
+            entries.len(),
+            u.report.candidates_used + u.report.temperature_witnesses.unwrap_or_default()
+        );
+        assert!(matches!(
+            rt.solve_universe(PROJECT, UNIVERSE).unwrap().status,
+            UniverseSolveStatus::Solved { .. }
+        ));
+    }
+}

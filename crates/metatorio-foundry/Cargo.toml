@@ -1,0 +1,21 @@
+[package]
+name = "metatorio-foundry"
+version = "0.1.0"
+edition = "2024"
+description = "Native heated mixing example for Metatorio's linear activity solver"
+license = "MIT"
+publish = false
+
+[features]
+default = ["microlp"]
+microlp = ["metatorio-solver/microlp"]
+highs = ["metatorio-solver/highs", "metatorio-activity-io/highs"]
+clarabel = ["metatorio-solver/clarabel"]
+soplex = ["metatorio-solver/soplex"]
+
+[dependencies]
+ecs-app.workspace = true
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+metatorio-activity-io = { path = "../metatorio-activity-io", default-features = false }

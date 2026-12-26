@@ -1,0 +1,518 @@
+//! Project paths belong to open documents. Resolve the current name, take the
+//! snapshot, write it and switch the binding in that order, under one FIFO gate.
+//! A Save As changes two path associations. The gate also covers opening a file
+//! that did not exist yet when the request arrived. Ordinary edits, solves and
+//! queries never take the gate. Lock order: project_io, runtime, project_paths.
+
+use super::{
+    AppDocument, AppState, Host, ProjectFileOpen, ProjectId, Runtime, RuntimeCommand, emit,
+    ensure_context_loaded_offlock, with_runtime,
+};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read, Seek},
+    path::Path,
+    sync::Arc,
+};
+use xxhash_rust::xxh3::{Xxh3Default, xxh3_128};
+
+/// Project messages and file bindings carry UTF-8. A lossy conversion
+/// could redirect an open or autosave to a different, existing file.
+pub fn project_path_text(path: &Path) -> std::io::Result<&str> {
+    path.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "工程路径包含无法表示为 Unicode 的字符，请重命名或选择其他路径",
+        )
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Files(HashMap<String, Source>);
+
+struct Source {
+    projects: Vec<ProjectId>,
+    // A collection with one member left after Save As is still a collection.
+    protected: bool,
+    version: DiskVersion,
+}
+
+/// Detect accidental edits, including equal-length files with restored
+/// timestamps. Track the actual bytes, never a re-serialization of remapped
+/// project IDs. This is a change detector, not authentication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskVersion {
+    len: u64,
+    hash: u128,
+}
+
+impl DiskVersion {
+    fn of(raw: &[u8]) -> Self {
+        Self {
+            len: raw.len() as u64,
+            hash: xxh3_128(raw),
+        }
+    }
+
+    fn read(file: &mut File) -> io::Result<Self> {
+        file.rewind()?;
+        let mut block = [0; 32 * 1024];
+        let mut hash = Xxh3Default::new();
+        let mut len = 0;
+        loop {
+            let count = match file.read(&mut block) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            hash.update(&block[..count]);
+            len += count as u64;
+        }
+        Ok(Self {
+            len,
+            hash: hash.digest128(),
+        })
+    }
+}
+
+enum Destination {
+    New,
+    Bound(DiskVersion),
+    // Only an explicit Save As to a file that already existed when the
+    // save began may replace an unrelated single project.
+    Selected,
+}
+
+impl Files {
+    fn live(&self, path: &str, runtime: &Runtime) -> Vec<ProjectId> {
+        self.0
+            .get(path)
+            .into_iter()
+            .flat_map(|source| &source.projects)
+            .copied()
+            .filter(|id| runtime.state.project(*id).is_ok())
+            .collect()
+    }
+
+    /// Update both directions while the runtime is locked. A previously
+    /// closed project must not reclaim this destination on undo.
+    fn bind(
+        &mut self,
+        state: &AppState,
+        path: &str,
+        projects: &[ProjectId],
+        migrated: bool,
+        version: DiskVersion,
+    ) -> Result<(), String> {
+        let mut paths = state.project_paths.lock().map_err(|e| e.to_string())?;
+        paths.retain(|id, old| !projects.contains(id) && old != path);
+        self.0.retain(|_, source| {
+            source.projects.retain(|id| !projects.contains(id));
+            !source.projects.is_empty()
+        });
+        if let [project] = projects
+            && !migrated
+        {
+            paths.insert(*project, path.to_owned());
+        }
+        self.0.insert(
+            path.to_owned(),
+            Source {
+                projects: projects.to_vec(),
+                protected: projects.len() > 1 || migrated,
+                version,
+            },
+        );
+        Ok(())
+    }
+
+    fn conflicts(&self, path: &str, project: ProjectId, runtime: &Runtime) -> bool {
+        self.0.get(path).is_some_and(|source| {
+            source
+                .projects
+                .iter()
+                .any(|&id| (source.protected || id != project) && runtime.state.project(id).is_ok())
+        })
+    }
+}
+
+/// GUI 与消息共用的工程文件打开入口。重复打开同一文件保留内存中的编辑。
+pub async fn open_project_file(
+    host: &Arc<dyn Host>,
+    path: String,
+) -> Result<ProjectFileOpen, String> {
+    open(host, path, true).await
+}
+
+/// Open a detached copy. The same parser, migration, ID allocator, history
+/// and notification apply, but edits never auto-save over the source.
+pub async fn import_project_copy(
+    host: &Arc<dyn Host>,
+    path: String,
+) -> Result<ProjectFileOpen, String> {
+    open(host, path, false).await
+}
+
+async fn open(host: &Arc<dyn Host>, path: String, bind: bool) -> Result<ProjectFileOpen, String> {
+    let state = host.state();
+    let mut files = state.project_io.lock().await;
+    let requested = path.clone();
+    let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(&requested))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("无法打开工程「{path}」：{error}"))?;
+    let path = project_path_text(&canonical)
+        .map_err(|e| e.to_string())?
+        .to_owned();
+    let existing = with_runtime(state, |runtime| Ok(files.live(&path, runtime)))?;
+    if bind && !existing.is_empty() {
+        return Ok(ProjectFileOpen {
+            notices: with_runtime(state, |r| Ok(import_notices(r, &existing)))?,
+            path,
+            projects: existing,
+            reused: true,
+        });
+    }
+    let (value, version) = tokio::task::spawn_blocking(move || {
+        // Opening once ensures that even a concurrent replacement cannot
+        // give the parser and the recorded version two different inputs.
+        let raw = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+        let value = metatorio_runtime::ProjectImport::parse(&raw).map_err(|e| e.to_string())?;
+        Ok::<_, String>((value, bind.then(|| DiskVersion::of(raw.as_bytes()))))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| format!("读取工程「{path}」失败：{error}"))?;
+    let legacy_context = if value.is_legacy() {
+        let active = with_runtime(state, |runtime| Ok(runtime.active_context().map(str::to_string)))?
+            .ok_or_else(|| format!("旧版工程「{path}」需要游戏数据才能迁移品质和配方。请先加载对应游戏数据，再重新打开。"))?;
+        ensure_context_loaded_offlock(state, &active).await?;
+        Some(active)
+    } else {
+        None
+    };
+    let (projects, reused, revision, notices) = with_runtime(state, |runtime| {
+        // An undo during parsing can restore a project with this origin.
+        let existing = files.live(&path, runtime);
+        if bind && !existing.is_empty() {
+            let notices = import_notices(runtime, &existing);
+            return Ok((existing, true, runtime.state.revision, notices));
+        }
+        if let Some(active) = legacy_context
+            && runtime.active_context() != Some(active.as_str())
+        {
+            return Err(format!(
+                "读取旧版工程「{path}」期间游戏数据已切换，请重新打开。"
+            ));
+        }
+        let first = runtime.state.document.projects.len();
+        runtime
+            .import_project_file(value)
+            .map_err(|error| format!("导入工程「{path}」失败：{error}"))?;
+        let projects = runtime.state.document.projects[first..]
+            .iter()
+            .map(|project| project.id)
+            .collect::<Vec<_>>();
+        let notices = import_notices(runtime, &projects);
+        if let Some(version) = version {
+            files.bind(state, &path, &projects, !notices.is_empty(), version)?;
+        }
+        Ok((projects, false, runtime.state.revision, notices))
+    })?;
+    drop(files);
+    if !reused {
+        emit(host, "document-changed", revision);
+    }
+    Ok(ProjectFileOpen {
+        path,
+        projects,
+        reused,
+        notices,
+    })
+}
+
+fn import_notices(runtime: &Runtime, projects: &[ProjectId]) -> Vec<metatorio_runtime::Diagnostic> {
+    projects
+        .iter()
+        .flat_map(|id| runtime.state.import_notices(*id).iter().cloned())
+        .collect()
+}
+
+pub(super) enum SaveTo {
+    Automatic,
+    Current,
+    As(String),
+    BeforeClose,
+}
+
+#[cfg(test)]
+pub(super) async fn persist_project(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    destination: SaveTo,
+) -> Result<Vec<RuntimeCommand>, String> {
+    persist_checked(host, project, destination, None).await
+}
+
+pub(super) async fn persist_checked(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    destination: SaveTo,
+    expected: Option<&metatorio_runtime::EditGuard>,
+) -> Result<Vec<RuntimeCommand>, String> {
+    persist_with(
+        host,
+        project,
+        destination,
+        expected.cloned(),
+        |doc, path| metatorio_runtime::stage_document_file(doc, path).map_err(|e| e.to_string()),
+    )
+    .await
+}
+
+/// Ownership of the gate and host moves to the actual writer. Dropping the
+/// waiting IPC future cannot detach an old write from its place in the queue.
+async fn persist_with(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    destination: SaveTo,
+    expected: Option<metatorio_runtime::EditGuard>,
+    stage: impl FnOnce(&AppDocument, &Path) -> Result<tempfile::NamedTempFile, String> + Send + 'static,
+) -> Result<Vec<RuntimeCommand>, String> {
+    let guard = host.state().project_io.clone().lock_owned().await;
+    let close = matches!(destination, SaveTo::BeforeClose);
+    let save_as = matches!(destination, SaveTo::As(_));
+    let path = match destination {
+        SaveTo::As(path) => path,
+        _ => match host
+            .state()
+            .project_paths
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&project)
+        {
+            Some(path) => path.clone(),
+            None if matches!(destination, SaveTo::Automatic) => return Ok(vec![]),
+            None => {
+                return Err(format!(
+                    "项目 {} 尚无保存路径：请先用 save-project-as 指定路径",
+                    project.0
+                ));
+            }
+        },
+    };
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut files = guard;
+        let state = host.state();
+        let target = Path::new(&path);
+        let origin =
+            canonical_destination(target).map_err(|e| format!("无法定位工程「{path}」：{e}"))?;
+        let check = |runtime: &Runtime| {
+            if let Some(expected) = &expected {
+                use metatorio_runtime::{AppMessage, ApplicationAction};
+                let save = AppMessage::Application(ApplicationAction::SaveProject { project });
+                runtime
+                    .check_edit(expected, &save)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(())
+        };
+        let snapshot = with_runtime(state, |runtime| {
+            check(runtime)?;
+            let paths = state.project_paths.lock().map_err(|e| e.to_string())?;
+            if files.conflicts(&origin, project, runtime)
+                || paths.iter().any(|(id, other)| {
+                    *id != project && *other == origin && runtime.state.project(*id).is_ok()
+                })
+            {
+                return Err(format!(
+                    "「{path}」已由其他项目或工程合集打开，或包含迁移前的原始数据，请另存到不同文件。"
+                ));
+            }
+            drop(paths);
+            runtime
+                .document_for_save(project)
+                .map_err(|e| e.to_string())
+        })?;
+
+        // Outside runtime/path locks. The file queue still owns this path.
+        let expected = if save_as {
+            if target.try_exists().map_err(|e| format!("无法检查另存目标「{path}」：{e}"))? {
+                Destination::Selected
+            } else {
+                Destination::New
+            }
+        } else {
+            files.0.get(&path)
+                .filter(|s| s.projects.contains(&project))
+                .map_or(Destination::New, |s| Destination::Bound(s.version))
+        };
+        let staged = stage(&snapshot, target).map_err(|e| format!("写入工程「{path}」失败：{e}"))?;
+        let version = match publish(staged, target, &origin, expected) {
+            Ok(version) => version,
+            Err(error) => {
+                // Even a previously clean project needs attention when
+                // its saved copy has been replaced by an outside writer.
+                if !save_as {
+                    with_runtime(state, |runtime| {
+                        if runtime.state.project(project).is_ok() {
+                            runtime.state.dirty_projects.insert(project);
+                        }
+                        Ok(())
+                    })?;
+                }
+                return Err(format!("保存工程「{path}」失败：{error}"));
+            }
+        };
+        let actual = dunce::canonicalize(target).map_err(|e| e.to_string())?;
+        with_runtime(state, |runtime| {
+            let current = runtime.state.project(project).map_err(|e| e.to_string())?;
+            let unchanged = *current == snapshot.projects[0] && check(runtime).is_ok();
+            // A successful Save As switches future writes even if an edit is queued.
+            files.bind(
+                state,
+                project_path_text(&actual).map_err(|e| e.to_string())?,
+                &[project],
+                false,
+                version,
+            )?;
+            if !unchanged {
+                runtime.state.dirty_projects.insert(project);
+                if close {
+                    return Err("保存期间项目已修改，已保留项目，请重新保存后关闭。".to_owned());
+                }
+                return Ok(vec![]);
+            }
+            runtime.mark_saved(project);
+            if !close {
+                return Ok(vec![]);
+            }
+            let result = runtime
+                .state
+                .close_project(project)
+                .map_err(|e| e.to_string())?;
+            state
+                .project_paths
+                .lock()
+                .map_err(|e| e.to_string())?
+                .remove(&project);
+            Ok(result.commands)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Verify the destination after the slow serialization and flush. A missing
+/// file can be recreated, but a new arrival may not be overwritten. Existing
+/// files use an optimistic check: portable filesystems offer no atomic
+/// compare-by-content-and-rename against an uncooperative external writer.
+fn publish(
+    mut staged: tempfile::NamedTempFile,
+    target: &Path,
+    origin: &str,
+    expected: Destination,
+) -> io::Result<DiskVersion> {
+    // Read our own handle, not the path after rename: a subsequent
+    // replacement must never become our expected version.
+    let written = DiskVersion::read(staged.as_file_mut())?;
+    let conflict =
+        || io::Error::other("原文件已被外部修改或替换，未覆盖磁盘内容。请另存到不同文件。");
+    if matches!(expected, Destination::Bound(_)) && project_path_text(target)? != origin {
+        return Err(conflict());
+    }
+    let before = match fs::metadata(target) {
+        Ok(info) if info.is_file() => info,
+        Ok(_) => return Err(conflict()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if canonical_destination(target)? != origin {
+                return Err(conflict());
+            }
+            staged.persist_noclobber(target).map_err(|e| e.error)?;
+            return Ok(written);
+        }
+        Err(e) => return Err(e),
+    };
+    match expected {
+        Destination::New => return Err(conflict()),
+        Destination::Selected => {
+            if is_collection(target)? {
+                return Err(io::Error::other(
+                    "目标是多项目工程合集，另存单个项目会丢失其他项目。请另选文件。",
+                ));
+            }
+        }
+        Destination::Bound(version) => {
+            if before.len() != version.len
+                || DiskVersion::read(&mut File::open(target)?)? != version
+            {
+                return Err(conflict());
+            }
+        }
+    }
+    let after = fs::metadata(target)?;
+    if before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+        || before.created().ok() != after.created().ok()
+        || canonical_destination(target)? != origin
+    {
+        return Err(conflict());
+    }
+    staged.persist(target).map_err(|e| e.error)?;
+    Ok(written)
+}
+
+/// Count only top-level entries. IgnoredAny is zero-sized, so even an
+/// existing large save needs no second workspace or JSON value tree.
+fn is_collection(path: &Path) -> std::io::Result<bool> {
+    use serde::de::IgnoredAny;
+    use std::io::ErrorKind;
+
+    #[derive(serde::Deserialize)]
+    struct Header {
+        // Keep AppDocument's field order for positional JSON accepted by serde.
+        #[serde(default, rename = "schema_version")]
+        _version: IgnoredAny,
+        projects: Vec<IgnoredAny>,
+    }
+
+    let mut input = match std::fs::File::open(path) {
+        Ok(file) => BufReader::new(file),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if input.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
+        input.consume(3);
+    }
+    match serde_json::from_reader::<_, Header>(input) {
+        Ok(header) => Ok(header.projects.len() > 1),
+        // Explicit Save As may replace non-project files. An I/O failure
+        // leaves us unable to establish what the destination contains.
+        Err(e) if e.is_io() => Err(e.into()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// For a not-yet-created file, canonicalize its parent so a relative Save As
+/// cannot bypass another project's remembered destination after external deletion.
+fn canonical_destination(path: &Path) -> std::io::Result<String> {
+    let canonical = match dunce::canonicalize(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = path.file_name().ok_or(e)?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            dunce::canonicalize(parent)?.join(name)
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(project_path_text(&canonical)?.to_owned())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,20 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
+
+mod access;
+mod cleanup;
+mod edit;
+mod files;
+mod prepare;
+pub use prepare::PreparedProject;
+pub(crate) mod inputs;
+pub use edit::EditGuard;
+pub(crate) mod support;
+
+pub use cleanup::PreparedCleanup;
+pub(crate) use files::strict_input;
+pub use files::{ProjectImport, parse_document_file, stage_document_file, write_document_file};
 
 use metatorio_core::{
     Accessibility, AccessibilityOptions, Accessible, Context, DualVar, Flow, GameState,
@@ -8,16 +22,15 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{FluidComponent, LabComponent, PrototypeBaseComponent};
-use metatorio_solver::{AIndexMap, AIndexSet, SolverData, SolverSolution, TargetSpec};
+use metatorio_solver::{AIndexMap, AIndexSet, SolverData, SolverSolution};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
-    AppDocument, DOCUMENT_SCHEMA_VERSION, FactoryDocument, InfiniteTechLevel, ProjectDocument,
-    ProjectSettings,
+    AppDocument, FactoryDocument, InfiniteTechLevel, ProjectDocument, ProjectSettings,
 };
 use crate::id::{FactoryId, MechanicId, ProjectId};
 use crate::message::{
-    AppMessage, ApplicationAction, CleanupAction, PlanningAction, ProjectAction, RuntimeCommand,
+    AppMessage, ApplicationAction, PlanningAction, ProjectAction, RuntimeCommand,
 };
 use crate::state::{DispatchResult, RuntimeError, RuntimeState};
 
@@ -36,6 +49,14 @@ impl ExpandedVarId {
             Self::Conversion(_) => None,
         }
     }
+}
+
+/// An in-process read/commit guard. Changing or reinstalling game data
+/// invalidates a solve even when the document bytes did not change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InputVersion {
+    pub revision: u64,
+    pub accessibility_epoch: u64,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -61,6 +82,17 @@ pub struct SolveResult {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SolveDiagnostics {
+    /// Only meaningful inside the originating Runtime. Never stamp a
+    /// completed result with the context at delivery time.
+    #[serde(skip)]
+    pub accessibility_epoch: u64,
+    /// Effective game data at capture, for clients that can receive
+    /// solve events after the active or installed store has changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_generation: Option<u64>,
+    /// 自动规划可用范围说明（例如抽象能源外供无法替代某台设备的实际流体）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planning_notices: Vec<String>,
     /// 按工厂保存的预算顺序返回实际用量，避免用净流量估算外购或总用电。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<crate::analysis::BudgetUsage>,
@@ -74,6 +106,11 @@ pub struct SolveDiagnostics {
     pub candidates_total: usize,
     pub candidates_considered: usize,
     pub candidates_used: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
+    /// 为使原解的温度转换可重算，额外保留的候选解零负荷配置数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_witnesses: Option<usize>,
 }
 
 impl SolveDiagnostics {
@@ -174,6 +211,12 @@ pub struct RecipeProductivityView {
     pub source: String,
 }
 
+#[derive(Debug)]
+struct InstalledContext {
+    store: Arc<PrototypeStore>,
+    generation: u64,
+}
+
 /// 独立于 GUI 框架的应用运行时。外层宿主可通过互斥锁持有该结构，
 /// 并将其产出的命令与事件转发给前端或 MCP 调用方。
 ///
@@ -182,14 +225,18 @@ pub struct RecipeProductivityView {
 #[derive(Debug, Default)]
 pub struct Runtime {
     pub state: RuntimeState,
+    session: edit::Session,
     /// 上下文 id → 原型仓库。用 `Arc` 持有，使「取快照去锁外求解」是
     /// O(1) 的指针拷贝，而不是克隆数百 MB 的 store。
-    contexts: HashMap<String, Arc<PrototypeStore>>,
+    contexts: HashMap<String, InstalledContext>,
     active_context: Option<String>,
-    /// 项目 → 可达性结果缓存（settings 变化时在 dispatch 里整体失效；
-    /// 计算按需进行，避免每次交互重算全图）。
-    accessibilities: Mutex<HashMap<ProjectId, Accessibility>>,
-    /// 可达性失效代次：每次清空 `accessibilities` 时 +1。锁外算出的可达性
+    active_generation: u64,
+    // Pinned drafts must notice an offline -> installed -> offline cycle
+    // for their own store. Unbound drafts follow the default generation.
+    removed_generations: HashMap<String, u64>,
+    /// Shared only between equal effective research inputs and the same store.
+    accessibilities: Mutex<access::Cache>,
+    /// 可达性失效代次。新的数据源或可达性设置提交后，锁外算出的可达性
     /// 只有代次未变才允许回填，否则会写进过期值。
     accessibility_epoch: AtomicU64,
     /// 上下文 → 可达性依赖图（一次构建缓存，供 milestone_order /
@@ -206,18 +253,28 @@ impl Runtime {
     pub fn from_document(document: AppDocument) -> Self {
         Self {
             state: RuntimeState::new(document),
+            session: edit::Session::default(),
             contexts: HashMap::new(),
             active_context: None,
-            accessibilities: Mutex::new(HashMap::new()),
+            active_generation: 0,
+            removed_generations: HashMap::new(),
+            accessibilities: Mutex::default(),
             accessibility_epoch: AtomicU64::new(0),
             graph_cache: Mutex::new(HashMap::new()),
             edit_sessions: Arc::default(),
         }
     }
 
-    /// 失效全部可达性结果（换上下文/换 store/改里程碑设置时调用）。
+    pub fn input_version(&self) -> InputVersion {
+        InputVersion {
+            revision: self.state.revision,
+            accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
+        }
+    }
+
+    /// 使尚未回填的计算失效。缓存按实际输入索引，可继续服务其它工厂。
     fn invalidate_accessibility(&self) {
-        self.accessibilities.lock().unwrap().clear();
+        // Old entries are keyed by their full inputs and bounded by the cache.
         self.accessibility_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -249,10 +306,24 @@ impl Runtime {
         self.dispatch(message)
     }
     pub fn dispatch(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
-        // 只对可能改变可达性的消息失效 `accessibilities` 缓存（可达性计算耗时，
-        // 不应每次交互都重算）。其余（改目标/机制/偏好等）保留缓存。
-        if message_affects_accessibility(&message) {
+        let affects_access = message_affects_accessibility(&message);
+        let receipt = self.reduce(message)?;
+        if receipt.changed && affects_access {
             self.invalidate_accessibility();
+        }
+        Ok(receipt)
+    }
+
+    fn reduce(&mut self, message: AppMessage) -> Result<DispatchResult, RuntimeError> {
+        if let AppMessage::History(action) = message {
+            // A historical project may not exist in the current revision.
+            // Resolve its pinned catalog against the same live installation.
+            let active = self.active_context.as_deref();
+            let contexts = &self.contexts;
+            return self.state.step_history(action, |doc| {
+                let id = doc.context_id.as_deref().or(active)?;
+                contexts.get(id).map(|installed| installed.store.as_ref())
+            });
         }
         // 「默认里程碑」要从原型仓库（实验室 LabComponent.inputs）推导集合，
         // 而 reducer 不持有 store，因此在进入 reducer 之前就地解析并改文档。
@@ -266,13 +337,47 @@ impl Runtime {
         {
             return self.set_default_milestones(*project);
         }
-        // 进入 reducer 之前先校验消息引用的原型名（配方/机器/物品/品质/…）：
-        // reducer 拿不到仓库，旧行为会把不存在的名字静默写进文档。
+        // 进入 reducer 之前先校验消息引用的原型名（配方/机器/物品/品质/…）。
+        // 同一份原型也供 reducer 在找到编辑目标后检查该设备实际支持的字段。
         // 项目还没绑定/载入上下文时跳过（此时无从校验，也不应阻塞）。
-        if let Some(project) = message_project(&message)
-            && let Ok(store) = self.context_store(project)
-        {
+        let store = match &message {
+            AppMessage::Project {
+                action: ProjectAction::SetContext { context },
+                ..
+            } => context
+                .as_deref()
+                .or(self.active_context())
+                .and_then(|id| self.context_arc_by_id(id)),
+            _ => message
+                .project()
+                .and_then(|project| self.context_arc(project).ok()),
+        };
+        if let Some(store) = store.as_deref() {
             crate::validate::validate_message(store, &message)?;
+        }
+        if let AppMessage::Settings {
+            project,
+            target,
+            action: crate::SettingAction::Set(edit),
+        } = &message
+        {
+            let prepared = match &**edit {
+                ProjectAction::SetDefaultMilestones => Some(crate::SettingValue::Milestones(
+                    self.default_milestones(*project)?,
+                )),
+                ProjectAction::Planning(PlanningAction::UseBestModules { quality }) => {
+                    let snapshot = self.settings_snapshot(*project, Some(*target))?;
+                    let access = snapshot.resolve_accessibility();
+                    let modules = crate::auto_plan::best_modules(&snapshot.store, &access, quality);
+                    self.cache_accessibility_if_current(&snapshot, access);
+                    Some(crate::SettingValue::EnumerateModules(modules))
+                }
+                _ => None,
+            };
+            if let Some(value) = prepared {
+                let store = self.context_arc(*project)?;
+                return self.state.set_local_value(*project, *target, value, &store);
+            }
         }
         // 「使用最佳插件」要遍历仓库（每类别最高 tier）并按可达性过滤，同样在
         // 进入 reducer 之前解析。放在校验之后，品质参数照常先被校验。
@@ -283,23 +388,51 @@ impl Runtime {
         {
             return self.use_best_modules(*project, quality.clone());
         }
-        self.state.dispatch(message)
+        self.state.dispatch_with_store(message, store.as_deref())
     }
 
     /// 按稳定上下文 ID 注册已加载的原型仓库。
     pub fn install_context(&mut self, context_id: String, prototype: PrototypeStore) {
+        self.install_shared(context_id, Arc::new(prototype));
+    }
+
+    fn install_shared(&mut self, context_id: String, store: Arc<PrototypeStore>) {
         // 换了 store，之前的依赖图与可达性结果作废。
         self.graph_cache.lock().unwrap().remove(&context_id);
         self.invalidate_accessibility();
-        self.contexts.insert(context_id, Arc::new(prototype));
+        let generation = self.input_version().accessibility_epoch;
+        self.removed_generations.remove(&context_id);
+        self.contexts
+            .insert(context_id, InstalledContext { store, generation });
     }
 
     /// 从内存移除指定上下文的仓库（不影响磁盘缓存）。
     pub fn remove_context(&mut self, context_id: &str) {
-        self.contexts.remove(context_id);
+        let removed = self.contexts.remove(context_id).is_some();
+        let active = self.active_context.as_deref() == Some(context_id);
+        if !removed && !active {
+            return;
+        }
         self.graph_cache.lock().unwrap().remove(context_id);
         self.invalidate_accessibility();
-        if self.active_context.as_deref() == Some(context_id) {
+        let generation = self.input_version().accessibility_epoch;
+        if removed {
+            let pinned = |id: &str| {
+                self.state
+                    .document
+                    .projects
+                    .iter()
+                    .any(|p| p.context_id.as_deref() == Some(id))
+            };
+            // Only open projects may have outstanding valid edit guards.
+            self.removed_generations.retain(|id, _| pinned(id));
+            if pinned(context_id) {
+                self.removed_generations
+                    .insert(context_id.to_owned(), generation);
+            }
+        }
+        if active {
+            self.active_generation = generation;
             self.active_context = None;
             self.state.active_context = None;
         }
@@ -309,6 +442,7 @@ impl Runtime {
     pub fn set_active_context(&mut self, context_id: Option<String>) {
         if self.active_context != context_id {
             self.invalidate_accessibility();
+            self.active_generation = self.input_version().accessibility_epoch;
         }
         self.active_context = context_id.clone();
         self.state.active_context = context_id;
@@ -325,50 +459,93 @@ impl Runtime {
 
     /// 获取指定上下文 ID 在内存中的原型仓库（若已加载）。
     pub fn context_store_by_id(&self, id: &str) -> Option<&PrototypeStore> {
-        self.contexts.get(id).map(Arc::as_ref)
+        self.contexts
+            .get(id)
+            .map(|installed| installed.store.as_ref())
     }
 
     /// [`Self::context_store_by_id`] 的 `Arc` 版本（取快照用，O(1)）。
     pub fn context_arc_by_id(&self, id: &str) -> Option<Arc<PrototypeStore>> {
-        self.contexts.get(id).cloned()
+        self.contexts
+            .get(id)
+            .map(|installed| installed.store.clone())
+    }
+
+    // Pinned projects follow only the installed store. A project following
+    // the default must also notice A -> B -> A even if A was never unloaded.
+    fn installed(
+        &self,
+        project: &ProjectDocument,
+    ) -> Result<(&str, &InstalledContext, u64), RuntimeError> {
+        let (id, active) = match &project.context_id {
+            Some(id) => (id, 0),
+            None => (
+                self.active_context
+                    .as_ref()
+                    .ok_or(RuntimeError::DataNotLoaded)?,
+                self.active_generation,
+            ),
+        };
+        let (key, installed) = self
+            .contexts
+            .get_key_value(id)
+            .ok_or_else(|| RuntimeError::ContextNotFound(id.clone()))?;
+        Ok((key.as_str(), installed, active.max(installed.generation)))
+    }
+
+    /// Read document, history and store identities under the same lock.
+    /// These process-local generations never enter project files or history.
+    pub fn sync_document(&self, base: Option<u64>) -> crate::DocumentSync {
+        let mut sync = self.state.sync_document(base);
+        // The GUI constructs EditGuard from this reply. Untracked full
+        // reads must keep the empty session, just like edit_guard().
+        if sync.solve_generations.is_some() {
+            sync.session = self.session.0.clone();
+        }
+        for project in &self.state.document.projects {
+            if let Ok((_, _, generation)) = self.installed(project) {
+                sync.context_generations.push((project.id, generation));
+            } else {
+                sync.offline_generations
+                    .push((project.id, self.offline_generation(project)));
+            }
+        }
+        sync
+    }
+
+    fn offline_generation(&self, project: &ProjectDocument) -> u64 {
+        match project.context_id.as_deref() {
+            None => self.active_generation,
+            Some(id) => self
+                .removed_generations
+                .get(id)
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn edit_generation(&self, project: &ProjectDocument) -> u64 {
+        self.installed(project)
+            .map(|(_, _, generation)| generation)
+            .unwrap_or_else(|_| self.offline_generation(project))
+    }
+
+    pub fn context_generation(&self, project: ProjectId) -> Option<u64> {
+        self.installed(self.state.project(project).ok()?)
+            .ok()
+            .map(|(_, _, generation)| generation)
     }
 
     /// 解析项目对应的原型仓库：优先使用项目固定上下文，其次回落到激活上下文。
     pub fn context_store(&self, project_id: ProjectId) -> Result<&PrototypeStore, RuntimeError> {
-        let project = self.state.project(project_id)?;
-        let context_id = project.context_id.as_ref().or(self.active_context.as_ref());
-        match context_id {
-            Some(id) => self
-                .contexts
-                .get(id)
-                .map(Arc::as_ref)
-                .ok_or_else(|| RuntimeError::ContextNotFound(id.clone())),
-            None => Err(RuntimeError::DataNotLoaded),
-        }
+        let (_, installed, _) = self.installed(self.state.project(project_id)?)?;
+        Ok(&installed.store)
     }
 
     /// 解析项目对应的原型仓库 `Arc`（便于构造无锁快照）。
     pub fn context_arc(&self, project_id: ProjectId) -> Result<Arc<PrototypeStore>, RuntimeError> {
-        let project = self.state.project(project_id)?;
-        let context_id = project.context_id.as_ref().or(self.active_context.as_ref());
-        match context_id {
-            Some(id) => self
-                .contexts
-                .get(id)
-                .cloned()
-                .ok_or_else(|| RuntimeError::ContextNotFound(id.clone())),
-            None => Err(RuntimeError::DataNotLoaded),
-        }
-    }
-
-    /// 解析项目使用的上下文 ID（固定优先，否则取激活上下文）。
-    fn context_id_for(&self, project_id: ProjectId) -> Result<String, RuntimeError> {
-        let project = self.state.project(project_id)?;
-        project
-            .context_id
-            .clone()
-            .or_else(|| self.active_context.clone())
-            .ok_or(RuntimeError::ContextNotFound(String::new()))
+        let (_, installed, _) = self.installed(self.state.project(project_id)?)?;
+        Ok(installed.store.clone())
     }
 
     /// 按上下文缓存的可达性依赖图：每个上下文构建一次并供 `milestone_order` /
@@ -381,8 +558,7 @@ impl Runtime {
             return Ok(graph.clone());
         }
         let store = self
-            .contexts
-            .get(context_id)
+            .context_store_by_id(context_id)
             .ok_or_else(|| RuntimeError::ContextNotFound(context_id.to_string()))?;
         let graph = Arc::new(metatorio_core::build_graph(store));
         self.graph_cache
@@ -390,15 +566,6 @@ impl Runtime {
             .unwrap()
             .insert(context_id.to_string(), graph.clone());
         Ok(graph)
-    }
-
-    /// 获取项目所属上下文的缓存依赖图（便捷封装）。
-    fn graph_for_project(
-        &self,
-        project_id: ProjectId,
-    ) -> Result<Arc<metatorio_core::GraphData>, RuntimeError> {
-        let context_id = self.context_id_for(project_id)?;
-        self.graph_for_context(&context_id)
     }
 
     /// 计算并缓存项目的可达性结果（选择器过滤 / 自动规划过滤共用）。
@@ -411,18 +578,9 @@ impl Runtime {
         &self,
         project_id: ProjectId,
     ) -> Result<Accessibility, RuntimeError> {
-        if let Some(cached) = self.accessibilities.lock().unwrap().get(&project_id) {
-            return Ok(cached.clone());
-        }
-        // 先取图（owned Arc，不借用 self），再取 store/settings，避免借用冲突。
-        let graph = self.graph_for_project(project_id)?;
-        let store = self.context_store(project_id)?;
-        let options = project_accessibility_options(self.state.project(project_id)?);
-        let result = metatorio_core::compute_accessibility_with_graph(store, &options, &graph);
-        self.accessibilities
-            .lock()
-            .unwrap()
-            .insert(project_id, result.clone());
+        let snapshot = self.project_settings_snapshot(project_id)?;
+        let result = snapshot.resolve_accessibility();
+        self.cache_accessibility_if_current(&snapshot, result.clone());
         Ok(result)
     }
 
@@ -435,7 +593,7 @@ impl Runtime {
     ) -> Result<ProductivityView, RuntimeError> {
         let snapshot = self.project_snapshot(project_id)?;
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility(project_id, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         Ok(productivity_view(&snapshot, &accessibility))
     }
 
@@ -468,6 +626,14 @@ impl Runtime {
         &mut self,
         project_id: ProjectId,
     ) -> Result<DispatchResult, RuntimeError> {
+        let milestones = self.default_milestones(project_id)?;
+        self.state.replace_milestones(project_id, milestones)
+    }
+
+    fn default_milestones(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<crate::Milestone>, RuntimeError> {
         let store = self.context_store(project_id)?;
         let mut science_packs: Vec<String> = Vec::new();
         for record in store.group(PrototypeGroup::Entity) {
@@ -496,7 +662,7 @@ impl Runtime {
                 unlocked: true,
             })
             .collect();
-        self.state.replace_milestones(project_id, milestones)
+        Ok(milestones)
     }
 
     /// 用「每个插件类别中 tier 最高的插件」整体替换项目的枚举插件列表。
@@ -514,86 +680,11 @@ impl Runtime {
         project_id: ProjectId,
         quality: String,
     ) -> Result<DispatchResult, RuntimeError> {
-        let store = self.context_store(project_id)?;
+        let store = self.context_arc(project_id)?;
         let accessibility = self.project_accessibility(project_id)?;
-        let modules = crate::auto_plan::best_modules(store, &accessibility, &quality);
-        self.state.replace_enumerated_modules(project_id, modules)
-    }
-
-    /// 从文件加载一个项目并导入当前文档（追加，不替换现有项目；
-    /// 项目 id 冲突时自动重分配）。
-    ///
-    /// 兼容旧版 metatorio-egui 工程文件：检测到旧格式（有 `proj`+`factories`，
-    /// 无 `schema_version`）时按**当前游戏上下文**的品质顺序把 level → 品质名
-    /// 迁移为新版 `AppDocument`（一次性转换，非强类型变换）。
-    ///
-    /// 读盘 + JSON 解析在锁内；需要移出锁的调用方请用
-    /// [`parse_document_file`] + [`Runtime::import_document_value`]。
-    pub fn load_document_file(&mut self, path: impl AsRef<Path>) -> Result<(), RuntimeError> {
-        let value = parse_document_file(path.as_ref())?;
-        self.import_document_value(value)
-    }
-
-    /// 导入一个已解析的工程 JSON（迁移 + 追加到当前文档）。锁内调用。
-    pub fn import_document_value(&mut self, value: serde_json::Value) -> Result<(), RuntimeError> {
-        let mut document: AppDocument = if crate::migrate::is_old_project_format(&value) {
-            // 当前激活上下文 → 品质顺序 + 绑定 id + 里程碑节点分类。
-            let context_id = self.active_context.clone();
-            let store = context_id
-                .as_deref()
-                .and_then(|id| self.contexts.get(id))
-                .map(Arc::as_ref);
-            let quality_order = store
-                .map(|s| s.quality_order().to_vec())
-                .unwrap_or_default();
-            let migrated = crate::migrate::migrate_old_project(
-                &value,
-                context_id.as_deref(),
-                &quality_order,
-                store,
-            )
-            .map_err(RuntimeError::DataLoad)?;
-            serde_json::from_value(migrated)
-                .map_err(|error| RuntimeError::DataLoad(error.to_string()))?
-        } else {
-            serde_json::from_value(value)
-                .map_err(|error| RuntimeError::DataLoad(error.to_string()))?
-        };
-        document.migrate_legacy_major_quality();
-        self.state.import_projects(&document);
-        Ok(())
-    }
-
-    /// 保存**当前选中的单个项目**到文件（项目级操作，不保存整个工程合集）。
-    ///
-    /// 文件格式仍是 `AppDocument`（只含这一个项目），与导入/打开兼容。
-    ///
-    /// 序列化 + 写盘都发生在锁内；需要把 IO 移出锁的调用方请用
-    /// [`Runtime::document_for_save`] + [`write_document_file`] +
-    /// [`Runtime::mark_saved`] 三步。
-    pub fn save_document_file(
-        &mut self,
-        project: ProjectId,
-        path: impl AsRef<Path>,
-    ) -> Result<(), RuntimeError> {
-        let document = self.document_for_save(project)?;
-        write_document_file(&document, path.as_ref())?;
-        self.mark_saved(project);
-        Ok(())
-    }
-
-    /// 取出「单项目保存」用的文档快照（锁内，只是克隆文档）。
-    pub fn document_for_save(&self, project: ProjectId) -> Result<AppDocument, RuntimeError> {
-        let project_doc = self.state.project(project)?.clone();
-        Ok(AppDocument {
-            schema_version: DOCUMENT_SCHEMA_VERSION,
-            projects: vec![project_doc],
-        })
-    }
-
-    /// 清除「未保存」标记（写盘成功后调用）。
-    pub fn mark_saved(&mut self, project: ProjectId) {
-        self.state.dirty_projects.remove(&project);
+        let modules = crate::auto_plan::best_modules(&store, &accessibility, &quality);
+        self.state
+            .replace_enumerated_modules_checked(project_id, modules, Some(&store))
     }
 
     /// 取一次求解快照（锁内微秒级）。
@@ -603,48 +694,19 @@ impl Runtime {
     /// 线程上跑 [`solve_snapshot`]——这是把长求解移出锁的关键。
     ///
     /// 冷缓存时快照里 `accessibility` 为 `None`，由 [`ProjectSnapshot::resolve_accessibility`](crate::solve::ProjectSnapshot::resolve_accessibility)
-    /// 在锁外现算（py 上下文约 2.5s），算完可用 [`Runtime::cache_accessibility`] 回填。
+    /// 在锁外现算（py 上下文约 2.5s），算完可用 [`Runtime::cache_accessibility_if_current`]。
     pub fn solve_snapshot_inputs(
         &self,
         project_id: ProjectId,
         factory_id: FactoryId,
     ) -> Result<SolveSnapshot, RuntimeError> {
         let factory_doc = self.state.factory(project_id, factory_id)?.clone();
+        let scope = crate::analysis::AnalysisScope::Factory(factory_id);
         Ok(SolveSnapshot {
-            inputs: self.project_snapshot(project_id)?,
+            inputs: self.calculation_snapshot(project_id, scope)?,
             factory: factory_id,
             factory_doc,
         })
-    }
-
-    /// 回填可达性缓存（锁内微秒级）。求解在锁外算出的可达性经此写回，
-    /// 供后续交互复用。
-    pub fn cache_accessibility(&self, project_id: ProjectId, accessibility: Accessibility) {
-        self.accessibilities
-            .lock()
-            .unwrap()
-            .insert(project_id, accessibility);
-    }
-
-    /// 锁外算出的可达性回填缓存，**仅当**文档版本与失效代次都没变。
-    ///
-    /// 计算期间用户改了里程碑/换了上下文都会 bump 其中之一；此时写入会把
-    /// 过期可达性留在缓存里，直到下一次失效才被发现，因此必须拒绝。
-    /// 返回是否写入。
-    pub fn cache_accessibility_if_current(
-        &self,
-        project: ProjectId,
-        revision: u64,
-        accessibility_epoch: u64,
-        accessibility: Accessibility,
-    ) -> bool {
-        if self.state.revision != revision
-            || self.accessibility_epoch.load(Ordering::SeqCst) != accessibility_epoch
-        {
-            return false;
-        }
-        self.cache_accessibility(project, accessibility);
-        true
     }
 
     /// 求解一个宇宙工厂（项目级设置 + 地点环境 + 全部 located mechanics）。
@@ -655,6 +717,7 @@ impl Runtime {
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
         let snapshot = self.universe_snapshot_inputs(project, universe)?;
         let accessibility = snapshot.resolve_accessibility();
+        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         snapshot
             .solve_with(&accessibility)
             .map_err(RuntimeError::InvalidValue)
@@ -665,47 +728,154 @@ impl Runtime {
         project: ProjectId,
         universe: crate::UniverseId,
     ) -> Result<UniverseSnapshot, RuntimeError> {
+        let scope = crate::analysis::AnalysisScope::Universe(universe);
         Ok(UniverseSnapshot {
-            inputs: self.project_snapshot(project)?,
+            inputs: self.calculation_snapshot(project, scope)?,
             universe_doc: self.state.universe(project, universe)?.clone(),
         })
     }
     pub fn universe_document_matches(&self, snapshot: &UniverseSnapshot) -> bool {
-        self.project_inputs_match(snapshot)
+        self.project_inputs_match(
+            snapshot,
+            crate::analysis::AnalysisScope::Universe(snapshot.universe_doc.id),
+        ) && self
+            .state
+            .universe(snapshot.project, snapshot.universe_doc.id)
+            .is_ok_and(|u| u.same_plan_source(&snapshot.universe_doc))
+    }
+    fn project_inputs_match(
+        &self,
+        snapshot: &ProjectSnapshot,
+        scope: crate::analysis::AnalysisScope,
+    ) -> bool {
+        // Comparing the bytes alone misses a user changing a solver input
+        // and restoring it while this plan was running (ABA).
+        snapshot.revision <= self.state.revision
             && self
                 .state
-                .universe(snapshot.project, snapshot.universe_doc.id)
-                .is_ok_and(|u| u == &snapshot.universe_doc)
-    }
-    fn project_inputs_match(&self, snapshot: &ProjectSnapshot) -> bool {
-        self.accessibility_epoch.load(Ordering::SeqCst) == snapshot.accessibility_epoch
+                .generations()
+                .planning(snapshot.project, scope)
+                .is_some_and(|generation| generation <= snapshot.revision)
+            && self.context_generation(snapshot.project) == Some(snapshot.context_generation)
             && self
                 .context_arc(snapshot.project)
                 .is_ok_and(|s| Arc::ptr_eq(&s, &snapshot.store))
             && self.state.project(snapshot.project).is_ok_and(|p| {
-                p.settings == snapshot.project_doc.settings
-                    && p.planning == snapshot.project_doc.planning
+                p.resolved_inputs(Some(scope), &snapshot.store)
+                    .is_ok_and(|r| {
+                        r.settings == snapshot.project_doc.settings
+                            && r.planning == snapshot.project_doc.planning
+                    })
             })
     }
 
-    /// 项目级读取快照（不含工厂）：供可达性/产能/里程碑等**只读重计算**
-    /// 在锁外执行。
+    /// 完整项目快照，保留工厂与宇宙工厂，供规划、求解等锁外计算使用。
     pub fn project_snapshot(&self, project_id: ProjectId) -> Result<ProjectSnapshot, RuntimeError> {
         let project_doc = self.state.project(project_id)?.clone();
+        self.snapshot_with_project(project_doc)
+    }
+
+    /// The same selection as a solve, without building a graph or
+    /// requiring an online catalog to inspect the document.
+    pub fn effective_settings(
+        &self,
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+    ) -> Result<crate::ResolvedSettings, RuntimeError> {
+        let doc = self.state.project(project)?;
+        match self.context_store(project) {
+            Ok(store) => doc.resolved_inputs(Some(target), store),
+            Err(_) => doc.resolved_settings(target),
+        }
+    }
+
+    /// Report the quality actually used by expansion, including references
+    /// implicit in old projects. A missing catalog has no verifiable limit.
+    /// No accessibility graph, speculative edit or disk mutation is needed.
+    pub fn effective_quality_limit(
+        &self,
+        project: ProjectId,
+        target: Option<crate::analysis::AnalysisScope>,
+    ) -> Result<Option<String>, RuntimeError> {
+        let doc = self.state.project(project)?;
+        let Ok(store) = self.context_store(project) else {
+            return Ok(None);
+        };
+        let resolved = doc.resolved_inputs(target, store)?;
+        Ok(Self::resolved_quality_limit(&resolved, store).map(str::to_owned))
+    }
+
+    /// Use an already resolved view without a second scan of the project's rows.
+    /// The settings and the store must belong to the same game context.
+    pub fn resolved_quality_limit<'a>(
+        resolved: &crate::ResolvedSettings,
+        store: &'a PrototypeStore,
+    ) -> Option<&'a str> {
+        let order = store.quality_order();
+        let index = max_quality_index(order, &resolved.settings, None);
+        order.get(index).map(String::as_str)
+    }
+
+    /// Read project defaults. A factory or universe must use settings_snapshot
+    /// with its explicit target instead.
+    pub fn project_settings_snapshot(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<ProjectSnapshot, RuntimeError> {
+        self.settings_snapshot(project_id, None)
+    }
+
+    /// A scoped calculation takes only the effective settings and its own
+    /// production rows. Unrelated factories stay in the editor history.
+    pub fn settings_snapshot(
+        &self,
+        project: ProjectId,
+        target: Option<crate::analysis::AnalysisScope>,
+    ) -> Result<ProjectSnapshot, RuntimeError> {
+        let doc = self.state.project(project)?;
+        let selected = doc.resolved_inputs(target, self.context_store(project)?)?;
+        self.snapshot_with_project(doc.settings_only(selected))
+    }
+
+    fn calculation_snapshot(
+        &self,
+        project: ProjectId,
+        target: crate::analysis::AnalysisScope,
+    ) -> Result<ProjectSnapshot, RuntimeError> {
+        let mut snapshot = self.settings_snapshot(project, Some(target))?;
+        if self
+            .state
+            .project_is_published(self.state.project(project)?)
+        {
+            snapshot.solve_generation = self.state.generations().solve(project, target);
+        }
+        Ok(snapshot)
+    }
+
+    fn snapshot_with_project(
+        &self,
+        project_doc: ProjectDocument,
+    ) -> Result<ProjectSnapshot, RuntimeError> {
+        let project_id = project_doc.id;
+        let (context_id, installed, context_generation) = self.installed(&project_doc)?;
+        let accessibility_options = project_accessibility_options(&project_doc);
+        let accessibility = self
+            .accessibilities
+            .lock()
+            .unwrap()
+            .find(&installed.store, &accessibility_options);
         Ok(ProjectSnapshot {
+            solve_generation: None,
             edit_sessions: self.edit_sessions.clone(),
             project: project_id,
             revision: self.state.revision,
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
-            store: self.context_arc(project_id)?,
-            graph: self.graph_for_project(project_id)?,
-            accessibility_options: project_accessibility_options(&project_doc),
-            accessibility: self
-                .accessibilities
-                .lock()
-                .unwrap()
-                .get(&project_id)
-                .cloned(),
+            context_generation,
+            store: installed.store.clone(),
+            resolved_context_id: context_id.to_owned(),
+            graph: self.graph_for_context(context_id)?,
+            accessibility_options,
+            accessibility,
             project_doc,
         })
     }
@@ -721,12 +891,51 @@ impl Runtime {
     /// - 项目级设置与规划偏好没被改过（它们参与自动规划的枚举与求解）；
     /// - 上下文仓库实例与可达性失效代次没变（计划基于它们算出来）。
     pub fn document_matches(&self, snapshot: &SolveSnapshot) -> bool {
-        self.project_inputs_match(snapshot)
-            && self
-                .state
-                .factory(snapshot.project, snapshot.factory)
-                .map(|factory| factory == &snapshot.factory_doc)
-                .unwrap_or(false)
+        self.project_inputs_match(
+            snapshot,
+            crate::analysis::AnalysisScope::Factory(snapshot.factory),
+        ) && self
+            .state
+            .factory(snapshot.project, snapshot.factory)
+            .is_ok_and(|factory| factory.same_plan_source(&snapshot.factory_doc))
+    }
+
+    /// Publish a completed plan under the same lock as the lifetime check.
+    /// The context used to compute it also reconciles implicit quality limits.
+    pub fn publish_plan(
+        &mut self,
+        snapshot: &SolveSnapshot,
+        mechanics: Vec<metatorio_core::Mechanic>,
+    ) -> Result<crate::DispatchResult, RuntimeError> {
+        if !self.document_matches(snapshot) {
+            return Err(RuntimeError::InvalidOperation(
+                "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试",
+            ));
+        }
+        self.state.apply_auto_plan_with_store(
+            snapshot.project,
+            snapshot.factory,
+            mechanics,
+            Some(&snapshot.store),
+        )
+    }
+
+    pub fn publish_universe_plan(
+        &mut self,
+        snapshot: &UniverseSnapshot,
+        mechanics: Vec<metatorio_core::LocatedMechanic>,
+    ) -> Result<crate::DispatchResult, RuntimeError> {
+        if !self.universe_document_matches(snapshot) {
+            return Err(RuntimeError::InvalidOperation(
+                "该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试",
+            ));
+        }
+        self.state.apply_universe_auto_plan_with_store(
+            snapshot.project,
+            snapshot.universe_doc.id,
+            mechanics,
+            Some(&snapshot.store),
+        )
     }
 
     /// 同步求解单个工厂；外层宿主应从专用后台工作线程调用，而非命令主线程。
@@ -743,13 +952,13 @@ impl Runtime {
     ) -> Result<SolveResult, RuntimeError> {
         let snapshot = self.solve_snapshot_inputs(project_id, factory_id)?;
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility(project_id, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         solve_snapshot_with(&snapshot, &accessibility)
     }
     /// 自动规划（同步便捷入口）：计算候选 → 回写文档 → 重解。
     ///
     /// 计算部分（可能数十秒）见 [`plan_auto_plan`]；需要锁外执行时请自行
-    /// 「取快照 → 锁外 [`plan_auto_plan`] → 锁内 [`RuntimeState::apply_auto_plan`]」。
+    /// 「取快照 → 锁外 [`plan_auto_plan`] → 锁内 [`Runtime::publish_plan`]」。
     ///
     /// 规划**总是**按严格供给求解，回写时会把工厂的 `strict_source` 置为 true
     /// （见 [`RuntimeState::apply_auto_plan`]）。
@@ -760,10 +969,9 @@ impl Runtime {
     ) -> Result<SolveResult, RuntimeError> {
         let snapshot = self.solve_snapshot_inputs(project_id, factory_id)?;
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility(project_id, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         let (mechanics, auto_report) = plan_auto_plan(&snapshot, &accessibility)?;
-        self.state
-            .apply_auto_plan(project_id, factory_id, mechanics)?;
+        self.publish_plan(&snapshot, mechanics)?;
         let mut result = self.solve_factory(project_id, factory_id)?;
         attach_auto_plan_report(&mut result, auto_report);
         Ok(result)
@@ -777,10 +985,9 @@ impl Runtime {
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
         let snapshot = self.universe_snapshot_inputs(project_id, universe_id)?;
         let accessibility = snapshot.resolve_accessibility();
-        self.cache_accessibility(project_id, accessibility.clone());
+        self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         let (mechanics, report) = plan_universe_with_progress(&snapshot, &accessibility, |_| {})?;
-        self.state
-            .apply_universe_auto_plan(project_id, universe_id, mechanics)?;
+        self.publish_universe_plan(&snapshot, mechanics)?;
         let mut result = self.solve_universe(project_id, universe_id)?;
         attach_universe_plan_report(&mut result, report);
         Ok(result)
@@ -811,97 +1018,38 @@ impl Runtime {
                 factory,
                 action,
             } => {
-                self.cleanup_factory(*project, *factory, *action)?;
-                Ok(CommandEffect::Mutated)
+                let snapshot = self.analysis_snapshot(
+                    *project,
+                    crate::analysis::AnalysisScope::Factory(*factory),
+                )?;
+                let (_, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
+                if witnesses.is_none() {
+                    return Ok(CommandEffect::Mutated);
+                }
+                let mut solved = self.solve_factory(*project, *factory)?;
+                solved.report.temperature_witnesses = witnesses;
+                Ok(CommandEffect::Solve(solved))
             }
             RuntimeCommand::CleanupUniverse {
                 project,
                 universe,
                 action,
             } => {
-                let result = self.solve_universe(*project, *universe)?;
-                let crate::universe::UniverseSolveStatus::Solved { mechanics, .. } = result.status
-                else {
-                    return Err(RuntimeError::InvalidValue(
-                        "当前求解未成功，拒绝清理机制".into(),
-                    ));
-                };
-                let used = mechanics
-                    .into_iter()
-                    .map(|m| (m.mechanic, m.amount))
-                    .collect();
-                self.state
-                    .apply_universe_cleanup(*project, *universe, *action, &used)?;
-                Ok(CommandEffect::Mutated)
+                let snapshot = self.analysis_snapshot(
+                    *project,
+                    crate::analysis::AnalysisScope::Universe(*universe),
+                )?;
+                let (_, witnesses) = snapshot.prepare_cleanup(*action)?.apply(self)?;
+                if witnesses.is_none() {
+                    return Ok(CommandEffect::Mutated);
+                }
+                let mut solved = self.solve_universe(*project, *universe)?;
+                solved.report.temperature_witnesses = witnesses;
+                Ok(CommandEffect::UniverseSolve(solved))
             }
             _ => Ok(CommandEffect::Nothing),
         }
     }
-
-    /// 求解后清理：按最近一次求解结果删减/重排机制。
-    /// - RemoveUnused / RemoveUnsolvable：用量恰为零或未进入求解的机制移除；
-    /// - SortBySolutionRate：按用量从大到小重排机制。
-    ///
-    /// 求解部分（可能很慢）可先用 [`solve_factory`](Self::solve_factory) 或锁外
-    /// 路径算好，再调 [`RuntimeState::apply_cleanup`] 只做回写。
-    fn cleanup_factory(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-        action: CleanupAction,
-    ) -> Result<(), RuntimeError> {
-        let result = self.solve_factory(project, factory)?;
-        // 求解没成功时拒绝清理：此时没有"用没用"的信息，空表会把机制删光。
-        let Some(used) = mechanic_usage(&result) else {
-            return Err(RuntimeError::InvalidValue(
-                "当前求解未成功（NotSolved），拒绝清理机制".to_string(),
-            ));
-        };
-        self.state.apply_cleanup(project, factory, action, &used)?;
-        Ok(())
-    }
-}
-
-/// 读取并解析工程文件为 JSON（**不涉及 Runtime / 锁**，可锁外执行）。
-///
-/// 与 [`Runtime::import_document_value`] 配合，把「打开工程」的读盘/解析
-/// 移出 runtime 锁。
-pub fn parse_document_file(path: &Path) -> Result<serde_json::Value, RuntimeError> {
-    let raw = std::fs::read_to_string(path).map_err(|error| RuntimeError::Io(error.to_string()))?;
-    serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw))
-        .map_err(|error| RuntimeError::DataLoad(error.to_string()))
-}
-
-/// 把文档写入文件（**不涉及 Runtime / 锁**，可锁外执行）。
-///
-/// 先写同目录临时文件再改名，避免写一半崩溃留下截断的工程文件；
-/// Windows 上 `rename` 不能覆盖已存在文件，故失败时先删目标再重试。
-pub fn write_document_file(document: &AppDocument, path: &Path) -> Result<(), RuntimeError> {
-    let tmp = match path.file_name() {
-        Some(name) => path.with_file_name(format!("{}.tmp", name.to_string_lossy())),
-        None => path.with_extension("tmp"),
-    };
-    let io = |error: std::io::Error| RuntimeError::Io(error.to_string());
-    {
-        let file = File::create(&tmp).map_err(io)?;
-        serde_json::to_writer_pretty(&file, document)
-            .map_err(|error| RuntimeError::Io(error.to_string()))?;
-        // 落盘后再改名，保证 rename 后内容已持久。
-        file.sync_all().map_err(io)?;
-    }
-    if let Err(first) = std::fs::rename(&tmp, path) {
-        // Windows: 目标已存在时 rename 失败 → 删掉再试一次。
-        if std::fs::remove_file(path).is_ok() {
-            if let Err(second) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(io(second));
-            }
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(first));
-        }
-    }
-    Ok(())
 }
 
 /// 求解输入快照：把「求解所需的一切」从 `&mut Runtime` 里摘出来，使求解可以
@@ -939,9 +1087,12 @@ impl UniverseSnapshot {
             &self.universe_doc,
             accessibility,
             Some(&self.edit_sessions.universe),
+            None,
             |_| {},
         )?;
         result.revision = self.revision;
+        result.report.accessibility_epoch = self.accessibility_epoch;
+        result.report.context_generation = Some(self.context_generation);
         Ok(result)
     }
 }
@@ -969,6 +1120,10 @@ pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport)
 }
 
 fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoPlanReport) {
+    diagnostics.planning_notices = report.planning_notices;
+    diagnostics.module_search_limit = report.module_search_limit;
+    diagnostics.temperature_witnesses =
+        (report.temperature_witnesses > 0).then_some(report.temperature_witnesses);
     diagnostics.candidates_total = report.candidates_total;
     diagnostics.candidates_considered = report.candidates_considered;
     diagnostics.candidates_used = report.candidates_used;
@@ -980,10 +1135,19 @@ pub(crate) fn universe_candidates(
     universe_doc: &crate::UniverseDocument,
     accessibility: &Accessibility,
     recipes_only: bool,
-) -> Result<crate::UniverseDocument, RuntimeError> {
+) -> Result<
+    (
+        crate::UniverseDocument,
+        Option<crate::auto_plan::ModuleSearchLimit>,
+    ),
+    RuntimeError,
+> {
     use crate::document::{UniverseDocument, UniverseMechanicEntry};
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
     let universe_id = universe_doc.id;
+    if !recipes_only && project_doc.planning.preserve_existing_mechanics {
+        crate::validate::universe_profile(store, universe_doc, true, &[])?;
+    }
     // 枚举完整候选集：每个已解锁行星的本地机制、太空机制以及各星球各品质物品的双向货运，
     // 再组装为统一的宇宙 LP 一次联合求解。
     let mut locations: Vec<Location> = store
@@ -993,6 +1157,7 @@ pub(crate) fn universe_candidates(
         .collect();
     locations.push(Location::Space);
     let mut entries: Vec<UniverseMechanicEntry> = Vec::new();
+    let mut module_search_limit = None;
     let mut next_mechanic = 1u64;
     for location in &locations {
         check_solve_cancelled()?;
@@ -1023,13 +1188,20 @@ pub(crate) fn universe_candidates(
             surface: surface.map(str::to_string),
             accessibility: Some(accessibility.clone()),
         };
-        let candidates = crate::auto_plan::enumerate_all(store, &context, &options);
-        let (candidates, _) =
-            crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
-        for mechanic in candidates {
-            if recipes_only && !matches!(mechanic, Mechanic::Recipe(_)) {
-                continue;
-            }
+        let candidates = crate::auto_plan::enumerate_with_inputs(
+            store,
+            &context,
+            &options,
+            Some(accessibility),
+            recipes_only,
+            crate::auto_plan::fluids::LocalInputs::universe(
+                universe_doc,
+                location,
+                project_doc.planning.preserve_existing_mechanics,
+            ),
+        );
+        module_search_limit = module_search_limit.or(candidates.module_search_limit);
+        for mechanic in candidates.mechanics {
             let id = MechanicId(next_mechanic);
             next_mechanic += 1;
             let located = LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
@@ -1073,20 +1245,14 @@ pub(crate) fn universe_candidates(
         }
     }
     if !recipes_only && project_doc.planning.preserve_existing_mechanics {
-        let mut known: std::collections::HashSet<String> = entries
-            .iter()
-            .map(|e| serde_json::to_string(&e.mechanic).unwrap())
-            .collect();
-        for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
-            if known.insert(serde_json::to_string(&entry.mechanic).unwrap()) {
-                let id = MechanicId(next_mechanic);
-                next_mechanic += 1;
-                entries.push(UniverseMechanicEntry {
-                    id,
-                    enabled: true,
-                    mechanic: entry.mechanic.clone(),
-                });
-            }
+        for mechanic in crate::auto_plan::existing::additional_located(universe_doc, &entries) {
+            let id = MechanicId(next_mechanic);
+            next_mechanic += 1;
+            entries.push(UniverseMechanicEntry {
+                id,
+                enabled: true,
+                mechanic: mechanic.clone(),
+            });
         }
     }
     if !recipes_only && entries.is_empty() {
@@ -1098,6 +1264,7 @@ pub(crate) fn universe_candidates(
     let temp = UniverseDocument {
         id: universe_id,
         name: universe_doc.name.clone(),
+        overrides: universe_doc.overrides.clone(),
         external_inputs: universe_doc.external_inputs.clone(),
         mechanics: entries,
         targets: universe_doc.targets.clone(),
@@ -1106,10 +1273,73 @@ pub(crate) fn universe_candidates(
         strict_sink: universe_doc.strict_sink,
         budgets: universe_doc.budgets.clone(),
     };
-    Ok(temp)
+    Ok((temp, module_search_limit))
+}
+
+fn with_planning_notices<T>(
+    mut result: Result<(T, AutoPlanReport), RuntimeError>,
+    store: &PrototypeStore,
+    project: &ProjectDocument,
+    notices: impl FnOnce(Option<&T>) -> Vec<String>,
+) -> Result<(T, AutoPlanReport), RuntimeError> {
+    check_solve_cancelled()?;
+    let notices = |selected| {
+        let mut messages = notices(selected);
+        for (index, plan) in project.planning.enumerate_beacons.iter().enumerate() {
+            if let Err(error) = crate::auto_plan::check_beacon_plan(store, plan) {
+                messages.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
+            }
+        }
+        messages
+    };
+    match &mut result {
+        Ok((selected, report)) => report.planning_notices = notices(Some(selected)),
+        Err(err) => {
+            let message = match err {
+                RuntimeError::Diagnostic(diagnostic) => &mut diagnostic.message,
+                RuntimeError::InvalidValue(message) => message,
+                _ => return result,
+            };
+            for notice in notices(None) {
+                message.push('\n');
+                message.push_str(&notice);
+            }
+        }
+    }
+    check_solve_cancelled()?;
+    result
 }
 
 pub fn plan_universe_with_progress(
+    snapshot: &UniverseSnapshot,
+    accessibility: &Accessibility,
+    progress: impl FnMut(AutoPlanProgress),
+) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
+    with_planning_notices(
+        plan_universe(snapshot, accessibility, progress),
+        &snapshot.store,
+        &snapshot.project_doc,
+        |selected| {
+            crate::auto_plan::fluids::planning_notices(
+                &snapshot.store,
+                accessibility,
+                snapshot.project_doc.planning.ignore_surface_conditions,
+                None,
+                snapshot
+                    .universe_doc
+                    .external_inputs
+                    .iter()
+                    .map(|e| (Some(&e.flow.location), &e.flow.flow)),
+                selected.into_iter().flatten().filter_map(|m| match m {
+                    metatorio_core::LocatedMechanic::Local(local) => Some(&local.mechanic),
+                    _ => None,
+                }),
+            )
+        },
+    )
+}
+
+fn plan_universe(
     snapshot: &UniverseSnapshot,
     accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
@@ -1123,6 +1353,14 @@ pub fn plan_universe_with_progress(
     let project_doc = &snapshot.project_doc;
     let store = &snapshot.store;
     let universe_doc = &snapshot.universe_doc;
+    crate::validate::indicators(store, universe_doc.budgets.iter().map(|b| &b.metric), true)?;
+    if project_doc.planning.preserve_existing_mechanics {
+        for entry in universe_doc.mechanics.iter().filter(|e| e.enabled) {
+            if let LocatedMechanic::Local(local) = &entry.mechanic {
+                crate::validate::configured_machine(store, entry.id, &local.mechanic)?;
+            }
+        }
+    }
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
         && universe_doc.budgets.is_empty()
@@ -1151,8 +1389,10 @@ pub fn plan_universe_with_progress(
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
                 }
-                let candidates_used = used.len();
+                let candidates_used = used.len() - stats.temperature_witnesses;
                 let report = AutoPlanReport {
+                    temperature_witnesses: stats.temperature_witnesses,
+                    module_search_limit: stats.module_search_limit,
                     candidates_total: stats.final_cols,
                     candidates_considered: stats.seed_candidates + stats.added_columns,
                     candidates_used,
@@ -1173,24 +1413,30 @@ pub fn plan_universe_with_progress(
             }
         }
     }
-    let temp = universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
+    let (temp, module_search_limit) =
+        universe_candidates(store, project_doc, universe_doc, accessibility, false)?;
     let candidates_total = temp.mechanics.len();
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
     check_solve_cancelled()?;
-    let planned = crate::universe::solve_universe_with_progress(
+    let mut witnesses = Vec::new();
+    let planned = crate::universe::solve_universe_inner(
         store,
         project_doc,
         &temp,
         accessibility,
+        None,
+        Some(&mut witnesses),
         |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size)),
     )
     .map_err(RuntimeError::InvalidValue)?;
     check_solve_cancelled()?;
-    let mechanics = match planned.status {
-        crate::universe::UniverseSolveStatus::Solved { mechanics, .. } => mechanics,
+    let (mechanics, cost) = match planned.status {
+        crate::universe::UniverseSolveStatus::Solved {
+            mechanics, cost, ..
+        } => (mechanics, cost),
         crate::universe::UniverseSolveStatus::NotSolved {
             description,
             no_provider,
@@ -1198,14 +1444,18 @@ pub fn plan_universe_with_progress(
         } => {
             let mut diagnostic = crate::Diagnostic::new(
                 "auto-plan-not-solved",
-                format!("宇宙自动规划未求解：{description}"),
+                crate::auto_plan::with_limit_note(
+                    format!("宇宙自动规划未求解：{description}"),
+                    &module_search_limit,
+                ),
             );
             diagnostic.located_no_provider = no_provider;
             diagnostic.located_no_consumer = no_consumer;
             return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
         }
     };
-    let used: Vec<LocatedMechanic> = mechanics
+    let has_negative_load = mechanics.iter().any(|m| m.amount < 0.);
+    let mut used: Vec<LocatedMechanic> = mechanics
         .into_iter()
         .filter(|m| m.amount != 0.0)
         .filter_map(|m| {
@@ -1216,10 +1466,27 @@ pub fn plan_universe_with_progress(
                 .map(|entry| entry.mechanic.clone())
         })
         .collect();
+    let candidates_used = used.len();
+    let temperature_witnesses = support::universe(
+        store,
+        project_doc,
+        universe_doc,
+        accessibility,
+        &mut used,
+        witnesses
+            .iter()
+            .map(|id| &temp.mechanics[id.0 as usize - 1].mechanic),
+        support::Expected {
+            cost,
+            verify_support: has_negative_load,
+        },
+    )?;
     let report = AutoPlanReport {
+        temperature_witnesses,
+        module_search_limit,
         candidates_total,
         candidates_considered: candidates_total,
-        candidates_used: used.len(),
+        candidates_used,
         variables_before: planned.report.variables_before,
         variables_after: planned.report.variables_after,
         solver: planned.report.solver,
@@ -1234,10 +1501,17 @@ pub fn plan_universe_with_progress(
 #[derive(Debug, Clone)]
 pub struct ProjectSnapshot {
     pub project: ProjectId,
+    /// Numerical model lifetime for one tracked factory or universe.
+    /// Absent for general projections and out-of-transaction edits.
+    pub solve_generation: Option<u64>,
     /// 快照依据的文档版本。
     pub revision: u64,
     /// 可达性失效代次，在锁外缓存回写前校验。
     pub accessibility_epoch: u64,
+    /// 本次读取实际使用的数据目录。跟随全局的项目仍将 context_id 保存为 None。
+    pub resolved_context_id: String,
+    /// 当前项目实际使用的游戏数据的代次。
+    pub context_generation: u64,
     pub store: Arc<PrototypeStore>,
     pub graph: Arc<metatorio_core::GraphData>,
     /// 当可达性缓存未命中时，基于项目配置派生的计算选项。
@@ -1387,8 +1661,11 @@ pub fn solve_snapshot_with(
         accessibility,
         Some(&snapshot.edit_sessions.factory),
         Some(&snapshot.edit_sessions.prepared),
+        None,
     )?;
     result.revision = snapshot.revision;
+    result.report.accessibility_epoch = snapshot.accessibility_epoch;
+    result.report.context_generation = Some(snapshot.context_generation);
     Ok(result)
 }
 
@@ -1468,26 +1745,39 @@ pub(crate) fn enumerate_factory_candidates(
     context: &metatorio_core::Context<'_>,
     accessibility: &Accessibility,
     options: &crate::auto_plan::EnumerateOptions,
+    recipes_only: bool,
     phase: impl Fn(&str, usize),
-) -> Result<Vec<Mechanic>, RuntimeError> {
+) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let store = &snapshot.store;
     let project_doc = &snapshot.project_doc;
     let factory_doc = &snapshot.factory_doc;
-    let candidates = crate::auto_plan::enumerate_all(store, context, options);
-    check_solve_cancelled()?;
-    phase("enumerated", candidates.len());
-    let (mut candidates, dropped) =
-        crate::auto_plan::filter_accessible_candidates(store, accessibility, candidates);
-    if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
-        include_existing_candidates(&mut candidates, factory_doc);
+    if project_doc.planning.preserve_existing_mechanics {
+        crate::validate::factory_profile(store, factory_doc, true, &[])?;
     }
-    phase("accessibility-filtered", candidates.len());
-    if candidates.is_empty() {
+    let mut candidates = crate::auto_plan::enumerate_with_inputs(
+        store,
+        context,
+        options,
+        Some(accessibility),
+        recipes_only,
+        crate::auto_plan::fluids::LocalInputs::factory(
+            factory_doc,
+            project_doc.planning.preserve_existing_mechanics,
+        ),
+    );
+    check_solve_cancelled()?;
+    phase("enumerated", candidates.mechanics.len());
+    if project_doc.planning.preserve_existing_mechanics && !factory_doc.mechanics.is_empty() {
+        include_existing_candidates(&mut candidates.mechanics, factory_doc);
+    }
+    phase("with-existing", candidates.mechanics.len());
+    if !recipes_only && candidates.mechanics.is_empty() {
+        let dropped = candidates.skipped_locked_recipes;
         return Err(RuntimeError::InvalidValue(if dropped == 0 {
             "没有可枚举的机制候选".to_string()
         } else {
             format!(
-                "所有 {} 个候选机制都不可达（目标依赖的科技未解锁？可用\"无视可达性\"开关或显式标记可达）",
+                "没有可用候选，{} 个配方未解锁（可用\"无视可达性\"开关或显式标记可达）",
                 dropped
             )
         }));
@@ -1498,6 +1788,12 @@ pub(crate) fn enumerate_factory_candidates(
 /// Materialise the very same full candidate set used by a frontier or price query.
 /// Useful when exporting a reproducible factory for inspection in the desktop app.
 pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, RuntimeError> {
+    Ok(factory_candidates_with_coverage(snapshot)?.mechanics)
+}
+
+pub fn factory_candidates_with_coverage(
+    snapshot: &SolveSnapshot,
+) -> Result<crate::auto_plan::CandidateSet, RuntimeError> {
     let access = snapshot.resolve_accessibility();
     let settings = &snapshot.factory_doc.settings;
     let mut game =
@@ -1510,10 +1806,36 @@ pub fn factory_candidates(snapshot: &SolveSnapshot) -> Result<Vec<Mechanic>, Run
     );
     let options = factory_options(&game, &snapshot.project_doc, &snapshot.factory_doc, &access);
     let context = metatorio_core::Context::new(&snapshot.store, &game);
-    enumerate_factory_candidates(snapshot, &context, &access, &options, |_, _| {})
+    enumerate_factory_candidates(snapshot, &context, &access, &options, false, |_, _| {})
 }
 
 pub fn plan_auto_plan_with_progress(
+    snapshot: &SolveSnapshot,
+    accessibility: &Accessibility,
+    progress: impl FnMut(AutoPlanProgress),
+) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
+    with_planning_notices(
+        plan_factory(snapshot, accessibility, progress),
+        &snapshot.store,
+        &snapshot.project_doc,
+        |selected| {
+            crate::auto_plan::fluids::planning_notices(
+                &snapshot.store,
+                accessibility,
+                snapshot.project_doc.planning.ignore_surface_conditions,
+                Some(&snapshot.factory_doc),
+                snapshot
+                    .factory_doc
+                    .external_inputs
+                    .iter()
+                    .map(|e| (None, &e.flow)),
+                selected.into_iter().flatten(),
+            )
+        },
+    )
+}
+
+fn plan_factory(
     snapshot: &SolveSnapshot,
     accessibility: &Accessibility,
     mut progress: impl FnMut(AutoPlanProgress),
@@ -1536,6 +1858,14 @@ pub fn plan_auto_plan_with_progress(
     let store = &snapshot.store;
     let project_doc = &snapshot.project_doc;
     let factory_doc = &snapshot.factory_doc;
+    crate::validate::indicators(store, factory_doc.budgets.iter().map(|b| &b.metric), false)?;
+    // In preserve mode every enabled row survives the commit, even if the
+    // optimizer never uses its column. Do not wait for replay to reject it.
+    if project_doc.planning.preserve_existing_mechanics {
+        for entry in factory_doc.mechanics.iter().filter(|e| e.enabled) {
+            crate::validate::configured_machine(store, entry.id, &entry.mechanic)?;
+        }
+    }
     let mut game = make_game_state_with_accessibility(store, project_doc, accessibility);
     // 与 solve_document 保持一致：自动规划也必须带上星球/地表环境（太阳能倍率、
     // 昼夜周期），否则展开出的电量相关流与真实求解不一致。
@@ -1548,68 +1878,47 @@ pub fn plan_auto_plan_with_progress(
     let context = metatorio_core::Context::new(store, &game);
     let options = factory_options(&game, project_doc, factory_doc, accessibility);
     phase("environment-ready", 0);
-    let target = factory_doc
-        .targets
-        .iter()
-        .fold(AIndexMap::default(), |mut target, item| {
-            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
-            target
-        });
-    let sources: Flow = factory_doc
-        .external_inputs
-        .iter()
-        .map(|input| (external_source_key(&input.flow), input.penalty))
-        .collect();
-    let mut all_sources = sources.clone();
-    if let Some(planet) = factory_doc.settings.planet.as_deref() {
-        let mut implicit = crate::planet::implicit_source_flows(
-            store,
-            planet,
-            factory_doc.settings.surface.as_deref(),
-        );
-        for key in all_sources.keys() {
-            implicit.shift_remove(key);
-        }
-        all_sources.extend(implicit);
-    }
+    let target = inputs::targets(&factory_doc.targets);
+    // Preserve the historical LP column order for auto-planning.
+    let (implicit, mut all_sources) = factory_source_parts(store, factory_doc)?;
+    all_sources.extend(implicit);
 
+    let problem_for = |mechanics: &[Mechanic]| {
+        let mut problem = build_autoplan_problem(
+            store,
+            &context,
+            factory_doc,
+            &project_doc.settings.orbital_transport_costs,
+            &target,
+            &all_sources,
+            mechanics,
+        );
+        problem.solver = project_doc.settings.solver;
+        problem
+    };
     #[cfg(feature = "highs")]
     if project_doc.settings.solver == metatorio_solver::LpSolver::Highs
-        && factory_doc.budgets.is_empty()
+        && crate::column_gen::supports_factory_budgets(&factory_doc.budgets)
         && std::env::var_os("METATORIO_FULL_ENUM_AUTOPLAN").is_none()
     {
-        let extra_existing: Vec<Mechanic> = if project_doc.planning.preserve_existing_mechanics {
-            factory_doc
-                .mechanics
-                .iter()
-                .filter(|entry| entry.enabled)
-                .map(|entry| entry.mechanic.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
         progress(AutoPlanProgress {
             stage: AutoPlanStage::Building,
             ..AutoPlanProgress::preparing()
         });
-        let cg_result = crate::column_gen::solve_autoplan_column_gen(
-            store,
-            &context,
-            &options,
-            &project_doc.settings.orbital_transport_costs,
-            accessibility,
-            |seed_mechanics| {
-                build_autoplan_problem(
-                    store,
-                    &context,
+        let cg_result = crate::column_gen::solve_factory_columns(
+            crate::column_gen::FactoryColumns {
+                store,
+                ctx: &context,
+                options: &options,
+                costs: &project_doc.settings.orbital_transport_costs,
+                accessibility,
+                inputs: crate::auto_plan::fluids::LocalInputs::factory(
                     factory_doc,
-                    &project_doc.settings.orbital_transport_costs,
-                    &target,
-                    &all_sources,
-                    seed_mechanics,
-                )
+                    project_doc.planning.preserve_existing_mechanics,
+                ),
+                budgets: &factory_doc.budgets,
             },
-            &extra_existing,
+            problem_for,
             |variables, constraints| {
                 progress(AutoPlanProgress::sized(
                     AutoPlanStage::Solving,
@@ -1625,11 +1934,14 @@ pub fn plan_auto_plan_with_progress(
                 if profile {
                     eprintln!("[CG] {stats:?}");
                 }
-                let candidates_used = used.len();
+                let candidates_used = used.len() - stats.temperature_witnesses;
                 phase("column-gen-complete", candidates_used);
                 return Ok((
                     used,
                     AutoPlanReport {
+                        planning_notices: Vec::new(),
+                        temperature_witnesses: stats.temperature_witnesses,
+                        module_search_limit: stats.module_search_limit,
                         cutoff: 1e-9,
                         candidates_total: stats.final_cols,
                         candidates_considered: stats.seed_candidates + stats.added_columns,
@@ -1639,6 +1951,12 @@ pub fn plan_auto_plan_with_progress(
                         solver: project_doc.settings.solver,
                     },
                 ));
+            }
+            Err((description, _)) if !factory_doc.budgets.is_empty() => {
+                check_solve_cancelled()?;
+                if profile {
+                    eprintln!("[CG] 完整预算模型复核：{description}");
+                }
             }
             Err((description, no_provider)) => {
                 let environment_note = if project_doc.planning.preserve_existing_mechanics
@@ -1658,24 +1976,19 @@ pub fn plan_auto_plan_with_progress(
         }
     }
 
-    let candidates =
-        enumerate_factory_candidates(snapshot, &context, accessibility, &options, phase)?;
+    let crate::auto_plan::CandidateSet {
+        mechanics: candidates,
+        module_search_limit,
+        ..
+    } = enumerate_factory_candidates(snapshot, &context, accessibility, &options, false, phase)?;
 
     // 展开全部候选为一个 LP。
     progress(AutoPlanProgress {
         stage: AutoPlanStage::Building,
         ..AutoPlanProgress::preparing()
     });
-    let mut problem = build_autoplan_problem(
-        store,
-        &context,
-        factory_doc,
-        &project_doc.settings.orbital_transport_costs,
-        &target,
-        &all_sources,
-        &candidates,
-    );
-    problem.solver = project_doc.settings.solver;
+    let problem = problem_for(&candidates);
+    let cooling = support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
     check_solve_cancelled()?;
     let on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
@@ -1691,7 +2004,10 @@ pub fn plan_auto_plan_with_progress(
     };
     phase("first-solve-returned", 0);
     check_solve_cancelled()?;
-    let SolverSolution::Solved { prim, report, .. } = solution else {
+    let SolverSolution::Solved {
+        prim, report, cost, ..
+    } = solution
+    else {
         // 透出求解器给出的 description——区分「真的不可行」与「数值/求解器
         // 失败」是诊断自动规划失败的前提。
         let SolverSolution::NotSolved {
@@ -1712,24 +2028,45 @@ pub fn plan_auto_plan_with_progress(
         };
         let mut diagnostic = crate::Diagnostic::new(
             "auto-plan-not-solved",
-            format!("自动规划未求解：{description}{environment_note}"),
+            crate::auto_plan::with_limit_note(
+                format!("自动规划未求解：{description}{environment_note}"),
+                &module_search_limit,
+            ),
         );
         diagnostic.no_provider = no_provider;
         diagnostic.no_consumer = no_consumer;
         return Err(RuntimeError::Diagnostic(Box::new(diagnostic)));
     };
-    // 保留被选中的候选（用量 > 阈值）。这里只有一档阈值。
+    let witnesses = cooling
+        .active(&prim)
+        .filter_map(|id| id.mechanic().map(|id| &candidates[id.0 as usize]))
+        .collect::<Vec<_>>();
+    let has_negative_load = prim.values().any(|&x| x < 0.);
     let filtered = crate::auto_plan::used_candidates(&candidates, prim);
-
-    // 不再做回写子集自检：LP 返回什么就写回什么，写回后再解失败会由下一次
-    // 普通重算原样暴露。这里只按既有的使用阈值过滤候选。
     let mut used = filtered.used;
-    used.sort_by_key(|mechanic| crate::document::MechanicKind::of(mechanic) as u8);
     let candidates_used = used.len();
+    let temperature_witnesses = support::factory(
+        &mut used,
+        factory_doc
+            .mechanics
+            .iter()
+            .filter(|e| project_doc.planning.preserve_existing_mechanics && e.enabled)
+            .map(|e| &e.mechanic),
+        witnesses.into_iter(),
+        &factory_doc.budgets,
+        support::Expected {
+            cost,
+            verify_support: has_negative_load,
+        },
+        problem_for,
+    )?;
     phase("complete", candidates_used);
     Ok((
         used,
         AutoPlanReport {
+            planning_notices: Vec::new(),
+            temperature_witnesses,
+            module_search_limit,
             cutoff: filtered.cutoff,
             candidates_total: candidates.len(),
             candidates_considered: filtered.considered,
@@ -1759,33 +2096,25 @@ pub(crate) fn include_existing_candidates(
     candidates: &mut Vec<Mechanic>,
     factory: &FactoryDocument,
 ) {
-    let disabled: std::collections::HashSet<_> = factory
-        .mechanics
-        .iter()
-        .filter(|entry| !entry.enabled)
-        .map(|entry| format!("{:?}", entry.mechanic))
-        .collect();
-    // 仅追踪手动配置，避免在数十万列枚举中为每个自动候选生成大段 Debug 字符串。
-    let mut missing: std::collections::HashSet<_> = factory
-        .mechanics
-        .iter()
-        .filter(|entry| entry.enabled)
-        .map(|entry| format!("{:?}", entry.mechanic))
-        .collect();
-    // 禁止自动枚举静默重新启用完全相同的停用条目。
-    candidates.retain(|mechanic| {
-        let key = format!("{mechanic:?}");
-        if disabled.contains(&key) {
-            return false;
+    use crate::auto_plan::existing::{Index, additions};
+    // Ordinary factories have historically excluded an exact disabled
+    // configuration. An explicitly enabled copy still participates.
+    if factory.mechanics.iter().any(|e| !e.enabled) {
+        let mut disabled = Index::new();
+        for entry in factory.mechanics.iter().filter(|e| !e.enabled) {
+            disabled.insert(&entry.mechanic);
         }
-        missing.remove(&key);
-        true
-    });
-    for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
-        if missing.remove(&format!("{:?}", entry.mechanic)) {
-            candidates.push(entry.mechanic.clone());
-        }
+        candidates.retain(|m| disabled.find(m).is_none());
     }
+    let extra = additions(
+        factory
+            .mechanics
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| &e.mechanic),
+        candidates.iter(),
+    );
+    candidates.extend(extra.into_iter().cloned());
 }
 
 /// 手动工厂求解允许地表条件例外，而自动枚举严格遵守条件；失败时向调用方说明差异而不误拒合法候选。
@@ -1907,24 +2236,22 @@ fn build_autoplan_problem(
     // 自动规划默认严格供给。
     problem.strict_source = true;
     problem.strict_sink = factory_doc.strict_sink;
-    problem
-        .target
-        .extend(factory_doc.target_expressions.iter().map(|expression| {
-            TargetSpec {
-                constant: expression.constant,
-                coefficients: expression
-                    .terms
-                    .iter()
-                    .map(|term| (term.flow.clone(), term.coefficient))
-                    .collect(),
-            }
-        }));
+    problem.target.extend(
+        factory_doc
+            .target_expressions
+            .iter()
+            .map(inputs::expression),
+    );
     problem
 }
 
 /// 自动规划**写回前**的候选过滤记录（随 SolveResult 的 report 返回）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutoPlanReport {
+    pub planning_notices: Vec<String>,
+    /// 另行保留的零负荷温度配置，不计作候选解非零变量。
+    pub temperature_witnesses: usize,
+    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     /// 候选过滤阈值。
     pub cutoff: f64,
     /// 进入 LP 的候选总数。
@@ -1960,20 +2287,26 @@ pub fn mechanic_usage(result: &SolveResult) -> Option<HashMap<MechanicId, f64>> 
     Some(used)
 }
 
-/// 消息作用域里的项目 id（Application 级消息没有项目）。
-fn message_project(message: &AppMessage) -> Option<ProjectId> {
-    match message {
-        AppMessage::Application(_) | AppMessage::History(_) => None,
-        AppMessage::Project { project, .. }
-        | AppMessage::Factory { project, .. }
-        | AppMessage::Universe { project, .. } => Some(*project),
-    }
-}
-
 /// 该消息是否可能改变项目的可达性（里程碑/无视可达性/绑定上下文/换仓库）。
 /// 若是则需失效 `accessibilities` 缓存；否则保留（可达性计算耗时，不每次重算）。
 fn message_affects_accessibility(message: &AppMessage) -> bool {
     match message {
+        AppMessage::Settings { action, .. } => {
+            use crate::{SettingAction, SettingKey};
+            let relevant = |k: &SettingKey| {
+                matches!(
+                    k,
+                    SettingKey::Milestones
+                        | SettingKey::AllAccessible
+                        | SettingKey::IgnoreSurfaceConditions
+                )
+            };
+            match action {
+                SettingAction::Localize { .. } => false,
+                SettingAction::Inherit { fields } => fields.iter().any(relevant),
+                SettingAction::Set(edit) => SettingKey::for_edit(edit).as_ref().is_ok_and(relevant),
+            }
+        }
         // 撤销/重做也会恢复里程碑、上下文和无视可达性设置。
         AppMessage::History(_) => true,
         AppMessage::Project { action, .. } => matches!(
@@ -2044,17 +2377,57 @@ impl FactoryTemplate {
     }
 }
 
+/// Natural sources are free even under strict supply. Explicit prices take
+/// precedence and use the same energy keys in solves, planning and audits.
+fn factory_source_parts(
+    prototype: &PrototypeStore,
+    factory: &FactoryDocument,
+) -> Result<(Flow, Flow), RuntimeError> {
+    let explicit = crate::supply::explicit_prices(&factory.external_inputs)?;
+    let mut implicit = Flow::default();
+    if let Some(planet) = factory.settings.planet.as_deref() {
+        implicit = crate::planet::implicit_source_flows(
+            prototype,
+            planet,
+            factory.settings.surface.as_deref(),
+        );
+        for key in explicit.keys() {
+            implicit.shift_remove(key);
+        }
+    }
+    Ok((implicit, explicit))
+}
+
+pub(crate) fn factory_source_prices(
+    prototype: &PrototypeStore,
+    factory: &FactoryDocument,
+) -> Result<Flow, RuntimeError> {
+    let (mut sources, explicit) = factory_source_parts(prototype, factory)?;
+    sources.extend(explicit);
+    Ok(sources)
+}
+
+type FactoryProblem = (
+    SolverData<DualVar, ExpandedVarId>,
+    HashMap<ExpandedVarId, f64>,
+);
+
 pub(crate) fn build_factory_problem(
     prototype: &PrototypeStore,
     project: &ProjectDocument,
     factory: &FactoryDocument,
     game: &GameState,
     target: Flow,
-) -> (
-    SolverData<DualVar, ExpandedVarId>,
-    HashMap<ExpandedVarId, f64>,
-) {
+) -> Result<FactoryProblem, RuntimeError> {
+    let all_sources = factory_source_prices(prototype, factory)?;
     let context = Context::new(prototype, game);
+    let mut mech_by_id = HashMap::with_capacity(factory.mechanics.len());
+    for entry in &factory.mechanics {
+        if entry.enabled {
+            crate::validate::configured_machine(prototype, entry.id, &entry.mechanic)?;
+            mech_by_id.insert(entry.id, &entry.mechanic);
+        }
+    }
     let expansion = metatorio_core::expand::expand(
         factory
             .mechanics
@@ -2066,44 +2439,18 @@ pub(crate) fn build_factory_problem(
 
     // 每台实例成本由展开阶段写入每个变量（ExpandedVariable.cost），
     // 太阳能会随表面倍率叠加蓄电器面积——作为 LP 目标系数。
-    let mech_by_id: HashMap<_, _> = factory
-        .mechanics
-        .iter()
-        .map(|entry| (entry.id, &entry.mechanic))
-        .collect();
     let mut flows = AIndexMap::default();
     let mut variable_costs = HashMap::new();
     for variable in expansion.variables {
         let flow_id = ExpandedVarId::Mechanic(variable.config);
-        let penalty = mech_by_id
-            .get(&variable.config)
-            .map_or(0.0, |m| {
-                recipe_item_flow_penalty(m, &variable.flow, &project.settings.orbital_transport_costs)
-            });
+        let penalty = mech_by_id.get(&variable.config).map_or(0.0, |m| {
+            recipe_item_flow_penalty(m, &variable.flow, &project.settings.orbital_transport_costs)
+        });
         let cost = variable.cost + penalty;
         variable_costs.insert(flow_id, cost);
         flows.insert(flow_id, (variable.flow, cost));
     }
 
-    let sources: Flow = factory
-        .external_inputs
-        .iter()
-        .map(|input| (external_source_key(&input.flow), input.penalty))
-        .collect();
-    // 星球自带资源免费可用（严格供给下也不例外），除非外部输入显式覆盖。
-    let mut implicit_sources = Flow::default();
-    if let Some(planet) = factory.settings.planet.as_deref() {
-        implicit_sources = crate::planet::implicit_source_flows(
-            prototype,
-            planet,
-            factory.settings.surface.as_deref(),
-        );
-        for key in sources.keys() {
-            implicit_sources.shift_remove(key);
-        }
-    }
-    let mut all_sources = implicit_sources;
-    all_sources.extend(sources.clone());
     // 零成本转换流（子类型关系，复刻原版 planner.rs:264-316 并扩展）：
     // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。
     let conversion_target = conversion_targets(
@@ -2123,18 +2470,9 @@ pub(crate) fn build_factory_problem(
     problem.solver = project.settings.solver;
     problem
         .target
-        .extend(factory.target_expressions.iter().map(|expression| {
-            TargetSpec {
-                constant: expression.constant,
-                coefficients: expression
-                    .terms
-                    .iter()
-                    .map(|term| (term.flow.clone(), term.coefficient))
-                    .collect(),
-            }
-        }));
+        .extend(factory.target_expressions.iter().map(inputs::expression));
 
-    (problem, variable_costs)
+    Ok((problem, variable_costs))
 }
 
 fn solve_document(
@@ -2142,12 +2480,37 @@ fn solve_document(
     accessibility: &metatorio_core::Accessibility,
     session: Option<&metatorio_solver::EditSession>,
     templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
+    witnesses: Option<&mut Vec<MechanicId>>,
 ) -> Result<SolveResult, RuntimeError> {
     check_solve_cancelled()?;
     let prototype = &snapshot.store;
     let project = &snapshot.project_doc;
     let factory = &snapshot.factory_doc;
-    let (project_id, factory_id) = (snapshot.project, snapshot.factory);
+    // Planning checks the eligible prototypes as a set, including candidates
+    // that could not be enumerated. A failed replay only checks active rows.
+    let replay = witnesses.is_none();
+    let finish = |solution, costs: &HashMap<_, _>| {
+        let mut result = factory_result(
+            solution,
+            costs,
+            snapshot.project,
+            snapshot.factory,
+            project.settings.solver,
+        );
+        if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
+            crate::auto_plan::fluids::explain_inlets(
+                description,
+                prototype,
+                factory
+                    .mechanics
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .map(|e| &e.mechanic),
+            );
+        }
+        result
+    };
+    crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
     let mut game = make_game_state_with_accessibility(prototype, project, accessibility);
     apply_environment_to_game_state(
         prototype,
@@ -2155,14 +2518,8 @@ fn solve_document(
         factory.settings.planet.as_deref(),
         factory.settings.surface.as_deref(),
     );
-    let target = factory
-        .targets
-        .iter()
-        .fold(AIndexMap::default(), |mut target, item| {
-            *target.entry(item.flow.clone()).or_insert(0.0) += item.amount;
-            target
-        });
-    if let (Some(session), Some(slot)) = (session, templates)
+    let target = inputs::targets(&factory.targets);
+    if let (Some(session), Some(slot), None) = (session, templates, &witnesses)
         && let Some(cached) = slot.lock().ok().and_then(|guard| guard.clone())
         && cached.matches(prototype, &game, factory, &project.settings)
     {
@@ -2173,29 +2530,34 @@ fn solve_document(
             .collect();
         if let Some(solution) = cached.lp.resolve(&amounts, session) {
             check_solve_cancelled()?;
-            return Ok(factory_result(
-                solution,
-                &cached.variable_costs,
-                project_id,
-                factory_id,
-            ));
+            return Ok(finish(solution, &cached.variable_costs));
         }
         check_solve_cancelled()?;
     }
     let (problem, variable_costs) =
-        build_factory_problem(prototype, project, factory, &game, target);
-    if !factory.budgets.is_empty() {
-        let (solution, budgets) =
-            crate::analysis::solve_factory_budgets(problem, factory, session)?;
-        let mut result = factory_result(solution, &variable_costs, project_id, factory_id);
-        result.report.budgets = budgets;
-        return Ok(result);
-    }
+        build_factory_problem(prototype, project, factory, &game, target)?;
+    let cooling = witnesses
+        .as_ref()
+        .map(|_| support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some()))
+        .transpose()?;
     check_solve_cancelled()?;
     let mut prepared = None;
-    let solution = problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared));
+    let (solution, budgets) = if factory.budgets.is_empty() {
+        (
+            problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared)),
+            vec![],
+        )
+    } else {
+        crate::analysis::solve_factory_budgets(problem, factory, session)?
+    };
     check_solve_cancelled()?;
-    let result = factory_result(solution, &variable_costs, project_id, factory_id);
+    if let (Some(cooling), Some(witnesses), SolverSolution::Solved { prim, .. }) =
+        (cooling, witnesses, &solution)
+    {
+        witnesses.extend(cooling.active(prim).filter_map(|id| id.mechanic()));
+    }
+    let mut result = finish(solution, &variable_costs);
+    result.report.budgets = budgets;
     if let (Some(slot), Some(lp)) = (templates, prepared) {
         let next = Arc::new(FactoryTemplate {
             store: Arc::downgrade(prototype),
@@ -2218,6 +2580,7 @@ fn factory_result(
     variable_costs: &HashMap<ExpandedVarId, f64>,
     project_id: ProjectId,
     factory_id: FactoryId,
+    solver: metatorio_solver::LpSolver,
 ) -> SolveResult {
     match solution {
         SolverSolution::Solved {
@@ -2271,22 +2634,16 @@ fn factory_result(
             revision: 0,
             project: project_id,
             factory: factory_id,
-            report: SolveDiagnostics::default(),
+            report: SolveDiagnostics {
+                solver,
+                ..SolveDiagnostics::default()
+            },
             status: SolveStatus::NotSolved {
                 no_provider,
                 no_consumer,
                 description,
             },
         },
-    }
-}
-
-/// A legacy Heat import pays once for heat of any grade. Keep that source
-/// above the chain, separate from Heat used for ordinary building heating.
-pub(crate) fn external_source_key(flow: &DualVar) -> DualVar {
-    match flow {
-        DualVar::Heat => DualVar::HeatSupply,
-        _ => flow.clone(),
     }
 }
 
@@ -2579,6 +2936,21 @@ pub fn make_game_state(prototype: &PrototypeStore, project: &ProjectDocument) ->
     make_game_state_with_accessibility(prototype, project, &accessibility)
 }
 
+fn max_quality_index(
+    order: &[String],
+    settings: &crate::ProjectSettings,
+    required: Option<&str>,
+) -> usize {
+    if settings.all_accessible {
+        order.len().saturating_sub(1)
+    } else {
+        required
+            .or(settings.quality_limit.as_deref())
+            .and_then(|quality| order.iter().position(|q| q == quality))
+            .unwrap_or(0)
+    }
+}
+
 /// 与 `make_game_state` 等价，但复用**外部已算好**的可达性结果，而不是在
 /// 调用处重新 `compute_accessibility`。py(Pyanodon) 上下文下该计算约 2.5s，
 /// 是"创建新工厂都卡"的主因——求解/自动规划/悬停展开都走这里，必须复用
@@ -2596,27 +2968,19 @@ pub fn make_game_state_with_accessibility(
     if !qualities.is_empty() {
         game.qualities = qualities.to_vec();
     }
-    game.max_quality = if project.settings.all_accessible {
-        game.qualities.len().saturating_sub(1)
+    let required = if project.settings.all_accessible {
+        None
     } else {
-        project
-            .settings
-            .quality_limit
-            .as_deref()
-            .and_then(|quality| {
-                game.qualities
-                    .iter()
-                    .position(|candidate| candidate == quality)
-            })
-            .unwrap_or(0)
+        project.required_quality_increase(prototype)
     };
+    game.max_quality = max_quality_index(&game.qualities, &project.settings, required);
     let productivity = productivity_for_game(prototype, project, accessibility);
     game.mining_productivity = productivity.mining_productivity;
     game.recipe_productivity = productivity.recipe_productivity;
     game
 }
 
-fn project_accessibility_options(project: &ProjectDocument) -> AccessibilityOptions {
+pub(crate) fn project_accessibility_options(project: &ProjectDocument) -> AccessibilityOptions {
     AccessibilityOptions {
         ignore_surface_conditions: project.planning.ignore_surface_conditions,
         ..accessibility_options(&project.settings)
@@ -2783,6 +3147,7 @@ mod tests {
                     &access,
                     (mode != 0).then_some(&snapshot.edit_sessions.factory),
                     (mode == 2).then_some(&snapshot.edit_sessions.prepared),
+                    None,
                 )
                 .unwrap();
                 if i > 0 {
@@ -2822,6 +3187,7 @@ mod tests {
             },
         };
         let report = crate::solve::AutoPlanReport {
+            planning_notices: vec!["notice".to_owned()],
             variables_before: 100,
             variables_after: 2,
             solver: metatorio_solver::LpSolver::Soplex,
@@ -2829,6 +3195,8 @@ mod tests {
             candidates_total: 100,
             candidates_considered: 90,
             candidates_used: 2,
+            module_search_limit: None,
+            temperature_witnesses: 1,
         };
         let mut universe = crate::universe::UniverseSolveResult {
             revision: 1,
@@ -2845,6 +3213,8 @@ mod tests {
         attach_auto_plan_report(&mut result, report);
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["report"]["variables_before"], 100);
+        assert_eq!(json["report"]["temperature_witnesses"], 1);
+        assert_eq!(json["report"]["planning_notices"][0], "notice");
         assert_eq!(result.report.variables_after, 2);
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Soplex);
         let expected = SolveDiagnostics {
@@ -4342,11 +4712,7 @@ mod tests {
             })
             .unwrap();
         let after = runtime.solve_factory(project, factory).unwrap();
-        assert_ne!(
-            after,
-            before,
-            "改目标量后求解结果应变化"
-        );
+        assert_ne!(after, before, "改目标量后求解结果应变化");
         assert_eq!(
             solve_snapshot(&snapshot).unwrap(),
             before,

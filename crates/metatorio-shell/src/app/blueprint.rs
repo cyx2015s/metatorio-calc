@@ -1,5 +1,5 @@
 //! GUI commands and wire types for the production blueprint editor.
-use super::{AppState, FactoryId, Host, ProjectId, factory_snapshot, with_runtime};
+use super::{AppState, FactoryId, Host, ProjectId, factory_snapshot};
 use metatorio_blueprint::schema::Direction;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
@@ -533,6 +533,7 @@ fn load_blueprint_logistics_context(
     String,
 > {
     let raw = std::fs::read(dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
+    metatorio_data::profile::check_binding(&snapshot.resolved_context_id, &raw)?;
     let dump: serde_json::Value =
         serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
     let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
@@ -553,15 +554,9 @@ async fn resolve_blueprint_snapshot_and_dump(
     factory: FactoryId,
 ) -> Result<(metatorio_runtime::SolveSnapshot, PathBuf), String> {
     let snapshot = factory_snapshot(state, project, factory).await?;
-    let ctx_id = with_runtime(state, |runtime| {
-        Ok(snapshot
-            .project_doc
-            .context_id
-            .clone()
-            .or_else(|| runtime.active_context().map(str::to_string))
-            .unwrap_or_default())
-    })?;
-    let dump_path = super::context_dump_path(state, &ctx_id)?;
+    // A project following the global context may already have switched
+    // again. Read its port geometry from the store captured for this solve.
+    let dump_path = super::context_dump_path(state, &snapshot.resolved_context_id)?;
     Ok((snapshot, dump_path))
 }
 
@@ -854,6 +849,7 @@ pub async fn generate_factory_blueprint(
             v.uncovered_beacons.len() + v.beacon_count_mismatches.len(),
         );
         let mut warnings = catalog_warnings;
+        warnings.extend(v.unverified.iter().cloned());
         for (item, rate) in &generated.plan.inferred_fuels {
             warnings.push(format!(
                 "工程中有未指定物品的燃料需求。蓝图按 {item} 每秒 {rate:.6} 个安排进料。要改用其他燃料，请在机器上指定后重新求解。"
@@ -868,7 +864,11 @@ pub async fn generate_factory_blueprint(
         if !generated.plan.transfer_inventories.is_empty()
             && let Some(note) = &generated.blueprint.description
         {
-            warnings.push(note.clone());
+            for line in note.lines() {
+                if !warnings.iter().any(|w| w == line) {
+                    warnings.push(line.to_owned());
+                }
+            }
         }
         let controls = |arms: bool| {
             generated.layout_report.metered_inputs.iter()

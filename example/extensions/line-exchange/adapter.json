@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "id": "line-exchange",
+  "label": "外接轧机",
+  "description": "从工厂取矿和电，向工厂交付铁板。轧机共用独立的应力网络。",
+  "script": "press.lua",
+  "example": { "label": "应力上限 12 SU", "file": "line.json" },
+  "parameters": [
+    { "kind": "number", "path": "/capacity", "label": "应力上限", "unit": "SU" },
+    { "kind": "number", "path": "/unit_cost", "label": "单台成本", "unit": "factory-cost" },
+    {
+      "kind": "choice", "path": "/mode", "label": "驱动",
+      "options": [
+        { "value": "exact", "label": "恒定 8 W" },
+        { "value": "average", "label": "半周期 16 W（按平均值近似）" }
+      ]
+    }
+  ]
+}

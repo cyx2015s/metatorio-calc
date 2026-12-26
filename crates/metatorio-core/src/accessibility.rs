@@ -118,7 +118,7 @@ impl Requirement {
 }
 
 /// 用户层可达性选项。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccessibilityOptions {
     /// **强制可达**的对象（里程碑 `unlocked = true`）：并入根种子传播，
     /// 且**最终结果保证可达**——自动解析（依赖传播）不能覆盖这个状态。
@@ -135,7 +135,9 @@ pub struct AccessibilityOptions {
 /// 可达性计算结果。
 #[derive(Debug, Clone, Default)]
 pub struct Accessibility {
-    accessible: AIndexSet<Accessible>,
+    // A solved reachability set is immutable. Share it with concurrent
+    // queries and snapshots instead of cloning all of its prototype names.
+    accessible: std::sync::Arc<AIndexSet<Accessible>>,
 }
 
 impl Accessibility {
@@ -579,7 +581,7 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
         let Some(boiler) = record.component::<BoilerComponent>() else {
             continue;
         };
-        if boiler.mode.unwrap_or(BoilerMode::HeatFluidInside) != BoilerMode::OutputToSeparatePipe {
+        if boiler.mode() != BoilerMode::OutputToSeparatePipe {
             continue;
         }
         let Some(output) = boiler.output_fluid_box.filter.as_deref() else {
@@ -1151,8 +1153,10 @@ pub fn compute_accessibility(
     options: &AccessibilityOptions,
 ) -> Accessibility {
     if options.all_accessible {
-        let accessible = collect_nodes(store).into_iter().collect();
-        return Accessibility { accessible };
+        let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
+        return Accessibility {
+            accessible: accessible.into(),
+        };
     }
     let graph = build_graph(store);
     compute_accessibility_with_graph(store, options, &graph)
@@ -1165,8 +1169,10 @@ pub fn compute_accessibility_with_graph(
     graph: &GraphData,
 ) -> Accessibility {
     if options.all_accessible {
-        let accessible = collect_nodes(store).into_iter().collect();
-        return Accessibility { accessible };
+        let accessible: AIndexSet<_> = collect_nodes(store).into_iter().collect();
+        return Accessibility {
+            accessible: accessible.into(),
+        };
     }
 
     let nodes = collect_nodes(store);
@@ -1194,6 +1200,13 @@ pub fn compute_accessibility_with_graph(
 
     // 强制可达（里程碑 unlocked=true）：并入根种子。
     for node in &options.forced_accessible {
+        // 旧存档里的里程碑不能恢复已经被该存档规则替换的生产方式。
+        // 只排除明确退役的配方，仍允许手动指定未收录的其它来源。
+        if let Accessible::Recipe(name) = node
+            && store.recipe_replacement(name).is_some()
+        {
+            continue;
+        }
         seed(node.clone());
     }
     // 恒真根：电/热
@@ -1251,7 +1264,9 @@ pub fn compute_accessibility_with_graph(
         }
     }
 
-    Accessibility { accessible }
+    Accessibility {
+        accessible: accessible.into(),
+    }
 }
 
 #[cfg(test)]

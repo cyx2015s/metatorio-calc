@@ -1,8 +1,13 @@
 //! Factory-scoped LP analysis. Queries own a snapshot and never change the document.
 //! Only an explicitly chosen vertex becomes a set of persisted budgets.
 
-mod metrics;
+pub mod exchange;
+mod linear;
+mod loads;
+pub(crate) mod metrics;
 mod pricing;
+pub use linear::{LinearIndicator, LinearTerm, Measure};
+pub use loads::{EquipmentDelta, SolvedLoads};
 pub use metrics::{Budget, Indicator, Resource};
 pub(crate) use metrics::{solve_candidate_budgets, solve_factory_budgets, solve_universe_budgets};
 pub use pricing::{
@@ -35,7 +40,7 @@ pub enum AnalysisScope {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AnalysisQuery {
     /// Prices reflect the current cost objective and all persisted budgets.
     RecipeLoss,
@@ -45,6 +50,8 @@ pub enum AnalysisQuery {
     Frontier {
         x: Indicator,
         y: Indicator,
+        #[serde(deserialize_with = "metrics::requested_budgets")]
+        #[cfg_attr(feature = "specta", specta(type = Vec<Budget>))]
         budgets: Vec<Budget>,
         budget: usize,
         tolerance: f64,
@@ -53,6 +60,7 @@ pub enum AnalysisQuery {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AnalysisRequest {
     pub project: ProjectId,
     pub scope: AnalysisScope,
@@ -61,10 +69,20 @@ pub struct AnalysisRequest {
     pub query: AnalysisQuery,
 }
 
+impl AnalysisRequest {
+    /// Decode a standalone request without silently rounding tiny nonzero
+    /// bounds to zero or dropping unrecognized constraints.
+    pub fn parse(json: &str) -> Result<Self, RuntimeError> {
+        crate::solve::strict_input(json)
+    }
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisReport {
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_search_limit: Option<crate::auto_plan::ModuleSearchLimit>,
     pub solver: metatorio_solver::LpSolver,
     pub strict_source: bool,
     pub strict_sink: bool,
@@ -103,6 +121,26 @@ pub struct PlanPoint {
     pub supplies: Vec<SupplyUsage>,
     pub limits: Vec<BudgetUsage>,
     pub binding: Vec<Resource>,
+    /// Optional read-only observations. Never consulted by apply or solve.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inspections: Vec<PlanInspection>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanInspection {
+    pub id: String,
+    pub title: String,
+    pub facts: Vec<InspectionFact>,
+    pub notes: Vec<String>,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectionFact {
+    pub label: String,
+    pub value: f64,
+    pub unit: String,
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -119,6 +157,7 @@ pub struct BudgetUsage {
 pub struct PlanUsage {
     pub id: MechanicId,
     pub column: PlanColumn,
+    /// A zero-load configuration can preserve a cooling temperature in a candidate plan.
     pub amount: f64,
 }
 
@@ -191,6 +230,25 @@ impl AnalysisSnapshot {
                 "试算候选时须沿用当前工厂的影子价格，请关闭候选重算".into(),
             ));
         }
+        // Frontier requests replace the saved budgets for this query. Check
+        // the actual definitions against this snapshot, including reloads.
+        let (store, saved, located) = match self {
+            Self::Factory(s) => (&s.store, &s.factory_doc.budgets, false),
+            Self::Universe(s) => (&s.store, &s.universe_doc.budgets, true),
+        };
+        if let AnalysisQuery::Frontier { x, y, budgets, .. } = query {
+            linear::validate_definitions(
+                [x, y].into_iter().chain(budgets.iter().map(|b| &b.metric)),
+            )?;
+            crate::validate::indicators(
+                store,
+                [x, y].into_iter().chain(budgets.iter().map(|b| &b.metric)),
+                located,
+            )?;
+        } else {
+            crate::validate::indicators(store, saved.iter().map(|b| &b.metric), located)?;
+        }
+        let mut module_search_limit = None;
         let result = match self {
             Self::Factory(snapshot) => {
                 let access = snapshot.resolve_accessibility();
@@ -213,9 +271,12 @@ impl AnalysisSnapshot {
                         &context,
                         &access,
                         &options,
+                        quote,
                         |_, _| {},
                     )?;
+                    module_search_limit = all.module_search_limit;
                     factory.mechanics = all
+                        .mechanics
                         .into_iter()
                         .filter(|mechanic| !quote || matches!(mechanic, Mechanic::Recipe(_)))
                         .enumerate()
@@ -228,10 +289,7 @@ impl AnalysisSnapshot {
                     factory.strict_source = true;
                 }
                 check_solve_cancelled()?;
-                let mut targets = metatorio_core::Flow::default();
-                for t in &factory.targets {
-                    *targets.entry(t.flow.clone()).or_default() += t.amount;
-                }
+                let targets = crate::solve::inputs::targets(&factory.targets);
                 let base = if candidates {
                     &factory
                 } else {
@@ -239,12 +297,13 @@ impl AnalysisSnapshot {
                 };
                 let build = |doc| {
                     crate::solve::build_factory_problem(store, project, doc, &game, targets.clone())
-                        .0
+                        .map(|(problem, _)| problem)
                 };
                 let mut report = analyze(
                     snapshot.revision,
-                    Model::new(build(base)).map_err(analysis_error)?,
+                    Model::new(build(base)?).map_err(analysis_error)?,
                     Columns::factory(base),
+                    candidates,
                     &base.budgets,
                     query,
                     &mut progress,
@@ -254,7 +313,7 @@ impl AnalysisSnapshot {
                     progress(2, 2);
                     pricing::quote_additional(
                         &mut report,
-                        &build(&factory),
+                        &build(&factory)?,
                         &Columns::factory(&factory),
                     )?;
                 }
@@ -263,13 +322,15 @@ impl AnalysisSnapshot {
             Self::Universe(snapshot) => {
                 let access = snapshot.resolve_accessibility();
                 let expanded = if candidates || quote {
-                    Some(crate::solve::universe_candidates(
+                    let (document, limit) = crate::solve::universe_candidates(
                         &snapshot.store,
                         &snapshot.project_doc,
                         &snapshot.universe_doc,
                         &access,
                         quote,
-                    )?)
+                    )?;
+                    module_search_limit = limit;
+                    Some(document)
                 } else {
                     None
                 };
@@ -279,12 +340,19 @@ impl AnalysisSnapshot {
                     &snapshot.universe_doc
                 };
                 check_solve_cancelled()?;
-                let build = |doc| {
-                    crate::universe::build_universe_problem(
+                let build = |doc: &crate::UniverseDocument| {
+                    let (axes, limits) = match query {
+                        AnalysisQuery::Frontier { x, y, budgets, .. } => (Some([x, y]), budgets),
+                        _ => (None, &doc.budgets),
+                    };
+                    crate::universe::build_universe_problem_with_metrics(
                         &snapshot.store,
                         &snapshot.project_doc,
                         doc,
                         &access,
+                        axes.into_iter()
+                            .flatten()
+                            .chain(limits.iter().map(|b| &b.metric)),
                     )
                     .map_err(RuntimeError::InvalidValue)
                 };
@@ -293,6 +361,7 @@ impl AnalysisSnapshot {
                     snapshot.revision,
                     Model::new(problem).map_err(analysis_error)?,
                     Columns::universe(doc, &ids),
+                    candidates,
                     &doc.budgets,
                     query,
                     &mut progress,
@@ -312,7 +381,10 @@ impl AnalysisSnapshot {
             }
         };
         check_solve_cancelled()?;
-        result
+        result.map(|mut report| {
+            report.module_search_limit = module_search_limit;
+            report
+        })
     }
 }
 
@@ -320,6 +392,7 @@ fn analyze<K: Key, R: ItemIdent>(
     revision: u64,
     mut model: Model<K, R>,
     columns: Columns<R>,
+    candidates: bool,
     current: &[Budget],
     query: &AnalysisQuery,
     mut progress: impl FnMut(usize, usize),
@@ -370,6 +443,13 @@ fn analyze<K: Key, R: ItemIdent>(
                     progress,
                 )
                 .map_err(analysis_error)?;
+            let cooling = candidates
+                .then(|| {
+                    crate::solve::support::TemperatureSupport::collect(model.data(), |id| {
+                        columns.0.contains_key(id)
+                    })
+                })
+                .transpose()?;
             let mut previous: Option<(f64, f64)> = None;
             let mut points = Vec::with_capacity(frontier.points.len());
             for p in frontier.points {
@@ -389,7 +469,7 @@ fn analyze<K: Key, R: ItemIdent>(
                     y: p.y,
                     cost: sol.cost,
                     exchange,
-                    mechanics: plan_usage(&model, &columns, sol),
+                    mechanics: plan_usage(&model, &columns, sol, cooling.as_ref()),
                     supplies: model
                         .supplies(sol)
                         .filter(|(_, v)| *v > 0.)
@@ -401,6 +481,7 @@ fn analyze<K: Key, R: ItemIdent>(
                         .collect(),
                     limits,
                     binding: model.binding(sol).map(Key::resource).collect(),
+                    inspections: Vec::new(),
                 });
             }
             AnalysisResult::Frontier(FrontierReport {
@@ -415,6 +496,7 @@ fn analyze<K: Key, R: ItemIdent>(
     let size = model.size();
     Ok(AnalysisReport {
         revision,
+        module_search_limit: None,
         solver: model.data().solver,
         strict_source: model.data().strict_source,
         strict_sink: model.data().strict_sink,
@@ -428,13 +510,20 @@ fn plan_usage<K: Key, R: ItemIdent>(
     model: &Model<K, R>,
     columns: &Columns<R>,
     sol: &LpSolution,
+    cooling: Option<&crate::solve::support::TemperatureSupport<K, R>>,
 ) -> Vec<PlanUsage> {
+    let cooling = cooling.filter(|c| !c.is_empty());
+    let mut covered = std::collections::HashSet::new();
+    let mut active_aux = std::collections::HashSet::new();
     let mut usage = metatorio_solver::AIndexMap::<MechanicId, PlanUsage>::default();
     for (r, amount) in model.activities(sol) {
         if amount <= 0. {
             continue;
         }
         if let Some(&(id, origin)) = columns.0.get(r) {
+            if cooling.is_some() {
+                covered.extend(model.data().flows[r].coefficients.keys());
+            }
             usage
                 .entry(id)
                 .or_insert_with(|| PlanUsage {
@@ -443,6 +532,24 @@ fn plan_usage<K: Key, R: ItemIdent>(
                     amount: 0.,
                 })
                 .amount += amount;
+        } else if cooling.is_some() {
+            active_aux.insert(r);
+        }
+    }
+    // Preserve the point's actual conversion support without solving a second
+    // LP per vertex or doing a new solve under the editor's transaction lock.
+    for (grade, witness) in cooling
+        .into_iter()
+        .flat_map(|c| c.needed(|id| active_aux.contains(id)))
+    {
+        if !covered.contains(grade) {
+            let (id, origin) = columns.0[witness];
+            covered.extend(model.data().flows[witness].coefficients.keys());
+            usage.entry(id).or_insert_with(|| PlanUsage {
+                id,
+                column: origin.owned(),
+                amount: 0.,
+            });
         }
     }
     usage.into_values().collect()
@@ -458,6 +565,20 @@ impl AnalysisSnapshot {
         query: &AnalysisQuery,
         report: &AnalysisReport,
         index: usize,
+    ) -> Result<DispatchResult, RuntimeError> {
+        self.apply_with_expected_budgets(runtime, candidates, query, report, index, None)
+    }
+
+    /// The editor can have started before this snapshot. Check that earlier
+    /// budget baseline in the same transaction as the plan and axis caps.
+    pub fn apply_with_expected_budgets(
+        &self,
+        runtime: &mut Runtime,
+        candidates: bool,
+        query: &AnalysisQuery,
+        report: &AnalysisReport,
+        index: usize,
+        expected: Option<Vec<Budget>>,
     ) -> Result<DispatchResult, RuntimeError> {
         if !self.current(runtime) {
             return Err(RuntimeError::InvalidOperation(
@@ -514,7 +635,11 @@ impl AnalysisSnapshot {
                 AppMessage::Factory {
                     project: f.project,
                     factory: f.factory,
-                    action: FactoryAction::SetBudgets { budgets, plan },
+                    action: FactoryAction::SetBudgets {
+                        budgets,
+                        expected,
+                        plan,
+                    },
                 }
             }
             Self::Universe(u) => {
@@ -531,7 +656,11 @@ impl AnalysisSnapshot {
                 AppMessage::Universe {
                     project: u.project,
                     universe: u.universe_doc.id,
-                    action: UniverseAction::SetBudgets { budgets, plan },
+                    action: UniverseAction::SetBudgets {
+                        budgets,
+                        expected,
+                        plan,
+                    },
                 }
             }
         };

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "example:normal-furnace-area",
+  "label": "普通熔炉占地",
+  "unit": "格",
+  "assumptions": [
+    "仅计普通品质的石炉、钢炉和电炉，采用原版尺寸。",
+    "按连续运行台数估算。实际建造需取整，另留物流、插件塔和间距。"
+  ],
+  "terms": [
+    {"location":null,"measure":{"machine":{"id":"stone-furnace","quality":"normal"}},"factor":4},
+    {"location":null,"measure":{"machine":{"id":"steel-furnace","quality":"normal"}},"factor":4},
+    {"location":null,"measure":{"machine":{"id":"electric-furnace","quality":"normal"}},"factor":9}
+  ]
+}

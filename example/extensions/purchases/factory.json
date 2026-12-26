@@ -1,0 +1,14 @@
+{
+  "project": 1,
+  "scope": { "factory": 2 },
+  "candidates": false,
+  "query": {
+    "frontier": {
+      "x": "cost",
+      "y": "external-cost",
+      "budgets": [],
+      "budget": 12,
+      "tolerance": 1e-6
+    }
+  }
+}

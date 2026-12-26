@@ -7,6 +7,11 @@
 //! 纯数据层：求解逻辑（AsFlow）与偏好配置（machine_preferences/enumerate_*）
 //! 均不在此层。
 
+use metatorio_data::store::PrototypeStore;
+use metatorio_data::types::BoilerMode;
+use metatorio_data::{
+    BoilerComponent, CraftingMachineComponent, MiningDrillComponent, ReactorComponent,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +95,30 @@ pub fn module_effect_at_quality(module: &ModuleComponent, quality: &QualityCompo
     }
 }
 
+/// The same quality adjustment is used by direct expansion and by the
+/// planner when it prepares a table of module effects for a machine.
+pub fn module_effect(ctx: &Context, module: &IdWithQuality) -> Option<Effect> {
+    let proto = module_prototype(ctx, &module.id)?.component::<ModuleComponent>()?;
+    let quality = ctx.game.quality_level(&module.quality);
+    Some(
+        quality_by_level(ctx, quality)
+            .map(|q| module_effect_at_quality(proto, q))
+            .unwrap_or(proto.effect),
+    )
+}
+
 impl ModuleConfig {
+    /// All explicit qualities, including the tower and zero-count modules
+    /// which can be enabled without selecting their prototype again.
+    pub fn quality_ids(&self) -> impl Iterator<Item = &IdWithQuality> {
+        self.modules
+            .iter()
+            .chain(self.beacons.iter().flat_map(|beacon| {
+                std::iter::once(&beacon.beacon)
+                    .chain(beacon.modules.iter().map(|(module, _)| module))
+            }))
+    }
+
     /// 插件与插件塔的效果汇总（迁移自 egui ModuleConfig::get_effect）。
     ///
     /// **不区分目标机器**：等价于 [`Self::get_effect_for`] 的 `receiver = None`。
@@ -111,23 +139,28 @@ impl ModuleConfig {
         receiver: Option<&metatorio_data::EffectReceiver>,
     ) -> Effect {
         let uses_modules = receiver.is_none_or(|receiver| receiver.uses_module_effects);
-        let uses_beacons = receiver.is_none_or(|receiver| receiver.uses_beacon_effects);
         let mut total_effect = Effect::default();
         if uses_modules {
             for module in &self.modules {
-                if let Some(record) = module_prototype(ctx, &module.id)
-                    && let Some(module_proto) = record.component::<ModuleComponent>()
-                {
-                    let quality = ctx.game.quality_level(&module.quality);
-                    let effect = quality_by_level(ctx, quality)
-                        .map(|q| module_effect_at_quality(module_proto, q))
-                        .unwrap_or(module_proto.effect);
+                if let Some(effect) = module_effect(ctx, module) {
                     total_effect = total_effect + effect;
                 }
             }
         }
-        if !uses_beacons {
-            return total_effect;
+        self.for_each_beacon_effect(ctx, receiver, |effect| total_effect = total_effect + effect);
+        total_effect
+    }
+
+    /// Report contributions in application order, after machine modules.
+    /// Re-associating sums can change the exact bits of a heat grade.
+    pub fn for_each_beacon_effect(
+        &self,
+        ctx: &Context,
+        receiver: Option<&metatorio_data::EffectReceiver>,
+        mut add: impl FnMut(Effect),
+    ) {
+        if self.beacons.is_empty() || receiver.is_some_and(|r| !r.uses_beacon_effects) {
+            return;
         }
         let mut beacon_count = 0usize;
         let mut beacon_count_by_type: crate::prim_var::AIndexMap<String, usize> =
@@ -151,14 +184,8 @@ impl ModuleConfig {
                 && let Some(bp) = record.component::<BeaconComponent>()
             {
                 let beacon_quality = ctx.game.quality_level(&bc.beacon.quality);
-                let effective_module_slots = if bp.quality_affects_module_slots {
-                    let bonus = quality_by_level(ctx, beacon_quality)
-                        .map(|q| q.beacon_module_slots_bonus())
-                        .unwrap_or(0);
-                    bp.module_slots as usize + bonus as usize
-                } else {
-                    bp.module_slots as usize
-                };
+                let effective_module_slots =
+                    crate::modules::ModuleHost::Beacon(bp).slots(ctx.prototype, &bc.beacon.quality);
                 let profile_multiplier = match bp.beacon_counter {
                     Some(BeaconCounter::SameType) => {
                         let count = beacon_count_by_type
@@ -176,22 +203,16 @@ impl ModuleConfig {
                             .map(|q| q.level as f64)
                             .unwrap_or(0.0);
                 for (module, count) in &bc.modules {
-                    if let Some(record) = module_prototype(ctx, &module.id)
-                        && let Some(module_proto) = record.component::<ModuleComponent>()
-                    {
-                        let module_quality = ctx.game.quality_level(&module.quality);
-                        let module_effect = quality_by_level(ctx, module_quality)
-                            .map(|q| module_effect_at_quality(module_proto, q))
-                            .unwrap_or(module_proto.effect);
-                        let count = (*count).min(effective_module_slots * beacon_count);
+                    if let Some(module_effect) = module_effect(ctx, module) {
+                        let count =
+                            (*count).min(effective_module_slots.saturating_mul(beacon_count));
                         let total_module_effect =
                             module_effect * count as f64 * base_efficiency * profile_multiplier;
-                        total_effect = total_effect + total_module_effect;
+                        add(total_module_effect);
                     }
                 }
             }
         }
-        total_effect
     }
 
     /// 插件塔耗电量（考虑共享比例均摊），单位 W（每秒）。
@@ -344,6 +365,172 @@ pub enum Mechanic {
     TileExtract(TileExtractMechanic),
     TileDispose(TileDisposeMechanic),
     VirtualScience(VirtualScienceMechanic),
+}
+
+/// References chosen on one document entry. The primary machine is the one
+/// counted by a continuous activity. Beacons and accumulators can contribute
+/// to cost and heating, but are not additional instances of that machine.
+/// No prototype lookup, allocation or second copy of the document is needed.
+#[derive(Clone, Copy, Default)]
+pub struct MechanicRefs<'a> {
+    pub machine: Option<&'a IdWithQuality>,
+    pub recipe: Option<&'a IdWithQuality>,
+    pub modules: Option<&'a ModuleConfig>,
+    pub fuel: Option<&'a Fuel>,
+    pub item: Option<&'a IdWithQuality>,
+    pub accumulator: Option<&'a IdWithQuality>,
+}
+
+impl<'a> MechanicRefs<'a> {
+    /// Include explicitly selected items even when a setting disables their
+    /// contribution to the current LP. A subsequent plan can enable them again.
+    pub fn quality_ids(self) -> impl Iterator<Item = &'a IdWithQuality> {
+        let fuel = match self.fuel {
+            Some(Fuel::Item { item }) => Some(item),
+            _ => None,
+        };
+        [self.machine, self.recipe, self.item, self.accumulator, fuel]
+            .into_iter()
+            .flatten()
+            .chain(self.modules.into_iter().flat_map(ModuleConfig::quality_ids))
+    }
+}
+
+impl Mechanic {
+    /// Keep this match exhaustive here. Outside core, matching the
+    /// non-exhaustive enum would silently omit new kinds of equipment.
+    pub fn references(&self) -> MechanicRefs<'_> {
+        let mut refs = MechanicRefs::default();
+        match self {
+            Self::Recipe(m) => {
+                refs.machine = Some(&m.machine);
+                refs.recipe = Some(&m.recipe);
+                refs.modules = Some(&m.module_config);
+                refs.fuel = m.fuel.as_ref();
+            }
+            Self::Mining(m) => {
+                refs.machine = Some(&m.machine);
+                refs.modules = Some(&m.module_config);
+                refs.fuel = m.fuel.as_ref();
+            }
+            Self::TileExtract(m) => refs.machine = Some(&m.machine),
+            Self::Generator(m) => refs.machine = Some(&m.generator),
+            Self::Boiler(m) => {
+                refs.machine = Some(&m.boiler);
+                refs.fuel = m.fuel.as_ref();
+            }
+            Self::Reactor(m) | Self::FusionReactor(m) => {
+                refs.machine = Some(&m.reactor);
+                refs.fuel = m.fuel.as_ref();
+            }
+            Self::FusionGenerator(m) => refs.machine = Some(&m.generator),
+            Self::Solar(m) => {
+                refs.machine = Some(&m.solar_panel);
+                refs.accumulator = Some(&m.accumulator);
+            }
+            Self::Plant(m) => refs.item = Some(&m.seed),
+            Self::Spoil(m) => refs.item = Some(&m.item),
+            Self::TileDispose(m) => refs.item = Some(&m.item),
+            Self::ItemFuel(m) => refs.item = Some(&m.item),
+            Self::VirtualScience(m) => refs.item = Some(&m.item),
+            Self::ItemLaunch(m) => refs.item = Some(&m.item),
+            Self::FluidHeat(_) | Self::FluidFuel(_) => {}
+        }
+        refs
+    }
+}
+
+/// Editable temperatures in °C. An absent slot and a present slot set to
+/// `None` are different: only the latter requests the mechanism's default.
+/// This borrows the document fields, including the temperature *inside*
+/// an explicit fluid fuel. No second mutable representation is maintained.
+#[derive(Default)]
+pub struct TemperatureFields<'a> {
+    pub input: Option<&'a mut Option<i32>>,
+    pub output: Option<&'a mut Option<i32>>,
+    pub fuel: Option<&'a mut Option<i32>>,
+    /// Heat networks use fractional temperatures and an exclusive lower bound.
+    pub heat: Option<(&'a mut Option<f64>, f64)>,
+}
+
+impl Mechanic {
+    /// Resolve the available slots directly on the target. Drafts without a
+    /// loaded machine prototype still support edits to their stored fields.
+    pub fn temperature_fields_mut(
+        &mut self,
+        store: Option<&PrototypeStore>,
+    ) -> TemperatureFields<'_> {
+        let mut fields = TemperatureFields::default();
+        let entity = |id: &str| store?.entity(id);
+        let (fuel, source) = match self {
+            Self::Boiler(m) => {
+                let boiler = entity(&m.boiler.id).and_then(|r| r.component::<BoilerComponent>());
+                let source = boiler.map(|b| &b.energy_source);
+                fields.input = Some(&mut m.temperature);
+                if boiler.is_none_or(|b| b.mode() == BoilerMode::HeatFluidInside) {
+                    fields.output = Some(&mut m.output_temperature);
+                }
+                fields.heat = match source {
+                    Some(EnergySource::Heat(h)) => {
+                        Some((&mut m.heat_temperature, h.min_working_temperature.max(15.)))
+                    }
+                    None => Some((&mut m.heat_temperature, 15.)),
+                    _ => None,
+                };
+                (&mut m.fuel, source)
+            }
+            Self::Generator(m) => {
+                fields.input = Some(&mut m.temperature);
+                return fields;
+            }
+            Self::FusionGenerator(m) => {
+                fields.input = Some(&mut m.temperature);
+                return fields;
+            }
+            Self::FluidHeat(m) => {
+                fields.input = Some(&mut m.temperature);
+                return fields;
+            }
+            Self::Recipe(m) => (
+                &mut m.fuel,
+                entity(&m.machine.id)
+                    .and_then(|r| r.component::<CraftingMachineComponent>())
+                    .map(|m| &m.energy_source),
+            ),
+            Self::Mining(m) => (
+                &mut m.fuel,
+                entity(&m.machine.id)
+                    .and_then(|r| r.component::<MiningDrillComponent>())
+                    .map(|m| &m.energy_source),
+            ),
+            Self::Reactor(m) => (
+                &mut m.fuel,
+                entity(&m.reactor.id)
+                    .and_then(|r| r.component::<ReactorComponent>())
+                    .map(|m| &m.energy_source),
+            ),
+            // Fusion reactors use a burner. Their plasma temperature is
+            // derived from neighbours and cannot be set as a fuel value.
+            _ => return fields,
+        };
+        if let Some(Fuel::Fluid { fluid, temperature }) = fuel {
+            let supported = match source {
+                None => true,
+                Some(EnergySource::Fluid(s)) => {
+                    !s.burns_fluid()
+                        && s.fluid_box
+                            .filter
+                            .as_deref()
+                            .is_none_or(|f| f.is_empty() || f == fluid.as_str())
+                }
+                _ => false,
+            };
+            if supported {
+                fields.fuel = Some(temperature);
+            }
+        }
+        fields
+    }
 }
 
 /// 将带品质的科研包兑换为同名、不带品质的科研价值。

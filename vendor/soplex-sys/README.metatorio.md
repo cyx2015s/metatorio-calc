@@ -18,8 +18,24 @@ Changes in `build.rs`:
   an older non-Boost build cannot survive a rebuild;
 - link zlib only on non-Windows targets: Linux/macOS SoPlex finds zlib and
   needs it for `zstr`, while the Windows build has no `z.lib`;
-- disable shared libraries and add `rerun-if-changed` for the C interface;
+- disable shared libraries and track changes to the C interface and MPS reader header;
 - enable Boost.Multiprecision from `vendor/boost` and disable GMP/MPFR/quadmath.
 
 With Boost.Multiprecision active, SoPlex's rational path uses `cpp_rational`.
 This is exact rational mode, not the floating-point solver.
+
+## Free-format MPS records
+
+The local change in `soplex/src/soplex/mpsinput.h` raises
+`MPSInput::MAX_LINE_LEN` from 256 to 512 bytes. The Rust adapter writes the
+exact dyadic value of each finite binary64 coefficient as an integer or a
+reduced fraction. The smallest positive subnormal needs the denominator
+2^1074, which has 324 decimal digits. Even with a sign, a 16-digit numerator
+and two 64-bit indices, a generated record fits in 400 bytes. The existing
+free-format reader already preserves long fields. This patch changes only
+the buffer capacity and leaves solver tolerances and arithmetic unchanged.
+
+`build.rs` passes the size in `METATORIO_MPS_LINE_BYTES` on the C++ command
+line as well. This invalidates older Ninja objects even when the MSVC
+dependency scanner missed the header. Every translation unit must agree
+on the layout of `MPSInput`.

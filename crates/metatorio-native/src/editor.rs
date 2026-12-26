@@ -1,0 +1,715 @@
+//! Immediate-mode document view. The editor only keeps selection, drafts
+//! and a presentation of the last solve. It cannot write to the runtime.
+use crate::{
+    project::{Rows, Scope, View},
+    solution::ResultView,
+};
+use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
+use metatorio_runtime::{analysis::AnalysisScope, *};
+use std::ops::Range;
+
+mod fields;
+mod list;
+pub(crate) mod preview;
+mod review;
+mod settings;
+use fields::Draft;
+use preview::{Preview, Request};
+
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0, 99, 100);
+const WARN: Color32 = Color32::from_rgb(162, 61, 32);
+
+pub enum Intent {
+    Send(AppMessage),
+    Apply {
+        message: AppMessage,
+        base: EditGuard,
+    },
+    Adjust {
+        message: AppMessage,
+        base: EditGuard,
+    },
+    Review(Scope),
+    OpenCopy,
+    SaveAs(ProjectId),
+    ShowProcesses,
+}
+
+enum Panel {
+    Settings(Box<settings::Panel>),
+    Review(Box<review::Panel>),
+}
+
+fn scope_title(state: &View, scope: Scope) -> Option<String> {
+    let kind = match scope.target {
+        AnalysisScope::Factory(id) => format!("工厂 #{}", id.0),
+        AnalysisScope::Universe(id) => format!("宇宙工厂 #{}", id.0),
+    };
+    Some(format!(
+        "{}   /   {}  ·  {kind}",
+        state.project(scope.project)?.name,
+        scope.rows(state)?.name()
+    ))
+}
+
+/// The selection belongs to a scope, not to the draft. A success receipt
+/// can release the draft in the very frame that publishes a reordered list.
+#[derive(Clone, Copy)]
+struct Selection {
+    id: MechanicId,
+    index: Option<usize>,
+    revision: u64,
+}
+
+impl Selection {
+    fn at(rows: Rows<'_>, index: usize, revision: u64) -> Self {
+        Self {
+            id: rows.row(index).id,
+            index: Some(index),
+            revision,
+        }
+    }
+
+    fn locate(&mut self, rows: Rows<'_>, revision: u64) -> Option<usize> {
+        // A moved row needs one lookup. A deleted row stays unselected until
+        // an explicit click or an undo, without rescanning on every redraw.
+        if self
+            .index
+            .is_some_and(|i| i < rows.len() && rows.row(i).id == self.id)
+        {
+            return self.index;
+        }
+        if self.index.is_some() || self.revision != revision {
+            self.index = (0..rows.len()).find(|&i| rows.row(i).id == self.id);
+            self.revision = revision;
+        }
+        self.index
+    }
+}
+
+#[derive(Default)]
+pub struct Editor {
+    scope: Option<Scope>,
+    draft: Option<Draft>,
+    panel: Option<Panel>,
+    pub(crate) submitting: bool,
+    errors: Vec<String>,
+    pub(crate) running: usize,
+    search: String,
+    matches: Vec<usize>,
+    matched_revision: Option<u64>,
+    results: Vec<ResultView>,
+    pub(crate) preview: Option<Preview>,
+    show_flows: bool,
+    pub(crate) visible: Range<usize>,
+    pub(crate) displayed: usize,
+    scroll_to: Option<usize>,
+    selection: Option<Selection>,
+}
+
+impl Editor {
+    pub fn select(&mut self, scope: Scope) {
+        if self.panel.is_some() && (self.has_draft() || self.submitting) {
+            return;
+        }
+        self.panel = None;
+        self.scope = Some(scope);
+        self.draft = None;
+        self.matched_revision = None;
+        self.selection = None;
+        self.search.clear();
+        self.scroll_to = Some(0);
+        self.show_flows = false;
+    }
+
+    pub fn current(&self) -> Option<Scope> {
+        self.scope
+    }
+
+    pub fn has_draft(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::dirty)
+            || matches!(&self.panel, Some(Panel::Settings(p)) if p.dirty())
+    }
+
+    pub(crate) fn preview_request(&self, state: &View) -> Option<Request> {
+        let d = self.draft.as_ref()?;
+        let index = self.selection?.index?;
+        if self.show_flows || !d.current(state, index) {
+            return None;
+        }
+        state.context_store(d.scope.project)?;
+        Some(Request {
+            version: state.version,
+            scope: d.scope,
+            index,
+            id: d.id,
+        })
+    }
+
+    pub(crate) fn report(&mut self, error: Diagnostic) {
+        let text = format!("[{}] {}", error.code, error.message);
+        if !self.errors.contains(&text) {
+            self.errors.push(text);
+        }
+    }
+
+    pub(crate) fn present(&mut self, result: ResultView, state: &View) {
+        if state.current_result(&result) {
+            self.results
+                .retain(|r| r.scope != result.scope && state.current_result(r));
+            self.results.push(result);
+        }
+    }
+
+    pub fn cost(&self) -> Option<f64> {
+        self.results
+            .iter()
+            .find(|r| Some(r.scope) == self.scope)?
+            .readings
+            .as_ref()
+            .ok()
+            .map(|r| r.cost)
+    }
+
+    pub(crate) fn follow(&mut self, focus: HistoryFocus, state: &View) {
+        let Some(project) = focus.project else { return };
+        let scope = focus
+            .universe
+            .map(|id| Scope::universe(project, id))
+            .or_else(|| focus.factory.map(|id| Scope::factory(project, id)))
+            .or_else(|| state.project(project).and_then(Scope::first));
+        if let Some(s) = scope
+            && Some(s) != self.scope
+            && s.rows(state).is_some()
+            && !self.has_draft()
+        {
+            self.select(s);
+        }
+    }
+
+    pub(crate) fn accepted(&mut self) {
+        self.draft = None;
+    }
+
+    pub(crate) fn adjusted(&mut self, state: &View, result: Result<(u64, bool), &Diagnostic>) {
+        match &mut self.panel {
+            Some(Panel::Settings(panel)) => panel.finish(state, result),
+            Some(Panel::Review(panel)) => match result {
+                Ok(_) => self.panel = None,
+                Err(e) => panel.receive(Err(format!("[{}] {}", e.code, e.message))),
+            },
+            None => {}
+        }
+    }
+
+    pub(crate) fn reviewed(&mut self, review: Result<MachineReview, String>) {
+        if let Some(Panel::Review(panel)) = &mut self.panel {
+            panel.receive(review);
+        }
+    }
+
+    pub fn search(&mut self, text: String) {
+        self.search = text;
+        self.matched_revision = None;
+        self.scroll_to = Some(0);
+    }
+
+    pub fn scroll_to(&mut self, index: usize) {
+        self.scroll_to = Some(index)
+    }
+
+    pub fn visible_range(&self) -> Range<usize> {
+        self.visible.clone()
+    }
+    pub fn match_count(&self) -> usize {
+        self.displayed
+    }
+
+    /// One frame, with no IPC, disk access, solver calls or mutable state lock.
+    pub fn show(&mut self, ctx: &Context, state: &View) -> Option<Intent> {
+        let intent = self.document(ctx, state);
+        let (action, close) = match &mut self.panel {
+            Some(Panel::Settings(panel)) => panel.show(ctx, state, self.submitting),
+            Some(Panel::Review(panel)) => panel.show(ctx, state, self.submitting),
+            None => return intent,
+        };
+        if close {
+            self.panel = None;
+        }
+        action.or(intent)
+    }
+
+    fn document(&mut self, ctx: &Context, state: &View) -> Option<Intent> {
+        self.results.retain(|r| state.current_result(r));
+        let mut intent = None;
+        let blocked = self.has_draft() || self.submitting || self.panel.is_some();
+        if self.scope.and_then(|s| s.rows(state)).is_none() && !blocked {
+            self.scope = None;
+            if let Some(s) = state.document.projects.iter().find_map(Scope::first) {
+                self.select(s)
+            }
+        }
+        egui::SidePanel::left("projects")
+            .resizable(false)
+            .exact_width(191.)
+            .show(ctx, |ui| {
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    ui.colored_label(ACCENT, RichText::new("Metatorio").size(23.).strong());
+                    ui.weak("原生预览");
+                });
+                ui.add_space(17.);
+                ui.add_enabled_ui(!blocked, |ui| {
+                    if ui
+                        .add_sized([ui.available_width(), 31.], Button::new("导入工程副本…"))
+                        .clicked()
+                    {
+                        intent = Some(Intent::OpenCopy)
+                    }
+                    if ui
+                        .add_sized([ui.available_width(), 31.], Button::new("扩展试算台"))
+                        .clicked()
+                    {
+                        intent = Some(Intent::ShowProcesses)
+                    }
+                });
+                ui.add_space(12.);
+                ui.separator();
+                ScrollArea::vertical()
+                    .id_salt("tree")
+                    .max_height((ui.available_height() - 82.).max(120.))
+                    .show(ui, |ui| {
+                        for project in &state.document.projects {
+                            ui.add_space(9.);
+                            ui.strong(format!("{}  ·  #{}", project.name, project.id.0));
+                            if Scope::first(project).is_none() {
+                                ui.weak("无工厂，本预览暂不支持编辑");
+                            }
+                            ui.add_enabled_ui(!blocked, |ui| {
+                                for f in &project.factories {
+                                    let s = Scope::factory(project.id, f.id);
+                                    if ui
+                                        .selectable_label(self.scope == Some(s), &f.name)
+                                        .clicked()
+                                    {
+                                        self.select(s);
+                                    }
+                                }
+                                for u in &project.universes {
+                                    let s = Scope::universe(project.id, u.id);
+                                    if ui
+                                        .selectable_label(
+                                            self.scope == Some(s),
+                                            format!("星际 · {}", u.name),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.select(s);
+                                    }
+                                }
+                            });
+                            if state.dirty_projects.contains(&project.id) {
+                                ui.colored_label(WARN, "更改尚未保存");
+                            }
+                        }
+                    });
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.weak("导入不绑定原文件。另存后自动保存到新路径。");
+                    ui.weak(format!("文档版本  {}", state.version.revision));
+                });
+            });
+
+        egui::TopBottomPanel::top("commands")
+            .exact_height(46.)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let history = state.history.clone();
+                    let keys = !blocked
+                        && !ctx.wants_keyboard_input()
+                        && ui.memory(|m| m.top_modal_layer().is_none());
+                    for (enabled, action, label, help) in [
+                        (
+                            history.can_undo,
+                            HistoryAction::Undo,
+                            "撤销",
+                            history.undo_label,
+                        ),
+                        (
+                            history.can_redo,
+                            HistoryAction::Redo,
+                            "重做",
+                            history.redo_label,
+                        ),
+                    ] {
+                        let shortcut = keys
+                            && ui.input(|i| {
+                                i.modifiers.command
+                                    && ((i.key_pressed(Key::Z)
+                                        && (i.modifiers.shift
+                                            == matches!(action, HistoryAction::Redo)))
+                                        || (i.key_pressed(Key::Y)
+                                            && matches!(action, HistoryAction::Redo)))
+                            });
+                        if (ui
+                            .add_enabled(enabled && !blocked, Button::new(label))
+                            .on_hover_text(help.unwrap_or_default())
+                            .clicked()
+                            || shortcut)
+                            && enabled
+                        {
+                            intent = Some(Intent::Send(AppMessage::History(action)));
+                        }
+                    }
+                    if let Some(scope) = self.scope {
+                        if ui
+                            .add_enabled(
+                                !blocked,
+                                Button::new(format!("另存项目 #{}…", scope.project.0)),
+                            )
+                            .on_hover_text(
+                                state.project(scope.project).map_or("", |p| p.name.as_str()),
+                            )
+                            .clicked()
+                        {
+                            intent = Some(Intent::SaveAs(scope.project));
+                        }
+                        if ui
+                            .add_enabled(!blocked, Button::new("工厂设置…"))
+                            .on_hover_text("查看本厂的品质、科技和规划偏好，或修改项目默认值")
+                            .clicked()
+                        {
+                            self.panel = settings::Panel::open(state, scope)
+                                .map(|p| Panel::Settings(Box::new(p)));
+                        }
+                        ui.separator();
+                        if state.context_store(scope.project).is_some() {
+                            if ui
+                                .add_enabled(!blocked, Button::new("检查设备…"))
+                                .on_hover_text("检查本厂已启用机制是否存在明确的设备冲突")
+                                .clicked()
+                                && let Some(panel) = review::Panel::open(state, scope)
+                            {
+                                self.panel = Some(Panel::Review(Box::new(panel)));
+                                intent = Some(Intent::Review(scope));
+                            }
+                            if ui
+                                .add_enabled(
+                                    !blocked,
+                                    Button::new(RichText::new("重新求解").color(Color32::WHITE))
+                                        .fill(ACCENT),
+                                )
+                                .clicked()
+                            {
+                                intent = Some(Intent::Send(scope.solve()));
+                            }
+                        } else {
+                            ui.colored_label(WARN, "未载入匹配的游戏数据，无法求解");
+                        }
+                    }
+                    if self.running != 0 {
+                        ui.spinner();
+                        ui.weak(format!("后台任务 {}", self.running));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(cost) = self.cost() {
+                            ui.colored_label(
+                                ACCENT,
+                                RichText::new(format!("总成本  {}", number(cost)))
+                                    .strong()
+                                    .size(16.),
+                            )
+                            .on_hover_text(cost.to_string());
+                        }
+                    });
+                });
+            });
+
+        if !self.errors.is_empty() {
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("关闭").clicked() {
+                        self.errors.clear();
+                    }
+                    ScrollArea::vertical()
+                        .id_salt("notice")
+                        .max_height(72.)
+                        .show(ui, |ui| {
+                            for text in &self.errors {
+                                ui.colored_label(WARN, text);
+                            }
+                        });
+                });
+            });
+        }
+
+        let Some((scope, rows)) = self.scope.and_then(|s| Some((s, s.rows(state)?))) else {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("请选择一个工厂，或打开包含工厂的工程副本。");
+                if blocked && ui.button("放弃过期草稿").clicked() {
+                    self.draft = None;
+                }
+            });
+            return intent;
+        };
+        let revision = state.version.revision;
+        if self.selection.is_none() && rows.len() != 0 {
+            self.selection = Some(Selection::at(rows, 0, revision));
+        }
+        let selected = self
+            .selection
+            .as_mut()
+            .and_then(|s| s.locate(rows, revision));
+        if !blocked {
+            if let Some(index) = selected {
+                if self.draft.as_ref().is_none_or(|d| !d.current(state, index)) {
+                    self.draft = Some(Draft::read(
+                        scope,
+                        rows.row(index),
+                        state.guard(scope.project).unwrap().clone(),
+                        state.context_store(scope.project),
+                    ));
+                }
+            } else {
+                self.draft = None;
+            }
+        }
+        let preview = self.preview_request(state);
+        let current = self.results.iter().find(|r| r.scope == scope);
+        egui::SidePanel::right("details")
+            .default_width(294.)
+            .min_width(270.)
+            .max_width(430.)
+            .show(ctx, |ui| {
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.show_flows, false, "机制设置");
+                    ui.selectable_value(&mut self.show_flows, true, "流量平衡");
+                });
+                ui.separator();
+                if let Some(view) = current {
+                    for text in &view.notices {
+                        ui.colored_label(WARN, text);
+                    }
+                    if let Err(err) = &view.readings {
+                        ui.colored_label(WARN, err);
+                    }
+                }
+                if self.show_flows {
+                    let Some(readings) = current.and_then(|v| v.readings.as_ref().ok()) else {
+                        ui.label("求解成功后显示净流量。");
+                        return;
+                    };
+                    ScrollArea::vertical().id_salt("flows").show_rows(
+                        ui,
+                        25.,
+                        readings.flows.len(),
+                        |ui, range| {
+                            for i in range {
+                                let (caption, n) = &readings.flows[i];
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [ui.available_width() - 90., 23.],
+                                        egui::Label::new(caption).truncate(),
+                                    )
+                                    .on_hover_text(caption);
+                                    ui.monospace(number(*n)).on_hover_text(n.to_string());
+                                });
+                            }
+                        },
+                    );
+                    return;
+                }
+                let Some(draft) = &mut self.draft else {
+                    if let Some(s) = self.selection {
+                        ui.weak(format!("机制 #{} 已移除，请重新选择。", s.id.0));
+                    } else {
+                        ui.weak("此工厂还没有机制。");
+                    }
+                    return;
+                };
+                let stale = selected.is_none_or(|index| !draft.current(state, index));
+                let key = (
+                    draft.scope.project.0,
+                    draft.id.0,
+                    draft.base.revision,
+                    draft.base.context_generation,
+                );
+                let discard = ScrollArea::vertical()
+                    .id_salt("properties")
+                    .show(ui, |ui| {
+                        ui.add_space(7.);
+                        ui.weak(format!("机制  #{}", draft.id.0));
+                        if stale && !self.submitting {
+                            ui.colored_label(WARN, "工程已变更，旧草稿不能直接提交。");
+                        }
+                        ui.push_id(key, |ui| {
+                            let editable = !stale && !self.submitting && self.panel.is_none();
+                            let response = ui.add_enabled_ui(editable, |ui| draft.show(ui));
+                            if editable && let Some(message) = response.inner {
+                                intent = Some(Intent::Apply {
+                                    message,
+                                    base: draft.base.clone(),
+                                });
+                            }
+                        });
+                        let discard = draft.dirty()
+                            && ui
+                                .add_enabled(!self.submitting, Button::new("放弃草稿"))
+                                .clicked();
+                        if let Some(key) = preview {
+                            ui.add_space(10.);
+                            ui.separator();
+                            ui.strong("单位负荷流量");
+                            if draft.dirty() {
+                                ui.weak("按已提交的配置计算。");
+                            }
+                            if let Some(values) = self.preview.as_ref().filter(|p| p.key == key) {
+                                values.show(ui);
+                            } else {
+                                ui.weak("正在展开…");
+                            }
+                        }
+                        discard
+                    })
+                    .inner;
+                if discard {
+                    self.draft = None;
+                }
+            });
+
+        let editable = !self.has_draft() && !self.submitting && self.panel.is_none();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(5.);
+            let kind = if matches!(scope.target, AnalysisScope::Universe(_)) {
+                "宇宙工厂"
+            } else {
+                "工厂"
+            };
+            ui.horizontal(|ui| {
+                ui.heading(rows.name());
+                ui.weak(format!("{kind} · {} 条机制", rows.len()));
+            });
+            list::summary(ui, rows);
+            ui.add_space(5.);
+            ui.horizontal(|ui| {
+                let input = ui.add_sized(
+                    [(ui.available_width() - 54.).max(100.), 27.],
+                    TextEdit::singleline(&mut self.search)
+                        .hint_text("搜索配方、机器、品质、地点或插件"),
+                );
+                if input.changed() {
+                    self.matched_revision = None;
+                    self.scroll_to = Some(0);
+                }
+                if ui.button("清除").clicked() {
+                    self.search.clear();
+                    self.matched_revision = None;
+                    self.scroll_to = Some(0);
+                }
+            });
+            let filtered = !self.search.trim().is_empty();
+            if filtered && self.matched_revision != Some(revision) {
+                let needle = self.search.trim().to_lowercase();
+                self.matches = (0..rows.len())
+                    .filter(|&i| rows.row(i).matches(&needle))
+                    .collect();
+                self.matched_revision = Some(revision);
+            }
+            let count = if filtered {
+                self.matches.len()
+            } else {
+                rows.len()
+            };
+            self.displayed = count;
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                ui.weak(format!("启用    机制 / 机器        {count} 条"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak("求解负荷");
+                });
+            });
+            ui.separator();
+            let height = 44.;
+            let mut scroll = ScrollArea::vertical()
+                .id_salt("rows")
+                .auto_shrink([false, false]);
+            if let Some(index) = self.scroll_to.take() {
+                scroll = scroll
+                    .vertical_scroll_offset(index as f32 * (height + ui.spacing().item_spacing.y));
+            }
+            let loads = current
+                .and_then(|r| r.readings.as_ref().ok())
+                .map(|v| &v.loads);
+            scroll.show_rows(ui, height, count, |ui, range| {
+                self.visible = range.clone();
+                for n in range {
+                    let index = if filtered { self.matches[n] } else { n };
+                    let row = rows.row(index);
+                    ui.push_id(row.id.0, |ui| {
+                        let selected = selected == Some(index);
+                        let width = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, height),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let mut enabled = row.enabled;
+                                if ui
+                                    .add_enabled(
+                                        editable,
+                                        egui::Checkbox::without_text(&mut enabled),
+                                    )
+                                    .on_hover_text("按当前配置启用或停用")
+                                    .changed()
+                                {
+                                    intent = Some(Intent::Send(scope.toggle(row.id, enabled)));
+                                }
+                                let response = list::entry(
+                                    ui,
+                                    row,
+                                    selected,
+                                    egui::vec2((width - 124.).max(70.), height),
+                                );
+                                if response.clicked() && editable {
+                                    self.selection = Some(Selection::at(rows, index, revision));
+                                    self.draft = Some(Draft::read(
+                                        scope,
+                                        row,
+                                        state.guard(scope.project).unwrap().clone(),
+                                        state.context_store(scope.project),
+                                    ));
+                                    self.show_flows = false;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !row.enabled {
+                                        ui.weak("已停用");
+                                    } else if let Some(loads) = loads {
+                                        let amount =
+                                            loads.get(&row.id).copied().unwrap_or_default();
+                                        ui.monospace(number(amount))
+                                            .on_hover_text(amount.to_string());
+                                    } else {
+                                        ui.weak("—");
+                                    }
+                                });
+                            },
+                        );
+                    });
+                }
+            });
+        });
+        intent
+    }
+}
+
+fn number(x: f64) -> String {
+    if x == 0. {
+        return "0".into();
+    }
+    if !(0.001..1e6).contains(&x.abs()) {
+        return format!("{x:.3e}");
+    }
+    format!("{x:.4}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .into()
+}

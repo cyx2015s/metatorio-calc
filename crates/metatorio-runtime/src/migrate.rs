@@ -10,7 +10,7 @@
 //! - 旧 `IdWithQuality` = `(name, quality_level:u8)`（JSON 数组 `["name",level]`），
 //!   新版 `{id, quality}` 且 quality 是**字符串名** → 需按当前上下文品质顺序
 //!   把 level 映射为名称。
-//! - `FactoryContext.major_quality`（u8 索引）→ `FactorySettings.major_quality`（名称）。
+//! - 工厂主品质与规划模板转换为项目默认值及逐工厂覆盖。
 //! - 旧 `DualVar` 的 `FluidHeat/FluidFuel.filter` 是 `Option<String>`、`ItemFuel.category`
 //!   是单个字符串 → 新版对应 `filter: String`（空串 = 任意）、`category: Vec<String>`。
 //!
@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
+mod legacy;
+
 /// 是否是旧版工程文件（有 `proj` + `factories`，无新版 `schema_version`）。
 pub fn is_old_project_format(value: &Value) -> bool {
     value.get("proj").is_some()
@@ -29,10 +31,64 @@ pub fn is_old_project_format(value: &Value) -> bool {
         && value.get("projects").is_none()
 }
 
+/// Schema 1 snapshots predate project-level planning and the typed Fuel.
+/// Retire only known empty/default fields. Leave any actual override in
+/// place so the regular file reader reports its path instead of losing it.
+pub(crate) fn remove_v1_defaults(doc: &mut Value) {
+    let empty = |v: &Value| v.as_array().is_some_and(Vec::is_empty);
+    let Some(projects) = doc.get_mut("projects").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for project in projects {
+        if let Some(settings) = project.get_mut("settings").and_then(Value::as_object_mut) {
+            settings.retain(|key, v| {
+                !matches!(
+                    key.as_str(),
+                    "marked_accessible" | "marked_inaccessible" | "tech_milestones"
+                ) || !empty(v)
+            });
+        }
+        let Some(factories) = project.get_mut("factories").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for factory in factories {
+            let Some(entries) = factory.get_mut("mechanics").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(fields) = entry.get("planning").and_then(Value::as_object)
+                    && fields.iter().all(|(key, v)| match key.as_str() {
+                        "alternative_count" => v.as_u64() == Some(1),
+                        "machine_preferences" | "enumerate_modules" | "enumerate_beacons" => {
+                            empty(v)
+                        }
+                        _ => false,
+                    })
+                {
+                    entry.remove("planning");
+                }
+                if let Some(m) = entry.get_mut("mechanic").and_then(Value::as_object_mut) {
+                    let boiler = m.get("type").and_then(Value::as_str) == Some("boiler");
+                    let burner = boiler
+                        || matches!(
+                            m.get("type").and_then(Value::as_str),
+                            Some("recipe" | "mining")
+                        );
+                    m.retain(|key, v| {
+                        !v.is_null()
+                            || !(boiler && key == "mode" || burner && key == "fuel_temperature")
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// 旧版工程文件 → 新版 `AppDocument` JSON。
 ///
 /// `context_id`：要绑定到该项目的上下文缓存 id（当前激活上下文）。
-/// `quality_order`：当前上下文的品质名顺序（index → 名称）；缺失时回退默认。
+/// `quality_order`：原存档的品质链顺序（下标 → 名称）。未提供时使用游戏数据。
+/// 缺少两者只能确定下标 0，不能推断模组的高品质名称。
 /// `store`：当前上下文仓库，用于把旧版**扁平的技术里程碑**（混杂物品/科技/
 /// 配方/品质/星球名）分类为正确的可达性节点类型（Item/Tech/Recipe/…）。
 pub fn migrate_old_project(
@@ -41,6 +97,27 @@ pub fn migrate_old_project(
     quality_order: &[String],
     store: Option<&PrototypeStore>,
 ) -> Result<Value, String> {
+    let (document, notices) =
+        migrate_old_project_with_notices(value, context_id, quality_order, store)?;
+    if let Some(notice) = notices.first() {
+        return Err(format!(
+            "{} 可使用 migrate_old_project_with_notices 读取并检查所有冲突。",
+            notice.message
+        ));
+    }
+    serde_json::to_value(document).map_err(|e| e.to_string())
+}
+
+/// Convert the egui format once. Keep the first explicit value of each
+/// preference as a project default. A factory may override it. Independent
+/// recipe/mining templates inside one factory still cannot be represented.
+pub fn migrate_old_project_with_notices(
+    value: &Value,
+    context_id: Option<&str>,
+    quality_order: &[String],
+    store: Option<&PrototypeStore>,
+) -> Result<(crate::AppDocument, Vec<crate::Diagnostic>), String> {
+    legacy::project(value).map_err(|error| format!("旧版工程 {error}"))?;
     let proj = value.get("proj").ok_or("旧版工程缺少 proj")?;
     let name = value
         .get("name")
@@ -52,37 +129,37 @@ pub fn migrate_old_project(
         .and_then(Value::as_array)
         .ok_or("旧版工程缺少 factories")?;
 
+    let quality_order = if quality_order.is_empty() {
+        store.map(legacy_quality_order).unwrap_or_default()
+    } else {
+        quality_order
+    };
     let settings = settings_of(proj, store);
-    let mut planning = default_planning();
-    // 把旧版"每机制"的自动规划偏好（recipe/mining）合并到项目级（新版的
-    // PlanningPreferences 是项目级）。取第一个含偏好的机制即可。
-    'planning_search: for fact in factories {
-        if let Some(mechs) = fact.get("mechanics").and_then(Value::as_array) {
-            for m in mechs {
-                if merge_planning(&mut planning, m, quality_order) {
-                    break 'planning_search;
-                }
-            }
+    let mut defaults = crate::LocalSettings::default();
+    let mut conflicts = Vec::new();
+    let mut new_factories = Vec::with_capacity(factories.len());
+    for (index, old) in factories.iter().enumerate() {
+        let mut factory = factory_of(old, index, quality_order, store)
+            .map_err(|error| format!("旧版工程 factories.{index}.{error}"))?;
+        let local = planning_of(old, index, quality_order, &mut defaults, &mut conflicts)?;
+        if !local.is_empty() {
+            factory["overrides"] = json!(local);
         }
+        new_factories.push(factory);
     }
-
-    let new_factories = factories
-        .iter()
-        .enumerate()
-        .map(|(idx, fact)| factory_of(fact, idx, quality_order, store))
-        .collect::<Vec<_>>();
-
-    Ok(json!({
-        "schema_version": 2,
+    let mut document: crate::AppDocument = serde_json::from_value(json!({
         "projects": [{
             "id": 1,
             "name": name,
             "settings": settings,
-            "planning": planning,
-            "context_id": context_id.map(|s| json!(s)).unwrap_or(Value::Null),
+            "planning": defaults.resolve(&crate::ProjectDocument::default()).planning,
+            "context_id": context_id,
             "factories": new_factories,
         }],
     }))
+    .map_err(|e| format!("旧版工程转换失败：{e}"))?;
+    document.migrate_legacy_major_quality();
+    Ok((document, conflicts))
 }
 
 // ── 项目设置 ──────────────────────────────────────────────────────
@@ -127,46 +204,94 @@ fn settings_of(proj: &Value, store: Option<&PrototypeStore>) -> Value {
     })
 }
 
-fn default_planning() -> Value {
-    json!({
-        "alternative_count": 3,
-        "machine_preferences": Value::Array(Vec::new()),
-        "enumerate_modules": Value::Array(Vec::new()),
-        "enumerate_beacons": Value::Array(Vec::new()),
-    })
-}
-
-/// 尝试从机制对象提取自动规划偏好并入 `planning`。成功则返回 true。
-fn merge_planning(planning: &mut Value, mechanic: &Value, q: &[String]) -> bool {
-    let is_planning_type = matches!(
-        mechanic.get("type").and_then(Value::as_str),
-        Some("factorio:recipe") | Some("factorio:mining")
-    );
-    if !is_planning_type {
-        return false;
+/// Merge explicit fields only. An absent list and an explicitly empty
+/// list are distinct, in particular when factories differ.
+fn planning_of(
+    old: &Value,
+    factory: usize,
+    q: &[String],
+    defaults: &mut crate::LocalSettings,
+    conflicts: &mut Vec<crate::Diagnostic>,
+) -> Result<crate::LocalSettings, String> {
+    let mut chosen = crate::LocalSettings::default();
+    let mut differing = std::collections::BTreeSet::new();
+    let groups = old["mechanics"].as_array().into_iter().flatten();
+    for (index, m) in groups.enumerate() {
+        if !matches!(
+            m["type"].as_str(),
+            Some("factorio:recipe" | "factorio:mining")
+        ) {
+            continue;
+        }
+        for name in [
+            "alternative_count",
+            "machine_preferences",
+            "enumerate_modules",
+            "enumerate_beacons",
+        ] {
+            let Some(raw) = m.get(name) else { continue };
+            let value = if name == "alternative_count" {
+                raw.clone()
+            } else {
+                // Array types have already been checked by legacy::mechanism.
+                let convert = if name == "enumerate_beacons" {
+                    auto_beacon_of
+                } else {
+                    id_of
+                };
+                let values = converted_list(m, name, |v| convert(v, q))
+                    .map_err(|e| format!("旧版工程 factories.{factory}.mechanics.{index}.{e}"))?;
+                Value::Array(values)
+            };
+            let preference: crate::SettingValue =
+                serde_json::from_value(json!({"field":name, "value":value})).map_err(|error| {
+                    format!("旧版工程 factories.{factory}.mechanics.{index}.{name}：{error}")
+                })?;
+            let key = preference.key();
+            if let Some(first) = chosen.get(key) {
+                if first != &preference {
+                    differing.insert(name);
+                }
+                continue;
+            }
+            if !defaults.contains(key) {
+                defaults.set(preference.clone());
+            }
+            chosen.set(preference);
+        }
     }
-    if let Some(ac) = mechanic.get("alternative_count") {
-        planning["alternative_count"] = ac.clone();
+    chosen
+        .validate()
+        .map_err(|e| format!("旧版工程 factories.{factory}：{e}"))?;
+    if !differing.is_empty() {
+        let fields = differing.into_iter().collect::<Vec<_>>().join("、");
+        let name = old["name"].as_str().unwrap_or("");
+        conflicts.push(crate::Diagnostic::new(
+            "legacy-planning-conflict",
+            format!(
+                "第 {} 座工厂「{name}」的旧规划模板在 {fields} 上冲突。每项采用本厂首次声明的值。请检查后另存，原文件保留。",
+                factory + 1
+            ),
+        ));
     }
-    if let Some(arr) = mechanic
-        .get("machine_preferences")
-        .and_then(Value::as_array)
-    {
-        planning["machine_preferences"] = Value::Array(arr.iter().map(|v| id_of(v, q)).collect());
+    let mut local = crate::LocalSettings::default();
+    for field in chosen.iter() {
+        if defaults.get(field.key()) != Some(field) {
+            local.set(field.clone());
+        }
     }
-    if let Some(arr) = mechanic.get("enumerate_modules").and_then(Value::as_array) {
-        planning["enumerate_modules"] = Value::Array(arr.iter().map(|v| id_of(v, q)).collect());
-    }
-    if let Some(arr) = mechanic.get("enumerate_beacons").and_then(Value::as_array) {
-        planning["enumerate_beacons"] =
-            Value::Array(arr.iter().map(|v| auto_beacon_of(v, q)).collect());
-    }
-    true
+    Ok(local)
 }
 
 // ── 工厂 ──────────────────────────────────────────────────────────
 
-fn factory_of(f: &Value, idx: usize, q: &[String], store: Option<&PrototypeStore>) -> Value {
+fn factory_of(
+    f: &Value,
+    idx: usize,
+    q: &[String],
+    store: Option<&PrototypeStore>,
+) -> Result<Value, String> {
+    legacy::factory(f)?;
     let factory = f.get("factory").cloned().unwrap_or(json!({}));
     let planet = factory.get("planet").cloned().unwrap_or(Value::Null);
     let surface = factory.get("surface").cloned().unwrap_or(Value::Null);
@@ -174,81 +299,20 @@ fn factory_of(f: &Value, idx: usize, q: &[String], store: Option<&PrototypeStore
         .get("major_quality")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let major_quality = quality_name(q, major_quality_level);
+    let major_quality =
+        quality_name(q, major_quality_level).map_err(|e| format!("factory.major_quality {e}"))?;
     let debug = factory.get("debug").cloned().unwrap_or(json!(false));
 
-    let targets = f
-        .get("target")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .map(|(ti, t)| {
-                    json!({
-                        "id": ti,
-                        "flow": dualvar_of(t.get(0).unwrap_or(&Value::Null), q),
-                        "amount": t.get(1).cloned().unwrap_or(json!(1.0)),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let target_expressions = f
-        .get("target_group")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .map(|(ei, e)| {
-                    let terms = e
-                        .get("coefficients")
-                        .and_then(Value::as_array)
-                        .map(|terms| {
-                            terms
-                                .iter()
-                                .enumerate()
-                                .map(|(ti, t)| {
-                                    json!({
-                                        "id": ti,
-                                        "flow": dualvar_of(t.get(0).unwrap_or(&Value::Null), q),
-                                        "coefficient": t.get(1).cloned().unwrap_or(json!(1.0)),
-                                    })
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    json!({
-                        "id": ei,
-                        "constant": e.get("constant").cloned().unwrap_or(json!(1.0)),
-                        "terms": terms,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let external_inputs = f
-        .get("external")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .map(|(ei, t)| {
-                    json!({
-                        "id": ei,
-                        "flow": dualvar_of(t.get(0).unwrap_or(&Value::Null), q),
-                        "penalty": t.get(1).cloned().unwrap_or(json!(1.0)),
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let targets = legacy::flows(f, "target", "amount", q)?;
+    let target_expressions = legacy::expressions(f, q)?;
+    let external_inputs = legacy::flows(f, "external", "penalty", q)?;
 
     let mut mechanics = Vec::new();
-    if let Some(arr) = f.get("mechanics").and_then(Value::as_array) {
-        for m in arr {
-            mechanic_entries(m, q, store, &mut mechanics);
+    if let Some(raw) = f.get("mechanics") {
+        let arr = raw.as_array().ok_or("mechanics 应为数组")?;
+        for (index, m) in arr.iter().enumerate() {
+            mechanic_entries(m, q, store, &mut mechanics)
+                .map_err(|error| format!("mechanics.{index}.{error}"))?;
         }
     }
     let mechanics = mechanics
@@ -257,7 +321,7 @@ fn factory_of(f: &Value, idx: usize, q: &[String], store: Option<&PrototypeStore
         .map(|(mi, mech)| json!({ "id": mi + 1, "enabled": true, "mechanic": mech }))
         .collect::<Vec<_>>();
 
-    json!({
+    Ok(json!({
         "id": idx + 1,
         "name": f.get("name").cloned().unwrap_or(json!(format!("工厂 {}", idx + 1))),
         "settings": {
@@ -272,7 +336,7 @@ fn factory_of(f: &Value, idx: usize, q: &[String], store: Option<&PrototypeStore
         "mechanics": mechanics,
         "strict_source": f.get("strict_source").cloned().unwrap_or(json!(false)),
         "strict_sink": f.get("strict_sink").cloned().unwrap_or(json!(false)),
-    })
+    }))
 }
 
 // ── 机制（SoA → AoS）─────────────────────────────────────────────
@@ -283,25 +347,41 @@ fn mechanic_entries(
     q: &[String],
     store: Option<&PrototypeStore>,
     out: &mut Vec<Value>,
-) {
-    let Some(typ) = mechanic.get("type").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(new_type) = map_mechanic_type(typ) else {
-        return;
-    };
+) -> Result<(), String> {
     let instances = mechanic
         .get("instances")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or("缺少 instances 数组，无法确定机制是否为空")?;
+    legacy::mechanism(mechanic)?;
     if instances.is_empty() {
         // 空模板（未配置具体变体）：新版没有对应实体，跳过。
-        return;
+        return Ok(());
     }
-    for inst in &instances {
-        out.push(mechanic_of(new_type, inst, q, store));
+    let typ = mechanic
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or("缺少机制 type")?;
+    let new_type = map_mechanic_type(typ).ok_or_else(|| format!("不支持的机制 {typ}"))?;
+    if new_type == "fluid-fuel" {
+        // The egui instance consumed exactly [temperature, temperature].
+        // An unrestricted chemical fuel column would widen the feasible set.
+        return Err(
+            "instances.0.temperature：旧版液体燃料锁定温度，无法无损迁移到当前的全温区机制".into(),
+        );
     }
+    for (index, inst) in instances.iter().enumerate() {
+        let error = |message| format!("instances.{index}.{message}");
+        let fuel = match new_type {
+            "recipe" | "mining" => legacy::fuel(inst, "machine", q, store),
+            "boiler" | "reactor" => legacy::fuel(inst, new_type, q, store),
+            _ => Ok(Value::Null),
+        }
+        .map_err(error)?;
+        let row = mechanic_of(new_type, inst, q, fuel).map_err(error)?;
+        legacy::instance(inst, &row).map_err(error)?;
+        out.push(row);
+    }
+    Ok(())
 }
 
 fn map_mechanic_type(old: &str) -> Option<&'static str> {
@@ -321,58 +401,49 @@ fn map_mechanic_type(old: &str) -> Option<&'static str> {
     })
 }
 
-fn mechanic_of(
-    new_type: &str,
-    inst: &Value,
-    q: &[String],
-    store: Option<&PrototypeStore>,
-) -> Value {
-    match new_type {
+fn mechanic_of(new_type: &str, inst: &Value, q: &[String], fuel: Value) -> Result<Value, String> {
+    let id = |key: &str| id_of(&inst[key], q).map_err(|e| format!("{key}.{e}"));
+    Ok(match new_type {
         "recipe" => json!({
             "type": "recipe",
-            "recipe": id_of(inst_get(inst, "recipe"), q),
-            "machine": id_of(inst_get(inst, "machine"), q),
-            "module_config": module_config_of(inst_get(inst, "module_config")),
-            "fuel": fuel_value(inst_get(inst, "fuel"), q, store),
+            "recipe": id("recipe")?,
+            "machine": id("machine")?,
+            "module_config": module_config_of(inst, q)?,
+            "fuel": fuel,
         }),
         "mining" => json!({
             "type": "mining",
             "resource": inst.get("resource").cloned().unwrap_or(json!("")),
-            "machine": id_of(inst_get(inst, "machine"), q),
-            "module_config": module_config_of(inst_get(inst, "module_config")),
-            "fuel": fuel_value(inst_get(inst, "fuel"), q, store),
+            "machine": id("machine")?,
+            "module_config": module_config_of(inst, q)?,
+            "fuel": fuel,
         }),
-        "item-fuel" => json!({ "type": "item-fuel", "item": id_of(inst_get(inst, "item"), q) }),
+        "item-fuel" => json!({ "type": "item-fuel", "item": id("item")? }),
         "item-launch" => json!({
             "type": "item-launch",
-            "item": id_of(inst_get(inst, "item"), q),
+            "item": id("item")?,
             "weight_mode": inst.get("weight_mode").cloned().unwrap_or(json!(false)),
         }),
-        "plant" => json!({ "type": "plant", "seed": id_of(inst_get(inst, "seed"), q) }),
-        "spoil" => json!({ "type": "spoil", "item": id_of(inst_get(inst, "item"), q) }),
+        "plant" => json!({ "type": "plant", "seed": id("seed")? }),
+        "spoil" => json!({ "type": "spoil", "item": id("item")? }),
         "generator" => json!({
             "type": "generator",
-            "generator": id_of(inst_get(inst, "generator"), q),
+            "generator": id("generator")?,
             "fluid": inst.get("fluid").cloned().unwrap_or(json!("")),
             "temperature": inst.get("temperature").cloned().unwrap_or(json!(0)),
         }),
         "boiler" => json!({
             "type": "boiler",
-            "boiler": id_of(inst_get(inst, "boiler"), q),
+            "boiler": id("boiler")?,
             "fluid": inst.get("fluid").cloned().unwrap_or(json!("")),
             "temperature": inst.get("temperature").cloned().unwrap_or(json!(0)),
-            "fuel": fuel_value(inst_get(inst, "fuel"), q, store),
+            "fuel": fuel,
         }),
         "reactor" => json!({
             "type": "reactor",
-            "reactor": id_of(inst_get(inst, "reactor"), q),
+            "reactor": id("reactor")?,
             "neighbours": inst.get("neighbours").cloned().unwrap_or(Value::Null),
-            "fuel": fuel_value(inst_get(inst, "fuel"), q, store),
-        }),
-        "fluid-fuel" => json!({
-            "type": "fluid-fuel",
-            "fluid": inst.get("fluid").cloned().unwrap_or(json!("")),
-            "temperature": inst.get("temperature").cloned().unwrap_or(json!(0)),
+            "fuel": fuel,
         }),
         "fluid-heat" => json!({
             "type": "fluid-heat",
@@ -380,86 +451,52 @@ fn mechanic_of(
             "temperature": inst.get("temperature").cloned().unwrap_or(json!(0)),
         }),
         _ => Value::Null,
-    }
-}
-
-fn inst_get<'a>(inst: &'a Value, key: &str) -> &'a Value {
-    inst.get(key).unwrap_or(&Value::Null)
-}
-
-/// 旧版燃料（array `[name, second]` 或 null）→ 新版 `Fuel` 枚举 JSON。
-/// `second` 对流体燃料是温度、对物品燃料是品质索引；按上下文分类成
-/// `Fuel::Fluid`（名称+温度）或 `Fuel::Item`（带品质）。null → null。
-fn fuel_value(fuel: &Value, q: &[String], store: Option<&PrototypeStore>) -> Value {
-    let Some(arr) = fuel.as_array() else {
-        return Value::Null;
-    };
-    let name = arr.first().and_then(Value::as_str).unwrap_or("");
-    let second = arr.get(1);
-    let is_fluid = store.is_some_and(|s| s.get(PrototypeGroup::Fluid, name).is_some());
-    if is_fluid {
-        json!({
-            "kind": "fluid",
-            "fluid": name,
-            "temperature": second.cloned().unwrap_or(Value::Null),
-        })
-    } else {
-        let level = second.and_then(Value::as_i64).unwrap_or(0);
-        json!({
-            "kind": "item",
-            "item": { "id": name, "quality": quality_name(q, level) },
-        })
-    }
+    })
 }
 
 // ── 插件配置 / 插件塔 ───────────────────────────────────────────────
 
-fn module_config_of(v: &Value) -> Value {
-    let Some(map) = v.as_object() else {
-        return json!({ "modules": [], "beacons": [] });
-    };
-    let modules = map
-        .get("modules")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().map(id_of_plain).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let beacons = map
-        .get("beacons")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().map(beacon_of).collect::<Vec<_>>())
-        .unwrap_or_default();
-    json!({ "modules": modules, "beacons": beacons })
+/// Preserve the exact legacy array position in import errors, including
+/// empty templates and preferences which do not have a live machine row.
+fn converted_list(
+    owner: &Value,
+    key: &str,
+    mut convert: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<Vec<Value>, String> {
+    owner[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, value)| convert(value).map_err(|e| format!("{key}.{i}.{e}")))
+        .collect()
 }
 
-fn beacon_of(v: &Value) -> Value {
-    let Some(map) = v.as_object() else {
-        return json!({ "modules": [], "beacon": id_empty(), "count": 1, "share": 1.0 });
-    };
-    let modules = map
-        .get("modules")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .map(|m| {
-                    let idv = m.get(0).map(id_of_plain).unwrap_or_else(id_empty);
-                    let count = m.get(1).cloned().unwrap_or(json!(1));
-                    json!([idv, count])
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let beacon = map.get("beacon").map(id_of_plain).unwrap_or_else(id_empty);
-    json!({
+fn module_config_of(owner: &Value, q: &[String]) -> Result<Value, String> {
+    let config = &owner["module_config"];
+    let error = |e| format!("module_config.{e}");
+    let modules = converted_list(config, "modules", |m| id_of(m, q)).map_err(error)?;
+    let beacons = converted_list(config, "beacons", |b| beacon_of(b, q)).map_err(error)?;
+    Ok(json!({ "modules": modules, "beacons": beacons }))
+}
+
+fn beacon_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    let modules = converted_list(v, "modules", |m| {
+        let id = id_of(&m[0], q).map_err(|e| format!("0.{e}"))?;
+        let count = m.get(1).cloned().unwrap_or(json!(1));
+        Ok(json!([id, count]))
+    })?;
+    let beacon = id_of(&v["beacon"], q).map_err(|e| format!("beacon.{e}"))?;
+    Ok(json!({
         "modules": modules,
         "beacon": beacon,
-        "count": map.get("count").cloned().unwrap_or(json!(1)),
-        "share": map.get("share").cloned().unwrap_or(json!(1.0)),
-    })
+        "count": v.get("count").cloned().unwrap_or(json!(1)),
+        "share": v.get("share").cloned().unwrap_or(json!(1.0)),
+    }))
 }
 
-/// 旧自动规划插件塔 `{module_config:{...}}` → 新版 `AutoBeaconPlan {module_config}`。
-fn auto_beacon_of(v: &Value, _q: &[String]) -> Value {
-    json!({ "module_config": module_config_of(inst_get(v, "module_config")) })
+fn auto_beacon_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    Ok(json!({ "module_config": module_config_of(v, q)? }))
 }
 
 // ── 通用转换 ──────────────────────────────────────────────────────
@@ -486,105 +523,150 @@ fn classify_node(name: &str, store: Option<&PrototypeStore>) -> Value {
     }
 }
 
-/// 品质等级（u8 索引）→ 名称。0 = normal；越界回退最后一个；空则 normal。
-fn quality_name(q: &[String], level: i64) -> String {
-    if level <= 0 {
-        return "normal".to_string();
+/// egui started at normal and appended only prototypes present in the
+/// dump. The general catalog can also start elsewhere or expose a final
+/// dangling `next` name, neither of which defined a historical grade.
+fn legacy_quality_order(store: &PrototypeStore) -> &[String] {
+    let order = store.quality_order();
+    if order.first().is_none_or(|q| q != "normal") {
+        return &[];
     }
-    q.get(level as usize)
-        .cloned()
-        .or_else(|| q.last().cloned())
-        .unwrap_or_else(|| "normal".to_string())
+    let len = order
+        .iter()
+        .take_while(|name| store.get(PrototypeGroup::Quality, name).is_some())
+        .count();
+    &order[..len]
 }
 
-/// 旧 `IdWithQuality`（`["name", level]`）→ 新版 `{id, quality}`。已有的对象原样返回。
-fn id_of(v: &Value, q: &[String]) -> Value {
-    match v {
-        Value::Array(arr) if arr.len() >= 2 => {
-            let name = arr[0].as_str().unwrap_or("");
-            let level = arr[1].as_i64().unwrap_or(0);
-            json!({ "id": name, "quality": quality_name(q, level) })
-        }
-        _ => {
-            // 已是对象 / 缺省：保留原样（对象）；null → 空 id。
-            if v.is_object() {
-                v.clone()
+/// egui stored an index along the next chain, not the prototype's level.
+/// Losing this index changes both production targets and machine grades.
+/// Refuse the import before attaching any project or file to the session.
+fn quality_name(q: &[String], index: i64) -> Result<&str, String> {
+    if index == 0 {
+        return Ok("normal");
+    }
+    let index = u8::try_from(index).map_err(|_| format!("无效的旧版品质下标 {index}"))?;
+    q.get(usize::from(index))
+        .map(String::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            let reason = if q.is_empty() {
+                "未载入品质链".to_owned()
             } else {
-                id_empty_with_q(q, 0)
-            }
+                format!("当前品质链为 {}", q.join(" → "))
+            };
+            format!("无法确定旧版品质下标 {index} 的名称，{reason}。请载入与旧工程匹配的游戏数据后重新打开。")
+        })
+}
+
+/// Already named qualities need no positional conversion.
+fn id_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    match v {
+        Value::Array(arr) => {
+            let [Value::String(name), level] = arr.as_slice() else {
+                return Err("应为 [名称, 品质下标]".into());
+            };
+            let index = level.as_i64().ok_or("1 应为整数品质下标")?;
+            let quality = quality_name(q, index).map_err(|e| format!("1 {e}"))?;
+            Ok(json!({ "id": name, "quality": quality }))
         }
+        Value::Object(_) => Ok(v.clone()),
+        _ => Ok(json!({ "id": "", "quality": "normal" })),
     }
 }
 
-/// 无品质上下文时（模块/插件塔 id 在旧格式里不带 level 语义之外的差异），
-/// 仅转换数组形态，level 用默认 normal。
-fn id_of_plain(v: &Value) -> Value {
-    match v {
-        Value::Array(arr) if arr.len() >= 2 => {
-            let name = arr[0].as_str().unwrap_or("");
-            let level = arr[1].as_i64().unwrap_or(0);
-            json!({ "id": name, "quality": quality_name(&[], level) })
+/// 旧 DualVar 的物品和实体带品质下标，流体温度及类别另行转换。
+fn dualvar_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    let Some((tag, inner)) = v.as_object().and_then(|map| map.iter().next()) else {
+        return Ok(v.clone());
+    };
+    Ok(match tag.as_str() {
+        "Item" | "Entity" => {
+            let id = id_of(inner, q).map_err(|e| format!("{tag}.{e}"))?;
+            json!({ (tag): id })
         }
-        Value::Object(_) => v.clone(),
-        _ => id_empty(),
-    }
-}
-
-fn id_empty() -> Value {
-    json!({ "id": "", "quality": "normal" })
-}
-
-fn id_empty_with_q(q: &[String], level: i64) -> Value {
-    json!({ "id": "", "quality": quality_name(q, level) })
-}
-
-/// 旧 `DualVar` → 新版 `DualVar`（只改各变体的 id/品质形态与 filter/category 形态）。
-fn dualvar_of(v: &Value, q: &[String]) -> Value {
-    match v {
-        Value::String(s) => json!(s),
-        Value::Object(map) => {
-            if let Some(inner) = map.get("Item") {
-                return json!({ "Item": id_of(inner, q) });
+        "Fluid" => json!({
+            "Fluid": {
+                "name": inner.get("name").cloned().unwrap_or(json!("")),
+                "temperature": inner.get("temperature").cloned()
+                    .unwrap_or_else(|| json!([i32::MIN, i32::MAX])),
             }
-            if let Some(inner) = map.get("Entity") {
-                return json!({ "Entity": id_of(inner, q) });
-            }
-            if let Some(inner) = map.get("Fluid") {
-                return json!({
-                    "Fluid": {
-                        "name": inner.get("name").cloned().unwrap_or(json!("")),
-                        "temperature": inner.get("temperature").cloned()
-                            .unwrap_or_else(|| json!([i32::MIN, i32::MAX])),
-                    }
-                });
-            }
-            if let Some(inner) = map.get("FluidHeat") {
-                let filter = inner.get("filter").and_then(Value::as_str).unwrap_or("");
-                return json!({ "FluidHeat": { "filter": filter } });
-            }
-            if let Some(inner) = map.get("FluidFuel") {
-                let filter = inner.get("filter").and_then(Value::as_str).unwrap_or("");
-                return json!({ "FluidFuel": { "filter": filter } });
-            }
-            if let Some(inner) = map.get("ItemFuel") {
-                let category = inner.get("category").and_then(Value::as_str).unwrap_or("");
-                return json!({ "ItemFuel": { "category": vec![category], "has_burnt_result": false } });
-            }
-            if let Some(inner) = map.get("Pollution") {
-                return json!({ "Pollution": { "name": inner.get("name").cloned().unwrap_or(json!("")) } });
-            }
-            if let Some(inner) = map.get("Custom") {
-                return json!({ "Custom": { "name": inner.get("name").cloned().unwrap_or(json!("")) } });
-            }
-            v.clone()
+        }),
+        "FluidHeat" | "FluidFuel" => {
+            let filter = inner.get("filter").and_then(Value::as_str).unwrap_or("");
+            json!({ (tag): { "filter": filter } })
+        }
+        "ItemFuel" => {
+            let category = inner.get("category").and_then(Value::as_str).unwrap_or("");
+            json!({ "ItemFuel": { "category": vec![category], "has_burnt_result": false } })
+        }
+        "Pollution" | "Custom" => {
+            json!({ (tag): { "name": inner.get("name").cloned().unwrap_or(json!("")) } })
         }
         _ => v.clone(),
-    }
+    })
 }
+
+#[cfg(test)]
+mod legacy_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_modules_use_context_quality_indices_in_machines_and_plans() {
+        use metatorio_core::{IdWithQuality, Mechanic};
+        let config = json!({
+            "modules": [["production", 2], ["speed", 0]],
+            "beacons": [{
+                "beacon": ["tower", 1], "count": 3, "share": 2.5,
+                "modules": [[["speed", 4], 2]]
+            }]
+        });
+        let old = json!({"proj":{}, "factories":[{"mechanics":[
+            {"type":"factorio:recipe", "instances":[{"module_config":config}],
+             "enumerate_beacons":[{"module_config":config}]},
+            {"type":"factorio:mining", "instances":[{"module_config":config}]}
+        ]}]});
+        // The old save used indices along the next chain. The last prototype
+        // has level 5 even though it sits at index 4 in a five-quality game.
+        let store = PrototypeStore::load(&json!({"quality":{
+            "normal":{"next":"polished","level":0},
+            "polished":{"next":"refined","level":1},
+            "refined":{"next":"epic","level":2},
+            "epic":{"next":"perfect","level":3},
+            "perfect":{"level":5},
+        }}))
+        .unwrap();
+        let migrated =
+            migrate_old_project(&old, Some("ctx"), store.quality_order(), Some(&store)).unwrap();
+        let doc: crate::AppDocument = serde_json::from_value(migrated).unwrap();
+        let p = &doc.projects[0];
+        let machinery = &p.factories[0].mechanics;
+        let (Mechanic::Recipe(r), Mechanic::Mining(m)) =
+            (&machinery[0].mechanic, &machinery[1].mechanic)
+        else {
+            panic!("unexpected legacy mechanism types");
+        };
+        for config in [
+            &r.module_config,
+            &m.module_config,
+            &p.planning.enumerate_beacons[0].module_config,
+        ] {
+            assert_eq!(
+                config.modules,
+                [
+                    IdWithQuality::new("production", "refined"),
+                    IdWithQuality::new("speed", "normal"),
+                ]
+            );
+            let b = &config.beacons[0];
+            assert_eq!(b.beacon, IdWithQuality::new("tower", "polished"));
+            assert_eq!(b.modules, [(IdWithQuality::new("speed", "perfect"), 2)]);
+            assert_eq!((b.count, b.share), (3, 2.5));
+        }
+    }
 
     #[test]
     fn is_old_project_format_checks_expected_keys() {
@@ -639,6 +721,58 @@ mod tests {
         assert_eq!(
             planning["machine_preferences"][0]["id"],
             "assembling-machine-2"
+        );
+        let app: crate::AppDocument = serde_json::from_value(migrated).unwrap();
+        assert_eq!(app.schema_version, 3);
+        let p = &app.projects[0];
+        assert!(p.factories[0].overrides.is_empty());
+        let local = p.factories[1].overrides.resolve(p);
+        assert_eq!(local.planning.alternative_count, 5);
+        assert_eq!(
+            local.planning.machine_preferences[0].id,
+            "assembling-machine-3"
+        );
+        assert_eq!(
+            local.planning.enumerate_modules[0].id,
+            "productivity-module"
+        );
+    }
+
+    #[test]
+    fn disjoint_legacy_fields_merge_and_only_incompatible_templates_need_review() {
+        let old = json!({"proj":{}, "factories":[
+            {"name":"first","factory":{"major_quality":1},"mechanics":[
+                {"type":"factorio:recipe","instances":[],"alternative_count":2},
+                {"type":"factorio:mining","instances":[],"enumerate_modules":[["a",0]]}
+            ]},
+            {"name":"second","factory":{"major_quality":0},"mechanics":[
+                {"type":"factorio:recipe","instances":[],"enumerate_modules":[],"alternative_count":4},
+                {"type":"factorio:mining","instances":[],"alternative_count":5}
+            ]}
+        ]});
+        let q = &["normal".into(), "rare".into()];
+        let (app, notices) = migrate_old_project_with_notices(&old, None, q, None).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].code, "legacy-planning-conflict");
+        assert!(notices[0].message.contains("second"));
+        assert!(notices[0].message.contains("alternative_count"));
+        assert!(!notices[0].message.contains("enumerate_modules"));
+        assert!(migrate_old_project(&old, None, q, None).is_err());
+        let p = &app.projects[0];
+        assert_eq!(p.settings.major_quality, "rare");
+        assert_eq!(p.planning.enumerate_modules[0].id, "a");
+        assert_eq!(p.planning.alternative_count, 2);
+        let local = p.factories[1].overrides.resolve(p);
+        assert_eq!(local.settings.major_quality, "normal");
+        assert_eq!(local.planning.alternative_count, 4);
+        assert!(local.planning.enumerate_modules.is_empty());
+        let encoded = serde_json::to_string(&app).unwrap();
+        assert_eq!(
+            crate::ProjectImport::parse(&encoded)
+                .unwrap()
+                .into_document()
+                .unwrap(),
+            app
         );
     }
 }

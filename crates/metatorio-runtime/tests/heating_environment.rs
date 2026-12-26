@@ -24,7 +24,7 @@ fn fixture() -> PrototypeStore {
         "fluid":{"water":{"default_temperature":15,"max_temperature":500,"heat_capacity":"200J","fuel_value":"1MJ"}},
         "recipe":{"product":{"energy_required":1,"ingredients":[],"results":[{"type":"item","name":"product","amount":1}]}},
         "assembling-machine":{
-            "machine":{"crafting_speed":1,"energy_usage":"50kW","energy_source":{"type":"heat"},"heating_energy":"2kJ"},
+            "machine":{"crafting_speed":1,"module_slots":1,"energy_usage":"50kW","energy_source":{"type":"heat"},"heating_energy":"2kJ"},
             "unheated":{"crafting_speed":1,"energy_source":{"type":"void"}}
         },
         "beacon":{"beacon":{"distribution_effectivity":1,"energy_usage":"480kW","energy_source":{"type":"electric"},"heating_energy":"100kW"}},

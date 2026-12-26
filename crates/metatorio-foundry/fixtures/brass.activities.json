@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "model": {
+    "id": "[\"foundry\",\"create:mixing/brass_ingot\"]",
+    "cost_unit": "credits/s",
+    "fidelity": "approximate",
+    "assumptions": [
+      "Continuous steady-state machine counts. No startup or placement constraints.",
+      "Fuel use is averaged over 20 ticks/s with 300 ticks per craft and 1600 ticks per fuel item.",
+      "One installed tool per mixer. Unlimited tool stock and no wear."
+    ]
+  },
+  "rows": [
+    {
+      "id": "[\"material\",\"metatorio:brass_ingot\",\"cast\"]",
+      "unit": "items/s",
+      "bound": {
+        "equal": 100.0
+      }
+    },
+    {
+      "id": "[\"material\",\"metatorio:copper_ingot\",\"pure\"]",
+      "unit": "items/s",
+      "bound": {
+        "equal": 0.0
+      }
+    },
+    {
+      "id": "[\"material\",\"metatorio:zinc_ingot\",\"pure\"]",
+      "unit": "items/s",
+      "bound": {
+        "equal": 0.0
+      }
+    },
+    {
+      "id": "[\"material\",\"minecraft:coal\",\"dry\"]",
+      "unit": "items/s",
+      "bound": {
+        "equal": 0.0
+      }
+    },
+    {
+      "id": "[\"stress\",\"mill\"]",
+      "unit": "SU",
+      "bound": {
+        "at-most": 1000.0
+      }
+    },
+    {
+      "id": "[\"stress\",\"aux\"]",
+      "unit": "SU",
+      "bound": {
+        "at-most": 5000.0
+      }
+    }
+  ],
+  "activities": [
+    {
+      "id": "[\"mix\",\"mixer@1\"]",
+      "unit": "mixers",
+      "cost": 1.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"metatorio:copper_ingot\",\"pure\"]",
+          "rate": -0.06666666666666667
+        },
+        {
+          "row": "[\"material\",\"metatorio:zinc_ingot\",\"pure\"]",
+          "rate": -0.06666666666666667
+        },
+        {
+          "row": "[\"material\",\"metatorio:brass_ingot\",\"cast\"]",
+          "rate": 0.13333333333333333
+        },
+        {
+          "row": "[\"material\",\"minecraft:coal\",\"dry\"]",
+          "rate": -0.0125
+        },
+        {
+          "row": "[\"stress\",\"mill\"]",
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "[\"mix\",\"mixer@2\"]",
+      "unit": "mixers",
+      "cost": 1.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"metatorio:copper_ingot\",\"pure\"]",
+          "rate": -0.13333333333333333
+        },
+        {
+          "row": "[\"material\",\"metatorio:zinc_ingot\",\"pure\"]",
+          "rate": -0.13333333333333333
+        },
+        {
+          "row": "[\"material\",\"metatorio:brass_ingot\",\"cast\"]",
+          "rate": 0.26666666666666666
+        },
+        {
+          "row": "[\"material\",\"minecraft:coal\",\"dry\"]",
+          "rate": -0.025
+        },
+        {
+          "row": "[\"stress\",\"mill\"]",
+          "rate": 4.0
+        }
+      ]
+    },
+    {
+      "id": "[\"mix\",\"mixer@3\"]",
+      "unit": "mixers",
+      "cost": 1.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"metatorio:copper_ingot\",\"pure\"]",
+          "rate": -0.2
+        },
+        {
+          "row": "[\"material\",\"metatorio:zinc_ingot\",\"pure\"]",
+          "rate": -0.2
+        },
+        {
+          "row": "[\"material\",\"metatorio:brass_ingot\",\"cast\"]",
+          "rate": 0.4
+        },
+        {
+          "row": "[\"material\",\"minecraft:coal\",\"dry\"]",
+          "rate": -0.037500000000000006
+        },
+        {
+          "row": "[\"stress\",\"mill\"]",
+          "rate": 10.0
+        }
+      ]
+    },
+    {
+      "id": "[\"import\",\"metatorio:copper_ingot\",\"pure\"]",
+      "unit": "items/s",
+      "cost": 0.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"metatorio:copper_ingot\",\"pure\"]",
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "[\"import\",\"metatorio:zinc_ingot\",\"pure\"]",
+      "unit": "items/s",
+      "cost": 0.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"metatorio:zinc_ingot\",\"pure\"]",
+          "rate": 1.0
+        }
+      ]
+    },
+    {
+      "id": "[\"import\",\"minecraft:coal\",\"dry\"]",
+      "unit": "items/s",
+      "cost": 0.0,
+      "terms": [
+        {
+          "row": "[\"material\",\"minecraft:coal\",\"dry\"]",
+          "rate": 1.0
+        }
+      ]
+    }
+  ]
+}

@@ -50,7 +50,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await page.evaluate(async () => {
       const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
       const other = structuredClone(window.__layoutDocument.projects[0].factories[0]); other.id = 3;
-      runtime.document.projects[0].factories.push(other);
+      window.__layoutDocument.projects[0].factories.push(other);
+      await runtime.refresh();
       runtime.selectedFactoryId = 3;
     });
     await waitFor(async () => (await status.textContent()).includes('300 个变量'));

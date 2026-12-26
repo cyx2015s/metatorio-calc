@@ -1,4 +1,5 @@
 import type { DualVar } from './runtime/types';
+import { MECHANIC_FLOW_BATCH_LIMIT as FLOW_PAGE_SIZE } from './runtime/bindings.ts';
 
 export interface ExpandedFlow { location?: import("./runtime/types").Location; flow: DualVar; amount: number }
 export interface FlowFilter { flow: DualVar; quality?: string; temperature?: [number, number] }
@@ -35,11 +36,20 @@ export function matchesMechanic(flows: ExpandedFlow[], input: FlowFilter | null,
 
 /** Successful empty expansions are data; failures are retryable, not cached empties. */
 export class MechanicFlowCache {
-  private entries = new Map<string, {hash: string; promise: Promise<ExpandedFlow[]>}>();
-  get(key: string, hash: string, load: () => Promise<ExpandedFlow[]>): Promise<ExpandedFlow[]> {
+  private entries = new Map<string, {
+    hash: string; environment: string; pending?: number; promise: Promise<ExpandedFlow[]>;
+  }>();
+  get(key: string, hash: string, load: () => Promise<ExpandedFlow[]>,
+      revision?: number, environment = ''): Promise<ExpandedFlow[]> {
     const cached = this.entries.get(key);
-    if (cached?.hash === hash) return cached.promise;
-    const entry = {hash, promise: Promise.resolve().then(load).catch(error => {
+    // Finished results are keyed by physical inputs. An outstanding request
+    // checks its own document version and can fail even for unchanged inputs.
+    if (cached?.hash === hash && cached.environment === environment &&
+        (cached.pending == null || cached.pending === revision)) return cached.promise;
+    const entry = {hash, environment, pending: revision, promise: Promise.resolve().then(load).then(flows => {
+      entry.pending = undefined;
+      return flows;
+    }, error => {
       if (this.entries.get(key) === entry) this.entries.delete(key);
       throw error;
     })};
@@ -47,4 +57,41 @@ export class MechanicFlowCache {
     return entry.promise;
   }
   clear(): void { this.entries.clear(); }
+}
+
+// Shell enforces this bound too. A filter page never needs more than one
+// request, and other views can ask for individual coefficients as before.
+export { FLOW_PAGE_SIZE };
+type LoadPage = typeof import('./runtime/client').mechanicFlowBatch;
+type Page = { rows: Parameters<LoadPage>[3]; result: ReturnType<LoadPage> };
+
+/** Collect cache misses from the current microtask by scope and version. */
+export class MechanicFlowPages {
+  private collecting = new Map<string, Page>();
+  private load: LoadPage;
+  constructor(load: LoadPage) { this.load = load; }
+
+  async get(project: number, factory: number, revision: number, index: number, id: number): Promise<ExpandedFlow[]> {
+    const key = JSON.stringify([project, factory, revision]);
+    let page = this.collecting.get(key);
+    if (!page || page.rows.length === FLOW_PAGE_SIZE) {
+      const rows: Page['rows'] = [];
+      const previous = page?.result;
+      const result = Promise.resolve().then(async () => {
+        if (this.collecting.get(key)?.rows === rows) this.collecting.delete(key);
+        // Summary views may ask for all rows at once. Serialize their pages
+        // without letting one failed page hide successful rows in the next.
+        if (previous) await previous.catch(() => {});
+        const values = await this.load(project, factory, revision, rows);
+        if (values.length !== rows.length) throw Error('机制流响应行数不匹配');
+        return values;
+      });
+      page = {rows, result};
+      this.collecting.set(key, page);
+    }
+    const offset = page.rows.push([index, id]) - 1;
+    const flows = (await page.result)[offset];
+    if (flows == null) throw Error('机制不存在或位置已改变');
+    return flows.map(([flow, amount]) => ({flow, amount: amount ?? NaN}));
+  }
 }

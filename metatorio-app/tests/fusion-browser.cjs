@@ -25,7 +25,8 @@ withBrowser({ port: 5222 }, async (browser, url) => {
     }
     if(command==='mechanic_flow')return args.mechanic===1?[['Electricity',-1e7],[{Fluid:{name:'plasma',temperature:[6e6,6e6]}},4]]:[['Electricity',5e7],[{Fluid:{name:'plasma',temperature:[4e6,4e6]}},-0.5]];
     if(command==='dispatch'&&args.message.action?.action?.mechanic){
-     const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action[entry.mechanic.type];window.__fusionEdits.push(value);
+     const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action[entry.mechanic.type]??{};window.__fusionEdits.push(value);
+     if(value.action['set-temperature'])entry.mechanic.temperature=value.action['set-temperature'].input;
      for(const [operation,field] of [['set-neighbours','neighbours'],['set-temperature','temperature'],['set-reactor','reactor'],['set-generator','generator'],['set-fuel','fuel']])if(a[operation])entry.mechanic[field]=a[operation][field];
      return {revision:window.__fusionEdits.length,changed:true,created:[],commands:[],history:{can_undo:true,can_redo:false}};
     }
@@ -52,6 +53,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
   await generator.getByRole('button',{name:'参数',exact:false}).click();
   await page.getByLabel('聚变发电机输入温度').fill('6000000');await page.getByLabel('聚变发电机输入温度').press('Tab');
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].factories[0].mechanics[1].mechanic.temperature===6000000));
+  assert.deepEqual(await page.evaluate(()=>window.__fusionEdits.at(-1)),{mechanic:2,action:{'set-temperature':{input:6000000}}});
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'网络',exact:true}).click();
   const graph=page.getByRole('region',{name:'机制网络视图'});await waitFor(async()=>await graph.getAttribute('data-network-ready')==='true',600);

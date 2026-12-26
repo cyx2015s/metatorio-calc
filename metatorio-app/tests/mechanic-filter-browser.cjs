@@ -81,7 +81,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       window.__changed96=true;
-      runtime.document.projects[0].factories[0].mechanics.find(e=>e.id===96).mechanic.item.quality='rare';
+      window.__layoutDocument.projects[0].factories[0].mechanics.find(e=>e.id===96).mechanic.item.quality='rare';
+      await runtime.refresh();
     });
     await expectIds([]);
     await panel.getByLabel('产出品质').selectOption('rare');
@@ -89,7 +90,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
       window.__filterOrbit=true;
-      runtime.document.projects[0].factories[0].settings.surface='space-platform';
+      window.__layoutDocument.projects[0].factories[0].settings.surface='space-platform';
+      await runtime.refresh();
     });
     await expectIds([2,4]);
     await waitFor(async()=>!(await panel.textContent()).includes('正在读取'));
@@ -103,7 +105,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     await choose('产出','铁板');
     await page.evaluate(async()=>{
       const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
-      runtime.document.projects[0].factories[0].mechanics.find(e=>e.id===2).enabled=false;
+      window.__layoutDocument.projects[0].factories[0].mechanics.find(e=>e.id===2).enabled=false;
+      await runtime.refresh();
     });
     await expectIds([1,2,4]);
     await page.setViewportSize({width:800,height:700});
@@ -115,7 +118,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
       // Switching to an uncached factory recomputes and refreshes the document;
       // keep the mock backend snapshot consistent with the new factory too.
       window.__layoutDocument.projects[0].factories.push(structuredClone(factory));
-      runtime.document.projects[0].factories.push(factory);
+      await runtime.refresh();
       await runtime.selectFactory(99);
     });
     await expectIds([1,2]);

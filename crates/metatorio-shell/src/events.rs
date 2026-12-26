@@ -20,6 +20,8 @@ pub struct FactorySolveError {
     pub project: ProjectId,
     pub factory: FactoryId,
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_generation: Option<u64>,
     #[serde(flatten)]
     pub diagnostic: Diagnostic,
 }
@@ -30,6 +32,8 @@ pub struct UniverseSolveError {
     pub project: ProjectId,
     pub universe: UniverseId,
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_generation: Option<u64>,
     pub message: String,
 }
 

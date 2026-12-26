@@ -4,10 +4,7 @@
 //! 复用——Rust 侧 GUI 直接读这些方法取原型信息，无需二次转换。
 
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::{
-    CraftingMachineComponent, FluidComponent, ItemComponent, MiningDrillComponent, QualityComponent, RecipeComponent,
-    ResourceEntityComponent,
-};
+use metatorio_data::{FluidComponent, ItemComponent, RecipeComponent, ResourceEntityComponent};
 
 /// 物品的机制标签（伪类别，供前端按机制过滤选择器）：
 /// spoilable / plantable / fuel / launchable。
@@ -92,59 +89,59 @@ pub fn fluid_tags(store: &PrototypeStore, name: &str) -> Vec<String> {
 
 /// 配方有效类别：空数组 = 默认 `["crafting"]`，不是"任意机器都能造"。
 pub fn effective_recipe_categories(recipe: &RecipeComponent) -> Vec<String> {
-    let categories = recipe.categories.clone().unwrap_or_default();
-    if categories.is_empty() {
-        vec!["crafting".to_string()]
-    } else {
-        categories
-    }
+    recipe.effective_categories().map(str::to_owned).collect()
 }
 
 /// 资源有效类别：空 = 默认 `"basic-solid"`。
 pub fn effective_resource_category(resource: &ResourceEntityComponent) -> String {
-    if resource.category.is_empty() {
-        "basic-solid".to_string()
-    } else {
-        resource.category.clone()
-    }
+    resource.effective_category().to_owned()
 }
 
-/// 机器有效插件槽位（基础 + 品质加成；制造机/采矿机）。
-pub fn effective_module_slots(
-    store: &PrototypeStore,
-    machine_id: &str,
-    machine_quality: &str,
-) -> usize {
-    let Some(entity) = store.entity(machine_id) else {
-        return 0;
-    };
-    let quality = || {
-        store
-            .get(PrototypeGroup::Quality, machine_quality)?
-            .component::<QualityComponent>()
-    };
-    if let Some(machine) = entity.component::<CraftingMachineComponent>() {
-        let base = usize::from(machine.module_slots.unwrap_or(0));
-        if !machine.quality_affects_module_slots {
-            return base;
-        }
-        // 显式 0 也是机器覆盖值。只有缺键时才采用品质原型的加成。
-        let bonus = machine
-            .module_slots_quality_bonus
-            .get(machine_quality)
-            .copied()
-            .or_else(|| quality().map(QualityComponent::crafting_machine_module_slots_bonus));
-        return base + usize::from(bonus.unwrap_or(0));
-    }
-    if let Some(drill) = entity.component::<MiningDrillComponent>() {
-        let base = usize::from(drill.module_slots.unwrap_or(0));
-        if drill.quality_affects_module_slots && let Some(q) = quality() {
-            return base + usize::from(q.mining_drill_module_slots_bonus());
-        }
-        return base;
-    }
-    0
+#[derive(Clone, Copy)]
+pub enum ModuleTarget {
+    Crafting,
+    Drill,
+    Beacon,
 }
+
+/// Shared manual picker. Keep the machine, recipe and module effect
+/// restrictions in the same domain as automatic candidate enumeration.
+pub fn allowed_modules(
+    store: &PrototypeStore,
+    target: ModuleTarget,
+    machine: &str,
+    recipe: Option<&str>,
+) -> Vec<String> {
+    use metatorio_core::modules::ModuleHost;
+    let Some(record) = store.entity(machine) else {
+        return Vec::new();
+    };
+    let host = match target {
+        ModuleTarget::Crafting => {
+            let recipe = recipe.and_then(|name| {
+                store
+                    .get(PrototypeGroup::Recipe, name)?
+                    .component::<RecipeComponent>()
+            });
+            record.component().map(|m| ModuleHost::Crafting(m, recipe))
+        }
+        ModuleTarget::Drill => record.component().map(ModuleHost::Drill),
+        ModuleTarget::Beacon => record.component().map(ModuleHost::Beacon),
+    };
+    let Some(host) = host.filter(|host| host.receiver().is_none_or(|r| r.uses_module_effects))
+    else {
+        return Vec::new();
+    };
+    let mut modules = store
+        .group(PrototypeGroup::Item)
+        .filter(|item| item.component().is_some_and(|module| host.accepts(module)))
+        .map(|item| item.name.clone())
+        .collect::<Vec<_>>();
+    modules.sort();
+    modules
+}
+
+pub use metatorio_core::modules::effective_module_slots;
 
 /// 有效产出概率 = 独立概率 × 共享概率区间宽（与 egui normalized_output 一致）。
 pub fn effective_probability(independent: f64, shared_min: f64, shared_max: f64) -> f64 {

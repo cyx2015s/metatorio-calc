@@ -13,6 +13,7 @@
     onSelect: (name: string, quality: string) => void;
     onPickKind?: (kind: CatalogKind, name: string, quality: string) => void;
     respectAccessibility?: boolean;
+    projectDefaults?: boolean;
     multiLevelTechOnly?: boolean;
   };
 
@@ -22,11 +23,18 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import type { ProjectDocument } from "$lib/runtime/types";
+  import type {
+    AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleAction, PlanningAction, ProjectDocument,
+  } from "$lib/runtime/types";
+  import { diagnosticFrom } from "$lib/diagnostic";
+  import { underflowed } from "./input";
+  import { beginEdit, commitToggle, continueEdit, editGuard, sameEdit, type EditControl } from "./edit-guard";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import RichText from "$lib/ui/RichText.svelte";
+  import SettingsScope from "./SettingsScope.svelte";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
 
   let {
@@ -38,17 +46,86 @@
     prefsOpen: boolean;
     project: ProjectDocument | null;
     onOpenSelector: OpenSelectorFn;
-    onNotice: (message: string) => void;
+    onNotice: (message: string, tone: "warn") => void;
   } = $props();
 
   let planning = $derived(project?.planning ?? null);
+  const projectDefaults = $derived(runtime.settingsOwner.target == null);
   const prefsBackdrop = createBackdropClose(() => (prefsOpen = false));
 
-  /** 插件塔原型的插件槽数（getDetail 异步；未知时默认 2，与 Factorio 一致）。 */
-  async function beaconModuleSlots(beaconId: string | undefined): Promise<number> {
-    if (!beaconId) return 2;
-    const detail = await runtime.getDetail("beacon", beaconId);
-    return detail?.beacon_module_slots ?? detail?.module_slots ?? 2;
+  // 每个控件独立提交。对话框只固定项目，不能让第一次成功编辑使其余字段失效。
+  const owner = $derived(prefsOpen ? untrack(() => project?.id) : undefined);
+  const selection = $derived(prefsOpen ? untrack(() => runtime.selectedTarget) : undefined);
+  $effect(() => {
+    if (prefsOpen && (owner !== project?.id || selection !== runtime.selectedTarget)) {
+      prefsOpen = false;
+      onNotice("当前项目或工厂已切换，请重新打开规划偏好。", "warn");
+    }
+  });
+
+  function capture() {
+    return owner == null ? null : runtime.captureEdit(owner);
+  }
+
+  async function submit(action: PlanningAction, expected = capture()) {
+    if (!expected || !prefsOpen || expected.project !== runtime.selectedProjectId || selection !== runtime.selectedTarget) {
+      onNotice("原项目的规划偏好已关闭，请重新选择。", "warn");
+      return false;
+    }
+    try {
+      return await runtime.planningMessage(action, expected);
+    } catch (error) {
+      onNotice(diagnosticFrom(error).message, "warn");
+      return false;
+    }
+  }
+
+  function choose(kind: "machine" | "module" | "beacon", title: string, action: (id: IdWithQuality) => PlanningAction) {
+    const expected = capture();
+    onOpenSelector({ kind, title, onSelect: (id, quality) => void submit(action({ id, quality }), expected) });
+  }
+
+  function towerAction(index: number, action: ModuleAction): PlanningAction {
+    return { "enumerated-beacon-module": { beacon: index, action } };
+  }
+
+  // 保留同一方案中的其他塔。品质、策略、槽数和插件兼容性由 Rust 一次性校验。
+  function replaceTower(index: number, plan: AutoBeaconPlan, row: number, edit: (tower: BeaconConfig) => void) {
+    const config = $state.snapshot(plan.module_config);
+    edit(config.beacons[row]);
+    return towerAction(index, { "replace-config": { config } });
+  }
+
+  function chooseTower(index: number, plan: AutoBeaconPlan, row?: number) {
+    choose("beacon", "选择枚举插件塔", beacon => row == null
+      ? towerAction(index, { "add-beacon": { beacon } })
+      : replaceTower(index, plan, row, tower => { tower.beacon = beacon; }));
+  }
+
+  function begin(input: EditControl) {
+    if (owner != null) beginEdit(input, owner);
+  }
+
+  async function commit(input: EditControl, read: () => number | string | null, action: PlanningAction) {
+    const raw = input.value;
+    const expected = owner == null ? null : editGuard(input, owner);
+    const receipt = await submit(action, expected);
+    if (receipt && expected) {
+      continueEdit(input, expected, raw, receipt);
+    } else if (expected && sameEdit(input, expected, raw)) {
+      input.value = String(read() ?? "");
+    }
+  }
+
+  function numberChanged(input: HTMLInputElement, read: () => number | null, build: (n: number) => PlanningAction) {
+    const value = input.valueAsNumber;
+    const valid = input.step === "any" ? value > 0 : Number.isSafeInteger(value);
+    if (!valid || !Number.isFinite(value) || underflowed(input) || !input.validity.valid) {
+      input.value = String(read() ?? "");
+      onNotice(input.title, "warn");
+      return;
+    }
+    void commit(input, read, build(value));
   }
 </script>
 
@@ -57,16 +134,25 @@
   <div class="backdrop low" role="button" tabindex="0" {...prefsBackdrop}>
     <div class="prefs-modal">
       <div class="mini-title">规划偏好</div>
-
+      <SettingsScope compact />
+      {#key runtime.settingsOwner}
       <div class="surface-setting">
         <label>
           <input type="checkbox" checked={planning.ignore_surface_conditions ?? false}
             disabled={runtime.busy || runtime.autoPlanning}
-            onchange={event => runtime.setIgnoreSurfaceConditions(event.currentTarget.checked).catch(() => {})} />
+            onchange={e => commitToggle(e.currentTarget, () => planning?.ignore_surface_conditions ?? false,
+              ignore => submit({ "set-ignore-surface-conditions": { ignore } }))} />
           忽略表面条件
         </label>
-        <p>放宽整个项目的表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。</p>
+        <p>放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。</p>
       </div>
+      <label>
+        <input type="checkbox" checked={planning.preserve_existing_mechanics}
+          disabled={runtime.busy || runtime.autoPlanning}
+          onchange={e => commitToggle(e.currentTarget, () => planning?.preserve_existing_mechanics ?? false,
+            preserve => submit({ "set-preserve-existing-mechanics": { preserve } }))} />
+        保留已有机制
+      </label>
       <div class="field">
         <label for="alt-count">替代数量（自动规划时每个配方枚举几个备选机器）</label>
         <input
@@ -75,12 +161,10 @@
           min="1"
           max="3"
           value={String(planning.alternative_count)}
-          onchange={(event) => {
-            const value = Number((event.currentTarget as HTMLInputElement).value);
-            if (Number.isFinite(value) && value >= 1 && value <= 3) {
-              runtime.setAlternativeCount(value).catch(() => {});
-            }
-          }}
+          title="替代数量必须是 1 到 3 的整数"
+          onfocus={event => begin(event.currentTarget)}
+          onchange={event => numberChanged(event.currentTarget, () => planning.alternative_count,
+            count => ({ "set-alternative-count": { count } }))}
         />
       </div>
 
@@ -89,12 +173,12 @@
         <div class="prefs-list">
           {#each planning.machine_preferences as pref, i (i)}
             <div class="prefs-item">
-              <HoverIcon type="entity" name={pref.id} size={22} detailKind="machine" quality={pref.quality} />
+              <HoverIcon {projectDefaults} type="entity" name={pref.id} size={22} detailKind="machine" quality={pref.quality} />
               <span class="prefs-name"><RichText text={runtime.richName("machine", pref.id)} /></span>
               <button
                 class="btn ghost"
                 title="移除"
-                onclick={() => runtime.removeMachinePreference(pref).catch(() => {})}
+                onclick={() => submit({ "remove-machine-preference": { machine: pref } })}
               >×</button>
             </div>
           {:else}
@@ -103,12 +187,7 @@
         </div>
         <button
           class="btn block"
-          onclick={() =>
-            onOpenSelector({
-              kind: "machine",
-              title: "添加机器偏好",
-              onSelect: (name, quality) => runtime.addMachinePreference({ id: name, quality }),
-            })}
+          onclick={() => choose("machine", "添加机器偏好", machine => ({ "add-machine-preference": { machine } }))}
         >+ 添加机器</button>
       </div>
 
@@ -117,12 +196,12 @@
         <div class="prefs-list">
           {#each planning.enumerate_modules as module, i (i)}
             <div class="prefs-item">
-              <HoverIcon type="item" name={module.id} size={22} detailKind="module" quality={module.quality} />
+              <HoverIcon {projectDefaults} type="item" name={module.id} size={22} detailKind="module" quality={module.quality} />
               <span class="prefs-name"><RichText text={runtime.richName("module", module.id)} /></span>
               <button
                 class="btn ghost"
                 title="移除"
-                onclick={() => runtime.removeEnumeratedModule(module).catch(() => {})}
+                onclick={() => submit({ "remove-enumerated-module": { module } })}
               >×</button>
             </div>
           {:else}
@@ -131,20 +210,12 @@
         </div>
         <button
           class="btn block"
-          onclick={() =>
-            onOpenSelector({
-              kind: "module",
-              title: "添加枚举插件",
-              onSelect: (name, quality) => runtime.addEnumeratedModule(name, quality),
-            })}
+          onclick={() => choose("module", "添加枚举插件", module => ({ "add-enumerated-module": { module } }))}
         >+ 添加插件</button>
         <button
           class="btn block"
           title="用每插件类别中最高 tier 的插件（工厂主品质）替换枚举列表"
-          onclick={() =>
-            runtime
-              .applyBestModules(project?.settings.major_quality || "normal")
-              .catch(() => {})}
+          onclick={() => submit({ "use-best-modules": { quality: project?.settings.major_quality || "normal" } })}
         >使用最佳插件</button>
       </div>
 
@@ -152,184 +223,114 @@
         <div class="prefs-title">枚举插件塔（自动规划叠加的插件塔方案）</div>
         <div class="prefs-list">
           {#each planning.enumerate_beacons as plan, i (i)}
-            {@const beacon = plan.module_config?.beacons?.[0]?.beacon}
-            {@const beaconConfig = plan.module_config?.beacons?.[0]}
+            {@const strategy = plan.strategy ?? "custom"}
+            {@const automatic = strategy !== "custom"}
+            {@const towers = plan.module_config.beacons}
             <div class="prefs-item column">
               <div class="prefs-row">
-                <button
-                  class="icon-btn"
-                  aria-label="选择插件塔"
-                  title={beacon ? undefined : "选择插件塔"}
-                  onclick={() =>
-                    onOpenSelector({
-                      kind: "beacon",
-                      title: "选择枚举插件塔",
-                      onSelect: (name, quality) =>
-                        runtime
-                          .enumeratedBeaconModule(i, {
-                            "add-beacon": { beacon: { id: name, quality } },
-                          })
-                          .catch(() => {}),
+                <label class="me-num">
+                  策略
+                  <select
+                    value={strategy}
+                    onfocus={event => begin(event.currentTarget)}
+                    onchange={event => commit(event.currentTarget, () => strategy, {
+                      "set-enumerated-beacon-strategy": { beacon: i, strategy: event.currentTarget.value as BeaconLayoutStrategy },
                     })}
-                >
-                  {#if beacon}
-                    <HoverIcon type="entity" name={beacon.id} size={24} detailKind="beacon" quality={beacon.quality} hint="点击更换插件塔" />
-                  {:else}
-                    <Icon type="entity" name="beacon" size={24} title="选择插件塔" />
-                  {/if}
-                </button>
-                <span class="prefs-name">{beacon ? runtime.localizedName("beacon", beacon.id) : "未选插件塔"}</span>
-                <button
-                  class="btn ghost danger"
-                  title="移除"
-                  onclick={() => runtime.removeEnumeratedBeacon(i).catch(() => {})}
-                >×</button>
+                  >
+                    <option value="dual-column-sandwich">密排错位（按物流空间选单双侧）</option>
+                    <option value="single-column-dense">单侧密排</option>
+                    <option value="sparse-beacons-dense-machines">稀疏信标（每机 1 塔）</option>
+                    <option value="custom">自定义（手填塔数和共享）</option>
+                  </select>
+                </label>
+                <button class="btn ghost danger" title="移除整个方案" aria-label="移除整个方案"
+                  onclick={() => submit({ "remove-enumerated-beacon": { beacon: i } })}>×</button>
               </div>
-              {#if beaconConfig}
-                {@const strategy = plan.strategy ?? "custom"}
-                {@const isStrategyMode = strategy !== "custom"}
-                <div class="prefs-row sub">
-                  <label class="me-num" title="选择信标排布策略：策略模式下只需配置单塔插件，塔数与共享比例按机器几何自动推导">
-                    策略
-                    <select
-                      value={strategy}
-                      onchange={(event) => {
-                        const value = (event.currentTarget as HTMLSelectElement).value as
-                          | "custom"
-                          | "dual-column-sandwich"
-                          | "single-column-dense"
-                          | "sparse-beacons-dense-machines";
-                        runtime.setEnumeratedBeaconStrategy(i, value).catch(() => {});
-                      }}
-                    >
-                      <option value="dual-column-sandwich">密排错位（按物流空间选单双侧）</option>
-                      <option value="sparse-beacons-dense-machines">稀疏信标（每机 1 塔）</option>
-                      <option value="custom">自定义（手填塔数/共享）</option>
-                    </select>
-                  </label>
-                </div>
-                <div class="prefs-row sub">
-                  {#if !isStrategyMode}
-                  <label class="me-num" title="插件塔的座数（不是塔内插件数）：塔内插件上限 = 塔数 × 每塔插件槽数">
-                    塔数
-                    <input
-                      type="number"
-                      min="1"
-                      value={String(beaconConfig.count)}
-                      title="插件塔的座数（不是塔内插件数）"
-                      onchange={(event) => {
-                        const input = event.currentTarget as HTMLInputElement;
-                        const value = Number(input.value);
-                        if (Number.isFinite(value) && value > 0) {
-                          runtime
-                            .enumeratedBeaconModule(i, { "set-beacon-count": { beacon: 0, count: value } })
-                            .catch(() => {});
-                        } else {
-                          input.value = String(beaconConfig.count);
-                          onNotice("插件塔座数必须是大于 0 的整数");
-                        }
-                      }}
-                    />
-                  </label>
-                  <label class="me-num">
-                    共享
-                    <input
-                      type="number"
-                      min="0.1"
-                      step="0.1"
-                      value={String(beaconConfig.share)}
-                      onchange={(event) => {
-                        const value = Number((event.currentTarget as HTMLInputElement).value);
-                        if (Number.isFinite(value) && value > 0) {
-                          runtime
-                            .enumeratedBeaconModule(i, { "set-beacon-share": { beacon: 0, share: value } })
-                            .catch(() => {});
-                        }
-                      }}
-                    />
-                  </label>
+              {#if automatic && towers.length > 1}
+                <div role="alert">自动布局只使用第一种插件塔。请选择自定义布局或移除多余的塔。</div>
+              {/if}
+              {#each towers as tower, bi (bi)}
+                <div class="prefs-row">
+                  <button class="icon-btn" aria-label="选择插件塔" onclick={() => chooseTower(i, plan, bi)}>
+                    <HoverIcon {projectDefaults} type="entity" name={tower.beacon.id} size={24} detailKind="beacon"
+                      quality={tower.beacon.quality} hint="点击更换插件塔" />
+                  </button>
+                  <span class="prefs-name">{runtime.localizedName("beacon", tower.beacon.id)}</span>
+                  {#if towers.length > 1}
+                    <button class="btn ghost danger" title="移除这种插件塔" aria-label="移除这种插件塔"
+                      onclick={() => submit(towerAction(i, { "remove-beacon": { beacon: bi } }))}>×</button>
                   {/if}
-                  <button
-                    class="btn"
-                    title="添加塔内插件"
-                    onclick={() =>
-                      onOpenSelector({
-                        kind: "module",
-                        title: "选择塔内插件",
-                        onSelect: (name, quality) =>
-                          runtime
-                            .enumeratedBeaconModule(i, {
-                              "add-beacon-module": {
-                                beacon: 0,
-                                module: { id: name, quality },
-                              },
-                            })
-                            .catch(() => {}),
-                      })}
-                  >+ 插件</button>
                 </div>
-                {#if beaconConfig.modules.length > 0}
+                <div class="prefs-row sub">
+                  {#if !automatic}
+                    <label class="me-num">
+                      塔数
+                      <input
+                        type="number"
+                        min="1"
+                        value={tower.count}
+                        title="插件塔数量必须是正整数"
+                        onfocus={event => begin(event.currentTarget)}
+                        onchange={event => numberChanged(event.currentTarget, () => tower.count,
+                          value => replaceTower(i, plan, bi, b => { b.count = value; }))}
+                      />
+                    </label>
+                    <label class="me-num">
+                      共享
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={tower.share}
+                        title="每座插件塔覆盖的机器数必须大于 0"
+                        onfocus={event => begin(event.currentTarget)}
+                        onchange={event => numberChanged(event.currentTarget, () => tower.share,
+                          value => replaceTower(i, plan, bi, b => { b.share = value; }))}
+                      />
+                    </label>
+                  {/if}
+                  <button class="btn" title="添加塔内插件"
+                    onclick={() => choose("module", "选择塔内插件", module =>
+                      towerAction(i, { "add-beacon-module": { beacon: bi, module } }))}>+ 插件</button>
+                </div>
+                {#if tower.modules.length}
                   <div class="prefs-hint">
-                    {#if isStrategyMode}
-                      策略模式：插件数量 = 单座信标内插件数（上限 = 单塔槽数），每台机器吃到的塔数与共享比例按几何自动计算
+                    {#if automatic}
+                      填入单座塔的插件数。每台机器覆盖的塔数与共享比例按几何布局计算。
                     {:else}
-                      插件数量 = 全部插件塔加起来的总数（例：10 座塔 × 每塔 2 槽 → 填 20），不是每座塔的插件数
+                      填入这种塔的插件总数。例如 10 座塔，每塔 2 槽，最多填 20 个。
                     {/if}
                   </div>
                   <div class="prefs-row wrap">
-                    {#each beaconConfig.modules as [module, count], mi (mi)}
+                    {#each tower.modules as [module, count], mi (mi)}
                       <span class="prefs-chip">
-                        <HoverIcon type="item" name={module.id} size={16} detailKind="module" quality={module.quality} />
+                        <HoverIcon {projectDefaults} type="item" name={module.id} size={16} detailKind="module" quality={module.quality} />
                         <input
                           class="chip-num"
                           type="number"
-                          min="1"
-                          value={String(count)}
-                          title="该插件在全部插件塔中的总数；上限 = 塔数 × 每塔插件槽数"
-                          onchange={(event) => {
-                            const input = event.currentTarget as HTMLInputElement;
-                            const value = Number(input.value);
-                            if (!Number.isFinite(value) || value < 1) {
-                              input.value = String(count);
-                              onNotice("插件数量必须是大于 0 的整数");
-                              return;
-                            }
-                            void (async () => {
-                              const perBeacon = await beaconModuleSlots(beacon?.id);
-                              const slots = isStrategyMode ? perBeacon : perBeacon * beaconConfig.count;
-                              const total =
-                                beaconConfig.modules.reduce(
-                                  (sum, [, c], index) => sum + (index === mi ? 0 : c),
-                                  0,
-                                ) + value;
-                              if (slots > 0 && total > slots) {
-                                input.value = String(count);
-                                onNotice(
-                                  `插件数量超出槽位上限：${beaconConfig.count} 座塔 × 每塔 ${perBeacon} 槽 = ${slots}`,
-                                );
-                                return;
-                              }
-                              runtime
-                                .enumeratedBeaconModule(i, {
-                                  "set-beacon-module-count": { beacon: 0, module: mi, count: value },
-                                })
-                                .catch(() => {});
-                            })();
-                          }}
+                          min="0"
+                          value={count}
+                          title="插件数量必须是不小于 0 的整数"
+                          aria-label={runtime.localizedName("module", module.id) + " 数量"}
+                          onfocus={event => begin(event.currentTarget)}
+                          onchange={event => numberChanged(event.currentTarget, () => count,
+                            value => replaceTower(i, plan, bi, b => { b.modules[mi][1] = value; }))}
                         />
                         <button
                           class="prefs-chip-x"
                           title="移除塔内插件"
-                          onclick={() =>
-                            runtime
-                              .enumeratedBeaconModule(i, { "remove-beacon-module": { beacon: 0, module: mi } })
-                              .catch(() => {})}
+                          onclick={() => submit(towerAction(i, { "remove-beacon-module": { beacon: bi, module: mi } }))}
                         >×</button>
                       </span>
                     {/each}
                   </div>
                 {/if}
-              {/if}
+              {:else}
+                <button class="btn" onclick={() => chooseTower(i, plan)}>
+                  <Icon type="entity" name="beacon" size={24} title="选择插件塔" />
+                  选择插件塔
+                </button>
+              {/each}
             </div>
           {:else}
             <span class="muted">还没有枚举插件塔</span>
@@ -337,15 +338,11 @@
         </div>
         <button
           class="btn block"
-          onclick={() =>
-            onOpenSelector({
-              kind: "beacon",
-              title: "添加枚举插件塔",
-              onSelect: (name, quality) => runtime.addEnumeratedBeacon({ id: name, quality }),
-            })}
+          onclick={() => choose("beacon", "添加枚举插件塔", beacon => ({ "add-enumerated-beacon-with-prototype": { beacon } }))}
         >+ 添加插件塔</button>
       </div>
 
+      {/key}
       <div class="mini-actions">
         <button class="btn primary" onclick={() => (prefsOpen = false)}>完成</button>
       </div>

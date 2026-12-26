@@ -129,6 +129,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
 
     let factory = FactoryDocument {
         id: factory_id,
+        overrides: Default::default(),
         name: cfg.name.to_string(),
         settings: FactorySettings {
             planet: Some(cfg.planet.to_string()),

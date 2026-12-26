@@ -77,6 +77,26 @@ impl EffectValueRangeExt for Option<EffectValueRangeOpt> {
 }
 
 impl EffectReceiver {
+    /// Validate the complete ranges, including the implicit endpoint of a
+    /// partially specified range. Only quality may fall below -0.9999.
+    pub(crate) fn validate_effect_limits(&self) -> Result<(), String> {
+        for (name, range, minimum) in [
+            ("speed_limits", self.speed_limits(), -0.9999),
+            ("consumption_limits", self.consumption_limits(), -0.9999),
+            ("pollution_limits", self.pollution_limits(), -0.9999),
+            ("productivity_limits", self.productivity_limits(), -0.9999),
+            ("quality_limits", self.quality_limits(), -1000.0),
+        ] {
+            if !(minimum <= range.low && range.low <= range.high && range.high <= 1000.) {
+                return Err(format!(
+                    "effect_receiver.{name} 的范围 [{}, {}] 无效，需要 {minimum} ≤ low ≤ high ≤ 1000",
+                    range.low, range.high,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// 默认(schema): `{ low = -0.8, high = 1000 }`
     pub fn consumption_limits(&self) -> EffectValueRange {
         self.consumption_limits.update(DEFAULT_EFFECT_VALUE_RANGE)
@@ -204,6 +224,37 @@ impl AgriculturalTowerComponent {
 }
 
 impl CraftingMachineComponent {
+    pub fn speed_at_quality(&self, name: &str, quality: Option<&QualityComponent>) -> f64 {
+        self.crafting_speed
+            * self
+                .crafting_speed_quality_multiplier
+                .get(name)
+                .copied()
+                .or_else(|| quality.map(QualityComponent::crafting_machine_speed_multiplier))
+                .unwrap_or(1.)
+    }
+
+    /// Rated working energy per tick, before consumption effects. The
+    /// electric source's default drain is based on the original rating.
+    pub fn energy_at_quality(
+        &self,
+        name: &str,
+        quality: Option<&QualityComponent>,
+    ) -> EnergyAmount {
+        if !self.quality_affects_energy_usage {
+            return self.energy_usage;
+        }
+        let multiplier = self
+            .energy_usage_quality_multiplier
+            .get(name)
+            .copied()
+            .or_else(|| quality.map(|q| q.crafting_machine_energy_usage_multiplier))
+            .unwrap_or(1.);
+        EnergyAmount {
+            amount: self.energy_usage.amount * multiplier,
+        }
+    }
+
     /// 默认(schema): No effects are allowed
     pub fn allowed_effects(&self) -> EffectTypeLimitation {
         self.allowed_effects.unwrap_or(NO_EFFECTS)
@@ -269,6 +320,36 @@ impl FluidComponent {
     pub fn max_temperature(&self) -> f64 {
         self.max_temperature.unwrap_or(self.default_temperature)
     }
+}
+
+impl crate::types::FluidEnergySource {
+    /// 缺省按显热提取，只有显式燃烧才使用燃料热值。
+    pub fn burns_fluid(&self) -> bool {
+        self.burns_fluid.unwrap_or(false)
+    }
+
+    /// Per unit of the actual input fluid, when the device has a spent-fluid outlet.
+    pub fn effective_spent_fluid<'a>(
+        &'a self,
+        input: &'a FluidComponent,
+    ) -> Option<&'a SpentFluidSpecification> {
+        self.output_fluid_box.as_ref()?;
+        // This field is not an Option. A missing declaration deserializes
+        // to the empty-name default.
+        let specified = (!self.spent_fluid.name.is_empty()).then_some(&self.spent_fluid);
+        spent_fluid(specified, input)
+    }
+}
+
+// Factorio 2.1.22, FluidPrototype.spent_fluid. An explicit zero yield
+// overrides the input default just like a positive yield.
+fn spent_fluid<'a>(
+    specified: Option<&'a SpentFluidSpecification>,
+    input: &'a FluidComponent,
+) -> Option<&'a SpentFluidSpecification> {
+    specified
+        .or(input.spent_fluid.as_ref())
+        .filter(|s| !s.name.is_empty() && s.amount.is_finite() && s.amount > 0.)
 }
 
 // ── TransportBeltConnectable ──────────────────────────────────────
@@ -615,6 +696,15 @@ pub struct GeneratorOutput {
 }
 
 impl GeneratorComponent {
+    /// A generator follows the same outlet and override rules as a fluid energy source.
+    pub fn effective_spent_fluid<'a>(
+        &'a self,
+        input: &'a FluidComponent,
+    ) -> Option<&'a SpentFluidSpecification> {
+        self.output_fluid_box.as_ref()?;
+        spent_fluid(self.spent_fluid.as_ref(), input)
+    }
+
     /// 输入指定温度的流体时，流体的消耗量和电量产出（每秒）。
     ///
     /// `fluid_name` 用于与 `fluid_box.filter` 匹配（Component 不含 name，name 在 record 层）。
@@ -729,6 +819,11 @@ pub struct FluidHeatingOutput {
 }
 
 impl BoilerComponent {
+    /// 缺省在流体箱内加热。展开、自动规划和编辑都使用同一模式。
+    pub fn mode(&self) -> crate::types::BoilerMode {
+        self.mode.unwrap_or_default()
+    }
+
     /// `output-to-separate-pipe` 模式：每秒加热的流体量。
     ///
     /// 输入/输出流体名与 `output_fluid_box.filter` 逻辑由调用方决定（数据层只做计算）。

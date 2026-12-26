@@ -62,7 +62,12 @@ public:
       MINIMIZE = -1
    };
 
-   enum { MAX_LINE_LEN = 256 };
+   // Metatorio emits exact binary64 fractions in free-format MPS. A single
+   // denominator (2^1074) can require 324 decimal digits.
+#ifndef METATORIO_MPS_LINE_BYTES
+#define METATORIO_MPS_LINE_BYTES 512
+#endif
+   enum { MAX_LINE_LEN = METATORIO_MPS_LINE_BYTES };
 
    ///@}
 

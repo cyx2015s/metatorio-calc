@@ -67,6 +67,13 @@ async function seed(page, count, withHeat = false) {
     if(command==='plugin:event|unlisten') return;
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
+    if(command==='sync_document') {
+     // Full snapshots for fixtures without a revision log. Delegate both
+     // reads so scenarios can still delay or replace the backing document.
+     const ipc=window.__TAURI_INTERNALS__;
+     const [document,history]=await Promise.all([ipc.invoke('get_document'),ipc.invoke('history_state')]);
+     return {session:'browser',revision:0,history,offline_generations:[],context_generations:[],update:{kind:'full',document,tracked:false}};
+    }
     if(command==='get_document') return structuredClone(doc);
     if(command==='history_state') return history;
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
@@ -84,6 +91,15 @@ async function seed(page, count, withHeat = false) {
     }
     if(command==='allowed_modules') return ['speed-module-3','quality-module-3'];
     if(command==='solar_balance') return doc.projects[0]?.factories[0]?.settings.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
+    if(command==='mechanic_flow_batch') {
+     // One IPC call. Forward each logical expansion to the existing
+     // per-row fixture so individual descriptions and failures still apply.
+     if(args.rows.length>512)throw Error('unbounded preview');
+     const ipc=window.__TAURI_INTERNALS__;
+     return Promise.all(args.rows.map(([,mechanic])=>ipc.invoke('mechanic_flow',{
+       project:args.project,factory:args.factory,mechanic,viaBatch:true,
+     }).catch(()=>null)));
+    }
     if(command==='mechanic_flow') {
      const output=(name,quality,n)=>[{Item:q(name,quality)},n];
      const base=[['Electricity',-24000],[{Pollution:{name:'pollution'}},0.12],output('iron-ore','normal',-2),output('iron-plate','normal',1),output('iron-plate','rare',0.1),output('iron-plate','legendary',0.01)];
@@ -103,6 +119,12 @@ async function seed(page, count, withHeat = false) {
      if(action?.['mechanic-list']?.reorder) {const a=action['mechanic-list'].reorder; const i=mechanics.findIndex(m=>m.id===a.mechanic); mechanics.splice(a.position,0,...mechanics.splice(i,1));}
      if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action[entry.mechanic.type]; if(a?.['set-temperature']) entry.mechanic.temperature=a['set-temperature'].temperature;
        if(a?.['set-heat-temperature']) entry.mechanic.heat_temperature=a['set-heat-temperature'].temperature;
+       if(a?.['set-fuel']) entry.mechanic.fuel=a['set-fuel'].fuel;
+       const t=action.mechanic.action['set-temperature'];
+       if(t && 'input' in t) entry.mechanic.temperature=t.input;
+       if(t && 'output' in t) entry.mechanic.output_temperature=t.output;
+       if(t && 'heat' in t) entry.mechanic.heat_temperature=t.heat;
+       if(t && 'fuel' in t) entry.mechanic.fuel.temperature=t.fuel;
      }
      return {revision:1,changed:true,created:[],commands:[],history};
     }
@@ -123,8 +145,66 @@ async function checkRows(page) {
   assert.ok(geometry.every((card) => !card.leftOverflow), "mechanism configuration overflows its column");
   assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false);
 }
+
+async function checkFluidFuel(browser, url) {
+  const page = await browser.newPage({viewport:{width:1600,height:1000}});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await seed(page, 5);
+  await page.addInitScript(() => {
+    const factory = window.__layoutDocument.projects[0].factories[0];
+    factory.mechanics[2].mechanic.fuel = {kind:'fluid', fluid:'water'};
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
+      const result = await invoke(command, args);
+      if (command === 'catalog_index') {
+        for (const entry of result.entries) {
+          if (entry.kind === 'fluid' && ['water', 'steam'].includes(entry.name)) {
+            entry.categories = ['fluid-heat'];
+          }
+        }
+      }
+      if (command === 'prototype_detail' && ['machine','mining-machine','boiler','reactor'].includes(args.kind)) {
+        result.machine_energy_source = 'fluid';
+        result.burns_fluid = args.kind === 'mining-machine';
+        result.fuel_fluid_filter = result.burns_fluid ? 'water' : 'steam';
+        result.fluid_filter = 'water';
+      }
+      return result;
+    };
+  });
+  await page.goto(url);
+  const fuel = page.getByLabel('燃料温度', {exact:true});
+  const settings = id => page.locator(`[data-mechanic-editor="${id}"] .settings-button`);
+  for (const id of [1, 4, 5]) {
+    await settings(id).click();
+    await page.getByRole('button',{name:'燃料：自动', exact:true}).click();
+    const picker = page.getByRole('dialog', {name:'选择燃料', exact:true});
+    await picker.waitFor();
+    assert.equal(await picker.getByRole('button', {name:'水', exact:true}).count(), 0);
+    await picker.getByRole('button', {name:'蒸汽', exact:true}).click();
+    await picker.waitFor({state:'detached', timeout: 3000}).catch(error => {
+      throw Error(`fluid fuel selection for #${id}: ${error.message}; page errors: ${errors}`);
+    });
+    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel?.fluid === 'steam', id));
+    if (await settings(id).getAttribute('aria-expanded') !== 'true') await settings(id).click();
+    await page.getByText('请输入高于流体默认温度的值，默认温度无法供热。').waitFor();
+    await fuel.fill('215');
+    await fuel.press('Tab');
+    await waitFor(() => page.evaluate(id => window.__layoutDocument.projects[0].factories[0].mechanics[id-1].mechanic.fuel.temperature === 215, id));
+    await page.keyboard.press('Escape');
+    await fuel.waitFor({state:'detached'});
+  }
+  await settings(3).click();
+  await page.getByRole('button',{name:'恢复自动', exact:true}).waitFor();
+  assert.equal(await fuel.count(), 0, 'burns_fluid ignores temperature');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function run() {
   return withBrowser({ port: Number(process.env.UI_TEST_PORT || 5197), attempts: 100 }, async (browser, url) => {
+    await checkFluidFuel(browser, url);
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.stack || error.message));
@@ -251,6 +331,19 @@ async function run() {
     await boilerRow.locator('.settings-button').click();
     const boiler = page.getByRole('dialog', {name:'锅炉设置', exact:true});
     const supply = boiler.getByLabel('供热温度（℃）', {exact:true});
+    const output = boiler.getByLabel('输出温度', {exact:true});
+    const temperatureEdits = () => page.evaluate(() => window.__layoutCalls.filter(c =>
+      c.command === 'dispatch' && c.args.message.action?.action?.mechanic?.action?.['set-temperature']).length);
+    const previousEdits = await temperatureEdits();
+    for (const invalid of ['200.5', '2147483648', '1e-400', '-1e-400']) {
+      await output.fill(invalid);
+      await output.press('Tab');
+      assert.equal(await output.evaluate(input=>input.validity.valid),false);
+      assert.equal(await temperatureEdits(), previousEdits);
+    }
+    await output.fill('200');
+    await output.press('Tab');
+    await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.output_temperature===200));
     await supply.fill('5000');
     await supply.press('Tab');
     assert.equal(await supply.evaluate(input=>input.validity.valid),false);
@@ -262,6 +355,7 @@ async function run() {
     await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.temperature===25));
     await boilerRow.locator('.settings-button').click();
     assert.equal(await supply.inputValue(),'5000.01');
+    assert.equal(await output.inputValue(),'200');
     await supply.fill('');
     await supply.press('Tab');
     await waitFor(() => page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.find(m=>m.id===4).mechanic.heat_temperature===null));

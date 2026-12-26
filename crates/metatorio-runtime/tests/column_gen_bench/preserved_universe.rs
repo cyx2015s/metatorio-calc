@@ -1,0 +1,150 @@
+//! Universe preservation keeps row identity and enabled flags. As in
+//! universe_parity::auto_plan_commit_parity, only enabled rows satisfy a
+//! plan. A disabled row does not reserve that route against a new instance.
+use super::*;
+use metatorio_core::{LocatedDualVar, LocatedMechanic, Location, OrbitalCargoMechanic};
+use metatorio_runtime::{MechanicId, UniverseId, UniverseMechanicEntry, UniverseSolveStatus};
+use serde_json::json;
+
+fn route(from: &str, to: &str) -> [LocatedMechanic; 2] {
+    let cargo = |planet| OrbitalCargoMechanic {
+        location: Location::planet(planet),
+        item: IdWithQuality::new("ore", "rare"),
+    };
+    [
+        LocatedMechanic::RocketExport(cargo(from)),
+        LocatedMechanic::OrbitalDrop(cargo(to)),
+    ]
+}
+
+fn project(from: &str, to: &str, enabled: &[LocatedMechanic]) -> AppDocument {
+    let source = |flow| LocatedDualVar::new(Location::planet(from), flow);
+    let ore = DualVar::Item(IdWithQuality::new("ore", "rare"));
+    let target = LocatedDualVar::new(Location::planet(to), ore.clone());
+    let mut doc: AppDocument = serde_json::from_value(json!({
+        "schema_version": 3,
+        "projects": [{
+            "id":1, "context_id":"bench",
+            "settings":{
+                "all_accessible":true, "solver":"highs",
+                "orbital_transport_costs":{"rocket_export_per_kg":3, "orbital_drop_per_stack":10}
+            },
+            "planning":{"preserve_existing_mechanics":false},
+            "universes":[{
+                "id":2, "strict_source":true,
+                "overrides":[{"field":"preserve_existing_mechanics","value":true}],
+                "targets":[{"id":3, "flow":target, "amount":5}],
+                "external_inputs":[
+                    {"id":4, "flow":source(ore), "penalty":0},
+                    {"id":5, "flow":source(DualVar::RocketWeightCapacity), "penalty":0}
+                ]
+            }]
+        }]
+    }))
+    .unwrap();
+    let disabled = route("a", "b");
+    for (i, leg) in disabled.iter().chain(enabled).enumerate() {
+        doc.projects[0].universes[0]
+            .mechanics
+            .push(UniverseMechanicEntry {
+                id: MechanicId(10 + i as u64),
+                enabled: i >= disabled.len(),
+                mechanic: leg.clone(),
+            });
+    }
+    doc
+}
+
+#[test]
+fn locally_preserved_routes_reuse_only_enabled_instances_in_both_planners() {
+    let _guard = column_generation_session();
+    let store = PrototypeStore::load(&json!({
+        "planet":{"a":{},"b":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":2}},
+        "item":{"ore":{"stack_size":50,"weight":2000}}
+    }))
+    .unwrap();
+
+    // Both legs disabled, either one already enabled too, both already
+    // enabled, or the same ore needed on the opposite planet.
+    let forward = route("a", "b");
+    for (from, to, enabled) in [
+        ("a", "b", &[][..]),
+        ("a", "b", &forward[..1]),
+        ("a", "b", &forward[1..]),
+        ("a", "b", &forward[..]),
+        ("b", "a", &[][..]),
+    ] {
+        let doc = project(from, to, enabled);
+        let required = route(from, to);
+        let complete = enabled.len() == required.len();
+        let initial = &doc.projects[0].universes[0];
+        let run = || {
+            let mut rt = Runtime::from_document(doc.clone());
+            rt.install_context("bench".into(), store.clone());
+            let manual = rt.solve_universe(ProjectId(1), UniverseId(2)).unwrap();
+            assert_eq!(
+                matches!(manual.status, UniverseSolveStatus::Solved { .. }),
+                complete
+            );
+
+            let before = rt.state.revision;
+            let result = rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
+            let UniverseSolveStatus::Solved {
+                cost,
+                flows,
+                mechanics,
+            } = result.status
+            else {
+                panic!("failed to deliver {from} -> {to}: {:?}", result.status);
+            };
+            // 5 ore/s, 2 kg each at 3/kg, 50 per stack at 10/stack.
+            assert!((cost - 31.).abs() < 1e-8, "{cost}");
+            assert!(
+                flows
+                    .iter()
+                    .any(|f| f.flow == initial.targets[0].flow && (f.amount - 5.).abs() < 1e-8)
+            );
+            let saved = &rt.state.document.projects[0].universes[0].mechanics;
+            assert!(saved.starts_with(&initial.mechanics));
+            assert_eq!(saved.len(), 4);
+            assert_eq!(mechanics.len(), 2);
+            for disabled in initial.mechanics.iter().filter(|e| !e.enabled) {
+                assert!(!mechanics.iter().any(|m| m.mechanic == disabled.id));
+            }
+            for leg in &required {
+                let row = saved
+                    .iter()
+                    .find(|e| e.enabled && e.mechanic == *leg)
+                    .unwrap();
+                assert!(
+                    mechanics
+                        .iter()
+                        .any(|m| m.mechanic == row.id && (m.amount - 5.).abs() < 1e-8)
+                );
+            }
+
+            let after = rt.state.document.clone();
+            let revision = before + u64::from(!complete);
+            assert_eq!(rt.state.revision, revision);
+            rt.auto_plan_universe(ProjectId(1), UniverseId(2)).unwrap();
+            assert_eq!(rt.state.revision, revision);
+            assert_eq!(rt.state.document, after);
+            if !complete {
+                rt.state.undo().unwrap();
+                assert_eq!(rt.state.document, doc);
+                rt.state.redo().unwrap();
+                assert_eq!(rt.state.document, after);
+            }
+            result.report.candidates_total
+        };
+        let full = with_full_enumeration(run);
+        let cg = run();
+        // Full creates both directions on both planets for two qualities.
+        // CG needs just the two sources and the two rare ore transfers.
+        assert!(
+            cg < full,
+            "expected delayed cargo pricing: full {full}, CG {cg}"
+        );
+    }
+}

@@ -2,22 +2,23 @@
   import { untrack } from 'svelte';
   import { reorderIds } from '$lib/reorder';
   import {dndzone} from 'svelte-dnd-action';
-  import { runtime } from '$lib/runtime/store.svelte';
-  import type { DualVar, LocatedDualVar, Location, UniverseAction, UniverseDocument } from '$lib/runtime/types';
+  import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
+  import type { DualVar, LocatedDualVar, UniverseAction, UniverseDocument } from '$lib/runtime/types';
   import { flowSelectionInitial } from '$lib/mechanics/flow-selection';
   import type { MechanicFlowSelection } from '$lib/mechanics/actions';
-  import { locationKey } from '$lib/mechanics/located';
-  import { isEnergyFlow, presentFlow } from '$lib/dual-var';
+  import { DISABLED_RESOURCE_PENALTY, sourceKey } from '$lib/external-input-shortcuts';
+  import { presentFlow } from '$lib/dual-var';
+  import ExternalCost from './ExternalCost.svelte';
   import type { PlanningInputs } from "$lib/planning-inputs.svelte";
   import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from './FlowRef.svelte';
   import FlowRangeEditor from './FlowRangeEditor.svelte';
   import LocationIcon from './LocationIcon.svelte';
   import LocationPicker from './LocationPicker.svelte';
-  let {project, universe, selectFlow, planningInputs}: {planningInputs:PlanningInputs;project:number;universe:UniverseDocument;selectFlow:(request:MechanicFlowSelection)=>void}=$props();
-  let open=$state(true), sources=$state<LocatedDualVar[]>([]), loading=$state(false), error=$state('');
+  let {project, universe, selectFlow, planningInputs, open = $bindable(true)}: {planningInputs:PlanningInputs;project:number;universe:UniverseDocument;selectFlow:(request:MechanicFlowSelection)=>void;open?:boolean}=$props();
+  let sources=$state<LocatedDualVar[]>([]), loading=$state(false), error=$state('');
   let pending=$state<Record<string,boolean>>({});
-  const key=(flow:LocatedDualVar)=>JSON.stringify([locationKey(flow.location),flow.flow]);
+  const key=(flow:LocatedDualVar)=>sourceKey(flow.flow,flow.location);
   const inputs=$derived(universe.external_inputs??[]);
   const inputKeys=$derived(new Set(inputs.map(input=>key(input.flow))));
   const projectId=$derived(project);
@@ -26,7 +27,6 @@
   let dragInputs=$state<typeof universe.external_inputs>([]);
   $effect(()=>{dragInputs=inputs;});
   const implicit=$derived(sources.filter(flow=>!inputKeys.has(key(flow))));
-  const factor=$derived(runtime.selectedProject?.settings.time_scale==='minutes'?60:runtime.selectedProject?.settings.time_scale==='hours'?3600:1);
   $effect(()=>{
     const p=projectId,u=universeId;
     void environmentKey; void runtime.flowRevision;
@@ -34,23 +34,28 @@
     untrack(()=>runtime.loadUniversePreview(p,u)).then(preview=>{if(alive)sources=preview.sources;}).catch(e=>{if(alive)error=String(e);}).finally(()=>{if(alive)loading=false;});
     return ()=>{alive=false;};
   });
-  function writer(){const p=project,u=universe.id;return (action:UniverseAction)=>runtime.dispatchUniverse(p,u,action);}
+  function writer() {
+    const p = project, u = universe.id;
+    return (action: UniverseAction) => runtime.dispatchUniverse(p, u, action);
+  }
   const label=(flow:DualVar)=>presentFlow(flow,(k,n)=>runtime.localizedName(k,n)).description;
-  const displayed=(flow:DualVar,penalty:number)=>isEnergyFlow(flow)?penalty*1e6:penalty/factor;
-  const internal=(flow:DualVar,value:number)=>isEnergyFlow(flow)?value/1e6:value*factor;
-  function setFlow(input:typeof inputs[number], flow:DualVar, location:Location=input.flow.location){return writer()({'set-external-input-flow':{input:input.id,flow:{location,flow}}}).catch(()=>{});}
   function choose(input: typeof inputs[number]) {
-    const send = writer(), location = input.flow.location;
+    const commands = planningInputs, expected = runtime.captureEdit(project), location = input.flow.location;
     selectFlow({
       ...flowSelectionInitial(input.flow.flow),
       title: "更改外部输入流",
-      onSelectFlow: flow => send({ "set-external-input-flow": { input: input.id, flow: { location, flow } } }).catch(() => {}),
+      onSelectFlow: flow => { void commands.setInputFlow(input.id, flow, expected, location); },
     });
   }
-  async function promote(flow:LocatedDualVar,penalty:number){
+  async function promote(flow:LocatedDualVar,penalty:number,expected?:EditGuard){
     const token=`${project}:${universe.id}:${key(flow)}`;
     if(pending[token]||inputKeys.has(key(flow)))return;
-    pending[token]=true;try{await writer()({'add-external-input':{flow,penalty}});}finally{delete pending[token];}
+    pending[token]=true;
+    try {
+      await planningInputs.setCost(flow.flow, penalty, flow.location, expected);
+    } finally {
+      delete pending[token];
+    }
   }
 </script>
 <section class="inputs-panel" aria-label="外部输入" data-guide="inputs">
@@ -74,12 +79,15 @@
         (input,position) => send({'reorder-external-input':{input,position}}));
     }}>
     {#each dragInputs as input (input.id)}
-      <div class="input-row">
-        <LocationPicker value={input.flow.location} label="外部输入地点" onChange={location=>setFlow(input,input.flow.flow,location)}/>
+      <div class="input-row" data-external-input-id={input.id}>
+        <LocationPicker {project} value={input.flow.location} label="外部输入地点"
+          onChange={(location, expected) => planningInputs.setInputFlow(input.id, input.flow.flow, expected, location)} />
         <FlowRef flow={input.flow.flow} grow showQualifiers={false} size={22} showBadge={!(typeof input.flow.flow==='object'&&'Fluid' in input.flow.flow)} hint="点击更改外部输入流" onClick={()=>choose(input)} />
-        <FlowRangeEditor flow={input.flow.flow} onChange={flow=>setFlow(input,flow)} />
-        {#if input.penalty===1e12}<span class="chip">已禁用</span>{/if}
-        <input class="num" type="number" min="0" step="any" aria-label={`外部输入成本：${label(input.flow.flow)}`} title={isEnergyFlow(input.flow.flow)?'每 MW 成本':'当前时间单位下的外部输入成本'} value={displayed(input.flow.flow,input.penalty ?? NaN)} onchange={e=>{const value=Number(e.currentTarget.value);if(e.currentTarget.value.trim()&&Number.isFinite(value)&&value>=0)writer()({'set-external-input-penalty':{input:input.id,penalty:internal(input.flow.flow,value)}}).catch(()=>{});}} />
+        <FlowRangeEditor {project} flow={input.flow.flow}
+          onChange={(flow, expected) => planningInputs.setInputFlow(input.id, flow, expected, input.flow.location)} />
+        {#if input.penalty===DISABLED_RESOURCE_PENALTY}<span class="chip">已禁用</span>{/if}
+        <ExternalCost {project} compact flow={input.flow.flow} label={label(input.flow.flow)} penalty={input.penalty}
+          onPrice={(penalty, expected) => planningInputs.setInputPrice(input.id, penalty, expected)} />
         <span class="row-actions">
           <button class="icon-btn danger" aria-label="移除外部输入" title="移除覆盖；若环境提供该资源，将恢复免费输入" onclick={()=>writer()({'remove-external-input':{input:input.id}}).catch(()=>{})}>×</button>
         </span>
@@ -94,10 +102,12 @@
         {#each implicit as flow (key(flow))}
           <div class="input-row implicit">
             <LocationIcon location={flow.location} size={20}/><FlowRef flow={flow.flow} grow showQualifiers={false} size={22}/>
-            <input class="num" type="number" min="0" step="any" value="0" aria-label={`外部成本：${label(flow.flow)}`} title="编辑成本后保存为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onchange={e=>{const value=Number(e.currentTarget.value);if(e.currentTarget.value.trim()&&Number.isFinite(value)&&value>=0)promote(flow,internal(flow.flow,value)).catch(()=>{});}}/>
+            <ExternalCost {project} compact flow={flow.flow} label={label(flow.flow)}
+              disabled={pending[`${project}:${universe.id}:${key(flow)}`]}
+              onPrice={(penalty, expected) => promote(flow, penalty, expected)} />
             <span class="row-actions">
               <button class="icon-btn" aria-label="设为手动外部输入" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,0).catch(()=>{})}>+</button>
-              <button class="icon-btn danger" aria-label={`禁用环境资源：${label(flow.flow)}`} title="将该地点的外部输入成本设为 10¹²" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,1e12).catch(()=>{})}>⊘</button>
+              <button class="icon-btn danger" aria-label={`禁用环境资源：${label(flow.flow)}`} title="将该地点的外部输入成本设为 10¹²" disabled={pending[`${project}:${universe.id}:${key(flow)}`]} onclick={()=>promote(flow,DISABLED_RESOURCE_PENALTY).catch(()=>{})}>⊘</button>
             </span>
           </div>
         {/each}
@@ -201,25 +211,6 @@
     min-height: 24px;
     font-size: 12px;
   }
-  .num {
-    width: 52px;
-    min-height: 26px;
-    padding: 0 5px;
-    flex: 0 0 auto;
-    color: var(--text);
-    background: var(--input-bg);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-family: var(--mono);
-    font-size: 12px;
-    text-align: right;
-    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-  }
-  .num:focus {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 1px var(--accent);
-  }
   .list-head {
     display: flex;
     align-items: center;
@@ -261,9 +252,6 @@
   @media (max-width: 1360px) {
     .input-row {
       gap: 4px;
-    }
-    .num {
-      width: 46px;
     }
   }
 </style>

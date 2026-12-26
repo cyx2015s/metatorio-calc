@@ -123,7 +123,9 @@ fn fixed_weight(value: f64) -> f64 {
 
 fn calculate(store: &PrototypeStore) -> AIndexMap<String, ItemWeight> {
     let mut selected: AIndexMap<String, &PrototypeRecord> = AIndexMap::default();
-    for record in store.group(PrototypeGroup::Recipe) {
+    // A force's substitutions affect selectable production, not cargo mass.
+    // recipe_key ends with the unique name, independent of iteration order.
+    for record in store.weight_recipes() {
         let recipe = record.component_required::<RecipeComponent>();
         if recipe.hidden || !recipe.allow_decomposition {
             continue;

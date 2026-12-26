@@ -2,14 +2,14 @@
 //! is different from an absent balance row. A zero reduced cost is necessary,
 //! but not sufficient, for an unused column to participate in another optimum.
 
-use super::metrics::Origin;
 use super::metrics::{Budget, BudgetRows, Columns, Key, Resource};
+use super::metrics::{Evaluator, Origin};
 use super::{AnalysisReport, AnalysisResult, BudgetUsage, RuntimeError};
 use crate::MechanicId;
 use crate::solve::check_solve_cancelled;
 use metatorio_core::{IdWithQuality, Location, Mechanic, ModuleConfig};
 use metatorio_solver::{
-    ItemIdent,
+    CompensatedSum, ItemIdent,
     analysis::{Model, Sensitivity},
 };
 use serde::Serialize;
@@ -318,6 +318,14 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
         .iter()
         .map(|p| (&p.resource, p.price))
         .collect();
+    let budgets: Vec<_> = prices
+        .budgets
+        .iter()
+        .map(|b| {
+            let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
+            (price, Evaluator::new(&b.budget.metric))
+        })
+        .collect();
     for (var, spec) in &candidates.flows {
         check_solve_cancelled()?;
         let Some(&(id, origin)) = columns.0.get(var) else {
@@ -337,14 +345,16 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
         }
         // Bounds on external supply are already reflected in balance prices.
         // Only the new activity's direct coefficients enter the budget term.
-        let budget_cost = prices
-            .budgets
-            .iter()
-            .map(|b| {
-                let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
-                -price * origin.coefficient(spec, &b.budget.metric)
-            })
-            .sum();
+        let mut sum = CompensatedSum::default();
+        for (price, evaluator) in &budgets {
+            sum.add(-price * evaluator.coefficient(origin, spec)?);
+        }
+        let budget_cost = sum.value();
+        if !budget_cost.is_finite() {
+            return Err(RuntimeError::InvalidValue(
+                "预算定价溢出，请调整单位".into(),
+            ));
+        }
         if let Some(row) = value_recipe(
             id,
             origin,

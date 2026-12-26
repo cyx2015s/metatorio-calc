@@ -11,6 +11,18 @@ fn prepare_saved_universe_network_fixture() {
         cfg!(feature = "soplex"),
         "fixture solve requires the soplex feature"
     );
+    prepare(true);
+}
+
+/// Replay the original file with its own solver and transport costs. A
+/// preview alone would not exercise publishing the actual solution.
+#[test]
+#[ignore = "requires a solvable project, its installed dump and a browser output path"]
+fn prepare_saved_universe_as_saved() {
+    prepare(false);
+}
+
+fn prepare(override_for_soplex: bool) {
     let input = std::env::var("METATORIO_PROJECT_FIXTURE").expect("saved project path");
     let output =
         std::env::var("METATORIO_NETWORK_FIXTURE_OUT").expect("browser fixture output path");
@@ -21,9 +33,7 @@ fn prepare_saved_universe_network_fixture() {
         )
     });
     let mut runtime = Runtime::new();
-    runtime
-        .import_document_value(serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap())
-        .unwrap();
+    runtime.load_document_file(input).unwrap();
     let store =
         PrototypeStore::load(&serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap())
             .unwrap();
@@ -38,22 +48,26 @@ fn prepare_saved_universe_network_fixture() {
         runtime.install_context(context.clone(), store.clone());
     }
     runtime.set_active_context(contexts.first().cloned());
-    for project in &mut runtime.state.document.projects {
-        project.settings.solver = LpSolver::Soplex;
-        project
-            .settings
-            .orbital_transport_costs
-            .orbital_drop_spoil_penalty = 216000.0;
+    if override_for_soplex {
+        for project in &mut runtime.state.document.projects {
+            project.settings.solver = LpSolver::Soplex;
+            project
+                .settings
+                .orbital_transport_costs
+                .orbital_drop_spoil_penalty = 216000.0;
+        }
     }
     let mut universes = Vec::new();
     for project in runtime.state.document.projects.clone() {
-        let snapshot = runtime.project_snapshot(project.id).unwrap();
-        let accessibility = snapshot.resolve_accessibility();
         for universe in &project.universes {
+            let snapshot = runtime
+                .universe_snapshot_inputs(project.id, universe.id)
+                .unwrap();
+            let accessibility = snapshot.resolve_accessibility();
             let preview = metatorio_runtime::universe::preview_universe(
                 &snapshot.store,
-                &project,
-                universe,
+                &snapshot.project_doc,
+                &snapshot.universe_doc,
                 &accessibility,
             );
             let errors: Vec<_> = preview
@@ -72,6 +86,16 @@ fn prepare_saved_universe_network_fixture() {
                     .join("; ")
             );
             let solved = runtime.solve_universe(project.id, universe.id).unwrap();
+            if !override_for_soplex {
+                assert!(
+                    matches!(
+                        solved.status,
+                        metatorio_runtime::UniverseSolveStatus::Solved { .. }
+                    ),
+                    "saved production network failed to solve: {:?}",
+                    solved.status
+                );
+            }
             let status = if matches!(
                 solved.status,
                 metatorio_runtime::UniverseSolveStatus::Solved { .. }

@@ -1,0 +1,28 @@
+{
+  "quality": {
+    "normal": { "level": 0, "order": "a", "next": "uncommon" },
+    "uncommon": { "level": 1, "order": "b" }
+  },
+  "item": {
+    "iron-ore": { "stack_size": 50 },
+    "iron-plate": { "stack_size": 100 }
+  },
+  "recipe": {
+    "smelt": {
+      "enabled": true,
+      "category": "crafting",
+      "energy_required": 1,
+      "ingredients": [{ "type": "item", "name": "iron-ore", "amount": 1 }],
+      "results": [{ "type": "item", "name": "iron-plate", "amount": 1 }]
+    }
+  },
+  "assembling-machine": {
+    "press": {
+      "crafting_categories": ["crafting"],
+      "crafting_speed": 1,
+      "collision_box": [[-0.9, -0.9], [0.9, 0.9]],
+      "energy_usage": "4W",
+      "energy_source": { "type": "electric", "drain": "0W" }
+    }
+  }
+}

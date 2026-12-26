@@ -13,7 +13,12 @@ function fixture() {
   const messages = [];
   const host = {
     getFactory: ({project, factory}) => factories.get(`${project}:${factory}`) ?? null,
-    async send(message) { messages.push(message); },
+    async send(message) {
+      messages.push(message);
+      const action = message.action.action;
+      const added = action['add-local-mechanic'] || action['mechanic-list']?.add;
+      return {created:{mechanics:added ? [42] : []}};
+    },
   };
   const scope = {project: 10, factory: 20};
   return {first, factories, messages, host, scope, commands: new MechanicCommands(host, scope)};
@@ -84,8 +89,71 @@ test('fusion edits use their own action tags and support inherited neighbours',a
  await commands.setNeighbours(4,null);
  await commands.setFuel(4,{kind:'item',item:{id:'fusion-power-cell',quality:'normal'}});
  await commands.setGenerator(5,'fusion-generator','legendary');
- await commands.setMechanicTemperature(5,4000000);
- assert.deepEqual(messages.map(m=>Object.keys(m.action.action.mechanic.action)[0]),['fusion-reactor','fusion-reactor','fusion-reactor','fusion-generator','fusion-generator']);
+ await commands.setTemperature(5,{input:4000000});
+ assert.deepEqual(messages.map(m=>Object.keys(m.action.action.mechanic.action)[0]),['fusion-reactor','fusion-reactor','fusion-reactor','fusion-generator','set-temperature']);
  assert.equal(messages[1].action.action.mechanic.action['fusion-reactor']['set-neighbours'].neighbours,null);
- assert.equal(messages[4].action.action.mechanic.action['fusion-generator']['set-temperature'].temperature,4000000);
+ assert.deepEqual(messages[4].action.action.mechanic.action['set-temperature'],{input:4000000});
+});
+
+test('temperatures do not need a type lookup and resolve one captured scope per write', async () => {
+  const {scope, host, messages} = fixture();
+  let resolutions = 0;
+  host.getFactory = () => {
+    resolutions++;
+    return {get mechanics() { throw new Error('temperature must not scan the document'); }};
+  };
+  const commands = new MechanicCommands(host, {...scope, kind: 'universe'});
+  scope.factory = 42;
+  const edits = [{input: 4000000}, {output: 250}, {fuel: null}, {heat: 5000.01}];
+  for (const edit of edits) await commands.setTemperature(1, edit);
+  assert.equal(resolutions, edits.length);
+  assert.deepEqual(messages, edits.map(edit => ({
+    scope: 'universe',
+    action: {project: 10, universe: 20, action: {mechanic: {mechanic: 1, action: {'set-temperature': edit}}}},
+  })));
+  await assert.rejects(commands.setTemperature(1, {input: NaN}), /有限数值/);
+  await assert.rejects(commands.setTemperature(1, {heat: Infinity}), /有限数值/);
+  assert.equal(messages.length, edits.length, 'non-finite drafts must not serialize as null');
+});
+
+test('universe list actions and raw orbital cargo retain their distinct semantics', async () => {
+  const {scope, host, messages} = fixture();
+  host.getFactory = () => ({
+    mechanics: [
+      {id: 1, mechanic: {type: 'local', location: {kind: 'space'}, mechanic: {type:'item-launch'}}},
+      {id: 9, mechanic: {type: 'orbital-drop', location: {kind: 'planet', name:'nauvis'}}},
+      {id: 10, get mechanic() { throw new Error('unrelated mechanism projected'); }},
+    ],
+    get targets() { throw new Error('unrelated targets projected'); },
+  });
+  host.universeAddLocation = () => ({kind: 'space'});
+  const commands = new MechanicCommands(host, {...scope, kind: 'universe'});
+  assert.equal(await commands.addMechanic('generator'), 42);
+  await commands.cloneMechanic(1);
+  await commands.reorderMechanic(1, 1);
+  await commands.setMechanicEnabled(1, false);
+  await commands.setItem(9, 'iron-plate');
+  await commands.setItem(1, 'steel-plate');
+  await commands.removeMechanic(1);
+  assert.deepEqual(messages.map(m => m.action.action), [
+    {'add-local-mechanic': {location: {kind:'space'}, kind:'generator'}},
+    {'clone-mechanic': {mechanic:1}},
+    {'reorder-mechanic': {mechanic:1, position:1}},
+    {'set-mechanic-enabled': {mechanic:1, enabled:false}},
+    {'set-transport-item': {mechanic:9, item: {id:'iron-plate', quality:'normal'}}},
+    {mechanic: {mechanic:1, action:{'item-launch': {'set-item': {item: {id:'steel-plate', quality:'normal'}}}}}},
+    {'remove-mechanic': {mechanic:1}},
+  ]);
+  assert.ok(messages.every(m => m.scope === 'universe' && m.action.universe === 20));
+});
+
+test('new mechanism selection uses the receipt even when the list grows again', async () => {
+  const {commands, host, first} = fixture();
+  host.send = async () => {
+    first.mechanics.push({id: 21, mechanic: {type:'recipe'}}, {id: 22, mechanic: {type:'recipe'}});
+    return {created:{mechanics:[21]}};
+  };
+  assert.equal(await commands.addMechanic('recipe'), 21);
+  host.send = async () => ({created:{mechanics:[]}});
+  assert.equal(await commands.addMechanic('recipe'), undefined);
 });

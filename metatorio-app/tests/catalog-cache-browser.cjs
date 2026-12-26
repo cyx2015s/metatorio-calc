@@ -69,6 +69,159 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5226)}, async (browser, ur
   });
   assert.deepEqual(result, {requestsAfterClear: 2, stalePublished: false, requestsAfterOld: 2,
     first: {marker: 'fresh', icons: 1}, staleError: false, requestsAfterFailure: 4, finalMarker: 'latest', currentError: 'current catalog failure', recovered: 'recovered', totalRequests: 8});
+  await page.reload();
+  await page.locator('.mech-card').waitFor();
+  await checkModuleContext(page);
+  await checkPinnedContext(page);
   assert.deepEqual(errors, []);
-  console.log('Catalog cache passed: invalidation starts fresh requests, stale success/error isolation and pending request ownership.');
+  console.log('Catalog cache passed: pending requests, context-bound equipment and safe module paste.');
 }).catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkModuleContext(page) {
+  const initial = await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    const {createMechanicActions} = await import('/src/lib/mechanics/actions.ts');
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const game = window.__equipment = {runtime, slots:4, generation:1, opened:[], writes:0};
+    window.__layoutDocument.projects[0].context_id = null;
+    ipc.invoke = async (command, args) => {
+      if (command === 'prototype_detail' && args.kind === 'machine') {
+        // Like the shell, an empty context ID cannot resolve any machine.
+        if (args.contextId !== 'test' || game.slots == null) return null;
+        return {...await invoke(command, args), module_slots:game.slots,
+          machine_energy_source:game.slots === 4 ? 'burner' : 'electric'};
+      }
+      if (command === 'allowed_modules') {
+        game.allowedContext = args.contextId;
+        if (game.hold) await game.hold;
+      }
+      if (command === 'dispatch' && args.message.action?.action?.mechanic) game.writes++;
+      const data = await invoke(command, args);
+      if (command === 'sync_document') data.context_generations = game.generation == null ? [] : [[1, game.generation]];
+      return data;
+    };
+    runtime.clearCatalogCache();
+    await runtime.refresh();
+    await runtime.refreshContexts();
+    game.actions = createMechanicActions(runtime, {project:1, factory:2}, {
+      select: request => game.opened.push(request), notice: () => {},
+    });
+    await game.actions.pick(1, 'module', 0);
+    return [runtime.effectiveContextId, game.allowedContext, game.opened.length];
+  });
+  assert.deepEqual(initial, ['test', 'test', 1], 'an unpinned project follows the active game');
+  const card = page.locator('[data-mechanic-id="1"]');
+  await card.locator('.settings-button').waitFor();
+  await card.locator('.config-preview').click();
+  const panel = page.getByRole('dialog', {name:'插件与插件塔', exact:true});
+  const slot = i => panel.getByRole('button', {name:'空插件槽 ' + i, exact:true});
+  await slot(4).waitFor();
+  await panel.getByRole('button', {name:'复制配置'}).click();
+  const moduleCount = panel.locator('.me-beacon-module input');
+  for (const value of ['', '2.5', '1e-400']) {
+    await moduleCount.evaluate((input, text) => {
+      input.value = text;
+      input.dispatchEvent(new Event('change', {bubbles:true}));
+    }, value);
+    assert.equal(await moduleCount.inputValue(), '16', 'do not coerce a blank or invalid count to zero');
+  }
+
+  const changed = await page.evaluate(async () => {
+    const game = window.__equipment;
+    const before = game.runtime.revision;
+    let release;
+    game.hold = new Promise(resolve => release = resolve);
+    const late = game.actions.pick(1, 'module', 0);
+    game.generation++;
+    game.slots = 6;
+    await game.runtime.refresh();
+    release();
+    await late;
+    await game.opened[0].onSelect('speed-module-3', 'normal');
+    return [game.runtime.revision === before, game.opened.length, game.writes];
+  });
+  assert.deepEqual(changed, [true, 1, 0], 'old module permissions and open pickers cannot commit');
+  await slot(6).waitFor();
+  await card.locator('.settings-button').waitFor({state:'detached'});
+
+  await page.evaluate(async () => {
+    const game = window.__equipment;
+    game.generation++;
+    game.slots = null;
+    await game.runtime.refresh();
+  });
+  await slot(6).waitFor({state:'detached'});
+  await panel.getByRole('button', {name:'粘贴配置'}).click();
+  await panel.getByText(/已保留当前插件配置/).waitFor();
+  assert.equal(await page.evaluate(() => window.__equipment.writes), 0);
+  await moduleCount.fill('0');
+  await moduleCount.press('Tab');
+  await page.waitForFunction(() => window.__equipment.writes === 1 && !window.__equipment.runtime.busy);
+  assert.equal(await page.evaluate(() => window.__layoutCalls.findLast(call =>
+    call.command === 'dispatch' && call.args.message.action?.action?.mechanic)
+    .args.message.action.action.mechanic.action.recipe.module['set-beacon-module-count'].count), 0);
+  assert.equal(await page.evaluate(async () => {
+    window.__layoutDocument.projects[0].context_id = 'not-installed';
+    await window.__equipment.runtime.refresh();
+    return window.__equipment.runtime.effectiveContextId;
+  }), 'not-installed', 'a missing pinned game never silently uses the active one');
+}
+
+async function checkPinnedContext(page) {
+  const unavailable = await page.evaluate(async () => {
+    const game = window.__equipment, runtime = game.runtime;
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    const sample = (await invoke('list_contexts')).contexts[0];
+    game.list = active => ({active, contexts: [active, ...(game.generation == null ? [] : ['test'])]
+      .map(id => ({...sample, id, name:id, active:id === active}))});
+    game.active = 'B';
+    game.generation = null;
+    game.machineRequests = 0;
+    window.__layoutDocument.projects[0].context_id = 'test';
+    ipc.invoke = async (command, args) => {
+      if (command === 'list_contexts') return game.pendingList ?? game.list(game.active);
+      if (command === 'prototype_detail' && args.kind === 'machine') game.machineRequests++;
+      if (command === 'catalog_index' && game.generation == null) throw Error('unavailable');
+      return invoke(command, args);
+    };
+    await runtime.refresh();
+    await runtime.refreshContexts();
+    return [runtime.effectiveContextId, runtime.activeContext.id, runtime.catalogIndex?.context_id ?? null];
+  });
+  assert.deepEqual(unavailable, ['test', 'B', null]);
+  const recovered = await page.evaluate(async () => {
+    const game = window.__equipment, runtime = game.runtime;
+    const before = runtime.revision;
+    game.generation = 4;
+    game.slots = 5;
+    await Promise.all([runtime.refresh(), runtime.refreshContexts()]);
+    await runtime.loadCatalogIndex();
+    return [before === runtime.revision, runtime.catalogIndex?.context_id];
+  });
+  assert.deepEqual(recovered, [true, 'test']);
+  const toggle = page.locator('[data-mechanic-id="1"] .config-preview');
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await page.getByRole('button', {name:'空插件槽 5', exact:true}).waitFor();
+  const latest = await page.evaluate(async () => {
+    const game = window.__equipment, runtime = game.runtime;
+    await game.actions.pick(1, 'module', 0);
+    const picker = game.opened.at(-1);
+    const key = runtime.prototypeKey, requests = game.machineRequests, writes = game.writes;
+    // Two old requests finish after C, one successfully and one with an error.
+    const delayed = Promise.withResolvers(), failed = Promise.withResolvers();
+    game.pendingList = delayed.promise;
+    const first = runtime.refreshContexts();
+    game.pendingList = failed.promise;
+    const second = runtime.refreshContexts();
+    game.pendingList = null;
+    game.active = 'C';
+    await runtime.refreshContexts();
+    delayed.resolve(game.list('B'));
+    failed.reject(Error('stale game list'));
+    await Promise.all([first, second]);
+    await picker.onSelect('speed-module-3', 'normal');
+    return [runtime.activeContext.id, runtime.effectiveContextId, key === runtime.prototypeKey,
+      game.machineRequests - requests, game.writes - writes];
+  });
+  assert.deepEqual(latest, ['C', 'test', true, 0, 1], 'unrelated active context changes keep pinned editors live');
+}

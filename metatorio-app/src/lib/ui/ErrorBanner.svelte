@@ -104,6 +104,18 @@
   </div>
 {/if}
 
+{#if runtime.fileOpenWarnings.size}
+  <div class="file-warnings" role="alert">
+    <div>
+      <strong>工程导入警告</strong> 请另存到新文件，原件不会被自动覆盖。
+      {#each runtime.fileOpenWarnings as [path, messages] (path)}
+        <div>{path}　{messages.join(" ")}</div>
+      {/each}
+    </div>
+    <button class="icon-btn" aria-label="关闭导入警告" onclick={() => runtime.fileOpenWarnings.clear()}>×</button>
+  </div>
+{/if}
+
 {#if solveError && resultsHidden}
   <div class="solve-alert" role="alert">
     <span>{solveError}</span>
@@ -195,6 +207,24 @@
 
   .file-feedback > span {
     min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .file-warnings {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 6px 16px;
+    color: var(--warn);
+    background: var(--warn-dim);
+    font-size: 12px;
+  }
+  .file-warnings > div {
+    flex: 1;
+    min-width: 0;
+    max-height: min(18vh, 140px);
+    overflow: auto;
     overflow-wrap: anywhere;
   }
 

@@ -51,7 +51,7 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
         // If neither axis is the normal objective, an arbitrary solution at a
         // vertex can contain very costly idle cycles. Reserve one optimisation
         // per returned vertex to make the preview agree with the applied caps.
-        let price = usize::from(x.0 != self.base.objective && y.0 != self.base.objective);
+        let price = usize::from(x.terms != self.base.objective && y.terms != self.base.objective);
         if budget < 4 + 2 * price {
             return Err(Error::Other(
                 "两轴均非总成本时至少需要 6 次求解（含折点成本复算）",
@@ -76,17 +76,19 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                                 lp.rows.push(ParsedRow {
                                     is_equality: true,
                                     rhs: value,
-                                    terms: axis.0.clone(),
+                                    terms: axis.terms.clone(),
                                 });
                             }
-                            super::solve_primal(lp, Some(&tie_session), skip)
+                            let sol = super::solve_primal(lp, Some(&tie_session), skip)?;
+                            self.check_limits(&sol)?;
+                            Ok(sol)
                         })
                         .map_err(|e| {
                             Error::Str(format!("折点 ({:.12}, {:.12}) 复算成本失败：{e}", p.x, p.y))
                         })?;
                     cancelled()?;
                     for (axis, value) in [(x, p.x), (y, p.y)] {
-                        let actual = axis.value(&sol);
+                        let actual = axis.internal_value(&sol);
                         if !actual.is_finite()
                             || (value - actual).abs() > tolerance.max(1e-7) * value.abs().max(1.)
                         {
@@ -94,6 +96,13 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                         }
                     }
                     p.solution = sol;
+                }
+            }
+            for p in &mut vertices {
+                p.x /= x.scale;
+                p.y /= y.scale;
+                if !p.x.is_finite() || !p.y.is_finite() {
+                    return Err(Error::Other("前沿指标超出原单位可表示的范围"));
                 }
             }
             Ok(Frontier {
@@ -105,10 +114,10 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
         // Keep the union of both supports in column order, even for zero
         // weights. HiGHS can then update costs on the same basis.
         let mut coefficients = vec![(0., 0.); self.base.defs.len()];
-        for &(i, c) in &x.0 {
+        for &(i, c) in &x.terms {
             coefficients[i].0 = c;
         }
-        for &(i, c) in &y.0 {
+        for &(i, c) in &y.terms {
             coefficients[i].1 = c;
         }
         let session = EditSession::default();
@@ -130,10 +139,11 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                 lp.rows.push(ParsedRow {
                     is_equality: true,
                     rhs: value,
-                    terms: metric.0.clone(),
+                    terms: metric.terms.clone(),
                 });
             }
-            let mut solution = lp.solve(lock.is_none().then_some(&session))?;
+            let mut solution = super::solve_primal(lp, lock.is_none().then_some(&session), false)?;
+            self.check_limits(&solution)?;
             cancelled()?;
             // Downstream consumers always see the original factory cost.
             solution.cost = self
@@ -143,7 +153,7 @@ impl<I: ItemIdent, R: ItemIdent> Model<I, R> {
                 .map(|&(i, c)| c * solution.value(crate::lp_model::Variable(i)))
                 .sum::<f64>()
                 + self.base.constant;
-            let (x, y) = (x.value(&solution), y.value(&solution));
+            let (x, y) = (x.internal_value(&solution), y.internal_value(&solution));
             if !x.is_finite() || !y.is_finite() || !solution.cost.is_finite() {
                 return Err(Error::Other("前沿指标非有限数"));
             }

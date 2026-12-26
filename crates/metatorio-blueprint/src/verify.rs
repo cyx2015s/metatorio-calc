@@ -18,7 +18,13 @@ use crate::schema::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationReport {
+    /// All static checks passed and no known production obligation is unverified.
+    /// Real delivery rates still require an in-game run.
     pub passed: bool,
+    /// A layout can be usable after manual connections even when its complete
+    /// production semantics cannot be certified from the emitted entities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<String>,
     pub tile_collisions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub site_errors: Vec<String>,
@@ -43,6 +49,40 @@ pub struct VerificationReport {
     #[serde(default)]
     pub pipeline_extent_exceeded: Option<String>,
     pub roundtrip_ok: bool,
+}
+
+impl VerificationReport {
+    pub(crate) fn include_plan(&mut self, plan: &FactoryPlan) {
+        for note in &plan.unverified_production {
+            if !self.unverified.contains(note) {
+                self.unverified.push(note.clone());
+            }
+        }
+        if !self.unverified.is_empty() {
+            self.passed = false;
+        }
+    }
+
+    /// Search may retain a correctly routed partial layout. A missing proof
+    /// must never relax any collision, connectivity or throughput check.
+    /// This reproduces the original static layout checks. Callers certifying
+    /// the whole production plan must use `passed`, which includes outstanding
+    /// obligations such as an unplaced heating network.
+    pub fn routing_passed(&self) -> bool {
+        self.site_errors.is_empty()
+            && self.tile_collisions.is_empty()
+            && self.unpowered_entities.is_empty()
+            && self.power_grid_components <= 1
+            && self.invalid_wires.is_empty()
+            && self.invalid_inserters.is_empty()
+            && self.unpaired_undergrounds.is_empty()
+            && self.item_transport_errors.is_empty()
+            && self.fluid_transport_errors.is_empty()
+            && self.uncovered_beacons.is_empty()
+            && self.beacon_count_mismatches.is_empty()
+            && self.pipeline_extent_exceeded.is_none()
+            && self.roundtrip_ok
+    }
 }
 
 pub(crate) fn entity_size(e: &BlueprintEntity) -> (i32, i32) {
@@ -144,13 +184,16 @@ fn is_machine(name: &str) -> bool {
         || matches!(name, "biochamber" | "stone-furnace" | "steel-furnace")
 }
 
-/// Check geometry and connectivity without a solved plan. Use
+/// Check geometry and connectivity without any game context. A passing
+/// report says nothing about recipe availability or production rates. Use
 /// [verify_generated] to check recipe obligations and circuit settings.
 pub fn verify_blueprint(bp: &Blueprint, options: &LayoutOptions) -> VerificationReport {
     verify_layout(bp, options, None, None, None)
 }
 
-/// Check imported entities against the crafting and inserter prototypes of their game context.
+/// Check imported entities against their game context, including explicit
+/// recipe replacements. A bare blueprint lacks the plan needed to confirm a
+/// force's rule projection and automatic furnace recipes.
 pub fn verify_blueprint_with_prototypes(
     bp: &Blueprint,
     options: &LayoutOptions,
@@ -268,8 +311,25 @@ pub(crate) fn verify_layout(
     }
     let mut machines = HashSet::new();
     let mut radii = HashMap::new();
+    let mut recipe_error = None;
+    let mut check_recipe = |id: &str| {
+        if recipe_error.is_none()
+            && let Some(new) = prototypes.and_then(|p| p.recipe_replacement(store, id))
+        {
+            recipe_error = Some(format!(
+                "配方「{id}」已被「{new}」替换，请重新求解并生成蓝图。"
+            ));
+        }
+    };
     if let Some((plan, _)) = generated {
         for branch in &plan.branches {
+            // Automatic furnaces need not encode a recipe on the entity.
+            if !branch.is_spoil_buffer {
+                check_recipe(&branch.recipe);
+                for mode in &branch.furnace_modes {
+                    check_recipe(&mode.recipe);
+                }
+            }
             sizes.insert(
                 branch.machine.as_str(),
                 (branch.footprint, branch.is_direct_drop),
@@ -330,6 +390,9 @@ pub(crate) fn verify_layout(
     let mut id_to_idx: HashMap<u32, usize> = HashMap::new();
 
     for (idx, e) in bp.entities.iter().enumerate() {
+        if let Some(id) = &e.recipe {
+            check_recipe(id);
+        }
         if e.entity_number == 0 || id_to_idx.insert(e.entity_number, idx).is_some() {
             tile_collisions.push(format!(
                 "invalid or duplicate entity id #{}",
@@ -841,6 +904,7 @@ pub(crate) fn verify_layout(
     } = prototypes
         .map(|ports| crate::topology::verify_transport(bp, generated, ports, options))
         .unwrap_or_default();
+    item_transport_errors.extend(recipe_error);
     if let (Some((plan, _)), Some(store), Some(ports)) = (generated, store, prototypes) {
         for (&id, inventory) in &plan.transfer_inventories {
             let batch = options.belt_stack_size.max(1);
@@ -880,22 +944,11 @@ pub(crate) fn verify_layout(
         prototypes,
         entity_top_left,
     );
-    let passed = site_errors.is_empty()
-        && tile_collisions.is_empty()
-        && unpowered_entities.is_empty()
-        && power_grid_components <= 1
-        && invalid_wires.is_empty()
-        && invalid_inserters.is_empty()
-        && unpaired_undergrounds.is_empty()
-        && item_transport_errors.is_empty()
-        && fluid_transport_errors.is_empty()
-        && uncovered_beacons.is_empty()
-        && beacon_count_mismatches.is_empty()
-        && pipeline_extent_exceeded.is_none()
-        && roundtrip_ok;
-
-    VerificationReport {
-        passed,
+    let mut report = VerificationReport {
+        passed: false,
+        unverified: prototypes
+            .map(|p| p.unverified_energy(bp, generated.map(|(plan, _)| plan), store))
+            .unwrap_or_default(),
         site_errors,
         tile_collisions,
         unpowered_entities,
@@ -911,7 +964,26 @@ pub(crate) fn verify_layout(
         max_pipe_extent,
         pipeline_extent_exceeded,
         roundtrip_ok,
+    };
+    // Identical recipe and machine IDs need not imply the same throughput.
+    // Check the plan even after an independent codec/JSON round trip.
+    if let Some(ports) = prototypes {
+        match (ports.check_profile(store), generated) {
+            (Err(message), _) => report.item_transport_errors.push(message),
+            (Ok(id), Some((plan, _))) if plan.profile_id != id => report
+                .item_transport_errors
+                .push("生产计划与当前原型的规则档不同，请重新求解并生成蓝图。".into()),
+            (Ok(Some(_)), None) => report
+                .unverified
+                .push("缺少蓝图对应的生产计划，无法确认当前规则档下的生产速率。".into()),
+            _ => {}
+        }
     }
+    report.passed = report.routing_passed() && report.unverified.is_empty();
+    if let Some((plan, _)) = generated {
+        report.include_plan(plan);
+    }
+    report
 }
 
 #[cfg(test)]

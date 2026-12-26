@@ -18,6 +18,7 @@ type Ports = Vec<(String, f64)>;
 
 #[derive(Debug, Clone)]
 pub(super) struct Demand {
+    pub profile_id: Option<metatorio_data::profile::ProfileId>,
     /// Producers precede consumers. No assumption about physical adjacency.
     pub nodes: Vec<Node>,
     /// Positive net production that was not requested, but must be drained.
@@ -210,7 +211,7 @@ pub(super) fn extract(
         return Err("工厂尚未求解".into());
     };
     let ctx = Context::new(store, game);
-    let active = crate::extract::physical_rows(factory, mechanics, flows, &ctx)
+    let active = crate::extract::physical_rows(factory, mechanics, flows, &ctx, meta)
         .map_err(|e| e.to_string())?;
     let mut nodes = Vec::new();
     let mut fluids = BTreeMap::<String, f64>::new();
@@ -236,7 +237,8 @@ pub(super) fn extract(
         if !matches!(entity.type_.as_str(), "assembling-machine" | "furnace")
             || (catalog::is_electric_entity(store, machine) != Some(true)
                 && row.flows.len() <= 2
-                && !matches!(rm.fuel, Some(metatorio_core::Fuel::Item { .. })))
+                && !matches!(rm.fuel, Some(metatorio_core::Fuel::Item { .. }))
+                && !meta.fluid_powered(machine))
             || rm.module_config.beacons.iter().any(|b| b.count > 0)
         {
             return Err(format!("暂不支持设备配置 {machine}"));
@@ -360,6 +362,7 @@ pub(super) fn extract(
         .finish(factory, flows, &fluids)
         .map_err(|e| e.to_string())?;
     Ok(Demand {
+        profile_id: store.profile_id(),
         nodes,
         surplus,
         inputs,

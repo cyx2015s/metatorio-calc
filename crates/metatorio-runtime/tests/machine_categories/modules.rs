@@ -1,0 +1,266 @@
+use super::*;
+use metatorio_core::{BeaconConfig, DualVar, ModuleConfig};
+
+fn module() -> IdWithQuality {
+    IdWithQuality::from("gain")
+}
+
+fn beacon(id: &str, used: usize) -> BeaconConfig {
+    BeaconConfig {
+        beacon: IdWithQuality::from(id),
+        modules: vec![(module(), used)],
+        count: 1,
+        share: 1.,
+    }
+}
+
+fn config(modules: usize, beacons: Vec<BeaconConfig>) -> ModuleConfig {
+    ModuleConfig {
+        modules: vec![module(); modules],
+        beacons,
+    }
+}
+
+fn installed(mut row: Value, modules: ModuleConfig) -> Runtime {
+    row["module_config"] = json!(modules);
+    let mut rt = document(row, true);
+    let out = json!([{"type":"item","name":"part","amount":1}]);
+    let store = PrototypeStore::load(&json!({
+        "item":{"part":{}},
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1,"crafting_machine_module_slots_bonus":1,"beacon_module_slots_bonus":1}},
+        "module":{"gain":{"category":"boost","effect":{"speed":1.0}}},
+        "recipe":{
+            "plain":{"results":out,"energy_required":1},
+            "other":{"results":out,"energy_required":1,"allowed_module_categories":["other"]},
+            "slow":{"results":out,"energy_required":1,"allow_speed":false}
+        },
+        "assembling-machine":{
+            "free":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+                "quality_affects_module_slots":true,"energy_source":{"type":"void"}},
+            "restricted":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+                "allowed_module_categories":["other"],"energy_source":{"type":"void"}},
+            "override":{"crafting_categories":["crafting"],"crafting_speed":1,"module_slots":1,
+                "quality_affects_module_slots":true,"module_slots_quality_bonus":{"rare":0},"energy_source":{"type":"void"}}
+        },
+        "beacon":{
+            "tower":{"module_slots":1,"quality_affects_module_slots":true,"distribution_effectivity":1},
+            "reserved":{"module_slots":2,"distribution_effectivity":1,"allowed_module_categories":["other"]},
+            "none":{"module_slots":0,"distribution_effectivity":1},
+            "legacy":{"energy_usage":"6kW","energy_source":{"type":"electric"},"distribution_effectivity":1}
+        },
+        "resource":{"ore":{"minable":{"mining_time":1,"result":"part"}}},
+        "mining-drill":{"drill":{"resource_categories":["basic-solid"],"mining_speed":1,"module_slots":1,
+            "allowed_module_categories":["other"],"energy_source":{"type":"void"}}}
+    })).unwrap();
+    rt.install_context("game".into(), store);
+    rt
+}
+
+fn set(action: RecipeMechanicAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Mechanic {
+            mechanic: MechanicId(4),
+            action: MechanicAction::Recipe(action),
+        },
+    }
+}
+
+#[test]
+fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_speed() {
+    let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
+    let before = rt.state.document.clone();
+    assert!(expanded(&rt));
+    rt.dispatch(set(RecipeMechanicAction::SetMachine {
+        machine: IdWithQuality::from("restricted"),
+    }))
+    .unwrap();
+    let Mechanic::Recipe(after) = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic else {
+        panic!()
+    };
+    assert_eq!(after.machine.id, "restricted");
+    assert_eq!(after.module_config.modules, [module()]);
+    assert!(!expanded(&rt));
+    assert!(
+        rt.solve_factory(P, F)
+            .unwrap_err()
+            .to_string()
+            .contains("gain")
+    );
+    rt.state.undo().unwrap();
+    assert_eq!(rt.state.document, before);
+    assert!(expanded(&rt));
+    rt.state.redo().unwrap();
+    let replace = |n| {
+        set(RecipeMechanicAction::Module(ModuleAction::ReplaceConfig {
+            config: config(n, vec![]).into(),
+        }))
+    };
+    rt.dispatch(replace(0)).unwrap();
+    assert!(expanded(&rt));
+    assert!(rt.dispatch(replace(1)).is_err());
+}
+
+#[test]
+fn invalid_saved_machine_modules_are_diagnosed_in_both_workspaces_and_preserve_mode() {
+    for row in [
+        recipe("restricted", "plain"),
+        recipe("free", "other"),
+        recipe("free", "slow"),
+        json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"ore"}),
+    ] {
+        let mut rt = installed(row, config(1, vec![]));
+        check_error(&mut rt, "gain");
+        rt.state.document.projects[0]
+            .planning
+            .preserve_existing_mechanics = true;
+        let before = rt.state.clone();
+        assert!(rt.auto_plan(P, F).unwrap_err().to_string().contains("gain"));
+        assert!(
+            rt.auto_plan_universe(P, U)
+                .unwrap_err()
+                .to_string()
+                .contains("gain")
+        );
+        assert_eq!(before, rt.state);
+    }
+}
+
+#[test]
+fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours() {
+    let at_rare = |name| {
+        let mut row = recipe(name, "plain");
+        row["machine"]["quality"] = json!("rare");
+        row
+    };
+    let mut rare_tower = beacon("tower", 2);
+    rare_tower.beacon.quality = "rare".into();
+    assert!(expanded(&installed(
+        at_rare("free"),
+        config(2, vec![rare_tower])
+    )));
+    check_error(
+        &mut installed(at_rare("override"), config(2, vec![])),
+        "1 槽",
+    );
+    let with = |towers| installed(recipe("restricted", "plain"), config(0, towers));
+    // Both towers can send effects, even though this machine does not
+    // accept the same module in its internal slots.
+    assert!(expanded(&with(vec![
+        beacon("tower", 1),
+        beacon("tower", 1)
+    ])));
+    check_error(
+        &mut with(vec![beacon("tower", 2), beacon("tower", 0)]),
+        "1 槽",
+    );
+    check_error(&mut with(vec![beacon("reserved", 1)]), "gain");
+    assert!(expanded(&with(vec![beacon("reserved", 0)])));
+    check_error(&mut with(vec![beacon("none", 1)]), "0 槽");
+    let rt = with(vec![beacon("legacy", 1)]);
+    let store = rt.context_arc(P).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    let m = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic;
+    let expansion = expand([((), m)], &ctx);
+    let flow = &expansion.variables[0].flow;
+    assert_eq!(flow[&DualVar::Item(IdWithQuality::from("part"))], 1.);
+    assert_eq!(flow[&DualVar::Electricity], -6000.);
+}
+
+#[test]
+fn incompatible_preferences_keep_bare_machines_and_valid_alternatives() {
+    let mut rt = installed(recipe("free", "plain"), config(0, vec![]));
+    {
+        use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
+        let store = rt.context_arc(P).unwrap();
+        let picker = |machine, recipe| {
+            allowed_modules(&store, ModuleTarget::Crafting, machine, Some(recipe))
+        };
+        assert_eq!(picker("free", "plain"), ["gain"]);
+        assert!(picker("free", "other").is_empty());
+        assert!(picker("restricted", "plain").is_empty());
+        assert_eq!(
+            allowed_modules(&store, ModuleTarget::Beacon, "tower", None),
+            ["gain"]
+        );
+    }
+    let planning = &mut rt.state.document.projects[0].planning;
+    planning.enumerate_modules = vec![module()];
+    planning.enumerate_beacons = ["reserved", "tower"]
+        .map(|id| AutoBeaconPlan {
+            strategy: BeaconLayoutStrategy::Custom,
+            module_config: config(0, vec![beacon(id, 1)]),
+        })
+        .to_vec();
+    for (modules, count) in [(2, 8), (1, 0)] {
+        let mut tower = beacon("tower", modules);
+        tower.count = count;
+        planning.enumerate_beacons.push(AutoBeaconPlan {
+            strategy: BeaconLayoutStrategy::SingleColumnDense,
+            module_config: config(0, vec![tower]),
+        });
+    }
+    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let (mut bare, mut legal, mut tower) = (false, false, false);
+    for candidate in &candidates {
+        let Mechanic::Recipe(r) = candidate else {
+            continue;
+        };
+        if r.machine.id == "restricted" || r.recipe.id != "plain" {
+            assert!(r.module_config.modules.is_empty());
+            bare = true;
+        }
+        legal |= !r.module_config.modules.is_empty();
+        for b in &r.module_config.beacons {
+            assert_eq!(b.beacon.id, "tower");
+            tower = true;
+        }
+    }
+    assert!(bare && legal && tower);
+    let result = rt.auto_plan(P, F).unwrap();
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
+    let notices = result.report.planning_notices.join("\n");
+    assert!(notices.contains("方案 3 未参与规划"), "{notices}");
+    assert!(!notices.contains("方案 4 未参与规划"), "{notices}");
+    assert!(
+        result
+            .report
+            .planning_notices
+            .iter()
+            .any(|s| s.contains("reserved"))
+    );
+    let result = rt.auto_plan_universe(P, U).unwrap();
+    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    assert!(
+        result
+            .report
+            .planning_notices
+            .iter()
+            .any(|s| s.contains("reserved"))
+    );
+}
+
+/// K2SE admits a specialised speed module while rejecting the ordinary
+/// speed module. A check of positive effects alone cannot tell them apart.
+pub(super) fn check_core_miner(store: &PrototypeStore) {
+    use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
+    let drill = "se-core-miner-drill";
+    let choices = allowed_modules(store, ModuleTarget::Drill, drill, None);
+    let game = GameState::default();
+    let ctx = Context::new(store, &game);
+    for (module, valid) in [("speed-module", false), ("core-miner-module-1", true)] {
+        assert_eq!(choices.iter().any(|name| name == module), valid);
+        let row = Mechanic::Mining(metatorio_core::MiningMechanic {
+            machine: drill.into(),
+            resource: "se-core-fragment-omni".into(),
+            module_config: ModuleConfig {
+                modules: vec![module.into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(!expand([((), &row)], &ctx).variables.is_empty(), valid);
+    }
+}

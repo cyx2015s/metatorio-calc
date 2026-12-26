@@ -76,7 +76,7 @@
           <div class="goal">
             {#if target.location}<LocationIcon location={target.location} size={22} />{/if}
             <FlowRef flow={target.flow} size={30} grow showQualifiers={false} hint="点击更换目标" onClick={() => inputs.editTarget(target)} />
-            <TargetAmount {target} onAmount={inputs.setAmount} large />
+            <TargetAmount {target} {inputs} large />
             <button class="btn ghost" onclick={() => inputs.editTarget(target)} title="更换目标，保留当前产量">更换</button>
           </div>
         {/each}

@@ -1,7 +1,6 @@
 //! reducer 之前的原型名校验。
 //!
-//! reducer（[`crate::state::RuntimeState`]）不持有原型仓库，因此无法判断
-//! `set-recipe: "not-a-real-recipe"` 这类输入是否合法——旧行为是**静默写入
+//! `set-recipe: "not-a-real-recipe"` 这类输入应在查找编辑目标前拒绝。旧行为是**静默写入
 //! 垃圾**并返回 `changed: true`。对 LLM agent 尤其危险：它会把幻觉出的名字
 //! 当成成功。
 //!
@@ -14,16 +13,19 @@
 //! 的名字**必须报错——同样因为 `retain` 是静默 no-op，调用方（尤其 LLM）会以为删掉
 //! 了，而那条设置/条目依旧生效。
 
-use metatorio_core::{DualVar, Fuel, IdWithQuality};
+use metatorio_core::{BeaconConfig, DualVar, Fuel, IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 
 use crate::document::{AutoBeaconPlan, ExternalInput, FlowTarget, TargetExpression};
+use crate::id::MechanicId;
 use crate::message::{
     AppMessage, ExternalInputAction, FactoryAction, FactoryContextAction, FlowAction,
     MechanicAction, MiningMechanicAction, ModuleAction, PlanningAction, ProjectAction,
-    RecipeMechanicAction, TargetAction, TargetExpressionAction,
+    RecipeMechanicAction, TargetAction, TargetExpressionAction, TemperatureEdit,
 };
 use crate::state::RuntimeError;
+
+mod category;
 
 /// 校验一条消息里引用的原型名。只校验**本次要写入的字段**——文档里已有的
 /// 其它引用（可能来自别的上下文/旧 modpack）不受影响。
@@ -32,6 +34,14 @@ pub fn validate_message(store: &PrototypeStore, message: &AppMessage) -> Result<
         // 撤销/重做不改写任何带原型名的字段，无需校验。
         AppMessage::Application(_) | AppMessage::History(_) => Ok(()),
         AppMessage::Project { action, .. } => validate_project(store, action),
+        AppMessage::Settings {
+            action: crate::SettingAction::Set(action),
+            ..
+        } => {
+            crate::SettingKey::for_edit(action)?;
+            validate_project(store, action)
+        }
+        AppMessage::Settings { .. } | AppMessage::DisableIncompatible { .. } => Ok(()),
         AppMessage::Factory { action, .. } => validate_factory(store, action),
         AppMessage::Universe { action, .. } => validate_universe(store, action),
     }
@@ -54,11 +64,37 @@ fn validate_budgets(
     budgets: &[crate::analysis::Budget],
     located: bool,
 ) -> Result<(), RuntimeError> {
-    use crate::analysis::Indicator;
-    for budget in budgets {
-        match &budget.metric {
+    indicators(store, budgets.iter().map(|b| &b.metric), located)
+}
+
+fn require_pollutant(store: &PrototypeStore, name: &str) -> Result<(), RuntimeError> {
+    if store.knows_pollutant(name) {
+        Ok(())
+    } else {
+        Err(missing("排放物", name))
+    }
+}
+
+/// A budget can outlive both its editor and the original context. Check
+/// built-in and extension metrics at the same boundary for every snapshot.
+/// A valid but unused machine can have coefficient zero. A misspelled
+/// machine or quality must never silently turn a cap into 0 <= max.
+pub(crate) fn indicators<'a>(
+    store: &PrototypeStore,
+    metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
+    located: bool,
+) -> Result<(), RuntimeError> {
+    use crate::analysis::{Indicator, Measure};
+    for metric in metrics {
+        let definition = match metric {
+            Indicator::Linear(definition) => definition,
             Indicator::Machine(machine) => {
-                require_id(store, PrototypeGroup::Entity, "机器", machine)?
+                require_id(store, PrototypeGroup::Entity, "机器", machine)?;
+                continue;
+            }
+            Indicator::Pollution(name) => {
+                require_pollutant(store, name)?;
+                continue;
             }
             Indicator::Supply(resource) => {
                 if resource.location.is_some() != located {
@@ -70,8 +106,54 @@ fn validate_budgets(
                     validate_location(store, location)?;
                 }
                 require_flow(store, &resource.flow)?;
+                continue;
             }
-            _ => {}
+            Indicator::Cost | Indicator::ExternalCost | Indicator::Power | Indicator::Machines => {
+                continue;
+            }
+        };
+        definition.validate()?;
+        definition.validate_scope(located)?;
+        for term in &definition.terms {
+            if let Some(location) = &term.location {
+                validate_location(store, location)?;
+            }
+            match &term.measure {
+                Measure::Machine(machine) => {
+                    require_id(store, PrototypeGroup::Entity, "机器", machine)?;
+                }
+                Measure::Recipe(recipe) => {
+                    require_id(store, PrototypeGroup::Recipe, "配方", recipe).map_err(|error| {
+                        RuntimeError::InvalidValue(format!(
+                            "线性指标“{}”（{}）：{error}",
+                            definition.label, definition.id
+                        ))
+                    })?;
+                }
+                Measure::NetInput(flow) | Measure::NetOutput(flow) | Measure::Supply(flow) => {
+                    require_flow(store, flow)?;
+                    // Legacy virtual flows use open names. New indicator
+                    // definitions also check their prototype-backed filters.
+                    // A typo here otherwise turns a binding limit into 0 <= cap.
+                    match flow {
+                        DualVar::FluidHeat { filter } | DualVar::FluidFuel { filter }
+                            if !filter.is_empty() =>
+                        {
+                            require(store, PrototypeGroup::Fluid, "流体", filter)?;
+                        }
+                        DualVar::Pollution { name } => {
+                            require_pollutant(store, name)?;
+                        }
+                        DualVar::ItemFuel { category, .. }
+                        | DualVar::ItemFuelSupply { category, .. } => {
+                            for name in category {
+                                require(store, PrototypeGroup::FuelCategory, "燃料类别", name)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -97,6 +179,10 @@ fn validate_universe(
             require_id(store, PrototypeGroup::Item, "物品", item)
         }
         UniverseAction::Mechanic { action, .. } => validate_mechanic(store, action),
+        UniverseAction::SetExternalPrices { prices } => prices.iter().try_for_each(|price| {
+            validate_location(store, &price.flow.location)?;
+            require_flow(store, &price.flow.flow)
+        }),
         UniverseAction::AddTargetExpressionTerm { flow, .. }
         | UniverseAction::SetTargetExpressionTermFlow { flow, .. }
         | UniverseAction::AddTarget { flow, .. }
@@ -117,6 +203,97 @@ fn missing(kind: &str, name: &str) -> RuntimeError {
     RuntimeError::InvalidValue(format!("{kind} {name} 不存在于当前游戏上下文"))
 }
 
+// A profile is a decision, not an alias. Never rebind old rows, milestones
+// or constraints to a recipe with different inputs or throughput.
+fn retired_recipe(store: &PrototypeStore, name: &str) -> Option<String> {
+    let target = store.recipe_replacement(name)?;
+    Some(format!(
+        "当前规则已将配方 {name} 替换为 {target}，请核对后重新选择"
+    ))
+}
+
+fn retired_fixed_recipe(store: &PrototypeStore, machine: &str) -> Option<String> {
+    let assembler = store
+        .entity(machine)?
+        .component::<metatorio_data::AssemblingMachineComponent>()?;
+    let issue = retired_recipe(store, &assembler.fixed_recipe)?;
+    Some(format!("设备 {machine} 的固定配方已失效。{issue}"))
+}
+
+/// Reject a retired recipe, including a machine's fixed recipe, in a force's
+/// projected context. Check enabled rows before filtering out idle loads.
+/// Pass `None` when the caller supplies its own row identifier in diagnostics.
+/// This checks only recipe replacements, not general machine compatibility.
+pub fn check_profile_row(
+    store: &PrototypeStore,
+    id: impl Into<Option<MechanicId>>,
+    row: &Mechanic,
+) -> Result<(), RuntimeError> {
+    if store.has_recipe_replacements()
+        && let Mechanic::Recipe(m) = row
+        && !m.recipe.id.is_empty()
+        && let Some(issue) = retired_recipe(store, &m.recipe.id)
+            .or_else(|| retired_fixed_recipe(store, &m.machine.id))
+    {
+        return Err(RuntimeError::InvalidValue(match id.into() {
+            Some(id) => format!("机制 {}：{issue}", id.0),
+            None => issue,
+        }));
+    }
+    Ok(())
+}
+
+// Candidate exports and publications may bypass the solver. Check original
+// IDs before enumeration renumbers them, or writeback allocates new IDs.
+pub(crate) fn factory_profile(
+    store: &PrototypeStore,
+    factory: &crate::FactoryDocument,
+    preserve: bool,
+    plan: &[Mechanic],
+) -> Result<(), RuntimeError> {
+    if store.has_recipe_replacements() {
+        if preserve {
+            for e in factory.mechanics.iter().filter(|e| e.enabled) {
+                check_profile_row(store, e.id, &e.mechanic)?;
+            }
+        }
+        for row in plan {
+            check_profile_row(store, None, row)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn universe_profile(
+    store: &PrototypeStore,
+    universe: &crate::UniverseDocument,
+    preserve: bool,
+    plan: &[metatorio_core::LocatedMechanic],
+) -> Result<(), RuntimeError> {
+    if store.has_recipe_replacements() {
+        if preserve {
+            for e in universe.mechanics.iter().filter(|e| e.enabled) {
+                check_located_profile_row(store, e.id, &e.mechanic)?;
+            }
+        }
+        for row in plan {
+            check_located_profile_row(store, None, row)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_located_profile_row(
+    store: &PrototypeStore,
+    id: impl Into<Option<MechanicId>>,
+    row: &metatorio_core::LocatedMechanic,
+) -> Result<(), RuntimeError> {
+    if let metatorio_core::LocatedMechanic::Local(local) = row {
+        check_profile_row(store, id, &local.mechanic)?;
+    }
+    Ok(())
+}
+
 fn require(
     store: &PrototypeStore,
     group: PrototypeGroup,
@@ -125,6 +302,10 @@ fn require(
 ) -> Result<(), RuntimeError> {
     if store.get(group, name).is_some() {
         Ok(())
+    } else if group == PrototypeGroup::Recipe
+        && let Some(issue) = retired_recipe(store, name)
+    {
+        Err(RuntimeError::InvalidValue(issue))
     } else {
         Err(missing(kind, name))
     }
@@ -181,6 +362,94 @@ fn require_fuel(store: &PrototypeStore, fuel: &Option<Fuel>) -> Result<(), Runti
     }
 }
 
+/// A stored row can predate both its current prototype pack and the editor's
+/// validation. Leave unfinished cards editable, but diagnose an invalid active
+/// machine even when another provider could satisfy every target.
+pub(crate) fn configured_machine(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: &Mechanic,
+) -> Result<(), RuntimeError> {
+    category::check(store, id, row)?;
+    let Some(fuel) = row.references().fuel else {
+        return Ok(());
+    };
+    match row {
+        Mechanic::Recipe(m) if m.recipe.id.is_empty() => return Ok(()),
+        Mechanic::Mining(m) if m.resource.is_empty() => return Ok(()),
+        Mechanic::Boiler(m) if m.fluid.is_empty() => {
+            let filter = store
+                .entity(&m.boiler.id)
+                .and_then(|r| r.component::<metatorio_data::BoilerComponent>())
+                .and_then(|b| b.fluid_box.filter.as_deref());
+            if filter.is_none_or(str::is_empty) {
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+    burner_choice(store, id, row, fuel)
+}
+
+/// Check the prospective fuel before a typed edit mutates the card. An empty
+/// machine or a machine with another kind of energy source has no such burner.
+pub(crate) fn burner_choice(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: &Mechanic,
+    fuel: &Fuel,
+) -> Result<(), RuntimeError> {
+    use metatorio_data::types::EnergySource;
+    use metatorio_data::{
+        BoilerComponent, CraftingMachineComponent, FusionReactorComponent, MiningDrillComponent,
+        ReactorComponent,
+    };
+    let Some(machine) = row.references().machine else {
+        return Ok(());
+    };
+    let Some(entity) = store.entity(&machine.id) else {
+        return Ok(());
+    };
+    let source = match row {
+        Mechanic::Recipe(_) => entity
+            .component::<CraftingMachineComponent>()
+            .map(|m| &m.energy_source),
+        Mechanic::Mining(_) => entity
+            .component::<MiningDrillComponent>()
+            .map(|m| &m.energy_source),
+        Mechanic::Boiler(_) => entity
+            .component::<BoilerComponent>()
+            .map(|m| &m.energy_source),
+        Mechanic::Reactor(_) => entity
+            .component::<ReactorComponent>()
+            .map(|m| &m.energy_source),
+        _ => None,
+    };
+    let burner = match (source, row) {
+        (Some(EnergySource::Burner(b)), _) => Some(b),
+        (_, Mechanic::FusionReactor(_)) => entity
+            .component::<FusionReactorComponent>()
+            .map(|m| &m.burner),
+        _ => None,
+    };
+    let Some(burner) = burner else {
+        return Ok(());
+    };
+    let (name, result) = match fuel {
+        Fuel::Item { item } => (
+            &item.id,
+            metatorio_core::energy::burner_item(store, burner, &item.id).map(|_| ()),
+        ),
+        Fuel::Fluid { fluid, .. } => (fluid, Err("燃烧室只接受物品燃料")),
+    };
+    result.map_err(|reason| {
+        RuntimeError::InvalidValue(format!(
+            "机制 #{} 的 {} 不能使用燃料 {name}，{reason}。请改选兼容燃料或恢复自动供给。",
+            id.0, machine.id
+        ))
+    })
+}
+
 fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<(), RuntimeError> {
     match action {
         ProjectAction::SetReactorNeighbours { estimates } => {
@@ -205,14 +474,30 @@ fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<()
             }
         }
 
+        ProjectAction::AddMilestone {
+            node: metatorio_core::Accessible::Recipe(name),
+            ..
+        }
+        | ProjectAction::SetMilestoneUnlocked {
+            node: metatorio_core::Accessible::Recipe(name),
+            ..
+        } => {
+            if let Some(issue) = retired_recipe(store, name) {
+                return Err(RuntimeError::InvalidValue(issue));
+            }
+            Ok(())
+        }
         ProjectAction::SetRecipeProductivity { productivity } => {
             require(store, PrototypeGroup::Recipe, "配方", &productivity.recipe)
         }
         ProjectAction::SetInfiniteTechLevel { level } => {
             require(store, PrototypeGroup::Technology, "科技", &level.tech)
         }
-        // 删除只查「原型是否存在」，不查「是否在列表里」（理由见模块文档）。
+        // 退役配方仍是已知名称，允许清理旧存档的手工覆盖。
         ProjectAction::RemoveRecipeProductivity { recipe } => {
+            if store.recipe_replacement(recipe).is_some() {
+                return Ok(());
+            }
             require(store, PrototypeGroup::Recipe, "配方", recipe)
         }
         ProjectAction::RemoveInfiniteTechLevel { tech } => {
@@ -294,6 +579,9 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
             _ => Ok(()),
         },
         FactoryAction::ExternalInput(action) => match action {
+            ExternalInputAction::SetPrices { prices } => prices
+                .iter()
+                .try_for_each(|price| require_flow(store, &price.flow)),
             ExternalInputAction::Add { input } => validate_external_input(store, input),
             ExternalInputAction::SetFlow { flow, .. } => require_flow(store, flow),
             _ => Ok(()),
@@ -316,15 +604,13 @@ fn validate_factory(store: &PrototypeStore, action: &FactoryAction) -> Result<()
 /// `Unknown` 是 `Default` 留下的占位：`FlowTarget` / `ExternalInput` 都带
 /// `#[serde(default)]`，漏填 `flow` 的消息能反序列化成功、然后把这个占位写进文档，
 /// 所以它必须报错而不是放行。
-fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
+pub(crate) fn require_flow(store: &PrototypeStore, flow: &DualVar) -> Result<(), RuntimeError> {
     let result = match flow {
         DualVar::VirtualScience(name) => require_science_pack(store, name),
         DualVar::Item(item) => require_id(store, PrototypeGroup::Item, "物品", item),
         DualVar::Entity(entity) => require_id(store, PrototypeGroup::Entity, "实体", entity),
         DualVar::Fluid { name, .. } => require(store, PrototypeGroup::Fluid, "流体", name),
-        DualVar::HeatAt { temperature }
-            if !temperature.0.is_finite() || temperature.0 <= 15. =>
-        {
+        DualVar::HeatAt { temperature } if !temperature.0.is_finite() || temperature.0 <= 15. => {
             Err(RuntimeError::InvalidValue(
                 "供热温度必须高于 15 ℃；未指定温度请使用普通热量".into(),
             ))
@@ -373,14 +659,34 @@ fn validate_external_input(
     require_flow(store, &input.flow)
 }
 
+pub(crate) fn validate_heat_temperature(
+    temperature: Option<f64>,
+    floor: f64,
+) -> Result<(), RuntimeError> {
+    if temperature.is_some_and(|t| !t.is_finite() || t <= floor) {
+        return Err(RuntimeError::InvalidValue(format!(
+            "供热温度必须高于 {floor} ℃"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<(), RuntimeError> {
     match action {
+        MechanicAction::SetTemperature(TemperatureEdit::Heat(t)) => {
+            validate_heat_temperature(*t, 15.)
+        }
+        MechanicAction::SetTemperature(_) => Ok(()),
         MechanicAction::Recipe(action) => match action {
             RecipeMechanicAction::SetRecipe { recipe } => {
                 require_id(store, PrototypeGroup::Recipe, "配方", recipe)
             }
             RecipeMechanicAction::SetMachine { machine } => {
-                require_id(store, PrototypeGroup::Entity, "机器", machine)
+                require_id(store, PrototypeGroup::Entity, "机器", machine)?;
+                if let Some(issue) = retired_fixed_recipe(store, &machine.id) {
+                    return Err(RuntimeError::InvalidValue(issue));
+                }
+                Ok(())
             }
             RecipeMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
             RecipeMechanicAction::SetFuelTemperature { .. } => Ok(()),
@@ -468,11 +774,7 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
             crate::message::BoilerMechanicAction::SetTemperature { .. } => Ok(()),
             crate::message::BoilerMechanicAction::SetOutputTemperature { .. } => Ok(()),
             crate::message::BoilerMechanicAction::SetHeatTemperature { temperature } => {
-                if temperature.is_some_and(|t| !t.is_finite() || t <= 15.) {
-                    Err(RuntimeError::InvalidValue("供热温度必须高于 15 ℃".into()))
-                } else {
-                    Ok(())
-                }
+                validate_heat_temperature(*temperature, 15.)
             }
             crate::message::BoilerMechanicAction::SetFuel { fuel } => require_fuel(store, fuel),
             crate::message::BoilerMechanicAction::SetFuelTemperature { .. } => Ok(()),
@@ -519,8 +821,260 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
     }
 }
 
+pub(crate) enum ModuleSite<'a> {
+    Recipe(&'a IdWithQuality, &'a IdWithQuality),
+    Mining(&'a IdWithQuality),
+    Plan(crate::BeaconLayoutStrategy),
+}
+
+impl ModuleSite<'_> {
+    pub(crate) fn automatic(&self) -> bool {
+        matches!(self, Self::Plan(strategy) if *strategy != crate::BeaconLayoutStrategy::Custom)
+    }
+}
+
+fn module<'a>(
+    store: &'a PrototypeStore,
+    id: &IdWithQuality,
+) -> Result<&'a metatorio_data::ModuleComponent, RuntimeError> {
+    require_quality(store, &id.quality)?;
+    store
+        .item(&id.id)
+        .and_then(|record| record.component())
+        .ok_or_else(|| missing("插件", &id.id))
+}
+
+/// Validate the complete replacement against the actual recipient before
+/// writing anything. Clearing a stale config also works without game data.
+pub(crate) fn module_config(
+    store: Option<&PrototypeStore>,
+    site: ModuleSite<'_>,
+    config: &metatorio_core::ModuleConfig,
+) -> Result<(), RuntimeError> {
+    use metatorio_core::modules::ModuleHost;
+
+    if config.modules.is_empty() && config.beacons.is_empty() {
+        return Ok(());
+    }
+    let store = store.ok_or(RuntimeError::InvalidOperation(
+        "游戏数据不可用，无法校验整套插件配置",
+    ))?;
+    let (machine, recipe) = match site {
+        ModuleSite::Recipe(machine, recipe) => (machine, Some(recipe)),
+        ModuleSite::Mining(machine) => (machine, None),
+        ModuleSite::Plan(strategy) => {
+            // resolve_auto_beacon_plan reads only towers. Automatic layouts
+            // use the first row as one tower and infer its count and share.
+            if !config.modules.is_empty() {
+                return Err(RuntimeError::InvalidOperation(
+                    "插件塔规划模板没有机器插件槽",
+                ));
+            }
+            if strategy != crate::BeaconLayoutStrategy::Custom {
+                automatic_layout(store, config.beacons.iter())?;
+            }
+            return validate_towers(store, &config.beacons);
+        }
+    };
+    require_quality(store, &machine.quality)?;
+    let device = store
+        .entity(&machine.id)
+        .ok_or_else(|| missing("设备", &machine.id))?;
+    let host = if let Some(r) = recipe {
+        let m = device
+            .component()
+            .ok_or_else(|| missing("制造机", &machine.id))?;
+        let recipe = if r.id.is_empty() || config.modules.is_empty() {
+            None
+        } else {
+            Some(
+                store
+                    .get(PrototypeGroup::Recipe, &r.id)
+                    .and_then(|record| record.component())
+                    .ok_or_else(|| missing("配方", &r.id))?,
+            )
+        };
+        ModuleHost::Crafting(m, recipe)
+    } else {
+        ModuleHost::Drill(
+            device
+                .component()
+                .ok_or_else(|| missing("采矿机", &machine.id))?,
+        )
+    };
+    let receiver = host.receiver();
+    if !config.beacons.is_empty() && receiver.is_some_and(|r| !r.uses_beacon_effects) {
+        return Err(RuntimeError::InvalidOperation("该设备不接收插件塔效果"));
+    }
+    if !config.modules.is_empty() {
+        if receiver.is_some_and(|r| !r.uses_module_effects) {
+            return Err(RuntimeError::InvalidOperation("该设备不接收机器插件效果"));
+        }
+        let slots = host.slots(store, &machine.quality);
+        if config.modules.len() > slots {
+            return Err(RuntimeError::InvalidValue(format!(
+                "{} 只有 {slots} 个插件槽",
+                machine.id
+            )));
+        }
+        for id in &config.modules {
+            if !host.accepts(module(store, id)?) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "设备或配方不支持插件 {}",
+                    id.id
+                )));
+            }
+        }
+    }
+    // Machine edits have always treated a tower id + quality as unique.
+    // Custom plans, in contrast, can supply distinct module mixes in separate
+    // rows for the same tower. The resolver consumes each of those rows.
+    let mut seen = std::collections::HashSet::new();
+    for tower in &config.beacons {
+        let id = &tower.beacon;
+        if !seen.insert(id) {
+            return Err(RuntimeError::InvalidValue(format!(
+                "插件塔 {}（{}）重复",
+                id.id, id.quality
+            )));
+        }
+    }
+    validate_towers(store, &config.beacons)
+}
+
+fn tower_limit(b: &BeaconConfig, limit: usize) -> Result<(), RuntimeError> {
+    let used = b
+        .modules
+        .iter()
+        .try_fold(0usize, |n, (_, count)| n.checked_add(*count));
+    if used.is_none_or(|n| n > limit) {
+        return Err(RuntimeError::InvalidValue(format!(
+            "插件塔 {} 的插件总数超过 {limit} 槽",
+            b.beacon.id
+        )));
+    }
+    Ok(())
+}
+
+fn known_slots(store: &PrototypeStore, tower: &BeaconConfig) -> Option<usize> {
+    let id = &tower.beacon;
+    store
+        .entity(&id.id)?
+        .component::<metatorio_data::BeaconComponent>()?;
+    require_quality(store, &id.quality).ok()?;
+    Some(crate::beacon_strategy::effective_beacon_module_slots(
+        store, id,
+    ))
+}
+
+/// Effect aggregation also computes each tower's slots × all affecting towers.
+pub(crate) fn effect_count<'a>(
+    store: &PrototypeStore,
+    towers: impl Iterator<Item = &'a BeaconConfig>,
+) -> Result<(), RuntimeError> {
+    let overflow = || RuntimeError::InvalidValue("插件塔或塔内插件总数溢出".into());
+    let mut total = 0usize;
+    let mut max_slots = 0;
+    for tower in towers {
+        total = total.checked_add(tower.count).ok_or_else(overflow)?;
+        max_slots = max_slots.max(known_slots(store, tower).unwrap_or(0));
+    }
+    max_slots.checked_mul(total).ok_or_else(overflow)?;
+    Ok(())
+}
+
+/// A scalar edit may repair a legacy overload in stages. Only a reduction
+/// in available slots or an increase in modules must fit immediately.
+pub(crate) fn tower_edit(
+    store: &PrototypeStore,
+    site: ModuleSite<'_>,
+    towers: &[BeaconConfig],
+    index: usize,
+    next: &BeaconConfig,
+) -> Result<(), RuntimeError> {
+    let old = &towers[index];
+    effect_count(
+        store,
+        towers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| if i == index { next } else { b }),
+    )?;
+    let Some(slots) = known_slots(store, next) else {
+        return Ok(());
+    };
+    if next.count > old.count
+        || next
+            .modules
+            .iter()
+            .zip(&old.modules)
+            .any(|(a, b)| a.1 < b.1)
+        || (next.beacon != old.beacon
+            && known_slots(store, old).is_some_and(|before| before < slots))
+    {
+        return Ok(());
+    }
+    tower_limit(
+        next,
+        if site.automatic() {
+            slots
+        } else {
+            slots * next.count
+        },
+    )
+}
+
+/// Switching a legacy custom plan must not hide rows or truncate modules.
+/// Without a known tower and quality there is no proven single-tower limit.
+pub(crate) fn automatic_layout<'a>(
+    store: &PrototypeStore,
+    mut towers: impl Iterator<Item = &'a BeaconConfig>,
+) -> Result<(), RuntimeError> {
+    let Some(b) = towers.next() else {
+        return Ok(());
+    };
+    if towers.next().is_some() {
+        return Err(RuntimeError::InvalidOperation("自动布局只支持一行单塔配置"));
+    }
+    if let Some(slots) = known_slots(store, b) {
+        tower_limit(b, slots)?;
+    }
+    Ok(())
+}
+
+fn validate_towers(store: &PrototypeStore, towers: &[BeaconConfig]) -> Result<(), RuntimeError> {
+    effect_count(store, towers.iter())?;
+    for b in towers {
+        let id = &b.beacon;
+        if b.count == 0 || !b.share.is_finite() || b.share <= 0.0 {
+            return Err(RuntimeError::InvalidValue(
+                "插件塔数量与共享比例必须为有限正数".into(),
+            ));
+        }
+        require_quality(store, &id.quality)?;
+        let tower = store
+            .entity(&id.id)
+            .and_then(|record| record.component::<metatorio_data::BeaconComponent>())
+            .ok_or_else(|| missing("插件塔", &id.id))?;
+        let host = metatorio_core::modules::ModuleHost::Beacon(tower);
+        tower_limit(b, host.slots(store, &id.quality) * b.count)?;
+        for (item, _) in &b.modules {
+            if !host.accepts(module(store, item)?) {
+                return Err(RuntimeError::InvalidValue(format!(
+                    "插件塔 {} 不支持插件 {}",
+                    id.id, item.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_module(store: &PrototypeStore, action: &ModuleAction) -> Result<(), RuntimeError> {
     match action {
+        // Whole replacements need the recipient and a no-op comparison.
+        // apply_module_action validates them together with the target.
+        ModuleAction::ReplaceConfig { .. } => Ok(()),
         ModuleAction::SetModuleSlot {
             module: Some(module),
             ..

@@ -3,24 +3,25 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// 暂存系统文件打开请求，直到前端完成启动并订阅事件。
 #[derive(Default)]
-pub struct OpenRequests(Mutex<Vec<String>>);
+pub struct OpenRequests(Mutex<Vec<PathBuf>>);
 
 impl OpenRequests {
     pub fn push(&self, files: impl IntoIterator<Item = PathBuf>) {
         if let Ok(mut pending) = self.0.lock() {
             for file in files {
-                let path = file.to_string_lossy().into_owned();
-                if !pending.contains(&path) {
-                    pending.push(path);
+                if !pending.contains(&file) {
+                    pending.push(file);
                 }
             }
         }
     }
     pub fn take(&self) -> Result<Vec<String>, String> {
-        self.0
-            .lock()
-            .map(|mut pending| std::mem::take(&mut *pending))
-            .map_err(|error| error.to_string())
+        let paths = std::mem::take(&mut *self.0.lock().map_err(|error| error.to_string())?);
+        paths
+            .iter()
+            .map(|path| metatorio_shell::app::project_path_text(path).map(str::to_owned))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("未打开本批工程文件。{e}"))
     }
 }
 

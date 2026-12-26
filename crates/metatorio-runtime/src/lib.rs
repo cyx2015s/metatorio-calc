@@ -23,17 +23,20 @@ pub mod message;
 pub mod migrate;
 pub mod planet;
 pub mod prototype;
+pub mod settings;
 pub mod solve;
 pub mod state;
+pub mod supply;
 pub mod universe;
 pub mod validate;
 
 pub use diagnostic::Diagnostic;
 pub use document::{
-    AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, DOCUMENT_SCHEMA_VERSION, ExternalInput, FactoryDocument,
-    FactorySettings, FlowTarget, InfiniteTechLevel, LocatedTarget, MechanicEntry, MechanicKind,
-    Milestone, PlanningPreferences, ProjectDocument, ProjectSettings, RecipeProductivity,
-    TargetExpression, TargetTerm, TimeScale, UniverseDocument, UniverseMechanicEntry,
+    AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, DOCUMENT_SCHEMA_VERSION, ExternalInput,
+    FactoryDocument, FactorySettings, FlowTarget, InfiniteTechLevel, LocatedExternalInput,
+    LocatedTarget, MechanicEntry, MechanicKind, Milestone, PlanningPreferences, ProjectDocument,
+    ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale, UniverseDocument,
+    UniverseMechanicEntry,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
@@ -41,13 +44,18 @@ pub use id::{
 };
 pub use message::*;
 pub use metatorio_solver::LpSolver;
+pub use settings::{LocalSettings, ResolvedSettings, SettingAction, SettingKey, SettingValue};
 pub use solve::{
-    CommandEffect, ExpandedVarId, FlowBalance, MechanicSolution, ProductivityView, ProjectSnapshot,
-    RecipeProductivityView, Runtime, SolveResult, SolveSnapshot, SolveStatus, ordered_milestones,
-    parse_document_file, productivity_view, solve_snapshot, solve_snapshot_with,
-    write_document_file,
+    CommandEffect, EditGuard, ExpandedVarId, FlowBalance, InputVersion, MechanicSolution,
+    ProductivityView, ProjectImport, ProjectSnapshot, RecipeProductivityView, Runtime, SolveResult,
+    SolveSnapshot, SolveStatus, ordered_milestones, parse_document_file, productivity_view,
+    solve_snapshot, solve_snapshot_with, stage_document_file, write_document_file,
 };
-pub use state::{DispatchResult, HistoryFocus, HistoryStatus, RuntimeError, RuntimeState};
+pub use state::{
+    DispatchResult, DocumentSync, DocumentUpdate, HistoryFocus, HistoryStatus, RuntimeError,
+    RuntimeState,
+};
+pub use state::{MachineIssue, MachineReview, MachineReviewSnapshot};
 pub use universe::{
     LocatedFlow, LocatedMechanicSolution, UniverseSolveResult, UniverseSolveStatus, solve_universe,
 };

@@ -1,10 +1,26 @@
 import { reorderIds } from '../reorder.ts';
-import type { AppMessage, FactoryDocument, FactoryId, MechanicId, MechanicKind, ProjectId } from './types';
+import { mechanicView } from '../mechanics/located.ts';
+import type { TemperatureEdit_Serialize as TemperatureEdit } from './bindings';
+import type {
+  AppMessage, DispatchResult, FactoryAction, FactoryDocument, FactoryId, Location, MechanicAction,
+  MechanicId, MechanicKind, ModuleAction, ProjectId, UniverseAction, UniverseDocument,
+} from './types';
+
+type MechanicMutation = Extract<FactoryAction,
+  { mechanic: unknown } | { 'mechanic-list': unknown } | { cleanup: unknown }>;
+
+type MechanicDocument = FactoryDocument | UniverseDocument;
+
+function findEntry(document: MechanicDocument | null, id: MechanicId) {
+  const entry = document?.mechanics.find(entry => entry.id === id);
+  return entry && mechanicView(entry);
+}
 
 export interface MechanicScope { readonly project: ProjectId; readonly factory: FactoryId; readonly kind?: "universe" }
 export interface MechanicCommandHost {
-  send(message: AppMessage): Promise<unknown>;
-  getFactory(scope: MechanicScope): FactoryDocument | null;
+  send(message: AppMessage): Promise<DispatchResult>;
+  getFactory(scope: MechanicScope): MechanicDocument | null;
+  universeAddLocation(): Location;
 }
 
 /** All mechanism writes bind their destination once, independently of UI selection. */
@@ -16,46 +32,59 @@ export class MechanicCommands {
     this.scope = Object.freeze({...scope});
   }
 
-  private async send(message: AppMessage): Promise<void> {
-    if (!this.host.getFactory(this.scope)) throw new Error('目标工厂已不存在');
-    await this.host.send(message);
+  private async send(action: MechanicMutation): Promise<DispatchResult> {
+    const document = this.host.getFactory(this.scope);
+    if (!document) throw new Error('目标工厂已不存在');
+    const { project, factory, kind } = this.scope;
+    if (kind === 'universe') {
+      return this.host.send({
+        scope: 'universe',
+        action: { project, universe: factory, action: this.universeAction(action, document) },
+      });
+    }
+    return this.host.send({ scope: 'factory', action: { project, factory, action } });
+  }
+
+  /** Local edits are identical in both scopes. Only transport and list operations differ. */
+  private universeAction(action: MechanicMutation, document: MechanicDocument): UniverseAction {
+    if ('mechanic-list' in action) {
+      const list = action['mechanic-list'];
+      if ('add' in list) return { 'add-local-mechanic': { location: this.host.universeAddLocation(), kind: list.add.kind } };
+      if ('clone' in list) return { 'clone-mechanic': list.clone };
+      if ('remove' in list) return { 'remove-mechanic': list.remove };
+      if ('reorder' in list) return { 'reorder-mechanic': list.reorder };
+      return { 'set-mechanic-enabled': list['set-enabled'] };
+    }
+    if ('mechanic' in action) {
+      const {mechanic, action: edit} = action.mechanic;
+      if ('item-launch' in edit && 'set-item' in edit['item-launch'] &&
+          findEntry(document, mechanic)?.transport) {
+        return { 'set-transport-item': { mechanic, item: edit['item-launch']['set-item'].item } };
+      }
+    }
+    return action;
   }
 
   async cleanup(action: import('./types').CleanupAction): Promise<void> {
-    await this.send({scope: 'factory', action: {...this.scope, action: {cleanup: action}}});
+    await this.send({cleanup: action});
   }
 
   async cloneMechanic(mechanic: MechanicId): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "mechanic-list": { clone: { mechanic } } } },
-    });
+    await this.send({ "mechanic-list": { clone: { mechanic } } });
   }
 
-  async addMechanic(kind: MechanicKind): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "mechanic-list": { add: { kind } } } },
-    });
+  async addMechanic(kind: MechanicKind): Promise<MechanicId | undefined> {
+    const result = await this.send({ "mechanic-list": { add: { kind } } });
+    return result.created.mechanics[0];
   }
 
   async removeMechanic(mechanic: MechanicId): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "mechanic-list": { remove: { mechanic } } } },
-    });
+    await this.send({ "mechanic-list": { remove: { mechanic } } });
   }
 
   /** 机制排序（position 为目标位置）。 */
   async reorderMechanic(mechanic: MechanicId, position: number): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { "mechanic-list": { reorder: { mechanic, position } } } },
-    });
+    await this.send({ "mechanic-list": { reorder: { mechanic, position } } });
   }
 
   reorderMechanics(order: MechanicId[]): Promise<void> {
@@ -64,29 +93,25 @@ export class MechanicCommands {
   }
 
   async setMechanicEnabled(mechanic: MechanicId, enabled: boolean): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: {
-        project,
-        factory,
-        action: { "mechanic-list": { "set-enabled": { mechanic, enabled } } },
-      },
-    });
+    await this.send({ "mechanic-list": { "set-enabled": { mechanic, enabled } } });
   }
 
-  async mechanicMessage(mechanic: MechanicId, action: import("./types").MechanicAction): Promise<void> {
-    const { project, factory } = this.scope;
-    await this.send({
-      scope: "factory",
-      action: { project, factory, action: { mechanic: { mechanic, action } } },
-    });
+  private commitMechanic(mechanic: MechanicId, action: MechanicAction): Promise<DispatchResult> {
+    return this.send({ mechanic: { mechanic, action } });
+  }
+
+  async mechanicMessage(mechanic: MechanicId, action: MechanicAction): Promise<void> {
+    await this.commitMechanic(mechanic, action);
+  }
+
+  /** Only project the selected row, without rebuilding the universe's targets and flows. */
+  getEntry(mechanic: MechanicId) {
+    return findEntry(this.host.getFactory(this.scope), mechanic);
   }
 
   /** 当前机制的类型（来自文档快照）；用于构造按类型标签的 action。 */
   mechanicKind(mechanic: MechanicId): import("./types").MechanicKind {
-    const kind = this.host.getFactory(this.scope)?.mechanics.find((entry) => entry.id === mechanic)?.mechanic
-      .type;
+    const kind = this.getEntry(mechanic)?.mechanic.type;
     if (!kind) throw new Error(`机制 #${mechanic} 不存在`);
     return kind;
   }
@@ -145,17 +170,12 @@ export class MechanicCommands {
     });
   }
 
-  /** 锅炉 heat-fluid-inside 模式的输出温度；null = 流体最高温度。 */
-  async setBoilerOutputTemperature(mechanic: MechanicId, temperature: number | null): Promise<void> {
-    await this.mechanicMessage(mechanic, {
-      boiler: { "set-output-temperature": { temperature } },
-    });
-  }
-
-  async setBoilerHeatTemperature(mechanic: MechanicId, temperature: number | null): Promise<void> {
-    await this.mechanicMessage(mechanic, {
-      boiler: { "set-heat-temperature": { temperature } },
-    });
+  /** 由 Rust 对当前机制分派；null 恢复相应温度字段的默认行为。 */
+  async setTemperature(mechanic: MechanicId, edit: TemperatureEdit): Promise<DispatchResult> {
+    // JSON.stringify would silently transform NaN/Infinity into a reset.
+    const [value] = Object.values(edit);
+    if (value !== null && !Number.isFinite(value)) throw new Error("温度必须是有限数值");
+    return this.commitMechanic(mechanic, { "set-temperature": edit });
   }
 
   /** 流体燃料机制：选择热值流体。 */
@@ -200,24 +220,6 @@ export class MechanicCommands {
     });
   }
 
-  /** 设置流体类机制的温度（流体热/发电机/锅炉）。流体燃料只看热值，没有温度可编辑。 */
-  async setMechanicTemperature(mechanic: MechanicId, temperature: number | null): Promise<void> {
-    const kind = this.mechanicKind(mechanic);
-    if (kind === "fluid-heat") {
-      return this.mechanicMessage(mechanic, {
-        "fluid-heat": { "set-temperature": { temperature } },
-      });
-    }
-    if (kind === "fusion-generator") return this.mechanicMessage(mechanic,{"fusion-generator":{"set-temperature":{temperature}}});
-    if (kind === "generator") {
-      return this.mechanicMessage(mechanic, { generator: { "set-temperature": { temperature } } });
-    }
-    if (kind === "boiler") {
-      return this.mechanicMessage(mechanic, { boiler: { "set-temperature": { temperature } } });
-    }
-    throw new Error(`${kind} 机制不支持设置温度`);
-  }
-
   /** 指定机制燃料（配方/采矿/锅炉/反应堆）；null = 自动（燃料类别抽象）。 */
   async setFuel(mechanic: MechanicId, fuel: import("./types").Fuel | null): Promise<void> {
     const kind = this.mechanicKind(mechanic);
@@ -237,25 +239,10 @@ export class MechanicCommands {
     throw new Error(`${kind} 机制不支持指定燃料`);
   }
 
-  /** 指定机制燃料温度（配方/采矿/锅炉）；null = 默认温度。 */
-  async setFuelTemperature(mechanic: MechanicId, temperature: number | null): Promise<void> {
-    const kind = this.mechanicKind(mechanic);
-    if (kind === "recipe") {
-      return this.mechanicMessage(mechanic, { recipe: { "set-fuel-temperature": { temperature } } });
-    }
-    if (kind === "mining") {
-      return this.mechanicMessage(mechanic, { mining: { "set-fuel-temperature": { temperature } } });
-    }
-    if (kind === "boiler") {
-      return this.mechanicMessage(mechanic, { boiler: { "set-fuel-temperature": { temperature } } });
-    }
-    throw new Error(`${kind} 机制不支持设置燃料温度`);
-  }
-
   /** 反应堆相邻数；null 继承项目估计。 */
-  async setNeighbours(mechanic: MechanicId, neighbours: number | null): Promise<void> {
+  async setNeighbours(mechanic: MechanicId, neighbours: number | null): Promise<DispatchResult> {
     const action={"set-neighbours":{neighbours}};
-    await this.mechanicMessage(mechanic,this.mechanicKind(mechanic)==="fusion-reactor"?{"fusion-reactor":action}:{reactor:action});
+    return this.commitMechanic(mechanic,this.mechanicKind(mechanic)==="fusion-reactor"?{"fusion-reactor":action}:{reactor:action});
   }
 
   /** 火箭发射重量模式（true = 按重量；false = 按堆叠槽位）。 */
@@ -292,16 +279,11 @@ export class MechanicCommands {
   }
 
   /** 模块配置消息（按机制类型包装 recipe/mining）。 */
-  async moduleMessage(mechanic: MechanicId, action: import("./types").ModuleAction): Promise<void> {
+  async moduleMessage(mechanic: MechanicId, module: ModuleAction): Promise<DispatchResult> {
     const kind = this.mechanicKind(mechanic);
-    switch (kind) {
-      case "recipe":
-        return this.mechanicMessage(mechanic, { recipe: { module: action } });
-      case "mining":
-        return this.mechanicMessage(mechanic, { mining: { module: action } });
-      default:
-        throw new Error(`${kind} 机制不支持模块配置`);
-    }
+    if (kind !== "recipe" && kind !== "mining") throw new Error(`${kind} 机制不支持模块配置`);
+    const action = kind === "recipe" ? { recipe: { module } } : { mining: { module } };
+    return this.commitMechanic(mechanic, action);
   }
 
   async setModuleSlot(

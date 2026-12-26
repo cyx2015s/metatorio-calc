@@ -1,9 +1,11 @@
 import { reorderIds } from '../reorder.ts';
+import { SvelteMap } from 'svelte/reactivity';
 import {onUniverseSolveResult,onUniverseSolveError} from './client';
-import {universeSolveSignatures} from '$lib/mechanics/universe-signature';
-import {factoryImplicitSignature, factorySolveSignatures} from '$lib/mechanics/factory-signature';
-import { reconcileSnapshot } from './snapshot';
+import {factoryImplicitSignature} from '$lib/mechanics/factory-signature';
+import {solveVersions, type ScopeVersions} from './solve-versions';
+import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
+import { effectiveProject, scopeDocument } from './project-settings';
 import { universeView } from "$lib/mechanics/located";
 import { universePreview, type UniversePreview } from "./client";
 import { MechanicCommands, type MechanicScope } from "./mechanic-commands";
@@ -18,8 +20,9 @@ import {
   applyFontsToDocument,
   persistFontPreference,
 } from "./theme-fonts.ts";
-import { MechanicFlowCache } from "$lib/mechanic-filter";
+import { MechanicFlowCache, MechanicFlowPages } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
+import type { AnalysisScope, Budget_Deserialize, SettingKey } from "./bindings";
 // 基于 Svelte 5 runes 的状态存储，连接前端界面与 Tauri 运行时。
 //
 // `runtime` 为全局单例：UI 响应式读取其 $state 字段并调用其方法发送 AppMessage。
@@ -31,11 +34,11 @@ import {
   catalogIndex,
   dispatch,
   applyFrontier,
-  getDocument,
-  historyState,
+  syncDocument,
   listContexts,
   loadBundledDump,
   loadDump,
+  installProfile,
   loadGameContext,
   loadIcon,
   onContextError,
@@ -55,7 +58,7 @@ import {
   milestonesOrdered,
   productivity,
   implicitSources,
-  mechanicFlow,
+  mechanicFlowBatch,
   solveUniverse,
   getBlueprintLogisticsCatalog,
   generateFactoryBlueprint,
@@ -73,6 +76,7 @@ import type {
   CatalogIndex,
   ContextInfo,
   DispatchResult,
+  FactoryDocument,
   FactoryId,
   UniverseId,
   UniverseDocument,
@@ -86,6 +90,7 @@ import type {
   LpSolver,
   MechanicId,
   Milestone,
+  PlanningAction,
   ProductivityView,
   ProjectId,
   ProjectDocument,
@@ -98,22 +103,52 @@ import type {
   ExternalInputId,
 } from "./types";
 
-function projectReadKeys(project: ProjectDocument | null) {
+function projectReadKeys(project: ProjectDocument | null, target: AnalysisScope | null) {
   const settings = project?.settings;
-  const domain = JSON.stringify([project?.id, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit, project?.planning?.ignore_surface_conditions ?? false]);
+  const domain = JSON.stringify([project?.id, target, project?.context_id, settings?.all_accessible, settings?.milestones, settings?.quality_limit, project?.planning?.ignore_surface_conditions ?? false]);
   return {domain, productivity: JSON.stringify([domain, settings?.mining_productivity, settings?.ignore_productivity, settings?.recipe_productivity, settings?.infinite_levels])};
 }
 
+export type EditGuard = NonNullable<Parameters<typeof dispatch>[1]>;
+
 class RuntimeStore {
-  document = $state<AppDocument | null>(null);
-  private factorySignatures = $derived(factorySolveSignatures(this.document));
-  private universeSignatures = $derived(universeSolveSignatures(this.document));
+  // Published documents are immutable. Only the root is reactive. Never
+  // wrap all entries in proxies or mutate a previously accepted snapshot.
+  document = $state.raw<AppDocument | null>(null);
+  private documentRevision: number | null = null;
+  // Even an untracked full reply has a revision for reads. A dispatch
+  // acknowledgement can be newer than the document actually on screen.
+  private publishedRevision = 0;
+  private session = "";
+  private offlineGenerations = new Map<ProjectId, number>();
+  // Opt in to published guard changes without making captureEdit reactive.
+  // Even an identical document can be published under a new revision.
+  private publication = $state(0);
+  get publicationVersion() { return this.publication; }
+  private factorySignatures = $state.raw<ScopeVersions>(new Map());
+  private universeSignatures = $state.raw<ScopeVersions>(new Map());
   // 前端持有 UI 选择态（后端不再存储任何选择）。选中 id 为 0 时表示未选；
   // 用独立的 *Id 字段承担 id，`selectedProject`/`selectedFactory` getter 仍
   // 返回文档对象，便于模板直接读取。
   selectedProjectId = $state<ProjectId | null>(null);
   selectedFactoryId = $state<FactoryId | null>(null);
   selectedUniverseId = $state<UniverseId | null>(null);
+  readonly selectedTarget = $derived<AnalysisScope | null>(
+    this.selectedUniverseId != null ? { universe: this.selectedUniverseId }
+      : this.selectedFactoryId != null ? { factory: this.selectedFactoryId } : null
+  );
+  private editLocally = $state(false);
+  // Only selection and editing mode change this identity. An async picker
+  // keeps the address it opened with, even across an A → B → A round trip.
+  readonly settingsOwner = $derived({
+    project: this.selectedProjectId,
+    selection: this.selectedTarget,
+    target: this.editLocally ? this.selectedTarget : null,
+  });
+  readonly selectedScope = $derived(scopeDocument(this.projectDefaults, this.selectedTarget));
+  readonly selectedProject = $derived(this.projectDefaults &&
+    effectiveProject(this.projectDefaults, this.selectedScope?.overrides));
+  readonly settingsProject = $derived(this.settingsOwner.target ? this.selectedProject : this.projectDefaults);
   private previousFactoryId: FactoryId | null = null;
   selectedMechanic = $state<MechanicId | null>(null);
   universeSolve = $state<UniverseSolveResult | null>(null);
@@ -128,8 +163,7 @@ class RuntimeStore {
   solveDiagnostic = $state<RuntimeDiagnostic | null>(null);
   /** 求解结果缓存：`${project}:${factory}` → 结果，切换项目/工厂时恢复。 */
   private solveCache = new Map<string, SolveResult>();
-  private factoryInputRevisions = new Map<string, number>();
-  private universeInputRevisions = new Map<string, number>();
+  private contextGenerations = new Map<ProjectId, number>();
   private refreshGeneration = 0;
   private refreshTask: Promise<void> | null = null;
   private pendingSends = 0;
@@ -137,13 +171,13 @@ class RuntimeStore {
   private implicitScope = '';
   private milestonesGeneration = 0;
   private productivityGeneration = 0;
-  private accessibilityGeneration = 0;
-  private historyGeneration = 0;
+  private accessibilityGeneration = $state(0);
   private pathsGeneration = 0;
   revision = $state(0);
   busy = $state(false);
   openingProjectPath = $state<string | null>(null);
   fileOpenNotice = $state<string | null>(null);
+  readonly fileOpenWarnings = new SvelteMap<string, string[]>();
   private fileOpenQueue: Promise<unknown> = Promise.resolve();
   private nativeOpenTask: Promise<void> | null = null;
   private nativeOpenPending = false;
@@ -238,20 +272,22 @@ class RuntimeStore {
   /** 图标缓存失效版本：缓存清空/目录加载后自增，驱动 <Icon> 组件重新拉取，
    *  修复"总流平衡等面板偶发首字母占位"（瞬时 null 被缓存后不再刷新）。 */
   iconRevision = $state(0);
-  /** 上次刷新时的激活上下文 id（用于判断索引/图标缓存是否失效）。 */
-  private activeContextId = "";
+  private contextListRequest = 0;
   /** 上次同步过的"项目有效上下文"id：项目上下文切换后用它驱动目录/上下文列表
    *  刷新，使后端 store 载入后"未载入"徽标消失。 */
   private syncedContextId = "";
   /** 悬停详情缓存：`kind/name` → 详情。 */
   private detailCache = new Map<string, PrototypeDetail>();
   private detailRequests = new Map<string, Promise<PrototypeDetail | null>>();
-  private detailGeneration = 0;
+  private detailGeneration = $state(0);
   /** 机制展开流缓存：上下文/项目/工厂/机制身份 + 配置/项目设置/环境签名。
    *  每次 dispatch 后 refresh() 会用全新对象引用刷新机制列表，导致每个
    *  MechanicCard 都重新拉取展开流。按机制**内容哈希**缓存，内容不变时不重发
    *  IPC；卡片和筛选共享已完成及进行中的请求，失败可重试。 */
   private mechanicFlowCache = new MechanicFlowCache();
+  private flowPages = new MechanicFlowPages(mechanicFlowBatch);
+  private flowPositions = new WeakMap<FactoryDocument['mechanics'], Map<number, number>>();
+  private flowSettings = new WeakMap<ProjectDocument, Map<FactoryId, string>>();
   flowRevision = $state(0);
 
   /** 当前上下文的全量目录索引（前端本地筛选）。 */
@@ -263,6 +299,7 @@ class RuntimeStore {
    * 打开选择器时经 `ensureAccessibility()` 惰性重拉。
    */
   accessibility = $state<Accessible[] | null>(null);
+  private defaultAccessibility?: { generation: number; owner: RuntimeStore["settingsOwner"]; nodes: Accessible[] };
 
   /** Subscribe to backend events; call once at app start. */
   async init(): Promise<void> {
@@ -276,21 +313,27 @@ class RuntimeStore {
       if (progress.running) this.autoPlanProgressByFactory[key] = progress;
       else delete this.autoPlanProgressByFactory[key];
     });
-    onUniverseSolveResult(async result=>{
-      const key = `${result.project}:${result.universe}`;
-      if(result.revision!=null && result.revision<(this.universeInputRevisions.get(key)??0))return;
-      this.revision=Math.max(this.revision,result.revision??0);
+    onUniverseSolveResult(async result => {
+      if (!this.currentUniverseRevision(result)) return;
+      this.revision = Math.max(this.revision, result.revision ?? 0);
       await this.refresh();
-      if(result.revision!=null && result.revision<(this.universeInputRevisions.get(key)??0))return;
-      this.universeSolveCache.set(`${result.project}:${result.universe}`,result);
-      if(this.selectedProjectId===result.project&&this.selectedUniverseId===result.universe){this.universeSolve=result;this.universeSolveError=null;this.universeSolveDiagnostic=null;this.universeSolving=false;}
+      this.publishUniverseSolve(result);
     });
-    onUniverseSolveError(error=>{if(this.selectedProjectId===error.project&&this.selectedUniverseId===error.universe&&(error.revision==null||error.revision>=(this.universeInputRevisions.get(`${error.project}:${error.universe}`)??0))){this.universeSolveDiagnostic=diagnosticFrom(error.message);this.universeSolveError=this.universeSolveDiagnostic.message;this.universeSolving=false;}});
+    onUniverseSolveError(async error => {
+      await this.refresh();
+      if ((error.context_generation ?? undefined) !== this.contextGenerations.get(error.project)) return;
+      if (this.selectedProjectId !== error.project || this.selectedUniverseId !== error.universe) return;
+      if (!this.currentUniverseRevision(error)) return;
+      this.universeSolveDiagnostic = diagnosticFrom(error.message);
+      this.universeSolveError = this.universeSolveDiagnostic.message;
+      this.universeSolving = false;
+    });
     onSolveResult(async (result) => {
       const key = `${result.project}:${result.factory}`;
-      if (result.revision != null && result.revision < (this.factoryInputRevisions.get(key) ?? 0)) return;
+      if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
       await this.refresh();
-      if (result.revision != null && result.revision < (this.factoryInputRevisions.get(key) ?? 0)) return;
+      if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
+      if (!this.currentGame(result)) return;
       this.solveCache.set(key, result);
       if (this.selectedUniverseId == null && this.selectedProjectId === result.project && this.selectedFactoryId === result.factory) {
         this.solve = result;
@@ -299,21 +342,26 @@ class RuntimeStore {
       }
       if (this.solving?.project === result.project && this.solving?.factory === result.factory) this.solving = null;
     });
-    onSolveError((message) => {
+    onSolveError(async (message) => {
       if (typeof message === 'object' && message !== null && 'project' in message) {
-        const scoped = message as RuntimeDiagnostic & {project: number; factory: number; revision?: number};
-        if (scoped.project !== this.selectedProjectId || scoped.factory !== this.selectedFactoryId || this.selectedUniverseId != null || (scoped.revision != null && scoped.revision < (this.factoryInputRevisions.get(`${scoped.project}:${scoped.factory}`)??0))) return;
+        await this.refresh();
+        if ((message.context_generation ?? undefined) !== this.contextGenerations.get(message.project)) return;
+        if (message.project !== this.selectedProjectId || message.factory !== this.selectedFactoryId || this.selectedUniverseId != null) return;
+        if (message.revision < (this.factorySignatures.get(`${message.project}:${message.factory}`)?.since ?? 0)) return;
       }
       this.solveDiagnostic = diagnosticFrom(message);
       this.solveError = this.solveDiagnostic.message;
       this.solving = null;
     });
     onContextsChanged(() => {
-      this.clearMechanicFlowCache();
-      this.clearIconCache();
+      // An unrelated game can be activated while an editor is pinned.
+      // Invalidate on a new effective ID or installation in the receipts below.
       this.contextBusy = false;
       this.contextError = null;
-      this.refreshContexts().then(()=>{if(this.selectedUniverseId!=null)void this.solveSelectedUniverse();}).catch(() => {});
+      Promise.all([this.refreshContexts(), this.refresh()]).then(() => {
+        if (this.selectedUniverseId != null && !this.universeSolve && !this.universeSolving)
+          void this.solveSelectedUniverse();
+      }).catch(error => this.setOperationError(error));
     });
     onContextError((message) => {
       this.contextError = message;
@@ -322,10 +370,11 @@ class RuntimeStore {
     // 外部（MCP dispatch）改动文档后，拉取最新快照，实现「外部 agent + 用户」
     // 在同一个界面上实时并存协同。
     onDocumentChanged((revision) => {
-      if(typeof revision==='number')this.revision=Math.max(this.revision,revision);
-      this.refresh().catch(() => {});
-      // 外部（MCP）也可能撤销/重做，同步历史可用性。
-      this.refreshHistory().catch(() => {});
+      if (typeof revision === 'number') {
+        this.revision = Math.max(this.revision, revision);
+        if (this.documentRevision != null && revision <= this.documentRevision) return;
+      }
+      this.refresh().catch(error => this.setOperationError(error));
     });
     // 命令阶段失败（自动保存写盘失败等）：没有专属事件，统一进「操作」错误条，
     // 否则失败只写 stderr，界面上完全看不出来。
@@ -335,13 +384,12 @@ class RuntimeStore {
         no_provider: diagnostics.flatMap(error => error.no_provider), no_consumer: diagnostics.flatMap(error => error.no_consumer), flows: diagnostics.flatMap(error => error.flows)});
     });
     try {
-      this.document = await getDocument();
+      await this.refresh();
       // 前端持有选择态：初始选中第一个项目（如有）+ 其第一个工厂。
       const firstProject = this.document?.projects[0] ?? null;
       this.selectedProjectId = firstProject?.id ?? null;
       this.selectedFactoryId = firstProject?.factories[0]?.id ?? null;
       this.selectedMechanic = null;
-      await this.refreshHistory();
       await this.refreshContexts();
       // 及早拉取目录索引（含本地化显示名），保证产能/机制等面板在
       // 首个渲染就能用上译名，而不是回退到内部 id。
@@ -380,33 +428,66 @@ class RuntimeStore {
   }
 
   private async refreshSnapshot(generation: number): Promise<void> {
-    const document = await getDocument();
+    const base = this.documentRevision;
+    let reply = await syncDocument(base);
     if (generation !== this.refreshGeneration) return;
-    // 广播事件与 dispatch 完成回执可能请求同一份快照；若文档内容未变则保留组件身份与焦点，避免无意义重绘。
-    const shared = reconcileSnapshot(this.document, document);
-    if (shared === this.document) return;
+    let shared = mergeDocument(this.document, base, reply);
+    if (!shared) {
+      // Unknown cursor, malformed address, or delayed data. Retry once
+      // without a base and never patch a different committed document.
+      reply = await syncDocument(null);
+      if (generation !== this.refreshGeneration) return;
+      if (reply.update.kind !== 'full') throw new Error('未收到完整的工程快照');
+      shared = mergeDocument(this.document, base, reply);
+      if (!shared) throw new Error('工程快照版本过旧，请重新加载');
+    }
+    this.documentRevision = reply.update.kind === 'full' && !reply.update.tracked
+      ? null : reply.revision;
+    const offline = new Map(reply.offline_generations);
+    if (this.publishedRevision !== reply.revision || this.session !== reply.session
+        || this.offlineGenerations.size !== offline.size
+        || reply.offline_generations?.some(([key, version]) => this.offlineGenerations.get(key) !== version)) {
+      this.publication++;
+    }
+    this.publishedRevision = reply.revision;
+    this.session = reply.session;
+    this.offlineGenerations = offline;
+    // The active game can be replaced without a document edit, including
+    // while a solve event is queued. Always process a 'current' receipt too.
+    this.updateGameVersions(new Map(reply.context_generations));
+    if (reply.revision >= this.revision) {
+      this.revision = reply.revision;
+      this.history = reply.history;
+    }
     const beforeFactory = this.factorySignatures;
-    const beforeImplicit = factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
-    const beforeReads = projectReadKeys(this.selectedProject);
     const beforeUniverse = this.universeSignatures;
+    const {factories: afterFactory, universes: afterUniverse} =
+      solveVersions(shared, reply, beforeFactory, beforeUniverse, this.revision);
+    this.factorySignatures = afterFactory;
+    this.universeSignatures = afterUniverse;
+    if (!this.document) {
+      this.document = shared;
+      return;
+    }
+    if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
+    const previousContext = this.catalogContextId;
+    const beforeImplicit = factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId);
+    const beforeReads = this.settingsReadKeys();
     const previousProject = this.selectedProjectId;
     const previousFactory = this.selectedFactoryId;
     this.document = shared;
-    const afterFactory = this.factorySignatures;
-    for (const key of new Set([...beforeFactory.keys(), ...afterFactory.keys()])) if (beforeFactory.get(key) !== afterFactory.get(key)) {
-      this.solveCache.delete(key);
-      if (afterFactory.has(key)) this.factoryInputRevisions.set(key, this.revision);
-      else this.factoryInputRevisions.delete(key);
+    for (const key of this.solveCache.keys()) {
+      if (beforeFactory.get(key) !== afterFactory.get(key)) this.solveCache.delete(key);
     }
-    const factoryChanged = beforeFactory.get(`${previousProject}:${previousFactory}`) !== afterFactory.get(`${previousProject}:${previousFactory}`);
-    if (factoryChanged) { this.solve = null; this.solveError = null; this.solveDiagnostic = null; }
-    const afterUniverse = this.universeSignatures;
-    for(const key of new Set([...beforeUniverse.keys(), ...afterUniverse.keys()]))if(beforeUniverse.get(key)!==afterUniverse.get(key)){
-      this.universeSolveCache.delete(key);
-      if(afterUniverse.has(key))this.universeInputRevisions.set(key,this.revision);
-      else this.universeInputRevisions.delete(key);
+    const factoryKey = `${previousProject}:${previousFactory}`;
+    if (beforeFactory.get(factoryKey) !== afterFactory.get(factoryKey)) {
+      this.solve = null;
+      this.solveError = this.solveDiagnostic = null;
     }
-    const selectedKey=`${this.selectedProjectId}:${this.selectedUniverseId}`;
+    for (const key of this.universeSolveCache.keys()) {
+      if (beforeUniverse.get(key) !== afterUniverse.get(key)) this.universeSolveCache.delete(key);
+    }
+    const selectedKey = `${this.selectedProjectId}:${this.selectedUniverseId}`;
     const universeChanged = beforeUniverse.get(selectedKey)!==afterUniverse.get(selectedKey);
     if (universeChanged) {
       this.universeSolveGeneration++;
@@ -416,18 +497,24 @@ class RuntimeStore {
 
     // 保留有效选择；删除、导入或外部编辑后自动补全缺失选择。
     this.pruneSelection();
-    const afterReads = projectReadKeys(this.selectedProject);
-    if (beforeReads.domain !== afterReads.domain) {
+    const afterReads = this.settingsReadKeys();
+    if (beforeReads.domain !== afterReads.domain || beforeReads.editor !== afterReads.editor) {
       this.accessibilityGeneration++;
       this.accessibility = null;
+    }
+    if (beforeReads.editor !== afterReads.editor) {
+      this.orderedMilestones = null;
       this.refreshOrderedMilestones().catch(() => {});
     }
-    if (beforeReads.productivity !== afterReads.productivity) this.refreshProductivity().catch(() => {});
+    if (beforeReads.productivity !== afterReads.productivity) {
+      this.productivityInfo = null;
+      this.refreshProductivity().catch(() => {});
+    }
     if (previousProject !== this.selectedProjectId || previousFactory !== this.selectedFactoryId) {
       this.restoreSolveForSelection();
       this.refreshImplicitSources().catch(() => {});
     }
-    if (previousProject !== this.selectedProjectId) {
+    if (previousProject !== this.selectedProjectId || previousContext !== this.catalogContextId) {
       this.syncEffectiveContext().catch(() => {});
     }
     if (beforeImplicit !== factoryImplicitSignature(this.document, this.selectedProjectId, this.selectedFactoryId)
@@ -438,18 +525,31 @@ class RuntimeStore {
 
   }
 
+  /** Capture at open/focus time. Never synthesize from the latest dispatch
+   *  receipt, which can already refer to a different document. */
+  captureEdit(project: ProjectId): EditGuard {
+    return {session:this.session, project, revision:this.publishedRevision,
+      context_generation:this.contextGenerations.get(project) ?? this.offlineGenerations.get(project) ?? 0};
+  }
+
+  /** Stable across edits to other factories, including on a full document refresh. */
+  analysisVersion({project, factory, kind}: MechanicScope) {
+    return (kind === "universe" ? this.universeSignatures : this.factorySignatures)
+      .get(`${project}:${factory}`);
+  }
+
   /** Send one AppMessage to the Rust runtime and refresh the snapshot.
    *
    * 返回本次 dispatch 的结果（revision / changed / created / commands），供需要
    * 「刚刚创建了什么」的调用方使用（如 openProject 选出新导入的项目）。
    */
-  async send(message: AppMessage): Promise<DispatchResult> {
+  async send(message: AppMessage, expected?: EditGuard): Promise<DispatchResult> {
     const reportError = message.scope !== "factory" || !("solve" in message.action.action);
-    return this.commitDispatch(() => dispatch(message), reportError);
+    return this.commitDispatch(() => dispatch(message, expected ?? null), reportError);
   }
 
-  async applyFrontier(runId: string, index: number): Promise<DispatchResult> {
-    return this.commitDispatch(() => applyFrontier(runId, index), false);
+  async applyFrontier(runId: string, index: number, expected: Budget_Deserialize[]): Promise<DispatchResult> {
+    return this.commitDispatch(() => applyFrontier(runId, index, expected), false);
   }
 
   private async commitDispatch(operation: () => Promise<DispatchResult>, reportError: boolean): Promise<DispatchResult> {
@@ -462,18 +562,15 @@ class RuntimeStore {
     try {
       result = await operation();
       if (result.revision >= this.revision) {
-        this.historyGeneration++;
         this.history = result.history;
       }
       this.revision = Math.max(this.revision,result.revision);
       await this.refresh();
-      if(result.universe_solve && (result.universe_solve.revision??result.revision)>=(this.universeInputRevisions.get(`${result.universe_solve.project}:${result.universe_solve.universe}`)??0)){
-        const solved=result.universe_solve;this.universeSolveCache.set(`${solved.project}:${solved.universe}`,solved);
-        if(this.selectedProjectId===solved.project&&this.selectedUniverseId===solved.universe){this.universeSolve=solved;this.universeSolveError=null;this.universeSolveDiagnostic=null;this.universeSolving=false;}
-      }
+      if (result.universe_solve) this.publishUniverseSolve(result.universe_solve, result.revision);
     } catch (error) {
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
       if (reportError) this.setOperationError(error);
+      if (diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
       throw error;
     } finally {
       this.busy = --this.pendingSends > 0;
@@ -482,17 +579,6 @@ class RuntimeStore {
     // 使后端 store 载入后「未载入」徽标消失。幂等：上下文未变时不处理。
     this.syncEffectiveContext().catch(() => {});
     return result;
-  }
-
-  /** 刷新撤销/重做可用性（启动时与外部改动后调用）。 */
-  async refreshHistory(): Promise<void> {
-    const generation = ++this.historyGeneration;
-    try {
-      const history = await historyState();
-      if (generation === this.historyGeneration) this.history = history;
-    } catch {
-      /* 后端不可用时保持原状态 */
-    }
   }
 
   /** 撤销一步；成功后按后端回传的 focus 聚焦到受影响的项目/工厂。 */
@@ -511,7 +597,7 @@ class RuntimeStore {
     if (action === "redo" && !this.history.can_redo) return;
     const result = await this.send({ scope: "history", action });
     // 无步可退/无步可进时后端返回 changed=false：不要动选中态。
-    if (result.changed) await this.applyHistoryFocus(result.history.focus);
+    if (result.changed && result.revision === this.revision) await this.applyHistoryFocus(result.history.focus);
   }
 
   /** 撤销/重做后把选中态落到受影响对象上（删除类则落回第一个项目）。 */
@@ -540,18 +626,25 @@ class RuntimeStore {
    * 无选中项目 / 未绑定上下文 / 拉取失败时返回 `null`（表示"不可用，
    * 不做可达性过滤"），避免把全部条目标记为不可达而误滤。
    */
-  async ensureAccessibility(): Promise<Accessible[] | null> {
-    if (this.accessibility != null) return this.accessibility;
+  async ensureAccessibility(target = this.selectedTarget): Promise<Accessible[] | null> {
+    const generation = this.accessibilityGeneration;
+    const current = target === this.selectedTarget;
+    if (current && this.accessibility != null) return this.accessibility;
+    // The project editor can show reachable prototypes that the active
+    // factory does not have. Its hover cards share a separate snapshot.
+    const owner = !current && target == null ? this.settingsOwner : null;
+    const cache = this.defaultAccessibility;
+    if (owner && cache?.generation === generation && cache.owner === owner) return cache.nodes;
     const project = this.selectedProjectId;
-    const generation = ++this.accessibilityGeneration;
     if (project == null) return null;
     try {
-      const nodes = await accessibility(project);
-      if (generation !== this.accessibilityGeneration || project !== this.selectedProjectId) return null;
-      this.accessibility = nodes;
+      const nodes = await accessibility(project, target);
+      if (generation !== this.accessibilityGeneration || project !== this.selectedProjectId
+          || (owner && owner !== this.settingsOwner)) return null;
+      if (current) this.accessibility = nodes;
+      else if (owner && !owner.target) this.defaultAccessibility = { generation, owner, nodes };
       return nodes;
     } catch {
-      if (generation === this.accessibilityGeneration && project === this.selectedProjectId) this.accessibility = null;
       return null;
     }
   }
@@ -586,13 +679,71 @@ class RuntimeStore {
 
   // ── 游戏上下文 ──────────────────────────────────────────────────
 
-  /** 拉取上下文列表；激活上下文变化时清空图标/目录缓存并重拉目录索引。 */
+  private get catalogContextId(): string {
+    return this.selectedProject ? this.effectiveContextId : this.activeContext?.id ?? "";
+  }
+
+  private currentGame(result: SolveResult | UniverseSolveResult): boolean {
+    return (result.report?.context_generation ?? undefined) === this.contextGenerations.get(result.project);
+  }
+
+  private updateGameVersions(next: Map<ProjectId, number>): void {
+    const old = this.contextGenerations;
+    this.contextGenerations = next;
+    for (const project of new Set([...old.keys(), ...next.keys()])) {
+      if (next.get(project) === old.get(project)) continue;
+      for (const [key, result] of this.solveCache) if (result.project === project) this.solveCache.delete(key);
+      for (const [key, result] of this.universeSolveCache) if (result.project === project) this.universeSolveCache.delete(key);
+      if (old.has(project) && this.solving?.project === project) this.solving = null;
+      if (this.selectedProjectId !== project) continue;
+      this.solve = null;
+      this.solveError = this.solveDiagnostic = null;
+      this.universeSolve = null;
+      this.universeSolveError = this.universeSolveDiagnostic = null;
+      // The solve itself can install a missing game. Keep that request's
+      // identity until its stamped result arrives. Replacing or removing a
+      // previously installed game, however, supersedes all prior requests.
+      if (old.has(project)) {
+        this.universeOperationVersion++;
+        this.universeSolveGeneration++;
+        this.universeSolving = false;
+      }
+      this.accessibility = null;
+      this.accessibilityGeneration++;
+      this.clearMechanicFlowCache();
+      this.clearCatalogCache();
+      this.clearIconCache();
+      this.orderedMilestones = this.productivityInfo = null;
+      this.implicitSourcesCache = [];
+      this.milestonesGeneration++;
+      this.productivityGeneration++;
+      this.implicitGeneration++;
+      // Use the newly published selection if the document also changed.
+      if (next.has(project)) queueMicrotask(() => {
+        if (project !== this.selectedProjectId) return;
+        void this.refreshOrderedMilestones();
+        void this.refreshProductivity();
+        void this.refreshImplicitSources();
+        this.loadCatalogIndex().catch(() => {});
+      });
+    }
+  }
+
+  /** 仅有效数据源变化时重载。固定项目不会因其他数据源被激活而丢失编辑状态。 */
   async refreshContexts(): Promise<void> {
-    const list = await listContexts();
+    const request = ++this.contextListRequest;
+    let list: Awaited<ReturnType<typeof listContexts>>;
+    try {
+      list = await listContexts();
+    } catch (error) {
+      if (request !== this.contextListRequest) return;
+      throw error;
+    }
+    if (request !== this.contextListRequest) return;
+    const previous = this.catalogContextId;
     this.contexts = list.contexts;
     this.activeContext = list.contexts.find((entry) => entry.id === list.active) ?? null;
-    if (this.activeContextId !== list.active) {
-      this.activeContextId = list.active ?? "";
+    if (previous !== this.catalogContextId) {
       this.clearIconCache();
       this.clearCatalogCache();
       this.clearMechanicFlowCache();
@@ -608,13 +759,19 @@ class RuntimeStore {
    * 项目上下文未变时无操作（幂等；可按当前项目切换/新建触发）。
    */
   private async syncEffectiveContext(): Promise<void> {
-    const ctxId = this.effectiveContextId || this.activeContext?.id || "";
+    const ctxId = this.catalogContextId;
     if (ctxId === this.syncedContextId) return;
+    // An installation may have changed while another project was selected.
+    if (this.syncedContextId && this.catalogIndex?.context_id !== ctxId) {
+      this.clearIconCache();
+      this.clearCatalogCache();
+      this.clearMechanicFlowCache();
+    }
     this.syncedContextId = ctxId;
     try {
       // 先载入 store（catalog_index 后端会 ensure_context_loaded），
       // 再刷新列表：列表里的 loaded 才会反映真实载入状态。
-      if (ctxId && !await this.loadCatalogIndex()) this.syncedContextId = "";
+      if (ctxId && !await this.loadCatalogIndex() && this.syncedContextId === ctxId) this.syncedContextId = "";
       await this.refreshContexts();
     } catch {
       /* 刷新失败不阻塞界面 */
@@ -631,6 +788,13 @@ class RuntimeStore {
     await this.runContext(async () => {
       await loadDump(path);
       this.clearIconCache();
+      await this.refreshContexts();
+    });
+  }
+
+  async addProfile(base: string, rules: string): Promise<void> {
+    await this.runContext(async () => {
+      await installProfile(base, rules);
       await this.refreshContexts();
     });
   }
@@ -680,7 +844,7 @@ class RuntimeStore {
     await this.send({
       scope: "project",
       action: { project, action: { "set-context": { context } } },
-    });
+    }, this.captureEdit(project));
   }
 
   private async runContext(action: () => Promise<void>): Promise<void> {
@@ -727,8 +891,12 @@ class RuntimeStore {
       this.lastError = null; this.lastDiagnostic = null;
       try {
         const opened = await openProjectFile(path);
+        // 对话框与系统批量打开共用此入口。后续打开或刷新失败都不能抹掉尚未确认的导入警告。
+        if (opened.notices?.length) {
+          const previous = this.fileOpenWarnings.get(opened.path) ?? [];
+          this.fileOpenWarnings.set(opened.path, [...new Set([...previous, ...opened.notices.map(d => d.message)])]);
+        }
         await this.refresh();
-        await this.refreshHistory();
         await this.refreshProjectPaths();
         const project = opened.projects.at(-1);
         if (project == null) throw new Error(`工程「${path}」没有可打开的项目`);
@@ -822,7 +990,7 @@ class RuntimeStore {
   private catalogGeneration = 0;
 
   async loadCatalogIndex(): Promise<CatalogIndex | null> {
-    const contextId = this.effectiveContextId || this.activeContext?.id || "";
+    const contextId = this.catalogContextId;
     if (this.catalogIndex?.context_id === contextId && contextId) {
       return this.catalogIndex;
     }
@@ -831,7 +999,7 @@ class RuntimeStore {
     if (pending) return pending;
     const generation = this.catalogGeneration;
     const isCurrent = () => generation === this.catalogGeneration
-      && (this.effectiveContextId || this.activeContext?.id || "") === contextId;
+      && this.catalogContextId === contextId;
     const request = (async () => {
       try {
         const index = await catalogIndex(contextId);
@@ -891,25 +1059,57 @@ class RuntimeStore {
     }
   }
 
+  // Keep a single settings signature per factory in a published project.
+  // Large milestone lists should not be serialized and retained once per row.
+  private flowEnvironment(project?: ProjectDocument, factory?: FactoryDocument) {
+    if (!project || !factory) return '';
+    let settings = this.flowSettings.get(project);
+    if (!settings) {
+      settings = new Map();
+      this.flowSettings.set(project, settings);
+    }
+    let value = settings.get(factory.id);
+    if (value === undefined) {
+      const actual = effectiveProject(project, factory.overrides);
+      value = JSON.stringify([mechanicFlowSettings(actual.settings),
+        actual.planning?.ignore_surface_conditions ?? false, factory.settings]);
+      settings.set(factory.id, value);
+    }
+    return value;
+  }
+
   /** Same cache as mechanism cards, but preserve failures for filter progress/retry. */
   loadMechanicFlow(project: number, factory: number, mechanicId: number, mechanic: unknown) {
     const document = this.document?.projects.find(entry => entry.id === project);
-    const environment = document?.factories.find(entry => entry.id === factory)?.settings;
+    const source = document?.factories.find(entry => entry.id === factory);
+    const revision = this.publishedRevision;
+    const pages = this.flowPages;
     const key = JSON.stringify([document?.context_id ?? this.effectiveContextId, project, factory, mechanicId]);
-    const hash = JSON.stringify([mechanic, mechanicFlowSettings(document?.settings), environment]);
-    return this.mechanicFlowCache.get(key, hash, async () => {
-      const flows = await mechanicFlow(project, factory, mechanicId);
-      return flows.map(([flow, amount]) => ({flow, amount: amount ?? NaN}));
-    });
+    const hash = JSON.stringify(mechanic);
+    return this.mechanicFlowCache.get(key, hash, () => {
+      if (!source) throw Error('工厂不存在');
+      // Card, index and summary callers need no knowledge of ordering.
+      // Snapshots are immutable; a reorder always produces a new array.
+      let positions = this.flowPositions.get(source.mechanics);
+      if (!positions) {
+        positions = new Map();
+        for (const [i, row] of source.mechanics.entries()) positions.set(row.id, i);
+        this.flowPositions.set(source.mechanics, positions);
+      }
+      const index = positions.get(mechanicId);
+      if (index == null) throw Error('机制不存在');
+      const current = source.mechanics[index].mechanic;
+      if (current !== mechanic && JSON.stringify(current) !== hash) throw Error('机制配置已改变');
+      return pages.get(project, factory, revision, index, mechanicId);
+    }, revision, this.flowEnvironment(document, source));
   }
 
   /** 换上下文/项目后清空机制流缓存（同一 id 在不同上下文含义可能不同）。
    *  具体缓存按 (项目, 工厂, id) 隔离，故仅在幂等上有益。 */
   clearMechanicFlowCache(): void {
     this.flowRevision++;
-    this.universePreviewCache.clear(); this.universeSolveCache.clear();
-    this.universeOperationVersion++; this.universeSolveGeneration++;
-    this.universeSolve = null; this.universeSolving = false;
+    this.universePreviewCache.clear();
+    this.flowPages = new MechanicFlowPages(mechanicFlowBatch);
     this.mechanicFlowCache.clear();
   }
 
@@ -947,12 +1147,12 @@ class RuntimeStore {
   }
 
   /** 关闭项目：decision = "discard"（不保存关闭）| "save"（先保存再关闭）。 */
-  async closeProject(decision: "discard" | "save" = "discard"): Promise<void> {
-    const project = this.requireProject();
+  async closeProject(decision: "discard" | "save" = "discard", expected?: EditGuard): Promise<void> {
+    const project = expected?.project ?? this.requireProject();
     await this.send({
       scope: "application",
       action: { "close-project": { project, decision } },
-    });
+    }, expected);
   }
 
   /** 项目保存位置（记忆路径；null = 尚未保存过）。 */
@@ -973,44 +1173,44 @@ class RuntimeStore {
     );
   }
 
-  async addFactory(name: string): Promise<void> {
-    const project = this.requireProject();
-    await this.send({
+  async addFactory(name: string, expected?: EditGuard): Promise<void> {
+    const project = expected?.project ?? this.requireProject();
+    const result = await this.send({
       scope: "project",
       action: { project, action: { "add-factory": { name, template: "empty" } } },
-    });
-    // 前端持有选择态：新建工厂后选中它（项目里最后一个工厂）。
-    const factories = this.selectedProject?.factories ?? [];
-    this.selectedFactoryId = factories[factories.length - 1]?.id ?? null;
-    this.selectedMechanic = null;
-    this.restoreSolveForSelection();
-    this.refreshImplicitSources().catch(() => {});
+    }, expected);
+    const created = result.created.factories[0];
+    if (project === this.selectedProjectId && this.selectedProject?.factories.some(f => f.id === created)) {
+      await this.selectFactory(created);
+    }
   }
 
-
-  async addUniverse(name: string): Promise<void> {
-    const project = this.requireProject();
-    const previousFactory = this.selectedFactoryId;
+  async addUniverse(name: string, expected?: EditGuard): Promise<void> {
+    const project = expected?.project ?? this.requireProject();
     const result = await this.send({
       scope: "project",
       action: { project, action: { "add-universe": { name } } },
-    });
-    this.previousFactoryId = previousFactory;
-    this.selectedUniverseId = result.created.universes.at(-1) ?? null;
-    this.selectedFactoryId = null;
+    }, expected);
+    const created = result.created.universes[0];
+    if (project !== this.selectedProjectId || !this.selectedProject?.universes.some(u => u.id === created)) return;
+    this.previousFactoryId = this.selectedFactoryId;
+    this.selectedUniverseId = created;
+    this.selectedFactoryId = this.selectedMechanic = null;
     this.universeSolve = null;
+    this.selectionChanged();
   }
 
-  async removeUniverse(universe: UniverseId): Promise<void> {
-    const project = this.requireProject();
+  async removeUniverse(universe: UniverseId, expected?: EditGuard): Promise<void> {
+    const project = expected?.project ?? this.requireProject();
     await this.send({
       scope: "project",
       action: { project, action: { "remove-universe": { universe } } },
-    });
-    if (this.selectedUniverseId === universe) await this.selectUniverse(null);
+    }, expected);
+    if (project === this.selectedProjectId && this.selectedUniverseId === universe) await this.selectUniverse(null);
   }
 
   async selectUniverse(universe: UniverseId | null): Promise<void> {
+    const previous = this.selectedUniverseId;
     this.universeSolving = false;
     if (universe != null && this.selectedUniverseId == null) {
       this.previousFactoryId = this.selectedFactoryId;
@@ -1021,6 +1221,7 @@ class RuntimeStore {
     this.universeSolveDiagnostic = null;
     if (universe != null) {
       this.selectedFactoryId = null;
+      if (previous !== universe) this.selectionChanged();
       const key = `${this.selectedProjectId}:${universe}`;
       this.universeSolve = this.universeSolveCache.get(key) ?? null;
       if (!this.universeSolve) void this.solveSelectedUniverse();
@@ -1028,6 +1229,8 @@ class RuntimeStore {
       this.selectedFactoryId = this.previousFactoryId;
       this.previousFactoryId = null;
       this.universeSolve = null;
+      this.selectionChanged();
+      void this.refreshImplicitSources();
       await this.restoreSolveForSelection();
     }
   }
@@ -1039,21 +1242,26 @@ class RuntimeStore {
     return { project, universe };
   }
 
-  private async universeAction(action: UniverseAction): Promise<void> {
-    const {project, universe} = this.requireUniverse();
-    await this.dispatchUniverse(project, universe, action);
+  private currentUniverseRevision(result: Pick<UniverseSolveResult, "project" | "universe" | "revision">, fallback?: number): boolean {
+    const revision = result.revision ?? fallback;
+    return revision == null || revision >= (this.universeSignatures.get(`${result.project}:${result.universe}`)?.since ?? 0);
   }
 
-  async addUniverseOrbitalDrop(location: Location, item: IdWithQuality): Promise<void> {
-    await this.universeAction({ "add-orbital-drop": { location, item } });
-  }
-  async addUniverseRocketExport(location: Location, item: IdWithQuality): Promise<void> {
-    await this.universeAction({ "add-rocket-export": { location, item } });
+  private publishUniverseSolve(result: UniverseSolveResult, fallback?: number): void {
+    if (!this.currentUniverseRevision(result, fallback) || !this.currentGame(result)) return;
+    const {project, universe} = result;
+    this.universeSolveCache.set(`${project}:${universe}`, result);
+    if (this.selectedProjectId === project && this.selectedUniverseId === universe) {
+      this.universeSolve = result;
+      this.universeSolveError = this.universeSolveDiagnostic = null;
+      this.universeSolving = false;
+    }
   }
 
   async autoPlanSelectedUniverse(): Promise<void> {
     const { project, universe } = this.requireUniverse();
     const generation = ++this.universeSolveGeneration;
+    this.universeSolving = false; // The previous request can no longer clear its own spinner.
     const operation = ++this.universeOperationVersion;
     this.universeSolveError = null;
     this.busy = true;
@@ -1063,17 +1271,15 @@ class RuntimeStore {
       if (generation !== this.universeSolveGeneration) return;
       if (this.selectedProjectId !== project || this.selectedUniverseId !== universe) return;
       planned = result;
-      this.universeSolve = result;
     } catch (error) {
       if (generation !== this.universeSolveGeneration || this.selectedProjectId!==project || this.selectedUniverseId!==universe) return;
       this.universeSolveDiagnostic=diagnosticFrom(error);this.universeSolveError=this.universeSolveDiagnostic.message;
     } finally {
       this.busy = false;
       const current = operation === this.universeOperationVersion;
-      await this.refresh();await this.refreshHistory();
+      await this.refresh();
       if (current && operation === this.universeOperationVersion && planned && this.selectedProjectId === project && this.selectedUniverseId === universe) {
-        this.universeSolve = planned;
-        this.universeSolveCache.set(`${project}:${universe}`, planned);
+        this.publishUniverseSolve(planned);
       }
     }
   }
@@ -1082,54 +1288,66 @@ class RuntimeStore {
     this.universeOperationVersion++;
     const { project, universe } = this.requireUniverse();
     const generation = ++this.universeSolveGeneration;
+    const current = () => generation === this.universeSolveGeneration &&
+      this.selectedProjectId === project && this.selectedUniverseId === universe;
     this.universeSolveError = null;
     this.universeSolving = true;
     try {
-      const result = await solveUniverse(project, universe);
-      if (generation !== this.universeSolveGeneration) return;
-      if (this.selectedProjectId !== project || this.selectedUniverseId !== universe) return;
-      this.universeSolve = result;
-      this.universeSolveCache.set(`${project}:${universe}`, result);
+      const reply = await solveUniverse(project, universe).then(
+        value => ({value}), (error: unknown) => ({error}),
+      );
+      if (!current()) return;
+      // A concurrent edit may have committed while its IPC receipt is still
+      // pending. Check published inputs before showing either success or
+      // failure. A first solve can also install the project’s game data.
+      if (this.pendingSends || this.revision > this.publishedRevision ||
+          ('value' in reply && !this.currentGame(reply.value))) {
+        await this.refresh();
+        if (!current()) return;
+      }
+      if ('error' in reply) throw reply.error;
+      this.publishUniverseSolve(reply.value);
     } catch (error) {
-      if (generation !== this.universeSolveGeneration) return;
-      if (this.selectedProjectId !== project || this.selectedUniverseId !== universe) return;
+      if (!current()) return;
       this.universeSolve = null;
-      this.universeSolveDiagnostic=diagnosticFrom(error);this.universeSolveError=this.universeSolveDiagnostic.message;
+      this.universeSolveDiagnostic = diagnosticFrom(error);
+      this.universeSolveError = this.universeSolveDiagnostic.message;
     } finally {
       if (generation === this.universeSolveGeneration) this.universeSolving = false;
     }
   }
 
-  async removeFactory({ project, factory, kind }: MechanicScope): Promise<void> {
+  async removeFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
     if (project !== this.selectedProjectId) return;
-    if (kind === "universe") return this.removeUniverse(factory);
+    if (kind === "universe") return this.removeUniverse(factory, expected);
     await this.send({
       scope: "project",
       action: { project, action: { "remove-factory": { factory } } },
-    });
-    if (this.previousFactoryId === factory) {
+    }, expected);
+    if (project === this.selectedProjectId && this.previousFactoryId === factory) {
       this.previousFactoryId = this.selectedProject?.factories[0]?.id ?? null;
     }
   }
 
   /** 重命名项目。 */
-  setProjectName(name: string): Promise<void> {
-    return this.sendProjectAction({ "set-name": { name } });
+  async setProjectName(name: string, expected?: EditGuard): Promise<void> {
+    const project = expected?.project ?? this.requireProject();
+    await this.send({ scope: "project", action: { project, action: { "set-name": { name } } } }, expected);
   }
 
   /** 重命名工厂。 */
-  async setFactoryName(name: string, { project, factory, kind }: MechanicScope): Promise<void> {
+  async setFactoryName(name: string, { project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
     if (kind === "universe") {
       await this.send({
         scope: "project",
         action: { project, action: { "rename-universe": { universe: factory, name } } },
-      });
+      }, expected);
       return;
     }
     await this.send({
       scope: "factory",
       action: { project, factory, action: { "set-name": { name } } },
-    });
+    }, expected);
   }
 
   async selectProject(project: ProjectId | null): Promise<void> {
@@ -1142,13 +1360,10 @@ class RuntimeStore {
     if (changed) this.selectedFactoryId = null;
     this.pruneSelection();
     this.selectedMechanic = null;
-    this.accessibility = null;
-    this.accessibilityGeneration++;
+    this.selectionChanged(true);
     this.restoreSolveForSelection();
     if (changed) {
       // 选择态由前端驱动：换选项目后重拉其里程碑/产能/隐式输入。
-      this.refreshOrderedMilestones().catch(() => {});
-      this.refreshProductivity().catch(() => {});
       this.refreshImplicitSources().catch(() => {});
       // 切换项目可能绑定不同上下文：同步目录/上下文列表（清「未载入」）。
       this.syncEffectiveContext().catch(() => {});
@@ -1163,6 +1378,7 @@ class RuntimeStore {
     this.selectedFactoryId = next?.id ?? null;
     this.selectedUniverseId = null;
     this.selectedMechanic = null;
+    this.selectionChanged();
     this.restoreSolveForSelection();
     if (changed) this.refreshImplicitSources().catch(() => {});
   }
@@ -1203,55 +1419,93 @@ class RuntimeStore {
 
   // ── 项目设置 ────────────────────────────────────────────────────
 
-  private async sendProjectAction(action: ProjectAction): Promise<void> {
-    const project = this.requireProject();
-    await this.send({ scope: "project", action: { project, action } });
+  private settingsReadKeys() {
+    const active = projectReadKeys(this.selectedProject, this.selectedTarget);
+    const edit = this.settingsOwner.target ? active : projectReadKeys(this.projectDefaults, null);
+    return { domain: active.domain, editor: edit.domain, productivity: edit.productivity };
   }
 
-  setTimeScale(time_scale: TimeScale): Promise<void> {
-    return this.sendProjectAction({ "set-time-scale": { time_scale } });
+  private selectionChanged(projectChanged = false) {
+    this.accessibility = null;
+    this.accessibilityGeneration++;
+    if (projectChanged || this.editLocally) this.reloadEditorReads();
+  }
+
+  private reloadEditorReads() {
+    this.orderedMilestones = this.productivityInfo = null;
+    void this.refreshOrderedMilestones();
+    void this.refreshProductivity();
+  }
+
+  editSettingsLocally(local: boolean) {
+    if (local === this.editLocally || (local && !this.selectedTarget)) return;
+    this.editLocally = local;
+    this.reloadEditorReads();
+  }
+
+  /** Shortcuts on the production line follow the displayed field's source.
+   * A setting control in the project editor always edits the project. */
+  shortcutTarget(field: SettingKey) {
+    return this.selectedScope?.overrides?.some(o => o.field === field)
+      ? this.selectedTarget : this.settingsOwner.target;
+  }
+
+  setSetting(action: ProjectAction, expected = this.captureEdit(this.requireProject()),
+             target = this.settingsOwner.target): Promise<DispatchResult> {
+    const project = expected.project;
+    return this.send(target
+      ? { scope: "settings", action: { project, target, action: { set: action } } }
+      : { scope: "project", action: { project, action } }, expected);
+  }
+
+  async changeInheritance(fields: SettingKey[], inherit: boolean, expected: EditGuard, owner: typeof this.settingsOwner) {
+    const { target, project } = this.settingsOwner;
+    if (!target || owner !== this.settingsOwner || project !== expected.project) throw Error("工厂已切换，请重新选择设置。");
+    const action = inherit ? { inherit: { fields } } : { localize: { fields } };
+    return this.send({ scope: "settings", action: { project, target, action } }, expected);
+  }
+
+  private async sendSetting(action: ProjectAction, expected?: EditGuard): Promise<void> {
+    await this.setSetting(action, expected);
+  }
+
+  async setTimeScale(time_scale: TimeScale): Promise<void> {
+    await this.setSetting({ "set-time-scale": { time_scale } }, undefined, this.shortcutTarget("time_scale"));
   }
 
   setAllAccessible(enabled: boolean): Promise<void> {
-    return this.sendProjectAction({ "set-all-accessible": { enabled } });
+    return this.sendSetting({ "set-all-accessible": { enabled } });
   }
 
-  setQualityLimit(quality: string | null): Promise<void> {
-    return this.sendProjectAction({ "set-quality-limit": { quality } });
+  setQualityLimit(quality: string | null, expected?: EditGuard): Promise<DispatchResult> {
+    return this.setSetting({ "set-quality-limit": { quality } }, expected);
   }
 
   setSolver(solver: LpSolver): Promise<void> {
-    return this.sendProjectAction({ "set-solver": { solver } });
+    return this.sendSetting({ "set-solver": { solver } });
   }
 
   setMiningProductivity(productivity: number): Promise<void> {
-    return this.sendProjectAction({ "set-mining-productivity": { productivity } });
+    return this.sendSetting({ "set-mining-productivity": { productivity } });
   }
 
   // ── 里程碑 / 配方产能 ────────────────────────────────────────────
 
-  addMilestone(node: Accessible, unlocked = true): Promise<void> {
-    return this.sendProjectAction({ "add-milestone": { node, unlocked } });
+  addMilestone(node: Accessible, unlocked = true, expected?: EditGuard): Promise<void> {
+    return this.sendSetting({ "add-milestone": { node, unlocked } }, expected);
   }
 
   setMilestoneUnlocked(node: Accessible, unlocked: boolean): Promise<void> {
-    return this.sendProjectAction({ "set-milestone-unlocked": { node, unlocked } });
+    return this.sendSetting({ "set-milestone-unlocked": { node, unlocked } });
   }
 
   removeMilestone(node: Accessible): Promise<void> {
-    return this.sendProjectAction({ "remove-milestone": { node } });
+    return this.sendSetting({ "remove-milestone": { node } });
   }
 
   /** 把里程碑重置为默认（实验室输入的科技瓶物品，全部解锁）。 */
   async setDefaultMilestones(): Promise<void> {
-    const project = this.requireProject();
-    // 走消息而不是 Tauri 命令：后端由 Runtime 解析默认集合后统一走
-    // finish（递增 revision、落盘、重解全部工厂），前端因此不需要手写
-    // 「失效可达性缓存 + 重拉里程碑」的补偿逻辑。
-    await this.send({
-      scope: "project",
-      action: { project, action: "set-default-milestones" },
-    });
+    await this.setSetting("set-default-milestones");
   }
 
   /** 里程碑节点按依赖拓扑排序（依赖在前）的当前结果；供里程碑列表按序展示。 */
@@ -1264,7 +1518,7 @@ class RuntimeStore {
       return;
     }
     try {
-      const milestones = await milestonesOrdered(project);
+      const milestones = await milestonesOrdered(project, this.settingsOwner.target);
       if (generation === this.milestonesGeneration && project === this.selectedProjectId) this.orderedMilestones = milestones;
     } catch {
       if (generation === this.milestonesGeneration && project === this.selectedProjectId) this.orderedMilestones = null;
@@ -1281,7 +1535,7 @@ class RuntimeStore {
       return;
     }
     try {
-      const info = await productivity(project);
+      const info = await productivity(project, this.settingsOwner.target);
       if (generation === this.productivityGeneration && project === this.selectedProjectId) this.productivityInfo = info;
     } catch {
       if (generation === this.productivityGeneration && project === this.selectedProjectId) this.productivityInfo = null;
@@ -1289,23 +1543,23 @@ class RuntimeStore {
   }
 
   setIgnoreProductivity(ignore: boolean): Promise<void> {
-    return this.sendProjectAction({ "set-ignore-productivity": { ignore } });
+    return this.sendSetting({ "set-ignore-productivity": { ignore } });
   }
 
-  setRecipeProductivity(recipe: string, productivity: number): Promise<void> {
-    return this.sendProjectAction({ "set-recipe-productivity": { productivity: { recipe, productivity } } });
+  setRecipeProductivity(recipe: string, productivity: number, expected?: EditGuard): Promise<void> {
+    return this.sendSetting({ "set-recipe-productivity": { productivity: { recipe, productivity } } }, expected);
   }
 
   removeRecipeProductivity(recipe: string): Promise<void> {
-    return this.sendProjectAction({ "remove-recipe-productivity": { recipe } });
+    return this.sendSetting({ "remove-recipe-productivity": { recipe } });
   }
 
-  setInfiniteTechLevel(tech: string, level: number): Promise<void> {
-    return this.sendProjectAction({ "set-infinite-tech-level": { level: { tech, level } } });
+  setInfiniteTechLevel(tech: string, level: number, expected?: EditGuard): Promise<void> {
+    return this.sendSetting({ "set-infinite-tech-level": { level: { tech, level } } }, expected);
   }
 
   removeInfiniteTechLevel(tech: string): Promise<void> {
-    return this.sendProjectAction({ "remove-infinite-tech-level": { tech } });
+    return this.sendSetting({ "remove-infinite-tech-level": { tech } });
   }
 
   // ── 工厂环境（星球/地表/主品质） ────────────────────────────────
@@ -1326,8 +1580,8 @@ class RuntimeStore {
     });
   }
 
-  setProjectMajorQuality(quality: string): Promise<void> {
-    return this.sendProjectAction({ "set-major-quality": { quality } });
+  setProjectMajorQuality(quality: string, expected?: EditGuard): Promise<void> {
+    return this.sendSetting({ "set-major-quality": { quality } }, expected);
   }
 
   async setStrictSource(strict: boolean): Promise<void> {
@@ -1362,12 +1616,12 @@ class RuntimeStore {
   }
 
   /** 克隆工厂（整份追加为新工厂）。 */
-  async cloneFactory({ project, factory, kind }: MechanicScope): Promise<void> {
+  async cloneFactory({ project, factory, kind }: MechanicScope, expected?: EditGuard): Promise<void> {
     if (kind === "universe") {
       const result = await this.send({
         scope: "project",
         action: { project, action: { "clone-universe": { universe: factory } } },
-      });
+      }, expected);
       if (this.selectedProjectId === project) {
         await this.selectUniverse(result.created.universes.at(-1) ?? factory);
       }
@@ -1376,9 +1630,10 @@ class RuntimeStore {
     const result = await this.send({
       scope: "project",
       action: { project, action: { "clone-factory": { factory } } },
-    });
+    }, expected);
     if (this.selectedProjectId === project) {
-      await this.selectFactory(result.created.factories.at(-1) ?? this.selectedProject?.factories.at(-1)?.id ?? null);
+      const created = result.created.factories[0];
+      if (this.selectedProject?.factories.some(f => f.id === created)) await this.selectFactory(created);
     }
   }
 
@@ -1409,9 +1664,11 @@ class RuntimeStore {
   }
 
   /** 外部输入支持任意 DualVar 流（物品/流体/实体/电/热/火箭运力…）。 */
-  async addExternalInputFlow(flow: import("./types").DualVar, penalty: number): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
+  async addExternalInputFlow(
+    flow: import("./types").DualVar, penalty: number,
+    { project, factory } = this.requireFactory(), expected?: EditGuard,
+  ): Promise<DispatchResult> {
+    return this.send({
       scope: "factory",
       action: {
         project,
@@ -1422,7 +1679,7 @@ class RuntimeStore {
           },
         },
       },
-    });
+    }, expected);
   }
 
   async removeExternalInput(input: ExternalInputId): Promise<void> {
@@ -1441,16 +1698,16 @@ class RuntimeStore {
   async setExternalInputFlow(
     input: ExternalInputId,
     flow: import("./types").DualVar,
-  ): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
+    { project, factory } = this.requireFactory(), expected?: EditGuard,
+  ): Promise<DispatchResult> {
+    return this.send({
       scope: "factory",
       action: {
         project,
         factory,
         action: { "external-input": { "set-flow": { input, flow } } },
       },
-    });
+    }, expected);
   }
 
   async reorderExternalInputs(order: ExternalInputId[]): Promise<void> {
@@ -1462,16 +1719,18 @@ class RuntimeStore {
       }}));
   }
 
-  async setExternalInputPenalty(input: ExternalInputId, penalty: number): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    await this.send({
+  async setExternalInputPenalty(
+    input: ExternalInputId, penalty: number,
+    { project, factory } = this.requireFactory(), expected?: EditGuard,
+  ): Promise<DispatchResult> {
+    return this.send({
       scope: "factory",
       action: {
         project,
         factory,
         action: { "external-input": { "set-penalty": { input, penalty } } },
       },
-    });
+    }, expected);
   }
 
   universeSolving = $state(false);
@@ -1480,16 +1739,16 @@ class RuntimeStore {
   universeAddLocation = $state<Location>({kind: 'planet', name: 'nauvis'});
   /** Stable physical identity for cards and filters; numerical changes remain observable. */
   mechanicEnvironmentKey(scope: MechanicScope): string {
-    if (scope.kind === 'universe') return this.universeSignatures.get(`${scope.project}:${scope.factory}`) ?? '';
+    if (scope.kind === 'universe') return this.universeSignatures.get(`${scope.project}:${scope.factory}`)?.key ?? '';
     const project = this.document?.projects.find(p => p.id === scope.project);
-    return JSON.stringify([project?.context_id ?? this.effectiveContextId, mechanicFlowSettings(project?.settings),
-      project?.factories.find(f => f.id === scope.factory)?.settings]);
+    return JSON.stringify([project?.context_id ?? this.effectiveContextId,
+      this.flowEnvironment(project, project?.factories.find(f => f.id === scope.factory))]);
   }
 
   private universePreviewCache = new Map<string, { signature: string | undefined; promise: Promise<UniversePreview> }>();
   loadUniversePreview(project: number, universe: number): Promise<UniversePreview> {
     const key = JSON.stringify([project, universe, this.effectiveContextId]);
-    const signature = this.universeSignatures.get(`${project}:${universe}`);
+    const signature = this.universeSignatures.get(`${project}:${universe}`)?.key;
     const cached = this.universePreviewCache.get(key);
     if (cached && cached.signature === signature) return cached.promise;
     if (this.universePreviewCache.size > 8) this.universePreviewCache.clear();
@@ -1500,52 +1759,44 @@ class RuntimeStore {
     this.universePreviewCache.set(key, entry);
     return entry.promise;
   }
-  mechanicFactory({project, factory, kind}: MechanicScope) {
+  private mechanicDestination({project, factory, kind}: MechanicScope) {
     const p = this.document?.projects.find(p => p.id === project);
-    if (kind === 'universe') { const u = p?.universes?.find(u => u.id === factory); return u ? universeView(u) : null; }
-    return p?.factories.find(f => f.id === factory) ?? null;
+    if (kind === 'universe') {
+      const document = p?.universes?.find(u => u.id === factory);
+      return document && {kind, document} as const;
+    }
+    const document = p?.factories.find(f => f.id === factory);
+    return document && {kind, document} as const;
   }
-  async dispatchUniverse(project:number,universe:number,action:UniverseAction){
-    this.universeSolveGeneration++;
-    await this.send({scope:'universe',action:{project,universe,action}});
+  mechanicFactory(scope: MechanicScope) {
+    const source = this.mechanicDestination(scope);
+    if (!source) return null;
+    return source.kind === 'universe' ? universeView(source.document) : source.document;
+  }
+  dispatchUniverse(project: ProjectId, universe: UniverseId, action: UniverseAction, expected?: EditGuard) {
+    // Only a new solve or a published change of the selected scope's inputs
+    // supersedes its in-flight solve. Reorders and rejected edits may produce
+    // no result of their own, and this write can even target another tab.
+    return this.send({scope:'universe', action:{project, universe, action}}, expected);
   }
   /** Scope captured once; a universe projection never becomes the selected factory. */
-  mechanicCommands(scope: MechanicScope = this.requireFactory()): MechanicCommands {
-    scope = Object.freeze({...scope});
+  mechanicCommands(scope: MechanicScope = this.requireFactory(), expected?: EditGuard): MechanicCommands {
     return new MechanicCommands({
-      getFactory: scope => this.mechanicFactory(scope),
-      send: async message => {
-        if (scope.kind !== 'universe') return this.send(message);
-        if (message.scope !== 'factory') throw new Error('无效的机制操作');
-        const action = message.action.action;
-        const send = (action: UniverseAction) => this.dispatchUniverse(scope.project, scope.factory, action);
-        if (typeof action === 'string') throw new Error('宇宙工厂不支持该操作');
-        if ('mechanic' in action) {
-          const {mechanic, action: edit} = action.mechanic;
-          const entry = this.mechanicFactory(scope)?.mechanics.find(e => e.id === mechanic);
-          if (entry?.transport && typeof edit === 'object' && 'item-launch' in edit && typeof edit['item-launch'] === 'object' && 'set-item' in edit['item-launch']) {
-            return send({'set-transport-item': {mechanic, item: edit['item-launch']['set-item'].item}});
-          }
-          return send({mechanic: action.mechanic});
-        }
-        if ('cleanup' in action) return send({cleanup:action.cleanup});
-        if ('mechanic-list' in action) {
-          const list = action['mechanic-list'];
-          if ('add' in list) return send({'add-local-mechanic': {location: this.universeAddLocation, kind: list.add.kind}});
-          if ('clone' in list) return send({'clone-mechanic': list.clone});
-          if ('remove' in list) return send({'remove-mechanic': list.remove});
-          if ('reorder' in list) return send({'reorder-mechanic': list.reorder});
-          if ('set-enabled' in list) return send({'set-mechanic-enabled': list['set-enabled']});
-        }
-        throw new Error('宇宙工厂不支持该操作');
-      },
+      getFactory: scope => this.mechanicDestination(scope)?.document ?? null,
+      universeAddLocation: () => this.universeAddLocation,
+      send: message => message.scope === 'universe'
+        ? this.dispatchUniverse(message.action.project, message.action.universe, message.action.action, expected)
+        : this.send(message, expected),
     }, scope);
   }
 
   // ── 自动规划偏好（项目级全局） ──────────────────────────────────
 
-  planningMessage(action: import("./types").PlanningAction): Promise<void> {
-    return this.sendProjectAction({ planning: action });
+  planningMessage(action: PlanningAction): Promise<void>;
+  planningMessage(action: PlanningAction, expected: EditGuard): Promise<DispatchResult>;
+  planningMessage(action: PlanningAction, expected?: EditGuard): Promise<void | DispatchResult> {
+    if (!expected) return this.sendSetting({ planning: action });
+    return this.setSetting({ planning: action }, expected);
   }
 
   async setAlternativeCount(count: number): Promise<void> {
@@ -1553,11 +1804,13 @@ class RuntimeStore {
   }
 
   async setIgnoreSurfaceConditions(ignore: boolean): Promise<void> {
-    await this.planningMessage({ "set-ignore-surface-conditions": { ignore } });
+    await this.setSetting({ planning: { "set-ignore-surface-conditions": { ignore } } },
+      undefined, this.shortcutTarget("ignore_surface_conditions"));
   }
 
   async setPreserveExistingMechanics(preserve: boolean): Promise<void> {
-    await this.planningMessage({ "set-preserve-existing-mechanics": { preserve } });
+    await this.setSetting({ planning: { "set-preserve-existing-mechanics": { preserve } } },
+      undefined, this.shortcutTarget("preserve_existing_mechanics"));
   }
 
   async addMachinePreference(machine: IdWithQuality): Promise<void> {
@@ -1648,56 +1901,59 @@ class RuntimeStore {
     });
   }
 
-  async recompute(): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    this.solving = { project, factory };
-    try {
-      await this.send({
-        scope: "factory",
-        action: { project, factory, action: { solve: "recompute" } },
-      });
-    } catch (error) {
-      // 求解失败：写入 solveError 让求解面板醒目显示
-      // （后端失败会发 solve-error 事件覆盖；dispatch 校验失败走这里）。
-      if (this.solving?.project === project && this.solving?.factory === factory) this.solving = null;
-      if (project === this.selectedProjectId && factory === this.selectedFactoryId && this.selectedUniverseId == null) {
-        this.solveDiagnostic = diagnosticFrom(error);
-        this.solveError = this.solveDiagnostic.message;
-      }
-      throw error;
-    }
+  recompute(): Promise<void> {
+    return this.requestFactorySolve("recompute");
   }
 
-  /** 自动规划：迭代添加建议机制直至可解（后端 AutoPlan）。 */
   async autoPlan(): Promise<void> {
-    const { project, factory } = this.requireFactory();
-    this.solving = { project, factory };
     this.autoPlanningLocally = true;
     try {
-      await this.send({
-        scope: "factory",
-        action: { project, factory, action: { solve: "auto-plan" } },
-      });
-    } catch (error) {
-      // 自动规划失败：同时写入 solveError，让求解面板醒目显示
-      // （后端失败会发 solve-error 事件覆盖；dispatch 校验失败走这里）。
-      if (this.solving?.project === project && this.solving?.factory === factory) this.solving = null;
-      if (project === this.selectedProjectId && factory === this.selectedFactoryId && this.selectedUniverseId == null) {
-        this.solveDiagnostic = diagnosticFrom(error);
-        this.solveError = this.solveDiagnostic.message;
-      }
-      throw error;
+      await this.requestFactorySolve("auto-plan");
     } finally {
       this.autoPlanningLocally = false;
     }
   }
 
+  private async requestFactorySolve(solve: "recompute" | "auto-plan"): Promise<void> {
+    const { project, factory } = this.requireFactory();
+    const version = this.contextGenerations.get(project);
+    const scope = this.analysisVersion({ project, factory });
+    this.solving = { project, factory };
+    const request = this.solving;
+    try {
+      await this.send({ scope: "factory", action: { project, factory, action: { solve } } });
+    } catch (error) {
+      // A rejection of the IPC call may arrive after a newer successful
+      // event. It has no backend snapshot. Compare the exact input version
+      // captured above, even for a full update without a revision cursor.
+      await this.refresh().catch(() => {});
+      if (request === this.solving) {
+        this.solving = null;
+        if (this.selectedProjectId === project && this.selectedFactoryId === factory
+            && this.selectedUniverseId == null && version === this.contextGenerations.get(project)
+            && scope != null && scope === this.analysisVersion({ project, factory })) {
+          this.solveDiagnostic = diagnosticFrom(error);
+          this.solveError = this.solveDiagnostic.message;
+        }
+      }
+      throw error;
+    }
+  }
+
   // ── 派生访问 ────────────────────────────────────────────────────
 
-  get selectedProject() {
+  /** The editable project defaults never contain a factory's local values. */
+  get projectDefaults() {
     return (
       this.document?.projects.find((project) => project.id === this.selectedProjectId) ?? null
     );
+  }
+
+  projectFor({ project, factory, kind }: MechanicScope) {
+    const defaults = this.document?.projects.find(p => p.id === project);
+    if (!defaults) return null;
+    const scope = scopeDocument(defaults, kind === "universe" ? { universe: factory } : { factory });
+    return effectiveProject(defaults, scope?.overrides);
   }
 
   get selectedFactory() {
@@ -1714,10 +1970,16 @@ class RuntimeStore {
     );
   }
 
-  /** 前端解析的"有效上下文 id"：当前选中项目绑定的上下文（项目级上下文唯一来源）。
-   *  用于图标/目录/详情等需按上下文取数据的命令（后端不再持有该选择）。 */
+  /** 绑定原型查询及其异步回执。相同 ID 重新加载后也不能复用旧设备参数。 */
+  get prototypeKey(): string {
+    return `${this.detailGeneration}:${this.effectiveContextId}`;
+  }
+
+  /** 与 Runtime::installed 一致。只有未绑定项目跟随激活上下文，
+   *  固定 ID 即使缺失也不能改用另一套原型。 */
   get effectiveContextId(): string {
-    return this.selectedProject?.context_id ?? "";
+    const project = this.selectedProject;
+    return project ? project.context_id ?? this.activeContext?.id ?? "" : "";
   }
 
   /** 保留有效选择；有项目/工厂时始终补全选择，只有列表为空时才为 null。 */

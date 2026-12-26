@@ -44,7 +44,22 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
       const change = action?.target?.['set-flow'];
       if (change) f.targets.find(t => t.id === change.target).flow = change.flow;
       if (goal) f.targets.push({...JSON.parse(JSON.stringify(goal)), id: nextId++});
-      if (input) f.external_inputs.push({...JSON.parse(JSON.stringify(input)), id: nextId++});
+      if (input) {
+        const old = f.external_inputs.find(i => JSON.stringify(i.flow) === JSON.stringify(input.flow));
+        if (old) return {...result, changed: false, created: {external_inputs: []},
+          existing_external_input: {id: old.id, penalty: old.penalty}};
+        f.external_inputs.push({...JSON.parse(JSON.stringify(input)), id: nextId++});
+      }
+      const priceEdit = action?.['external-input']?.['set-penalty'];
+      if (priceEdit) {
+        await new Promise(resolve => { window.resumePrice = resolve; });
+        f.external_inputs.find(i => i.id === priceEdit.input).penalty = priceEdit.penalty;
+      }
+      for (const price of action?.['external-input']?.['set-prices']?.prices ?? []) {
+        const old = f.external_inputs.find(i => i.flow === price.flow);
+        if (old) old.penalty = price.penalty;
+        else f.external_inputs.push({...price, id: nextId++});
+      }
       if (edit) {
         if (window.holdWrite) await new Promise(resolve => { window.resumeWrite = resolve; });
         f.targets.find(t => t.id === edit.target).amount = edit.amount;
@@ -56,6 +71,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
             no_provider: [], no_consumer: [], flows: []};
         }
         window.plans.push(f.targets[0].amount);
+        window.priceAtPlan = f.external_inputs.find(i => i.flow === 'Electricity')?.penalty;
         if (window.plans.length === 1) {
           throw {code: 'auto-plan-not-solved', message: '测试缺少供给',
             no_provider: [f.targets[0].flow], no_consumer: [], flows: []};
@@ -83,8 +99,27 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   const amount = start.getByLabel('目标数量').first();
   const pick = page.getByRole('dialog', {name: '添加生产目标'});
   const factory = () => page.evaluate(() => window.__layoutDocument.projects[0].factories[0]);
+  const checkNewFactories = async compact => {
+    const bar = page.locator('.appbar');
+    const actions = bar.locator(compact ? '.factory-menu' : '.factory-add');
+    for (const name of ['新建工厂', '新建宇宙工厂']) {
+      if (compact) {
+        assert.equal(await bar.locator('.factory-add').count(), 0);
+        await bar.getByRole('button', {name: '工厂操作', exact: true}).click();
+      }
+      const button = actions.getByRole('button', {name, exact: true});
+      await button.waitFor();
+      assert.ok((await button.boundingBox()).width >= 26);
+      await button.click();
+      const dialog = page.locator('.mini-modal');
+      assert.equal(await dialog.locator('.mini-title').innerText(), name);
+      await dialog.getByRole('button', {name: '取消'}).click();
+      await dialog.waitFor({state: 'hidden'});
+    }
+  };
   await results.getByText('待设置目标', {exact: true}).waitFor();
   assert.ok(await plan.isDisabled());
+  await checkNewFactories(false);
   await start.getByText('+ 选择物品或流体').click();
   await pick.getByLabel('搜索原型').fill('铁板');
   assert.equal(await pick.locator('.kind-tabs').getByText('自定义', {exact: true}).count(), 0);
@@ -97,9 +132,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await nav.waitFor();
   const picker = page.getByRole('combobox', {name: '切换工厂'});
   await picker.waitFor();
-  for (const name of ['新建工厂', '新建宇宙工厂']) {
-    assert.ok((await page.getByRole('button', {name, exact: true}).boundingBox()).width >= 26);
-  }
+  await checkNewFactories(true);
   const mainAction = await plan.boundingBox();
   assert.ok(mainAction.y >= 0 && mainAction.y + mainAction.height <= 400, JSON.stringify(mainAction));
   await page.getByTitle('选择机制类型并添加到当前工厂').click();
@@ -172,6 +205,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await start.getByText('接入免费电力与热量').click();
   await waitFor(async () => (await factory()).external_inputs.length === 2);
   assert.deepEqual((await factory()).external_inputs.map(i => i.penalty), [0, 0]);
+  assert.deepEqual(await page.evaluate(() => window.__layoutCalls.filter(c => c.command === 'dispatch')
+    .map(c => c.args.message.action?.action?.['external-input']).filter(Boolean)), [
+    {'set-prices': {prices: [{flow: 'Electricity', penalty: 0}, {flow: 'Heat', penalty: 0}]}},
+  ]);
   await start.getByText('已设 2 项').waitFor();
   await start.getByText('自定义外部输入').click();
   await page.getByLabel('搜索原型').fill('铁矿石');
@@ -193,8 +230,15 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   await page.getByRole('button', {name: '折叠右栏'}).click();
   await page.getByRole('button', {name: '查看原因与建议'}).click();
   await results.getByTitle('添加到外部输入').waitFor();
+  const powerId = (await factory()).external_inputs.find(i => i.flow === 'Electricity').id;
+  const power = page.locator(`[data-external-input-id="${powerId}"] input[type="number"]`);
+  await power.fill('4');
   await plan.click();
+  await waitFor(() => page.evaluate(() => !!window.resumePrice));
+  assert.deepEqual(await page.evaluate(() => window.plans), [3], 'planning must wait for the cost edit');
+  await page.evaluate(() => window.resumePrice());
   await results.getByText('生产概览').waitFor();
+  assert.equal(await page.evaluate(() => window.priceAtPlan), 4e-6);
   // 两种品质的配方分别需要 1.2 和 0.3 台同型机器，不能跨工序共用一台。
   await results.locator('.metrics').getByText('3 台', {exact: true}).waitFor();
   await results.locator('.metrics').getByText('1.2 MW', {exact: true}).waitFor();
@@ -250,6 +294,11 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5261)}, async (browser, ur
   }}, {candidates_used: 2}));
   await results.getByText(/已写入 2 条机制/).waitFor();
   await results.getByText('复算缺少输入').waitFor();
+  await results.getByTitle('添加到外部输入').click();
+  await page.getByText(/已保留原价 4（每 MW）/).waitFor();
+  await waitFor(() => power.evaluate(el => document.activeElement === el));
+  assert.equal((await factory()).external_inputs.length, 3);
+  assert.equal(await power.inputValue(), '4');
   await picker.selectOption({label: '另一条生产线'});
   await start.getByText('+ 选择物品或流体').waitFor();
   assert.equal(await picker.inputValue(), 'factory:3');

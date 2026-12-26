@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "projects": [{
+    "id": 1,
+    "name": "铁板联合生产",
+    "context_id": null,
+    "settings": { "all_accessible": true },
+    "factories": [{
+      "id": 2,
+      "name": "每秒十块普通铁板",
+      "strict_source": true,
+      "strict_sink": true,
+      "mechanics": [{
+        "id": 3,
+        "enabled": true,
+        "mechanic": {
+          "type": "recipe",
+          "recipe": { "id": "smelt", "quality": "normal" },
+          "machine": { "id": "press", "quality": "normal" }
+        }
+      }],
+      "targets": [
+        { "id": 4, "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 10 }
+      ],
+      "external_inputs": [
+        { "id": 5, "flow": { "Item": { "id": "iron-ore", "quality": "normal" } }, "penalty": 2 },
+        { "id": 6, "flow": "Electricity", "penalty": 0.25 }
+      ]
+    }]
+  }]
+}

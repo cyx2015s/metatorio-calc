@@ -1,0 +1,41 @@
+//! Native project editor with a headless egui frame driver for regression tests.
+
+pub mod editor;
+pub mod process;
+pub mod project;
+pub mod scenario;
+pub mod session;
+mod solution;
+
+/// The benchmark and the real desktop use the same fonts and spacing.
+pub fn configure(ctx: &egui::Context) {
+    use egui::{Color32, FontData, FontDefinitions, FontFamily};
+    let mut fonts = FontDefinitions::default();
+    let cjk = [
+        r"C:\Windows\Fonts\msyh.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+    .map(FontData::from_owned)
+    .unwrap_or_else(|| FontData::from_static(include_bytes!("../../../assets/font.ttf")));
+    fonts.font_data.insert("CJK".into(), cjk.into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push("CJK".into());
+    }
+    ctx.set_fonts(fonts);
+    ctx.set_visuals(egui::Visuals::light());
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(8., 6.);
+        style.spacing.button_padding = egui::vec2(9., 5.);
+        style.spacing.interact_size.y = 25.;
+        style.spacing.window_margin = egui::Margin::same(13);
+        style.visuals.panel_fill = Color32::from_rgb(247, 249, 250);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(231, 237, 240);
+        style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(40, 56, 65);
+        style.visuals.selection.bg_fill = Color32::from_rgb(176, 226, 220);
+        style.visuals.selection.stroke.color = editor::ACCENT;
+        style.visuals.hyperlink_color = editor::ACCENT;
+    });
+}

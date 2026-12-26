@@ -1,0 +1,363 @@
+// Exercise the actual Svelte controls and generated IPC calls. The fixture
+// supplies the next published snapshot separately from the expected command,
+// so it doesn't need a second implementation of Rust's settings reducer.
+const { withBrowser } = require('./browser-harness.cjs');
+const { seed } = require('./mechanic-layout.cjs');
+const assert = require('node:assert/strict');
+
+withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, url) => {
+  const page = await browser.newPage({ viewport: { width: 1420, height: 880 } });
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await seed(page, 1);
+  const local = [
+    { field: 'time_scale', value: 'hours' },
+    { field: 'all_accessible', value: false },
+    { field: 'mining_productivity', value: 0.4 },
+    { field: 'quality_limit', value: null },
+  ];
+  await page.addInitScript(overrides => {
+    const document = window.__layoutDocument;
+    const project = document.projects[0];
+    Object.assign(project.settings, { solver: 'highs', major_quality: 'normal', reactor_neighbours: {} });
+    const f = project.factories[0];
+    f.name = '铸造';
+    project.factories.push({ ...structuredClone(f), id: 3, name: '精炼', mechanics: [] });
+    f.overrides = overrides;
+    project.universes = [{
+      id: 9, name: '星港', targets: [], target_expressions: [], mechanics: [], external_inputs: [],
+      overrides: [{ field: 'time_scale', value: 'minutes' }],
+    }];
+    const probe = window.probe = { reads: [], writes: [], revision: 10, delayed: [],
+      limits: [], quality: 'legendary', game: 5 };
+    const history = { can_undo: false, can_redo: false };
+    const ipc = window.__TAURI_INTERNALS__, base = ipc.invoke;
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === 'sync_document') return {
+        session: 'scope', revision: probe.revision, history, context_generations: document.projects.map(p => [p.id, probe.game]),
+        update: { kind: 'full', tracked: true, document: structuredClone(document) },
+      };
+      if (cmd === 'effective_quality_limit') {
+        probe.limits.push(structuredClone(args));
+        const result = probe.quality;
+        if (probe.holdLimit) {
+          probe.holdLimit = false;
+          await new Promise(resolve => { probe.releaseLimit = resolve; });
+        }
+        return result;
+      }
+      if (['accessibility', 'milestones_ordered', 'productivity'].includes(cmd)) {
+        probe.reads.push({ cmd, ...args });
+        const id = args.target?.factory ?? args.target?.universe ?? 0;
+        const result = cmd === 'productivity' ? { recipes: [], auto_mining: id / 100, mining: id }
+          : cmd === 'milestones_ordered' ? [{ node: { Item: 'mark-' + id }, unlocked: true }]
+            : [{ Item: 'scope-' + id }, ...(id ? [] : [{ Item: 'mark-0' }]), { Quality: 'legendary' }, { Quality: 'normal' }];
+        if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
+        return result;
+      }
+      if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
+      if (cmd === 'solve_universe') return {
+        project: 1, universe: 9, revision: probe.revision, report: { context_generation: 5 },
+        status: { solved: { cost: 0, mechanics: [], flows: [] } },
+      };
+      const message = args?.message;
+      if (cmd !== 'dispatch' || !['project', 'settings'].includes(message?.scope)) return base(cmd, args);
+      probe.writes.push(structuredClone(args));
+      const next = probe.next;
+      probe.next = null;
+      if (!next) throw Error('unexpected settings write');
+      if (next.reject) throw Error(next.reject);
+      if (next.settings) Object.assign(project.settings, next.settings);
+      if (next.local) f.overrides = next.local;
+      if (next.universe) project.universes[0].overrides = next.universe;
+      return { history, changed: true, revision: ++probe.revision, created: {}, commands: [] };
+    };
+  }, local);
+  await page.goto(url, { timeout: 60000 });
+  const projectTab = page.getByRole('tab', { name: /^项目/ });
+  // Vite compiles the Svelte page after the HTML response on a cold start.
+  await projectTab.waitFor({ timeout: 60000 });
+  await projectTab.click();
+  await page.evaluate(async () => {
+    const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
+    window.probe.runtime = runtime;
+  });
+  const button = (name, root = page) => root.getByRole('button', { name, exact: true });
+  const scale = page.locator('#time-scale');
+  const active = () => page.locator('.scale-btn[aria-pressed=true]').innerText();
+  const settings = (target, action) => ({ scope: 'settings', action: { project: 1, target, action } });
+  const factory = action => settings({ factory: 2 }, action);
+  const write = async (snapshot, run, message) => {
+    const revision = await page.evaluate(next => {
+      window.probe.next = next;
+      return window.probe.revision;
+    }, snapshot);
+    await run();
+    await page.waitForFunction(() => !window.probe.runtime.busy && !window.probe.next);
+    const calls = await page.evaluate(() => window.probe.writes.splice(0));
+    assert.deepEqual(calls, [{ message, expected: { session: 'scope', revision, project: 1, context_generation: 5 } }]);
+  };
+
+  // Project mode is independent of what is currently being solved.
+  assert.equal(await scale.inputValue(), 'minutes');
+  assert.equal(await active(), '/h');
+  // A project default changes the sibling and the universe. The selected
+  // factory masks this setting, so its physical preview must be reusable.
+  const signatures = () => page.evaluate(async () => {
+    const r = window.probe.runtime;
+    const scopes = [{ project: 1, factory: 2 }, { project: 1, factory: 3 }, { project: 1, factory: 9, kind: 'universe' }];
+    const row = r.selectedScope.mechanics[0];
+    await r.loadMechanicFlow(1, 2, row.id, row.mechanic);
+    return {
+      keys: scopes.map(s => [r.mechanicEnvironmentKey(s), r.analysisVersion(s)?.key]),
+      values: scopes.map(s => r.projectFor(s).settings.mining_productivity),
+      previews: window.__layoutCalls.filter(c => c.command === 'mechanic_flow' && c.args.factory === 2).length,
+    };
+  });
+  const before = await signatures();
+  assert.ok(before.previews > 0);
+  assert.deepEqual(before.values, [0.4, 0, 0]);
+  await page.evaluate(async () => {
+    window.__layoutDocument.projects[0].settings.mining_productivity = 0.6;
+    ++window.probe.revision;
+    await window.probe.runtime.refresh();
+  });
+  const after = await signatures();
+  assert.deepEqual(after.values, [0.4, 0.6, 0.6]);
+  assert.equal(after.previews, before.previews);
+  assert.deepEqual(after.keys[0], before.keys[0]);
+  for (const scope of [1, 2]) {
+    assert.notEqual(after.keys[scope][0], before.keys[scope][0]);
+    assert.notEqual(after.keys[scope][1], before.keys[scope][1]);
+  }
+  await write({ settings: { time_scale: 'seconds' } }, () => scale.selectOption('seconds'),
+    { scope: 'project', action: { project: 1, action: { 'set-time-scale': { time_scale: 'seconds' } } } });
+  assert.equal(await active(), '/h');
+  assert.equal(await scale.inputValue(), 'seconds');
+  assert.equal(await page.locator('#quality-limit').inputValue(), 'legendary');
+  const qualityHint = page.locator('#quality-limit-hint');
+  assert.match(await qualityHint.innerText(), /当前可用全部品质/);
+  assert.deepEqual(await page.evaluate(() => window.probe.limits), [], 'all-accessible settings skip the read');
+  const badge = async label => {
+    await page.locator('.milestone .hover-icon').first().hover();
+    await page.locator('.hover-card .badges').getByText(/^(不)?可达$/).waitFor();
+    assert.equal(await page.locator('.hover-card .badges').getByText(/^(不)?可达$/).innerText(), label);
+    await page.mouse.move(0, 0);
+    await page.locator('.hover-card').waitFor({ state: 'hidden' });
+  };
+  await badge('可达');
+  // With filtering enabled the same icon must use the project lookup.
+  // Two hover cards can share it without poisoning the factory's cache.
+  await page.evaluate(async () => {
+    window.__layoutDocument.projects[0].settings.all_accessible = false;
+    ++window.probe.revision;
+    await window.probe.runtime.refresh();
+  });
+  await badge('可达');
+  await badge('可达');
+  assert.equal(await page.evaluate(() =>
+    window.probe.reads.filter(read => read.cmd === 'accessibility' && read.target === null).length), 1);
+  await button('当前工厂').click();
+  assert.equal(await scale.inputValue(), 'hours');
+  await qualityHint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.probe.limits.at(-1)), {
+    expected: { session: 'scope', project: 1, revision: 13, context_generation: 5 }, target: { factory: 2 },
+  });
+  assert.equal(await page.locator('#quality-limit').inputValue(), '');
+  assert.equal(await page.getByLabel('采矿产能加成百分比').inputValue(), '40');
+  await page.waitForFunction(() => window.probe.runtime.productivityInfo?.mining === 2);
+  assert.equal(await page.evaluate(() => window.probe.runtime.orderedMilestones[0].node.Item), 'mark-2');
+  await badge('不可达');
+  await page.locator('summary').filter({ hasText: '管理继承' }).click();
+  await page.setViewportSize({ width: 1024, height: 690 });
+  const transfer = page.locator('.scope:not(.compact) fieldset');
+  assert.equal(await transfer.locator('input[type=checkbox]').count(), 19);
+  assert.ok(await transfer.evaluate(element =>
+    [element, element.closest('.scope'), element.querySelector('.actions')].every(node =>
+      node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1)));
+  const choose = name => page.getByLabel('选择' + name, { exact: true }).check();
+  await choose('线性规划后端');
+  await choose('机器偏好');
+  const fields = ['solver', 'machine_preferences'];
+  const copied = [...local, { field: 'solver', value: 'highs' }, { field: 'machine_preferences', value: [] }];
+  await write({ local: copied }, () => button('复制当前值 (2)').click(), factory({ localize: { fields } }));
+  await choose('线性规划后端');
+  await choose('机器偏好');
+  await write({ local }, () => button('恢复继承 (2)').click(), factory({ inherit: { fields } }));
+  await page.setViewportSize({ width: 1420, height: 880 });
+  await page.locator('summary').filter({ hasText: '管理继承' }).click();
+
+  const edited = local.map(o => o.field === 'time_scale' ? { ...o, value: 'minutes' } : o);
+  await write({ local: edited }, () => scale.selectOption('minutes'),
+    factory({ set: { 'set-time-scale': { time_scale: 'minutes' } } }));
+  assert.equal(await active(), '/m');
+  const marks = [...edited, { field: 'milestones', value: [] }];
+  await write({ local: marks }, () => button('设置默认里程碑').click(), factory({ set: 'set-default-milestones' }));
+  await button('编辑规划偏好…').click();
+  const prefs = page.locator('.prefs-modal');
+  const preserve = prefs.getByLabel('保留已有机制', { exact: true });
+  await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
+    factory({ set: { planning: { 'set-preserve-existing-mechanics': { preserve: true } } } }));
+  assert.equal(await preserve.isChecked(), false);
+  const prefsLocal = [...marks, { field: 'alternative_count', value: 2 }];
+  await write({ local: prefsLocal }, async () => {
+    const count = prefs.locator('#alt-count');
+    await count.fill('2');
+    await count.blur();
+  }, factory({ set: { planning: { 'set-alternative-count': { count: 2 } } } }));
+  await button('完成', prefs).click();
+  await button('项目默认').click();
+  assert.equal(await scale.inputValue(), 'seconds');
+  // A production shortcut showing an override must never rewrite the default.
+  await write({ local: [...local, ...prefsLocal.slice(local.length)] }, () => button('/h').click(),
+    factory({ set: { 'set-time-scale': { time_scale: 'hours' } } }));
+  assert.equal(await scale.inputValue(), 'seconds');
+
+  await button('当前工厂').click();
+  await page.locator('#major-quality').click();
+  const picker = page.getByRole('dialog', { name: '选择主品质' });
+  const search = picker.getByLabel('搜索原型');
+  await search.fill('传说');
+  await page.evaluate(async () => {
+    const { runtime } = window.probe;
+    await runtime.selectFactory(3);
+    await runtime.selectFactory(2);
+  });
+  await search.press('Enter');
+  await picker.waitFor({ state: 'detached' });
+  await page.getByText(/工厂或编辑范围已切换/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+
+  // Hold all three lookups for A, select a universe, then release A.
+  await page.evaluate(async () => {
+    const probe = window.probe, r = probe.runtime;
+    probe.hold = 2;
+    r.accessibility = null;
+    probe.old = Promise.all([r.ensureAccessibility(), r.refreshOrderedMilestones(), r.refreshProductivity()]);
+  });
+  await page.waitForFunction(() => window.probe.delayed.length >= 3);
+  await page.evaluate(async () => {
+    const probe = window.probe, r = probe.runtime;
+    probe.hold = null;
+    await r.selectUniverse(9);
+    await r.ensureAccessibility();
+    for (const release of probe.delayed) release();
+    await probe.old;
+  });
+  assert.deepEqual(await page.evaluate(() => {
+    const r = window.probe.runtime;
+    return [r.accessibility[0].Item, r.orderedMilestones[0].node.Item, r.productivityInfo.mining];
+  }), ['scope-9', 'mark-9', 9]);
+  assert.equal(await scale.inputValue(), 'minutes');
+  await write({ universe: [{ field: 'time_scale', value: 'hours' }] }, () => scale.selectOption('hours'),
+    settings({ universe: 9 }, { set: { 'set-time-scale': { time_scale: 'hours' } } }));
+  assert.equal(await active(), '/h');
+  await button('项目默认').click();
+  assert.equal(await scale.inputValue(), 'seconds');
+  const reads = await page.evaluate(() => window.probe.reads);
+  for (const cmd of ['milestones_ordered', 'productivity']) {
+    assert.ok(reads.some(r => r.cmd === cmd && r.target === null));
+    assert.ok(reads.some(r => r.cmd === cmd && r.target?.factory === 2));
+    assert.ok(reads.some(r => r.cmd === cmd && r.target?.universe === 9));
+  }
+  await checkQualityHint(page, button, qualityHint);
+  assert.deepEqual(errors, []);
+  console.log('Scoped settings passed: overrides, project edits, batch inheritance, access, planning, implicit quality, selection ABA and late reads.');
+}).catch(error => { console.error(error); process.exitCode = 1; });
+
+async function checkQualityHint(page, button, hint) {
+  const limit = page.locator('#quality-limit');
+  const latest = () => page.evaluate(() => window.probe.limits.at(-1));
+  const hold = () => page.evaluate(async () => {
+    const probe = window.probe;
+    delete probe.releaseLimit;
+    probe.holdLimit = true;
+    ++probe.revision; // Same visible document, but a new guard after a coalesced edit/undo.
+    await probe.runtime.refresh();
+  });
+  const release = () => page.evaluate(async () => {
+    window.probe.releaseLimit();
+    await new Promise(requestAnimationFrame);
+  });
+  await button('折叠左栏').click();
+  const revision = await page.evaluate(async () => {
+    const probe = window.probe, project = window.__layoutDocument.projects[0];
+    probe.limits = [];
+    project.settings.quality_limit = 'normal';
+    project.settings.major_quality = 'rare';
+    project.universes[0].overrides.push({ field: 'quality_limit', value: 'rare' });
+    project.universes[0].targets.push({ id: 101, amount: 1, flow: { location: { kind: 'space' },
+      flow: { Item: { id: 'iron-plate', quality: 'legendary' } } } });
+    probe.quality = 'rare';
+    ++probe.revision;
+    await probe.runtime.refresh();
+    return probe.revision;
+  });
+  assert.deepEqual(await page.evaluate(() => window.probe.limits), [], 'hidden rail does not query');
+  await button('展开左栏').click();
+  const expected = { session: 'scope', project: 1, revision, context_generation: 5 };
+  await hint.filter({ hasText: /已有引用.*稀有/ }).waitFor();
+  assert.deepEqual(await latest(), { expected, target: null });
+  assert.equal(await limit.inputValue(), 'normal');
+  await page.evaluate(() => { window.probe.quality = 'legendary'; });
+  await button('当前工厂').click();
+  await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  assert.deepEqual(await latest(), { expected, target: { universe: 9 } });
+  assert.equal(await limit.inputValue(), 'rare');
+  assert.equal(await limit.getAttribute('aria-describedby'), 'quality-limit-hint');
+
+  await hold();
+  await page.waitForFunction(() => !!window.probe.releaseLimit);
+  assert.equal(await hint.count(), 0, 'no previous response while refreshing');
+  await page.evaluate(async () => {
+    const probe = window.probe;
+    window.__layoutDocument.projects[0].universes[0].targets = [];
+    probe.quality = 'rare';
+    ++probe.revision;
+    await probe.runtime.refresh();
+  });
+  await release();
+  assert.equal((await latest()).expected.revision, revision + 2);
+  assert.equal(await hint.count(), 0, 'a late reply must not override matching stored and effective limits');
+  await hold();
+  await page.waitForFunction(() => !!window.probe.releaseLimit);
+  await page.evaluate(async () => {
+    const probe = window.probe;
+    ++probe.game; // Reload the game under the same context ID and revision.
+    probe.quality = 'legendary';
+    await probe.runtime.refresh();
+  });
+  await hint.filter({ hasText: /已有引用.*传说/ }).waitFor();
+  await release();
+  assert.equal((await latest()).expected.context_generation, 6);
+  assert.match(await hint.innerText(), /传说/);
+  await hold();
+  await page.waitForFunction(() => !!window.probe.releaseLimit);
+  await page.evaluate(async () => {
+    const probe = window.probe, doc = window.__layoutDocument;
+    const other = structuredClone(doc.projects[0]);
+    other.id = 42;
+    other.settings.major_quality = 'normal';
+    other.universes = [];
+    other.factories = [other.factories[1]];
+    doc.projects.push(other);
+    ++probe.revision;
+    probe.quality = 'normal';
+    await probe.runtime.refresh();
+    await probe.runtime.selectProject(other.id);
+  });
+  await release();
+  assert.equal((await latest()).expected.project, 42);
+  assert.equal(await hint.count(), 0);
+  assert.equal(await limit.inputValue(), 'normal');
+  await page.evaluate(async () => {
+    const probe = window.probe;
+    window.__layoutDocument.projects[1].settings.quality_limit = 'removed-quality';
+    ++probe.revision;
+    await probe.runtime.refresh();
+  });
+  await hint.filter({ hasText: /当前数据中没有.*普通/ }).waitFor();
+  assert.equal(await limit.inputValue(), 'removed-quality');
+  assert.deepEqual(await page.evaluate(() => window.probe.writes), [], 'a quality read never edits old documents');
+}

@@ -82,6 +82,7 @@
   let selected = $state<string | undefined>(untrack(() => ownerState.selected));
   let selectedMechanic = $state<number | null>(untrack(() => ownerState.selectedMechanic ?? null));
   let renderRevision = $state(0);
+  const currentGraph = $derived(ready && !busy && !error && renderRevision > 0);
   let cy: Core | undefined;
   let elk: {layout: (graph: ElkNode) => Promise<ElkNode>; terminateWorker: () => void} | undefined;
   let generation = 0, mounted = true, renderedGrouping = untrack(() => groupLocations);
@@ -89,7 +90,7 @@
   let renderedOwners = new Map<string,string>();
   let handledFocusSeq = 0;
   let unfilterAttemptSeq = 0;
-  const document = $derived(runtime.document?.projects.find(p => p.id === project));
+  const document = $derived(runtime.projectFor(actions.commands.scope));
   const factoryDocument = $derived(actions.commands.scope.kind === "universe" ? null : document?.factories.find(f => f.id === factory));
   const universeDocument = $derived(actions.commands.scope.kind === 'universe' ? document?.universes?.find(u => u.id === factory) : null);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
@@ -504,10 +505,12 @@
     const locKey = locationFilter ? locationKey(locationFilter) : '';
     runtime.iconRevision;
     const revision = ++generation;
+    // The visible canvas still represents the previous document until the
+    // delayed layout and its icons have completed. Invalidate immediately.
+    busy = true;
+    error = '';
     const timer = setTimeout(() => {
-      void draw(snapshot, revision, false, grouping, locKey).catch(reason => {
-        if (revision === generation && mounted) { error = `网络布局失败：${String(reason)}`; busy = false; }
-      });
+      void draw(snapshot, revision, false, grouping, locKey).catch(reason => layoutFailure(revision, reason));
     }, 100);
     return () => { clearTimeout(timer); if (generation === revision) generation++; };
   });
@@ -683,12 +686,20 @@
     }
     if (revision === generation && mounted) busy = false;
   }
+  function layoutFailure(revision: number, reason: unknown) {
+    if (revision !== generation || !mounted) return;
+    error = `网络布局失败：${String(reason)}`;
+    busy = false;
+  }
   function relayout() {
+    if (!ready || busy) return;
     ownerState.positions.clear(); ownerState.zoom = undefined;
-    void draw(model, ++generation, true).catch(reason => { error = `网络布局失败：${String(reason)}`; busy = false; });
+    const revision = ++generation;
+    void draw(model, revision, true, groupLocations, locationFilter ? locationKey(locationFilter) : '')
+      .catch(reason => layoutFailure(revision, reason));
   }
   async function exportPng() {
-    if (!cy || busy || exporting) return;
+    if (!cy || !currentGraph || exporting) return;
     exporting = true; exportCancelled = false; exportError = ''; exportStatus = '正在准备分区渲染…';
     let exportId:number|null=null;
     let snapshot:Awaited<ReturnType<typeof createNetworkPngSnapshot>>|undefined;
@@ -776,7 +787,7 @@
   }
 </script>
 
-<section class="network-view" use:rememberMechanicScroll={scrollState} aria-label="机制网络视图" data-network-ready={ready && !busy && renderRevision > 0}>
+<section class="network-view" use:rememberMechanicScroll={scrollState} aria-label="机制网络视图" data-network-ready={currentGraph}>
   <div class="network-toolbar">
     <div class="net-group">
       <div class="network-search" bind:this={searchBox}>
@@ -814,7 +825,7 @@
       <span class="net-sep" aria-hidden="true"></span>
       <button class="btn" disabled={!ready || busy} onclick={relayout}>重排</button>
       <button class="btn" disabled={!ready} onclick={fitGraph}>适应窗口</button>
-      <button class="btn" disabled={!ready || busy || exporting} onclick={exportPng}>{exporting ? '导出中…' : '导出 PNG'}</button>
+      <button class="btn" disabled={!currentGraph || exporting} onclick={exportPng}>{exporting ? '导出中…' : '导出 PNG'}</button>
       {#if exporting}<button class="btn" disabled={exportCancelled} onclick={()=>exportCancelled=true}>取消导出</button>{/if}
     </div>
   </div>

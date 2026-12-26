@@ -1,16 +1,37 @@
 <script lang="ts">
   import type { DualVar } from '$lib/runtime/types';
-  let {flow, onChange}: {flow: DualVar; onChange: (flow: DualVar) => void} = $props();
+  import type { EditGuard } from '$lib/runtime/store.svelte';
+  import { beginEdit, editGuard, sameEdit } from './edit-guard';
+  import { publishedValue } from './input';
+  let {flow, project, onChange}: {
+    flow: DualVar; project?: number; onChange: (flow: DualVar, expected?: EditGuard) => void | Promise<unknown>
+  } = $props();
   const fluid = $derived(typeof flow === 'object' && 'Fluid' in flow ? flow.Fluid as {name:string;temperature:[number,number]} : null);
-  function change(raw: string, side: number) {
-    const value = Number(raw.trim()); if (!fluid || !raw.trim() || !Number.isFinite(value)) return;
+  async function change(input: HTMLInputElement, side: number) {
+    if (!fluid) return;
+    const raw = input.value, value = Number(raw);
+    if (!raw.trim() || !Number.isFinite(value)) {
+      input.value = String(fluid.temperature[side]);
+      return;
+    }
+    const expected = project == null ? undefined : editGuard(input, project);
     const range = [...fluid.temperature]; range[side] = Math.round(value); range.sort((a,b) => a-b);
-    onChange({Fluid: {name: fluid.name, temperature: range as [number,number]}});
+    try {
+      await onChange({Fluid: {name: fluid.name, temperature: range as [number,number]}}, expected);
+    } catch {
+      // Runtime displays the conflict. Never leave a rejected range in the form.
+    }
+    if (fluid && expected && sameEdit(input, expected, raw)) input.value = String(fluid.temperature[side]);
   }
 </script>
 {#if fluid}<span class="temp-range">
-  <input aria-label="期望温度下限（℃）" value={fluid.temperature[0]} onchange={e => change(e.currentTarget.value,0)} inputmode="numeric" />
-  <span>~</span><input aria-label="期望温度上限（℃）" value={fluid.temperature[1]} onchange={e => change(e.currentTarget.value,1)} inputmode="numeric" /><span>℃</span>
+  {#each ['期望温度下限（℃）', '期望温度上限（℃）'] as label, side}
+    {#if side}<span>~</span>{/if}
+    <input aria-label={label} title={label} use:publishedValue={fluid.temperature[side]} inputmode="numeric"
+      onfocus={e => { if (project != null) beginEdit(e.currentTarget, project); }}
+      onchange={e => void change(e.currentTarget, side)} />
+  {/each}
+  <span>℃</span>
 </span>{/if}
 <style>
   .temp-range {display:inline-flex;align-items:center;gap:2px;font-size:10px;color:var(--muted)}

@@ -1,0 +1,11 @@
+{
+  "name": "metatorio-wire",
+  "version": "0.1.0",
+  "title": "Metatorio lab — cable choices",
+  "author": "Metatorio",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1.0",
+    "metatorio-export"
+  ]
+}

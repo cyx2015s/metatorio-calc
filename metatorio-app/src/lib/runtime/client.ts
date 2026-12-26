@@ -18,9 +18,20 @@ const commands = new Proxy(generatedCommands, {
 
 export const dispatch = commands.dispatch;
 export const getDocument = commands.getDocument;
+export const syncDocument = commands.syncDocument;
 export const universePreview = commands.universePreview;
+export const machineReview = commands.machineReview;
+export const effectiveQualityLimit = commands.effectiveQualityLimit;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
 export const analyzeFactory = commands.analyzeFactory;
+export const activityLoaders = commands.activityLoaders;
+export const configureActivity = commands.configureActivity;
+export const evaluateActivityCatalog = commands.evaluateActivityCatalog;
+export const inspectActivityProject = commands.inspectActivityProject;
+export const prepareActivityFile = commands.prepareActivityFile;
+export const parseExchangePorts = commands.parseExchangePorts;
+export const analyzeExchange = commands.analyzeExchange;
+export const parseLinearIndicator = commands.parseLinearIndicator;
 export const cancelAnalysis = commands.cancelAnalysis;
 export const applyFrontier = commands.applyFrontier;
 export const onAnalysisProgress = (handler: (progress: import("./bindings").AnalysisProgress) => void) =>
@@ -43,6 +54,7 @@ export const milestonesOrdered = commands.milestonesOrdered;
 export const productivity = commands.productivity;
 export const loadBundledDump = commands.loadBundledDump;
 export const loadDump = commands.loadDump;
+export const installProfile = commands.installProfile;
 export const listContexts = commands.listContexts;
 export const pickGameExecutable = commands.pickGameExecutable;
 export const pickDumpFile = commands.pickDumpFile;
@@ -50,6 +62,7 @@ export const pickModDir = commands.pickModDir;
 export const catalogIndex = commands.catalogIndex;
 export const implicitSources = commands.implicitSources;
 export const mechanicFlow = commands.mechanicFlow;
+export const mechanicFlowBatch = commands.mechanicFlowBatch;
 export const solarBalance = commands.solarBalance;
 export const openProjectFile = commands.openProjectFile;
 export const takeProjectOpenRequests = commands.takeProjectOpenRequests;
@@ -77,7 +90,7 @@ export async function writeNetworkPngTile(exportId: number, x: number, y: number
 export const onProjectOpenRequested = (handler: () => void) => events.projectOpenRequested.listen(handler);
 export const onAutoPlanProgress = (handler: (progress: AutoPlanProgress) => void) => events.autoPlanProgress.listen(event => handler(event.payload));
 export const onSolveResult = (handler: (result: SolveResult) => void) => events.solveResult.listen(event => handler(event.payload));
-export const onSolveError = (handler: (message: string | RuntimeDiagnostic) => void) => events.solveError.listen(event => handler(event.payload));
+export const onSolveError = (handler: (message: import("./bindings").SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));
 export const onContextsChanged = (handler: (list: ContextList) => void) => events.contextsChanged.listen(event => handler(event.payload));
 export const onContextError = (handler: (message: string) => void) => events.contextError.listen(event => handler(event.payload));
 export const onDocumentChanged = (handler: (revision: number | null) => void) => events.documentChanged.listen(event => handler(event.payload));

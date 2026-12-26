@@ -493,7 +493,7 @@ impl Alternatives {
                 store,
                 ports,
             );
-            if !v.passed {
+            if !v.routing_passed() {
                 reason = v
                     .site_errors
                     .first()

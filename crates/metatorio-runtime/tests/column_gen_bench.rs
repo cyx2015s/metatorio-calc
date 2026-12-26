@@ -5,6 +5,15 @@
 
 #![cfg(feature = "highs")]
 
+#[path = "column_gen_bench/budgets.rs"]
+mod budgets;
+#[path = "column_gen_bench/partial_slots.rs"]
+mod partial_slots;
+#[path = "column_gen_bench/preserved_universe.rs"]
+mod preserved_universe;
+#[path = "column_gen_bench/semantic_regressions.rs"]
+mod semantic_regressions;
+
 use std::time::Instant;
 
 use metatorio_core::mechanic::BeaconConfig;
@@ -86,6 +95,7 @@ fn make_nauvis_project(
 
     let factory = FactoryDocument {
         id: factory_id,
+        overrides: Default::default(),
         name: format!("{item_id}-{target_quality}"),
         settings: FactorySettings {
             planet: Some("nauvis".to_string()),
@@ -344,6 +354,7 @@ fn make_universe_project(
 
     let universe = UniverseDocument {
         id: universe_id,
+        overrides: Default::default(),
         name: format!("universe-{item_id}-{target_quality}"),
         external_inputs,
         mechanics: Vec::new(),

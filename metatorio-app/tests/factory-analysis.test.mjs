@@ -2,12 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bestRows, chartAxis, differences, fmt, markerOffsets, metricLabel, percent,
-  recipeGroup, resourceLabel, validateBudget,
+  recipeGroup, resourceLabel, termLabel, validateBudget,
 } from '../src/lib/ui/analysis/analysis.ts';
 
 const row = (id, status, loss, amount = 0) => ({
   location: null, recipe: {id: 'plate', quality: 'normal'},
   id, status, loss, amount, reduced_cost: loss === null ? 40 : loss * 10,
+});
+
+test('linear metrics show weights, physical scope, quality and rate units', () => {
+  const name = (_kind, id) => id;
+  const text = measure => termLabel({ location: {kind:'planet',name:'vulcanus'}, factor: -0.123456789, measure }, name);
+  const land = {id:'demo:small', label:'用地', unit:'格'};
+  assert.equal(metricLabel({linear: land}, name), '用地 · 格 · demo:small');
+  assert.notEqual(metricLabel({linear: {...land,id:'demo:large'}}, name), metricLabel({linear:land},name));
+  assert.match(text({machine:{ id: 'furnace', quality:'rare' }}), /-0.123456789.*vulcanus.*设备台数.*furnace.*rare/);
+  assert.match(text({recipe:{ id: 'iron', quality:'normal' }}), /配方运行台数.*iron/);
+  assert.match(text({supply:'Electricity'}), /外供.*MW/);
+  assert.match(text({'net-input':'Heat'}), /逐机制净消耗.*MW/);
+  assert.match(text({'net-output':{Item:{ id:'gear', quality:'normal' }}}), /逐机制净产出.*gear.*\/s/);
 });
 
 test('compare configurations only within a location, recipe and quality', () => {

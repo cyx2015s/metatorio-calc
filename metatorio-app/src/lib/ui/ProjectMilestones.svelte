@@ -4,6 +4,8 @@
   import { flowName } from "$lib/display-labels";
   import HoverIcon from "./HoverIcon.svelte";
   import RichText from "./RichText.svelte";
+  import SettingsScope from "./SettingsScope.svelte";
+  import { commitToggle } from "./edit-guard";
   import { createBackdropClose } from "./modal-backdrop";
   import type { OpenSelectorFn } from "./PlanningPreferencesModal.svelte";
 
@@ -56,8 +58,8 @@
       <input
         type="checkbox"
         checked={project.settings.all_accessible}
-        onchange={(event) =>
-          runtime.setAllAccessible((event.currentTarget as HTMLInputElement).checked).catch(() => {})}
+        onchange={e => commitToggle(e.currentTarget, () => project.settings.all_accessible,
+          enabled => runtime.setAllAccessible(enabled))}
       />
       无视可达性（全部可用）
     </label>
@@ -70,6 +72,7 @@
         {#each milestones as milestone, i (i)}
           <div class="milestone">
             <HoverIcon
+              projectDefaults={runtime.settingsOwner.target == null}
               type={accessibleKind(milestone.node)}
               name={accessibleName(milestone.node)}
               size={22}
@@ -87,13 +90,8 @@
                 type="checkbox"
                 aria-label={runtime.localizedName(accessibleKind(milestone.node), accessibleName(milestone.node))}
                 checked={milestone.unlocked}
-                onchange={(event) =>
-                  runtime
-                    .setMilestoneUnlocked(
-                      milestone.node,
-                      (event.currentTarget as HTMLInputElement).checked,
-                    )
-                    .catch(() => {})}
+                onchange={e => commitToggle(e.currentTarget, () => milestone.unlocked,
+                  unlocked => runtime.setMilestoneUnlocked(milestone.node, unlocked))}
               />
             </label>
             <button
@@ -112,15 +110,17 @@
       <button
         class="btn"
         title="选择一个物品、科技或配方作为里程碑"
-        onclick={() =>
+        onclick={() => {
+          const expected = runtime.captureEdit(project.id);
           onOpenSelector({
             kind: "item",
             title: "选择里程碑",
             kinds: markKinds,
             onSelect: () => {},
-            onPickKind: (kind, name) => runtime.addMilestone(makeAccessible(kind, name)),
+            onPickKind: (kind, name) => void runtime.addMilestone(makeAccessible(kind, name), true, expected).catch(() => {}),
             respectAccessibility: false,
-          })}
+          });
+        }}
       >+ 添加里程碑</button>
       <button
         class="btn"
@@ -136,10 +136,11 @@
       <header>
         <div>
           <h2 id="milestone-title">科技里程碑</h2>
-          <p>设置对「{project.name}」的所有普通工厂和宇宙工厂即时生效。</p>
+          <p>{runtime.settingsOwner.target ? "仅对当前工厂生效。" : `设置对「${project.name}」中继承该项的工厂生效。`}</p>
         </div>
         <button class="icon-btn" aria-label="关闭里程碑" onclick={close}>×</button>
       </header>
+      <SettingsScope compact />
       {@render editor()}
       <footer>
         <span>已解锁 {milestones.filter(m => m.unlocked).length} / {milestones.length}</span>

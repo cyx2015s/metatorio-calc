@@ -289,7 +289,7 @@ fn stock(sub: &Demand, store: &PrototypeStore, parts: &Parts<'_>) -> Stock {
             store,
             parts.ports,
         )
-        .passed
+        .routing_passed()
         {
             return;
         }

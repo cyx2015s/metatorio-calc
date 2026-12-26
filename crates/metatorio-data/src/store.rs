@@ -15,12 +15,17 @@ use crate::generated_components::prototype_groups::prototype_group_from_type;
 use crate::generated_components::{
     BoilerComponent, COMPONENT_LIST, Component, ComponentValue, CraftingMachineComponent,
     FluidComponent, GeneratorComponent, ItemComponent, ItemSubGroupComponent,
-    PrototypeBaseComponent, QualityComponent, RecipeComponent, TechnologyComponent,
-    deserialize_component,
+    PrototypeBaseComponent, QualityComponent, RecipeComponent, SpentFluidSpecification,
+    TechnologyComponent, deserialize_component,
 };
 use crate::types::Product;
 use serde_json::Value;
-use std::{fmt, sync::OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
+
+mod pollutants;
 
 /// 带 ahash 的索引 Map（与 metatorio_egui 的 AIndexMap 同构）。
 pub type AIndexMap<K, V> = indexmap::IndexMap<K, V, ahash::RandomState>;
@@ -119,12 +124,23 @@ pub type OrderInfo = AIndexMap<String, AIndexMap<String, Vec<String>>>;
 /// 用于按顺序渲染配方预览中的原料和产物（参考原始 get_reverse_order_info）。
 pub type ReverseOrderInfo = AIndexMap<String, (usize, usize, usize)>;
 
+/// A force can retire a recipe without changing the game's item masses.
+/// Keep those records out of every prototype index and derived gameplay cache.
+#[derive(Debug)]
+struct ProjectedRecipes {
+    id: crate::profile::ProfileId,
+    replacements: std::collections::BTreeMap<String, String>,
+    retired: Vec<PrototypeRecord>,
+}
+
 /// 原型仓库：按 (PrototypeGroup, name) 索引的全部原型记录。
 #[derive(Debug, Clone, Default)]
 pub struct PrototypeStore {
     pub(crate) item_weights: OnceLock<AIndexMap<String, crate::item_weight::ItemWeight>>,
     pub(crate) weight_constants: crate::item_weight::WeightConstants,
+    projected_recipes: Option<Arc<ProjectedRecipes>>,
     science_packs: OnceLock<std::collections::BTreeSet<String>>,
+    referenced_pollutants: std::collections::BTreeSet<String>,
     /// 按聚合组分类：组 → (name → 记录)。主键语义 (PrototypeGroup, name) 不变。
     pub mut(self) groups: AIndexMap<PrototypeGroup, AIndexMap<String, PrototypeRecord>>,
     /// 惰性派生：每组的排序信息（大组 → 小组 → 条目，加载后不可变）。
@@ -133,6 +149,10 @@ pub struct PrototypeStore {
     reverse_order_info: OnceLock<AIndexMap<PrototypeGroup, ReverseOrderInfo>>,
     /// 惰性派生：按 order 排序的品质名列表（0 = normal；品质等级 ↔ 名字映射）。
     quality_order: OnceLock<Vec<String>>,
+    /// BeaconPrototype.module_slots is mandatory (u16), but old partial
+    /// extracts may omit it. The generated decoder gives both cases zero.
+    /// Only these incomplete prototypes need extra storage.
+    beacons_without_slots: std::collections::BTreeSet<String>,
     /// 惰性派生：流体可用温度表（流体名 → 排序去重的温度集合，i32 精度妥协）。
     fluid_temps: OnceLock<AIndexMap<String, Vec<i32>>>,
     /// 惰性派生：科技反向依赖（科技原型只声明 prerequisites，这里预处理"谁依赖我"）。
@@ -140,6 +160,46 @@ pub struct PrototypeStore {
 }
 
 impl PrototypeStore {
+    /// A retired recipe is absent from the catalog. This lookup is for
+    /// diagnosing stale references, never an implicit alias during expansion.
+    pub fn recipe_replacement(&self, old: &str) -> Option<&str> {
+        self.projected_recipes
+            .as_ref()?
+            .replacements
+            .get(old)
+            .map(String::as_str)
+    }
+
+    pub fn has_recipe_replacements(&self) -> bool {
+        self.projected_recipes
+            .as_ref()
+            .is_some_and(|p| !p.replacements.is_empty())
+    }
+
+    pub fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        self.projected_recipes.as_ref().map(|p| p.id)
+    }
+
+    pub(crate) fn weight_recipes(&self) -> impl Iterator<Item = &PrototypeRecord> {
+        self.group(PrototypeGroup::Recipe).chain(
+            self.projected_recipes
+                .iter()
+                .flat_map(|profile| &profile.retired),
+        )
+    }
+
+    pub fn beacon_slots_missing(&self, name: &str) -> bool {
+        self.beacons_without_slots.contains(name)
+    }
+
+    /// 精简 dump 可能只保留排放或吸收字典，省略污染物原型表。
+    /// 名称已知不代表当前工厂一定有对应的非零流量。
+    pub fn knows_pollutant(&self, name: &str) -> bool {
+        !name.trim().is_empty()
+            && (self.get(PrototypeGroup::AirbornePollutant, name).is_some()
+                || self.referenced_pollutants.contains(name))
+    }
+
     /// 从游戏 dump（data-raw-dump.json 的顶层对象）加载。
     ///
     /// 遍历 `COMPONENT_LIST` 的关注键，每个原型按组件清单反序列化，
@@ -149,6 +209,11 @@ impl PrototypeStore {
     /// 加载前先做 [`crate::adapt::normalize_dump`]，迁移历史字段到当前 schema。
     /// 只有检测到旧字段时才克隆并改写，当前版本的 dump 直接复用。
     pub fn load(dump: &Value) -> Result<Self, LoadError> {
+        let projection = crate::profile::read_projection(dump).map_err(|message| LoadError {
+            failures: vec![("profile".into(), "projection".into(), message)],
+            total: 1,
+            succeeded: 0,
+        })?;
         let mut normalized;
         let dump = if crate::adapt::needs_adaptation(dump) {
             normalized = dump.clone();
@@ -173,21 +238,45 @@ impl PrototypeStore {
             AIndexMap::default();
         let mut failures: Vec<(String, String, String)> = Vec::new();
         let mut total = 0usize;
+        let mut retired_recipes = Vec::new();
 
         for (typename, component_list) in COMPONENT_LIST {
-            let Some(entries) = dump.get(*typename) else {
-                continue;
-            };
-            let Some(entries_obj) = entries.as_object() else {
-                continue;
-            };
-            for (name, value) in entries_obj {
+            let entries = dump.get(*typename).and_then(Value::as_object);
+            // Projection saves already-normalized recipes. Decode them with
+            // exactly the same components and diagnostics as active recipes.
+            let retired = projection
+                .as_ref()
+                .filter(|_| *typename == "recipe")
+                .map(|profile| profile.retired);
+            let visible = entries.into_iter().flatten().map(|entry| (entry, false));
+            let archived = retired.into_iter().flatten().map(|entry| (entry, true));
+            for ((name, value), retired) in visible.chain(archived) {
                 total += 1;
                 let mut components: AIndexMap<&'static str, ComponentValue> = AIndexMap::default();
                 let mut ok = true;
                 for comp in *component_list {
                     match deserialize_component(comp, value) {
                         Ok(mut cv) => {
+                            let receiver = match &cv {
+                                ComponentValue::CraftingMachineComponent(m) => {
+                                    m.effect_receiver.as_ref()
+                                }
+                                ComponentValue::MiningDrillComponent(m) => {
+                                    m.effect_receiver.as_ref()
+                                }
+                                _ => None,
+                            };
+                            if let Some(receiver) = receiver
+                                && let Err(e) = receiver.validate_effect_limits()
+                            {
+                                failures.push((
+                                    (*typename).to_string(),
+                                    name.clone(),
+                                    format!("{comp}: {e}"),
+                                ));
+                                ok = false;
+                                break;
+                            }
                             if let ComponentValue::EntityComponent(entity) = &mut cv
                                 && entity.collision_mask.is_none()
                             {
@@ -222,6 +311,10 @@ impl PrototypeStore {
                     group,
                     components,
                 };
+                if retired {
+                    retired_recipes.push(record);
+                    continue;
+                }
                 match records.entry(group) {
                     indexmap::map::Entry::Vacant(v) => {
                         let mut inner = AIndexMap::default();
@@ -247,11 +340,27 @@ impl PrototypeStore {
             Ok(Self {
                 item_weights: OnceLock::new(),
                 weight_constants: crate::item_weight::WeightConstants::from_dump(dump),
+                projected_recipes: projection.map(|profile| {
+                    Arc::new(ProjectedRecipes {
+                        id: profile.id,
+                        replacements: profile.replacements,
+                        retired: retired_recipes,
+                    })
+                }),
                 science_packs: OnceLock::new(),
+                referenced_pollutants: pollutants::references(&records),
                 groups: records,
                 order_info: OnceLock::new(),
                 reverse_order_info: OnceLock::new(),
                 quality_order: OnceLock::new(),
+                beacons_without_slots: dump
+                    .get("beacon")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, value)| value.get("module_slots").is_none())
+                    .map(|(id, _)| id.clone())
+                    .collect(),
                 fluid_temps: OnceLock::new(),
                 technology_dependents: OnceLock::new(),
             })
@@ -559,6 +668,40 @@ impl PrototypeStore {
         })
     }
 
+    /// SpentFluidSpecification.temperature defaults to 0 in schema 2.1.22.
+    /// The generated type cannot distinguish an omitted value from explicit
+    /// 0 °C. Keep the existing output-fluid default in this ambiguous case.
+    pub fn spent_fluid_temperature(&self, spent: &SpentFluidSpecification) -> f64 {
+        if spent.temperature != 0. {
+            return spent.temperature;
+        }
+        self.get(PrototypeGroup::Fluid, &spent.name)
+            .and_then(PrototypeRecord::component::<FluidComponent>)
+            .map_or(0., |fluid| fluid.default_temperature)
+    }
+
+    /// An unfiltered inlet can draw any compatible fluid. Collect the possible
+    /// outputs once in the temperature index, never in the pricing loop.
+    fn visit_spent_temperatures<'a>(
+        &'a self,
+        filter: Option<&str>,
+        effective: impl Fn(&'a FluidComponent) -> Option<&'a SpentFluidSpecification>,
+        mut include: impl FnMut(&str, f64),
+    ) {
+        let mut visit = |record: &'a PrototypeRecord| {
+            if let Some(spent) = record.component::<FluidComponent>().and_then(&effective) {
+                include(&spent.name, self.spent_fluid_temperature(spent));
+            }
+        };
+        if let Some(name) = filter {
+            if let Some(record) = self.get(PrototypeGroup::Fluid, name) {
+                visit(record);
+            }
+        } else {
+            self.group(PrototypeGroup::Fluid).for_each(visit);
+        }
+    }
+
     /// 流体的可用温度表：流体名 → 排序去重的温度集合。
     ///
     /// 收集点（报告制）：
@@ -566,7 +709,7 @@ impl PrototypeStore {
     ///    / maximum_temperature（下游配方真正接受的温度区间上下界，heat-fluid-inside
     ///    的锅炉要加热对齐的目标；区间内部的点永远不如边界划算）与**产物**（result）
     ///    的 temperature；
-    /// ② 机器及流体能量源的输入温度限制，以及 Boiler.target_temperature；
+    /// ② 机器及流体能量源的输入温度限制、废液出口温度以及 Boiler.target_temperature；
     /// ③ 流体自身的默认温度与最高温度。
     /// 调用方可据此构造温度区间子类型或显式候选流；仓库本身不展开决策。
     pub fn fluid_temperatures(&self) -> &AIndexMap<String, Vec<i32>> {
@@ -656,6 +799,13 @@ impl PrototypeStore {
                     if let Some(filter) = &g.fluid_box.filter {
                         add(&mut out, filter, g.maximum_temperature);
                     }
+                    if g.output_fluid_box.is_some() {
+                        self.visit_spent_temperatures(
+                            g.fluid_box.filter.as_deref(),
+                            |input| g.effective_spent_fluid(input),
+                            |name, temp| add(&mut out, name, temp),
+                        );
+                    }
                 }
                 macro_rules! input_bounds {
                     ($($component:ty),*) => {$(
@@ -704,6 +854,13 @@ impl PrototypeStore {
                                 &mut out, &source.fluid_box,
                                 source.minimum_input_temperature, source.maximum_input_temperature,
                             );
+                            if source.output_fluid_box.is_some() {
+                                self.visit_spent_temperatures(
+                                    source.fluid_box.filter.as_deref(),
+                                    |input| source.effective_spent_fluid(input),
+                                    |name, temp| add(&mut out, name, temp),
+                                );
+                            }
                         }
                     )*};
                 }

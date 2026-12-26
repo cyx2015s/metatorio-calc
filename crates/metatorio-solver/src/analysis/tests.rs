@@ -37,6 +37,143 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-5, "{a} != {b}");
 }
 
+#[cfg(feature = "highs")]
+#[test]
+fn a_large_binding_limit_retains_the_price_of_a_real_or_paid_unit_after_retry() {
+    let required = 2f64.powi(34);
+    let trace = 2f64.powi(-22);
+    for (penalty, price) in [(None, 1.5), (Some(2.), 1.5), (Some(1.), 1.)] {
+        let data = SolverData::new_simple(
+            Flow::from_iter([("trace", trace)]),
+            [
+                ("trace", (Flow::from_iter([("trace", 1.)]), 0.)),
+                ("line", (Flow::default(), 3.)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .with_solver(LpSolver::Highs);
+        let mut model = Model::new(data).unwrap();
+        let metric = model.metric(|key, _| if *key == "line" { 2. } else { 0. }, |_, _| 0.);
+        model.limit(&metric, true, required, penalty).unwrap();
+        let ((solution, duals), factors) = model
+            .with_balance_retry(|lp, skip| {
+                if std::ptr::eq(lp, &model.base) {
+                    return Err(Error::Other("force the same retry as a failed witness"));
+                }
+                lp.solve_highs_with_duals(skip)
+            })
+            .unwrap();
+        model.check_limits(&solution).unwrap();
+        assert_eq!(solution.cost, required * price);
+        assert_eq!(
+            metric.value(&solution),
+            if price == 1. { 0. } else { required }
+        );
+        let &(index, unit) = factors.last().unwrap();
+        assert_eq!(index, model.limits_start);
+        assert!(unit < 1.);
+        assert_eq!(duals[index] * unit, -price);
+    }
+}
+
+#[test]
+fn column_offsets_do_not_survive_rebuilding_a_model() {
+    let before = Model::new(routes()).unwrap();
+    let (ore, power) = axes(&before);
+    let mut reordered = routes();
+    reordered.flows.reverse();
+    let mut after = Model::new(reordered).unwrap();
+    assert!(after.limit(&power, false, 1., None).is_err());
+    assert!(
+        after
+            .frontier(&ore, &after.cost(), FrontierOptions::default(), |_, _| {})
+            .is_err()
+    );
+    let (_, power) = axes(&after);
+    after.limit(&power.clone(), false, 1., None).unwrap();
+    let solution = after.solve(None).unwrap();
+    close(power.value(&solution), 1.);
+    close(solution.cost, 13.);
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn soft_budget_cost_and_capacity_price_survive_unit_conversion() {
+    let data = SolverData::new_simple(
+        [("out", 1e9)].into_iter().collect(),
+        [("x", 0.), ("y", 5e-9), ("z", 1e4)]
+            .into_iter()
+            .map(|(id, c)| (id, ([("out", 1.)].into_iter().collect(), c)))
+            .collect(),
+    )
+    .with_solver(LpSolver::Highs);
+    for unit in [1e-12, 1e-9, 1., 1e-8] {
+        let mut m = Model::new(data.clone()).unwrap();
+        let axis = m.metric(|&id, _| if id == "y" { 0. } else { unit }, |_, _| 0.);
+        m.limit(&axis, false, 0., Some(1e-8 / unit)).unwrap();
+        let sol = m.solve(None).unwrap();
+        close(sol.cost, 5.);
+        close(axis.value(&sol) / unit, 0.);
+        let s = m.sensitivity().unwrap();
+        close(s.solution.cost, 5.);
+        close(s.dual_cost, 5.);
+        assert!(s.reduced.values().all(|rc| *rc >= -1e-13));
+        // Both x and the slack are zero. Any dual in this interval is valid.
+        assert!((-1e-8 - 1e-13..=-5e-9 + 1e-13).contains(&(s.limits[0] * unit)));
+    }
+    // Such a row would lose the x term during loading. Even a feasible
+    // primal and matching reported dual objective could then be suboptimal.
+    let mut m = Model::new(data).unwrap();
+    let axis = m.metric(
+        |&id, _| match id {
+            "x" => -1e-11,
+            "y" => -1.,
+            _ => 1e12,
+        },
+        |_, _| 0.,
+    );
+    assert!(m.limit(&axis, false, -0.005, None).is_err());
+    assert!(
+        m.frontier(&axis, &m.cost(), FrontierOptions::default(), |_, _| {})
+            .is_err()
+    );
+}
+
+#[test]
+fn a_hard_limit_cannot_be_satisfied_by_a_tiny_negative_amount_or_a_unit_change() {
+    for backend in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
+        for (target, factors, rhs, premium, expected) in [
+            (1., [1e9, 1e9 - 1., 1e9], 1e9 - 1., 1., 1.),
+            (0.01, [1., 0., 1e9], 0.001, 100., 0.9),
+        ] {
+            let data = SolverData::new_simple(
+                [("out", target)].into_iter().collect(),
+                [0., premium, 1e4]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, ([("out", 1.)].into_iter().collect(), c)))
+                    .collect(),
+            )
+            .with_solver(backend);
+            let mut m = Model::new(data).unwrap();
+            let axis = m.metric(|&i, _| factors[i], |_, _| 0.);
+            m.limit(&axis, false, rhs, None).unwrap();
+            for result in [m.solve(None), m.sensitivity().map(|s| s.solution)] {
+                match result {
+                    Ok(sol) => {
+                        close(sol.cost, expected);
+                        assert!(axis.value(&sol) <= rhs + 1e-5);
+                    }
+                    Err(Error::Str(_) | Error::Other(_))
+                        if !matches!(backend, LpSolver::Highs | LpSolver::Soplex) => {}
+                    other => panic!("{backend} failed a feasible cap: {:?}", other.err()),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn three_vertices_and_support_budget_across_backends() {
     for backend in LpSolver::ALL.into_iter().filter(|s| s.is_available()) {
@@ -308,4 +445,32 @@ fn third_objective_removes_costly_duplicates_without_exceeding_query_budget() {
         m.activities(&f.points[0].solution)
             .any(|(r, n)| *r == "duplicate" && n.abs() < 1e-7)
     );
+}
+
+#[cfg(feature = "microlp")]
+#[test]
+fn a_native_dual_limit_prices_both_the_alternative_and_the_excess_column() {
+    // One extra unit of cheap production avoids 3 cost units, unless
+    // buying the excess is cheaper. The user quotes the cap in MW.
+    let data = SolverData::new_simple(
+        Flow::from_iter([("out", 100.)]),
+        [("cheap", 1.), ("alternative", 4.)]
+            .into_iter()
+            .map(|(id, cost)| (id, (Flow::from_iter([("out", 1.)]), cost)))
+            .collect(),
+    )
+    .with_solver(LpSolver::Microlp);
+    let mw = 1e-6;
+    for (penalty, avoided_cost) in [(None, 3.), (Some(5.), 3.), (Some(2.), 2.)] {
+        let mut m = Model::new(data.clone()).unwrap();
+        let power = m.metric(|&id, _| if id == "cheap" { mw } else { 0. }, |_, _| 0.);
+        m.limit(&power, false, 60. * mw, penalty.map(|p| p / mw))
+            .unwrap();
+        assert_ne!(power.scale, 1.);
+        let rows = m.explicit_dual(true).unwrap();
+        close(-rows[m.limits_start] * power.scale * mw, avoided_cost);
+        let dual: f64 = m.base.rows.iter().zip(rows).map(|(r, p)| r.rhs * p).sum();
+        close(dual, 100. + 40. * avoided_cost);
+        close(m.solve(None).unwrap().cost, dual);
+    }
 }

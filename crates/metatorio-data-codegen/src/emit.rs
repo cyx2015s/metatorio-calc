@@ -601,7 +601,11 @@ fn emit_struct(
     let alternative = match struct_name {
         "MinableProperties" => Some(("results", "result", "count")),
         "IconComponent" => Some(("icons", "icon", "icon_size")),
-        "ItemComponent" => Some(("dark_background_icons", "dark_background_icon", "dark_background_icon_size")),
+        "ItemComponent" => Some((
+            "dark_background_icons",
+            "dark_background_icon",
+            "dark_background_icon_size",
+        )),
         "SpaceLocationComponent" => Some(("starmap_icons", "starmap_icon", "starmap_icon_size")),
         _ => None,
     };
@@ -619,7 +623,8 @@ fn emit_struct(
         }
         // 文档注释（描述第一行 + schema 默认说明；清洗 Factorio wiki 链接与尖括号避免 rustdoc 警告）
         let mut doc = String::new();
-        let desc_first = sanitize_schema_doc(prop.base.description.lines().next().unwrap_or("").trim());
+        let desc_first =
+            sanitize_schema_doc(prop.base.description.lines().next().unwrap_or("").trim());
         if !desc_first.is_empty() {
             doc.push_str(&format!("    /// {desc_first}\n"));
         }
@@ -697,7 +702,9 @@ fn emit_struct(
                 let optional = prop.optional && prop.default.is_some();
                 let field_ty = ty_str(&mapped, optional);
                 if !optional && matches!(**inner, Mapped::LenientInt(_)) {
-                    doc.push_str("    #[serde(deserialize_with = \"crate::lenient::de_int_map\")]\n");
+                    doc.push_str(
+                        "    #[serde(deserialize_with = \"crate::lenient::de_int_map\")]\n",
+                    );
                 }
                 fields.push_str(&format!("{doc}    pub {field_name}: {field_ty},\n"));
                 stats.fields += 1;
@@ -748,7 +755,9 @@ fn emit_struct(
                     let decoder = match ty.as_str() {
                         "String" | "f64" | "f32" | "bool" if prop.optional => Some("de_scalar"),
                         "crate::types::Effect" if prop.optional => Some("de_opt_struct_lenient"),
-                        _ if prop.optional && generated_structs.contains(&ty) => Some("de_opt_struct_lenient"),
+                        _ if prop.optional && generated_structs.contains(&ty) => {
+                            Some("de_opt_struct_lenient")
+                        }
                         _ => None,
                     };
                     let field_ty = if prop.optional {
@@ -763,7 +772,9 @@ fn emit_struct(
                         ));
                     }
                     if let Some(decoder) = decoder {
-                        doc.push_str(&format!("    #[serde(deserialize_with = \"crate::lenient::{decoder}\")]\n"));
+                        doc.push_str(&format!(
+                            "    #[serde(deserialize_with = \"crate::lenient::{decoder}\")]\n"
+                        ));
                         if decoder != "de_scalar" {
                             stats.lenient_struct_fields += 1;
                         }

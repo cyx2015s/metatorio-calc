@@ -10,12 +10,15 @@
 //! - **异步求解作业池（[`solve_jobs`]）**：负责防抖、排队与执行大规模复杂拓扑的非阻塞后台求解，
 //!   并通过事件流（[`events`]）向前端推送实时进度。
 
+pub use metatorio_activity_io as activities;
 pub mod app;
 mod auto_plan_progress;
+pub mod extensions;
 pub mod host;
 pub mod mcp;
 pub mod network_png;
 pub mod options;
+pub mod profiles;
 pub mod prototype_calculation;
 mod rich_text;
 pub mod solve_jobs;

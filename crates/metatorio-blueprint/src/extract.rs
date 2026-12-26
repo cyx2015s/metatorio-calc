@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use metatorio_core::{Context, DualVar, GameState, IdWithQuality, Mechanic, NORMAL_QUALITY};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::analysis::{EquipmentDelta, SolvedLoads};
 pub use metatorio_runtime::beacon_strategy::entity_footprint as entity_tile_footprint;
 use metatorio_runtime::beacon_strategy::{
     BeaconRow, ResolvedBeaconGeometry, effective_beacon_module_slots,
@@ -148,6 +149,14 @@ pub struct TransferInventory {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FactoryPlan {
     pub name: String,
+    /// Rule projection used to derive the rates. Absent on original dumps
+    /// and legacy plans. This does not identify a game save or a solve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<metatorio_data::profile::ProfileId>,
+    /// Obligations from the game state and solved document that cannot be
+    /// recovered from geometry alone. Keep them through export and rechecks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_production: Vec<String>,
     /// Optimized branch ordering (arbitrary order allowed; supports coupled cycles!).
     pub branches: Vec<BranchSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -266,6 +275,26 @@ pub(crate) fn scaled_branch(b: &BranchSpec, share: f64, machine_count: usize) ->
     part
 }
 
+/// Check the document before choosing a layout engine. A sparse solution
+/// omits idle rows, and a failed packing strategy can trigger a fallback.
+pub(crate) fn check_profile_recipes(
+    factory: &FactoryDocument,
+    store: &PrototypeStore,
+    ports: &FluidPortRegistry,
+) -> Result<(), ExtractError> {
+    ports
+        .check_profile(Some(store))
+        .map_err(ExtractError::Mechanic)?;
+    if !store.has_recipe_replacements() {
+        return Ok(());
+    }
+    for entry in factory.mechanics.iter().filter(|entry| entry.enabled) {
+        metatorio_runtime::validate::check_profile_row(store, None, &entry.mechanic)
+            .map_err(|error| ExtractError::Mechanic(format!("机制 #{}：{error}", entry.id.0)))?;
+    }
+    Ok(())
+}
+
 /// Return the solved production rows before physical partitioning. This
 /// is also useful when the router cannot make a complete blueprint.
 pub fn production_plan(
@@ -276,7 +305,14 @@ pub fn production_plan(
     game: &GameState,
     options: &crate::LayoutOptions,
 ) -> Result<FactoryPlan, ExtractError> {
-    unsplit_plan(factory, status, store, proto_meta, game, options).map(|data| data.plan)
+    check_profile_recipes(factory, store, proto_meta)?;
+    let mut plan = unsplit_plan(factory, status, store, proto_meta, game, options)?.plan;
+    plan.record_heating(game, store, None);
+    let loads = SolvedLoads::new(factory, status, Context::new(store, game));
+    if let Err(reason) = plan.check_loads(&loads, &[]) {
+        plan.unverified_production.push(reason);
+    }
+    Ok(plan)
 }
 
 pub(crate) struct Extracted {
@@ -315,7 +351,7 @@ pub(crate) fn unsplit_plan(
     let PhysicalRows {
         rows: active,
         inferred_fuels,
-    } = physical_rows(factory, mechanics, balances, &ctx)?;
+    } = physical_rows(factory, mechanics, balances, &ctx, proto_meta)?;
 
     let mut temperatures = temperatures::Temperatures::default();
     let mut raw_branches: Vec<BranchSpec> = Vec::new();
@@ -722,6 +758,8 @@ pub(crate) fn unsplit_plan(
 
     let plan = FactoryPlan {
         name: factory.name.clone(),
+        profile_id: store.profile_id(),
+        unverified_production: vec![],
         branches,
         transfer_inventories: BTreeMap::new(),
         fluid_temperatures,
@@ -765,6 +803,75 @@ pub(crate) fn unsplit_plan(
 }
 
 impl FactoryPlan {
+    pub(crate) fn check_loads(
+        &self,
+        loads: &SolvedLoads<'_>,
+        changes: &[EquipmentDelta],
+    ) -> Result<(), String> {
+        let mut rates = None;
+        loads.check(changes, |flow| {
+            let rates = rates.get_or_insert_with(|| {
+                let mut inputs = BTreeMap::new();
+                for (kind, ports) in [
+                    ("item", &self.external_items),
+                    ("fluid", &self.external_fluids),
+                ] {
+                    for (name, rate) in ports {
+                        inputs.insert((kind, name.as_str()), (*rate, 0.));
+                    }
+                }
+                // Off-site outputs enter through the same physical ports,
+                // but are already counted in the LP's activity columns.
+                for (key, rate) in self
+                    .converted_terrain_mechanics
+                    .iter()
+                    .flat_map(|m| &m.converted_outputs)
+                {
+                    if let Some(parts) = key.split_once(':') {
+                        inputs.entry(parts).or_default().1 += rate;
+                    }
+                }
+                inputs
+            });
+            let pair = match flow {
+                DualVar::Item(id) => rates.get(&("item", item_key(id).as_str())).copied(),
+                DualVar::Fluid { name, .. } => rates.get(&("fluid", name.as_str())).copied(),
+                _ => return None,
+            };
+            Some(pair.map_or(0., |(inlet, produced)| inlet - produced))
+        })
+    }
+
+    /// Only the selected blueprint knows the actual logistics and beacon
+    /// inventory. An unplaced plan can already identify heated receivers.
+    pub(crate) fn record_heating(
+        &mut self,
+        game: &GameState,
+        store: &PrototypeStore,
+        blueprint: Option<&crate::Blueprint>,
+    ) {
+        if !game.entities_require_heating {
+            return;
+        }
+        let heated = |name: &str| {
+            store
+                .entity(name)
+                .and_then(|p| p.component::<metatorio_data::EntityComponent>())
+                .is_some_and(|e| e.heating_energy().amount > 0.)
+        };
+        let needed = if let Some(bp) = blueprint {
+            bp.entities.iter().any(|e| heated(&e.name))
+        } else {
+            self.branches.iter().any(|b| {
+                heated(&b.machine) || b.beacon.as_ref().is_some_and(|bc| heated(&bc.beacon))
+            })
+        };
+        if needed {
+            self.unverified_production
+                .push("当前表面的设备需要防冻供暖，蓝图未布置或验证供暖热网。".into());
+        }
+    }
+
     /// Strongly connected groups of physical item flows. Unlike cold-start
     /// loops, a return belt is still necessary if another producer can prime
     /// the cycle. Pipe networks have no inherent direction. Indices refer to
@@ -1014,6 +1121,7 @@ pub(crate) fn physical_rows<'a>(
     mechanics: &'a [metatorio_runtime::solve::MechanicSolution],
     balances: &[metatorio_runtime::solve::FlowBalance],
     ctx: &Context<'_>,
+    ports: &FluidPortRegistry,
 ) -> Result<PhysicalRows<'a>, ExtractError> {
     let entry_by_id: BTreeMap<_, _> = factory
         .mechanics
@@ -1040,6 +1148,9 @@ pub(crate) fn physical_rows<'a>(
         })?;
         if let Mechanic::Recipe(rm) = mechanic {
             fuel::check_recipe(rm, ctx)?;
+            ports
+                .check_energy(rm, ctx.prototype)
+                .map_err(ExtractError::Fuel)?;
         }
         let flows = match mechanic {
             Mechanic::Recipe(rm) => metatorio_core::expand::recipe_port_flows(rm, ctx)
@@ -1073,6 +1184,7 @@ pub(crate) fn physical_rows<'a>(
             flows,
         });
     }
+    fuel::restore_fluid_inputs(&mut active, ports, ctx)?;
     let inferred_fuels = fuel::assign(&mut active, factory, balances, ctx)?;
     Ok(PhysicalRows {
         rows: active,

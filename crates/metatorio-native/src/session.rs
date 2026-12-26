@@ -1,0 +1,425 @@
+//! In-process shell adapter. Reuse the same application state, workers,
+//! command execution, history and file queue as the WebView and MCP hosts.
+use crate::{
+    editor::{Editor, Intent, preview::Preview},
+    process::ProcessPanel,
+    project::{Scope, View},
+    solution::ResultView,
+};
+use egui::Context;
+use metatorio_runtime::{
+    AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, Runtime,
+};
+use metatorio_shell::{
+    Host,
+    app::{self, AppState},
+    host::Solution,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submission {
+    Command,
+    Row,
+    Panel,
+}
+
+enum Event {
+    Result(ResultView),
+    Preview(Preview),
+    Errors(Vec<Diagnostic>),
+    Finished {
+        source: Submission,
+        status: Result<(u64, bool, Option<HistoryFocus>), Diagnostic>,
+    },
+    Opened(Result<app::ProjectFileOpen, String>),
+    Reviewed {
+        serial: u64,
+        review: Result<MachineReview, String>,
+    },
+}
+
+struct NativeHost {
+    state: AppState,
+    temp: tempfile::TempDir,
+    tx: mpsc::Sender<Event>,
+    ctx: Context,
+}
+
+impl NativeHost {
+    fn notify(&self, event: Event) {
+        if self.tx.send(event).is_ok() {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+impl Host for NativeHost {
+    fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    fn app_data_dir(&self) -> PathBuf {
+        self.temp.path().to_owned()
+    }
+
+    fn publish_solution(&self, solution: Solution<'_>) {
+        self.notify(Event::Result(ResultView::new(solution)));
+    }
+
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        match event {
+            "command-error" => {
+                let errors = serde_json::from_value(payload).unwrap_or_else(|e| {
+                    vec![Diagnostic::new(
+                        "command-error",
+                        format!("无法读取命令诊断 · {e}"),
+                    )]
+                });
+                self.notify(Event::Errors(errors));
+            }
+            "contexts-changed" | "document-changed" => self.ctx.request_repaint(),
+            _ => {}
+        }
+    }
+}
+
+mod exchange;
+
+pub enum Dialog {
+    OpenCopy,
+    ExchangePorts,
+    SaveAs { base: EditGuard },
+}
+
+pub struct Session {
+    host: Arc<NativeHost>,
+    rx: mpsc::Receiver<Event>,
+    workers: tokio::runtime::Handle,
+    pub editor: Editor,
+    processes: Option<ProcessPanel>,
+    exchange: exchange::Panel,
+    pub show_processes: bool,
+    view: View,
+    preview_running: bool,
+    review_serial: u64,
+    waiting: Vec<Event>,
+}
+
+impl Session {
+    pub fn new(
+        runtime: Runtime,
+        ctx: &Context,
+        workers: tokio::runtime::Handle,
+    ) -> Result<Self, String> {
+        Self::build(runtime, ctx, workers, AppState::from_runtime)
+    }
+
+    /// Embed a private game/editor configuration without setting global
+    /// environment variables or registering the adapters a second time.
+    pub fn with_extensions(
+        runtime: Runtime,
+        ctx: &Context,
+        workers: tokio::runtime::Handle,
+        extensions: metatorio_shell::extensions::Extensions,
+    ) -> Result<Self, String> {
+        Self::build(runtime, ctx, workers, move |r| {
+            AppState::from_runtime_with_extensions(r, extensions)
+        })
+    }
+
+    fn build(
+        runtime: Runtime,
+        ctx: &Context,
+        workers: tokio::runtime::Handle,
+        state: impl FnOnce(Runtime) -> AppState,
+    ) -> Result<Self, String> {
+        let view = View::capture(&runtime);
+        let mut editor = Editor::default();
+        for project in &runtime.state.document.projects {
+            for notice in runtime.state.import_notices(project.id) {
+                editor.report(notice.clone());
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let host = Arc::new(NativeHost {
+            state: state(runtime),
+            temp: tempfile::tempdir().map_err(|e| e.to_string())?,
+            tx,
+            ctx: ctx.clone(),
+        });
+        Ok(Self {
+            host,
+            rx,
+            workers,
+            editor,
+            processes: None,
+            exchange: exchange::Panel::default(),
+            show_processes: false,
+            view,
+            preview_running: false,
+            review_serial: 0,
+            waiting: vec![],
+        })
+    }
+
+    pub fn host(&self) -> Arc<dyn Host> {
+        self.host.clone()
+    }
+    pub fn pending(&self) -> usize {
+        self.editor.running
+            + usize::from(self.processes.as_ref().is_some_and(ProcessPanel::writing))
+    }
+    pub fn revision(&self) -> u64 {
+        self.view.version.revision
+    }
+    pub fn preview_ready(&self) -> bool {
+        self.editor
+            .preview_request(&self.view)
+            .is_some_and(|key| self.editor.preview.as_ref().is_some_and(|v| v.key == key))
+    }
+    pub fn unsaved(&self) -> bool {
+        !self.view.dirty_projects.is_empty()
+            || self.editor.has_draft()
+            || self.processes.as_ref().is_some_and(ProcessPanel::unsaved)
+    }
+
+    pub fn send(&mut self, message: AppMessage) {
+        let base = message
+            .project()
+            .and_then(|id| self.view.guard(id))
+            .cloned();
+        self.submit(message, base, Submission::Command);
+    }
+
+    fn review(&mut self, scope: Scope) {
+        // A user can close and reopen the preview at the same revision.
+        self.review_serial = self.review_serial.wrapping_add(1);
+        let serial = self.review_serial;
+        self.editor.running += 1;
+        let native = self.host.clone();
+        self.workers.spawn(async move {
+            let review = app::machine_review(&native.state, scope.project, scope.target).await;
+            native.notify(Event::Reviewed { serial, review });
+        });
+    }
+
+    fn submit(&mut self, message: AppMessage, base: Option<EditGuard>, source: Submission) {
+        let native = self.host.clone();
+        let version = self.view.version;
+        self.editor.running += 1;
+        self.editor.submitting |= source != Submission::Command;
+        self.workers.spawn(async move {
+            let host: Arc<dyn Host> = native.clone();
+            let status = match base {
+                Some(base) => app::dispatch_edit(&host, Some(base), message).await,
+                None => app::dispatch_at(&host, Some(version), message).await,
+            }
+            .map(|receipt| (receipt.revision, receipt.changed, receipt.history.focus));
+            native.notify(Event::Finished { source, status });
+        });
+    }
+
+    pub fn complete_dialog(&mut self, dialog: Dialog, path: PathBuf) {
+        match app::project_path_text(&path) {
+            Err(error) => self.editor.report(error.to_string().into()),
+            Ok(path) => match dialog {
+                Dialog::ExchangePorts => {
+                    self.exchange
+                        .read(&self.workers, PathBuf::from(path), &self.host.ctx)
+                }
+                Dialog::OpenCopy => self.open_copy(path.to_owned()),
+                Dialog::SaveAs { base } => self.submit(
+                    AppMessage::Application(ApplicationAction::SaveProjectAs {
+                        project: base.project,
+                        path: path.to_owned(),
+                    }),
+                    Some(base),
+                    Submission::Command,
+                ),
+            },
+        }
+    }
+
+    pub fn open_copy(&mut self, path: String) {
+        let native = self.host.clone();
+        self.editor.running += 1;
+        self.workers.spawn(async move {
+            let host: Arc<dyn Host> = native.clone();
+            let opened = app::import_project_copy(&host, path).await;
+            native.notify(Event::Opened(opened));
+        });
+    }
+
+    fn drain(&mut self) {
+        let state = &self.view;
+        for event in self.waiting.drain(..) {
+            match event {
+                Event::Result(r) => self.editor.present(r, state),
+                Event::Reviewed { serial, review } => {
+                    self.editor.running -= 1;
+                    if serial == self.review_serial {
+                        self.editor.reviewed(review);
+                    }
+                }
+                Event::Preview(preview) => {
+                    self.preview_running = false;
+                    if self.editor.preview_request(state) == Some(preview.key) {
+                        self.editor.preview = Some(preview);
+                    }
+                }
+                Event::Errors(errors) => {
+                    for e in errors {
+                        self.editor.report(e);
+                    }
+                }
+                Event::Finished { source, status } => {
+                    self.editor.running -= 1;
+                    if source != Submission::Command {
+                        self.editor.submitting = false;
+                        if source == Submission::Panel {
+                            self.editor.adjusted(
+                                state,
+                                status.as_ref().map(|&(rev, changed, _)| (rev, changed)),
+                            );
+                        } else if status.is_ok() {
+                            self.editor.accepted();
+                        }
+                    }
+                    match status {
+                        Err(e) => self.editor.report(e),
+                        Ok((revision, _, Some(focus))) if revision == state.version.revision => {
+                            self.editor.follow(focus, state)
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Opened(result) => {
+                    self.editor.running -= 1;
+                    match result {
+                        Ok(opened) => {
+                            for notice in opened.notices {
+                                self.editor.report(notice);
+                            }
+                            let imported = opened
+                                .projects
+                                .iter()
+                                .filter_map(|id| state.project(*id))
+                                .find_map(Scope::first);
+                            match imported {
+                                Some(scope) if !self.editor.has_draft() => {
+                                    self.editor.select(scope)
+                                }
+                                Some(_) => self.editor.report(
+                                    "已导入副本。请先处理当前草稿，再切换项目。"
+                                        .to_owned()
+                                        .into(),
+                                ),
+                                None => self.editor.report(
+                                    "导入的项目没有可编辑的工厂，当前选择未变。"
+                                        .to_owned()
+                                        .into(),
+                                ),
+                            }
+                        }
+                        Err(e) => self.editor.report(e.into()),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn frame(&mut self, ctx: &Context) -> Option<Dialog> {
+        // A user can return to the production project during an independent
+        // activity file write. Drain its receipt so closing can finish.
+        if !self.show_processes
+            && let Some(panel) = &mut self.processes
+            && panel.writing()
+        {
+            panel.poll(ctx);
+            if panel.writing() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        let host = self.host.clone();
+        self.waiting.extend(self.rx.try_iter());
+        let available = host.state.try_read(|runtime| {
+            let version = runtime.input_version();
+            if self.view.version != version {
+                self.view = View::capture(runtime);
+            } else if self.view.dirty_projects != runtime.state.dirty_projects {
+                self.view
+                    .dirty_projects
+                    .clone_from(&runtime.state.dirty_projects);
+            }
+        });
+        match available {
+            Ok(Some(())) => self.drain(),
+            Ok(None) => ctx.request_repaint_after(Duration::from_millis(8)),
+            Err(e) => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label(e);
+                });
+                return None;
+            }
+        }
+        if self.show_processes {
+            let panel = self.processes.get_or_insert_with(|| {
+                ProcessPanel::from_providers(host.state.activity_providers().cloned())
+            });
+            let scope = self.editor.current();
+            egui::TopBottomPanel::top("back").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("返回生产工程").clicked() {
+                        self.show_processes = false;
+                        self.exchange.close();
+                    }
+                    if panel.exchange_source().is_some() {
+                        ui.toggle_value(&mut self.exchange.open, "工厂联合试算");
+                    }
+                    ui.weak("试算台使用独立的文件与历史。");
+                });
+            });
+            egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
+            if self
+                .exchange
+                .show(ctx, &self.view, scope, panel, host, &self.workers)
+            {
+                return Some(Dialog::ExchangePorts);
+            }
+            return None;
+        }
+        let intent = self.editor.show(ctx, &self.view);
+        // At most one expansion in flight. Coalesce rapid selections to
+        // the latest row rather than queueing a BFS for every click.
+        if !self.preview_running
+            && !self.preview_ready()
+            && let Some(request) = self.editor.preview_request(&self.view)
+        {
+            self.preview_running = true;
+            let service = self.host();
+            self.workers.spawn(async move {
+                host.notify(Event::Preview(request.read(&service).await));
+            });
+        }
+        match intent? {
+            Intent::Send(message) => self.send(message),
+            Intent::Apply { message, base } => self.submit(message, Some(base), Submission::Row),
+            Intent::Adjust { message, base } => self.submit(message, Some(base), Submission::Panel),
+            Intent::Review(scope) => self.review(scope),
+            Intent::OpenCopy => return Some(Dialog::OpenCopy),
+            Intent::SaveAs(project) => {
+                return Some(Dialog::SaveAs {
+                    base: self.view.guard(project)?.clone(),
+                });
+            }
+            Intent::ShowProcesses => self.show_processes = true,
+        }
+        ctx.request_repaint();
+        None
+    }
+}

@@ -1,0 +1,431 @@
+//! A force decision removes production routes. Historical rows and budgets
+//! retain their original meaning until the user explicitly edits them.
+use metatorio_core::{
+    AccessibilityOptions, Accessible, Context, DualVar, GameState, IdWithQuality, LocatedMechanic,
+    Location, Mechanic, compute_accessibility, expand::expand,
+};
+use metatorio_data::{
+    profile::{context_id, materialize},
+    store::PrototypeStore,
+};
+use metatorio_runtime::{
+    analysis::{
+        AnalysisQuery,
+        AnalysisScope::{self, Factory, Universe},
+        Budget, Indicator, LinearIndicator, LinearTerm, Measure,
+    },
+    *,
+};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+const F_ROW: MechanicId = MechanicId(4);
+const U_ROW: MechanicId = MechanicId(5);
+
+fn store() -> PrototypeStore {
+    let raw = serde_json::to_vec(&json!({
+        "item":{"resin":{}},
+        "recipe":{
+            "basic":{"energy_required":1,"enabled":true,
+                "results":[{"type":"item","name":"resin","amount":10}]},
+            "advanced":{"energy_required":2,"enabled":false,
+                "results":[{"type":"item","name":"resin","amount":2}]}
+        },
+        "technology":{"research":{"enabled":true,"effects":[{"type":"unlock-recipe","recipe":"basic"}]}},
+        "assembling-machine":{
+            "oil-refinery":{"crafting_categories":["crafting"],"crafting_speed":1,
+                "energy_usage":"100kW","energy_source":{"type":"electric","drain":"0W"},
+                "effect_receiver":{"base_effect":{"speed":0.1,"consumption":0.2}}},
+            "fixed":{"crafting_categories":["crafting"],"crafting_speed":99,
+                "fixed_recipe":"basic","energy_source":{"type":"void"}}
+        }
+    })).unwrap();
+    let rules = json!({
+        "version":1, "base_context":context_id(&raw), "save":"fixture", "force":"player", "revision":"1",
+        "selections":[{"source":"demo","choice":"advanced",
+            "recipe_replacements":[{"from":"basic","to":"advanced"}],
+            "machine_base_effects":[{"machine":"oil-refinery","speed":0.25,"consumption":0.30}]
+        }]
+    });
+    let effective = materialize(&raw, &rules.to_string()).unwrap();
+    PrototypeStore::load(&serde_json::from_slice(&effective).unwrap()).unwrap()
+}
+
+fn runtime(recipe: &str, machine: &str, enabled: bool, preserve: bool) -> Runtime {
+    let row = json!({"type":"recipe","recipe":IdWithQuality::from(recipe),"machine":IdWithQuality::from(machine)});
+    let target = DualVar::Item(IdWithQuality::from("resin"));
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P, "context_id":"effective",
+        "settings":{"all_accessible":true, "solver":LpSolver::default(),
+            "milestones":[{"node":Accessible::Recipe("basic".into()),"unlocked":true}],
+            "recipe_productivity":[{"recipe":"basic","productivity":2.0}]},
+        "planning":{"preserve_existing_mechanics":preserve, "machine_preferences":[IdWithQuality::from("fixed")]},
+        "factories":[{"id":F,"strict_source":true,
+            "external_inputs":[{"id":8,"flow":DualVar::Electricity,"penalty":0.0}],
+            "targets":[{"id":6,"flow":target,"amount":5}],
+            "mechanics":[{"id":F_ROW,"enabled":enabled,"mechanic":row}]}],
+        "universes":[{"id":U,"strict_source":true,
+            "external_inputs":[{"id":9,"flow":{"location":Location::Space,"flow":DualVar::Electricity},"penalty":0.0}],
+            "targets":[{"id":7,"flow":{"location":Location::Space,"flow":target},"amount":5}],
+            "mechanics":[{"id":U_ROW,"enabled":enabled,"mechanic":{"type":"local","location":Location::Space,"mechanic":row}}]}]
+    }]})).unwrap());
+    rt.install_context("effective".into(), store());
+    rt
+}
+
+fn factory(action: FactoryAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: F,
+        action,
+    }
+}
+fn universe(action: UniverseAction) -> AppMessage {
+    AppMessage::Universe {
+        project: P,
+        universe: U,
+        action,
+    }
+}
+fn edit(scope: AnalysisScope, edit: RecipeMechanicAction) -> AppMessage {
+    let action = MechanicAction::Recipe(edit);
+    match scope {
+        Factory(_) => factory(FactoryAction::Mechanic {
+            mechanic: F_ROW,
+            action,
+        }),
+        Universe(_) => universe(UniverseAction::Mechanic {
+            mechanic: U_ROW,
+            action,
+        }),
+    }
+}
+fn enable(scope: AnalysisScope) -> AppMessage {
+    match scope {
+        Factory(_) => factory(FactoryAction::MechanicList(
+            MechanicListAction::SetEnabled {
+                mechanic: F_ROW,
+                enabled: true,
+            },
+        )),
+        Universe(_) => universe(UniverseAction::SetMechanicEnabled {
+            mechanic: U_ROW,
+            enabled: true,
+        }),
+    }
+}
+fn rejected<T>(outcome: Result<T, RuntimeError>) {
+    let error = outcome
+        .err()
+        .expect("retired recipe unexpectedly accepted")
+        .to_string();
+    explanation(&error);
+}
+fn explanation(error: &str) {
+    assert!(
+        error.contains("basic") && error.contains("advanced") && error.contains("替换"),
+        "{error}"
+    );
+}
+
+#[test]
+fn force_flags_fixed_machines_and_technology_cannot_revive_a_retired_recipe() {
+    let store = store();
+    let old = Accessible::Recipe("basic".into());
+    for all_accessible in [false, true] {
+        let options = AccessibilityOptions {
+            all_accessible,
+            forced_accessible: [
+                old.clone(),
+                Accessible::Entity("fixed".into()),
+                Accessible::Tech("research".into()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let access = compute_accessibility(&store, &options);
+        assert!(!access.is_accessible(&old));
+        assert!(!auto_plan::recipe_unlocked(&store, &access, "basic"));
+        assert!(auto_plan::recipe_unlocked(&store, &access, "advanced"));
+        assert!(auto_plan::recipe_unlocked(&store, &access, "unknown-mod"));
+    }
+}
+
+#[test]
+fn enabled_conflicts_fail_before_planning_and_are_repairable_in_sync() {
+    for (recipe, machine) in [("basic", "oil-refinery"), ("advanced", "fixed")] {
+        let mut rt = runtime(recipe, machine, true, true);
+        let before = rt.state.clone();
+        rejected(rt.solve_factory(P, F));
+        rejected(rt.solve_universe(P, U));
+        rejected(rt.auto_plan(P, F));
+        rejected(rt.auto_plan_universe(P, U));
+        rejected(solve::factory_candidates(
+            &rt.solve_snapshot_inputs(P, F).unwrap(),
+        ));
+        rejected(rt.dispatch(factory(FactoryAction::MechanicList(
+            MechanicListAction::Clone { mechanic: F_ROW },
+        ))));
+        rejected(rt.dispatch(universe(UniverseAction::CloneMechanic { mechanic: U_ROW })));
+        assert_eq!(rt.state, before);
+        for (scope, id) in [(Factory(F), F_ROW), (Universe(U), U_ROW)] {
+            let review = rt
+                .machine_review_snapshot(P, scope)
+                .unwrap()
+                .inspect()
+                .unwrap();
+            assert_eq!(review.issues.len(), 1);
+            assert_eq!(review.issues[0].mechanic, id);
+            explanation(&review.issues[0].diagnostic.message);
+            rt.dispatch_checked(
+                &review.guard,
+                AppMessage::DisableIncompatible {
+                    project: P,
+                    target: scope,
+                    mechanics: vec![id],
+                },
+            )
+            .unwrap();
+            assert!(
+                rt.machine_review_snapshot(P, scope)
+                    .unwrap()
+                    .inspect()
+                    .unwrap()
+                    .issues
+                    .is_empty()
+            );
+            let disabled = rt.state.clone();
+            rejected(rt.dispatch(enable(scope)));
+            assert_eq!(rt.state, disabled);
+            rt.dispatch(edit(
+                scope,
+                if recipe == "basic" {
+                    RecipeMechanicAction::SetRecipe {
+                        recipe: "advanced".into(),
+                    }
+                } else {
+                    RecipeMechanicAction::SetMachine {
+                        machine: "oil-refinery".into(),
+                    }
+                },
+            ))
+            .unwrap();
+            rt.dispatch(enable(scope)).unwrap();
+            assert!(
+                rt.machine_review_snapshot(P, scope)
+                    .unwrap()
+                    .inspect()
+                    .unwrap()
+                    .issues
+                    .is_empty()
+            );
+            rt.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            rt.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            assert_eq!(rt.state.document, disabled.document);
+            rt.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            assert_eq!(rt.state.document, before.document);
+        }
+    }
+}
+
+#[test]
+fn new_choices_are_rejected_but_historical_settings_can_be_removed() {
+    let mut rt = runtime("advanced", "oil-refinery", false, false);
+    let before = rt.state.clone();
+    for scope in [Factory(F), Universe(U)] {
+        rejected(rt.dispatch(edit(
+            scope,
+            RecipeMechanicAction::SetRecipe {
+                recipe: "basic".into(),
+            },
+        )));
+        rejected(rt.dispatch(edit(
+            scope,
+            RecipeMechanicAction::SetMachine {
+                machine: "fixed".into(),
+            },
+        )));
+    }
+    let obsolete = runtime("basic", "oil-refinery", true, false);
+    let old = obsolete.state.factory(P, F).unwrap().mechanics[0]
+        .mechanic
+        .clone();
+    let located = obsolete.state.universe(P, U).unwrap().mechanics[0]
+        .mechanic
+        .clone();
+    rejected(rt.dispatch(universe(UniverseAction::SetLocalMechanic {
+        mechanic: U_ROW,
+        mechanic_json: serde_json::to_string(&old).unwrap(),
+    })));
+    rejected(rt.publish_plan(&rt.solve_snapshot_inputs(P, F).unwrap(), vec![old]));
+    rejected(rt.publish_universe_plan(&rt.universe_snapshot_inputs(P, U).unwrap(), vec![located]));
+    let project = |action| AppMessage::Project { project: P, action };
+    let node = Accessible::Recipe("basic".into());
+    rejected(rt.dispatch(project(ProjectAction::AddMilestone {
+        node: node.clone(),
+        unlocked: true,
+    })));
+    rejected(rt.dispatch(project(ProjectAction::SetMilestoneUnlocked {
+        node: node.clone(),
+        unlocked: true,
+    })));
+    rejected(rt.dispatch(project(ProjectAction::SetRecipeProductivity {
+        productivity: RecipeProductivity {
+            recipe: "basic".into(),
+            productivity: 0.5,
+        },
+    })));
+    assert_eq!(rt.state, before);
+    rt.dispatch(project(ProjectAction::RemoveMilestone { node }))
+        .unwrap();
+    rt.dispatch(project(ProjectAction::RemoveRecipeProductivity {
+        recipe: "basic".into(),
+    }))
+    .unwrap();
+    let settings = &rt.state.document.projects[0].settings;
+    assert!(settings.recipe_productivity.is_empty() && settings.milestones.is_empty());
+}
+
+fn cap(location: Option<Location>) -> Budget {
+    Budget {
+        metric: Indicator::Linear(Box::new(LinearIndicator {
+            version: 1,
+            id: "demo:basic".into(),
+            label: "旧配方限额".into(),
+            unit: "台".into(),
+            assumptions: vec![],
+            terms: vec![LinearTerm {
+                location,
+                measure: Measure::Recipe("basic".into()),
+                factor: 1.0,
+            }],
+        })),
+        min: None,
+        max: Some(2.0),
+        penalty: None,
+    }
+}
+
+#[test]
+fn a_hard_cap_cannot_disappear_or_migrate_to_the_replacement() {
+    let mut rt = runtime("advanced", "oil-refinery", true, false);
+    let ordinary = vec![cap(None)];
+    let located = vec![cap(Some(Location::Space))];
+    rejected(rt.dispatch(factory(FactoryAction::SetBudgets {
+        budgets: ordinary.clone(),
+        expected: None,
+        plan: None,
+    })));
+    rejected(rt.dispatch(universe(UniverseAction::SetBudgets {
+        budgets: located.clone(),
+        expected: None,
+        plan: None,
+    })));
+    // Imported project bypasses editor validation, but execution must still fail.
+    let mut doc = rt.state.document.clone();
+    doc.projects[0].factories[0].budgets = ordinary;
+    doc.projects[0].universes[0].budgets = located;
+    rt.state =
+        RuntimeState::new(serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap());
+    for err in [
+        rt.solve_factory(P, F).unwrap_err(),
+        rt.solve_universe(P, U).unwrap_err(),
+    ] {
+        explanation(&err.to_string());
+        assert!(err.to_string().contains("demo:basic"));
+    }
+    rejected(rt.auto_plan(P, F));
+    rejected(rt.auto_plan_universe(P, U));
+    for scope in [Factory(F), Universe(U)] {
+        let snapshot = rt.analysis_snapshot(P, scope).unwrap();
+        rejected(snapshot.analyze(true, &AnalysisQuery::RecipeLoss, |_, _| {}));
+    }
+    assert_eq!(rt.state.document, doc);
+}
+
+#[test]
+fn preserve_mode_keeps_disabled_retired_rows_verbatim_and_uses_only_the_new_route() {
+    let mut rt = runtime("basic", "fixed", false, true);
+    let previous = rt.state.document.clone();
+    let all = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert!(
+        all.iter()
+            .any(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "advanced"))
+    );
+    assert!(
+        !all.iter()
+            .any(|m| matches!(m, Mechanic::Recipe(r) if r.recipe.id == "basic"))
+    );
+    if !LpSolver::default().is_available() {
+        return;
+    }
+    assert!(matches!(
+        rt.auto_plan(P, F).unwrap().status,
+        SolveStatus::Solved { .. }
+    ));
+    assert!(matches!(
+        rt.auto_plan_universe(P, U).unwrap().status,
+        UniverseSolveStatus::Solved { .. }
+    ));
+    let project = &rt.state.document.projects[0];
+    let ordinary = &project.factories[0].mechanics;
+    let located = &project.universes[0].mechanics;
+    assert_eq!(ordinary[0], previous.projects[0].factories[0].mechanics[0]);
+    assert_eq!(located[0], previous.projects[0].universes[0].mechanics[0]);
+    assert_eq!(ordinary.len(), 2);
+    assert_eq!(located.len(), 2);
+    assert!(ordinary[1].enabled && located[1].enabled);
+    assert!(matches!(&ordinary[1].mechanic, Mechanic::Recipe(r) if r.recipe.id == "advanced"));
+    assert!(matches!(&located[1].mechanic, LocatedMechanic::Local(local)
+        if local.mechanic == ordinary[1].mechanic));
+}
+
+#[test]
+fn replacement_mode_uses_only_active_combinations_and_absolute_effects() {
+    let mut rt = runtime("basic", "oil-refinery", true, false);
+    let old = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic;
+    let store = rt.context_arc(P).unwrap();
+    let game = GameState::default();
+    let ctx = Context::new(&store, &game);
+    assert!(expand([((), old)], &ctx).variables.is_empty());
+    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    let recipes: Vec<_> = candidates
+        .iter()
+        .filter(|m| matches!(m, Mechanic::Recipe(_)))
+        .collect();
+    assert_eq!(recipes.len(), 1);
+    let valid = |m: &Mechanic| matches!(m,Mechanic::Recipe(r) if r.recipe.id=="advanced" && r.machine.id=="oil-refinery");
+    assert!(valid(recipes[0]));
+    let expanded = expand([((), recipes[0])], &ctx);
+    let flow = &expanded.variables[0].flow;
+    // 2 products every 2 s at +25% speed. The old machine had +10%.
+    assert_eq!(flow[&DualVar::Item("resin".into())], 1.25);
+    assert!((flow[&DualVar::Electricity] + 130_000.).abs() < 1e-8);
+    if !LpSolver::default().is_available() {
+        return;
+    }
+    let SolveStatus::Solved { mechanics, .. } = rt.auto_plan(P, F).unwrap().status else {
+        panic!("factory")
+    };
+    assert_eq!(mechanics.len(), 1);
+    assert!((mechanics[0].amount - 4.).abs() < 1e-6);
+    assert!(valid(
+        &rt.state.factory(P, F).unwrap().mechanics[0].mechanic
+    ));
+    let UniverseSolveStatus::Solved { mechanics, .. } = rt.auto_plan_universe(P, U).unwrap().status
+    else {
+        panic!("universe")
+    };
+    assert_eq!(mechanics.len(), 1);
+    assert!((mechanics[0].amount - 4.).abs() < 1e-6);
+    assert!(
+        matches!(&rt.state.universe(P,U).unwrap().mechanics[0].mechanic,
+        LocatedMechanic::Local(m) if valid(&m.mechanic))
+    );
+}

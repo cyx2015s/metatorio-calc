@@ -1206,6 +1206,7 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 
     let mut factory = FactoryDocument {
         id: factory_id,
+        overrides: Default::default(),
         name: cfg.name.to_string(),
         settings: FactorySettings {
             planet: (!cfg.plan_without_planet).then(|| cfg.planet.to_string()),
@@ -1930,7 +1931,7 @@ impl SuiteOptions {
 }
 
 fn verification_issues(result: &metatorio_blueprint::VerificationReport) -> Vec<String> {
-    let mut static_errs = Vec::new();
+    let mut static_errs = result.unverified.clone();
     if !result.tile_collisions.is_empty() {
         static_errs.push(format!("collisions={}", result.tile_collisions.len()));
     }

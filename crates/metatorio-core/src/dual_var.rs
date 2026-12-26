@@ -100,7 +100,9 @@ pub enum DualVar {
     /// 按科研包原型名区分的科研价值，不带品质。
     VirtualScience(String),
     /// 热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。
-    HeatAt { temperature: HeatTemperature },
+    HeatAt {
+        temperature: HeatTemperature,
+    },
     /// 仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。
     HeatSupply,
 }

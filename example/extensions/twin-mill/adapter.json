@@ -1,0 +1,29 @@
+{
+  "api": 1,
+  "id": "twin-mill",
+  "label": "双电网矿磨",
+  "description": "按游戏 tick、独立电网和水量选择干湿磨设备。示例规则由本地 Lua 脚本提供。",
+  "script": "mill.lua",
+  "example": { "label": "每秒 12 份铁粉", "file": "order.json" },
+  "parameters": [
+    { "kind": "number", "path": "/target/per_second", "label": "订单", "unit": "份/秒" },
+    { "kind": "number", "path": "/water_mB_s", "label": "原水上限", "unit": "mB/s" },
+    { "kind": "number", "path": "/grids/red", "label": "红网可用功率", "unit": "FE/t" },
+    {
+      "kind": "choice", "path": "/mills/wet/grid", "label": "湿磨机接线",
+      "options": [
+        { "value": "red", "label": "红网" },
+        { "value": "blue", "label": "蓝网" }
+      ]
+    },
+    {
+      "kind": "choice", "path": "/treatment", "label": "工艺",
+      "options": [
+        { "value": "dry-only", "label": "仅干磨" },
+        { "value": "once", "label": "直排" },
+        { "value": "recover", "label": "循环水（近似）" },
+        { "value": "batch", "label": "分批启动（不支持）" }
+      ]
+    }
+  ]
+}

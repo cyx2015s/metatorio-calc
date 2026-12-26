@@ -93,6 +93,16 @@ async fn load_dump(host: HostState<'_>, path: String) -> Result<ContextInfo, Str
 
 #[tauri::command]
 #[specta::specta]
+async fn install_profile(
+    host: HostState<'_>,
+    base: String,
+    rules: String,
+) -> Result<ContextInfo, String> {
+    metatorio_shell::app::install_profile(&host_of(&host), base, rules).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn list_contexts(host: HostState<'_>) -> ContextList {
     let host = host_of(&host);
     metatorio_shell::app::list_contexts(host.state())
@@ -144,6 +154,19 @@ async fn mechanic_flow(
 
 #[tauri::command]
 #[specta::specta]
+async fn mechanic_flow_batch(
+    host: HostState<'_>,
+    project: ProjectId,
+    factory: FactoryId,
+    revision: u64,
+    rows: Vec<(usize, MechanicId)>,
+) -> Result<metatorio_shell::app::MechanicFlowBatch, String> {
+    metatorio_shell::app::mechanic_flow_batch(&host_of(&host), project, factory, revision, rows)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn solar_balance(
     host: HostState<'_>,
     project: ProjectId,
@@ -189,8 +212,118 @@ fn prototype_detail(
 async fn dispatch(
     host: HostState<'_>,
     message: AppMessage,
+    expected: Option<metatorio_runtime::EditGuard>,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
-    metatorio_shell::app::dispatch(&host_of(&host), message).await
+    metatorio_shell::app::dispatch_edit(&host_of(&host), expected, message).await
+}
+
+#[tauri::command]
+#[specta::specta]
+fn parse_linear_indicator(
+    json: String,
+) -> Result<metatorio_runtime::analysis::LinearIndicator, String> {
+    metatorio_runtime::analysis::LinearIndicator::parse(&json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+fn activity_loaders(
+    host: HostState<'_>,
+) -> Result<Vec<metatorio_shell::activities::loaders::LoaderDescriptor>, String> {
+    metatorio_shell::app::activity_loaders(host.state())
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn evaluate_activity_catalog(
+    host: HostState<'_>,
+    run_id: String,
+    json: String,
+    request: metatorio_shell::app::ActivityRequest,
+    loader: String,
+    expected_revision: Option<String>,
+) -> Result<metatorio_shell::activities::Report, String> {
+    metatorio_shell::app::evaluate_activity_catalog_at(
+        host.state(),
+        run_id,
+        json,
+        request,
+        loader,
+        expected_revision,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn prepare_activity_file(
+    host: HostState<'_>,
+    run_id: String,
+    loader: String,
+    document: String,
+    expected_revision: String,
+    output: metatorio_shell::activities::project::ActivityFile,
+) -> Result<String, String> {
+    metatorio_shell::app::prepare_activity_file(
+        host.state(),
+        run_id,
+        loader,
+        document,
+        expected_revision,
+        output,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn inspect_activity_project(
+    host: HostState<'_>,
+    run_id: String,
+    json: String,
+) -> Result<metatorio_shell::activities::project::ActivityRecovery, String> {
+    metatorio_shell::app::inspect_activity_project(host.state(), run_id, json).await
+}
+
+#[tauri::command]
+#[specta::specta]
+fn parse_exchange_ports(
+    text: String,
+) -> Result<Vec<metatorio_runtime::analysis::exchange::Port>, String> {
+    metatorio_shell::app::exchange::parse_ports(&text)
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn analyze_exchange(
+    host: HostState<'_>,
+    run_id: String,
+    project: metatorio_runtime::ProjectId,
+    factory: metatorio_runtime::FactoryId,
+    input: metatorio_shell::app::exchange::Input,
+    expected: metatorio_runtime::EditGuard,
+) -> Result<metatorio_shell::app::exchange::Output, String> {
+    metatorio_shell::app::exchange::analyze(
+        host.state(),
+        run_id,
+        project,
+        factory,
+        input,
+        Some(expected),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn configure_activity(
+    host: HostState<'_>,
+    run_id: String,
+    loader: String,
+    json: String,
+    changes: Vec<metatorio_shell::activities::editor::Change>,
+) -> Result<metatorio_shell::activities::editor::Configuration, String> {
+    metatorio_shell::app::configure_activity(host.state(), run_id, loader, json, changes).await
 }
 
 #[tauri::command]
@@ -215,8 +348,9 @@ async fn apply_frontier(
     host: HostState<'_>,
     run_id: String,
     index: usize,
+    expected: Option<Vec<metatorio_runtime::analysis::Budget>>,
 ) -> Result<DispatchResult, String> {
-    metatorio_shell::app::apply_frontier(&host_of(&host), &run_id, index).await
+    metatorio_shell::app::apply_frontier(&host_of(&host), &run_id, index, expected).await
 }
 
 #[tauri::command]
@@ -300,14 +434,47 @@ async fn get_document(host: HostState<'_>) -> Result<AppDocument, String> {
 
 #[tauri::command]
 #[specta::specta]
+async fn sync_document(
+    host: HostState<'_>,
+    base: Option<u64>,
+) -> Result<metatorio_runtime::DocumentSync, String> {
+    metatorio_shell::app::sync_document(&host_of(&host), base).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn history_state(host: HostState<'_>) -> Result<metatorio_runtime::HistoryStatus, String> {
     metatorio_shell::app::history_state(&host_of(&host)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn accessibility(host: HostState<'_>, project: ProjectId) -> Result<Vec<Accessible>, String> {
-    metatorio_shell::app::accessibility(&host_of(&host), project).await
+async fn effective_quality_limit(
+    host: HostState<'_>,
+    expected: metatorio_runtime::EditGuard,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+) -> Result<Option<String>, String> {
+    metatorio_shell::app::effective_quality_limit(&host_of(&host), expected, target).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn machine_review(
+    host: HostState<'_>,
+    project: ProjectId,
+    target: metatorio_runtime::analysis::AnalysisScope,
+) -> Result<metatorio_runtime::MachineReview, String> {
+    metatorio_shell::app::machine_review(host_of(&host).state(), project, target).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn accessibility(
+    host: HostState<'_>,
+    project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+) -> Result<Vec<Accessible>, String> {
+    metatorio_shell::app::accessibility(&host_of(&host), project, target).await
 }
 
 #[tauri::command]
@@ -315,8 +482,9 @@ async fn accessibility(host: HostState<'_>, project: ProjectId) -> Result<Vec<Ac
 async fn milestones_ordered(
     host: HostState<'_>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Vec<metatorio_runtime::Milestone>, String> {
-    metatorio_shell::app::milestones_ordered(&host_of(&host), project).await
+    metatorio_shell::app::milestones_ordered(&host_of(&host), project, target).await
 }
 
 #[tauri::command]
@@ -324,8 +492,9 @@ async fn milestones_ordered(
 async fn productivity(
     host: HostState<'_>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
-    metatorio_shell::app::productivity(&host_of(&host), project).await
+    metatorio_shell::app::productivity(&host_of(&host), project, target).await
 }
 
 /// 项目记忆的保存路径（未保存过返回 null），供界面显示"保存位置"。
@@ -403,9 +572,14 @@ async fn pick_project_file(app: AppHandle) -> Result<Option<String>, String> {
             .file()
             .add_filter("Metatorio 工程", &["metatorio", "json", "fpp"])
             .blocking_pick_file();
-        Ok(picked
-            .and_then(|picked| picked.into_path().ok())
-            .map(|path| path.to_string_lossy().to_string()))
+        picked
+            .map(|file| {
+                let path = file.into_path().map_err(|e| e.to_string())?;
+                metatorio_shell::app::project_path_text(&path)
+                    .map(str::to_owned)
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()
     })
     .await
     .map_err(|error| error.to_string())?
@@ -424,9 +598,14 @@ async fn pick_project_save_path(app: AppHandle) -> Result<Option<String>, String
             .add_filter("Metatorio 工程", &["metatorio"])
             .add_filter("JSON 工程（兼容）", &["json"])
             .blocking_save_file();
-        Ok(picked
-            .and_then(|picked| picked.into_path().ok())
-            .map(|path| path.to_string_lossy().to_string()))
+        picked
+            .map(|file| {
+                let path = file.into_path().map_err(|e| e.to_string())?;
+                metatorio_shell::app::project_path_text(&path)
+                    .map(str::to_owned)
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()
     })
     .await
     .map_err(|error| error.to_string())?

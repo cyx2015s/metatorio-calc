@@ -1,0 +1,96 @@
+//! Cargo columns shared by the universe LP, preview and delayed pricing.
+//! Cache item and quality metadata separately. Their Cartesian product with
+//! planets is traversed only for a negative shadow price of launch capacity.
+
+use crate::document::OrbitalTransportCosts;
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Route {
+    Drop,
+    Export,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CargoItem {
+    pub weight: f64,
+    pub stack_size: u32,
+    spoil_ticks: Option<u32>,
+}
+
+pub(crate) fn spoil_multiplier(store: &PrototypeStore, quality: &str) -> f64 {
+    store
+        .get(PrototypeGroup::Quality, quality)
+        .and_then(|record| record.component::<metatorio_data::QualityComponent>())
+        .map(|quality| quality.spoil_ticks_multiplier())
+        .unwrap_or(1.0)
+}
+
+impl CargoItem {
+    pub fn new(store: &PrototypeStore, name: &str) -> Self {
+        let item = store
+            .get(PrototypeGroup::Item, name)
+            .and_then(|record| record.component::<metatorio_data::ItemComponent>());
+        Self {
+            weight: store
+                .item_weight(name)
+                .map(|w| w.weight)
+                .unwrap_or(store.weight_constants().default_item_weight),
+            stack_size: item.map_or(0, |item| item.stack_size),
+            spoil_ticks: item
+                .and_then(|item| item.spoil_ticks)
+                .filter(|&ticks| ticks > 0),
+        }
+    }
+
+    pub fn column(
+        self,
+        route: Route,
+        planet: &Location,
+        item: &IdWithQuality,
+        quality_multiplier: f64,
+        costs: &OrbitalTransportCosts,
+    ) -> Result<(impl Iterator<Item = (LocatedDualVar, f64)>, f64), String> {
+        let (from, to, capacity, cost) = match route {
+            Route::Export => {
+                if !matches!(planet, Location::Planet(_)) {
+                    return Err("火箭发运的起点必须是星球".into());
+                }
+                if self.weight <= 0.0 {
+                    return Err(format!("火箭发运物品 {} 的重量必须大于 0", item.id));
+                }
+                let capacity = LocatedDualVar::new(planet.clone(), DualVar::RocketWeightCapacity);
+                (
+                    planet.clone(),
+                    Location::Space,
+                    Some((capacity, -self.weight)),
+                    self.weight / 1000.0 * costs.rocket_export_per_kg,
+                )
+            }
+            Route::Drop => {
+                if !matches!(planet, Location::Planet(_)) {
+                    return Err("轨道投送的终点必须是星球".into());
+                }
+                if self.stack_size == 0 {
+                    return Err(format!("轨道投送物品 {} 缺少有效堆叠数量", item.id));
+                }
+                let mut cost = costs.orbital_drop_per_stack / f64::from(self.stack_size);
+                if let Some(ticks) = self.spoil_ticks {
+                    let duration = f64::from(ticks) * quality_multiplier;
+                    if !duration.is_finite() || duration <= 0.0 {
+                        return Err(format!(
+                            "轨道投送物品 {} 的有效变质时间必须为有限正数",
+                            item.id
+                        ));
+                    }
+                    cost += costs.orbital_drop_spoil_penalty / duration;
+                }
+                (Location::Space, planet.clone(), None, cost)
+            }
+        };
+        let input = (LocatedDualVar::new(from, DualVar::Item(item.clone())), -1.0);
+        let output = (LocatedDualVar::new(to, DualVar::Item(item.clone())), 1.0);
+        Ok((std::iter::once(input).chain(capacity).chain([output]), cost))
+    }
+}

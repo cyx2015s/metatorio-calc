@@ -8,7 +8,7 @@
 
 > [!WARNING]
 > **关于离谱数值模组与状态空间膨胀的提示**：
-> 运行自动规划前，请先确认当前游戏数据不会把状态空间撑爆。例如使用了 [Property Randomizer](https://mods.factorio.com/mod/propertyrandomizer) 产生几十个插件槽的机器时，全排列组合会直接把内存和耗时送上天。目前的临时规则是：超过 8 个插件槽位的机器不会枚举空插件槽，槽位过多的机器会忽略绝大多数配置组合。
+> 运行自动规划前，请先确认当前游戏数据不会把状态空间撑爆。例如使用了 [Property Randomizer](https://mods.factorio.com/mod/propertyrandomizer) 产生几十个插件槽的机器时，全排列组合会直接把内存和耗时送上天。当前自动规划会保留空槽方案。插件池很大或槽位过多时仍可能限制组合，遇到搜索受限提示时，结果只能代表已枚举的候选范围。具体规则见[组合枚举](crates/metatorio-runtime/src/auto_plan/families.rs)。
 
 ---
 
@@ -180,6 +180,16 @@ pnpm tauri build
 
 ## 文档导航
 
+- [**扩展示例**](example/extensions/README.md) 用 Lua 生成洗矿模型或熔炉占地指标，也可直接加载黄铜和洗矿示例 JSON。
+- [**Lua 方案检查器**](docs/lua-inspectors.md) 给现有工厂添加只读分析，使用 `metatorio-headless analyze` 在离线环境核对普通工厂和宇宙工厂的采购成本。
+- [**Lua 游戏加载器**](docs/lua-adapters.md) 演示如何安装本地脚本、声明编辑字段和生产逻辑、复算冻结的活动目录。编译包含 Lua 的宿主需本机 C 编译器。
+- [**设置作用域**](docs/settings-scopes.md) 可分别为 18 项设置选择项目默认值或普通、宇宙工厂覆盖。
+- [**Metatorio 2.0 架构演进与验证**](docs/Metatorio-2.0-Implementation.md) 记录原生适配器、Factorio 规划、工程兼容与扩展边界的决策和实验。
+- [**Rust 原生编辑器**](docs/native-editor.md) 可单独运行黄铜试算台，或导入 Factorio 工程副本，比较两种桌面界面的编辑与求解表现。
+- [**Factorio 规则副本**](docs/factorio-profiles.md) 从存档中的已解析选择生成独立上下文，原数据保持不变。
+- [**生产模型工程包**](docs/activity-projects.md) 保留加载器版本、原生输入和冻结矩阵，支持在缺少插件时独立复算。
+- [**外部产线联合试算**](docs/factory-exchange.md) 把脚本产线和现有工厂的物料、电力及预算放进同一个优化问题。
+- [**扩展开发指南**](docs/extension-development.md) 说明如何选择脚本、原生加载器、参数编辑器和只读分析接口。
 - [**求解与自动规划路线图**](docs/solver-roadmap.md) 记录已实现的预算与双指标前沿、后续可配置约束及目标设计方向。
 - [**AGENTS.md**](AGENTS.md)：仓库拓扑、核心领域抽象与关键不变量速查。
 - [**分层与核心/外壳不变量**](docs/shell-architecture.md)：Tauri / Headless 共用 `metatorio-shell` 的边界约束。

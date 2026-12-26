@@ -1,0 +1,490 @@
+//! A guard is sampled with the displayed values, never at the end of a
+//! dialog, network round trip or catalog request.
+use metatorio_runtime::*;
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+
+fn fixture() -> Runtime {
+    Runtime::from_document(
+        serde_json::from_value(json!({"projects":[
+            {"id":1,"context_id":"A","factories":[{"id":2,"mechanics":[
+                {"id":3,"enabled":true,"mechanic":{"type":"boiler"}},
+                {"id":4,"enabled":true,"mechanic":{"type":"boiler"}}
+            ]}, {"id":5}], "universes":[{"id":6,"mechanics":[
+                {"id":7,"enabled":true,"mechanic":{"type":"local","location":{"kind":"space"},
+                    "mechanic":{"type":"boiler"}}}]}]},
+            {"id":8,"factories":[{"id":9}]}
+        ]}))
+        .unwrap(),
+    )
+}
+
+fn project(project: ProjectId, action: ProjectAction) -> AppMessage {
+    AppMessage::Project { project, action }
+}
+
+fn factory(action: FactoryAction) -> AppMessage {
+    AppMessage::Factory {
+        project: P,
+        factory: FactoryId(2),
+        action,
+    }
+}
+
+fn enabled(id: u64, value: bool) -> AppMessage {
+    factory(FactoryAction::MechanicList(
+        MechanicListAction::SetEnabled {
+            mechanic: MechanicId(id),
+            enabled: value,
+        },
+    ))
+}
+
+fn temperature(id: u64, value: i32) -> AppMessage {
+    let action = MechanicAction::SetTemperature(TemperatureEdit::Output(Some(value)));
+    let mechanic = MechanicId(id);
+    if id == 7 {
+        AppMessage::Universe {
+            project: P,
+            universe: UniverseId(6),
+            action: UniverseAction::Mechanic { mechanic, action },
+        }
+    } else {
+        factory(FactoryAction::Mechanic { mechanic, action })
+    }
+}
+
+fn stamps(r: &Runtime) -> (u64, u64, u64) {
+    let reply = r.sync_document(Some(r.state.revision));
+    let versions = reply.solve_generations.unwrap();
+    assert_eq!(versions.factories[2].2, 0);
+    (
+        versions.factories[0].2,
+        versions.factories[1].2,
+        versions.universes[0].2,
+    )
+}
+
+fn stale(r: &mut Runtime, guard: &EditGuard, action: AppMessage) {
+    let before = r.state.clone();
+    let version = r.input_version();
+    let error = r.dispatch_checked(guard, action).unwrap_err();
+    assert_eq!(error.code, "stale-edit");
+    assert_eq!(r.state, before);
+    assert_eq!(r.input_version(), version);
+}
+
+#[test]
+fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
+    let mut r = fixture();
+    let guard = r.edit_guard(P).unwrap();
+    let wire = serde_json::to_value(&guard).unwrap();
+    let guard: EditGuard = serde_json::from_value(wire).unwrap();
+    r.dispatch(project(
+        ProjectId(8),
+        ProjectAction::SetName {
+            name: "another".into(),
+        },
+    ))
+    .unwrap();
+    let initial = r.state.document.clone();
+    for id in [3, 4, 7] {
+        let action = temperature(id, 135);
+        assert!(r.dispatch_checked(&guard, action.clone()).unwrap().changed);
+        stale(&mut r, &guard, action);
+    }
+    assert_eq!(stamps(&r), (3, 0, 4));
+    for _ in 0..3 {
+        r.state.undo().unwrap();
+    }
+    assert_eq!(r.state.document, initial);
+    assert_eq!(stamps(&r), (7, 0, 5));
+    for id in [3, 4, 7] {
+        stale(&mut r, &guard, temperature(id, 160));
+    }
+    let restored = r.edit_guard(P).unwrap();
+    r.state.redo().unwrap();
+    r.state.undo().unwrap();
+    stale(&mut r, &restored, temperature(3, 160));
+    assert!(
+        r.dispatch_checked(&restored, temperature(4, 160))
+            .unwrap()
+            .changed
+    );
+    assert!(!r.state.history_status().can_redo);
+}
+
+#[test]
+fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
+    let mut r = fixture();
+    let start = r.edit_guard(P).unwrap();
+    let list = |action| factory(FactoryAction::MechanicList(action));
+    r.dispatch(list(MechanicListAction::Reorder {
+        mechanic: MechanicId(3),
+        position: 1,
+    }))
+    .unwrap();
+    assert_eq!(
+        r.state.factory(P, FactoryId(2)).unwrap().mechanics[1].id,
+        MechanicId(3)
+    );
+    assert_eq!(stamps(&r), (0, 0, 0));
+    r.dispatch_checked(&start, temperature(3, 180)).unwrap();
+    let opened = r.edit_guard(P).unwrap();
+    r.dispatch(list(MechanicListAction::Remove {
+        mechanic: MechanicId(3),
+    }))
+    .unwrap();
+    r.state.undo().unwrap();
+    stale(&mut r, &opened, enabled(3, false));
+    assert!(
+        r.dispatch_checked(&start, enabled(4, false))
+            .unwrap()
+            .changed
+    );
+    let opened = r.edit_guard(P).unwrap();
+    r.dispatch(project(
+        P,
+        ProjectAction::RemoveFactory {
+            factory: FactoryId(2),
+        },
+    ))
+    .unwrap();
+    r.state.undo().unwrap();
+    stale(&mut r, &opened, temperature(3, 190));
+    r.dispatch_checked(&start, temperature(7, 130)).unwrap();
+}
+
+#[test]
+fn close_and_game_replacement_are_checked_even_on_equal_bytes() {
+    let mut r = fixture();
+    let close = AppMessage::Application(ApplicationAction::CloseProject {
+        project: P,
+        decision: CloseDecision::Discard,
+    });
+    let first = r.edit_guard(P).unwrap();
+    stale(&mut fixture(), &first, close.clone());
+    stale(
+        &mut r,
+        &first,
+        project(
+            ProjectId(8),
+            ProjectAction::SetName {
+                name: "wrong".into(),
+            },
+        ),
+    );
+    stale(&mut r, &first, AppMessage::History(HistoryAction::Undo));
+    let future = EditGuard {
+        revision: 1,
+        ..first.clone()
+    };
+    stale(&mut r, &future, close.clone());
+    let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
+    r.install_context("A".into(), store());
+    stale(&mut r, &first, close.clone());
+    let pinned = r.edit_guard(P).unwrap();
+    r.install_context("B".into(), store());
+    r.set_active_context(Some("B".into()));
+    r.check_edit(&pinned, &close).unwrap();
+    let other = r.edit_guard(ProjectId(8)).unwrap();
+    r.set_active_context(Some("A".into()));
+    r.set_active_context(Some("B".into()));
+    stale(
+        &mut r,
+        &other,
+        project(
+            ProjectId(8),
+            ProjectAction::SetAllAccessible { enabled: true },
+        ),
+    );
+    r.check_edit(&pinned, &close).unwrap();
+    r.install_context("A".into(), store());
+    stale(&mut r, &pinned, close.clone());
+    let opened = r.edit_guard(P).unwrap();
+    r.dispatch_checked(&opened, close.clone()).unwrap();
+    stale(&mut r, &opened, close.clone());
+    r.state.undo().unwrap();
+    stale(&mut r, &opened, close);
+    let file = serde_json::to_string(&r.document_for_save(P).unwrap()).unwrap();
+    assert!(!file.contains(&pinned.session));
+    assert!(!file.contains("generation"));
+}
+
+#[test]
+fn numerical_generations_ignore_display_edits_and_follow_actual_changes() {
+    let mut r = fixture();
+    r.dispatch(project(
+        P,
+        ProjectAction::SetName {
+            name: "title".into(),
+        },
+    ))
+    .unwrap();
+    r.dispatch(factory(FactoryAction::SetName {
+        name: "factory".into(),
+    }))
+    .unwrap();
+    r.dispatch(project(
+        P,
+        ProjectAction::SetTimeScale {
+            time_scale: TimeScale::Minutes,
+        },
+    ))
+    .unwrap();
+    r.dispatch(project(
+        P,
+        ProjectAction::RenameUniverse {
+            universe: UniverseId(6),
+            name: "other".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(stamps(&r), (0, 0, 0));
+    let guard = r.edit_guard(P).unwrap();
+    r.dispatch(factory(FactoryAction::SetStrictSource { strict: true }))
+        .unwrap();
+    assert_eq!(stamps(&r), (5, 0, 0));
+    stale(&mut r, &guard, enabled(3, false));
+    let updated = r.edit_guard(P).unwrap();
+    r.dispatch(project(
+        P,
+        ProjectAction::SetMiningProductivity { productivity: 0.1 },
+    ))
+    .unwrap();
+    assert_eq!(stamps(&r), (6, 6, 6));
+    stale(&mut r, &updated, enabled(3, false));
+    r.state.undo().unwrap();
+    assert_eq!(stamps(&r), (7, 7, 7));
+    stale(&mut r, &updated, temperature(7, 160));
+}
+
+#[test]
+fn untracked_mutation_cannot_mint_a_valid_edit_or_numerical_version() {
+    let mut r = fixture();
+    let opened = r.edit_guard(P).unwrap();
+    let original = r.state.document.projects[0].name.clone();
+    r.state.document.projects[0].name = "off protocol".into();
+    let reply = r.sync_document(None);
+    assert!(reply.solve_generations.is_none());
+    let untracked = r.edit_guard(P).unwrap();
+    stale(&mut r, &opened, enabled(4, false));
+    // A native reader and a GUI reader can still inspect the raw document.
+    // Neither draft can become valid when someone restores the bytes.
+    r.state.document.projects[0].name = original;
+    let gui = EditGuard {
+        session: reply.session,
+        revision: reply.revision,
+        context_generation: reply
+            .offline_generations
+            .iter()
+            .find_map(|(id, v)| (*id == P).then_some(*v))
+            .unwrap(),
+        project: P,
+    };
+    stale(&mut r, &untracked, enabled(4, false));
+    stale(&mut r, &gui, enabled(4, false));
+    let published = r.edit_guard(P).unwrap();
+    assert!(
+        r.dispatch_checked(&published, enabled(4, false))
+            .unwrap()
+            .changed
+    );
+}
+
+#[test]
+fn planning_snapshots_reject_same_scope_aba_without_blocking_other_work() {
+    let mut r = fixture();
+    r.install_context(
+        "A".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let original = r.state.document.clone();
+    for strict in [true, false] {
+        r.dispatch(factory(FactoryAction::SetStrictSource { strict }))
+            .unwrap();
+        assert!(!r.document_matches(&ordinary));
+        assert!(r.universe_document_matches(&universe));
+    }
+    assert_eq!(r.state.document, original);
+    let newer = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    for strict in [true, false] {
+        r.dispatch(AppMessage::Universe {
+            project: P,
+            universe: UniverseId(6),
+            action: UniverseAction::SetStrictSource { strict },
+        })
+        .unwrap();
+        assert!(!r.universe_document_matches(&universe));
+        assert!(r.document_matches(&newer));
+    }
+    assert_eq!(r.state.document, original);
+    assert!(!r.document_matches(&ordinary));
+    assert!(r.universe_document_matches(&r.universe_snapshot_inputs(P, UniverseId(6)).unwrap()));
+}
+
+#[test]
+fn restored_planning_preferences_retire_both_plans_without_expiring_numeric_results() {
+    use metatorio_runtime::analysis::AnalysisScope;
+    let mut r = fixture();
+    r.install_context(
+        "A".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let u = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let original = r
+        .state
+        .project(P)
+        .unwrap()
+        .planning
+        .preserve_existing_mechanics;
+    for preserve in [!original, original] {
+        r.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::Planning(PlanningAction::SetPreserveExistingMechanics {
+                preserve,
+            }),
+        })
+        .unwrap();
+        assert!(!r.document_matches(&f));
+        assert!(!r.universe_document_matches(&u));
+        for scope in [
+            AnalysisScope::Factory(FactoryId(2)),
+            AnalysisScope::Universe(UniverseId(6)),
+        ] {
+            assert_eq!(r.state.generations().solve(P, scope), Some(f.revision));
+        }
+    }
+}
+
+#[test]
+fn a_blueprint_uses_the_captured_store_for_its_dump_and_its_graph() {
+    let mut runtime = fixture();
+    for key in ["A", "B"] {
+        runtime.install_context(
+            key.to_owned(),
+            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        );
+    }
+    runtime.set_active_context(Some("A".into()));
+    let following = |rt: &Runtime| {
+        rt.solve_snapshot_inputs(ProjectId(8), FactoryId(9))
+            .unwrap()
+    };
+    let first = following(&runtime);
+    runtime.set_active_context(Some("B".into()));
+    let second = following(&runtime);
+    let pinned = runtime.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    assert_eq!(first.resolved_context_id, "A");
+    assert_eq!(second.resolved_context_id, "B");
+    assert_eq!(pinned.resolved_context_id, "A");
+    assert!(first.project_doc.context_id.is_none());
+    assert!(second.project_doc.context_id.is_none());
+    assert!(std::sync::Arc::ptr_eq(&pinned.store, &first.store));
+    assert!(std::sync::Arc::ptr_eq(&pinned.graph, &first.graph));
+    assert!(!std::sync::Arc::ptr_eq(&first.store, &second.store));
+}
+
+#[path = "edit_guard/inputs.rs"]
+mod inputs;
+
+#[test]
+fn replanning_matches_duplicate_rows_individually_and_keeps_the_surviving_editor() {
+    let mut r = fixture();
+    let scope = FactoryId(2);
+    let old = r.state.document.projects[0].factories[0].mechanics[0]
+        .mechanic
+        .clone();
+    let original = vec![old.clone(), old.clone()];
+    r.state.apply_auto_plan(P, scope, original.clone()).unwrap();
+    let changed =
+        serde_json::from_value(json!({"type":"boiler","output_temperature":500})).unwrap();
+    let guard = r.edit_guard(P).unwrap();
+    let before = r.state.document.clone();
+    let patch = r
+        .state
+        .apply_auto_plan(P, scope, vec![changed, old])
+        .unwrap();
+    let after = r.state.document.clone();
+    let entries = &after.projects[0].factories[0].mechanics;
+    assert_eq!(entries[1].id, MechanicId(3));
+    assert_ne!(entries[0].id, MechanicId(4));
+    assert_eq!(patch.created.mechanics, [entries[0].id]);
+    r.check_edit(&guard, &temperature(3, 160)).unwrap();
+    r.state.undo().unwrap();
+    assert_eq!(r.state.document, before);
+    r.check_edit(&guard, &temperature(3, 160)).unwrap();
+    assert_eq!(
+        r.check_edit(&guard, &temperature(4, 160)).unwrap_err().code,
+        "stale-edit"
+    );
+    r.state.redo().unwrap();
+    assert_eq!(r.state.document, after);
+    r.dispatch_checked(&guard, temperature(3, 160)).unwrap();
+}
+
+#[test]
+fn offline_edit_versions_are_scoped_to_pins_and_follow_default_only_when_unbound() {
+    let mut runtime = fixture();
+    let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
+    let other = ProjectId(8);
+    let synchronized = |r: &Runtime| {
+        let sync = r.sync_document(Some(r.state.revision));
+        let wire = serde_json::to_value(&sync).unwrap();
+        let read = |p| {
+            let loaded = sync.context_generations.iter().find(|(id, _)| *id == p);
+            let offline = sync.offline_generations.iter().find(|(id, _)| *id == p);
+            assert!(loaded.is_some() ^ offline.is_some());
+            assert_eq!(loaded.map(|(_, v)| *v), r.context_generation(p));
+            let guard = EditGuard {
+                session: sync.session.clone(),
+                project: p,
+                revision: sync.revision,
+                context_generation: loaded.or(offline).unwrap().1,
+            };
+            assert_eq!(r.edit_guard(p).unwrap(), guard);
+            guard
+        };
+        assert_eq!(
+            wire["offline_generations"].as_array().unwrap().len(),
+            sync.offline_generations.len()
+        );
+        (read(P), read(other))
+    };
+    let original = synchronized(&runtime);
+    runtime.install_context("B".into(), store());
+    assert_eq!(synchronized(&runtime), original);
+    runtime.set_active_context(Some("B".into()));
+    let active = synchronized(&runtime);
+    assert_eq!(active.0, original.0);
+    assert_ne!(active.1, original.1);
+    runtime.remove_context("B");
+    let detached = synchronized(&runtime);
+    assert_eq!(detached.0, original.0);
+    assert_ne!(detached.1, original.1);
+    stale(
+        &mut runtime,
+        &original.1,
+        project(other, ProjectAction::SetName { name: "old".into() }),
+    );
+    runtime.install_context("A".into(), store());
+    let loaded = synchronized(&runtime);
+    assert_ne!(loaded.0, original.0);
+    assert_eq!(loaded.1, detached.1);
+    runtime.remove_context("A");
+    let after = synchronized(&runtime);
+    assert_ne!(after.0, original.0);
+    assert_ne!(after.0, loaded.0);
+    assert_eq!(after.1, detached.1);
+    stale(&mut runtime, &original.0, enabled(3, false));
+    runtime.install_context("B".into(), store());
+    runtime.remove_context("B");
+    assert_eq!(synchronized(&runtime), after);
+    runtime
+        .dispatch_checked(&after.0, enabled(3, false))
+        .unwrap();
+}

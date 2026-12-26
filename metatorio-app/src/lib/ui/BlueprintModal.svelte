@@ -13,14 +13,13 @@
   import { createBackdropClose } from "./modal-backdrop";
 
   let {
-    open = $bindable(false), projectId, factoryId, factoryName = "", timeScale = "seconds", solveKey = "",
+    open = $bindable(false), projectId, factoryId, factoryName = "", timeScale = "seconds",
   }: {
     open: boolean;
     projectId: number | null;
     factoryId: number | null;
     factoryName?: string;
     timeScale?: TimeScale;
-    solveKey?: string;
   } = $props();
 
   function defaults() {
@@ -55,8 +54,25 @@
   let fallback = $state(false);
   let textBox = $state<HTMLTextAreaElement>();
   let applied = $state("");
-  let scope = "";
+  // Blueprint generation solves a fresh snapshot. Equivalent costs and machine
+  // counts tell us nothing about its inputs. The store retains the same version
+  // object across edits to sibling factories and display-only settings.
+  const version = $derived(projectId == null || factoryId == null || runtime.selectedUniverseId != null
+    ? null : runtime.analysisVersion({ project: projectId, factory: factoryId }));
+  const context = $derived(runtime.effectiveContextId);
+  const game = $derived.by(() => {
+    void runtime.prototypeKey;
+    void runtime.publicationVersion;
+    return projectId == null ? null : runtime.captureEdit(projectId).context_generation;
+  });
+  const owner = $derived(version && { projectId, factoryId, version, context, game });
+  // A rename changes the label encoded in the blueprint but keeps the draft.
+  const source = $derived(owner && { owner, factoryName });
+  let loaded: typeof source = null;
   let request = 0;
+  function current(id = request) {
+    return open && !!loaded && loaded === source && id === request;
+  }
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   const signature = $derived(JSON.stringify(draft));
   const dirty = $derived(!!result && applied !== signature);
@@ -127,7 +143,7 @@
   }
 
   async function generate() {
-    if (busy || !catalog || missing || !controls?.reportValidity()) return;
+    if (!current() || busy || !catalog || missing || !controls?.reportValidity()) return;
     const id = ++request;
     const next = signature;
     busy = "layout";
@@ -135,7 +151,7 @@
     error = "";
     try {
       const answer = await runtime.generateSelectedFactoryBlueprint($state.snapshot(draft));
-      if (id !== request || !open || signature !== next) return;
+      if (!current(id) || signature !== next) return;
       const items = new Map<string, Product>();
       for (const {resource, rate} of answer.ports.target_outputs) {
         if (resource.kind !== "item" || !rate || rate <= 0) continue;
@@ -149,7 +165,7 @@
       result = answer;
       applied = next;
     } catch (e) {
-      if (id !== request || !open) return;
+      if (!current(id) || signature !== next) return;
       result = null;
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -166,6 +182,7 @@
   }
 
   async function load(regenerate: boolean) {
+    if (!current()) return;
     const id = ++request;
     busy = "catalog";
     catalog = null;
@@ -173,16 +190,16 @@
     error = "";
     try {
       const answer = await runtime.getSelectedFactoryBlueprintCatalog(draft.manual_logistics);
-      if (id !== request || !open) return;
+      if (!current(id)) return;
       if (!answer.output_container && draft.boxed_outputs.length) setBoxes([]);
       catalog = answer;
       busy = null;
       if (regenerate) {
         await tick();
-        if (id === request && open) await generate();
+        if (current(id)) await generate();
       }
     } catch (e) {
-      if (id !== request || !open) return;
+      if (!current(id)) return;
       error = e instanceof Error ? e.message : String(e);
       busy = null;
     }
@@ -196,18 +213,19 @@
     if (reload) void load(false);
   }
 
-  $effect(() => {
+  $effect.pre(() => {
     if (!open) return;
-    // Swapping targets can preserve both the solution cost and machine
-    // count. A box chosen for the old set must never leak into a new one.
-    const factory = runtime.selectedFactory;
-    const key = JSON.stringify([projectId, factoryId, solveKey, factory?.targets, factory?.target_expressions]);
+    const next = source;
+    if (!next) {
+      open = false;
+      return;
+    }
     untrack(() => {
-      if (scope !== key) {
+      if (loaded?.owner !== next.owner) {
         solvedProducts = null;
-        scope = key;
         draft = defaults();
       }
+      loaded = next;
       result = null;
       applied = "";
       void load(true);
@@ -219,19 +237,20 @@
   });
 
   async function copy() {
-    if (!result || dirty || busy) return;
-    const source = result;
+    if (!current() || !result || dirty || busy || missing) return;
+    const id = request;
+    const layout = result;
     try {
-      await navigator.clipboard.writeText(source.blueprint_string);
-      if (!open || source !== result || dirty) return;
+      await navigator.clipboard.writeText(layout.blueprint_string);
+      if (!current(id) || layout !== result || dirty) return;
       copied = true;
       clearTimeout(copyTimer);
       copyTimer = setTimeout(() => (copied = false), 1700);
     } catch {
-      if (!open || source !== result || dirty) return;
+      if (!current(id) || layout !== result || dirty) return;
       fallback = true;
       await tick();
-      textBox?.select();
+      if (current(id) && layout === result && !dirty) textBox?.select();
     }
   }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { dndzone } from "svelte-dnd-action";
-  import { runtime } from "$lib/runtime/store.svelte.ts";
+  import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
   import type {
     DualVar,
     ExternalInput,
@@ -11,57 +11,42 @@
   import SupplyActions from "./SupplyActions.svelte";
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import {
-    createExternalInputShortcuts,
+    sourceKey,
     DISABLED_RESOURCE_PENALTY,
   } from "$lib/external-input-shortcuts";
   import { flowSelectionInitial } from "$lib/mechanics/flow-selection";
   import type { MechanicFlowSelection } from "$lib/mechanics/actions";
-  import { isEnergyFlow, presentFlow } from "$lib/dual-var";
+  import { presentFlow } from "$lib/dual-var";
+  import FlowRangeEditor from "./FlowRangeEditor.svelte";
+  import ExternalCost from "./ExternalCost.svelte";
 
   let {
     project,
     factory,
     selectFlow,
     inputs,
+    open = $bindable(true),
   }: {
+    open?: boolean;
     inputs: PlanningInputs;
     project: ProjectDocument;
     factory: FactoryDocument;
     selectFlow: (request: MechanicFlowSelection & { respectAccessibility?: boolean }) => void;
   } = $props();
 
-  let open = $state(true);
   let externalInputs = $derived(factory.external_inputs ?? []);
   let implicitInputs = $derived(runtime.implicitSourcesCache);
-  const inputShortcuts = $derived(
-    createExternalInputShortcuts(
-      {
-        send: (message) => runtime.send(message),
-        getFactory: (scope) =>
-          runtime.document?.projects
-            .find((p) => p.id === scope.project)
-            ?.factories.find((f) => f.id === scope.factory) ?? null,
-      },
-      { project: project.id, factory: factory.id },
-    ),
-  );
-
+  const inputKeys = $derived(new Set(externalInputs.map(input => sourceKey(input.flow))));
   let implicitPromotions = $state<Record<string, boolean>>({});
   const implicitPromotionKey = (flow: DualVar) =>
-    `${project.id}:${factory.id}:${JSON.stringify(flow)}`;
+    `${project.id}:${factory.id}:${sourceKey(flow)}`;
 
-  async function promoteImplicitInput(flow: DualVar, penalty: number) {
-    const key = implicitPromotionKey(flow),
-      shortcuts = inputShortcuts;
-    if (
-      !shortcuts ||
-      implicitPromotions[key] ||
-      factory.external_inputs.some((input) => JSON.stringify(input.flow) === JSON.stringify(flow))
-    )
-      return;
+  async function promoteImplicitInput(flow: DualVar, penalty: number, expected?: EditGuard) {
+    const key = implicitPromotionKey(flow);
+    if (implicitPromotions[key] || inputKeys.has(sourceKey(flow))) return;
     implicitPromotions[key] = true;
     try {
-      await shortcuts.setCost(flow, penalty);
+      await inputs.setCost(flow, penalty, undefined, expected);
     } finally {
       delete implicitPromotions[key];
     }
@@ -81,73 +66,18 @@
     runtime.reorderExternalInputs(event.detail.items.map((input) => input.id)).catch(() => {});
   }
 
-  /** 项目时间刻度的数值因子（秒=1、分=60、时=3600）。内部一律按每秒，显示按当前刻度。 */
-  function currentTimeFactor(): number {
-    const s = project.settings.time_scale ?? "seconds";
-    return s === "minutes" ? 60 : s === "hours" ? 3600 : 1;
-  }
-
   /** 流的显示名：物品/流体/实体优先本地化名，否则内部 id。 */
   function flowLabel(flow: DualVar): string {
     return presentFlow(flow, (kind, name) => runtime.localizedName(kind, name)).description;
   }
 
-  /** 流体流的期望温度区间；非流体返回 null。 */
-  function fluidRangeOf(flow: DualVar): [number, number] | null {
-    if (flow !== null && typeof flow === "object" && "Fluid" in flow) {
-      return (flow as { Fluid: { temperature: [number, number] } }).Fluid.temperature;
-    }
-    return null;
-  }
-
-  /** 解析温度输入；非法返回 null（不把 NaN 写进文档）。 */
-  function parseTemperature(raw: string): number | null {
-    const value = Number(raw.trim());
-    return Number.isFinite(value) ? Math.round(value) : null;
-  }
-
-  /**
-   * 只改流体流的温度区间，流体名不动。`apply` 由调用方给出（目标 / 外部输入各走
-   * 自己的消息），两处行为因此不会漂移。
-   *
-   * 区间是**期望**而不是既成事实：下游只要产出落在 [lo, hi] 内就能满足它。默认区间
-   * 是流体的 [default_temperature, max_temperature]，所以新建流不会钉死在某个点上。
-   */
-  function setFluidRange(
-    flow: DualVar,
-    low: number,
-    high: number,
-    apply: (flow: DualVar) => void,
-  ) {
-    if (fluidRangeOf(flow) === null) return;
-    const name = (flow as { Fluid: { name: string } }).Fluid.name;
-    apply({ Fluid: { name, temperature: [Math.min(low, high), Math.max(low, high)] } });
-  }
-
-  function setExternalInputFluidRange(input: ExternalInput, low: number, high: number) {
-    setFluidRange(input.flow, low, high, (flow) =>
-      runtime.setExternalInputFlow(input.id, flow).catch(() => {}),
-    );
-  }
-
   function editExternalInput(input: ExternalInput) {
-    const destination = { project: project.id, factory: factory.id };
+    const commands = inputs, expected = runtime.captureEdit(project.id);
     selectFlow({
       title: "更改外部输入流",
       respectAccessibility: false,
       ...flowSelectionInitial(input.flow),
-      onSelectFlow: (flow) =>
-        runtime
-          .send({
-            scope: "factory",
-            action: {
-              ...destination,
-              action: {
-                "external-input": { "set-flow": { input: input.id, flow } },
-              },
-            },
-          })
-          .catch(() => {}),
+      onSelectFlow: flow => { void commands.setInputFlow(input.id, flow, expected); },
     });
   }
 </script>
@@ -178,8 +108,8 @@
       onfinalize={handleInputsFinalize}
     >
       {#each dragInputs as input (input.id)}
-        {@const fluidRange = fluidRangeOf(input.flow)}
-        <div class="row-item">
+        {@const fluidRange = typeof input.flow === "object" && "Fluid" in input.flow}
+        <div class="row-item" data-external-input-id={input.id}>
           <FlowRef
             flow={input.flow}
             grow
@@ -191,57 +121,12 @@
           />
           {#if input.penalty === DISABLED_RESOURCE_PENALTY}<span class="chip" title="使用极高成本抑制该来源">已禁用</span>{/if}
           {#if fluidRange}
-            <!-- 与目标行同一套语义：区间内任何温度的外部输入都算满足。
-                 外部输入本来就是"从外面买"，指定可接受温度区间比钉死一个温度更准。 -->
-            <span class="temp-range">
-              <input
-                class="num temp"
-                type="text"
-                inputmode="numeric"
-                value={String(fluidRange[0])}
-                title="期望温度下限（℃）"
-                onchange={(event) => {
-                  const next = parseTemperature((event.currentTarget as HTMLInputElement).value);
-                  if (next !== null) setExternalInputFluidRange(input, next, fluidRange[1]);
-                }}
-              />
-              <span class="temp-sep">~</span>
-              <input
-                class="num temp"
-                type="text"
-                inputmode="numeric"
-                value={String(fluidRange[1])}
-                title="期望温度上限（℃）"
-                onchange={(event) => {
-                  const next = parseTemperature((event.currentTarget as HTMLInputElement).value);
-                  if (next !== null) setExternalInputFluidRange(input, fluidRange[0], next);
-                }}
-              />
-            </span>
+            <FlowRangeEditor flow={input.flow} project={project.id}
+              onChange={(flow, expected) => inputs.setInputFlow(input.id, flow, expected)} />
             <span class="cost-inline" aria-hidden="true">成本</span>
           {/if}
-          <input
-            class="num"
-            type="number"
-            step="0.1"
-            min="0"
-            title={`外部输入成本：获得 1 个「${flowLabel(input.flow)}」的代价（按项目时间刻度）`}
-            aria-label={`外部输入成本：${flowLabel(input.flow)}`}
-            value={isEnergyFlow(input.flow)
-              ? String(Number(((input.penalty ?? NaN) * 1e6).toFixed(6)))
-              : String(Number(((input.penalty ?? NaN) / currentTimeFactor()).toFixed(6)))}
-            onchange={(event) => {
-              const raw = (event.currentTarget as HTMLInputElement).value;
-              const value = Number(raw);
-              if (!Number.isFinite(value)) return;
-              // 能量流：输入为"每 MW 成本"，内部存"每 W 成本"（除以 1e6）。
-              // 非能量：输入为"当前单位下产出 1 个的代价"，内部存"每秒产出 1 个的代价"。
-              const internal = isEnergyFlow(input.flow)
-                ? value / 1e6
-                : value * currentTimeFactor();
-              runtime.setExternalInputPenalty(input.id, internal).catch(() => {});
-            }}
-          />
+          <ExternalCost project={project.id} flow={input.flow} label={flowLabel(input.flow)} penalty={input.penalty}
+            onPrice={(value, expected) => inputs.setInputPrice(input.id, value, expected)} />
           <span class="row-actions">
             {#if input.penalty === DISABLED_RESOURCE_PENALTY}
               <button
@@ -274,23 +159,9 @@
                 size={24}
                 title="环境自带 · 严格供给下也免费"
               />
-              <input
-                class="num"
-                type="number"
-                step="0.1"
-                min="0"
-                value="0"
-                aria-label={`外部成本：${flowLabel(flow)}`}
-                title="编辑成本后保存为手动外部输入"
+              <ExternalCost project={project.id} {flow} label={flowLabel(flow)}
                 disabled={implicitPromotions[implicitPromotionKey(flow)]}
-                onchange={(event) => {
-                  const raw = event.currentTarget.value.trim();
-                  const value = Number(raw);
-                  if (raw === "" || !Number.isFinite(value) || value < 0) return;
-                  const internal = isEnergyFlow(flow) ? value / 1e6 : value * currentTimeFactor();
-                  promoteImplicitInput(flow, internal).catch(() => {});
-                }}
-              />
+                onPrice={(value, expected) => promoteImplicitInput(flow, value, expected)} />
               <span class="row-actions">
                 <button
                   class="icon-btn"
@@ -471,70 +342,7 @@
     white-space: nowrap;
   }
 
-  .num {
-    width: 62px;
-    min-height: 26px;
-    padding: 0 6px;
-    color: var(--text);
-    background: var(--input-bg);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    font-family: var(--mono);
-    font-size: 12px;
-    text-align: right;
-    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-  }
-
-  .num:focus {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 1px var(--accent);
-  }
-
-  .temp-range {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    flex: 0 0 auto;
-  }
-
-  .num.temp {
-    width: 38px;
-    text-align: center;
-  }
-
-  .temp-sep {
-    color: var(--faint);
-    font-size: 11px;
-  }
-
   @media (max-width: 1360px) {
-    .row-item {
-      gap: 5px;
-    }
-    .num {
-      width: 56px;
-    }
-    .num.temp {
-      width: 32px;
-    }
-    .temp-range {
-      gap: 1px;
-    }
-  }
-
-  @media (max-width: 1120px) {
-    .row-item {
-      gap: 5px;
-    }
-    .num {
-      width: 54px;
-    }
-    .num.temp {
-      width: 32px;
-    }
-    .temp-range {
-      gap: 1px;
-    }
+    .row-item { gap: 5px; }
   }
 </style>

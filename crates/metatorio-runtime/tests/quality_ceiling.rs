@@ -1,0 +1,561 @@
+//! The LP must not change after writing a high quality plan, or after
+//! an unrelated toggle happens to reconcile the same configuration.
+use metatorio_core::{Accessible, DualVar, IdWithQuality};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
+use serde_json::json;
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+fn q(id: &str, quality: &str) -> IdWithQuality {
+    IdWithQuality::new(id, quality)
+}
+fn game() -> PrototypeStore {
+    PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
+        "item":{"part":{},"ore":{}},
+        "module":{"gain":{"category":"speed","tier":1,"effect":{"speed":1.0}}},
+        "recipe":{"part":{"category":"crafting","enabled":true,"energy_required":1.0,
+            "ingredients":[{"type":"item","name":"ore","amount":1,"quality_change":1}],
+            "results":[{"type":"item","name":"part","amount":1}]}},
+        "assembling-machine":{"assembler":{"crafting_categories":["crafting"],"crafting_speed":1.0,
+            "module_slots":1,"allowed_effects":["speed","quality"],
+            "energy_usage":"10kW","energy_source":{"type":"electric"}}}
+    }))
+    .unwrap()
+}
+fn setup() -> Runtime {
+    let doc = serde_json::from_value(json!({"projects":[{"id":1,"context_id":"game",
+       "settings":{"quality_limit":"normal","all_accessible":false},
+       "factories":[{"id":2,"strict_source":true,
+          "targets":[{"id":4,"flow":{"Item":q("part","normal")},"amount":1.0}],
+          "external_inputs":[{"id":5,"flow":{"Item":q("ore","normal")},"penalty":1.0},
+              {"id":6,"flow":"Electricity","penalty":0.0}]}]}]}))
+    .unwrap();
+    let mut r = Runtime::from_document(doc);
+    r.install_context("game".into(), game());
+    for node in [
+        Accessible::Item("ore".into()),
+        Accessible::Item("part".into()),
+        Accessible::Entity("assembler".into()),
+        Accessible::Recipe("part".into()),
+    ] {
+        r.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::AddMilestone {
+                node,
+                unlocked: true,
+            },
+        })
+        .unwrap();
+    }
+    r
+}
+fn major() -> AppMessage {
+    AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetMajorQuality {
+            quality: "rare".into(),
+        },
+    }
+}
+#[cfg(feature = "highs")]
+fn prefer() -> AppMessage {
+    AppMessage::Project {
+        project: P,
+        action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+            machine: q("assembler", "rare"),
+        }),
+    }
+}
+
+#[test]
+#[cfg(feature = "highs")]
+fn changed_ingredient_grade_is_seen_before_planning_and_after_replay() {
+    for preference in [major(), prefer()] {
+        let mut r = setup();
+        let before = r.state.document.clone();
+        r.dispatch(preference).unwrap();
+        assert_eq!(
+            r.state
+                .project(P)
+                .unwrap()
+                .settings
+                .quality_limit
+                .as_deref(),
+            Some("rare")
+        );
+        r.state.undo().unwrap();
+        assert_eq!(r.state.document, before);
+        r.state.redo().unwrap();
+        let snapshot = r.state.document.clone();
+        let rejected = r.auto_plan(P, F);
+        assert!(
+            !matches!(
+                rejected,
+                Ok(SolveResult {
+                    status: SolveStatus::Solved { .. },
+                    ..
+                })
+            ),
+            "{rejected:?}"
+        );
+        assert_eq!(r.state.document, snapshot);
+        r.dispatch(AppMessage::Factory {
+            project: P,
+            factory: F,
+            action: FactoryAction::ExternalInput(ExternalInputAction::SetFlow {
+                input: ExternalInputId(5),
+                flow: DualVar::Item(q("ore", "rare")),
+            }),
+        })
+        .unwrap();
+        let SolveStatus::Solved { cost, .. } = r.auto_plan(P, F).unwrap().status else {
+            panic!("rare ore must work")
+        };
+        assert!((cost - 13.307692307692307).abs() < 1e-8, "{cost}");
+        r.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetIgnoreProductivity { ignore: true },
+        })
+        .unwrap();
+        let SolveStatus::Solved { cost: replay, .. } = r.solve_factory(P, F).unwrap().status else {
+            panic!("no change to input grades")
+        };
+        assert!((cost - replay).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn imported_explicit_qualities_are_used_by_full_and_lean_snapshots_without_editing_the_file() {
+    for path in [
+        "preferred",
+        "module",
+        "tower",
+        "tower-module",
+        "major",
+        "other-factory",
+        "located",
+    ] {
+        let mut doc = setup().state.document;
+        let p = &mut doc.projects[0];
+        let rare = q("gain", "rare");
+        match path {
+            "preferred"=>p.planning.machine_preferences.push(q("assembler","rare")),
+            "module"=>p.planning.enumerate_modules.push(rare),
+            "tower"|"tower-module"=>{
+                let mut b=metatorio_core::BeaconConfig::default();
+                if path=="tower" { b.beacon=q("b","rare"); } else {b.modules.push((rare,0));}
+                let mut template=document::AutoBeaconPlan::default();template.module_config.beacons.push(b);
+                p.planning.enumerate_beacons.push(template);
+            }
+            "major"=>p.settings.major_quality="rare".into(),
+            "other-factory"=>p.factories.push(serde_json::from_value(json!({"id":44,
+                "targets":[{"id":45,"amount":1.0,"flow":{"Item":q("part","rare")}}]})).unwrap()),
+            "located"=>p.universes.push(serde_json::from_value(json!({"id":77,
+                "external_inputs":[{"id":78,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","rare")}},"penalty":1.0}]})).unwrap()),
+            _=>unreachable!()
+        }
+        let mut r = Runtime::from_document(doc.clone());
+        r.install_context("game".into(), game());
+        for snap in [
+            r.project_snapshot(P).unwrap(),
+            r.project_settings_snapshot(P).unwrap(),
+        ] {
+            let g = solve::make_game_state_with_accessibility(
+                &snap.store,
+                &snap.project_doc,
+                &snap.resolve_accessibility(),
+            );
+            assert_eq!(g.max_quality, 1, "{path}");
+        }
+        assert_eq!(r.state.document, doc);
+        assert_eq!(r.state.revision, 0);
+    }
+}
+
+#[test]
+fn prepared_project_never_publishes_against_a_replaced_store() {
+    let mut r = setup();
+    let make = |r: &Runtime| {
+        solve::PreparedProject::build(
+            "game".into(),
+            r.context_arc(P).unwrap(),
+            "new".into(),
+            "configured".into(),
+            FactoryTemplate::Empty,
+            |p, f| {
+                vec![AppMessage::Factory {
+                    project: p,
+                    factory: f,
+                    action: FactoryAction::Flow(FlowAction::AddToTarget {
+                        flow: DualVar::Item(q("part", "rare")),
+                        amount: 1.0,
+                    }),
+                }]
+            },
+        )
+        .unwrap()
+    };
+    let aborted = make(&r);
+    let old = make(&r);
+    let revision = r.state.revision;
+    drop(aborted);
+    r.install_context("game".into(), game());
+    let before = r.state.clone();
+    assert_eq!(before.revision, revision);
+    assert!(
+        old.publish(&mut r)
+            .unwrap_err()
+            .to_string()
+            .contains("已更换")
+    );
+    assert_eq!(r.state, before);
+    let live = make(&r);
+    r.dispatch(major()).unwrap();
+    let earlier = r.state.document.clone();
+    let receipt = live.publish(&mut r).unwrap();
+    assert_eq!(receipt.revision, revision + 2);
+    let id = receipt.created.projects[0];
+    assert_ne!(id, P);
+    let p = r.state.project(id).unwrap();
+    assert_eq!(p.settings.quality_limit.as_deref(), Some("rare"));
+    assert_eq!(receipt.created.targets, [p.factories[0].targets[0].id]);
+    r.state.undo().unwrap();
+    assert_eq!(r.state.document, earlier);
+}
+
+/// An old file can declare a low ceiling while another line requires a
+/// higher one. Removing the last such line is not permission to lower it.
+#[test]
+#[cfg(feature = "highs")]
+fn cleanup_and_planning_carry_the_effective_floor_as_one_history_step() {
+    use metatorio_runtime::analysis::AnalysisScope;
+    for universe in [false, true] {
+        for cleanup in [true, false] {
+            let mut doc = setup().state.document;
+            let p = &mut doc.projects[0];
+            let old = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
+            let scope = if universe {
+                p.universes.push(
+                    serde_json::from_value(json!({"id":44,"strict_source":true,
+                "targets":[{"id":46,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"amount":1.0}],
+                "external_inputs":[{"id":47,"flow":{"location":{"kind":"space"},"flow":{"Item":q("ore","normal")}},"penalty":0.5}],
+                "mechanics":[{"id":45,"enabled":false,"mechanic":{"type":"local",
+                                    "location":{"kind":"space"},"mechanic":old}}]}))
+                    .unwrap(),
+                );
+                AnalysisScope::Universe(UniverseId(44))
+            } else {
+                p.factories.push(
+                    serde_json::from_value(json!({"id":44,"strict_source":true,
+                "targets":[{"id":46,"flow":{"Item":q("ore","normal")},"amount":1.0}],
+                "external_inputs":[{"id":47,"flow":{"Item":q("ore","normal")},"penalty":0.5}],
+                "mechanics":[{"id":45,"enabled":false,"mechanic":old}]}))
+                    .unwrap(),
+                );
+                AnalysisScope::Factory(FactoryId(44))
+            };
+            let mut r = Runtime::from_document(doc.clone());
+            r.install_context("game".into(), game());
+            let effective = |r: &Runtime| {
+                r.project_settings_snapshot(P)
+                    .unwrap()
+                    .project_doc
+                    .settings
+                    .quality_limit
+            };
+            assert_eq!(effective(&r).as_deref(), Some("rare"));
+            if cleanup {
+                let (result, _) = r
+                    .analysis_snapshot(P, scope)
+                    .unwrap()
+                    .prepare_cleanup(CleanupAction::RemoveUnused)
+                    .unwrap()
+                    .apply(&mut r)
+                    .unwrap();
+                assert!(result.changed);
+            } else if universe {
+                r.auto_plan_universe(P, UniverseId(44)).unwrap();
+            } else {
+                r.auto_plan(P, FactoryId(44)).unwrap();
+            }
+            assert_eq!(
+                effective(&r).as_deref(),
+                Some("rare"),
+                "universe={universe}, cleanup={cleanup}"
+            );
+            assert_eq!(r.state.revision, 1);
+            let p = r.state.project(P).unwrap();
+            assert!(if universe {
+                p.universes[0].mechanics.is_empty()
+            } else {
+                p.factories[1].mechanics.is_empty()
+            });
+            assert_eq!(p.factories[0], doc.projects[0].factories[0]);
+            assert_eq!(p.settings.quality_limit.as_deref(), Some("rare"));
+            let after = r.state.document.clone();
+            r.state.undo().unwrap();
+            assert_eq!(r.state.document, doc);
+            r.state.redo().unwrap();
+            assert_eq!(r.state.document, after);
+        }
+    }
+}
+
+const U: UniverseId = UniverseId(3);
+const DETACHED: FactoryId = FactoryId(4);
+
+fn implicit_runtime(universe: bool, local: bool) -> Runtime {
+    let local_limit = json!([{"field":"quality_limit","value":"normal"}]);
+    let owner = if local {
+        local_limit.clone()
+    } else {
+        json!([])
+    };
+    let row = json!({"type":"recipe","machine":q("assembler","rare"),"recipe":q("part","normal")});
+    let mut doc: AppDocument = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":"game","settings":{"all_accessible":false},
+        "factories":[{"id":2},{"id":4,"overrides":local_limit}],
+        "universes":[{"id":3}]
+    }]}))
+    .unwrap();
+    let p = &mut doc.projects[0];
+    if universe {
+        p.universes.push(
+            serde_json::from_value(json!({"id":5,"overrides":owner,
+            "mechanics":[{"id":6,"enabled":false,"mechanic":{"type":"local",
+                "location":{"kind":"space"},"mechanic":row}}]}))
+            .unwrap(),
+        );
+    } else {
+        p.factories.push(
+            serde_json::from_value(json!({"id":5,"overrides":owner,
+            "mechanics":[{"id":6,"enabled":false,"mechanic":row}]}))
+            .unwrap(),
+        );
+    }
+    Runtime::from_document(doc)
+}
+
+fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, advanced: bool) {
+    let versions = r.state.generations();
+    for scope in [
+        Scope::Factory(F),
+        Scope::Universe(U),
+        Scope::Factory(DETACHED),
+    ] {
+        let detached = scope == Scope::Factory(DETACHED);
+        let changed = advanced && !detached;
+        assert_eq!(
+            r.effective_settings(P, scope)
+                .unwrap()
+                .settings
+                .quality_limit
+                .as_deref(),
+            if detached { Some("normal") } else { expected }
+        );
+        let version = Some(if changed { result.revision } else { 0 });
+        assert_eq!(versions.solve(P, scope), version);
+        assert_eq!(versions.planning(P, scope), version);
+        let command = match scope {
+            Scope::Factory(factory) => RuntimeCommand::Recompute {
+                project: P,
+                factory,
+            },
+            Scope::Universe(universe) => RuntimeCommand::RecomputeUniverse {
+                project: P,
+                universe,
+            },
+        };
+        assert_eq!(
+            result.commands.iter().filter(|c| **c == command).count(),
+            usize::from(changed)
+        );
+    }
+}
+
+#[test]
+fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_plans() {
+    for universe in [false, true] {
+        for online in [false, true] {
+            let mut r = implicit_runtime(universe, false);
+            let original = r.state.document.clone();
+            if online {
+                r.install_context("game".into(), game());
+            }
+            let remove = AppMessage::Project {
+                project: P,
+                action: if universe {
+                    ProjectAction::RemoveUniverse {
+                        universe: UniverseId(5),
+                    }
+                } else {
+                    ProjectAction::RemoveFactory {
+                        factory: FactoryId(5),
+                    }
+                },
+            };
+            let receipt = r.dispatch(remove.clone()).unwrap();
+            if !online {
+                r.install_context("game".into(), game());
+            }
+            assert_peers(&r, &receipt, None, online);
+            let a = r.solve_snapshot_inputs(P, F).unwrap();
+            let b = r.universe_snapshot_inputs(P, U).unwrap();
+            let guard = r.edit_guard(P).unwrap();
+            let undo = r
+                .dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            assert_peers(&r, &undo, Some("rare"), true);
+            assert_eq!(r.state.document, original);
+            let redo = r
+                .dispatch(AppMessage::History(HistoryAction::Redo))
+                .unwrap();
+            assert_peers(&r, &redo, None, true);
+            assert!(!r.document_matches(&a));
+            assert!(!r.universe_document_matches(&b));
+            let inherit = AppMessage::Settings {
+                project: P,
+                target: Scope::Factory(DETACHED),
+                action: SettingAction::Inherit {
+                    fields: vec![SettingKey::QualityLimit],
+                },
+            };
+            assert_eq!(
+                r.check_edit(&guard, &inherit).unwrap_err().code,
+                "stale-edit"
+            );
+            r.dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            let branch = r.dispatch(remove).unwrap();
+            assert_peers(&r, &branch, None, true);
+            assert!(!branch.history.can_redo);
+        }
+    }
+}
+
+#[test]
+fn remaining_requirement_keeps_shared_solutions_and_pending_plans_live() {
+    let mut doc = implicit_runtime(true, false).state.document;
+    let project = &mut doc.projects[0];
+    project.context_id = None;
+    project.factories[0].targets.push(
+        serde_json::from_value(json!({"id":7,"flow":{"Item":q("part","rare")},"amount":1.0}))
+            .unwrap(),
+    );
+    let mut r = Runtime::from_document(doc);
+    r.install_context("game".into(), game());
+    r.set_active_context(Some("game".into()));
+    let a = r.solve_snapshot_inputs(P, F).unwrap();
+    let b = r.universe_snapshot_inputs(P, U).unwrap();
+    for action in [
+        AppMessage::Project {
+            project: P,
+            action: ProjectAction::RemoveUniverse {
+                universe: UniverseId(5),
+            },
+        },
+        AppMessage::History(HistoryAction::Undo),
+        AppMessage::History(HistoryAction::Redo),
+    ] {
+        let result = r.dispatch(action).unwrap();
+        assert_peers(&r, &result, Some("rare"), false);
+        assert!(r.document_matches(&a));
+        assert!(r.universe_document_matches(&b));
+    }
+}
+
+#[test]
+fn offline_row_history_tracks_only_its_effective_quality_owner() {
+    for universe in [false, true] {
+        for local in [false, true] {
+            let mut r = implicit_runtime(universe, local);
+            let original = r.state.document.clone();
+            let action = MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
+                machine: q("assembler", "normal"),
+            });
+            let mechanic = MechanicId(6);
+            let edit = if universe {
+                AppMessage::Universe {
+                    project: P,
+                    universe: UniverseId(5),
+                    action: UniverseAction::Mechanic { mechanic, action },
+                }
+            } else {
+                AppMessage::Factory {
+                    project: P,
+                    factory: FactoryId(5),
+                    action: FactoryAction::Mechanic { mechanic, action },
+                }
+            };
+            let base = r.dispatch(edit).unwrap().revision;
+            r.install_context("game".into(), game());
+            let guard = r.edit_guard(P).unwrap();
+            let undo = r
+                .dispatch(AppMessage::History(HistoryAction::Undo))
+                .unwrap();
+            let update = r.sync_document(Some(base)).update;
+            assert!(matches!(
+                (universe, update),
+                (true, DocumentUpdate::UniverseRow { .. })
+                    | (false, DocumentUpdate::FactoryRow { .. })
+            ));
+            assert_eq!(r.state.document, original);
+            assert_peers(&r, &undo, (!local).then_some("rare"), !local);
+            let localize = AppMessage::Settings {
+                project: P,
+                target: Scope::Factory(F),
+                action: SettingAction::Localize {
+                    fields: vec![SettingKey::QualityLimit],
+                },
+            };
+            assert_eq!(r.check_edit(&guard, &localize).is_ok(), local);
+            let redo = r
+                .dispatch(AppMessage::History(HistoryAction::Redo))
+                .unwrap();
+            assert_peers(&r, &redo, None, !local);
+        }
+    }
+}
+
+#[test]
+fn inspecting_an_old_quality_limit_matches_the_solve_and_never_repairs_the_file() {
+    for local in [true, false] {
+        let mut r = implicit_runtime(true, local);
+        let before = r.state.clone();
+        assert_eq!(r.effective_quality_limit(P, None).unwrap(), None);
+        r.install_context("game".into(), game());
+        for scope in [
+            None,
+            Some(Scope::Factory(DETACHED)),
+            Some(Scope::Factory(F)),
+            Some(Scope::Universe(U)),
+            Some(Scope::Universe(UniverseId(5))),
+        ] {
+            let snapshot = r.settings_snapshot(P, scope).unwrap();
+            let game = solve::make_game_state_with_accessibility(
+                &snapshot.store,
+                &snapshot.project_doc,
+                &snapshot.resolve_accessibility(),
+            );
+            let quality = r.effective_quality_limit(P, scope).unwrap().unwrap();
+            assert_eq!(quality, game.qualities[game.max_quality]);
+            if scope == Some(Scope::Universe(UniverseId(5))) {
+                assert_eq!(quality, "rare");
+            }
+        }
+        assert_eq!(r.state, before);
+        r.dispatch(AppMessage::Project {
+            project: P,
+            action: ProjectAction::SetAllAccessible { enabled: true },
+        })
+        .unwrap();
+        assert_eq!(
+            r.effective_quality_limit(P, Some(Scope::Factory(DETACHED)))
+                .unwrap()
+                .as_deref(),
+            Some("rare")
+        );
+    }
+}

@@ -1,0 +1,207 @@
+// Exercise the page, not an isolated sender. The mock models two published
+// edits coalesced into one snapshot, with the solve generation unchanged.
+const { withBrowser } = require('./browser-harness.cjs');
+const { seed } = require('./mechanic-layout.cjs');
+const assert = require('node:assert/strict');
+
+withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, url) => {
+  const page = await browser.newPage({ viewport: { width: 1500, height: 870 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const doc = window.__layoutDocument;
+    const project = doc.projects[0], f = project.factories[0];
+    const u = { id: 9, name: '星港', mechanics: [], external_inputs: [] };
+    project.settings.time_scale = 'seconds';
+    project.universes = [u];
+    f.name = '铸造';
+    for (const owner of [f, u]) {
+      const local = flow => owner === f ? flow : { flow, location: { kind: 'planet', name: 'nauvis' } };
+      owner.overrides = [{ field: 'time_scale', value: 'minutes' }];
+      owner.targets = ['iron-plate', 'iron-ore'].map((id, index) => ({
+        id: index + 1, amount: 1, flow: local({ Item: { id, quality: 'normal' } }),
+      }));
+      owner.external_inputs = owner.targets.map(({ id, flow }) => ({ id: 10 + id, flow, penalty: 60 }));
+      owner.target_expressions = [{ id: 3, constant: 7, terms: [
+        { id: 4, flow: local({ Fluid: { name: 'water', temperature: [15, 100] } }), coefficient: 1 },
+      ] }];
+    }
+    const probe = window.probe = { rev: 10, floor: 10, writes: [], plans: [] };
+    const solves = { factory: 10, universe: 10 };
+    const changed = new WeakMap();
+    probe.aba = async kind => {
+      const owner = kind === 'factory' ? f : u;
+      const old = owner.overrides;
+      owner.overrides = [];
+      ++probe.rev;
+      owner.overrides = old;
+      probe.floor = ++probe.rev;
+      await probe.runtime.refresh();
+    };
+    const base = window.__TAURI_INTERNALS__.invoke;
+    const history = { can_undo: false, can_redo: false };
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      const result = changed => ({ changed, revision: probe.rev, history, created: {}, commands: [] });
+      if (cmd === 'sync_document') return {
+        session: 'targets', revision: probe.rev, history, context_generations: [[1, 5]],
+        solve_generations: { factories: [[1, 2, solves.factory]], universes: [[1, 9, solves.universe]] },
+        update: { kind: 'full', tracked: true, document: structuredClone(doc) },
+      };
+      if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
+      if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
+        report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
+      if (cmd !== 'dispatch') return base(cmd, args);
+      const action = args.message.action.action;
+      if (action?.solve) {
+        if (action.solve === 'auto-plan') probe.plans.push(f.target_expressions[0].constant);
+        return result(false);
+      }
+      // The real wire is JSON. A location read from a reactive document
+      // may still be a Svelte proxy at the Tauri invoke boundary.
+      probe.writes.push(JSON.parse(JSON.stringify(args)));
+      if (probe.delay) {
+        probe.delay = false;
+        await new Promise(resolve => { probe.release = resolve; });
+      }
+      const owner = args.message.scope === 'factory' ? f : u;
+      const amount = action.target?.['set-amount'] ?? action['set-target-amount'];
+      const price = action['external-input']?.['set-penalty'] ?? action['set-external-input-penalty'];
+      const constant = action['target-expression']?.['set-constant'] ?? action['set-target-expression-constant'];
+      const row = amount ? owner.targets.find(t => t.id === amount.target)
+        : price ? owner.external_inputs.find(i => i.id === price.input) : owner.target_expressions[0];
+      // An edit of another row can succeed from the same snapshot. Never
+      // manufacture a newer guard in the UI, even if that row was our write.
+      if (args.expected && args.expected.revision < Math.max(probe.floor, changed.get(row) ?? 0)) {
+        throw { code: 'stale-edit', message: '目标已变更，请重新编辑', no_provider: [], no_consumer: [], flows: [] };
+      }
+      if (amount) row.amount = amount.amount;
+      else if (price) row.penalty = price.penalty;
+      else if (constant) row.constant = constant.constant;
+      else throw Error('Unexpected accepted change: ' + JSON.stringify(args));
+      changed.set(row, ++probe.rev);
+      solves[args.message.scope] = probe.rev;
+      return result(true);
+    };
+  });
+  await page.goto(url, { timeout: 60000 });
+  const amounts = page.locator('.targets-panel [aria-label="目标数量"]');
+  const amount = amounts.first();
+  await amount.waitFor({ timeout: 60000 });
+  await page.evaluate(async () => { window.probe.runtime = (await import('/src/lib/runtime/store.svelte.ts')).runtime; });
+  const settled = () => page.waitForFunction(() => !window.probe.runtime.busy);
+  const delay = () => page.evaluate(() => { window.probe.delay = true; delete window.probe.release; });
+  const release = () => page.evaluate(() => window.probe.release());
+  const constant = page.getByLabel('目标表达式常数');
+  for (const kind of ['factory', 'universe']) {
+    if (kind === 'universe') await page.getByTitle('切换到宇宙工厂：星港').click();
+    const stale = async (start, submit, action) => {
+      await start();
+      const revision = await page.evaluate(() => window.probe.rev);
+      await page.evaluate(kind => window.probe.aba(kind), kind);
+      await submit();
+      await settled();
+      const writes = await page.evaluate(() => window.probe.writes.splice(0));
+      assert.deepEqual(writes, [{
+        message: { scope: kind, action: { project: 1, [kind]: kind === 'factory' ? 2 : 9, action } },
+        expected: { session: 'targets', project: 1, revision, context_generation: 5 },
+      }]);
+      assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
+    };
+    const normal = kind === 'factory';
+    const change = { target: 1, amount: 2 };
+    await stale(() => amount.fill('120'), () => amount.press('Enter'),
+      normal ? { target: { 'set-amount': change } } : { 'set-target-amount': change });
+    assert.equal(await amount.inputValue(), '60');
+    const item = { Item: { id: 'iron-ore', quality: 'normal' } };
+    const search = page.getByRole('dialog', { name: '更改目标流' }).getByLabel('搜索原型');
+    await stale(async () => {
+      await page.locator('.targets-panel .flow-ref .hover-icon').first().click();
+      await search.fill('铁矿石');
+    }, () => search.press('Enter'), normal
+      ? { target: { 'set-flow': { target: 1, flow: item } } }
+      : { 'set-target-flow': { target: 1, flow: { location: { kind: 'planet', name: 'nauvis' }, flow: item } } });
+    await page.getByRole('button', { name: /目标表达式/ }).click();
+    const coefficient = page.getByLabel('表达式系数');
+    const term = { expression: 3, term: 4, coefficient: 2 };
+    await stale(() => coefficient.fill('2'), () => coefficient.press('Tab'),
+      normal ? { 'target-expression': { 'set-term-coefficient': term } } : { 'set-target-expression-term-coefficient': term });
+    assert.equal(await coefficient.inputValue(), '1');
+    const low = page.locator('.expr-term').getByLabel('期望温度下限（℃）');
+    const water = { Fluid: { name: 'water', temperature: [25, 100] } };
+    await stale(() => low.fill('25'), () => low.press('Tab'), normal
+      ? { 'target-expression': { 'set-term-flow': { expression: 3, term: 4, flow: water } } }
+      : { 'set-target-expression-term-flow': { expression: 3, term: 4,
+          flow: { location: { kind: 'planet', name: 'nauvis' }, flow: water } } });
+    assert.equal(await low.inputValue(), '15');
+    if (!normal) await stale(() => page.getByLabel('目标地点').first().click(),
+      () => page.locator('.location-choice:not(.selected)').click(),
+      { 'set-target-flow': { target: 1, flow: { location: { kind: 'space' },
+        flow: { Item: { id: 'iron-plate', quality: 'normal' } } } } });
+
+    const prices = page.locator('[data-external-input-id] [aria-label^="外部输入成本"]');
+    if (!await prices.first().isVisible()) await page.getByRole('button', { name: /外部输入\s+2/ }).click();
+    // A late reply from blur cannot clobber the next focused draft. The
+    // second write to that very row still needs an explicit stale error.
+    for (const [input, a, b] of [[amount, '120', '180'], [constant, '8', '9'], [prices.first(), '4', '5']]) {
+      await delay();
+      await input.fill(a);
+      await input.press('Tab');
+      await page.waitForFunction(() => !!window.probe.release);
+      await input.fill(b);
+      await release();
+      await settled();
+      assert.equal(await input.inputValue(), b);
+      await input.press('Tab');
+      await settled();
+      assert.equal(await page.evaluate(() => window.probe.runtime.lastDiagnostic?.code), 'stale-edit');
+      assert.equal(await input.inputValue(), a);
+      assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 2);
+    }
+    await amount.fill('240');
+    await amount.press('Escape');
+    assert.equal(await amount.inputValue(), '120');
+    await amount.fill('3/s');
+    await amount.press('Enter');
+    await settled();
+    assert.equal(await amount.inputValue(), '180');
+    assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
+
+    // Tab over the intervening buttons to the next row before the first
+    // write completes. Both edits must carry exactly the snapshot we saw.
+    for (const [fields, a, b] of [[amounts, '120', '180'], [prices, '2', '3']]) {
+      const first = fields.nth(0), second = fields.nth(1);
+      const revision = await page.evaluate(() => window.probe.rev);
+      await delay();
+      await first.fill(a);
+      const focused = () => second.evaluate(input => document.activeElement === input);
+      for (let i = 0; i < 12 && !await focused(); i++) await page.keyboard.press('Tab');
+      assert.ok(await focused());
+      await page.waitForFunction(() => !!window.probe.release);
+      await second.fill(b);
+      await release();
+      await settled();
+      assert.equal(await second.inputValue(), b);
+      await second.press('Tab');
+      await settled();
+      const guards = await page.evaluate(() => window.probe.writes.splice(0).map(w => w.expected));
+      const original = { session: 'targets', project: 1, revision, context_generation: 5 };
+      assert.deepEqual(guards, [original, original]);
+      assert.deepEqual([await first.inputValue(), await second.inputValue()], [a, b]);
+    }
+
+    if (normal) {
+      await delay();
+      await constant.fill('42');
+      await page.getByRole('button', { name: '自动规划', exact: true }).click();
+      await page.waitForFunction(() => !!window.probe.release);
+      assert.deepEqual(await page.evaluate(() => window.probe.plans), []);
+      await release();
+      await page.waitForFunction(() => window.probe.plans.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.probe.plans), [42]);
+      assert.equal(await page.evaluate(() => window.probe.writes.splice(0).length), 1);
+    }
+  }
+  assert.deepEqual(errors, []);
+  console.log('Target edits passed: local units, stale drafts, flow, location, expressions, refocus, Tab across targets/prices and planning.');
+}).catch(error => { console.error(error); process.exitCode = 1; });

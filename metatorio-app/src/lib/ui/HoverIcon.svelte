@@ -31,7 +31,9 @@
     rateBasis,
     match,
     focusable = false,
+    projectDefaults = false,
   }: {
+    projectDefaults?: boolean;
     type?: string;
     name?: string;
     size?: number;
@@ -262,7 +264,7 @@
 </svelte:element>
 
 {#if hoverActive && (detail || flowActive)}
-  <HoverCard kind={detailKind ?? ""} {detail} x={pos.x} y={pos.y} {flow} {quality} {flowRate} {rateBasis} {match} {hint} onEnter={keepOpen} onLeave={leaveCard} />
+  <HoverCard kind={detailKind ?? ""} {detail} x={pos.x} y={pos.y} {flow} {quality} {flowRate} {rateBasis} {match} {hint} {projectDefaults} onEnter={keepOpen} onLeave={leaveCard} />
 {/if}
 
 <style>

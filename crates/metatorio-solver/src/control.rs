@@ -10,6 +10,11 @@ use std::{
     },
 };
 
+#[cfg(feature = "highs")]
+mod native;
+#[cfg(feature = "highs")]
+pub(crate) use native::run_highs;
+
 thread_local! {
     static CURRENT: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
 }
@@ -39,8 +44,10 @@ impl CancellationToken {
     }
 }
 
+/// Capture the calling thread's cancellation handle before dispatching
+/// parallel work. Worker threads do not inherit the thread-local scope.
 #[cfg(feature = "highs")]
-pub(crate) fn current_token() -> Option<CancellationToken> {
+pub fn current_token() -> Option<CancellationToken> {
     CURRENT.with(|slot| slot.borrow().clone())
 }
 

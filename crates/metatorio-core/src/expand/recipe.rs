@@ -1,0 +1,233 @@
+//! Per-craft, pre-net terms shared by expansion, physical ports and scalar pricing.
+//! The ordinary expansion iterates borrowed prototypes directly. Only a planner
+//! that will reuse a recipe across combinations needs to cache its terms.
+
+use super::*;
+use crate::energy::{checked_operating_flow, electric_drain_watts};
+use metatorio_data::types::{ItemProduct, Production};
+
+pub struct RecipeTerms<'a> {
+    ctx: &'a Context<'a>,
+    recipe: &'a RecipeComponent,
+    machine: &'a CraftingMachineComponent,
+    fuel: Option<FuelSpec<'a>>,
+    silo: Option<&'a RocketSiloComponent>,
+    quality: usize,
+    /// Crafts per second before modules and any power limit.
+    pub base_rate: f64,
+    usage: EnergyAmount,
+    /// Machine drain and allocated beacon draw, independent of modules.
+    pub fixed_watts: f64,
+}
+
+pub enum RecipeProduct<'a> {
+    Item(&'a ItemProduct, Production),
+    Fluid(DualVar, Production),
+    RocketCapacity(DualVar, f64),
+}
+
+impl<'a> RecipeTerms<'a> {
+    pub fn new(mechanic: &'a RecipeMechanic, ctx: &'a Context<'a>) -> Option<Self> {
+        let recipe = ctx
+            .prototype
+            .get(PrototypeGroup::Recipe, &mechanic.recipe.id)?
+            .component::<RecipeComponent>()?;
+        let crafter = ctx.prototype.entity(&mechanic.machine.id)?;
+        let machine = crafter.recipe_machine(&mechanic.recipe.id, recipe).ok()?;
+        crate::modules::ModuleHost::Crafting(machine, Some(recipe))
+            .check_installed(ctx.prototype, &mechanic.machine, &mechanic.module_config)
+            .ok()?;
+        let recipe_time = if recipe.energy_required > 0.0 {
+            recipe.energy_required
+        } else {
+            0.5
+        };
+        let quality = quality_by_level(ctx, quality_level(ctx, &mechanic.machine.quality));
+        let speed = machine.speed_at_quality(&mechanic.machine.quality, quality);
+        let usage = machine.energy_at_quality(&mechanic.machine.quality, quality);
+        let drain = electric_drain_watts(&machine.energy_source, machine.energy_usage, true);
+        let beacons = mechanic
+            .module_config
+            .get_consumption_for(ctx, machine.effect_receiver.as_ref())
+            .max(0.0);
+        Some(Self {
+            ctx,
+            recipe,
+            machine,
+            fuel: explicit_fuel(ctx, mechanic.fuel.as_ref()),
+            silo: crafter.component::<RocketSiloComponent>(),
+            quality: quality_level(ctx, &mechanic.recipe.quality),
+            base_rate: speed / recipe_time,
+            usage,
+            fixed_watts: drain + beacons,
+        })
+    }
+
+    /// Operating flows only. Add `fixed_watts` once, outside the multiplier.
+    /// Every returned demand scales with consumption, emissions
+    /// additionally scale with pollution, and fulfillment is independent of
+    /// modules. Explicit fuels and heat buffers can cap throughput or change
+    /// the resource key itself. They require ordinary expansion.
+    pub fn scalable_energy_flows(&self) -> Option<Flow> {
+        if self.fuel.is_some() {
+            return None;
+        }
+        match self.machine.energy_source {
+            EnergySource::Heat(_) => return None,
+            EnergySource::Electric(_)
+            | EnergySource::Void
+            | EnergySource::Burner(_)
+            | EnergySource::Fluid(_) => {}
+        }
+        let mut fulfillment = 1.0;
+        let flow = self.energy(&Effect::default(), &mut fulfillment)?;
+        (fulfillment == 1.0).then_some(flow)
+    }
+
+    fn energy(&self, effects: &Effect, fulfillment: &mut f64) -> Option<Flow> {
+        checked_operating_flow(
+            self.ctx,
+            &self.machine.energy_source,
+            self.usage,
+            effects,
+            self.fuel.as_ref(),
+            fulfillment,
+        )
+    }
+
+    /// Positive quantities per craft, before applying the consumption sign.
+    pub fn ingredients(&self) -> impl Iterator<Item = (DualVar, f64)> + '_ {
+        self.recipe
+            .ingredients
+            .iter()
+            .map(|ingredient| match ingredient {
+                Ingredient::Item(item) => {
+                    let q = bounded_quality(
+                        self.ctx,
+                        self.quality,
+                        i32::from(item.quality_change),
+                        item.quality_min.as_ref(),
+                        item.quality_max.as_ref(),
+                    );
+                    (
+                        DualVar::Item(IdWithQuality::new(&item.name, quality_name(self.ctx, q))),
+                        f64::from(item.amount),
+                    )
+                }
+                Ingredient::Fluid(fluid) => {
+                    let lo = fluid
+                        .temperature
+                        .or(fluid.minimum_temperature)
+                        .unwrap_or_else(|| fluid_temperature(self.ctx, &fluid.name));
+                    let hi = fluid
+                        .temperature
+                        .or(fluid.maximum_temperature)
+                        .unwrap_or_else(|| fluid_max_temperature(self.ctx, &fluid.name));
+                    (
+                        DualVar::Fluid {
+                            name: fluid.name.clone(),
+                            temperature: [lo as i32, hi as i32],
+                        },
+                        fluid.amount,
+                    )
+                }
+            })
+    }
+
+    pub fn item_key(&self, item: &ItemProduct, level: usize) -> DualVar {
+        let q = recipe_output_quality(self.ctx, self.quality, item, level);
+        DualVar::Item(IdWithQuality::new(&item.name, quality_name(self.ctx, q)))
+    }
+
+    pub fn for_each_product(&self, mut emit: impl FnMut(RecipeProduct<'a>)) {
+        if let Some(silo) = self.silo {
+            let parts = silo.rocket_parts_required.max(1) as f64;
+            let (flow, capacity) = if silo.launch_to_space_platforms {
+                let weight = if silo.lift_weight > 0.0 {
+                    silo.lift_weight
+                } else {
+                    self.ctx
+                        .prototype
+                        .weight_constants()
+                        .default_rocket_lift_weight
+                };
+                (DualVar::RocketWeightCapacity, weight)
+            } else {
+                (
+                    DualVar::RocketSlotCapacity,
+                    silo.to_be_inserted_to_rocket_inventory_size
+                        .unwrap_or_default() as f64,
+                )
+            };
+            emit(RecipeProduct::RocketCapacity(flow, capacity / parts));
+            return;
+        }
+        for product in &self.recipe.results {
+            match product {
+                Product::Item(item) => emit(RecipeProduct::Item(item, item.normalized_output())),
+                Product::Fluid(fluid) => {
+                    let t = fluid
+                        .temperature
+                        .unwrap_or_else(|| fluid_temperature(self.ctx, &fluid.name));
+                    let flow = DualVar::Fluid {
+                        name: fluid.name.clone(),
+                        temperature: [t as i32; 2],
+                    };
+                    emit(RecipeProduct::Fluid(flow, fluid.normalized_output()));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn expand_recipe_into(
+    mechanic: &RecipeMechanic,
+    ctx: &Context,
+    temp: &mut TempFlow,
+    products: Option<&mut TempFlow>,
+) -> Option<()> {
+    let terms = RecipeTerms::new(mechanic, ctx)?;
+    let effects = recipe_effects(
+        terms.machine,
+        terms.recipe,
+        ctx.game
+            .recipe_productivity
+            .get(&mechanic.recipe.id)
+            .copied()
+            .unwrap_or_default(),
+        mechanic
+            .module_config
+            .get_effect_for(ctx, terms.machine.effect_receiver.as_ref()),
+    );
+    let mut fulfillment = 1.0;
+    for (flow, rate) in terms.energy(&effects, &mut fulfillment)? {
+        temp.add(flow, rate);
+    }
+    if terms.fixed_watts != 0.0 {
+        temp.add(DualVar::Electricity, -terms.fixed_watts);
+    }
+    let scale = terms.base_rate * (1.0 + effects.speed).max(0.0) * fulfillment;
+    for (flow, amount) in terms.ingredients() {
+        temp.add(flow, -amount * scale);
+    }
+
+    let temp = products.unwrap_or(temp);
+    let distribution =
+        calc_quality_distribution(ctx, effects.quality, terms.quality, quality_limit(ctx));
+    let amount = |p: Production| (p.base + p.productivity * effects.productivity) * scale;
+    terms.for_each_product(|product| match product {
+        RecipeProduct::Item(item, p) => {
+            let total = amount(p);
+            for (level, probability) in distribution.iter().copied().enumerate() {
+                if probability != 0.0 {
+                    temp.add(terms.item_key(item, level), total * probability);
+                }
+            }
+        }
+        RecipeProduct::Fluid(flow, p) => temp.add(flow, amount(p)),
+        RecipeProduct::RocketCapacity(flow, capacity) => {
+            temp.add(flow, capacity * scale * (1.0 + effects.productivity))
+        }
+    });
+    Some(())
+}

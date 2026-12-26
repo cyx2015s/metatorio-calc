@@ -14,8 +14,11 @@
   import ModuleEditor from "./ModuleEditor.svelte";
   import { mechanicKindLabels as kindLabel, mechanicPrimary } from "$lib/mechanics/presentation";
   import { compactNumber } from "$lib/format";
-  import type { MechanicActions } from "$lib/mechanics/actions";
-  import type { CatalogKind, MechanicEntry } from "$lib/runtime/types";
+  import { underflowed } from "./input";
+  import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
+  import { acceptsFuelFluid, fuelDevice, type MechanicActions } from "$lib/mechanics/actions";
+  import type { TemperatureEdit_Serialize as TemperatureEdit } from "$lib/runtime/bindings";
+  import type { CatalogKind, DispatchResult, MechanicEntry, PrototypeDetail } from "$lib/runtime/types";
 
 
 
@@ -44,6 +47,33 @@
   const onClone = () => actions.commands.cloneMechanic(entry.id).catch(() => {});
   const onAddBeacon = () => actions.addBeacon(entry.id);
   const onPickFuel = () => actions.pickFuel(entry.id);
+  $effect(() => {
+    const owner = actions, id = entry.id;
+    return () => owner?.cancelPending(id);
+  });
+
+  function focusNumber(event: FocusEvent) {
+    beginEdit(event.currentTarget as HTMLInputElement, project);
+  }
+
+  async function saveNumber(
+    field: HTMLInputElement, read: () => number | null | undefined,
+    update: (commands: MechanicActions["commands"], value: number | null) => Promise<DispatchResult>,
+  ) {
+    if (!field.validity.valid || underflowed(field)) return;
+    const raw = field.value;
+    const value = raw === "" ? null : field.valueAsNumber;
+    if (value != null && (!Number.isFinite(value) || (field.step !== "any" && !Number.isInteger(value)))) return;
+    const expected = editGuard(field, project);
+    const commands = runtime.mechanicCommands(actions.commands.scope, expected);
+    try {
+      const receipt = await update(commands, value);
+      continueEdit(field, expected, raw, receipt);
+    } catch {
+      // The store reports stale edits and refreshes the authoritative data.
+      if (sameEdit(field, expected, raw)) field.value = String(read() ?? "");
+    }
+  }
 
   // 太阳能配平信息（平均出力 / 周期溢出总电量 / 蓄电器配比）
   let solarBalanceInfo = $state<import("$lib/runtime/types").SolarBalance | null>(null);
@@ -86,56 +116,35 @@
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
   let fluidName = $derived(entry.mechanic.fluid ?? "");
 
-  // 机器能量源类型（electric/burner/fluid/heat/void）：burner 机器需要物品燃料，
-  // electric 等不需要——据此决定 recipe/mining 卡是否显示燃料配置。
-  let machineEnergySource = $state<string | null>(null);
-  $effect(() => {
-    const id = machineName;
-    if (!id || (kind !== "recipe" && kind !== "mining")) {
-      machineEnergySource = null;
-      return;
-    }
-    let alive = true;
-    runtime.getDetail(machineKind(), id).then((detail) => {
-      if (alive) machineEnergySource = detail?.machine_energy_source ?? null;
-    });
-    return () => {
-      alive = false;
-    };
-  });
-
-  // 锅炉工作模式：决定是否显示"输出温度"编辑框，也用于在卡片上标注模式。
-  // heat-fluid-inside 连续加热同一流体、输出温度可任选；output-to-separate-pipe
-  // 的输出温度由原型 target_temperature 固定，没有可编辑的输出温度。
-  let boilerMode = $state<string | null>(null);
-  let heatFloor = $state<number | null>(null);
+  // The serialized input field is always present, even when set to null.
+  // Output, heat and fuel also depend on the machine's prototype.
+  const hasInputTemperature = $derived("temperature" in entry.mechanic);
+  const device = $derived(fuelDevice(entry.mechanic));
+  const deviceKind = $derived(device?.kind);
+  const deviceId = $derived(device?.id);
+  const prototypeKey = $derived(runtime.prototypeKey);
+  const hasFluidFuel = $derived(entry.mechanic.fuel?.kind === "fluid");
+  let detail = $state.raw<PrototypeDetail | null>(null);
+  const heatFloor = $derived(detail?.heat_working_temperature == null
+    ? null : Math.max(15, detail.heat_working_temperature));
   let invalidHeat = $state(false);
   function validateHeat(field: HTMLInputElement) {
-    const floor = Math.max(15, heatFloor ?? 15);
+    const floor = heatFloor ?? 15;
     invalidHeat = field.validity.badInput || (field.value !== "" &&
       (!Number.isFinite(field.valueAsNumber) || field.valueAsNumber <= floor));
     field.setCustomValidity(invalidHeat ? `供热温度需高于 ${floor} ℃` : "");
     return !invalidHeat;
   }
-  // 锅炉的流体能量源是否"烧燃料"：true 时出力只取决于热值、与温度无关，
-  // 因此不显示"燃料温度"输入框（那个温度只在利用流体热时才有意义）。
-  let boilerBurnsFluid = $state<boolean | null>(null);
   $effect(() => {
-    const id = entry.mechanic.boiler?.id;
-    heatFloor = null;
+    detail = null;
     invalidHeat = false;
-    if (kind !== "boiler" || !id) {
-      boilerMode = null;
-      boilerBurnsFluid = null;
-      return;
-    }
+    if (!deviceKind || !deviceId || deviceKind === "fusion-reactor" ||
+        (deviceKind === "reactor" && !hasFluidFuel)) return;
+    const source = prototypeKey;
+    const kind = deviceKind, id = deviceId;
     let alive = true;
-    runtime.getDetail("boiler", id).then((detail) => {
-      if (alive) {
-        boilerMode = detail?.boiler_mode ?? null;
-        heatFloor = detail?.heat_working_temperature ?? null;
-        boilerBurnsFluid = detail?.burns_fluid ?? null;
-      }
+    untrack(() => runtime.getDetail(kind, id)).then(result => {
+      if (alive && source === prototypeKey) detail = result;
     });
     return () => {
       alive = false;
@@ -147,7 +156,7 @@
   let primaryLabel = $derived(primaryName ? runtime.localizedName(primary.kind, primaryName) : "");
   const neighbourEstimate = $derived(
     kind === "reactor" || kind === "fusion-reactor"
-      ? (runtime.document?.projects.find(p => p.id === project)?.settings.reactor_neighbours?.[primaryName] ?? 3)
+      ? (runtime.projectFor(actions.commands.scope)?.settings.reactor_neighbours?.[primaryName] ?? 3)
       : 3,
   );
   let machineLabel = $derived(machineName ? runtime.localizedName(machineKind(), machineName) : "");
@@ -166,17 +175,6 @@
     return runtime.localizedName("item", fuel.item.id) || fuel.item.id;
   }
 
-  /** 指定燃料是否为流体（决定温度输入是否显示）。 */
-  function fuelIsFluid(fuel: import("$lib/runtime/types").Fuel | null | undefined): boolean {
-    return fuel?.kind === "fluid";
-  }
-
-  /** 流体燃料温度（Fuel::Fluid.temperature）；非流体/空 → 空串。 */
-  function fuelTemperature(fuel: import("$lib/runtime/types").Fuel | null | undefined): string {
-    if (fuel?.kind !== "fluid") return "";
-    return fuel.temperature == null ? "" : String(fuel.temperature);
-  }
-
   function moreActions() {
     const reveal = onRevealInNetwork;
     return [
@@ -187,14 +185,19 @@
   }
 
   let menus = $state({ modules: false, settings: false, actions: false });
+  function menuChanged(menu: "modules" | "settings", open: boolean) {
+    if (!open && menus[menu]) actions.cancelPending(entry.id);
+    menus[menu] = open;
+  }
   $effect(() => { onInteractionChange?.(Object.values(menus).some(Boolean)); });
   let moduleGroups = $derived(groupModules(entry.mechanic.module_config?.modules ?? []));
   let beacons = $derived(entry.mechanic.module_config?.beacons ?? []);
   let beaconCount = $derived(beacons.reduce((sum, beacon) => sum + beacon.count, 0));
   let hasMachine = $derived(kind === "recipe" || kind === "mining" || kind === "tile-extract");
   let hasModules = $derived(kind === "recipe" || kind === "mining");
-  let hasFuel = $derived(((kind === "recipe" || kind === "mining") && machineEnergySource === "burner") || kind === "boiler" || (kind === "reactor" || kind === "fusion-reactor"));
-  let hasSettings = $derived(!entry.transport && (hasFuel || ["generator", "fusion-generator", "boiler", "reactor", "fusion-reactor", "solar", "fluid-heat", "item-launch"].includes(kind)));
+  let hasFuel = $derived(detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid" ||
+    kind === "boiler" || kind === "reactor" || kind === "fusion-reactor");
+  let hasSettings = $derived(!entry.transport && (hasFuel || hasInputTemperature || kind === "solar" || kind === "item-launch"));
   let amountUnit = $derived(entry.transport ? "件/s" : hasMachine || ["generator", "fusion-generator", "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数");
   const kindText = $derived(entry.transport ? transportLabel(entry.transport) : kindLabel[kind]);
   const qualitySuffix = $derived(
@@ -206,6 +209,25 @@
     primaryLabel ? `${primaryLabel}${qualitySuffix}` : `未设置${kindText}`,
   );
 </script>
+
+{#snippet fluidTemperature(
+  label: string, value: number | null | undefined, title: string,
+  edit: (temperature: number | null) => TemperatureEdit, placeholder = "默认", ariaLabel?: string,
+)}
+  <label class="sub temp" {title}>
+    {label}
+    <input type="number" step="1" min="-2147483648" max="2147483647"
+      aria-label={ariaLabel} value={value ?? ""} {placeholder}
+      onfocus={focusNumber}
+      oninput={event => {
+        const field = event.currentTarget;
+        field.setCustomValidity(underflowed(field) ? "温度过小，请输入整数或清空" : "");
+      }}
+      onchange={event => saveNumber(event.currentTarget, () => value,
+        (commands, n) => commands.setTemperature(entry.id, edit(n)))}
+    />
+  </label>
+{/snippet}
 
 <div class="identity" class:off={!entry.enabled} data-mechanic-editor={entry.id} aria-label={`${kindText}：${primaryLabel}`}>
     <div class="title-row">
@@ -236,7 +258,7 @@
         </button>
       {/if}
       {#if hasModules}
-        <SecondaryMenu title="插件与插件塔" onOpenChange={(open) => menus.modules = open}>
+        <SecondaryMenu title="插件与插件塔" onOpenChange={(open) => menuChanged("modules", open)}>
           {#snippet trigger(toggle, open)}
             {@const previewSummary = `编辑插件与插件塔：${entry.mechanic.module_config?.modules.length ?? 0} 个机器插件，${beaconCount} 座塔（${beacons.length} 组配置）`}
             <button class="config-preview" onclick={toggle} aria-expanded={open} aria-haspopup="dialog"
@@ -263,7 +285,7 @@
         </SecondaryMenu>
       {/if}
       {#if hasSettings}
-        <SecondaryMenu title={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}设置`} onOpenChange={(open) => { menus.settings = open; invalidHeat = false; }}>
+        <SecondaryMenu title={`${entry.transport ? transportLabel(entry.transport) : kindLabel[kind]}设置`} onOpenChange={(open) => { menuChanged("settings", open); invalidHeat = false; }}>
           {#snippet trigger(toggle, open)}
             <button class="settings-button" onclick={toggle} aria-expanded={open} aria-haspopup="dialog" title="编辑机制参数">
               {#if entry.mechanic.fuel}<Icon type={entry.mechanic.fuel.kind === "fluid" ? "fluid" : "item"}
@@ -279,52 +301,27 @@
               {#if entry.mechanic.fuel}<button class="btn ghost" onclick={() => actions.commands.setFuel(entry.id, null).catch(() => {})}>恢复自动</button>{/if}
             </div>
           {/if}
-            {#if ["generator", "fusion-generator", "boiler", "tile-extract", "reactor", "fusion-reactor", "solar", "fluid-heat"].includes(kind)}
+            {#if hasInputTemperature || ["tile-extract", "reactor", "fusion-reactor", "solar"].includes(kind)}
             <div class="row2">
               {#if kind === "generator" || kind === "boiler"}
                 <button class="icon-btn" class:empty={!fluidName} aria-label={`流体：${fluidLabel || "未选择"} · 点击更换`} onclick={() => onPick("fluid")}>
                   <HoverIcon type="fluid" name={fluidName || "fluid"} size={24} detailKind={fluidName ? "fluid" : undefined} hint={fluidName ? "点击更换流体" : undefined} />
                 </button>
                 <span class="sub">{fluidLabel || "选择流体"}</span>
-                <label class="sub temp" title="输入流体温度（留空 = 默认温度）">
-                  温度
-                  <input
-                    type="number"
-                    step="1"
-                    value={entry.mechanic.temperature ?? ""}
-                    placeholder="默认"
-                    onchange={(event) => {
-                      const raw = (event.currentTarget as HTMLInputElement).value;
-                      const value = raw === "" ? null : Number(raw);
-                      if (value === null || Number.isFinite(value)) {
-                        actions.commands.setMechanicTemperature(entry.id, value).catch(() => {});
-                      }
-                    }}
-                  />
-                </label>
-                {#if kind === "boiler" && boilerMode === "heat-fluid-inside"}
-                  <label class="sub temp" title="heat-fluid-inside 模式的输出温度（留空 = 流体最高温度）">
-                    输出温度
-                    <input
-                      type="number"
-                      step="1"
-                      value={entry.mechanic.output_temperature ?? ""}
-                      placeholder="最高"
-                      onchange={(event) => {
-                        const raw = (event.currentTarget as HTMLInputElement).value;
-                        const value = raw === "" ? null : Number(raw);
-                        if (value === null || Number.isFinite(value)) {
-                          actions.commands.setBoilerOutputTemperature(entry.id, value).catch(() => {});
-                        }
-                      }}
-                    />
-                  </label>
+              {/if}
+              {#if hasInputTemperature}
+                {@const plasma = kind === "fusion-generator"}
+                {@render fluidTemperature(
+                  plasma ? "输入温度" : "温度", entry.mechanic.temperature,
+                  plasma ? "等离子体输入温度（留空使用原型默认温度）" : "输入流体温度（留空使用默认值）",
+                  input => ({input}),
+                  "默认", plasma ? "聚变发电机输入温度" : undefined,
+                )}
+                {#if detail?.boiler_mode === "heat-fluid-inside"}
+                  {@render fluidTemperature("输出温度", entry.mechanic.output_temperature,
+                    "连续加热的输出温度（留空使用流体最高温度）",
+                    output => ({output}), "最高")}
                 {/if}
-              {:else if kind === "fusion-generator"}
-                <label class="sub temp" title="等离子体输入温度；留空使用原型默认温度">
-                  输入温度 <input aria-label="聚变发电机输入温度" type="number" step="1" value={entry.mechanic.temperature ?? ""} placeholder="默认"
-                    onchange={event=>{const raw=event.currentTarget.value;const value=raw===""?null:Number(raw);if(value===null||Number.isInteger(value))actions.commands.setMechanicTemperature(entry.id,value).catch(()=>{});}} />
-                </label>
               {:else if kind === "tile-extract"}
                 <button class="icon-btn" class:empty={!machineName} aria-label={`抽水机：${machineLabel || "未选择"} · 点击更换`} onclick={() => onPick("offshore-pump")}>
                   <HoverIcon type="entity" name={machineName || "offshore-pump"} size={24} quality={machineQuality} />
@@ -342,13 +339,11 @@
                     aria-label="反应堆邻居数"
                     placeholder={`项目估计 ${neighbourEstimate}`}
                     value={entry.mechanic.neighbours ?? ""}
-                    onchange={(event) => {
-                      const raw = (event.currentTarget as HTMLInputElement).value;
-                      const value = raw === "" ? null : Number(raw);
-                      if (value === null || (Number.isInteger(value) && value >= 0 && value <= 255)) {
-                        actions.commands.setNeighbours(entry.id, value).catch(() => {});
-                      }
-                    }}
+                    onfocus={focusNumber}
+                    oninput={event => event.currentTarget.setCustomValidity(
+                      underflowed(event.currentTarget) ? "相邻数必须为 0–255 的整数，或留空继承项目估计" : "")}
+                    onchange={event => saveNumber(event.currentTarget, () => entry.mechanic.neighbours,
+                      (commands, n) => commands.setNeighbours(entry.id, n))}
                   />
                 </label>
               {:else if kind === "solar"}
@@ -385,23 +380,6 @@
                     {/if}
                   </span>
                 {/if}
-              {:else if kind === "fluid-heat"}
-                <label class="sub temp" title="流体温度（留空 = 默认温度）">
-                  温度
-                  <input
-                    type="number"
-                    step="1"
-                    value={entry.mechanic.temperature ?? ""}
-                    placeholder="默认"
-                    onchange={(event) => {
-                      const raw = (event.currentTarget as HTMLInputElement).value;
-                      const value = raw === "" ? null : Number(raw);
-                      if (value === null || Number.isFinite(value)) {
-                        actions.commands.setMechanicTemperature(entry.id, value).catch(() => {});
-                      }
-                    }}
-                  />
-                </label>
               {/if}
 
               <span class="spacer"></span>
@@ -416,54 +394,43 @@
                     type="number" step="any" placeholder="满负荷"
                     value={entry.mechanic.heat_temperature ?? ""}
                     aria-invalid={invalidHeat}
+                    onfocus={focusNumber}
                     oninput={(event) => validateHeat(event.currentTarget)}
                     onchange={(event) => {
                       const field = event.currentTarget;
                       if (!validateHeat(field)) return;
-                      const value = field.value === "" ? null : field.valueAsNumber;
-                      actions.commands.setBoilerHeatTemperature(entry.id, value).catch(() => {});
+                      return saveNumber(field, () => entry.mechanic.heat_temperature,
+                        (commands, heat) => commands.setTemperature(entry.id, {heat}));
                     }}
                   />
                 </label>
                 {#if invalidHeat}
-                  <span class="sub heat-error" role="alert">需高于 {Math.max(15, heatFloor)} ℃，或留空使用满负荷。</span>
+                  <span class="sub heat-error" role="alert">需高于 {heatFloor} ℃，或留空使用满负荷。</span>
                 {:else}
                   <span class="sub">高于 {heatFloor} ℃ 才能供热，温差不足时降载。</span>
                 {/if}
               </div>
             {/if}
 
-            <!-- 机制细节：燃料 / 燃料温度 / 火箭重量模式（recipe/mining 的燃料已在头部行） -->
-            {#if kind === "item-launch" || (kind === "boiler" && fuelIsFluid(entry.mechanic.fuel) && boilerBurnsFluid !== true)}
-              <div class="row2b">
-                {#if kind === "item-launch"}
-                  <button
-                    class="btn"
-                    class:on={entry.mechanic.weight_mode ?? false}
-                    title="火箭运力模式：按堆叠槽位 或 按重量"
-                    onclick={() =>
-                      actions.commands.setWeightMode(entry.id, !(entry.mechanic.weight_mode ?? false)).catch(() => {})}
-                  >{entry.mechanic.weight_mode ? "按重量" : "按堆叠槽位"}</button>
-                {:else if kind === "boiler" || (kind === "reactor" || kind === "fusion-reactor")}
-                  {#if kind === "boiler" && fuelIsFluid(entry.mechanic.fuel)}
-                    <label class="sub temp" title="燃料流体温度（留空 = 默认温度）">
-                      燃料温度
-                      <input
-                        type="number"
-                        step="1"
-                        value={fuelTemperature(entry.mechanic.fuel)}
-                        placeholder="默认"
-                        onchange={(event) => {
-                          const raw = (event.currentTarget as HTMLInputElement).value;
-                          const value = raw === "" ? null : Number(raw);
-                          if (value === null || Number.isFinite(value)) {
-                            actions.commands.setFuelTemperature(entry.id, value).catch(() => {});
-                          }
-                        }}
-                      />
-                    </label>
-                  {/if}
+            {#if entry.mechanic.fuel?.kind === "fluid" && detail?.burns_fluid === false && acceptsFuelFluid(detail, entry.mechanic.fuel.fluid)}
+              <div class="setting-line">
+                {@render fluidTemperature("燃料温度", entry.mechanic.fuel.temperature,
+                  "供能流体温度（留空使用默认温度）",
+                  fuel => ({fuel}))}
+                {#if entry.mechanic.fuel.temperature == null}
+                  <span class="sub">请输入高于流体默认温度的值，默认温度无法供热。</span>
                 {/if}
+              </div>
+            {/if}
+            {#if kind === "item-launch"}
+              <div class="row2b">
+                <button
+                  class="btn"
+                  class:on={entry.mechanic.weight_mode ?? false}
+                  title="火箭运力模式：按堆叠槽位 或 按重量"
+                  onclick={() =>
+                    actions.commands.setWeightMode(entry.id, !(entry.mechanic.weight_mode ?? false)).catch(() => {})}
+                >{entry.mechanic.weight_mode ? "按重量" : "按堆叠槽位"}</button>
                 <span class="spacer"></span>
               </div>
             {/if}
@@ -633,7 +600,7 @@
   }
   .heat-grade input { width: 110px; }
   .heat-error { color: var(--danger); }
-  .heat-grade input:invalid { border-color: var(--danger); }
+  .temp input:invalid { border-color: var(--danger); }
   .temp input:focus {
     border-color: var(--accent);
     outline: none;

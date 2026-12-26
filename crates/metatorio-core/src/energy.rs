@@ -6,8 +6,10 @@
 use crate::context::Context;
 use crate::dual_var::DualVar;
 use crate::prim_var::Flow;
-use metatorio_data::store::PrototypeGroup;
-use metatorio_data::types::{Effect, EnergyAmount, EnergySource, HeatEnergySource};
+use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::types::{
+    BurnerEnergySource, Effect, EnergyAmount, EnergySource, FluidEnergySource, HeatEnergySource,
+};
 use metatorio_data::{FluidComponent, ItemComponent};
 
 /// 明确选择的燃料。
@@ -52,16 +54,107 @@ fn effective_scale_fluid_usage(scale_fluid_usage: Option<bool>) -> bool {
     scale_fluid_usage.unwrap_or(false)
 }
 
+/// Can this named fluid provide the source's kind of energy, before applying
+/// inlet limits? Abstract conversions can only see this first criterion.
+pub fn fluid_energy_carrier(
+    source: &FluidEnergySource,
+    name: &str,
+    fluid: &FluidComponent,
+) -> bool {
+    if source
+        .fluid_box
+        .filter
+        .as_deref()
+        .is_some_and(|f| !f.is_empty() && f != name)
+    {
+        return false;
+    }
+    if source.burns_fluid() {
+        fluid.fuel_value().amount > 0.
+    } else {
+        fluid.heat_capacity().amount > 0. && fluid.max_temperature() > fluid.default_temperature
+    }
+}
+
+/// Physical inlet limits apply both to burning and to heat recovery.
+/// An output's maximum_temperature is not an input limit.
+pub fn fluid_input_bounds(
+    fluid: &FluidComponent,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+) -> [f64; 2] {
+    let default = fluid.default_temperature;
+    let max = fluid.max_temperature();
+    [
+        minimum.unwrap_or(default).max(default),
+        maximum.unwrap_or(max).min(max),
+    ]
+}
+
+/// Intersect an inclusive prototype interval with the temperature domain of
+/// DualVar::Fluid. Truncating either endpoint may admit an out-of-range input,
+/// including at negative temperatures. A singleton remains a singleton.
+pub fn integer_temperature_range([lo, hi]: [f64; 2]) -> Option<[i32; 2]> {
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let lo = lo.ceil().max(f64::from(i32::MIN));
+    let hi = hi.floor().min(f64::from(i32::MAX));
+    (lo <= hi).then_some([lo as i32, hi as i32])
+}
+
+/// Admissible input temperatures of a fluid power source. Burning uses the
+/// entire interval. Drawing sensible heat also needs a point above the fluid's
+/// default temperature. Keep the admission rule common to planning and replay.
+pub fn fluid_energy_bounds(
+    source: &FluidEnergySource,
+    name: &str,
+    fluid: &FluidComponent,
+) -> Option<[f64; 2]> {
+    if !fluid_energy_carrier(source, name, fluid) {
+        return None;
+    }
+    let [lower, upper] = fluid_input_bounds(
+        fluid,
+        source.minimum_input_temperature,
+        source.maximum_input_temperature,
+    );
+    (lower <= upper && (source.burns_fluid() || upper > fluid.default_temperature))
+        .then_some([lower, upper])
+}
+
 fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> {
     ctx.prototype
         .get(PrototypeGroup::Fluid, name)
         .and_then(|record| record.component::<FluidComponent>())
 }
 
-fn item_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a ItemComponent> {
-    ctx.prototype
+/// 显式选择的物品须能在这个燃烧室中使用。自动供能走 ItemFuel 转换流，
+/// 由供需两侧的类别和燃尽产物约束匹配，不在此处指定物品。
+pub fn burner_item<'a>(
+    store: &'a PrototypeStore,
+    source: &BurnerEnergySource,
+    name: &str,
+) -> Result<&'a ItemComponent, &'static str> {
+    let item = store
         .get(PrototypeGroup::Item, name)
         .and_then(|record| record.component::<ItemComponent>())
+        .ok_or("找不到燃料物品")?;
+    let value = item.fuel_value().amount;
+    if !value.is_finite() || value <= 0. {
+        return Err("物品没有有效热值");
+    }
+    if !source
+        .fuel_categories
+        .iter()
+        .any(|c| item.fuel_categories.contains(c))
+    {
+        return Err("燃料类别与燃烧室不匹配");
+    }
+    if !item.burnt_result.is_empty() && source.burnt_inventory_size.unwrap_or(0) == 0 {
+        return Err("设备没有燃尽产物槽");
+    }
+    Ok(item)
 }
 
 fn add_emissions(
@@ -162,6 +255,9 @@ pub(crate) fn heat_flow(
 }
 
 /// 将能源配置转换为每秒流量系数。
+///
+/// 未选流体燃料时只知道能量需求。抽象能源行无法确定某台设备实际
+/// 消耗的流体与体积，核算该设备的废液收支前须指定燃料。
 pub fn energy_source_as_flow(
     ctx: &Context,
     energy_source: &EnergySource,
@@ -171,6 +267,65 @@ pub fn energy_source_as_flow(
     is_assembling_machine: bool,
     fulfillment: &mut f64,
 ) -> Flow {
+    checked_energy_flow(
+        ctx,
+        energy_source,
+        energy_usage,
+        effects,
+        fuel,
+        is_assembling_machine,
+        fulfillment,
+    )
+    .unwrap_or_else(|| {
+        *fulfillment = 0.;
+        Flow::default()
+    })
+}
+
+/// 展开需要区分不兼容的燃料与正常的空能源流（例如 Void）。
+/// 无效的燃烧室配置不能产生任何列，包括不按 fulfillment 缩放的聚变产物。
+pub(crate) fn checked_energy_flow(
+    ctx: &Context,
+    energy_source: &EnergySource,
+    energy_usage: EnergyAmount,
+    effects: &Effect,
+    fuel: Option<&FuelSpec<'_>>,
+    is_assembling_machine: bool,
+    fulfillment: &mut f64,
+) -> Option<Flow> {
+    let mut flow =
+        checked_operating_flow(ctx, energy_source, energy_usage, effects, fuel, fulfillment)?;
+    let drain = electric_drain_watts(energy_source, energy_usage, is_assembling_machine);
+    add(&mut flow, DualVar::Electricity, -drain);
+    Some(flow)
+}
+
+/// The energy source draws this even while the machine is idle. In
+/// Factorio a consumption effect changes only working power. Keep the
+/// fixed term separate so pricing never needs to subtract it back out.
+pub(crate) fn electric_drain_watts(
+    source: &EnergySource,
+    rated: EnergyAmount,
+    crafting: bool,
+) -> f64 {
+    let EnergySource::Electric(source) = source else {
+        return 0.;
+    };
+    match source.drain {
+        Some(drain) => drain.amount * 60.,
+        None if crafting => rated.amount * 60. / 30.,
+        None => 0.,
+    }
+}
+
+pub(crate) fn checked_operating_flow(
+    ctx: &Context,
+    energy_source: &EnergySource,
+    energy_usage: EnergyAmount,
+    effects: &Effect,
+    fuel: Option<&FuelSpec<'_>>,
+    fulfillment: &mut f64,
+) -> Option<Flow> {
     let mut flow = Flow::default();
     let usage = energy_usage.amount * 60.0 * (1.0 + effects.consumption);
 
@@ -178,21 +333,11 @@ pub fn energy_source_as_flow(
         EnergySource::Void => {}
         EnergySource::Electric(source) => {
             add(&mut flow, DualVar::Electricity, -usage);
-            if let Some(drain) = source.drain {
-                add(
-                    &mut flow,
-                    DualVar::Electricity,
-                    -drain.amount * 60.0 * (1.0 + effects.consumption),
-                );
-            } else if is_assembling_machine {
-                // https://lua-api.factorio.com/2.1.20/prototypes/CraftingMachinePrototype.html#energy_source
-                add(&mut flow, DualVar::Electricity, -usage / 30.0);
-            }
             add_emissions(&mut flow, &source.emissions_per_minute, effects, 1.0);
         }
         EnergySource::Heat(source) => {
             let load = heat_load(source, usage / 60., None);
-            return heat_flow(source, usage, effects, load, fulfillment);
+            return Some(heat_flow(source, usage, effects, load, fulfillment));
         }
         EnergySource::Burner(source) => {
             let usage = usage / effective_effectivity(source.effectivity);
@@ -200,14 +345,8 @@ pub fn energy_source_as_flow(
 
             match fuel {
                 Some(FuelSpec::Item(item_spec)) => {
-                    let Some(item) = item_record(ctx, item_spec.name) else {
-                        return flow;
-                    };
-                    let fuel_value = item.fuel_value().amount;
-                    if fuel_value <= 0.0 {
-                        return flow;
-                    }
-                    let burn_rate = usage / fuel_value;
+                    let item = burner_item(ctx.prototype, source, item_spec.name).ok()?;
+                    let burn_rate = usage / item.fuel_value().amount;
                     add(
                         &mut flow,
                         DualVar::Item(crate::id::IdWithQuality::new(
@@ -228,10 +367,7 @@ pub fn energy_source_as_flow(
                     }
                     fuel_emissions_multiplier = item.fuel_emissions_multiplier;
                 }
-                Some(FuelSpec::Fluid(_)) => {
-                    // 燃烧室不能消耗流体燃料；当共享配置里混入无关燃料时，保留该机制可用。
-                    return flow;
-                }
+                Some(FuelSpec::Fluid(_)) => return None,
                 None => {
                     add(
                         &mut flow,
@@ -257,47 +393,44 @@ pub fn energy_source_as_flow(
             let usage = usage / effective_effectivity(source.effectivity);
             let maximum = source.fluid_usage_per_tick * 60.0;
             let scale_usage = effective_scale_fluid_usage(source.scale_fluid_usage);
-            let burns_fluid = source.burns_fluid.unwrap_or(false);
+            let burns_fluid = source.burns_fluid();
 
             match fuel {
                 Some(FuelSpec::Fluid(spec)) => {
                     let Some(fluid) = fluid_record(ctx, spec.fuel) else {
-                        return flow;
+                        *fulfillment = 0.;
+                        return Some(flow);
+                    };
+                    let Some([lower, upper]) = fluid_energy_bounds(source, spec.fuel, fluid) else {
+                        *fulfillment = 0.;
+                        return Some(flow);
                     };
                     // 烧燃料（burns_fluid）：出力只取决于 fuel_value，**与温度无关**，
                     // 所以消耗"任意温度"的该流体——用覆盖整个可行温度区间的变量，
                     // 具体温度交给辅助的温度转换去挑（与燃料型发电机同一范式）。
                     // 利用流体热（burns_fluid = false）：热量随温度变化，必须钉在一点。
-                    let lower = source
-                        .minimum_input_temperature
-                        .unwrap_or(fluid.default_temperature)
-                        .max(fluid.default_temperature);
-                    let upper = source
-                        .maximum_input_temperature
-                        .unwrap_or_else(|| fluid.max_temperature())
-                        .min(fluid.max_temperature());
-                    if lower > upper
-                        || (!burns_fluid && (spec.temperature < lower || spec.temperature > upper))
-                    {
+                    if !burns_fluid && !(lower..=upper).contains(&spec.temperature) {
                         *fulfillment = 0.0;
-                        return flow;
+                        return Some(flow);
                     }
-                    let temperature = if burns_fluid {
-                        (lower, upper)
+                    let Some(temperature) = integer_temperature_range(if burns_fluid {
+                        [lower, upper]
                     } else {
-                        (spec.temperature, spec.temperature)
+                        [spec.temperature; 2]
+                    }) else {
+                        *fulfillment = 0.;
+                        return Some(flow);
                     };
                     let (requested, fuel_emissions_multiplier) = if burns_fluid {
-                        let fuel_value = fluid.fuel_value().amount;
-                        if fuel_value <= 0.0 {
-                            return flow;
-                        }
-                        (usage / fuel_value, fluid.emissions_multiplier)
+                        (
+                            usage / fluid.fuel_value().amount,
+                            fluid.emissions_multiplier,
+                        )
                     } else {
                         let temperature_difference = spec.temperature - fluid.default_temperature;
                         if temperature_difference <= 0.0 {
                             *fulfillment = 0.0;
-                            return flow;
+                            return Some(flow);
                         }
                         (
                             usage / fluid.heat_capacity().amount / temperature_difference,
@@ -305,26 +438,21 @@ pub fn energy_source_as_flow(
                         )
                     };
                     let used = fluid_usage(requested, maximum, scale_usage, fulfillment);
+                    // The selected hot fluid already supplies its sensible heat:
+                    // requested = usage / (capacity * temperature_difference).
+                    // A separate FluidHeat demand would require a *second* batch
+                    // of fluid. Only the unspecified-fuel branch needs that row.
                     add(
                         &mut flow,
                         DualVar::Fluid {
                             name: spec.fuel.to_string(),
-                            temperature: [temperature.0 as i32, temperature.1 as i32],
+                            temperature,
                         },
                         -used,
                     );
-                    if !burns_fluid {
-                        add(
-                            &mut flow,
-                            DualVar::FluidHeat {
-                                filter: spec.fuel.to_string(),
-                            },
-                            -used
-                                * (spec.temperature - fluid.default_temperature)
-                                * fluid.heat_capacity().amount,
-                        );
+                    if let Some(spent) = source.effective_spent_fluid(fluid) {
+                        add(&mut flow, spent_fluid_key(ctx, spent), used * spent.amount);
                     }
-                    add_spent_fluid(ctx, &mut flow, &source.spent_fluid, used);
                     add_emissions(
                         &mut flow,
                         &source.emissions_per_minute,
@@ -332,7 +460,7 @@ pub fn energy_source_as_flow(
                         fuel_emissions_multiplier,
                     );
                 }
-                Some(FuelSpec::Item(_)) => {}
+                Some(FuelSpec::Item(_)) => *fulfillment = 0.,
                 None => {
                     // 未指定具体流体时，求解器只记录能量缺口；
                     // 由具体供给机制（流体燃料/锅炉等）在后续转换流步骤补齐匹配的抽象流。
@@ -349,27 +477,16 @@ pub fn energy_source_as_flow(
             }
         }
     }
-    flow
+    Some(flow)
 }
 
-fn add_spent_fluid(
+pub(crate) fn spent_fluid_key(
     ctx: &Context,
-    flow: &mut Flow,
     spent: &metatorio_data::SpentFluidSpecification,
-    amount: f64,
-) {
-    if spent.amount <= 0.0 || spent.name.is_empty() || amount <= 0.0 {
-        return;
+) -> DualVar {
+    let temperature = ctx.prototype.spent_fluid_temperature(spent);
+    DualVar::Fluid {
+        name: spent.name.clone(),
+        temperature: [temperature as i32; 2],
     }
-    let temperature = fluid_record(ctx, &spent.name)
-        .map(|fluid| fluid.default_temperature as i32)
-        .unwrap_or_default();
-    add(
-        flow,
-        DualVar::Fluid {
-            name: spent.name.clone(),
-            temperature: [temperature; 2],
-        },
-        amount * spent.amount,
-    );
 }

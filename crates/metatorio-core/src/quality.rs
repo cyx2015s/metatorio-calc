@@ -144,8 +144,7 @@ fn test_calc_quality_distribution() {
             env!("CARGO_MANIFEST_DIR"),
             "/../../assets/data-raw-dump.json"
         );
-        let text = std::fs::read_to_string(path)
-            .expect("dump 不存在（assets/data-raw-dump.json）");
+        let text = std::fs::read_to_string(path).expect("dump 不存在（assets/data-raw-dump.json）");
         serde_json::from_str(&text).expect("dump 解析失败")
     }
     fn store() -> metatorio_data::store::PrototypeStore {

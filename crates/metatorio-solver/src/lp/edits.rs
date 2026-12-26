@@ -3,8 +3,7 @@
 //! snapshots run on different blocking threads.
 use super::{ParsedRow, ResolutionError, VariableDefinition, good_lp_backend};
 use crate::control::{CancellationToken, check_cancelled, current_token};
-use good_lp::{SolverModel, solvers::highs::highs};
-use highs::{HighsModelStatus, HighsSolutionStatus, Model};
+use highs::Model;
 use std::sync::{Mutex, mpsc};
 
 pub(super) struct Matrix {
@@ -31,22 +30,18 @@ impl Matrix {
     }
 
     fn build(&self) -> Result<Model, ResolutionError> {
-        let full = good_lp_backend::build_problem(&self.defs, &self.objective, &self.rows);
         // Empty rows are handled on the ordinary path, so native indices match.
-        debug_assert_eq!(full.constraints.len(), self.rows.len());
-        let mut model = full
-            .variables
-            .minimise(full.objective)
-            .using(highs)
-            .with_all(full.constraints)
-            .try_into_inner()
-            .map_err(good_lp_backend::map_error)?;
-        model.make_quiet();
-        Ok(model)
+        debug_assert!(self.rows.iter().all(|r| !r.terms.is_empty()));
+        good_lp_backend::highs_model(&self.defs, &self.objective, &self.rows)
     }
 
     fn update(&self, old: &Self, mut model: Model) -> Option<Model> {
-        if !old.compatible(self) {
+        // A warm model retains its solver options. Do not carry a basis
+        // across a change of units or apply yesterday's scale to a new RHS.
+        if !old.compatible(self)
+            || super::BoundScale::for_lp(&self.defs, &self.rows).exponent()
+                != super::BoundScale::for_lp(&old.defs, &old.rows).exponent()
+        {
             return None;
         }
         for (index, (a, b)) in old.rows.iter().zip(&self.rows).enumerate() {
@@ -119,22 +114,9 @@ impl EditSession {
         check_cancelled().map_err(ResolutionError::Str)?;
         // SAFETY: this worker exclusively owns the idle model.
         unsafe { highs_sys::Highs_zeroAllClocks(model.as_ptr()) };
-        let solved = model
-            .try_solve()
-            .map_err(|e| ResolutionError::Str(format!("HiGHS: {e:?}")))?;
-        match solved.status() {
-            HighsModelStatus::Optimal
-                if solved.primal_solution_status() == HighsSolutionStatus::Feasible =>
-            {
-                let values = solved.get_solution().columns().to_vec();
-                Ok((values, Model::from(solved)))
-            }
-            HighsModelStatus::Infeasible | HighsModelStatus::UnboundedOrInfeasible => {
-                Err(ResolutionError::Infeasible)
-            }
-            HighsModelStatus::Unbounded => Err(ResolutionError::Unbounded),
-            status => Err(ResolutionError::Str(format!("HiGHS: {status:?}"))),
-        }
+        let solved = good_lp_backend::highs_optimum(model)?;
+        let values = solved.get_solution().columns().to_vec();
+        Ok((values, Model::from(solved)))
     }
 
     fn run(
@@ -152,7 +134,18 @@ impl EditSession {
             .and_then(Self::optimize);
         check_cancelled().map_err(ResolutionError::Str)?;
         match result {
-            Ok((values, model)) => {
+            Ok((mut values, model)) => {
+                if super::witness::certify(
+                    &next.defs,
+                    &next.rows,
+                    &mut values,
+                    None,
+                    &next.objective,
+                )
+                .is_err()
+                {
+                    return next.cold();
+                }
                 #[cfg(test)]
                 if reused {
                     hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -261,6 +254,29 @@ mod tests {
         // An unrelated concurrent job takes the normal path without waiting.
         let _busy = session.worker.lock().unwrap();
         assert_eq!(solve(5., 1., 1., 10., 5., Some(&session)), Ok((5., 0., 5.)));
+    }
+
+    #[test]
+    fn changing_demand_across_twelve_decades_matches_the_physical_chain() {
+        let session = EditSession::default();
+        for demand in [1., 1e-6, 1.2e-6, 1e-12, 1e9, 1e-3, 1e-6, 1.] {
+            for reuse in [None, Some(&session)] {
+                let mut vars = ProblemVariables::new();
+                let x = vars.add(variable().min(0.));
+                let y = vars.add(variable().min(0.));
+                let point = solve_for_edit(
+                    1. * x + 100. * y,
+                    vec![(1. * x).eq(demand), (1e-5 * x - y).leq(0.)],
+                    vars,
+                    LpSolver::Highs,
+                    reuse,
+                )
+                .unwrap();
+                assert!((point.value(x) / demand - 1.).abs() < 1e-10);
+                assert!((point.value(y) / demand - 1e-5).abs() < 1e-14);
+                assert!((point.cost / demand - 1.001).abs() < 1e-10);
+            }
+        }
     }
 
     #[test]

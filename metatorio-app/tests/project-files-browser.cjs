@@ -26,6 +26,12 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
           window.__fileCalls.push(file);
           if (file.includes('损坏')) throw Error(`读取工程「${file}」失败：JSON 解析失败 line 2 column 4`);
           if (file.includes('等待')) await new Promise(resolve => window.__finishFileOpen = resolve);
+          if (file.includes('冲突')) {
+            const ids = [nextId++];
+            doc.projects.push({...structuredClone(template), id: ids[0], name: file});
+            const warning = '外部输入价格冲突，已合并重复来源。';
+            return {path: file, projects: ids, reused: false, notices: [warning, warning].map(message => ({code: 'merged-external-price', message}))};
+          }
           if (opened.has(file)) return {path: file, projects: opened.get(file), reused: true};
           const project = structuredClone(template);
           project.id = nextId++;
@@ -72,7 +78,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     assert.ok((await state()).name.includes('缺失数据'), 'missing context does not lose the imported project');
     await page.getByRole('button', {name: '选择游戏数据', exact: true}).click();
     await page.getByRole('dialog', {name: '游戏数据与上下文', exact: true}).waitFor();
-    await page.keyboard.press('Escape');
+    await page.getByRole('button', {name: '关闭游戏数据'}).press('Escape');
+    await page.getByRole('dialog', {name: '游戏数据与上下文'}).waitFor({state:'hidden'});
     await page.evaluate(() => window.__queueFiles(['C:/延迟目录.metatorio']));
     await waitFor(async () => await page.evaluate(() => !!window.__finishCatalog));
     await page.evaluate(() => window.__queueFiles(['C:/正常.json']));
@@ -84,6 +91,19 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5205) }, async (browser, 
     assert.equal((await state()).name, 'C:/对话框.metatorio', 'dialog opening uses the same typed loading path');
     await page.evaluate(async () => {window.__pickedFile = null; const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); await runtime.openProject();});
     assert.equal((await state()).opening, null, 'cancelling a dialog clears busy state');
+    // A later successful open (including a separate OS request) must not hide an import warning.
+    const warnings = page.getByRole('alert').filter({hasText: '工程导入警告'});
+    await page.evaluate(() => window.__queueFiles(['C:/冲突一.metatorio', 'C:/正常.json']));
+    await waitFor(async () => (await state()).name === 'C:/正常.json' && !(await state()).opening);
+    await warnings.getByText(/冲突一\.metatorio/).waitFor();
+    await page.evaluate(() => window.__queueFiles(['C:/冲突一.metatorio', 'C:/冲突二.metatorio']));
+    await warnings.getByText(/冲突二\.metatorio/).waitFor();
+    const warningText = await warnings.innerText();
+    assert.match(warningText, /冲突一\.metatorio/);
+    assert.equal(warningText.match(/外部输入价格冲突/g).length, 2);
+    assert.match(warningText, /原件不会被自动覆盖/);
+    await warnings.getByRole('button', {name: '关闭导入警告'}).click();
+    await warnings.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);
     console.log('Project file browser passed: startup inbox, OS requests, loading, same-file focus, partial failures, missing context recovery, stale catalogs and dialog reuse.');
 }).catch(error => {console.error(error); process.exitCode = 1;});

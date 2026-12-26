@@ -1,15 +1,25 @@
-import type { FactoryDocument, Location, MechanicEntry, UniverseDocument } from '../runtime/types';
+import type { FactoryDocument, Location, MechanicEntry, UniverseDocument, UniverseMechanicEntry } from '../runtime/types';
 
 export const locationKey = (location?: Location) => location ? location.kind === 'space' ? 'space' : `planet:${location.name}` : '';
 export const locationLabel = (location: Location, localize: (kind: string, name: string) => string) => location.kind === 'space' ? '太空' : localize('planet', location.name);
 
 /** Presentation projection only. Commands always write LocatedMechanic, never this object. */
+export function mechanicView(entry: MechanicEntry | UniverseMechanicEntry): MechanicEntry {
+  const {id, enabled, mechanic} = entry;
+  switch (mechanic.type) {
+    case 'local':
+      return {id, enabled, location: mechanic.location, mechanic: mechanic.mechanic};
+    case 'rocket-export':
+    case 'orbital-drop':
+      return {id, enabled, location: mechanic.location, transport: mechanic.type,
+        mechanic: {type: 'item-launch', item: mechanic.item, weight_mode: true}};
+    default:
+      return {...entry, mechanic};
+  }
+}
+
 export function locatedEntries(universe: UniverseDocument): MechanicEntry[] {
-  return universe.mechanics.map(entry => ({id: entry.id, enabled: entry.enabled,
-    location: entry.mechanic.location, transport: entry.mechanic.type === 'local' ? undefined : entry.mechanic.type,
-    mechanic: entry.mechanic.type === 'local' ? entry.mechanic.mechanic
-      : {type: 'item-launch', item: entry.mechanic.item, weight_mode: true},
-  }));
+  return universe.mechanics.map(mechanicView);
 }
 export function universeView(universe: UniverseDocument): FactoryDocument {
   return {id: universe.id, name: universe.name, mechanics: locatedEntries(universe),

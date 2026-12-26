@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache } from '../src/lib/mechanic-filter.ts';
+import {
+  flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
+} from '../src/lib/mechanic-filter.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
 const fluid = (name, min, max = min) => ({Fluid: {name, temperature: [min, max]}});
@@ -77,4 +79,53 @@ test('clear invalidates pending data; keys isolate projects, factories and conte
   old.resolve([]); await stale;
   assert.equal(await cache.get('ctx:p:f:1','config',()=>{throw Error('cached')}),fresh);
   assert.deepEqual(await cache.get('ctx:p:other-factory:1','config',async()=>[]),[]);
+});
+
+test('flow pages coalesce misses, keep caller order and scope and bound concurrent work', async () => {
+  const requests = [], first = deferred();
+  const pages = new MechanicFlowPages(async (project, factory, revision, rows) => {
+    requests.push({project, factory, revision, rows});
+    if (requests.length === 1) await first.promise;
+    return rows.map(([index, id]) => [['Heat', index + id]]);
+  });
+  const all = Array.from({length:FLOW_PAGE_SIZE + 2}, (_,i) => pages.get(2, 3, 9, i, 1000+i));
+  const other = [pages.get(2, 3, 10, 0, 5), pages.get(2, 4, 9, 0, 5), pages.get(1, 3, 9, 0, 5)];
+  await Promise.all(other);
+  assert.deepEqual(requests.map(r => [r.project, r.factory, r.revision, r.rows.length]), [
+    [2,3,9,FLOW_PAGE_SIZE],[2,3,10,1],[2,4,9,1],[1,3,9,1],
+  ]);
+  first.resolve();
+  const answers = await Promise.all(all);
+  assert.deepEqual(answers.map(row => row[0].amount), all.map((_, i) => 1000 + 2*i));
+  assert.equal(requests.at(-1).rows.length, 2);
+});
+
+test('a missing row, empty expansion and failed page have distinct retry behavior', async () => {
+  const cache = new MechanicFlowCache(), calls = [];
+  const pages = new MechanicFlowPages(async (_project, _factory, _revision, rows) => {
+    calls.push(rows.map(row => row[1]));
+    if (calls.length === 1) return [[], null];
+    if (calls.length === 2) throw Error('transport');
+    if (calls.length === 3) return [];
+    return [[['Heat', 12]]];
+  });
+  const read = id => cache.get(String(id),'cfg', () => pages.get(2,3,9,id-1,id), 9);
+  const [empty, missing] = await Promise.allSettled([read(1), read(2)]);
+  assert.deepEqual(empty, {status:'fulfilled',value:[]});
+  assert.equal(missing.status, 'rejected');
+  await assert.rejects(read(2), /transport/);
+  await assert.rejects(read(2), /行数/);
+  assert.deepEqual(await read(2), [{flow:'Heat',amount:12}]);
+  assert.deepEqual(await read(1), []);
+  assert.deepEqual(calls, [[1,2],[2],[2],[2]]);
+});
+
+test('an obsolete in-flight page cannot poison a newer revision with the same inputs', async () => {
+  const cache = new MechanicFlowCache(), old = deferred();
+  const stale = cache.get('id','config', () => old.promise, 2);
+  const fresh = [{flow:'Heat',amount:17}];
+  assert.equal(await cache.get('id','config', async () => fresh, 3), fresh);
+  old.reject(Error('stale revision'));
+  await assert.rejects(stale);
+  assert.equal(await cache.get('id','config', () => {throw Error('must reuse')}, 4), fresh);
 });

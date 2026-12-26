@@ -2,13 +2,14 @@
 //! cargo run --release -p metatorio-blueprint --example replay_blueprint -- \
 //!     FILE.metatorio CONTEXT_DIRECTORY [STACK_SIZE] [PROJECT_INDEX] [FACTORY_INDEX] [--allow-overflow]
 //! Indices start at zero. CONTEXT_DIRECTORY contains <context_id>/data-raw-dump.json;
-//! a specific data-raw-dump.json can also be supplied directly.
+//! a specific data-raw-dump.json can also be supplied directly. In both
+//! cases a content-addressed project must match the exact dump bytes.
 use metatorio_blueprint::{
     FluidPortRegistry, LayoutOptions, LogisticsCatalog, build_factory_blueprint,
 };
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
-    document::AppDocument,
+    ProjectImport,
     solve::{self, Runtime, SolveStatus},
 };
 use serde_json::json;
@@ -36,10 +37,11 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     if args.next().is_some() || stack == 0 {
         return Err("invalid arguments".into());
     }
-    let doc: AppDocument = serde_json::from_slice(&fs::read(document)?)?;
+    let doc = ProjectImport::read(document.as_ref())?.into_document()?;
     let p = doc.projects.get(project).ok_or("missing project")?;
     let f = p.factories.get(factory).ok_or("missing factory")?;
     let (pid, fid) = (p.id, f.id);
+    let follows_default = p.context_id.is_none();
     let context = p.context_id.as_deref().unwrap_or("replay");
     if path.is_dir() {
         if context.is_empty()
@@ -51,12 +53,22 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         path = path.join(context).join("data-raw-dump.json");
     }
-    let data: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let raw = fs::read(path)?;
+    if let Some(expected) = &p.context_id {
+        metatorio_data::profile::check_binding(expected, &raw)?;
+    }
+    let data: serde_json::Value = serde_json::from_slice(&raw)?;
+    drop(raw);
     let store = PrototypeStore::load(&data)?;
     let mut ports = FluidPortRegistry::from_raw_dump(&data);
     let p_context = context.to_owned();
     let mut runtime = Runtime::from_document(doc);
     runtime.install_context(p_context.clone(), store);
+    if follows_default {
+        // An unbound project follows the active context, even when the
+        // caller supplies the raw dump directly. Leave its stored IDs alone.
+        runtime.set_active_context(Some(p_context.clone()));
+    }
     let mut snapshot = runtime.solve_snapshot_inputs(pid, fid)?;
     if overflow {
         snapshot.factory_doc.strict_sink = false;

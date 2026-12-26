@@ -67,23 +67,7 @@ pub fn effective_supply_area_distance(store: &PrototypeStore, beacon: &IdWithQua
     (f64::from(bp.supply_area_distance) + bonus).ceil() as i32
 }
 
-/// 读取单座信标在指定品质下的有效插件槽数。
-pub fn effective_beacon_module_slots(store: &PrototypeStore, beacon: &IdWithQuality) -> usize {
-    let Some(record) = store.get(PrototypeGroup::Entity, &beacon.id) else {
-        return 2;
-    };
-    let Some(bp) = record.component::<BeaconComponent>() else {
-        return 2;
-    };
-    let mut slots = bp.module_slots as usize;
-    if bp.quality_affects_module_slots
-        && let Some(q_rec) = store.get(PrototypeGroup::Quality, &beacon.quality)
-        && let Some(qp) = q_rec.component::<QualityComponent>()
-    {
-        slots = slots.saturating_add(qp.beacon_module_slots_bonus() as usize);
-    }
-    slots
-}
+pub use metatorio_core::modules::effective_beacon_module_slots;
 
 impl ResolvedBeaconGeometry {
     /// Inclusive tower indices reaching a machine at y. Touching edges alone do not transmit effects.
@@ -246,11 +230,9 @@ impl BeaconRow {
                     .filter_map(|p| self.uniform(p, h, self.east_available, None))
                     .max_by_key(|g| (g.count, std::cmp::Reverse(g.machine_pitch)))
             }
-            BeaconLayoutStrategy::SingleColumnDense => {
-                (self.min_pitch..self.min_pitch + h)
-                    .filter_map(|p| self.uniform(p, h, false, None))
-                    .max_by_key(|g| (g.count, std::cmp::Reverse(g.machine_pitch)))
-            }
+            BeaconLayoutStrategy::SingleColumnDense => (self.min_pitch..self.min_pitch + h)
+                .filter_map(|p| self.uniform(p, h, false, None))
+                .max_by_key(|g| (g.count, std::cmp::Reverse(g.machine_pitch))),
             BeaconLayoutStrategy::SparseBeaconsDenseMachines => {
                 let overlap = self.height + h + 2 * self.radius - 1;
                 let group = (overlap - 1) / self.min_pitch + 1;
@@ -476,8 +458,12 @@ mod tests {
         let store = vanilla_store();
         let beacon = IdWithQuality::new("beacon", "normal");
         let row = BeaconRow::for_recipe(&store, "assembling-machine-3", &beacon, None);
-        let dual = row.automatic(BeaconLayoutStrategy::DualColumnSandwich).unwrap();
-        let single = row.automatic(BeaconLayoutStrategy::SingleColumnDense).unwrap();
+        let dual = row
+            .automatic(BeaconLayoutStrategy::DualColumnSandwich)
+            .unwrap();
+        let single = row
+            .automatic(BeaconLayoutStrategy::SingleColumnDense)
+            .unwrap();
         assert!(dual.dual_sided);
         assert!(!single.dual_sided);
         assert_eq!(dual.count, single.count * 2);

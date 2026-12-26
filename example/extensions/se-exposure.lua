@@ -1,0 +1,65 @@
+-- Inspect the same five purchases as the installed SE indicator. Compare
+-- each site separately. The point's item cost does not include soft limits.
+local point, api, definition = ...
+-- A misplaced location or quality predicate must not broaden the purchase list.
+local function record(value, allowed)
+    assert(api.kind(value) == "object", "需要指标对象")
+    for _, key in ipairs(api.keys(value)) do
+        assert(allowed[key], "未知指标字段 " .. key)
+    end
+end
+local function text(value)
+    return type(value) == "string" and value:find("%S")
+end
+record(definition, {version=true, id=true, label=true, unit=true, assumptions=true, terms=true})
+assert(definition.version == 1 and definition.unit == "件/s", "需要物品外供指标")
+assert(text(definition.id) and definition.id:match("^[^:%s%c]+:[^%s%c]+$") and
+       text(definition.label), "需要指标 ID 和显示名")
+assert(api.kind(definition.assumptions) == "array", "需要指标假设列表")
+for _, note in ipairs(definition.assumptions) do
+    assert(type(note) == "string", "指标假设必须为文本")
+end
+assert(api.kind(definition.terms) == "array" and #definition.terms > 0, "需要非空计量项列表")
+local wanted = {}
+for _, term in ipairs(definition.terms) do
+    record(term, {measure=true, factor=true, location=true})
+    assert(term.factor == 1 and (term.location == nil or term.location == api.null),
+           "只接受无地点、权重为一的物品项")
+    record(term.measure, {supply=true})
+    record(term.measure.supply, {Item=true})
+    local item = term.measure.supply.Item
+    record(item, {id=true, quality=true})
+    assert(text(item.id) and text(item.quality), "需要物品 ID 和品质")
+    local variants = wanted[item.id] or {}
+    assert(not variants[item.quality], "重复物品项")
+    variants[item.quality] = true
+    wanted[item.id] = variants
+end
+
+local total, cost, largest, count, label = 0, 0, 0, 0
+for i = 1, point.supply_count do
+    local purchase = point.supply(i)
+    local flow = purchase.resource.flow
+    local item = type(flow) == "table" and flow.Item
+    if item and wanted[item.id] and wanted[item.id][item.quality] and purchase.amount > 0 then
+        total = total + purchase.amount
+        cost = cost + purchase.cost
+        count = count + 1
+        local site = purchase.resource.location
+        local place = site == api.null and "本厂" or
+                      (site.kind == "space" and "太空" or "星球 " .. site.name)
+        local name = item.id .. " · " .. item.quality .. " · " .. place
+        if purchase.amount > largest or (purchase.amount == largest and name < label) then
+            label = name
+            largest = purchase.amount
+        end
+    end
+end
+if count == 0 then return end
+
+api.fact("采购合计", total, definition.unit)
+api.fact("实际采购成本", cost, "成本单位")
+api.fact("物品与地点组合", count, "项")
+api.fact("最大单项占比", 100 * (largest / total), "%")
+api.note("最大单项为 " .. label .. "。同一物品在不同地点分开统计。")
+api.note("按实际外供量计算，采购成本不含预算罚金。")

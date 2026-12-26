@@ -1,0 +1,10 @@
+[package]
+name = "metatorio-json"
+version = "0.1.0"
+edition = "2024"
+description = "Strict JSON input primitives for Metatorio extension contracts"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }

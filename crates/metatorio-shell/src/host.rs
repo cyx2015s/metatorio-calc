@@ -8,6 +8,13 @@ use std::path::PathBuf;
 
 use crate::app::AppState;
 
+/// Large results can be consumed directly by a native view. The wire
+/// representation remains the default for event-based hosts.
+pub enum Solution<'a> {
+    Factory(&'a metatorio_runtime::SolveResult),
+    Universe(&'a metatorio_runtime::UniverseSolveResult),
+}
+
 /// GUI 外壳能力。实现者通常是 Tauri 应用（持有 `AppHandle` + `Arc<AppState>`）或 headless 顶层。
 pub trait Host: Send + Sync + 'static {
     /// 进程内共享的应用状态。
@@ -18,4 +25,12 @@ pub trait Host: Send + Sync + 'static {
 
     /// 向前端广播一个事件。没有前端（headless）时应当是 no-op，而不是错误。
     fn emit(&self, event: &str, payload: serde_json::Value);
+
+    fn publish_solution(&self, solution: Solution<'_>) {
+        let (name, payload) = match solution {
+            Solution::Factory(result) => ("solve-result", serde_json::to_value(result)),
+            Solution::Universe(result) => ("universe-solve-result", serde_json::to_value(result)),
+        };
+        self.emit(name, payload.unwrap_or(serde_json::Value::Null));
+    }
 }

@@ -1,0 +1,202 @@
+use super::*;
+use ecs_app::App;
+use metatorio_core::{
+    DualVar, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
+};
+use metatorio_runtime::{MechanicId, UniverseId, analysis::*};
+
+const SCOPE: AnalysisScope = AnalysisScope::Universe(UniverseId(2));
+
+fn report() -> AnalysisReport {
+    let site = |amount, quality: &str, location| SupplyUsage {
+        resource: Resource {
+            location: Some(location),
+            flow: DualVar::Item(IdWithQuality {
+                id: "se-arcosphere".into(),
+                quality: quality.into(),
+            }),
+        },
+        cost: 4.,
+        amount,
+    };
+    let local = |id, amount| PlanUsage {
+        id: MechanicId(id),
+        column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
+            location: Location::Space,
+            mechanic: Mechanic::Solar(Default::default()),
+        })),
+        amount,
+    };
+    let point = PlanPoint {
+        x: 1.,
+        y: 2.,
+        cost: 3.,
+        exchange: None,
+        mechanics: vec![
+            local(3, 0.25),
+            local(4, 1.25),
+            local(5, 0.),
+            PlanUsage {
+                id: MechanicId(6),
+                amount: 100.,
+                column: PlanColumn::Universe(LocatedMechanic::Local(LocalLocatedMechanic {
+                    location: Location::Space,
+                    mechanic: Mechanic::FluidFuel(Default::default()),
+                })),
+            },
+        ],
+        supplies: vec![
+            site(1.5, "normal", Location::Space),
+            site(2., "normal", Location::Planet("orbit".into())),
+            site(100., "rare", Location::Space),
+        ],
+        limits: vec![],
+        binding: vec![],
+        inspections: vec![],
+    };
+    AnalysisReport {
+        revision: 17,
+        module_search_limit: None,
+        solver: Default::default(),
+        strict_source: true,
+        strict_sink: false,
+        variables: 7,
+        constraints: 4,
+        result: AnalysisResult::Frontier(FrontierReport {
+            points: vec![point],
+            solves: 2,
+            pending: 0,
+            tolerance: 1e-6,
+            budget: 8,
+        }),
+    }
+}
+
+fn observations(report: &AnalysisReport) -> &[PlanInspection] {
+    let AnalysisResult::Frontier(frontier) = &report.result else {
+        unreachable!()
+    };
+    &frontier.points[0].inspections
+}
+
+#[test]
+fn rounding_keeps_tiny_loads_and_reports_sensitivity_at_zero_and_integers() {
+    let mut input = report();
+    let AnalysisResult::Frontier(frontier) = &mut input.result else {
+        unreachable!()
+    };
+    let rows = &mut frontier.points[0].mechanics;
+    rows[0].amount = 1e-14;
+    rows[1].amount = 1_f64.next_up();
+    rows[2].amount = 3.;
+    App::new()
+        .add(equipment)
+        .try_finish(Inspectors::assemble)
+        .unwrap()
+        .inspect(SCOPE, false, &mut input)
+        .unwrap();
+    let equipment = &observations(&input)[0];
+    assert!(equipment.facts[0].value > 4.);
+    assert_eq!(equipment.facts[1].value, 6.);
+    assert!(equipment.notes[1].contains("2 条"));
+}
+
+#[test]
+fn optional_order_dedicated_rounding_and_site_pooling_are_independent() {
+    let mut input = report();
+    let original = serde_json::to_value(&input).unwrap();
+    let pair = App::new()
+        .add(space_exploration().unwrap())
+        .add(equipment)
+        .try_finish(Inspectors::assemble)
+        .unwrap();
+    pair.inspect(SCOPE, false, &mut input).unwrap();
+    let obs = observations(&input);
+    assert_eq!(obs.len(), 2);
+    assert_eq!(obs[0].id, "factory:equipment");
+    assert_eq!(
+        obs[0].facts.iter().map(|m| m.value).collect::<Vec<_>>(),
+        [1.5, 3., 1.5]
+    );
+    assert_eq!(obs[1].id, "se:script-delivery-breakdown");
+    assert_eq!(obs[1].facts.len(), 2);
+    assert_eq!(obs[1].facts[0].value, 3.5);
+    assert_eq!(obs[1].facts[1].label, "se-arcosphere · normal");
+    assert_eq!(obs[1].facts[1].value, 3.5);
+    let solo = App::new()
+        .add(space_exploration().unwrap())
+        .try_finish(Inspectors::assemble)
+        .unwrap();
+    solo.inspect(SCOPE, false, &mut input).unwrap();
+    assert_eq!(observations(&input).len(), 1);
+    assert_eq!(observations(&input)[0].id, "se:script-delivery-breakdown");
+    App::new()
+        .try_finish(Inspectors::assemble)
+        .unwrap()
+        .inspect(SCOPE, false, &mut input)
+        .unwrap();
+    assert_eq!(serde_json::to_value(input).unwrap(), original);
+}
+
+#[test]
+fn an_unweighted_table_refuses_to_change_the_meaning_of_a_rule() {
+    let rule = LinearIndicator::parse(include_str!(
+        "../../../example/extensions/se-script-inputs.json"
+    ))
+    .unwrap();
+    let mut weighted = rule.clone();
+    weighted.terms[0].factor = 0.5;
+    assert!(SupplyBreakdown::from_definition(weighted).is_err());
+    let mut other = rule.clone();
+    other.terms[0].measure = Measure::NetInput(DualVar::Electricity);
+    assert!(SupplyBreakdown::from_definition(other).is_err());
+    let mut located = rule;
+    located.terms[0].location = Some(Location::Space);
+    assert!(SupplyBreakdown::from_definition(located).is_err());
+}
+
+struct Broken;
+impl Inspector for Broken {
+    fn inspect(&self, point: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
+        assert_eq!((point.scope, point.revision, point.cost), (SCOPE, 17, 3.));
+        Ok(Some(Findings {
+            title: "unusable".into(),
+            facts: vec![InspectionFact {
+                label: "load".into(),
+                value: f64::INFINITY,
+                unit: "W".into(),
+            }],
+            notes: vec![],
+        }))
+    }
+}
+
+#[test]
+fn invalid_numbers_are_visible_failures_and_cancellation_discards_work() {
+    let inspectors = App::new()
+        .add(equipment)
+        .add(|a: &mut App| {
+            a.provide::<dyn Inspector>(
+                Node::<Box<dyn Inspector>>::new("bad", Box::new(Broken))
+                    .before("factory:equipment"),
+            );
+        })
+        .try_finish(Inspectors::assemble)
+        .unwrap();
+    let mut input = report();
+    let token = metatorio_solver::control::CancellationToken::default();
+    token.cancel();
+    assert!(
+        token
+            .scope(|| inspectors.inspect(SCOPE, false, &mut input))
+            .is_err()
+    );
+    assert!(observations(&input).is_empty());
+    inspectors.inspect(SCOPE, false, &mut input).unwrap();
+    let result = observations(&input);
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].title, "bad 分析失败");
+    assert!(result[0].facts.is_empty());
+    assert!(result[0].notes[0].contains("数值"));
+    assert_eq!(result[1].id, "factory:equipment");
+}

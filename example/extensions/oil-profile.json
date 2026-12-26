@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "base_context": "003847031bc6add9",
+  "save": "example/refinery",
+  "force": "player",
+  "revision": "scenario-1",
+  "selections": [
+    {
+      "source": "example/oil-processing",
+      "choice": "advanced",
+      "recipe_replacements": [
+        { "from": "basic-oil-processing", "to": "advanced-oil-processing" }
+      ]
+    },
+    {
+      "source": "example/refinery",
+      "choice": "throughput",
+      "machine_base_effects": [
+        { "machine": "oil-refinery", "speed": 0.25, "consumption": 0.30 }
+      ]
+    }
+  ]
+}

@@ -10,7 +10,9 @@ use crate::id::{
     UniverseId,
 };
 
+/// Projects without local overrides remain readable by v2 clients.
 pub const DOCUMENT_SCHEMA_VERSION: u32 = 2;
+pub const SCOPED_SETTINGS_SCHEMA_VERSION: u32 = 3;
 
 /// 可序列化的应用文档。选中项、对话框、求解结果与文件路径**故意**不放进这个结构里。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -31,20 +33,56 @@ impl Default for AppDocument {
 }
 
 impl AppDocument {
-    /// 旧工程把主品质放在工厂设置里；新版以第一个工厂为准迁移到项目。
-    /// 新工程不会写入 `legacy_major_quality`，所以这里只会影响旧文档。
+    pub fn required_schema_version(&self) -> u32 {
+        if self
+            .projects
+            .iter()
+            .any(ProjectDocument::has_local_settings)
+        {
+            SCOPED_SETTINGS_SCHEMA_VERSION
+        } else {
+            DOCUMENT_SCHEMA_VERSION
+        }
+    }
+
+    pub fn update_schema_version(&mut self) {
+        self.schema_version = self.required_schema_version();
+    }
+
+    /// Keep the historical first factory as the shared default, but
+    /// preserve distinct factory choices as sparse overrides.
     pub fn migrate_legacy_major_quality(&mut self) {
         for project in &mut self.projects {
-            let legacy = project
-                .factories
-                .first()
-                .map(|factory| factory.settings.legacy_major_quality.clone())
-                .unwrap_or_default();
-            if !legacy.is_empty() {
-                project.settings.major_quality = legacy;
-            }
-            for factory in &mut project.factories {
-                factory.settings.legacy_major_quality.clear();
+            project.migrate_major_quality();
+        }
+        if self.schema_version < SCOPED_SETTINGS_SCHEMA_VERSION
+            && self
+                .projects
+                .iter()
+                .any(ProjectDocument::has_local_settings)
+        {
+            self.schema_version = SCOPED_SETTINGS_SCHEMA_VERSION;
+        }
+    }
+}
+
+impl ProjectDocument {
+    pub(crate) fn migrate_major_quality(&mut self) {
+        if let Some(first) = self.factories.first()
+            && !first.settings.legacy_major_quality.is_empty()
+            && self.settings.major_quality == default_major_quality()
+        {
+            self.settings
+                .major_quality
+                .clone_from(&first.settings.legacy_major_quality);
+        }
+        for f in &mut self.factories {
+            let quality = std::mem::take(&mut f.settings.legacy_major_quality);
+            if !quality.is_empty()
+                && quality != self.settings.major_quality
+                && !f.overrides.contains(crate::SettingKey::MajorQuality)
+            {
+                f.overrides.set(crate::SettingValue::MajorQuality(quality));
             }
         }
     }
@@ -61,7 +99,7 @@ pub struct ProjectDocument {
     /// 该项目使用的游戏上下文（缓存 id）。`None` = 使用应用当前激活的上下文。
     pub context_id: Option<String>,
     pub factories: Vec<FactoryDocument>,
-    /// 宇宙工厂与普通工厂并列；两者共享项目级品质/里程碑/求解器。
+    /// 宇宙工厂与普通工厂并列。每座工厂逐项继承项目默认值。
     pub universes: Vec<UniverseDocument>,
 }
 
@@ -105,7 +143,7 @@ pub struct ProjectSettings {
     pub mining_productivity: f64,
     pub all_accessible: bool,
     pub quality_limit: Option<String>,
-    /// 项目级主品质：所有工厂/宇宙工厂共享同一品质口径。
+    /// 项目默认主品质，可在工厂或宇宙工厂单独指定。
     #[serde(default = "default_major_quality")]
     pub major_quality: String,
     #[serde(default)]
@@ -240,12 +278,16 @@ pub struct FactoryDocument {
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<crate::analysis::Budget>,
+    /// Only fields explicitly owned by this factory are saved here.
+    #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
+    pub overrides: crate::LocalSettings,
 }
 
 impl Default for FactoryDocument {
     fn default() -> Self {
         Self {
             id: FactoryId::default(),
+            overrides: Default::default(),
             name: "Unnamed factory".to_string(),
             settings: FactorySettings::default(),
             targets: Vec::new(),
@@ -310,12 +352,16 @@ pub struct UniverseDocument {
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub budgets: Vec<crate::analysis::Budget>,
+    /// Only fields explicitly owned by this factory are saved here.
+    #[serde(default, skip_serializing_if = "crate::LocalSettings::is_empty")]
+    pub overrides: crate::LocalSettings,
 }
 
 impl Default for UniverseDocument {
     fn default() -> Self {
         Self {
             id: UniverseId::default(),
+            overrides: Default::default(),
             name: "Unnamed universe".to_string(),
             mechanics: Vec::new(),
             targets: Vec::new(),
@@ -334,7 +380,7 @@ impl Default for UniverseDocument {
 pub struct FactorySettings {
     pub planet: Option<String>,
     pub surface: Option<String>,
-    /// 旧版工厂级主品质，只用于加载旧工程时迁移到项目设置；
+    /// 旧版工厂级主品质，加载时迁移为项目默认值或工厂本地值。
     /// 新工程不再序列化该字段。
     #[serde(rename = "major_quality", default, skip_serializing)]
     pub legacy_major_quality: String,

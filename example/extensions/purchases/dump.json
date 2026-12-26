@@ -1,0 +1,8 @@
+{
+  "quality": {
+    "normal": { "level": 0, "order": "a", "next": "rare" },
+    "rare": { "level": 2, "order": "b" }
+  },
+  "item": { "se-arcosphere": { "stack_size": 100 } },
+  "planet": { "nauvis": {} }
+}

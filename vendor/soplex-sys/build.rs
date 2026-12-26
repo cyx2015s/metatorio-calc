@@ -31,6 +31,14 @@ fn build_and_link_soplex() {
         });
 
     let mut config = Config::new("soplex");
+    // This changes the layout of MPSInput. Make the size part of the C++
+    // compile command too. Some MSVC/Ninja caches record zero header
+    // dependencies and would otherwise reinstall the old static library.
+    config.cxxflag(if msvc {
+        "/DMETATORIO_MPS_LINE_BYTES=512"
+    } else {
+        "-DMETATORIO_MPS_LINE_BYTES=512"
+    });
     config
         .profile(build_type)
         .define("BOOST", "on")
@@ -96,6 +104,7 @@ fn build_and_link_soplex() {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
     println!("cargo:rerun-if-changed=soplex/src/soplex_interface.h");
+    println!("cargo:rerun-if-changed=soplex/src/soplex/mpsinput.h");
     println!("cargo:rerun-if-env-changed=SOPLEX_BOOST_ROOT");
 }
 

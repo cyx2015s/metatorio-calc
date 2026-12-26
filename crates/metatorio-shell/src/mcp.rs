@@ -50,13 +50,15 @@ use metatorio_data::FluidComponent;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_runtime::document::AutoBeaconPlan;
 use metatorio_runtime::message::{
-    AppMessage, ApplicationAction, DeleteDecision, FactoryAction, FactoryContextAction,
-    FactoryTemplate, FlowAction, PlanningAction, ProjectAction, RuntimeCommand, SolveAction,
+    AppMessage, ExternalInputAction, ExternalPrice, FactoryAction, FactoryContextAction,
+    FactoryTemplate, FlowAction, PlanningAction, ProjectAction,
 };
 use metatorio_runtime::{FactoryId, MechanicId, ProjectId};
 
 /// 端点常量已抽到 `metatorio-shell`（GUI 无关），这里再导出一次给 bin 用。
 pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
+
+mod activities;
 
 // dispatch 的 inputSchema **保持完整**：rmcp 会把整个 AppMessage 协议图
 // （46 个 $defs、89 个 $ref）内联进 tools/list，实测 44 KB、占工具面 77%。
@@ -84,6 +86,7 @@ struct DispatchParams {
     /// `project` / `factory`——都在 `action` 里面）：
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
+    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-mining-productivity": { "productivity": 0.5 } } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
     /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "flow": { "add-to-target": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
     ///
@@ -94,6 +97,10 @@ struct DispatchParams {
     /// **每秒**；项目的 `time-scale`（seconds/minutes/hours）只影响界面显示，
     /// 不改变数值。
     message: AppMessage,
+    /// 可选并发保护。把读取项目 / 工厂 / 机制时的 edit_guard 原样传回，
+    /// 目标或游戏数据已更改则返回 stale-edit，需重新读取后再决定。
+    #[serde(default)]
+    expected: Option<metatorio_runtime::EditGuard>,
     /// 幂等键（可选）：同一个 id 的重复调用只应用一次，重试直接拿回上次的
     /// 载荷（返回里带 `idempotent_replay: true`）。调用超时后重试请带上它，
     /// 避免重复添加目标 / 机制。
@@ -212,6 +219,7 @@ impl MetatorioMcp {
         dispatch_message(
             &self.host,
             params.message,
+            params.expected,
             params.request_id,
             params.page.resolve(),
         )
@@ -226,6 +234,7 @@ impl MetatorioMcp {
         不给 `project` → 项目索引（id / 名称 / 规模计数）；  \
         给 `project` → 该项目的设置与规划偏好 + 工厂索引；  \
         给 `project`+`factory` → 该工厂的文档（机制 / 目标 / 目标表达式 / 外部输入）；  \
+        指定 factory 或 universe 时，effective 包含继承后的 settings 和 planning，overrides 只记录本地字段。  \
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
         `config` 是它的零件（类型 / 机器 / 配方 / 插件 / 插件塔 / 燃料），`inputs`/\
         `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
@@ -234,11 +243,14 @@ impl MetatorioMcp {
         每个重复集合都按 `limit`（默认 50、上限 1000）+ `offset` 分页，返回始终带\
         `page.totals`（截断前总数）与 `page.truncated`（哪些集合被截断），绝不静默\
         丢数据。  \
+        `check_machines=true` 只检查启用的设备配置，需 project 及 factory 或 universe。\
+        结果 issues 分页，确认后以原 edit_guard 作为 expected 提交 disable-incompatible。  \
         `recompute`（需 project + factory）额外同步跑一次求解并附上结果（它的\
         mechanics/flows 同样分页）。  \
         给 `project`+`factory` 时若该工厂有异步自动规划（`auto_plan` 工具发起），\
-        返回里还会带 `auto_plan`：`{status: running|done|failed, revision?, result?,\
-        error?}` —— 轮询它来收取结果。  \
+        返回里还会带 `auto_plan`：`{status: running|done|failed, current?, revision?, result?,\
+        error?, diagnostic?}`。done 时检查 current。若 failed 且 diagnostic.code 为 \
+        stale-plan，方案已应用但重解时输入已变化，可用 recompute 读取当前解。  \
         所有流量都是「每秒」（time-scale 只影响显示）。"
     )]
     async fn get_planning_state(
@@ -249,6 +261,35 @@ impl MetatorioMcp {
         let page = params.page.resolve();
         let project = params.project.map(ProjectId);
         let factory = params.factory.map(FactoryId);
+        if params.check_machines {
+            use metatorio_runtime::{UniverseId, analysis::AnalysisScope};
+            let invalid = || {
+                McpError::invalid_params(
+                    "check_machines 需要 project 与单个 factory 或 universe，不能与 recompute 或 mechanic 合用",
+                    None,
+                )
+            };
+            let project = project.ok_or_else(invalid)?;
+            let target = match (factory, params.universe) {
+                (Some(id), None) => AnalysisScope::Factory(id),
+                (None, Some(id)) => AnalysisScope::Universe(UniverseId(id)),
+                _ => return Err(invalid()),
+            };
+            if params.mechanic.is_some() || params.recompute {
+                return Err(invalid());
+            }
+            let review = crate::app::machine_review(host.state(), project, target)
+                .await
+                .map_err(|e| McpError::invalid_params(e, None))?;
+            let mut report = PageReport::default();
+            let (issues, total) = page.slice(&review.issues);
+            report.record("issues", total, issues.len());
+            return Ok(CallToolResult::structured(serde_json::json!({
+                "project": project, "target": target, "issues": issues,
+                "revision": review.guard.revision, "edit_guard": review.guard,
+                "page": report.value(page),
+            })));
+        }
         if let Some(id) = params.universe {
             if factory.is_some() {
                 return Err(McpError::invalid_params(
@@ -271,16 +312,25 @@ impl MetatorioMcp {
             } else {
                 None
             };
-            let (doc, revision) = crate::app::with_runtime(host.state(), |r| {
+            let (doc, guard, effective) = crate::app::with_runtime(host.state(), |r| {
                 Ok((
                     r.state
                         .universe(project, universe)
                         .map_err(|e| e.to_string())?
                         .clone(),
-                    r.state.revision,
+                    r.edit_guard(project).map_err(|e| e.to_string())?,
+                    r.effective_settings(
+                        project,
+                        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
+                    )
+                    .map_err(|e| e.to_string())?,
                 ))
             })
             .map_err(|e| McpError::invalid_params(e, None))?;
+            let revision = guard.revision;
+            if let Some(solved) = &solve {
+                verify_solve_read(&guard, solved.revision, solved.report.context_generation)?;
+            }
             let mut value = if let Some(mechanic) = params.mechanic {
                 let entry = doc
                     .mechanics
@@ -294,8 +344,16 @@ impl MetatorioMcp {
             } else {
                 serde_json::json!({"project":project,"universe":doc,"solve":solve,"revision":revision})
             };
+            if params.mechanic.is_some() {
+                verify_expansion_read(&host, &guard)?;
+            }
+            value["edit_guard"] = serde_json::json!(guard);
             let mut report = PageReport::default();
+            if params.mechanic.is_none() {
+                value["effective"] = effective_page(&effective, &mut report, page);
+            }
             if let Some(object) = value.get_mut("universe").and_then(|u| u.as_object_mut()) {
+                page_overrides(object, "universe", &mut report, page);
                 for key in [
                     "mechanics",
                     "targets",
@@ -342,9 +400,7 @@ impl MetatorioMcp {
             (Some(project), Some(factory), true) => {
                 let state = host.state();
                 match solve_factory_offlock(&host, state, project, factory).await {
-                    Ok(result) => Some(serde_json::to_value(&result).map_err(|error| {
-                        McpError::internal_error(format!("solve 序列化失败: {error}"), None)
-                    })?),
+                    Ok(result) => Some(result),
                     Err(error) => {
                         return Err(McpError::invalid_params(
                             format!("recompute failed: {error}"),
@@ -357,7 +413,14 @@ impl MetatorioMcp {
         };
 
         // 2) 取文档快照（短锁，只克隆）+ 锁外序列化。
-        let (snapshot, revision) = {
+        if let Some(p) = project
+            && params.mechanic.is_some()
+        {
+            ensure_context_for_project_offlock(host.state(), p)
+                .await
+                .map_err(|e| McpError::invalid_params(e, None))?;
+        }
+        let (snapshot, revision, guard, notices, effective, planning_generation) = {
             let state = host.state();
             let runtime = state.runtime.lock().map_err(|_| {
                 McpError::internal_error("runtime 锁已损坏（poisoned）".to_string(), None)
@@ -391,8 +454,43 @@ impl MetatorioMcp {
                     }
                 }
             };
-            (snapshot, revision)
+            let guard = project
+                .map(|p| runtime.edit_guard(p))
+                .transpose()
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let notices = match (project, factory) {
+                (Some(p), None) => runtime
+                    .state
+                    .import_notices(p)
+                    .iter()
+                    .map(|d| d.message.clone())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let (effective, generation) = match (project, factory, params.mechanic) {
+                (Some(p), Some(f), None) => {
+                    let target = metatorio_runtime::analysis::AnalysisScope::Factory(f);
+                    let active = runtime
+                        .effective_settings(p, target)
+                        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    (
+                        Some(active),
+                        runtime.state.generations().planning(p, target),
+                    )
+                }
+                _ => (None, None),
+            };
+            (snapshot, revision, guard, notices, effective, generation)
         };
+        if let (Some(solved), Some(guard)) = (&solve, &guard) {
+            verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
+        }
+        let solve = solve
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| {
+                McpError::internal_error(format!("solve 序列化失败: {error}"), None)
+            })?;
 
         // 1.5) 指定 mechanic：再下一层，**聚焦到这一个机制**（配置 + 系数 = 1 的每秒
         //      产/耗）。机制在文档里只有 machine/recipe/modules 这些零件，agent 光看
@@ -441,6 +539,10 @@ impl MetatorioMcp {
                 "revision".to_string(),
                 serde_json::Value::Number(revision.into()),
             );
+            if let Some(guard) = guard.as_ref() {
+                verify_expansion_read(&host, guard)?;
+                object.insert("edit_guard".into(), serde_json::json!(guard));
+            }
             object.insert("page".to_string(), report.value(page));
             return Ok(CallToolResult::structured(serde_json::Value::Object(
                 object,
@@ -448,6 +550,18 @@ impl MetatorioMcp {
         }
 
         let (mut value, mut report) = planning_state_value(&snapshot, page);
+        if !notices.is_empty()
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert("import_notices".into(), serde_json::json!(notices));
+            report.page_key(object, "import_notices", "import_notices", page);
+        }
+        if let Some(settings) = effective {
+            value["effective"] = effective_page(&settings, &mut report, page);
+        }
+        if let Some(guard) = &guard {
+            value["edit_guard"] = serde_json::json!(guard);
+        }
         // 工厂层：附上该工厂的**异步自动规划**状态（如果有），供 `auto_plan` 的
         // 调用方轮询。这是「稍后查这个 project + factory」的落点：状态与结果都由
         // 那次规划自己写入，不用猜、也不会与当前文档的 recompute 混淆。
@@ -478,6 +592,11 @@ impl MetatorioMcp {
                         serde_json::json!({ "status": "failed", "error": error.message, "diagnostic": diagnostic })
                     }
                     AutoPlanState::Done { revision, result } => {
+                        let current = guard.as_ref().is_some_and(|g| {
+                            revision <= g.revision
+                                && result.report.context_generation == Some(g.context_generation)
+                                && planning_generation.is_some_and(|last| last <= revision)
+                        });
                         let mut result =
                             serde_json::to_value(&*result).unwrap_or(serde_json::Value::Null);
                         if let Some(solved) = result
@@ -491,6 +610,7 @@ impl MetatorioMcp {
                         }
                         serde_json::json!({
                             "status": "done",
+                            "current": current,
                             "revision": revision,
                             "result": result,
                         })
@@ -593,164 +713,60 @@ impl MetatorioMcp {
         let state = host.state();
         let context_id = resolve_context_id(state, params.context_id.as_deref())
             .map_err(|error| McpError::invalid_params(error, None))?;
-        let index = catalog_index_for(state, &context_id)
-            .await
-            .map_err(|error| McpError::invalid_params(format!("读取目录失败: {error}"), None))?;
         let store = context_store_arc(state, &context_id)
             .await
             .map_err(|error| McpError::invalid_params(format!("读取原型库失败: {error}"), None))?;
+        let index = catalog_for_store(state, &context_id, store.clone())
+            .await
+            .map_err(|error| McpError::invalid_params(format!("读取目录失败: {error}"), None))?;
         let targets = resolve_auto_plan_targets(&index, Some(store.as_ref()), &params.targets)
             .map_err(|error| McpError::invalid_params(error, None))?;
         // 手写名字（插件/插件塔/外部输入）全部先过一遍：不通过就一个对象都不建。
         validate_auto_plan_names(&index, &params)
             .map_err(|error| McpError::invalid_params(error, None))?;
 
-        // 2) 建项目（拿 id）→ 配置 → 触发。**配置阶段任何一步失败都回滚刚建的项目**：
-        //    这个项目是本次调用自己建的、调用方还不知道它存在，留下一个「只配了一半」
-        //    的项目比直接报错更糟（实测：插件名写错一个字母就会留下半成品）。
-        let outcome = apply_consistency_only(
-            &host,
-            AppMessage::Application(ApplicationAction::NewProject {
-                name: params
+        // Only stage the draft on a worker. If the caller drops this future
+        // at the await, nobody can publish the abandoned draft.
+        let (prepared, params, targets) = tokio::task::spawn_blocking(move || {
+            let prepared = metatorio_runtime::solve::PreparedProject::build(
+                context_id,
+                store,
+                params
                     .project_name
                     .clone()
-                    .unwrap_or_else(|| "自动规划".to_string()),
-            }),
-        )
-        .await?;
-        let project = match outcome.created.projects.first() {
-            Some(project) => *project,
-            None => {
-                return Err(McpError::internal_error(
-                    "新建项目没有返回 id".to_string(),
-                    None,
-                ));
-            }
-        };
+                    .unwrap_or_else(|| "自动规划".into()),
+                params
+                    .factory_name
+                    .clone()
+                    .unwrap_or_else(|| "主工厂".into()),
+                FactoryTemplate::DefaultMechanics,
+                |p, f| auto_plan_body_messages(&params, p, f, &targets),
+            );
+            (prepared, params, targets)
+        })
+        .await
+        .map_err(|error| McpError::internal_error(format!("准备自动规划失败: {error}"), None))?;
+        let prepared = prepared.map_err(|error| {
+            McpError::invalid_params(format!("auto_plan 配置失败: {error}"), None)
+        })?;
 
-        let configured = async {
-            // auto_plan retains its single DefaultMechanics factory. The empty
-            // factory returned by ordinary NewProject is only a GUI/dispatch default.
-            for factory in &outcome.created.factories {
-                apply_consistency_only(
-                    &host,
-                    AppMessage::Project {
-                        project,
-                        action: ProjectAction::RemoveFactory { factory: *factory },
-                    },
-                )
-                .await?;
-            }
-            if let Some(context) = &params.context_id {
-                apply_consistency_only(
-                    &host,
-                    AppMessage::Project {
-                        project,
-                        action: ProjectAction::SetContext {
-                            context: Some(context.clone()),
-                        },
-                    },
-                )
-                .await?;
-            }
-            let factory = match apply_consistency_only(
-                &host,
-                AppMessage::Project {
-                    project,
-                    action: ProjectAction::AddFactory {
-                        name: params
-                            .factory_name
-                            .clone()
-                            .unwrap_or_else(|| "主工厂".to_string()),
-                        template: FactoryTemplate::DefaultMechanics,
-                    },
-                },
-            )
-            .await?
-            .created
-            .factories
-            .first()
-            .copied()
-            {
-                Some(factory) => factory,
-                None => {
-                    return Err(McpError::internal_error(
-                        "新建工厂没有返回 id".to_string(),
-                        None,
-                    ));
-                }
-            };
-            // 序列里最后一条是 `solve: auto-plan`：**不在请求里同步跑**，否则一次
-            // 调用要等几分钟（py 那种规模实测 70s+）。
-            let mut messages = auto_plan_body_messages(&params, project, factory, &targets);
-            let trigger = messages.pop();
-            let mut created_targets = Vec::new();
-            let mut created_inputs = Vec::new();
-            for message in &messages {
-                let outcome = apply_consistency_only(&host, message.clone()).await?;
-                created_targets.extend(outcome.created.targets.iter().map(|id| id.0));
-                created_inputs.extend(outcome.created.external_inputs.iter().map(|id| id.0));
-            }
-
-            // 3) 触发异步自动规划（状态写进 AppState，供 agent 稍后查询）。
-            let mut status = "running";
-            let mut trigger_commands = Vec::new();
-            if let Some(message) = trigger {
-                // 只走 reducer：AutoPlan 命令由后台任务执行（它不是一致性命令）。
-                trigger_commands = apply_consistency_only(&host, message).await?.commands;
-            }
-            let trigger_command = trigger_commands
-                .into_iter()
-                .find(|command| matches!(command, RuntimeCommand::AutoPlan { .. }));
-            match trigger_command {
-                Some(command) => spawn_auto_plan(host.clone(), project, factory, command),
-                None => {
-                    // reducer 没发出 AutoPlan（例如项目/工厂刚被别处删掉）：如实报告。
-                    status = "failed";
-                    if let Ok(mut plans) = host.state().auto_plans.lock() {
-                        plans.insert(
-                            (project, factory),
-                            AutoPlanState::Failed("未能触发自动规划命令".into()),
-                        );
-                    }
-                }
-            }
-            Ok::<_, McpError>((factory, status, created_targets, created_inputs))
-        }
-        .await;
-        let (factory, status, created_targets, created_inputs) = match configured {
-            Ok(configured) => configured,
-            Err(error) => {
-                // 回滚：只删本次调用刚建的项目。回滚自己也失败时**两个事实都报**，
-                // 不能让调用方以为项目已经收干净了。
-                let rolled_back = match apply_consistency_only(
-                    &host,
-                    AppMessage::Application(ApplicationAction::DeleteProject {
-                        project,
-                        decision: DeleteDecision::Confirm,
-                    }),
-                )
-                .await
-                {
-                    Ok(_) => true,
-                    Err(rollback) => {
-                        eprintln!("auto_plan 回滚项目 {project:?} 失败：{rollback}");
-                        false
-                    }
-                };
-                let suffix = if rolled_back {
-                    format!("（已回滚：本次新建的项目 {} 已删除）", project.0)
-                } else {
-                    format!("（回滚失败：项目 {} 仍留在文档里，请手动删除）", project.0)
-                };
-                let message = if error.message.is_empty() {
-                    format!("auto_plan 配置失败{suffix}")
-                } else {
-                    format!("{}{suffix}", error.message)
-                };
-                return Err(McpError::invalid_params(message, None));
-            }
-        };
+        // No suspension point between publication, scheduling and completion
+        // of the idempotency claim. No public rollback edits.
+        let (published, guard) = with_runtime(state, |runtime| {
+            let receipt = prepared.publish(runtime).map_err(|e| e.to_string())?;
+            let guard = runtime
+                .edit_guard(receipt.created.projects[0])
+                .map_err(|e| e.to_string())?;
+            Ok((receipt, guard))
+        })
+        .map_err(|error| McpError::invalid_params(error, None))?;
+        let project = guard.project;
+        let factory = published.created.factories[0];
+        let created_targets = published.created.targets;
+        let created_inputs = published.created.external_inputs;
+        let status = "running";
+        spawn_auto_plan(host.clone(), project, factory, Some(guard));
+        host.emit("document-changed", serde_json::json!(published.revision));
         let modules_best = params.modules.as_ref().is_some_and(|modules| modules.best);
         let modules_excluded = params
             .modules
@@ -795,7 +811,7 @@ impl MetatorioMcp {
                     "flow": flow,
                     "amount": amount,
                 })).collect::<Vec<_>>(),
-                "external_inputs": params.external_inputs.len(),
+                "external_inputs": created_inputs.len(),
                 "modules_best": modules_best,
                 "modules_excluded": modules_excluded,
                 "beacons": params.beacons.len(),
@@ -810,7 +826,7 @@ impl MetatorioMcp {
     }
 
     #[tool(
-        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选，或用 frontier 请求两项最小化指标。candidates=true 展开自动规划候选并严格供给。数值单位为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
+        description = "只读分析普通或宇宙工厂。query=recipe-loss 计算当前目标的影子价格、检验数和亏模度，用 recipe-quotes 且 candidates=false 以当前影子价格试算新增候选，或用 frontier 请求两项最小化指标。轴和预算可嵌入 linear 版本 1 指标，宇宙工厂每项需指定地点。candidates=true 展开自动规划候选并严格供给。流量为每秒，功率用 MW。前沿点索引从 0 起，指定 point 看明细。"
     )]
     async fn analyze_factory(
         &self,
@@ -846,6 +862,7 @@ impl MetatorioMcp {
                         point.supplies.clear();
                         point.binding.clear();
                         point.limits.clear();
+                        point.inspections.clear();
                     }
                 }
             }
@@ -883,16 +900,80 @@ impl MetatorioMcp {
         &self,
         Parameters(params): Parameters<FrontierSelection>,
     ) -> Result<CallToolResult, McpError> {
-        let result =
-            crate::app::apply_frontier(&self.host, &format!("mcp-{}", params.run_id), params.index)
-                .await
-                .map_err(|e| McpError::invalid_params(e, None))?;
+        let result = crate::app::apply_frontier(
+            &self.host,
+            &format!("mcp-{}", params.run_id),
+            params.index,
+            None,
+        )
+        .await
+        .map_err(|e| McpError::invalid_params(e, None))?;
         Ok(CallToolResult::structured(serde_json::json!({
             "revision":result.revision,"changed":result.changed,"history":result.history
         })))
     }
 
-    #[tool(description = "按 run_id 取消正在计算的工厂分析或释放前沿预览。")]
+    #[tool(
+        description = "列出已安装的独立活动模型加载器。仅指定 loader 时返回该加载器的样例原文（如有）。"
+    )]
+    async fn activity_loaders(
+        &self,
+        Parameters(params): Parameters<activities::List>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::list(self.host.state(), params)
+    }
+
+    #[tool(
+        description = "读取独立活动模型的参数，或批量修改后返回新 JSON 字符串和预览。用 activity_loaders 查 loader。不读路径，不改工程。"
+    )]
+    async fn configure_activity(
+        &self,
+        Parameters(params): Parameters<activities::Configure>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::configure(self.host.state(), params).await
+    }
+
+    #[tool(
+        description = "用已安装的 loader 预览或求解独立 JSON 文档。先用 preview 核对单位和假设，接受近似后才可设 allow_approximate=true。行和活动独立分页，单列系数完整，不改工程。"
+    )]
+    async fn evaluate_activity_catalog(
+        &self,
+        Parameters(params): Parameters<activities::Evaluate>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::evaluate(self.host.state(), params).await
+    }
+
+    #[tool(
+        description = "将原生文档与全部活动候选打包为可离线复算的工程文本。必须传之前预览的 expected_revision。不会保存到磁盘或记录近似授权。"
+    )]
+    async fn pack_activity_project(
+        &self,
+        Parameters(params): Parameters<activities::Pack>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::pack(self.host.state(), params).await
+    }
+
+    #[tool(
+        description = "检查生产模型工程文本并取回原文 source 与冻结模型 catalog。不执行原生加载器。恢复原生编辑前需 state=matching，再用 revision 验证预览。"
+    )]
+    async fn inspect_activity_project(
+        &self,
+        Parameters(params): Parameters<activities::Inspect>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::inspect(self.host.state(), params).await
+    }
+
+    #[tool(
+        description = "联合试算严格供给的普通工厂与外部模型。仅使用已启用机制和外部完整有限目录，不写回。先用 evaluate_activity_catalog 预览假设，关联 item/s 或 W 的单向零平衡行。总成本含工厂外供和预算罚值。"
+    )]
+    async fn analyze_exchange(
+        &self,
+        Parameters(params): Parameters<activities::Exchange>,
+    ) -> Result<CallToolResult, McpError> {
+        activities::exchange(self.host.state(), params).await
+    }
+
+    #[tool(description = "按 run_id 取消运行中的活动模型操作、工厂分析或释放前沿预览。")]
     async fn cancel_analysis(
         &self,
         Parameters(params): Parameters<AnalysisCancellation>,
@@ -1159,6 +1240,7 @@ impl ServerHandler for MetatorioMcp {}
 async fn dispatch_message(
     host: &Arc<dyn Host>,
     message: AppMessage,
+    expected: Option<metatorio_runtime::EditGuard>,
     request_id: Option<String>,
     page: Page,
 ) -> Result<CallToolResult, McpError> {
@@ -1190,16 +1272,20 @@ async fn dispatch_message(
     }
 
     // 1) reducer：短临界区（放进阻塞线程池，避免占用 tokio worker）。
+    prepare_edit_context(host.state(), &message)
+        .await
+        .map_err(|error| {
+            McpError::invalid_params(error.to_string(), serde_json::to_value(error).ok())
+        })?;
     let reduce_app = host.clone();
+    let guard = expected.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let state = reduce_app.state();
         let mut runtime = state
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-        runtime
-            .dispatch(message)
-            .map_err(metatorio_runtime::Diagnostic::from)
+        crate::app::commit_edit(&mut runtime, guard.as_ref(), message)
     })
     .await
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
@@ -1211,15 +1297,8 @@ async fn dispatch_message(
     })?;
 
     // 2) 副作用：求解在锁外跑（不阻塞 GUI 与其它 MCP 调用）。
-    let state = host.state();
-    let state_ref = &state;
     let (solve, universe_solve, commands, errors, diagnostics) =
-        run_commands(&outcome.commands, move |command| {
-            // 闭包返回值不能借用参数，故克隆命令进 async 块。
-            let command = command.clone();
-            async move { execute_command(host, state_ref, &command).await }
-        })
-        .await;
+        run_dispatch_commands(host, &outcome, expected.as_ref()).await;
     let solve = solve.and_then(|result| serde_json::to_value(&result).ok());
     // 求解结果可能很长（机制/流各几百条）：同样按 page 截断并如实上报。
     let mut report = PageReport::default();
@@ -1251,6 +1330,7 @@ async fn dispatch_message(
         "revision": revision,
         "changed": outcome.changed || revision != outcome.revision,
         "created": &outcome.created,
+        "existing_external_input": outcome.existing_external_input,
         "history": &outcome.history,
         "scheduled_commands": commands,
         "solve": solve,
@@ -1271,6 +1351,32 @@ async fn dispatch_message(
         result.is_error = Some(true);
     }
     Ok(result)
+}
+
+// Do not publish a read guard for a mixture of two different snapshots.
+fn verify_solve_read(
+    guard: &metatorio_runtime::EditGuard,
+    revision: u64,
+    generation: Option<u64>,
+) -> Result<(), McpError> {
+    if guard.revision == revision && Some(guard.context_generation) == generation {
+        return Ok(());
+    }
+    Err(McpError::invalid_params(
+        "读取期间工程或游戏数据已更改，请重试 get_planning_state",
+        Some(serde_json::json!({"code":"stale-read"})),
+    ))
+}
+
+fn verify_expansion_read(
+    host: &Arc<dyn Host>,
+    guard: &metatorio_runtime::EditGuard,
+) -> Result<(), McpError> {
+    let current = with_runtime(host.state(), |runtime| {
+        runtime.edit_guard(guard.project).map_err(|e| e.to_string())
+    })
+    .map_err(|e| McpError::invalid_params(e, None))?;
+    verify_solve_read(guard, current.revision, Some(current.context_generation))
 }
 
 /// `get_planning_state` 的读取层级（锁内只克隆，序列化在锁外）。
@@ -1401,7 +1507,7 @@ struct AutoPlanParams {
 /// 1. **星球/主品质在目标之前**：它们决定求解环境（太阳能系数、允许的品质档）；
 /// 2. 目标 → 外部输入：先确定「要什么」，再声明「从哪来」；
 /// 3. `best` 模块（整体替换枚举列表）**在剔除之前**，否则剔除会被覆盖；
-/// 4. 插件塔方案次之，最后才是 `solve: auto-plan` 触发。
+/// 4. 配置插件塔。只有整份草稿发布成功后，才能用正式 ID 启动规划。
 fn auto_plan_body_messages(
     params: &AutoPlanParams,
     project: ProjectId,
@@ -1436,14 +1542,19 @@ fn auto_plan_body_messages(
             }),
         });
     }
-    for input in &params.external_inputs {
+    if !params.external_inputs.is_empty() {
+        let prices = params
+            .external_inputs
+            .iter()
+            .map(|input| ExternalPrice {
+                flow: input.flow.clone(),
+                penalty: input.penalty.unwrap_or(1.0),
+            })
+            .collect();
         messages.push(AppMessage::Factory {
             project,
             factory,
-            action: FactoryAction::Flow(FlowAction::AddToExternalInput {
-                flow: input.flow.clone(),
-                penalty: input.penalty.unwrap_or(1.0),
-            }),
+            action: FactoryAction::ExternalInput(ExternalInputAction::SetPrices { prices }),
         });
     }
     if let Some(modules) = &params.modules {
@@ -1497,11 +1608,6 @@ fn auto_plan_body_messages(
             }),
         });
     }
-    messages.push(AppMessage::Factory {
-        project,
-        factory,
-        action: FactoryAction::Solve(SolveAction::AutoPlan),
-    });
     messages
 }
 
@@ -1645,8 +1751,7 @@ fn require_index_entry_of(
 /// `auto_plan` 里**所有手写名字的参数**在「建任何东西之前」统一过一遍：插件剔除项、
 /// 插件塔与其插件、外部输入的物品/流体/实体。
 ///
-/// 校验不过就整个调用失败、一个对象都不建——这正是组合入口该有的原子性；等到配置
-/// 中途才报错，就得靠回滚来收拾半成品（回滚仍然保留，用来兜住 reducer 侧的失败）。
+/// 名称校验通过后仍须完整执行草稿中的编辑，成功才可提交。
 /// 虚拟流（电/热/污染/燃料流）不是原型，不校验。
 fn validate_auto_plan_names(index: &CatalogIndex, params: &AutoPlanParams) -> Result<(), String> {
     if let Some(modules) = &params.modules {
@@ -1666,6 +1771,13 @@ fn validate_auto_plan_names(index: &CatalogIndex, params: &AutoPlanParams) -> Re
             )?;
         }
     }
+    metatorio_runtime::supply::check_prices(
+        params
+            .external_inputs
+            .iter()
+            .map(|input| (&input.flow, input.penalty.unwrap_or(1.0))),
+    )
+    .map_err(|error| error.to_string())?;
     for input in &params.external_inputs {
         match &input.flow {
             DualVar::Item(item) => {
@@ -1737,37 +1849,6 @@ struct PageReport {
     truncated: Vec<String>,
 }
 
-/// 走一步 reducer（短锁），并且**只执行便宜的收敛命令**（品质上限 / 机器兼容 /
-/// 插件钳制），跳过 `Recompute`/`Persist`/`AutoPlan`——组合入口先要把文档配好，
-/// 而每配一步就跑一次整厂求解会让「立即返回」变成几分钟（py 实测一次 70s+）。
-/// 最后那次 `solve: auto-plan` 会统一落盘与重解。
-async fn apply_consistency_only(
-    host: &Arc<dyn Host>,
-    message: AppMessage,
-) -> Result<metatorio_runtime::state::DispatchResult, McpError> {
-    let reduce_app = host.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        let state = reduce_app.state();
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-        runtime.dispatch(message).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
-    .map_err(|error| McpError::invalid_params(format!("auto_plan 配置失败: {error}"), None))?;
-    let state = host.state();
-    for command in &outcome.commands {
-        if is_consistency_command(command) {
-            let _ = execute_command(host, state, command).await;
-        }
-    }
-    // 文档变了就通知 GUI：外部 agent 建的项目要立刻出现在界面上。
-    host.emit("document-changed", serde_json::json!(outcome.revision));
-    Ok(outcome)
-}
-
 /// 被截断时的收窄提示（扁平列表与嵌套集合共用同一措辞）。
 fn truncation_hint(total: usize, returned: usize) -> String {
     format!("已截断：共 {total} 条，本页 {returned} 条。用 offset/limit 翻页，或收窄查询")
@@ -1779,8 +1860,8 @@ impl PageReport {
         self.trim(&mut point.supplies, "supplies", page);
         self.trim(&mut point.binding, "binding", page);
         self.trim(&mut point.limits, "limits", page);
+        self.trim(&mut point.inspections, "inspections", page);
     }
-
 
     fn trim<T>(&mut self, rows: &mut Vec<T>, path: &str, page: Page) {
         let total = rows.len();
@@ -1836,6 +1917,39 @@ impl PageReport {
     }
 }
 
+fn effective_page(
+    settings: &metatorio_runtime::ResolvedSettings,
+    report: &mut PageReport,
+    page: Page,
+) -> serde_json::Value {
+    let mut value = serde_json::json!(settings);
+    for section in ["settings", "planning"] {
+        if let Some(fields) = value[section].as_object_mut() {
+            let names = fields.keys().cloned().collect::<Vec<_>>();
+            for key in names {
+                report.page_key(fields, &key, &format!("effective.{section}.{key}"), page);
+            }
+        }
+    }
+    value
+}
+
+fn page_overrides(
+    document: &mut serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+    report: &mut PageReport,
+    page: Page,
+) {
+    if let Some(entries) = document.get_mut("overrides").and_then(|v| v.as_array_mut()) {
+        for entry in entries.iter_mut().filter_map(|v| v.as_object_mut()) {
+            if let Some(field) = entry.get("field").and_then(|f| f.as_str()) {
+                let path = format!("{prefix}.overrides.{field}");
+                report.page_key(entry, "value", &path, page);
+            }
+        }
+    }
+}
+
 /// 构造 `get_planning_state` 的载荷：**逐层只给下一层的索引**，最内层才给细节。
 ///
 /// 这是对「一条查询让上下文爆炸」的结构性修法：原来读整个文档会把每层工厂的每条
@@ -1856,7 +1970,17 @@ fn planning_state_value(snapshot: &DocSnapshot, page: Page) -> (serde_json::Valu
             let factories = factory_summary(project);
             let (kept, total) = page.slice(&factories);
             report.record("factories", total, kept.len());
-            let universes:Vec<_>=project.universes.iter().map(|u|serde_json::json!({"id":u.id,"name":u.name,"mechanics":u.mechanics.len(),"targets":u.targets.len(),"external_inputs":u.external_inputs.len()})).collect();
+            let universes: Vec<_> = project
+                .universes
+                .iter()
+                .map(|u| {
+                    serde_json::json!({
+                        "id":u.id, "name":u.name, "mechanics":u.mechanics.len(),
+                        "targets":u.targets.len(),"external_inputs":u.external_inputs.len(),
+                        "local_fields":u.overrides.iter().map(|v|v.key()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
             let (kept_universes, total_universes) = page.slice(&universes);
             report.record("universes", total_universes, kept_universes.len());
             serde_json::json!({
@@ -1880,6 +2004,7 @@ fn planning_state_value(snapshot: &DocSnapshot, page: Page) -> (serde_json::Valu
                 Ok(serde_json::Value::Object(object)) => object,
                 _ => serde_json::Map::new(),
             };
+            page_overrides(&mut document, "factory_document", &mut report, page);
             for (key, path) in [
                 ("mechanics", "mechanics"),
                 ("targets", "targets"),
@@ -1903,6 +2028,9 @@ fn planning_state_value(snapshot: &DocSnapshot, page: Page) -> (serde_json::Valu
 /// `get_planning_state` 的参数（都可选；全不给 = 整个文档的项目索引）。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 struct PlanningStateParams {
+    /// 只检查启用行的设备兼容性。不求解，issues 按 offset 和 limit 分页。
+    #[serde(default)]
+    check_machines: bool,
     /// 宇宙工厂 id；与 factory 互斥。
     #[serde(default)]
     universe: Option<u64>,
@@ -2071,7 +2199,11 @@ fn factory_summary(project: &metatorio_runtime::ProjectDocument) -> Vec<serde_js
                 "name": factory.name,
                 "planet": factory.settings.planet,
                 "surface": factory.settings.surface,
-                "major_quality": project.settings.major_quality,
+                "major_quality": match factory.overrides.get(metatorio_runtime::SettingKey::MajorQuality) {
+                    Some(metatorio_runtime::SettingValue::MajorQuality(q)) => q,
+                    _ => &project.settings.major_quality,
+                },
+                "local_fields": factory.overrides.iter().map(|v|v.key()).collect::<Vec<_>>(),
                 "strict_source": factory.strict_source,
                 "strict_sink": factory.strict_sink,
                 "mechanics": factory.mechanics.len(),
@@ -2333,7 +2465,12 @@ mod tests {
     fn factory_analysis_tools_publish_the_same_typed_queries_and_paginate_independently() {
         use metatorio_runtime::analysis::{AnalysisQuery, AnalysisScope};
         let tools = MetatorioMcp::base_tool_router().list_all();
-        for name in ["analyze_factory", "inspect_frontier", "apply_frontier", "cancel_analysis"] {
+        for name in [
+            "analyze_factory",
+            "inspect_frontier",
+            "apply_frontier",
+            "cancel_analysis",
+        ] {
             assert!(tools.iter().any(|tool| tool.name == name));
         }
         let params: AnalysisParams = serde_json::from_value(serde_json::json!({
@@ -2349,8 +2486,12 @@ mod tests {
             "run_id":"science","request":{"project":1,"scope":{"universe":3},"candidates":true,
             "query":{"frontier":{"x":"external-cost","y":"power","budget":48,"tolerance":1e-6,
                 "budgets":[{"metric":"machines","max":200}]}}}
-        })).unwrap();
-        assert!(matches!(params.request.query, AnalysisQuery::Frontier{..}));
+        }))
+        .unwrap();
+        assert!(matches!(
+            params.request.query,
+            AnalysisQuery::Frontier { .. }
+        ));
     }
 
     /// 索引工具必须「小而有信息」：只给规模与关键字段，不含机制明细。
@@ -2452,8 +2593,8 @@ mod tests {
         ];
         let messages = auto_plan_body_messages(&params, ProjectId(7), FactoryId(9), &targets);
 
-        // 星球 → 主品质 → 两个目标 → 外部输入 → best → 剔除 → 插件塔×2 → 触发。
-        assert_eq!(messages.len(), 10, "{messages:#?}");
+        // 星球 → 主品质 → 两个目标 → 外部输入 → best → 剔除 → 插件塔×2。
+        assert_eq!(messages.len(), 9, "{messages:#?}");
         let encoded: Vec<serde_json::Value> = messages
             .iter()
             .map(|message| serde_json::to_value(message).unwrap())
@@ -2489,7 +2630,7 @@ mod tests {
         );
         // 外部输入：penalty 省略时默认 1.0（严格供给下靠它声明原料来源）。
         assert_eq!(
-            encoded[4]["action"]["action"]["flow"]["add-to-external-input"]["penalty"],
+            encoded[4]["action"]["action"]["external-input"]["set-prices"]["prices"][0]["penalty"],
             serde_json::json!(1.0)
         );
         // best 用工厂主品质（modules.quality 省略），且在剔除之前。
@@ -2514,8 +2655,15 @@ mod tests {
         assert_eq!(beacon["share"], serde_json::json!(8.0));
         assert_eq!(beacon["modules"][0][0]["id"], "speed-module-3");
         assert_eq!(beacon["modules"][0][1], serde_json::json!(2));
-        // 最后一条必须是触发（否则整个入口等于没跑规划）。
-        assert_eq!(encoded[9]["action"]["action"]["solve"], "auto-plan");
+        // Never launch against provisional IDs. edit_generation also
+        // verifies a real run, write-back and two-step undo/redo.
+        assert!(!messages.iter().any(|m| matches!(
+            m,
+            AppMessage::Factory {
+                action: FactoryAction::Solve(_),
+                ..
+            }
+        )));
     }
 
     /// 目标名解析：id 与本地化名都行、分隔符不敏感；**不猜**——指向配方或拼错时
@@ -3100,8 +3248,15 @@ mod tests {
             text.contains("add-to-target"),
             "动作名应当在 schema 里直接可见"
         );
-        // 四个 scope 都在（schemars 派生，不存在手写清单漂移）。
-        for scope in ["application", "project", "factory", "history"] {
+        // 全部 scope 都在（schemars 派生，不存在手写清单漂移）。
+        for scope in [
+            "application",
+            "project",
+            "factory",
+            "universe",
+            "settings",
+            "history",
+        ] {
             assert!(text.contains(scope), "schema 里缺少 scope {scope}");
         }
     }

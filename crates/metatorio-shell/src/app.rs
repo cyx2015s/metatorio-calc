@@ -15,10 +15,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::host::Host;
+use crate::host::{Host, Solution};
 use crate::options::Options;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Mechanic};
-use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
+use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{Ingredient, Product, TechnologyMaxLevel};
 use metatorio_data::{
     BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
@@ -28,13 +28,9 @@ use metatorio_data::{
     ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::{
-    auto_plan,
     document::AppDocument,
     id::{FactoryId, MechanicId, ProjectId},
-    message::{
-        AppMessage, FactoryAction, MechanicAction, MiningMechanicAction, ModuleAction,
-        ProjectAction, RecipeMechanicAction, RuntimeCommand,
-    },
+    message::{AppMessage, RuntimeCommand},
     prototype::{
         effective_module_slots, effective_probability, effective_recipe_categories,
         effective_resource_category, fluid_fuel_info, fluid_tags, item_fuel_info, item_tags,
@@ -55,31 +51,22 @@ pub(crate) const DEMO_DUMP: &str =
 // ── 受管状态 ──────────────────────────────────────────────────────
 
 pub struct AppState {
+    loaders: Result<crate::activities::loaders::Loaders, String>,
+    inspections: Result<Arc<metatorio_insights::Inspectors>, String>,
     analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: Mutex<Runtime>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
     pub(crate) solve_jobs: solve_jobs::SolveJobs<metatorio_runtime::SolveResult>,
     /// 自动规划调度器：产出 `(快照, 候选机制, 候选过滤记录)`，回写前用快照
     /// 校验版本；过滤记录随求解结果返回（见 `SolveDiagnostics`）。
-    pub(crate) autoplan_jobs: solve_jobs::SolveJobs<
-        (
-            metatorio_runtime::SolveSnapshot,
-            Vec<metatorio_core::Mechanic>,
-            metatorio_runtime::solve::AutoPlanReport,
-        ),
-        metatorio_runtime::Diagnostic,
-    >,
+    pub(crate) autoplan_jobs: solve_jobs::SolveJobs<(), metatorio_runtime::Diagnostic>,
     pub(crate) universe_jobs: solve_jobs::SolveJobs<
         metatorio_runtime::universe::UniverseSolveResult,
         String,
         metatorio_runtime::solve::UniverseSnapshot,
     >,
     pub(crate) universe_plan_jobs: solve_jobs::SolveJobs<
-        (
-            metatorio_runtime::solve::UniverseSnapshot,
-            Vec<metatorio_core::LocatedMechanic>,
-            metatorio_runtime::solve::AutoPlanReport,
-        ),
+        (),
         metatorio_runtime::Diagnostic,
         metatorio_runtime::solve::UniverseSnapshot,
     >,
@@ -87,9 +74,8 @@ pub struct AppState {
     pub(crate) context_loads: solve_jobs::KeyLocks,
     pub(crate) contexts: Mutex<ContextRegistry>,
     pub(crate) project_paths: Mutex<HashMap<ProjectId, String>>,
-    /// 规范化工程源文件路径 → 从该文件打开的项目 ID 列表（含合集）。
-    project_files: Mutex<HashMap<String, Vec<ProjectId>>>,
-    project_loads: solve_jobs::KeyLocks,
+    /// 打开、保存和另存为共用同一个队列，保护跨路径的工程归属切换。
+    project_io: Arc<tokio::sync::Mutex<project_io::Files>>,
     /// 上下文 id → 本地化名映射（来自游戏 `--dump-prototype-locale` 的
     /// `prototype-locale.json`，键为 `"{type}/{name}"`）。
     pub(crate) locales: Mutex<HashMap<String, HashMap<String, String>>>,
@@ -117,6 +103,8 @@ pub enum AutoPlanState {
     /// 失败（无解 / 版本冲突 / 上下文缺失等）：原样带上错误信息。
     Failed(metatorio_runtime::Diagnostic),
 }
+
+const STALE_PLAN: &str = "stale-plan";
 
 /// MCP `dispatch` / `auto_plan` 的幂等缓存（有界 FIFO）。
 ///
@@ -347,7 +335,85 @@ pub(crate) async fn claim_request_id(host: &Arc<dyn Host>, request_id: &str) -> 
 
 impl Default for AppState {
     fn default() -> Self {
+        use crate::extensions::Extensions;
+        Self::from_groups(
+            Extensions::configured_loaders(),
+            Extensions::configured_inspections(),
+        )
+    }
+}
+
+impl AppState {
+    /// Share the same frozen provider set with in-process views.
+    pub fn activity_providers(&self) -> Result<&crate::activities::loaders::Loaders, String> {
+        self.loaders.as_ref().map_err(Clone::clone)
+    }
+
+    /// A broken plugin group still fails discovery and all native requests.
+    /// Only the reserved portable decoder can operate independently.
+    fn activity_request(&self, id: &str) -> Result<crate::activities::loaders::Loaders, String> {
+        use crate::activities::loaders::{DEFAULT_ID, Loaders};
+        match &self.loaders {
+            Ok(loaders) => Ok(loaders.clone()),
+            Err(_) if id == DEFAULT_ID => Ok(Loaders::portable()),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    /// Start an isolated session with prepared prototypes and a document.
+    /// No file destinations or global configuration are implicitly adopted.
+    pub fn from_runtime(runtime: Runtime) -> Self {
         Self {
+            runtime: Mutex::new(runtime),
+            ..Self::default()
+        }
+    }
+
+    /// Embed a runtime and a caller-owned plugin set. This path never
+    /// consults the process environment or re-installs configured scripts.
+    pub fn from_runtime_with_extensions(
+        runtime: Runtime,
+        extensions: crate::extensions::Extensions,
+    ) -> Self {
+        Self {
+            runtime: Mutex::new(runtime),
+            ..Self::with_extensions(extensions)
+        }
+    }
+
+    /// A native host can borrow the current document without cloning the
+    /// workspace. Never wait for a command in the frame loop. Read only the
+    /// visible rows here and submit edits after returning from the closure.
+    pub fn try_read<T>(&self, read: impl FnOnce(&Runtime) -> T) -> Result<Option<T>, String> {
+        match self.runtime.try_lock() {
+            Ok(runtime) => Ok(Some(read(&runtime))),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => Err("runtime 锁已损坏".into()),
+        }
+    }
+
+    pub fn with_extensions(extensions: crate::extensions::Extensions) -> Self {
+        Self::from_assembly(Ok(extensions))
+    }
+
+    pub(crate) fn from_assembly(assembly: Result<crate::extensions::Extensions, String>) -> Self {
+        use crate::extensions::Extensions;
+        match assembly {
+            Ok(e) => Self::from_groups(Ok(e.loaders), Ok(e.inspections)),
+            Err(error) => Self::from_groups(
+                Err(error),
+                Extensions::inspectors(std::iter::empty::<PathBuf>()),
+            ),
+        }
+    }
+
+    pub(crate) fn from_groups(
+        loaders: Result<crate::activities::loaders::Loaders, String>,
+        inspections: Result<metatorio_insights::Inspectors, String>,
+    ) -> Self {
+        Self {
+            loaders,
+            inspections: inspections.map(Arc::new),
             analyses: Mutex::default(),
             runtime: Mutex::new(Runtime::new()),
             solve_jobs: solve_jobs::SolveJobs::default(),
@@ -357,16 +423,12 @@ impl Default for AppState {
             context_loads: solve_jobs::KeyLocks::default(),
             contexts: Mutex::new(ContextRegistry::default()),
             project_paths: Mutex::new(HashMap::new()),
-            project_files: Mutex::new(HashMap::new()),
-            project_loads: solve_jobs::KeyLocks::default(),
+            project_io: Arc::default(),
             locales: Mutex::new(HashMap::new()),
             dispatch_cache: Mutex::new(DispatchCache::default()),
             auto_plans: Mutex::new(HashMap::new()),
         }
     }
-}
-
-impl AppState {
     /// 按启动选项构造（目前只有求解等待上限需要覆盖）。
     pub fn with_options(options: &Options) -> Self {
         let mut state = Self::default();
@@ -381,22 +443,6 @@ impl AppState {
     }
 }
 
-/// 组合入口（MCP 的 `auto_plan`）在「先把文档配好」阶段只跑这些**便宜的收敛命令**。
-///
-/// 它们修正文档内部一致性（品质上限 / 机器兼容 / 插件数钳制），代价微秒级。
-/// `Recompute`/`AutoPlan` 会在最后统一跑一次，`Persist` 对新项目本就是 no-op
-/// （没有保存路径），因此这里跳过它们——否则一次组合配置会触发六次整厂求解，
-/// 「立即返回」就成了空话。
-pub(crate) fn is_consistency_command(command: &metatorio_runtime::message::RuntimeCommand) -> bool {
-    use metatorio_runtime::message::RuntimeCommand;
-    matches!(
-        command,
-        RuntimeCommand::EnsureQualityLimit { .. }
-            | RuntimeCommand::ClampModules { .. }
-            | RuntimeCommand::EnsureMachineCompat { .. }
-    )
-}
-
 /// 触发一次**异步**自动规划：立刻返回，把状态写进 `AppState::auto_plans` 供轮询。
 ///
 /// `execute_command` 的 `AutoPlan` 分支本身是「锁外枚举 → 版本校验 → 回写 → 重解」
@@ -406,13 +452,15 @@ pub(crate) fn spawn_auto_plan(
     host: Arc<dyn Host>,
     project: ProjectId,
     factory: FactoryId,
-    command: metatorio_runtime::message::RuntimeCommand,
+    expected: Option<metatorio_runtime::EditGuard>,
 ) {
     if let Ok(mut plans) = host.state().auto_plans.lock() {
         plans.insert((project, factory), AutoPlanState::Running);
     }
     tokio::spawn(async move {
-        let outcome = execute_command(&host, host.state(), &command).await;
+        let command = RuntimeCommand::AutoPlan { project, factory };
+        let outcome =
+            execute_guarded_command(&host, host.state(), &command, expected.as_ref()).await;
         let revision =
             with_runtime(host.state(), |runtime| Ok(runtime.state.revision)).unwrap_or(0);
         let next = if !outcome.errors.is_empty() {
@@ -423,10 +471,18 @@ pub(crate) fn spawn_auto_plan(
                     .next()
                     .unwrap_or_else(|| outcome.errors.join("；").into()),
             )
+        } else if let Some(stale) = outcome
+            .diagnostics
+            .into_iter()
+            .find(|d| d.code == STALE_PLAN)
+        {
+            // The ordinary solve was delivered to its own subscribers. It
+            // cannot stand in for the result the async requester is polling.
+            AutoPlanState::Failed(stale)
         } else {
             match outcome.effect {
                 Some(metatorio_runtime::CommandEffect::Solve(result)) => AutoPlanState::Done {
-                    revision,
+                    revision: result.revision,
                     result: Box::new(result),
                 },
                 _ => AutoPlanState::Failed("自动规划没有产出求解结果".into()),
@@ -447,6 +503,7 @@ pub(crate) fn spawn_auto_plan(
 pub(crate) struct ContextRegistry {
     dir: PathBuf,
     meta: HashMap<String, ContextMeta>,
+    instances: HashMap<String, Arc<()>>,
 }
 
 /// 导出时启用的一个 mod（名字 + 版本）。
@@ -465,6 +522,8 @@ pub struct ModEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ContextMeta {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<ProfileSummary>,
     name: String,
     created_at: u64,
     /// 导出时的游戏版本；内嵌 dump / 用户自备 dump 拿不到 → `None`。
@@ -479,6 +538,8 @@ pub(crate) struct ContextMeta {
 #[derive(Debug, Clone, Serialize)]
 pub struct ContextInfo {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileSummary>,
     pub name: String,
     pub created_at: u64,
     /// 导出时的游戏版本（拿不到 → `null`）。
@@ -635,6 +696,9 @@ pub struct PrototypeDetail {
     // machine
     pub crafting_speed: Option<f64>,
     pub module_slots: Option<u16>,
+    /// 仅列出与基础槽数不同的品质，值为有效总槽数，适用于制造机、采矿机和插件塔。
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub module_slots_by_quality: std::collections::BTreeMap<String, usize>,
     /// 机器允许的插件类别（空 = 不限制）。
     pub allowed_module_categories: Vec<String>,
     /// 焦耳/刻（功率）；前端换算为 W。
@@ -658,8 +722,11 @@ pub struct PrototypeDetail {
     pub max_power_output_j: Option<f64>,
     /// 最高/目标温度。
     pub maximum_temperature: Option<f64>,
-    /// 发电机是否燃烧流体。
+    /// 发电机或流体能量源是否按热值燃烧流体。false 时利用显热。
     pub burns_fluid: Option<bool>,
+    /// 燃料流体箱的过滤条件。锅炉的进水口另见 fluid_filter。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuel_fluid_filter: Option<String>,
     /// 发电机流体用量（单位/刻）。
     pub fluid_usage_per_tick: Option<f64>,
     /// 锅炉能耗（焦耳/刻）。
@@ -696,6 +763,23 @@ pub struct PrototypeDetail {
 // ── Registry helpers ──────────────────────────────────────────────
 
 impl ContextRegistry {
+    fn instance(&mut self, id: &str) -> Arc<()> {
+        // Failed imports leave at most one unused token behind. Active jobs
+        // keep the token alive even before the first publication.
+        if let Some(instance) = self.instances.get(id) {
+            return instance.clone();
+        }
+        self.instances
+            .retain(|key, token| self.meta.contains_key(key) || Arc::strong_count(token) > 1);
+        self.instances.entry(id.to_owned()).or_default().clone()
+    }
+
+    fn current(&self, id: &str, token: &Arc<()>) -> bool {
+        self.instances
+            .get(id)
+            .is_some_and(|now| Arc::ptr_eq(now, token))
+    }
+
     fn store_dir(&self, id: &str) -> PathBuf {
         self.dir.join(id)
     }
@@ -716,7 +800,16 @@ impl ContextRegistry {
         self.store_dir(id).join("icons")
     }
 
-    /// 从磁盘清单重建 `meta`。点号开头的目录为快速删除回收目录：此处跳过并在后台线程清理。
+    // A save-specific projection must never become a default by recency.
+    fn newest_default(&self) -> Option<String> {
+        self.meta
+            .values()
+            .filter(|m| m.profile.is_none())
+            .max_by_key(|m| (m.created_at, &m.id))
+            .map(|m| m.id.clone())
+    }
+
+    /// 从磁盘清单重建索引。只回收明确属于缓存的临时目录。
     fn scan(&mut self) {
         if self.dir.as_os_str().is_empty() {
             return;
@@ -726,7 +819,7 @@ impl ContextRegistry {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if !cache::regular(&path, true) {
                 continue;
             }
             let Some(name) = path
@@ -736,61 +829,55 @@ impl ContextRegistry {
             else {
                 continue;
             };
-            if name.starts_with('.') {
+            if name.starts_with(".trash-") {
                 spawn_delete(path);
                 continue;
             }
-            if let Some(meta) = read_manifest(&path.join("context.json")) {
+            if name.starts_with('.') || name.starts_with("staging-") {
+                continue;
+            }
+            if let Some(meta) = read_manifest(&path.join("context.json"))
+                && meta.id == name
+                && self.dump_path(&name).is_file()
+            {
                 self.meta.insert(name, meta);
             }
         }
     }
 
-    /// 为新的上下文 ID 创建缓存目录并写入清单。
-    fn register(
-        &mut self,
-        id: String,
-        name: String,
-        game_version: Option<String>,
-        mods: Vec<ModEntry>,
-    ) {
-        let created_at = now_secs();
-        let meta = ContextMeta {
-            id: id.clone(),
+    fn rename(&mut self, id: &str, name: String) -> Result<(), String> {
+        let path = self.manifest_path(id);
+        let meta = self
+            .meta
+            .get_mut(id)
+            .ok_or_else(|| format!("上下文 {id} 不存在"))?;
+        let updated = ContextMeta {
             name,
-            created_at,
-            game_version,
-            mods,
+            ..meta.clone()
         };
-        let _ = std::fs::create_dir_all(self.store_dir(&id));
-        write_manifest(&self.manifest_path(&id), &meta);
-        self.meta.insert(id, meta);
+        write_manifest(&path, &updated)?;
+        *meta = updated;
+        Ok(())
     }
 
-    fn rename(&mut self, id: &str, name: String) -> Option<()> {
-        let manifest_path = self.manifest_path(id);
-        let meta = self.meta.get_mut(id)?;
-        meta.name = name;
-        write_manifest(&manifest_path, meta);
-        Some(())
-    }
-
-    /// 快速删除：将缓存目录重命名为点号开头的回收名并在后台线程清理，避免海量图标阻塞界面；
-    /// 残留的回收目录会在下次 [`Self::scan`] 启动扫描时续清。
-    fn remove(&mut self, id: &str) {
-        let Some(_meta) = self.meta.remove(id) else {
-            return;
-        };
-        let store = self.store_dir(id);
-        let trash = self.dir.join(format!(".trash-{id}"));
-        // 清掉可能残留的同名 trash，避免 rename 失败。
-        let _ = std::fs::remove_dir_all(&trash);
-        if std::fs::rename(&store, &trash).is_ok() {
-            spawn_delete(trash);
-        } else {
-            // rename 失败（跨卷等）：就地删，慢一点但保证删除。
-            let _ = std::fs::remove_dir_all(&store);
+    /// 锁内只移动目录。失败时保留原索引和运行时，不在持锁期间递归删除。
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        if !self.meta.contains_key(id) {
+            return Err(format!("上下文 {id} 不存在"));
         }
+        let store = self.store_dir(id);
+        if store.try_exists().map_err(|e| e.to_string())? {
+            let trash = tempfile::Builder::new()
+                .prefix(".trash-")
+                .tempdir_in(&self.dir)
+                .map_err(|e| e.to_string())?;
+            std::fs::rename(&store, trash.path().join("cache"))
+                .map_err(|e| format!("无法移除上下文 {id}，{e}"))?;
+            spawn_delete(trash.keep());
+        }
+        self.meta.remove(id);
+        self.instances.remove(id);
+        Ok(())
     }
 }
 
@@ -808,10 +895,12 @@ pub(crate) fn read_manifest(path: &Path) -> Option<ContextMeta> {
     serde_json::from_str(&raw).ok()
 }
 
-pub(crate) fn write_manifest(path: &Path, meta: &ContextMeta) {
-    if let Ok(json) = serde_json::to_string_pretty(meta) {
-        let _ = std::fs::write(path, json);
-    }
+fn write_manifest(path: &Path, meta: &ContextMeta) -> Result<(), String> {
+    let parent = path.parent().ok_or("上下文清单路径无效")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut file, meta).map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -821,9 +910,7 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn context_id_of(raw: &[u8]) -> String {
-    format!("{:016x}", xxhash_rust::xxh3::xxh3_64(raw))
-}
+pub(crate) use metatorio_data::profile::context_id as context_id_of;
 
 /// 解析单个 `{category}-locale.json`（游戏导出格式，见 metatorio-egui 的
 /// `LOCALE_CATEGORIES`）：顶层是 `{"names": {name: label}, "descriptions": …}`。
@@ -901,15 +988,24 @@ pub(crate) fn locale_map_of(state: &AppState, id: &str) -> HashMap<String, Strin
             return map;
         }
     }
-    let path = {
-        let registry = state.contexts.lock().ok();
-        registry.map(|registry| registry.locale_path(id))
+    let Some((path, instance)) = state.contexts.lock().ok().and_then(|mut r| {
+        r.meta
+            .contains_key(id)
+            .then(|| (r.locale_path(id), r.instance(id)))
+    }) else {
+        return HashMap::new();
     };
-    let map = path
-        .and_then(|path| std::fs::read(path).ok())
+    let map = std::fs::read(path)
+        .ok()
         .map(|raw| parse_flat_locale_map(&raw))
         .unwrap_or_default();
-    if let Ok(mut locales) = state.locales.lock() {
+    // A missing file can be supplied by a later import of the same dump.
+    // Do not let an old asynchronous read repopulate a removed entry.
+    if !map.is_empty()
+        && let Ok(r) = state.contexts.lock()
+        && r.current(id, &instance)
+        && let Ok(mut locales) = state.locales.lock()
+    {
         locales.insert(id.to_string(), map.clone());
     }
     map
@@ -966,11 +1062,17 @@ pub(crate) fn context_dump_path(state: &AppState, id: &str) -> Result<PathBuf, S
 
 /// 读 dump 并构建原型仓库。**不碰 runtime / runtime 锁**，可在锁外或阻塞
 /// 线程池上执行（大 dump 解析可达数秒）。
-pub(crate) fn load_store_from_dump(dump_path: &Path) -> Result<PrototypeStore, String> {
-    let raw = std::fs::read(dump_path).map_err(|error| error.to_string())?;
-    let dump: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
-    PrototypeStore::load(&dump).map_err(|error| error.to_string())
+pub fn load_store_from_dump(dump_path: &Path) -> Result<PrototypeStore, String> {
+    load_context_dump(dump_path, None).map(|(_, store)| store)
+}
+
+/// Read once. Return the actual content ID when the caller has no binding.
+pub fn load_context_dump(
+    dump_path: &Path,
+    expected: Option<&str>,
+) -> Result<(String, PrototypeStore), String> {
+    let loaded = profiles::Loaded::read(dump_path, expected)?;
+    Ok((loaded.id, loaded.store))
 }
 
 /// 同步版：调用方已持有 runtime 锁时用（读盘仍在锁内）。
@@ -983,9 +1085,7 @@ pub(crate) fn ensure_context_loaded(
         return Ok(());
     }
     let dump_path = context_dump_path(state, id)?;
-    let prototype = load_store_from_dump(&dump_path)?;
-    runtime.install_context(id.to_string(), prototype);
-    Ok(())
+    profiles::Loaded::read(&dump_path, Some(id))?.install(state, runtime)
 }
 
 /// 锁外版：读盘/解析在阻塞线程池上完成，只在最后短暂上锁装入 store。
@@ -1008,13 +1108,12 @@ pub(crate) async fn ensure_context_loaded_offlock(
         return Ok(());
     }
     let dump_path = context_dump_path(state, id)?;
-    let prototype = tokio::task::spawn_blocking(move || load_store_from_dump(&dump_path))
-        .await
-        .map_err(|error| error.to_string())??;
-    with_runtime(state, |runtime| {
-        runtime.install_context(id.to_string(), prototype);
-        Ok(())
-    })
+    let expected = id.to_owned();
+    let loaded =
+        tokio::task::spawn_blocking(move || profiles::Loaded::read(&dump_path, Some(&expected)))
+            .await
+            .map_err(|error| error.to_string())??;
+    with_runtime(state, |runtime| loaded.install(state, runtime))
 }
 
 /// 图标来源。
@@ -1056,32 +1155,9 @@ pub(crate) fn write_layout_marker(icon_root: &Path) -> Result<(), String> {
     .map_err(|error| format!("写布局标记失败: {error}"))
 }
 
-pub(crate) fn copy_dir(src: &Path, dst: &Path) {
-    if !src.is_dir() {
-        return;
-    }
-    let _ = std::fs::create_dir_all(dst);
-    if let Ok(entries) = std::fs::read_dir(src) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let target = dst.join(entry.file_name());
-            if path.is_dir() {
-                copy_dir(&path, &target);
-            } else {
-                let _ = std::fs::copy(&path, &target);
-            }
-        }
-    }
-}
-
-/// 注册上下文：写注册表 + 落盘 dump/locale，并**按图标来源建/拷图标目录**。
-///
-/// 返回 `(上下文 id, 本次是否刚建出图标目录)`——第二个值让调用方只在「需要图标」时
-/// 才去渲染，复用已有缓存时不重复渲染。
-///
-/// 不碰 runtime，也不长时间持有 registry 锁（几十 MB 的 dump 写入与图标目录
-/// 拷贝都在锁外完成；注册表只在开头做一次 check-and-set）。
-pub(crate) fn register_context_files(
+/// Parse once on a blocking worker. Cache and renderer both use this exact
+/// store; an invalid file cannot publish a manifest or replace the default.
+fn register_context_files(
     state: &AppState,
     name: String,
     game_version: Option<String>,
@@ -1089,72 +1165,46 @@ pub(crate) fn register_context_files(
     raw: &[u8],
     locale_raw: Option<&[u8]>,
     icon: &IconSource,
-) -> Result<(String, bool), String> {
+) -> Result<(ContextInfo, bool), String> {
     let id = context_id_of(raw);
-    let (is_new, dump_path, locale_path, icon_root) = {
-        let mut registry = state
-            .contexts
-            .lock()
-            .map_err(|_| "contexts 锁损坏".to_string())?;
-        let is_new = !registry.meta.contains_key(&id);
-        if is_new {
-            registry.register(id.clone(), name, game_version, mods);
-        }
-        (
-            is_new,
-            registry.dump_path(&id),
-            registry.locale_path(&id),
-            registry.icon_root(&id),
-        )
+    let job = cache::Registration::begin(state, id.clone())?;
+    let crate::profiles::Parsed {
+        dump,
+        store,
+        profile,
+    } = crate::profiles::parse(raw)?;
+    let meta = ContextMeta {
+        id,
+        name,
+        game_version,
+        mods,
+        created_at: now_secs(),
+        profile: profile.map(ProfileSummary::from),
     };
-    if is_new {
-        std::fs::write(&dump_path, raw).map_err(|error| error.to_string())?;
-    }
-    // 翻译：合并后的 `{category}/{name}` 映射写入 locale.json（id 只由
-    // dump 内容决定，翻译变化不影响上下文 id；缺失/历史缓存则补写）。
-    if !locale_path.is_file()
-        && let Some(locale_raw) = locale_raw
-    {
-        let _ = std::fs::write(&locale_path, locale_raw);
-    }
-    // 图标：新上下文，或历史注册时缺图标（早期路径 bug 留下的缓存）都要处理——
-    // 重新导出同内容时 id 相同、注册被跳过，但图标仍需补齐。
-    //
-    // **布局版本**：缓存里的 PNG 是按当时的布局写的；布局口径变了（例如从「按原型 type
-    // 建目录」改成「按归类：item/ entity/»」）之后，旧缓存里那些目录名就是错的，重新导入
-    // 同内容也会因为「目录已存在」被跳过、永远修不好。所以渲染出来的目录里放一个版本标记，
-    // 版本对不上就**丢掉重渲染**（只在能重建时丢：`Copy`/`None` 的缓存不是我们写的，不动）。
-    let layout_stale = matches!(icon, IconSource::Render { .. })
-        && icon_root.is_dir()
-        && read_layout_marker(&icon_root) != Some(ICON_LAYOUT_VERSION);
-    if layout_stale {
-        eprintln!("图标缓存布局版本不符，重新渲染：{}", icon_root.display());
-        std::fs::remove_dir_all(&icon_root)
-            .map_err(|error| format!("清理旧图标缓存失败: {error}"))?;
-    }
-    let mut needs_icons = false;
-    if !icon_root.is_dir() || icon_root.join(".incomplete").is_file() {
-        needs_icons = true;
-        match icon {
-            IconSource::None => {}
-            IconSource::Copy(src) => copy_dir(src, &icon_root),
-            // 自己渲染：先占位建目录，真正的渲染在阻塞线程池里做
-            // （见 `render_icons_into`），避免这里长时间阻塞调用方。
-            IconSource::Render { .. } => {
-                std::fs::create_dir_all(&icon_root).map_err(|error| error.to_string())?;
-            }
+    let stage = job.prepare(&meta, raw, locale_raw, icon, |dest| {
+        let IconSource::Render { game_root, mod_dir } = icon else { return Ok(false) };
+        let (report, utility) = render_store_icons(
+            &dump, &store, dest, game_root, mod_dir.as_deref(),
+        )?;
+        eprintln!(
+            "图标渲染完成，生成 {} 张原型图标、{} 张界面图标，缺文件 {}、解码失败 {}、推导失败 {}、形态不支持 {}",
+            report.written, utility.written, report.missing_source + utility.missing_source,
+            report.decode_failed + utility.decode_failed, report.derived_missing, utility.unsupported,
+        );
+        for sample in report.samples.iter().chain(&utility.samples) {
+            eprintln!("图标未生成: {sample}");
         }
-    }
-    Ok((id, needs_icons))
+        Ok(report.written + utility.written > 0)
+    })?;
+    let refreshed = stage.refresh;
+    drop(dump);
+    job.publish(state, &meta, raw, icon, stage)?;
+    let info = job.install(state, store, meta.profile.is_none())?;
+    Ok((info, refreshed))
 }
 
-/// 用游戏数据把**所有带图标定义的原型**渲染进 `icon_root`（**同步重活**，调用方负责
-/// 放进阻塞线程池）。只吃普通数据（dump 字节 + 输出目录 + 游戏目录），不碰 runtime，
-/// 因此既可以放进 `spawn_blocking`，也能在测试里直接调用。
-///
-/// 返回 `(原型图标报告, 非原型 GUI 素材报告)`：后者来自 dump 的 `utility-sprites`
-/// （空槽背景、`fuel_icon` …，见 `crate::utility`），与原型无关但界面要用。
-pub(crate) fn render_icons_into(
+#[cfg(test)]
+fn render_icons_into(
     raw: &[u8],
     icon_root: &Path,
     game_root: &Path,
@@ -1166,19 +1216,32 @@ pub(crate) fn render_icons_into(
     ),
     String,
 > {
-    let dump: serde_json::Value =
-        serde_json::from_slice(raw).map_err(|error| format!("解析 dump 失败: {error}"))?;
-    let store = metatorio_data::store::PrototypeStore::load(&dump)
-        .map_err(|error| format!("加载原型仓库失败: {error}"))?;
+    let source = crate::profiles::parse(raw)?;
+    render_store_icons(&source.dump, &source.store, icon_root, game_root, mod_dir)
+}
+
+fn render_store_icons(
+    dump: &serde_json::Value,
+    store: &PrototypeStore,
+    icon_root: &Path,
+    game_root: &Path,
+    mod_dir: Option<&Path>,
+) -> Result<
+    (
+        metatorio_icons::RenderReport,
+        metatorio_icons::UtilityReport,
+    ),
+    String,
+> {
     let sources = metatorio_icons::IconSources::from_game_root(game_root, mod_dir)?;
     let icons = metatorio_icons::render_all_icons(
-        &store,
+        store,
         &sources,
         icon_root,
         metatorio_icons::RenderOptions::default(),
     )?;
     // 非原型图标：`utility-sprites` 里的 GUI 素材（空槽背景、燃料图标 …）。
-    let parsed = metatorio_icons::parse_utility_sprites(&dump);
+    let parsed = metatorio_icons::parse_utility_sprites(dump);
     let utility = metatorio_icons::render_utility_icons(
         &sources,
         &parsed.sprites,
@@ -1207,86 +1270,6 @@ pub(crate) fn render_icons_into(
     Ok((icons, utility))
 }
 
-/// 注册上下文并激活：注册文件 → （必要时）自己渲染图标 → 锁外载入 store → 短暂上锁激活。
-pub(crate) async fn register_context_and_activate(
-    state: &AppState,
-    name: String,
-    game_version: Option<String>,
-    mods: Vec<ModEntry>,
-    raw: &[u8],
-    locale_raw: Option<&[u8]>,
-    icon: IconSource,
-) -> Result<ContextInfo, String> {
-    let (id, needs_icons) =
-        register_context_files(state, name, game_version, mods, raw, locale_raw, &icon)?;
-    if needs_icons && let IconSource::Render { game_root, mod_dir } = &icon {
-        let icon_root = {
-            let registry = state
-                .contexts
-                .lock()
-                .map_err(|_| "contexts 锁损坏".to_string())?;
-            registry.icon_root(&id)
-        };
-        // 渲染要解码/编码几千张 PNG（py 规模更久），绝不占着调用线程。
-        // 只把普通数据搬进阻塞任务（dump 复制一份，避免把借用带过 await）。
-        let dump = raw.to_vec();
-        let game_root = game_root.clone();
-        let mods = mod_dir.clone();
-        let render_root = icon_root.clone();
-        let render = tokio::task::spawn_blocking(move || {
-            render_icons_into(&dump, &render_root, &game_root, mods.as_deref())
-        })
-        .await
-        .map_err(|error| format!("图标渲染任务失败: {error}"))?;
-        match render {
-            Ok((report, utility)) => {
-                eprintln!(
-                    "图标渲染完成：写出 {} 张（其中按官方规则推导 {} 张；{}），无图标定义 {}、\
-                         推导失败 {}、缺文件 {}、解码失败 {}",
-                    report.written,
-                    report.written_derived,
-                    report
-                        .by_type
-                        .iter()
-                        .map(|(type_, count)| format!("{type_} {count}"))
-                        .collect::<Vec<_>>()
-                        .join("、"),
-                    report.no_icon,
-                    report.derived_missing,
-                    report.missing_source,
-                    report.decode_failed
-                );
-                eprintln!(
-                    "非原型图标（utility-sprites）：写出 {} 张，缺文件 {}、解码失败 {}、\
-                         形态不支持 {}",
-                    utility.written,
-                    utility.missing_source,
-                    utility.decode_failed,
-                    utility.unsupported
-                );
-                for sample in report.samples.iter().chain(&utility.samples) {
-                    eprintln!("图标未生成: {sample}");
-                }
-                if report.written == 0 && utility.written == 0 {
-                    // 一张都没渲染出来：别留一个空目录冒充「有图标」。
-                    let _ = std::fs::remove_dir_all(&icon_root);
-                }
-            }
-            // 图标是 best-effort：渲染失败不挡上下文注册，但必须说出来，
-            // 并且把空目录收掉（`icon_root` 不存在 = 前端用占位图标）。
-            Err(error) => {
-                eprintln!("图标渲染失败（该上下文将没有图标）: {error}");
-                let _ = std::fs::remove_dir_all(&icon_root);
-            }
-        }
-    }
-    ensure_context_loaded_offlock(state, &id).await?;
-    with_runtime(state, |runtime| {
-        runtime.set_active_context(Some(id.clone()));
-        context_info_of(state, runtime, &id).ok_or_else(|| "上下文信息缺失".to_string())
-    })
-}
-
 pub(crate) fn context_info_from(
     registry: &ContextRegistry,
     runtime: &Runtime,
@@ -1297,6 +1280,7 @@ pub(crate) fn context_info_from(
     let icon_root = registry.icon_root(id);
     Some(ContextInfo {
         id: meta.id,
+        profile: meta.profile,
         name: meta.name,
         created_at: meta.created_at,
         game_version: meta.game_version,
@@ -1319,15 +1303,6 @@ pub(crate) fn context_info_from(
             .then(|| icon_root.to_string_lossy().to_string()),
         active: runtime.active_context() == Some(id),
     })
-}
-
-pub(crate) fn context_info_of(
-    state: &AppState,
-    runtime: &Runtime,
-    id: &str,
-) -> Option<ContextInfo> {
-    let registry = state.contexts.lock().ok()?;
-    context_info_from(&registry, runtime, id)
 }
 
 /// 构建上下文列表。调用方若已持有 runtime 锁，请用
@@ -1387,10 +1362,15 @@ pub(crate) fn emit_contexts_changed(
 
 // ── Game export (executable) ──────────────────────────────────────
 
-pub(crate) fn game_export_dir(host: &Arc<dyn Host>) -> Result<PathBuf, String> {
+fn game_export_dir(host: &Arc<dyn Host>) -> Result<tempfile::TempDir, String> {
     let dir = host.app_data_dir().join("game-export");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
+    // One directory for both invocations. Never mix another load's data
+    // with this one's locale, version and mod list, even on a failed export.
+    tempfile::Builder::new()
+        .prefix("export-")
+        .tempdir_in(dir)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn run_game(
@@ -1461,7 +1441,8 @@ pub(crate) fn export_game_context(
     if !exe.is_file() {
         return Err(format!("游戏可执行文件不存在: {executable_path}"));
     }
-    let export = game_export_dir(host)?;
+    let staging = game_export_dir(host)?;
+    let export = staging.path();
     let config = export.join("config.ini");
     // `read-data` 指向游戏的 data 目录本身（与 Factorio 默认的
     // `__PATH__executable__/../../data` 一致）；否则游戏会去默认路径
@@ -1599,36 +1580,34 @@ pub(crate) fn enabled_mods(mod_dir: Option<&Path>) -> Vec<ModEntry> {
 /// 导出 → 注册 → 锁外载入 → 激活。
 pub(crate) async fn load_game_context_and_activate(
     host: &Arc<dyn Host>,
-    state: &AppState,
     executable_path: &str,
     mod_dir: Option<&str>,
 ) -> Result<ContextInfo, String> {
-    let export_host = host.clone();
+    let worker = host.clone();
     let executable = executable_path.to_string();
     let mods = mod_dir.map(str::to_string);
-    let export = tokio::task::spawn_blocking(move || {
-        export_game_context(&export_host, &executable, mods.as_deref())
+    tokio::task::spawn_blocking(move || {
+        let GameExport {
+            name,
+            game_version,
+            mods,
+            raw,
+            locale_raw,
+            icon,
+        } = export_game_context(&worker, &executable, mods.as_deref())?;
+        register_context_files(
+            worker.state(),
+            name,
+            game_version,
+            mods,
+            &raw,
+            locale_raw.as_deref(),
+            &icon,
+        )
+        .map(|(info, _)| info)
     })
     .await
-    .map_err(|error| error.to_string())??;
-    let GameExport {
-        name,
-        game_version,
-        mods,
-        raw,
-        locale_raw,
-        icon,
-    } = export;
-    register_context_and_activate(
-        state,
-        name,
-        game_version,
-        mods,
-        &raw,
-        locale_raw.as_deref(),
-        icon,
-    )
-    .await
+    .map_err(|error| error.to_string())?
 }
 
 // ── Commands ──────────────────────────────────────────────────────
@@ -1648,7 +1627,12 @@ pub(crate) async fn activate_context(
         ensure_context_loaded_offlock(state, id).await?;
     }
     let list = with_runtime(state, |runtime| {
-        runtime.set_active_context(id.clone());
+        if let Some(id) = &id
+            && runtime.context_store_by_id(id).is_none()
+        {
+            return Err("上下文在激活前已移除".into());
+        }
+        runtime.set_active_context(id);
         Ok(context_list_with(runtime, state))
     })?;
     emit_contexts_changed(host, state, None);
@@ -1673,9 +1657,7 @@ pub(crate) async fn rename_registered_context(
                 .contexts
                 .lock()
                 .map_err(|_| "contexts 锁损坏".to_string())?;
-            registry
-                .rename(&id, name)
-                .ok_or_else(|| format!("上下文 {id} 不存在"))?;
+            registry.rename(&id, name)?;
         }
         emit_contexts_changed(&host, state, None);
         Ok(context_list(state))
@@ -1693,26 +1675,22 @@ pub(crate) async fn delete_registered_context(
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let state = host.state();
-        {
-            let runtime = state
-                .runtime
-                .lock()
-                .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-            if context_referenced(&runtime.state.document, &id) {
-                return Err("有项目正在引用该上下文，请先解除关联".to_string());
-            }
-        }
-        {
-            let mut registry = state
-                .contexts
-                .lock()
-                .map_err(|_| "contexts 锁损坏".to_string())?;
-            registry.remove(&id);
-        }
+        // Same lock order as dispatch. A project cannot bind in the gap
+        // between checking references and removing the in-memory store.
         let mut runtime = state
             .runtime
             .lock()
-            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+            .map_err(|_| "runtime 锁已损坏（poisoned）")?;
+        if context_referenced(&runtime.state.document, &id) {
+            return Err("有项目正在引用该上下文，请先解除关联".to_string());
+        }
+        {
+            let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+            registry.remove(&id)?;
+            if let Ok(mut locales) = state.locales.lock() {
+                locales.remove(&id);
+            }
+        }
         runtime.remove_context(&id);
         emit_contexts_changed(&host, state, Some(&runtime));
         Ok(context_list_with(&runtime, state))
@@ -2103,6 +2081,14 @@ pub(crate) async fn catalog_index_for(
         });
     }
     let store = context_store_arc(state, context_id).await?;
+    catalog_for_store(state, context_id, store).await
+}
+
+pub(crate) async fn catalog_for_store(
+    state: &AppState,
+    context_id: &str,
+    store: Arc<PrototypeStore>,
+) -> Result<CatalogIndex, String> {
     let locale = locale_map_of(state, context_id);
     // 索引构建遍历全部原型：放到阻塞线程池，且不持 runtime 锁。
     let context_id = context_id.to_string();
@@ -2171,57 +2157,12 @@ pub struct Suggestion {
     pub role: String,
 }
 
-/// [`mechanic_flow`] 命令与 MCP `get_planning_state {mechanic}` 的**共用实现**：
-/// 两条路径必须给出同一份数（GUI 机制卡上显示的、和 agent 读到的不能是两套算法）。
-pub(crate) async fn mechanic_flow_for(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    let snapshot = factory_snapshot(state, project, factory).await?;
-    tokio::task::spawn_blocking(move || mechanic_flow_from_snapshot(&snapshot, mechanic))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-/// 展开一个机制的流（纯计算，不碰 runtime 锁；求解路径与它共用同一套上下文/环境设置）。
-pub(crate) fn mechanic_flow_from_snapshot(
-    snapshot: &metatorio_runtime::SolveSnapshot,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    let accessibility = snapshot.resolve_accessibility();
-    let store = &snapshot.store;
-    let factory_doc = &snapshot.factory_doc;
-    let entry = factory_doc
-        .mechanics
-        .iter()
-        .find(|entry| entry.id == mechanic)
-        .ok_or("机制不存在")?;
-    let mut game = metatorio_runtime::solve::make_game_state_with_accessibility(
-        store,
-        &snapshot.project_doc,
-        &accessibility,
-    );
-    // 与求解路径一致：应用当前工厂的星球/地表环境（太阳能系数、昼夜周期）。
-    metatorio_runtime::solve::apply_environment_to_game_state(
-        store,
-        &mut game,
-        factory_doc.settings.planet.as_deref(),
-        factory_doc.settings.surface.as_deref(),
-    );
-    let context = metatorio_core::Context::new(store, &game);
-    let expansion =
-        metatorio_core::expand::expand(std::iter::once((mechanic, &entry.mechanic)), &context);
-    // 合并所有展开变量的流（同 config 的流体插值端求和）。
-    let mut flow: metatorio_core::prim_var::Flow = Default::default();
-    for variable in expansion.variables {
-        for (key, value) in variable.flow {
-            *flow.entry(key).or_insert(0.0) += value;
-        }
-    }
-    Ok(flow.into_iter().filter(|(_, v)| v.abs() > 1e-12).collect())
-}
+mod flow;
+pub(crate) use flow::mechanic_flow_for;
+pub use flow::{
+    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicFlowBatch, mechanic_columns,
+    mechanic_flow_batch, mechanic_flow_from_snapshot,
+};
 
 /// 生成候选机制（与 suggest 命令共用；AutoPlan 也用它）。
 ///
@@ -2352,7 +2293,7 @@ pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Sug
 
 /// 科技的最低等级：名字以 `-<number>` 结尾时取该数字（Factorio 规则），
 /// 否则为 0（非升级档科技）。
-pub(crate) fn technology_base_level(name: &str) -> u32 {
+pub fn technology_base_level(name: &str) -> u32 {
     name.rsplit_once('-')
         .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
         .unwrap_or(0)
@@ -2363,7 +2304,7 @@ pub(crate) fn technology_base_level(name: &str) -> u32 {
 /// - `Some(n)`：有效上限 n。
 ///
 /// max_level 未显式声明时默认等于该科技的最低等级（自身），即单次研究。
-pub(crate) fn technology_max_level_value(tech: &TechnologyComponent, name: &str) -> Option<u32> {
+pub fn technology_max_level_value(tech: &TechnologyComponent, name: &str) -> Option<u32> {
     match tech.max_level {
         Some(TechnologyMaxLevel::Infinite) => None,
         Some(TechnologyMaxLevel::U32(level)) => Some(level),
@@ -2382,26 +2323,24 @@ pub(crate) fn energy_source_kind(source: &metatorio_data::types::EnergySource) -
     }
 }
 
-/// Burner 能量源的燃料类别；非 burner 能量源返回空。供前端燃料选择筛选
-/// burner 能量源的燃料类别（配合 getDetail 返回）。
-pub(crate) fn burner_fuel_categories_of(
+/// Keep machine, drill, boiler and reactor fuel editors on the same rules.
+fn describe_energy_source(
+    detail: &mut PrototypeDetail,
     source: &metatorio_data::types::EnergySource,
-) -> Vec<String> {
+) {
+    use metatorio_data::types::EnergySource;
+    detail.machine_energy_source = Some(energy_source_kind(source).to_string());
     match source {
-        metatorio_data::types::EnergySource::Burner(burner) => burner.fuel_categories.clone(),
-        _ => Vec::new(),
-    }
-}
-
-/// 流体能量源是否"烧燃料"（burns_fluid）：为 true 时该机器的出力只取决于流体的
-/// 热值、与温度无关，前端据此**隐藏"燃料温度"输入框**（那个温度只在
-/// burns_fluid = false、即利用流体热时才有意义）。非流体能量源返回 None。
-pub(crate) fn fluid_burns_fluid_of(source: &metatorio_data::types::EnergySource) -> Option<bool> {
-    match source {
-        metatorio_data::types::EnergySource::Fluid(fluid) => {
-            Some(fluid.burns_fluid.unwrap_or(false))
+        EnergySource::Burner(burner) => {
+            detail
+                .burner_fuel_categories
+                .clone_from(&burner.fuel_categories);
         }
-        _ => None,
+        EnergySource::Fluid(fluid) => {
+            detail.burns_fluid = Some(fluid.burns_fluid());
+            detail.fuel_fluid_filter.clone_from(&fluid.fluid_box.filter);
+        }
+        _ => {}
     }
 }
 
@@ -2730,519 +2669,9 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
     .map_err(|error| error.to_string())?
 }
 
-// ── Persistence ───────────────────────────────────────────────────
-
-// ── Side effects ──────────────────────────────────────────────────
-
-/// 机器变化后按槽位上限钳制插件数量（超出直接截断，经 reducer 落盘）。
-pub(crate) fn clamp_modules(
-    state: &AppState,
-    runtime: &mut Runtime,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<(), String> {
-    clamp_modules_scoped(state, runtime, project, factory, mechanic, None)
-}
-pub(crate) fn clamp_modules_scoped(
-    state: &AppState,
-    runtime: &mut Runtime,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-    universe: Option<metatorio_runtime::UniverseId>,
-) -> Result<(), String> {
-    let context_id = runtime
-        .state
-        .project(project)
-        .map_err(|error| error.to_string())?
-        .context_id
-        .clone()
-        .or_else(|| runtime.active_context().map(str::to_string));
-    let Some(context_id) = context_id else {
-        return Ok(());
-    };
-    ensure_context_loaded(state, runtime, &context_id)?;
-    let store = runtime
-        .context_arc_by_id(&context_id)
-        .ok_or_else(|| "上下文未载入".to_string())?;
-
-    let mechanism = if let Some(universe) = universe {
-        let e = runtime
-            .state
-            .universe(project, universe)
-            .map_err(|e| e.to_string())?
-            .mechanics
-            .iter()
-            .find(|e| e.id == mechanic)
-            .ok_or("机制不存在")?;
-        let metatorio_core::LocatedMechanic::Local(local) = &e.mechanic else {
-            return Ok(());
-        };
-        local.mechanic.clone()
-    } else {
-        runtime
-            .state
-            .factory(project, factory)
-            .map_err(|e| e.to_string())?
-            .mechanics
-            .iter()
-            .find(|e| e.id == mechanic)
-            .ok_or("机制不存在")?
-            .mechanic
-            .clone()
-    };
-
-    // 只有配方/采矿机制带插件槽（`module_config`）；其余机制没有可钳制的插件。
-    // 这里一次判定同时给出「哪种机制」，避免第二个 match 依赖此处的提前 return
-    // 才能安全地把 `_` 当成 Mining。
-    let (module_count, max, is_recipe) = match &mechanism {
-        Mechanic::Recipe(recipe) => (
-            recipe.module_config.modules.len(),
-            effective_module_slots(&store, &recipe.machine.id, &recipe.machine.quality),
-            true,
-        ),
-        Mechanic::Mining(mining) => (
-            mining.module_config.modules.len(),
-            effective_module_slots(&store, &mining.machine.id, &mining.machine.quality),
-            false,
-        ),
-        _ => return Ok(()),
-    };
-    if module_count <= max {
-        return Ok(());
-    }
-    let action = if is_recipe {
-        MechanicAction::Recipe(RecipeMechanicAction::Module(ModuleAction::ClampModules {
-            max,
-        }))
-    } else {
-        MechanicAction::Mining(MiningMechanicAction::Module(ModuleAction::ClampModules {
-            max,
-        }))
-    };
-    runtime
-        .dispatch_scoped_mechanic(
-            universe,
-            AppMessage::Factory {
-                project,
-                factory,
-                action: FactoryAction::Mechanic { mechanic, action },
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
 pub(crate) fn emit<T: Serialize>(host: &Arc<dyn Host>, event: &str, payload: T) {
     let payload = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
     host.emit(event, payload);
-}
-
-/// 在实体组里挑选一台机器：优先项目规划偏好的机器偏好，其次按给定
-/// 排序分数（如 crafting_speed）取最优；都不满足返回 None。
-pub(crate) fn pick_entity<
-    F: Fn(&metatorio_data::store::PrototypeRecord) -> bool,
-    S: Fn(&metatorio_data::store::PrototypeRecord) -> f64,
->(
-    store: &PrototypeStore,
-    prefs: &[IdWithQuality],
-    matches: F,
-    score: S,
-) -> Option<String> {
-    let mut candidates: Vec<(&PrototypeRecord, f64)> = store
-        .group(PrototypeGroup::Entity)
-        .filter(|record| matches(record))
-        .map(|record| (record, score(record)))
-        .collect();
-    for pref in prefs {
-        if let Some((record, _)) = candidates.iter().find(|(record, _)| record.name == pref.id) {
-            return Some(record.name.clone());
-        }
-    }
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.name.cmp(&b.0.name))
-    });
-    Some(candidates[0].0.name.clone())
-}
-
-pub(crate) fn categories_overlap(required: &[String], available: &[String]) -> bool {
-    required.is_empty()
-        || available
-            .iter()
-            .any(|available| required.contains(available))
-}
-
-pub(crate) fn quality_level_of(qualities: &[String], name: &str) -> usize {
-    qualities
-        .iter()
-        .position(|candidate| candidate == name)
-        .unwrap_or(0)
-}
-
-/// 品质为空（新机制/首次自动推断尚未设过品质）时归一化为 "normal"，
-/// 避免 UI 显示空品质（空串既不是 normal 也显示不出角标）。
-pub(crate) fn quality_or_normal(quality: &str) -> &str {
-    if quality.is_empty() {
-        "normal"
-    } else {
-        quality
-    }
-}
-
-pub(crate) fn flow_quality_level(qualities: &[String], flow: &DualVar) -> usize {
-    let name = match flow {
-        DualVar::Item(id) | DualVar::Entity(id) => &id.quality,
-        _ => return 0,
-    };
-    quality_level_of(qualities, name)
-}
-
-/// 一条机制「显式引用」的最高品质等级。
-///
-/// 用于 [`ensure_quality_limit`]：文档里出现的品质都要反映到项目品质上限，
-/// 否则上限会低于文档实际使用值——自动规划按 `quality_limit + 1` 枚举品质
-/// （`auto_plan.rs`），偏低的上限会让它**枚举不出**用户已选的更高品质设备，
-/// 从而在重排机制时把显式选择静默降级。
-///
-/// 因此这里必须覆盖全部带品质的字段，而不只是"参与当前计算"的字段：
-/// - 各机制的主设备（配方/机器、矿机、燃料、种子、发电机、锅炉、反应堆、
-///   **太阳能板 + 蓄电器**）；
-/// - 插件清单（recipe/mining）；
-/// - **插件塔及其塔内插件**（插件塔品质影响覆盖效率与耗电，见
-///   `metatorio_core::mechanic`）。
-///
-/// 注意 `Mechanic` 是 `#[non_exhaustive]`，新增带品质的机制时这个 `_` 会静默
-/// 漏掉——上面枚举的就是它唯一会吞掉的分支（Solar 曾在此被漏掉）。
-pub(crate) fn mechanic_quality_level(qualities: &[String], mechanic: &Mechanic) -> usize {
-    let mut ids: Vec<&IdWithQuality> = match mechanic {
-        Mechanic::Recipe(mechanic) => vec![&mechanic.recipe, &mechanic.machine],
-        Mechanic::Mining(mechanic) => vec![&mechanic.machine],
-        Mechanic::Spoil(mechanic) => vec![&mechanic.item],
-        Mechanic::Plant(mechanic) => vec![&mechanic.seed],
-        Mechanic::ItemFuel(mechanic) => vec![&mechanic.item],
-        Mechanic::VirtualScience(mechanic) => vec![&mechanic.item],
-        Mechanic::ItemLaunch(mechanic) => vec![&mechanic.item],
-        Mechanic::Generator(mechanic) => vec![&mechanic.generator],
-        Mechanic::Boiler(mechanic) => vec![&mechanic.boiler],
-        Mechanic::Reactor(mechanic) | Mechanic::FusionReactor(mechanic) => vec![&mechanic.reactor],
-        Mechanic::FusionGenerator(mechanic) => vec![&mechanic.generator],
-        Mechanic::Solar(mechanic) => vec![&mechanic.solar_panel, &mechanic.accumulator],
-        _ => Vec::new(),
-    };
-    if let Some(config) = module_config_of(mechanic) {
-        ids.extend(config.modules.iter());
-        for beacon in &config.beacons {
-            ids.push(&beacon.beacon);
-            ids.extend(beacon.modules.iter().map(|(module, _)| module));
-        }
-    }
-    ids.iter()
-        .map(|id| quality_level_of(qualities, &id.quality))
-        .max()
-        .unwrap_or(0)
-}
-
-/// 带插件配置的机制（只有配方与采矿有）。
-pub(crate) fn module_config_of(mechanic: &Mechanic) -> Option<&metatorio_core::ModuleConfig> {
-    match mechanic {
-        Mechanic::Recipe(mechanic) => Some(&mechanic.module_config),
-        Mechanic::Mining(mechanic) => Some(&mechanic.module_config),
-        _ => None,
-    }
-}
-
-/// 项目品质上限自动提升：文档中出现高于当前上限的品质时（目标/外部输入/
-/// 机制），把 `ProjectSettings.quality_limit` 提升到该品质。这样"显式要求
-/// uncommon 目标"不会被默认的 normal 上限静默判死。
-pub(crate) fn ensure_quality_limit(
-    state: &AppState,
-    runtime: &mut Runtime,
-    project: ProjectId,
-) -> Result<(), String> {
-    let context_id = runtime
-        .state
-        .project(project)
-        .map_err(|error| error.to_string())?
-        .context_id
-        .clone()
-        .or_else(|| runtime.active_context().map(str::to_string));
-    let Some(context_id) = context_id else {
-        return Ok(());
-    };
-    ensure_context_loaded(state, runtime, &context_id)?;
-    let qualities = runtime
-        .context_store_by_id(&context_id)
-        .map(|store| store.quality_order().to_vec())
-        .unwrap_or_default();
-    if qualities.len() <= 1 {
-        return Ok(());
-    }
-
-    let (all_accessible, current_limit) = {
-        let project_doc = runtime
-            .state
-            .project(project)
-            .map_err(|error| error.to_string())?;
-        (
-            project_doc.settings.all_accessible,
-            project_doc.settings.quality_limit.clone(),
-        )
-    };
-    if all_accessible {
-        return Ok(());
-    }
-    let current_level = current_limit
-        .as_deref()
-        .map(|quality| quality_level_of(&qualities, quality))
-        .unwrap_or(0);
-
-    let mut max_level = current_level;
-    {
-        let project_doc = runtime
-            .state
-            .project(project)
-            .map_err(|error| error.to_string())?;
-        for factory in &project_doc.factories {
-            for target in &factory.targets {
-                max_level = max_level.max(flow_quality_level(&qualities, &target.flow));
-            }
-            for expression in &factory.target_expressions {
-                for term in &expression.terms {
-                    max_level = max_level.max(flow_quality_level(&qualities, &term.flow));
-                }
-            }
-            for input in &factory.external_inputs {
-                max_level = max_level.max(flow_quality_level(&qualities, &input.flow));
-            }
-            for entry in &factory.mechanics {
-                max_level = max_level.max(mechanic_quality_level(&qualities, &entry.mechanic));
-            }
-        }
-        for universe in &project_doc.universes {
-            for input in &universe.external_inputs {
-                max_level = max_level.max(flow_quality_level(&qualities, &input.flow.flow));
-            }
-            for target in &universe.targets {
-                max_level = max_level.max(flow_quality_level(&qualities, &target.flow.flow));
-            }
-            for expression in &universe.target_expressions {
-                for term in &expression.terms {
-                    max_level = max_level.max(flow_quality_level(&qualities, &term.flow.flow));
-                }
-            }
-            for entry in &universe.mechanics {
-                match &entry.mechanic {
-                    metatorio_core::LocatedMechanic::Local(local) => {
-                        max_level =
-                            max_level.max(mechanic_quality_level(&qualities, &local.mechanic));
-                    }
-                    metatorio_core::LocatedMechanic::RocketExport(transfer)
-                    | metatorio_core::LocatedMechanic::OrbitalDrop(transfer) => {
-                        max_level =
-                            max_level.max(quality_level_of(&qualities, &transfer.item.quality));
-                    }
-                }
-            }
-        }
-    }
-    if max_level > current_level {
-        let quality = qualities[max_level].clone();
-        runtime
-            .dispatch(AppMessage::Project {
-                project,
-                action: ProjectAction::SetQualityLimit {
-                    quality: Some(quality),
-                },
-            })
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-/// 配方/资源变化后的机器兼容性校验与回退：
-/// - 当前机器兼容（类别匹配）→ 不动；
-/// - 不兼容或未设置 → 挑选默认机器（项目规划偏好优先，其次最高 crafting_speed），
-///   通过 reducer 重新 SetMachine（保持原品质）。
-pub(crate) fn ensure_machine_compat(
-    state: &AppState,
-    runtime: &mut Runtime,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<(), String> {
-    ensure_machine_compat_scoped(state, runtime, project, factory, mechanic, None)
-}
-pub(crate) fn ensure_machine_compat_scoped(
-    state: &AppState,
-    runtime: &mut Runtime,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-    universe: Option<metatorio_runtime::UniverseId>,
-) -> Result<(), String> {
-    let context_id = runtime
-        .state
-        .project(project)
-        .map_err(|error| error.to_string())?
-        .context_id
-        .clone()
-        .or_else(|| runtime.active_context().map(str::to_string));
-    let Some(context_id) = context_id else {
-        return Ok(()); // 没有上下文时无从校验
-    };
-    ensure_context_loaded(state, runtime, &context_id)?;
-    let store = runtime
-        .context_arc_by_id(&context_id)
-        .ok_or_else(|| "上下文未载入".to_string())?;
-    let prefs = runtime
-        .state
-        .project(project)
-        .map_err(|error| error.to_string())?
-        .planning
-        .machine_preferences
-        .clone();
-
-    let mechanism = if let Some(universe) = universe {
-        let e = runtime
-            .state
-            .universe(project, universe)
-            .map_err(|e| e.to_string())?
-            .mechanics
-            .iter()
-            .find(|e| e.id == mechanic)
-            .ok_or("机制不存在")?;
-        let metatorio_core::LocatedMechanic::Local(local) = &e.mechanic else {
-            return Ok(());
-        };
-        local.mechanic.clone()
-    } else {
-        runtime
-            .state
-            .factory(project, factory)
-            .map_err(|e| e.to_string())?
-            .mechanics
-            .iter()
-            .find(|e| e.id == mechanic)
-            .ok_or("机制不存在")?
-            .mechanic
-            .clone()
-    };
-
-    match &mechanism {
-        Mechanic::Recipe(recipe) => {
-            let recipe_component = store
-                .get(PrototypeGroup::Recipe, &recipe.recipe.id)
-                .and_then(|record| record.component::<RecipeComponent>());
-            let recipe_categories = store
-                .get(PrototypeGroup::Recipe, &recipe.recipe.id)
-                .and_then(|record| record.component::<RecipeComponent>())
-                .map(effective_recipe_categories)
-                .unwrap_or_default();
-            let machine_ok = !recipe.machine.id.is_empty()
-                && store
-                    .get(PrototypeGroup::Entity, &recipe.machine.id)
-                    .and_then(|record| record.component::<CraftingMachineComponent>())
-                    .is_some_and(|machine| {
-                        categories_overlap(&recipe_categories, &machine.crafting_categories)
-                            && recipe_component
-                                .is_none_or(|recipe| machine.supports_recipe_fluid_input(recipe))
-                    });
-            if machine_ok {
-                return Ok(());
-            }
-            let pick = pick_entity(
-                &store,
-                &prefs,
-                |record| {
-                    record
-                        .component::<CraftingMachineComponent>()
-                        .is_some_and(|machine| {
-                            categories_overlap(&recipe_categories, &machine.crafting_categories)
-                                && recipe_component.is_none_or(|recipe| {
-                                    machine.supports_recipe_fluid_input(recipe)
-                                })
-                        })
-                },
-                |record| {
-                    record
-                        .component::<CraftingMachineComponent>()
-                        .map(|machine| machine.crafting_speed)
-                        .unwrap_or(0.0)
-                },
-            );
-            if let Some(machine) = pick {
-                let machine =
-                    IdWithQuality::new(machine, quality_or_normal(&recipe.machine.quality));
-                runtime
-                    .dispatch_scoped_mechanic(
-                        universe,
-                        AppMessage::Factory {
-                            project,
-                            factory,
-                            action: FactoryAction::Mechanic {
-                                mechanic,
-                                action: MechanicAction::Recipe(RecipeMechanicAction::SetMachine {
-                                    machine,
-                                }),
-                            },
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        Mechanic::Mining(mining) => {
-            let resource_category = store
-                .get(PrototypeGroup::Entity, &mining.resource)
-                .and_then(|record| record.component::<ResourceEntityComponent>())
-                .map(effective_resource_category)
-                .unwrap_or_default();
-            let machine_ok = !mining.machine.id.is_empty()
-                && store
-                    .get(PrototypeGroup::Entity, &mining.machine.id)
-                    .and_then(|record| record.component::<MiningDrillComponent>())
-                    .is_some_and(|drill| drill.resource_categories.contains(&resource_category));
-            if machine_ok {
-                return Ok(());
-            }
-            let pick = pick_entity(
-                &store,
-                &prefs,
-                |record| {
-                    record
-                        .component::<MiningDrillComponent>()
-                        .is_some_and(|drill| drill.resource_categories.contains(&resource_category))
-                },
-                |_| 0.0,
-            );
-            if let Some(machine) = pick {
-                let machine =
-                    IdWithQuality::new(machine, quality_or_normal(&mining.machine.quality));
-                runtime
-                    .dispatch_scoped_mechanic(
-                        universe,
-                        AppMessage::Factory {
-                            project,
-                            factory,
-                            action: FactoryAction::Mechanic {
-                                mechanic,
-                                action: MechanicAction::Mining(MiningMechanicAction::SetMachine {
-                                    machine,
-                                }),
-                            },
-                        },
-                    )
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        _ => {}
-    }
-    clamp_modules_scoped(state, runtime, project, factory, mechanic, universe)
 }
 
 /// 短暂持有 runtime 锁执行一段逻辑（**不得跨 `await`**）。
@@ -3290,10 +2719,15 @@ pub(crate) async fn factory_snapshot(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectFileOpen {
+    pub notices: Vec<metatorio_runtime::Diagnostic>,
     pub path: String,
     pub projects: Vec<ProjectId>,
     pub reused: bool,
 }
+
+mod cache;
+mod profiles;
+pub use profiles::{ProfileSummary, install_profile};
 
 mod analysis;
 pub use analysis::*;
@@ -3391,154 +2825,11 @@ pub async fn analyze_factory_clusters(
     .map_err(|e| format!("聚类分析线程异常: {e}"))?
 }
 
-/// GUI 与消息共用的工程文件打开入口：绝不覆盖无关未保存项目的保存路径，
-/// 重复打开同一文件时也不丢弃内存中的未保存编辑。
-pub async fn open_project_file(
-    host: &Arc<dyn Host>,
-    path: String,
-) -> Result<ProjectFileOpen, String> {
-    let requested = path.clone();
-    let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(&requested))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("无法打开工程「{path}」：{error}"))?;
-    let path = canonical.to_string_lossy().into_owned();
-    let state = host.state();
-    let _guard = state.project_loads.lock(path.clone()).await;
-    let known = state
-        .project_files
-        .lock()
-        .map_err(|error| error.to_string())?
-        .get(&path)
-        .cloned()
-        .unwrap_or_default();
-    let existing = with_runtime(state, |runtime| {
-        Ok(known
-            .into_iter()
-            .filter(|id| {
-                runtime
-                    .state
-                    .document
-                    .projects
-                    .iter()
-                    .any(|project| project.id == *id)
-            })
-            .collect::<Vec<_>>())
-    })?;
-    if !existing.is_empty() {
-        return Ok(ProjectFileOpen {
-            path,
-            projects: existing,
-            reused: true,
-        });
-    }
-    let value =
-        tokio::task::spawn_blocking(move || metatorio_runtime::parse_document_file(&canonical))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("读取工程「{path}」失败：{error}"))?;
-    if metatorio_runtime::migrate::is_old_project_format(&value) {
-        let active = with_runtime(state, |runtime| Ok(runtime.active_context().map(str::to_string)))?
-            .ok_or_else(|| format!("旧版工程「{path}」需要游戏数据才能迁移品质和配方。请先加载对应游戏数据，再重新打开。"))?;
-        ensure_context_loaded_offlock(state, &active).await?;
-    } else {
-        value
-            .get("projects")
-            .and_then(serde_json::Value::as_array)
-            .filter(|projects| !projects.is_empty())
-            .ok_or_else(|| format!("「{path}」不是有效工程：未包含任何项目。"))?;
-        if let Some(version) = value
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-        {
-            if version > metatorio_runtime::document::DOCUMENT_SCHEMA_VERSION as u64 {
-                return Err(format!(
-                    "工程「{path}」的格式版本 {version} 高于当前软件支持的版本，请更新软件。"
-                ));
-            }
-        }
-    }
-    let projects = with_runtime(state, |runtime| {
-        let before = runtime
-            .state
-            .document
-            .projects
-            .iter()
-            .map(|project| project.id)
-            .collect::<Vec<_>>();
-        runtime
-            .import_document_value(value)
-            .map_err(|error| format!("导入工程「{path}」失败：{error}"))?;
-        Ok(runtime
-            .state
-            .document
-            .projects
-            .iter()
-            .filter(|project| !before.contains(&project.id))
-            .map(|project| project.id)
-            .collect::<Vec<_>>())
-    })?;
-    // 保存粒度为单个项目：合集文件打开后应分别另存为，避免单项目保存静默覆盖整个源合集。
-    if projects.len() == 1 {
-        state
-            .project_paths
-            .lock()
-            .map_err(|error| error.to_string())?
-            .insert(projects[0], path.clone());
-    }
-    state
-        .project_files
-        .lock()
-        .map_err(|error| error.to_string())?
-        .insert(path.clone(), projects.clone());
-    emit(host, "document-changed", ());
-    Ok(ProjectFileOpen {
-        path,
-        projects,
-        reused: false,
-    })
-}
-
-/// 保存项目到文件：锁内取文档快照 → 锁外原子写盘 → 锁内清 dirty。
-///
-/// 序列化 + 文件 IO 都不持 runtime 锁（大工程 JSON 序列化可能有几十毫秒，
-/// 不该阻塞 MCP / GUI 的其它交互）。
-pub(crate) async fn persist_project(
-    state: &AppState,
-    project: ProjectId,
-    path: String,
-) -> Result<(), String> {
-    let document = with_runtime(state, |runtime| {
-        runtime
-            .document_for_save(project)
-            .map_err(|error| error.to_string())
-    })?;
-    let write_path = PathBuf::from(&path);
-    let saved_path = tokio::task::spawn_blocking(move || {
-        metatorio_runtime::write_document_file(&document, &write_path)
-            .map_err(|error| error.to_string())?;
-        dunce::canonicalize(&write_path)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    with_runtime(state, |runtime| {
-        runtime.mark_saved(project);
-        Ok(())
-    })?;
-    if let Ok(mut paths) = state.project_paths.lock() {
-        paths.insert(project, saved_path.clone());
-    }
-    if let Ok(mut files) = state.project_files.lock() {
-        files.retain(|_, projects| {
-            projects.retain(|id| *id != project);
-            !projects.is_empty()
-        });
-        files.insert(saved_path, vec![project]);
-    }
-    Ok(())
-}
+mod project_io;
+use project_io::SaveTo;
+#[cfg(test)]
+use project_io::persist_project;
+pub use project_io::{import_project_copy, open_project_file, project_path_text};
 
 /// 在锁外解析项目输入并计算可达性；仅当计算成功且版本与失效代次仍最新时回填缓存。
 fn with_snapshot_accessibility<R, E>(
@@ -3558,12 +2849,7 @@ fn cache_snapshot_accessibility(
     accessibility: metatorio_core::Accessibility,
 ) {
     if let Ok(runtime) = host.state().runtime.lock() {
-        runtime.cache_accessibility_if_current(
-            snapshot.project,
-            snapshot.revision,
-            snapshot.accessibility_epoch,
-            accessibility,
-        );
+        runtime.cache_accessibility_if_current(snapshot, accessibility);
     }
 }
 
@@ -3571,6 +2857,7 @@ fn cache_snapshot_accessibility(
 async fn read_project_accessibility<R: Send + 'static>(
     host: &Arc<dyn Host>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
     compute: impl FnOnce(&metatorio_runtime::ProjectSnapshot, &metatorio_core::Accessibility) -> R
     + Send
     + 'static,
@@ -3578,7 +2865,7 @@ async fn read_project_accessibility<R: Send + 'static>(
     ensure_context_for_project_offlock(host.state(), project).await?;
     let snapshot = with_runtime(host.state(), |runtime| {
         runtime
-            .project_snapshot(project)
+            .settings_snapshot(project, target)
             .map_err(|error| error.to_string())
     })?;
     let (snapshot, accessibility, result) = tokio::task::spawn_blocking(move || {
@@ -3602,21 +2889,28 @@ pub(crate) async fn solve_factory_offlock(
     project: ProjectId,
     factory: FactoryId,
 ) -> Result<metatorio_runtime::SolveResult, String> {
-    let snapshot_host = host.clone();
+    solve_factory_tracked(host, state, project, factory, &mut SolveOrigin::default()).await
+}
+
+async fn solve_factory_tracked(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    factory: FactoryId,
+    origin: &mut SolveOrigin,
+) -> Result<metatorio_runtime::SolveResult, String> {
     let compute_host = host.clone();
-    state
+    let (mut solution, revision) = state
         .solve_jobs
-        .run(
+        .run_numeric(
             (project, factory),
-            move || {
-                let state = snapshot_host.state();
-                let runtime = state
-                    .runtime
-                    .lock()
-                    .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-                runtime
-                    .solve_snapshot_inputs(project, factory)
-                    .map_err(|error| error.to_string())
+            || {
+                with_runtime(state, |runtime| {
+                    *origin = SolveOrigin::capture(runtime, project);
+                    runtime
+                        .solve_snapshot_inputs(project, factory)
+                        .map_err(|e| e.to_string())
+                })
             },
             move |snapshot| {
                 with_snapshot_accessibility(compute_host.as_ref(), snapshot, |accessibility| {
@@ -3625,7 +2919,9 @@ pub(crate) async fn solve_factory_offlock(
                 })
             },
         )
-        .await
+        .await?;
+    solution.revision = revision;
+    Ok(solution)
 }
 
 pub async fn auto_plan_universe_offlock(
@@ -3633,6 +2929,16 @@ pub async fn auto_plan_universe_offlock(
     state: &AppState,
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
+) -> Result<metatorio_runtime::universe::UniverseSolveResult, metatorio_runtime::Diagnostic> {
+    guarded_universe_plan(host, state, project, universe, None).await
+}
+
+async fn guarded_universe_plan(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    universe: metatorio_runtime::UniverseId,
+    expected: Option<&metatorio_runtime::EditGuard>,
 ) -> Result<metatorio_runtime::universe::UniverseSolveResult, metatorio_runtime::Diagnostic> {
     ensure_context_for_project_offlock(state, project).await?;
     let progress = crate::auto_plan_progress::PlanningProgress::start_universe(
@@ -3643,16 +2949,31 @@ pub async fn auto_plan_universe_offlock(
     let observe = progress.observer();
     let take = host.clone();
     let cache = host.clone();
-    let (snapshot, mechanics, report) = state
+    let (snapshot, (mechanics, report)) = state
         .universe_plan_jobs
-        .run(
+        .plan(
             (project, FactoryId(universe.0)),
             move || {
-                with_runtime(take.state(), |r| {
-                    r.universe_snapshot_inputs(project, universe)
-                        .map_err(|e| e.to_string())
-                })
-                .map_err(metatorio_runtime::Diagnostic::from)
+                let runtime = take
+                    .state()
+                    .runtime
+                    .lock()
+                    .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+                if let Some(guard) = expected {
+                    runtime.check_edit(
+                        guard,
+                        &AppMessage::Universe {
+                            project,
+                            universe,
+                            action: metatorio_runtime::UniverseAction::Solve(
+                                metatorio_runtime::SolveAction::AutoPlan,
+                            ),
+                        },
+                    )?;
+                }
+                runtime
+                    .universe_snapshot_inputs(project, universe)
+                    .map_err(metatorio_runtime::Diagnostic::from)
             },
             move |snapshot| {
                 with_snapshot_accessibility(cache.as_ref(), snapshot, |accessibility| {
@@ -3663,22 +2984,25 @@ pub async fn auto_plan_universe_offlock(
                             &observe,
                         )
                         .map_err(metatorio_runtime::Diagnostic::from)?;
-                    Ok((snapshot.clone(), mechanics, report))
+                    Ok((mechanics, report))
                 })
             },
         )
         .await?;
     let written = with_runtime(state, |runtime| {
-        if !runtime.universe_document_matches(&snapshot) {
-            return Err("该宇宙工厂或项目设置在规划期间被修改，已放弃回写，请重试".into());
-        }
         runtime
-            .state
-            .apply_universe_auto_plan(project, universe, mechanics)
+            .publish_universe_plan(&snapshot, mechanics)
             .map_err(|e| e.to_string())
     })?;
+    let publication = SolveOrigin {
+        revision: written.revision,
+        context_generation: Some(snapshot.context_generation),
+    };
+    drop(snapshot);
     for command in &written.commands {
-        if !matches!(command, RuntimeCommand::RecomputeUniverse { .. }) {
+        if !matches!(command, RuntimeCommand::RecomputeUniverse { project: p, universe: u }
+            if *p == project && *u == universe)
+        {
             let outcome = Box::pin(execute_command(host, state, command)).await;
             if !outcome.errors.is_empty() {
                 return Err(outcome
@@ -3690,8 +3014,16 @@ pub async fn auto_plan_universe_offlock(
         }
     }
     let mut result = solve_universe_offlock(host, state, project, universe).await?;
-    metatorio_runtime::solve::attach_universe_plan_report(&mut result, report);
-    emit(host, "universe-solve-result", result.clone());
+    if publication.covers_plan(
+        state,
+        project,
+        metatorio_runtime::analysis::AnalysisScope::Universe(universe),
+        result.revision,
+        result.report.context_generation,
+    ) {
+        metatorio_runtime::solve::attach_universe_plan_report(&mut result, report);
+    }
+    host.publish_solution(Solution::Universe(&result));
     let revision = with_runtime(state, |r| Ok(r.state.revision))?;
     emit(host, "document-changed", revision);
     Ok(result)
@@ -3707,18 +3039,13 @@ pub async fn universe_preview_offlock(
     tokio::task::spawn_blocking(move || {
         let runtime = host.state().runtime.lock().map_err(|e| e.to_string())?;
         let snapshot = runtime
-            .project_snapshot(project)
+            .universe_snapshot_inputs(project, universe)
             .map_err(|e| e.to_string())?;
-        let document = runtime
-            .state
-            .universe(project, universe)
-            .map_err(|e| e.to_string())?
-            .clone();
         drop(runtime);
         Ok(metatorio_runtime::universe::preview_universe(
             &snapshot.store,
             &snapshot.project_doc,
-            &document,
+            &snapshot.universe_doc,
             &snapshot.resolve_accessibility(),
         ))
     })
@@ -3733,15 +3060,25 @@ pub async fn solve_universe_offlock(
     project: ProjectId,
     universe: metatorio_runtime::UniverseId,
 ) -> Result<metatorio_runtime::universe::UniverseSolveResult, String> {
+    solve_universe_tracked(host, state, project, universe, &mut SolveOrigin::default()).await
+}
+
+async fn solve_universe_tracked(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    universe: metatorio_runtime::UniverseId,
+    origin: &mut SolveOrigin,
+) -> Result<metatorio_runtime::universe::UniverseSolveResult, String> {
     ensure_context_for_project_offlock(state, project).await?;
-    let take = host.clone();
     let cache = host.clone();
-    state
+    let (mut solution, revision) = state
         .universe_jobs
-        .run(
+        .run_numeric(
             (project, FactoryId(universe.0)),
-            move || {
-                with_runtime(take.state(), |r| {
+            || {
+                with_runtime(state, |r| {
+                    *origin = SolveOrigin::capture(r, project);
                     r.universe_snapshot_inputs(project, universe)
                         .map_err(|e| e.to_string())
                 })
@@ -3752,7 +3089,9 @@ pub async fn solve_universe_offlock(
                 })
             },
         )
-        .await
+        .await?;
+    solution.revision = revision;
+    Ok(solution)
 }
 
 /// 一条（或一组嵌套）命令的执行结果。
@@ -3797,6 +3136,30 @@ impl CommandOutcome {
     }
 }
 
+type CommandResults = (
+    Option<metatorio_runtime::SolveResult>,
+    Option<metatorio_runtime::universe::UniverseSolveResult>,
+    Vec<serde_json::Value>,
+    Vec<String>,
+    Vec<metatorio_runtime::Diagnostic>,
+);
+
+/// Run effects from the same reducer for desktop, native, and MCP. A normal
+/// edit invalidates its own guard. A pending explicit save or close has not
+/// changed anything yet, so validate it again inside the file queue.
+pub(crate) async fn run_dispatch_commands(
+    host: &Arc<dyn Host>,
+    outcome: &DispatchResult,
+    expected: Option<&metatorio_runtime::EditGuard>,
+) -> CommandResults {
+    let pending = expected.filter(|_| !outcome.changed);
+    run_commands(&outcome.commands, move |command| {
+        let command = command.clone();
+        async move { execute_guarded_command(host, host.state(), &command, pending).await }
+    })
+    .await
+}
+
 /// 逐条执行命令并汇总结果：第一个求解产出、命令的 JSON 序列化、全部错误。
 ///
 /// 抽出来是为了让「命令执行 → 工具回执」的汇总逻辑可单测（不需要 Tauri
@@ -3804,13 +3167,7 @@ impl CommandOutcome {
 pub(crate) async fn run_commands<F, Fut>(
     commands: &[RuntimeCommand],
     mut execute: F,
-) -> (
-    Option<metatorio_runtime::SolveResult>,
-    Option<metatorio_runtime::universe::UniverseSolveResult>,
-    Vec<serde_json::Value>,
-    Vec<String>,
-    Vec<metatorio_runtime::Diagnostic>,
-)
+) -> CommandResults
 where
     F: FnMut(&RuntimeCommand) -> Fut,
     Fut: std::future::Future<Output = CommandOutcome>,
@@ -3820,7 +3177,21 @@ where
     let mut serialized = Vec::new();
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    for command in commands {
+    for (index, command) in commands.iter().enumerate() {
+        if let Ok(value) = serde_json::to_value(command) {
+            serialized.push(value);
+        }
+        // CloseDecision::Save emits this pair. Let CloseProject do the write
+        // and conditional close in one operation, preserving both commands in
+        // the receipt. A failed save must never fall through to a discard.
+        if let RuntimeCommand::Persist {
+            project,
+            path: None,
+        } = command
+            && matches!(commands.get(index + 1), Some(RuntimeCommand::CloseProject { project: p }) if p == project)
+        {
+            continue;
+        }
         let outcome = execute(command).await;
         match outcome.effect {
             Some(metatorio_runtime::CommandEffect::Solve(result)) => {
@@ -3837,18 +3208,65 @@ where
         }
         errors.extend(outcome.errors);
         diagnostics.extend(outcome.diagnostics);
-        if let Ok(value) = serde_json::to_value(command) {
-            serialized.push(value);
-        }
     }
     (solve, universe_solve, serialized, errors, diagnostics)
+}
+
+/// Use the command's initial scope before a store is available. On every
+/// attempt capture the exact version under the same lock as the snapshot.
+/// Never re-label a late failure at emit time.
+#[derive(Clone, Copy, Default)]
+struct SolveOrigin {
+    revision: u64,
+    context_generation: Option<u64>,
+}
+
+impl SolveOrigin {
+    fn capture(runtime: &Runtime, project: ProjectId) -> Self {
+        Self {
+            revision: runtime.state.revision,
+            context_generation: runtime.context_generation(project),
+        }
+    }
+
+    /// The solve following a successful write can observe an intervening
+    /// edit or a different installation of the same project context. It
+    /// still owns its numerical result. Attach candidate diagnostics only
+    /// when the specific planning inputs of this publication survived.
+    fn covers_plan(
+        self,
+        state: &AppState,
+        project: ProjectId,
+        scope: metatorio_runtime::analysis::AnalysisScope,
+        revision: u64,
+        generation: Option<u64>,
+    ) -> bool {
+        if self.context_generation.is_none()
+            || self.context_generation != generation
+            || revision < self.revision
+        {
+            return false;
+        }
+        revision == self.revision
+            || with_runtime(state, |r| {
+                Ok(r.state
+                    .generations()
+                    .planning(project, scope)
+                    .is_some_and(|v| v <= self.revision))
+            })
+            .unwrap_or(false)
+    }
+
+    fn initial(state: &AppState, project: ProjectId) -> Self {
+        with_runtime(state, |r| Ok(Self::capture(r, project))).unwrap_or_default()
+    }
 }
 
 fn emit_factory_solve_error(
     host: &Arc<dyn Host>,
     project: ProjectId,
     factory: FactoryId,
-    revision: u64,
+    origin: SolveOrigin,
     error: impl Into<metatorio_runtime::Diagnostic>,
 ) {
     emit(
@@ -3857,10 +3275,88 @@ fn emit_factory_solve_error(
         crate::events::FactorySolveError {
             project,
             factory,
-            revision,
+            revision: origin.revision,
+            context_generation: origin.context_generation,
             diagnostic: error.into(),
         },
     );
+}
+
+/// Prepare destructive cleanup off-lock, using the same timeout, cancellation
+/// token and per-factory serialization as an ordinary solve. A stale plan is
+/// rejected under the runtime lock and is never retried on newer input.
+async fn cleanup_offlock(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    project: ProjectId,
+    scope: metatorio_runtime::analysis::AnalysisScope,
+    action: metatorio_runtime::message::CleanupAction,
+    expected: Option<&metatorio_runtime::EditGuard>,
+) -> CommandOutcome {
+    use metatorio_runtime::{CommandEffect, analysis::AnalysisScope};
+    let mut origin = SolveOrigin::initial(state, project);
+    let prepared: Result<_, String> = async {
+        ensure_context_for_project_offlock(state, project).await?;
+        let snapshot = with_runtime(state, |r| {
+            origin = SolveOrigin::capture(r, project);
+            if let Some(guard) = expected {
+                let message = match scope {
+                    AnalysisScope::Factory(factory) => AppMessage::Factory {
+                        project,
+                        factory,
+                        action: metatorio_runtime::FactoryAction::Cleanup(action),
+                    },
+                    AnalysisScope::Universe(universe) => AppMessage::Universe {
+                        project,
+                        universe,
+                        action: metatorio_runtime::UniverseAction::Cleanup(action),
+                    },
+                };
+                r.check_edit(guard, &message).map_err(|e| e.message)?;
+            }
+            r.analysis_snapshot(project, scope)
+                .map_err(|e| e.to_string())
+        })?;
+        let task = move || snapshot.prepare_cleanup(action).map_err(|e| e.to_string());
+        let plan = match scope {
+            AnalysisScope::Factory(id) => state.solve_jobs.run_once((project, id), task).await?,
+            AnalysisScope::Universe(id) => {
+                state
+                    .universe_jobs
+                    .run_once((project, FactoryId(id.0)), task)
+                    .await?
+            }
+        };
+        with_runtime(state, |r| plan.apply(r).map_err(|e| e.to_string()))
+    }
+    .await;
+    let (written, witnesses) = match prepared {
+        Ok(value) => value,
+        Err(e) => {
+            if let AnalysisScope::Factory(id) = scope {
+                emit_factory_solve_error(host, project, id, origin, e.clone());
+            }
+            return CommandOutcome::failed(e);
+        }
+    };
+    let mut outcome = CommandOutcome::default();
+    for command in &written.commands {
+        outcome.absorb(Box::pin(execute_command(host, state, command)).await);
+    }
+    if witnesses.is_some() {
+        match outcome.effect.as_mut() {
+            Some(CommandEffect::Solve(result)) if result.revision == written.revision => {
+                result.report.temperature_witnesses = witnesses;
+                host.publish_solution(Solution::Factory(result));
+            }
+            Some(CommandEffect::UniverseSolve(result)) if result.revision == written.revision => {
+                result.report.temperature_witnesses = witnesses;
+                host.publish_solution(Solution::Universe(result));
+            }
+            _ => {}
+        }
+    }
+    outcome
 }
 
 /// 在共享运行时上执行单条 [`RuntimeCommand`] 的副作用，并广播常规事件使 GUI 保持同步。
@@ -3875,12 +3371,21 @@ pub(crate) async fn execute_command(
     state: &AppState,
     command: &RuntimeCommand,
 ) -> CommandOutcome {
-    let command_revision = with_runtime(state, |runtime| Ok(runtime.state.revision)).unwrap_or(0);
+    execute_guarded_command(host, state, command, None).await
+}
+
+async fn execute_guarded_command(
+    host: &Arc<dyn Host>,
+    state: &AppState,
+    command: &RuntimeCommand,
+    expected: Option<&metatorio_runtime::EditGuard>,
+) -> CommandOutcome {
     match command {
         RuntimeCommand::RecomputeUniverse { project, universe } => {
-            match solve_universe_offlock(host, state, *project, *universe).await {
+            let mut origin = SolveOrigin::initial(state, *project);
+            match solve_universe_tracked(host, state, *project, *universe, &mut origin).await {
                 Ok(result) => {
-                    emit(host, "universe-solve-result", result.clone());
+                    host.publish_solution(Solution::Universe(&result));
                     CommandOutcome::done(Some(metatorio_runtime::CommandEffect::UniverseSolve(
                         result,
                     )))
@@ -3892,7 +3397,8 @@ pub(crate) async fn execute_command(
                         crate::events::UniverseSolveError {
                             project: *project,
                             universe: *universe,
-                            revision: command_revision,
+                            revision: origin.revision,
+                            context_generation: origin.context_generation,
                             message: error.clone(),
                         },
                     );
@@ -3901,7 +3407,11 @@ pub(crate) async fn execute_command(
             }
         }
         RuntimeCommand::AutoPlanUniverse { project, universe } => {
-            match Box::pin(auto_plan_universe_offlock(host, state, *project, *universe)).await {
+            match Box::pin(guarded_universe_plan(
+                host, state, *project, *universe, expected,
+            ))
+            .await
+            {
                 Ok(r) => {
                     CommandOutcome::done(Some(metatorio_runtime::CommandEffect::UniverseSolve(r)))
                 }
@@ -3913,184 +3423,61 @@ pub(crate) async fn execute_command(
             universe,
             action,
         } => {
-            if let Err(e) = ensure_context_for_project_offlock(state, *project).await {
-                return CommandOutcome::failed(e);
-            }
-            let snapshot = match with_runtime(state, |r| {
-                r.universe_snapshot_inputs(*project, *universe)
-                    .map_err(|e| e.to_string())
-            }) {
-                Ok(s) => s,
-                Err(e) => return CommandOutcome::failed(e),
-            };
-            let result = match solve_universe_offlock(host, state, *project, *universe).await {
-                Ok(r) => r,
-                Err(e) => return CommandOutcome::failed(e),
-            };
-            let metatorio_runtime::universe::UniverseSolveStatus::Solved { mechanics, .. } =
-                result.status
-            else {
-                return CommandOutcome::failed("当前求解未成功，拒绝清理机制");
-            };
-            let used = mechanics
-                .into_iter()
-                .map(|m| (m.mechanic, m.amount))
-                .collect();
-            let written = with_runtime(state, |r| {
-                if !r.universe_document_matches(&snapshot) {
-                    return Err("清理期间文档已变化，已放弃清理".into());
-                }
-                r.state
-                    .apply_universe_cleanup(*project, *universe, *action, &used)
-                    .map_err(|e| e.to_string())
-            });
-            match written {
-                Err(e) => CommandOutcome::failed(e),
-                Ok(w) => {
-                    let mut out = CommandOutcome::default();
-                    for c in &w.commands {
-                        out.absorb(Box::pin(execute_command(host, state, c)).await);
-                    }
-                    out
-                }
-            }
+            cleanup_offlock(
+                host,
+                state,
+                *project,
+                metatorio_runtime::analysis::AnalysisScope::Universe(*universe),
+                *action,
+                expected,
+            )
+            .await
         }
-        RuntimeCommand::RepairUniverseMechanic {
-            project,
-            universe,
-            mechanic,
-            compat,
-            clamp,
-        } => {
-            if let Err(e) = ensure_context_for_project_offlock(state, *project).await {
-                return CommandOutcome::failed(e);
-            }
-            match with_runtime(state, |r| {
-                if *compat {
-                    ensure_machine_compat_scoped(
-                        state,
-                        r,
-                        *project,
-                        FactoryId(universe.0),
-                        *mechanic,
-                        Some(*universe),
-                    )?;
-                }
-                if *clamp {
-                    clamp_modules_scoped(
-                        state,
-                        r,
-                        *project,
-                        FactoryId(universe.0),
-                        *mechanic,
-                        Some(*universe),
-                    )?;
-                }
-                Ok(())
-            }) {
-                Ok(()) => CommandOutcome::default(),
-                Err(e) => CommandOutcome::failed(e),
-            }
-        }
+        // Compatibility trace only. The reducer already finished these
+        // checks against the edited row, before publishing its revision.
+        RuntimeCommand::RepairUniverseMechanic { .. }
+        | RuntimeCommand::EnsureMachineCompat { .. }
+        | RuntimeCommand::EnsureQualityLimit { .. }
+        | RuntimeCommand::ClampModules { .. } => CommandOutcome::default(),
         RuntimeCommand::Recompute { project, factory } => {
             let (project, factory) = (*project, *factory);
+            let mut origin = SolveOrigin::initial(state, project);
             // 先确保项目的上下文 store 在内存里（读盘在锁外完成）。
             if let Err(error) = ensure_context_for_project_offlock(state, project).await {
-                emit_factory_solve_error(host, project, factory, command_revision, error.clone());
+                emit_factory_solve_error(host, project, factory, origin, error.clone());
                 return CommandOutcome::failed(error);
             }
             // 锁外求解。
-            match solve_factory_offlock(host, state, project, factory).await {
+            match solve_factory_tracked(host, state, project, factory, &mut origin).await {
                 Ok(result) => {
-                    emit(host, "solve-result", result.clone());
+                    host.publish_solution(Solution::Factory(&result));
                     CommandOutcome::done(Some(metatorio_runtime::CommandEffect::Solve(result)))
                 }
                 Err(error) => {
-                    emit_factory_solve_error(
-                        host,
-                        project,
-                        factory,
-                        command_revision,
-                        error.clone(),
-                    );
+                    emit_factory_solve_error(host, project, factory, origin, error.clone());
                     CommandOutcome::failed(error)
                 }
             }
         }
-        RuntimeCommand::EnsureMachineCompat {
-            project,
-            factory,
-            mechanic,
-        } => {
-            // 内部一致性修复（best-effort）：失败只记日志，不作为本次操作的
-            // 失败回执，否则每次普通编辑都可能被无关的修复失败污染。
-            let (project, factory, mechanic) = (*project, *factory, *mechanic);
-            if let Err(error) = with_runtime(state, |runtime| {
-                ensure_machine_compat(state, runtime, project, factory, mechanic)
-            }) {
-                eprintln!("机器兼容性兜底失败：{error}");
-            }
-            CommandOutcome::default()
-        }
-        RuntimeCommand::EnsureQualityLimit { project } => {
-            let project = *project;
-            if let Err(error) = with_runtime(state, |runtime| {
-                ensure_quality_limit(state, runtime, project)
-            }) {
-                eprintln!("quality limit auto-raise failed: {error}");
-            }
-            CommandOutcome::default()
-        }
-        RuntimeCommand::ClampModules {
-            project,
-            factory,
-            mechanic,
-        } => {
-            let (project, factory, mechanic) = (*project, *factory, *mechanic);
-            if let Err(error) = with_runtime(state, |runtime| {
-                clamp_modules(state, runtime, project, factory, mechanic)
-            }) {
-                eprintln!("module clamp failed: {error}");
-            }
-            CommandOutcome::default()
-        }
-        RuntimeCommand::Persist { project, path } => {
-            let project = *project;
-            let path = path
-                .clone()
-                .or_else(|| state.project_paths.lock().ok()?.get(&project).cloned());
-            let Some(path) = path else {
-                // 无路径且未记住路径的持久化工单为空操作：这是**自动
-                // 落盘**的路径（元数据变更），未保存过的新项目不该报错。
-                return CommandOutcome::default();
+        RuntimeCommand::Persist { project, .. }
+        | RuntimeCommand::SaveProject { project }
+        | RuntimeCommand::CloseProject { project } => {
+            let destination = match command {
+                RuntimeCommand::Persist {
+                    path: Some(path), ..
+                } => SaveTo::As(path.clone()),
+                RuntimeCommand::Persist { path: None, .. } => SaveTo::Automatic,
+                RuntimeCommand::SaveProject { .. } => SaveTo::Current,
+                _ => SaveTo::BeforeClose,
             };
-            // 锁外序列化 + 写盘。
-            match persist_project(state, project, path).await {
-                Ok(()) => CommandOutcome::default(),
-                Err(error) => {
-                    eprintln!("persist failed: {error}");
-                    CommandOutcome::failed(format!("保存项目 {} 失败: {error}", project.0))
+            match project_io::persist_checked(host, *project, destination, expected).await {
+                Ok(commands) => {
+                    let mut outcome = CommandOutcome::default();
+                    for command in &commands {
+                        outcome.absorb(Box::pin(execute_command(host, state, command)).await);
+                    }
+                    outcome
                 }
-            }
-        }
-        RuntimeCommand::SaveProject { project } => {
-            // 显式保存（ApplicationAction::SaveProject）：没有记忆路径时必须报错，
-            // 否则 agent 会把静默 no-op 当成保存成功。
-            let project = *project;
-            let path = state
-                .project_paths
-                .lock()
-                .ok()
-                .and_then(|paths| paths.get(&project).cloned());
-            let Some(path) = path else {
-                let error = format!(
-                    "项目 {} 尚无保存路径：请先用 save-project-as 指定路径",
-                    project.0
-                );
-                return CommandOutcome::failed(error);
-            };
-            match persist_project(state, project, path).await {
-                Ok(()) => CommandOutcome::default(),
                 Err(error) => {
                     CommandOutcome::failed(format!("保存项目 {} 失败: {error}", project.0))
                 }
@@ -4100,9 +3487,7 @@ pub(crate) async fn execute_command(
             executable_path,
             mod_path,
         } => {
-            match load_game_context_and_activate(host, state, executable_path, mod_path.as_deref())
-                .await
-            {
+            match load_game_context_and_activate(host, executable_path, mod_path.as_deref()).await {
                 Ok(_) => {
                     emit_contexts_changed(host, state, None);
                     CommandOutcome::default()
@@ -4115,25 +3500,12 @@ pub(crate) async fn execute_command(
         }
         RuntimeCommand::LoadCachedContext => {
             // 恢复最近创建的上下文。
-            let newest = state.contexts.lock().ok().and_then(|registry| {
-                registry
-                    .meta
-                    .values()
-                    .max_by_key(|meta| meta.created_at)
-                    .map(|meta| meta.id.clone())
-            });
+            let newest = state.contexts.lock().ok().and_then(|r| r.newest_default());
             match newest {
                 Some(id) => {
                     // 读盘解析在锁外完成。
-                    match ensure_context_loaded_offlock(state, &id).await {
-                        Ok(()) => {
-                            let _ = with_runtime(state, |runtime| {
-                                runtime.set_active_context(Some(id.clone()));
-                                Ok(())
-                            });
-                            emit_contexts_changed(host, state, None);
-                            CommandOutcome::default()
-                        }
+                    match activate_context(host, Some(id)).await {
+                        Ok(_) => CommandOutcome::default(),
                         Err(error) => {
                             emit(host, "context-error", error.clone());
                             CommandOutcome::failed(error)
@@ -4179,81 +3551,51 @@ pub(crate) async fn execute_command(
             factory,
             action,
         } => {
-            let (project, factory, action) = (*project, *factory, *action);
-            if let Err(error) = ensure_context_for_project_offlock(state, project).await {
-                emit_factory_solve_error(host, project, factory, command_revision, error.clone());
-                return CommandOutcome::failed(error);
-            }
-            // 1) 锁外求解（清理规则基于求解结果）。
-            let solved = match solve_factory_offlock(host, state, project, factory).await {
-                Ok(result) => result,
-                Err(error) => {
-                    emit_factory_solve_error(
-                        host,
-                        project,
-                        factory,
-                        command_revision,
-                        error.clone(),
-                    );
-                    return CommandOutcome::failed(error);
-                }
-            };
-            // 2) 锁内按用量回写（走 reducer 收尾：revision/dirty/Persist/Recompute）。
-            //    求解没成功时拒绝清理：没有"用没用"的信息，空表会把机制删光。
-            let Some(used) = metatorio_runtime::solve::mechanic_usage(&solved) else {
-                let error = "当前求解未成功（NotSolved），拒绝清理机制".to_string();
-                emit_factory_solve_error(host, project, factory, command_revision, error.clone());
-                return CommandOutcome::failed(error);
-            };
-            let commands = match with_runtime(state, |runtime| {
-                runtime
-                    .state
-                    .apply_cleanup(project, factory, action, &used)
-                    .map(|outcome| outcome.commands)
-                    .map_err(|error| error.to_string())
-            }) {
-                Ok(commands) => commands,
-                Err(error) => {
-                    emit_factory_solve_error(
-                        host,
-                        project,
-                        factory,
-                        command_revision,
-                        error.clone(),
-                    );
-                    return CommandOutcome::failed(error);
-                }
-            };
-            // 3) 执行回写产生的命令（落盘 + 重解）。
-            let mut outcome = CommandOutcome::default();
-            for command in &commands {
-                outcome.absorb(Box::pin(execute_command(host, state, command)).await);
-            }
-            outcome
+            cleanup_offlock(
+                host,
+                state,
+                *project,
+                metatorio_runtime::analysis::AnalysisScope::Factory(*factory),
+                *action,
+                expected,
+            )
+            .await
         }
         RuntimeCommand::AutoPlan { project, factory } => {
             // 自动规划：枚举候选 → LP → 回写被选中的机制 → 重解。
             let (project, factory) = (*project, *factory);
+            let mut origin = SolveOrigin::initial(state, project);
             let progress =
                 crate::auto_plan_progress::PlanningProgress::start(host.clone(), project, factory);
             let observe_progress = progress.observer();
             if let Err(error) = ensure_context_for_project_offlock(state, project).await {
-                emit_factory_solve_error(host, project, factory, command_revision, error.clone());
+                emit_factory_solve_error(host, project, factory, origin, error.clone());
                 return CommandOutcome::failed(error);
             }
             // 1) 锁外枚举 + 求解（真实 dump 上可能数十秒，绝不持锁）。
-            let snapshot_host = host.clone();
             let compute_host = host.clone();
             let planned = state
                 .autoplan_jobs
-                .run(
+                .plan(
                     (project, factory),
-                    move || {
-                        let state = snapshot_host.state();
+                    || {
                         let runtime = state
                             .runtime
                             .lock()
                             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+                        origin = SolveOrigin::capture(&runtime, project);
+                        if let Some(guard) = expected {
+                            runtime.check_edit(
+                                guard,
+                                &AppMessage::Factory {
+                                    project,
+                                    factory,
+                                    action: metatorio_runtime::FactoryAction::Solve(
+                                        metatorio_runtime::SolveAction::AutoPlan,
+                                    ),
+                                },
+                            )?;
+                        }
                         runtime
                             .solve_snapshot_inputs(project, factory)
                             .map_err(metatorio_runtime::Diagnostic::from)
@@ -4270,22 +3612,16 @@ pub(crate) async fn execute_command(
                                         &observe_progress,
                                     )
                                     .map_err(metatorio_runtime::Diagnostic::from)?;
-                                Ok((snapshot.clone(), mechanics, auto_report))
+                                Ok((mechanics, auto_report))
                             },
                         )
                     },
                 )
                 .await;
-            let (snapshot, mechanics, auto_report) = match planned {
+            let (snapshot, (mechanics, auto_report)) = match planned {
                 Ok(planned) => planned,
                 Err(error) => {
-                    emit_factory_solve_error(
-                        host,
-                        project,
-                        factory,
-                        command_revision,
-                        error.clone(),
-                    );
+                    emit_factory_solve_error(host, project, factory, origin, error.clone());
                     return CommandOutcome::failed(error);
                 }
             };
@@ -4298,89 +3634,76 @@ pub(crate) async fn execute_command(
             //    机制与标记都没变时它返回 `changed = false`，此时直接重解回传
             //    （大概率命中缓存），省掉 revision bump / 落盘。
             let written = with_runtime(state, |runtime| {
-                if !runtime.document_matches(&snapshot) {
-                    return Err(
-                        "该工厂或项目设置在自动规划期间被修改，已放弃本次回写，请重试".to_string(),
-                    );
-                }
                 runtime
-                    .state
-                    .apply_auto_plan(project, factory, mechanics)
+                    .publish_plan(&snapshot, mechanics)
                     .map_err(|error| error.to_string())
             });
             let written = match written {
                 Ok(written) => written,
                 Err(error) => {
-                    emit_factory_solve_error(
-                        host,
-                        project,
-                        factory,
-                        command_revision,
-                        error.clone(),
-                    );
+                    emit_factory_solve_error(host, project, factory, origin, error.clone());
                     return CommandOutcome::failed(error);
                 }
             };
-            if !written.changed {
-                return match solve_factory_offlock(host, state, project, factory).await {
-                    Ok(mut result) => {
-                        attach_auto_plan_report(&mut result, auto_report);
-                        emit(host, "solve-result", result.clone());
-                        CommandOutcome::done(Some(metatorio_runtime::CommandEffect::Solve(result)))
-                    }
-                    Err(error) => {
-                        emit_factory_solve_error(
-                            host,
-                            project,
-                            factory,
-                            command_revision,
-                            error.clone(),
-                        );
-                        CommandOutcome::failed(error)
-                    }
-                };
-            }
-            // 3) 执行回写产生的命令（落盘 + 重解），并让 GUI 重新拉取文档。
+            // A shared quality change may also recompute other factories.
+            // Publish those effects to their owners. Only the target solve
+            // can be the reply to this plan, regardless of command order.
+            let publication = SolveOrigin {
+                revision: written.revision,
+                context_generation: Some(snapshot.context_generation),
+            };
+            drop(snapshot);
             let mut outcome = CommandOutcome::default();
             for command in &written.commands {
+                if matches!(command, RuntimeCommand::Recompute { project: p, factory: f }
+                    if *p == project && *f == factory)
+                {
+                    continue;
+                }
                 outcome.absorb(Box::pin(execute_command(host, state, command)).await);
             }
-            // 回写产生的重解结果里补上本次自动规划的候选过滤决策。
-            if let Some(metatorio_runtime::CommandEffect::Solve(result)) = outcome.effect.as_mut() {
-                attach_auto_plan_report(result, auto_report);
+            outcome.effect = None;
+            let solved = async {
+                ensure_context_for_project_offlock(state, project).await?;
+                solve_factory_tracked(host, state, project, factory, &mut origin).await
+            }
+            .await;
+            match solved {
+                Ok(mut result) => {
+                    if publication.covers_plan(
+                        state,
+                        project,
+                        metatorio_runtime::analysis::AnalysisScope::Factory(factory),
+                        result.revision,
+                        result.report.context_generation,
+                    ) {
+                        attach_auto_plan_report(&mut result, auto_report);
+                    } else {
+                        // Report a committed operation with superseded inputs.
+                        // Treating it as an uncommitted failure would allow a
+                        // direct MCP dispatch to replay the write on retry.
+                        outcome.diagnostics.push(metatorio_runtime::Diagnostic::new(
+                            STALE_PLAN,
+                            "规划方案已应用，但重解时规划条件或游戏数据已变化。最新求解不代表本次规划，请核对工程后重新规划。",
+                        ));
+                    }
+                    host.publish_solution(Solution::Factory(&result));
+                    outcome.effect = Some(metatorio_runtime::CommandEffect::Solve(result));
+                }
+                Err(error) => {
+                    emit_factory_solve_error(host, project, factory, origin, error.clone());
+                    outcome.absorb(CommandOutcome::failed(error));
+                }
             }
             outcome
         }
         RuntimeCommand::LoadProject { path } => match open_project_file(host, path.clone()).await {
-            Ok(_) => CommandOutcome::default(),
+            Ok(opened) => CommandOutcome {
+                diagnostics: opened.notices,
+                ..CommandOutcome::default()
+            },
             Err(error) => CommandOutcome::failed(error),
         },
-        RuntimeCommand::CloseProject { project } => {
-            let project = *project;
-            let outcome = with_runtime(state, |runtime| {
-                runtime
-                    .state
-                    .close_project(project)
-                    .map(|outcome| outcome.commands)
-                    .map_err(|error| error.to_string())
-            });
-            if let Ok(mut paths) = state.project_paths.lock() {
-                paths.remove(&project);
-            }
-            match outcome {
-                Ok(commands) => {
-                    let mut outcome = CommandOutcome::default();
-                    for command in &commands {
-                        outcome.absorb(Box::pin(execute_command(host, state, command)).await);
-                    }
-                    outcome
-                }
-                Err(error) => {
-                    eprintln!("close project failed: {error}");
-                    CommandOutcome::failed(format!("关闭项目 {} 失败: {error}", project.0))
-                }
-            }
-        }
         // 以下命令目前只有消息侧定义、没有实现（GUI 分别走 `suggest` /
         // `implicit_sources` 等独立 Tauri 命令，更新走 tauri-plugin-updater 的
         // JS 插件）。保留显式分支而不是 `_ =>`，这样新增 RuntimeCommand 变体会在
@@ -4427,17 +3750,18 @@ pub(crate) async fn ensure_context_for_project_offlock(
 
 pub async fn load_bundled_dump(host: &Arc<dyn Host>) -> Result<ContextInfo, String> {
     let state = host.state();
-    let info = register_context_and_activate(
-        state,
-        "内置示例".to_string(),
-        // 内嵌 dump：不知道它出自哪个游戏版本、开了哪些 mod —— 留空，不猜。
-        None,
-        Vec::new(),
-        DEMO_DUMP.as_bytes(),
-        None,
-        IconSource::None,
-    )
-    .await?;
+    let worker = host.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        profiles::import(
+            worker.state(),
+            "内置示例".into(),
+            DEMO_DUMP.as_bytes(),
+            None,
+            &IconSource::None,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     emit_contexts_changed(host, state, None);
     Ok(info)
 }
@@ -4448,15 +3772,15 @@ pub async fn load_game_context(
     mod_dir: Option<String>,
 ) -> Result<ContextInfo, String> {
     let state = host.state();
-    let info =
-        load_game_context_and_activate(host, state, &executable_path, mod_dir.as_deref()).await?;
+    let info = load_game_context_and_activate(host, &executable_path, mod_dir.as_deref()).await?;
     emit_contexts_changed(host, state, None);
     Ok(info)
 }
 
 pub async fn load_dump(host: &Arc<dyn Host>, path: String) -> Result<ContextInfo, String> {
     // 读盘 + 目录探测放在阻塞线程池（dump 可能几十 MB）。
-    let (name, raw, locale_raw, icon) = tokio::task::spawn_blocking(move || {
+    let worker = host.clone();
+    let info = tokio::task::spawn_blocking(move || {
         let raw = std::fs::read(&path).map_err(|error| error.to_string())?;
         let name = Path::new(&path)
             .file_stem()
@@ -4490,23 +3814,11 @@ pub async fn load_dump(host: &Arc<dyn Host>, path: String) -> Result<ContextInfo
             }
             None => IconSource::None,
         };
-        Ok::<_, String>((name, raw, locale_raw, icon))
+        profiles::import(worker.state(), name, &raw, locale_raw.as_deref(), &icon)
     })
     .await
     .map_err(|error| error.to_string())??;
-    let state = host.state();
-    // 用户自备 dump：不知道游戏版本与 mod 名单（dump 里没有这些信息）——留空，不猜。
-    let info = register_context_and_activate(
-        state,
-        name,
-        None,
-        Vec::new(),
-        &raw,
-        locale_raw.as_deref(),
-        icon,
-    )
-    .await?;
-    emit_contexts_changed(host, state, None);
+    emit_contexts_changed(host, host.state(), None);
     Ok(info)
 }
 
@@ -4515,14 +3827,15 @@ pub fn list_contexts(state: &AppState) -> ContextList {
 }
 
 pub fn icon(state: &AppState, ty: String, name: String, context_id: String) -> Option<Vec<u8>> {
-    if context_id.is_empty() {
+    if !metatorio_icons::valid_icon_key(&ty) || !metatorio_icons::valid_icon_key(&name) {
         return None;
     }
     let cache_root = {
         let registry = state.contexts.lock().ok()?;
+        registry.meta.get(&context_id)?;
         registry.icon_root(&context_id)
     };
-    if !cache_root.is_dir() {
+    if !cache::regular(&cache_root, true) {
         return None;
     }
     let candidates: Vec<String> = if ty == "quality" {
@@ -4546,7 +3859,8 @@ pub fn icon(state: &AppState, ty: String, name: String, context_id: String) -> O
     };
     for candidate in candidates {
         let path = cache_root.join(candidate);
-        if path.is_file()
+        if path.parent().is_some_and(|p| cache::regular(p, true))
+            && cache::regular(&path, false)
             && let Ok(bytes) = std::fs::read(path)
         {
             return Some(bytes);
@@ -4661,56 +3975,13 @@ pub async fn allowed_modules(
     let state = host.state();
     let store = context_store_arc(state, &context_id).await?;
     tokio::task::spawn_blocking(move || {
-        let Some(record) = store.get(PrototypeGroup::Entity, &machine) else {
-            return Vec::new();
+        use metatorio_runtime::prototype::{ModuleTarget, allowed_modules};
+        let target = match machine_kind.as_str() {
+            "mining-machine" => ModuleTarget::Drill,
+            "beacon" => ModuleTarget::Beacon,
+            _ => ModuleTarget::Crafting,
         };
-        // 收集机器/采矿机/插件塔的插件类别与效果限制。
-        let (categories, effects) = match machine_kind.as_str() {
-            "mining-machine" => record
-                .component::<MiningDrillComponent>()
-                .map(|drill| {
-                    (
-                        drill.allowed_module_categories.clone(),
-                        drill.allowed_effects,
-                    )
-                })
-                .unwrap_or((None, None)),
-            "beacon" => record
-                .component::<BeaconComponent>()
-                .map(|beacon| {
-                    (
-                        beacon.allowed_module_categories.clone(),
-                        beacon.allowed_effects,
-                    )
-                })
-                .unwrap_or((None, None)),
-            _ => record
-                .component::<CraftingMachineComponent>()
-                .map(|machine| {
-                    (
-                        machine.allowed_module_categories.clone(),
-                        machine.allowed_effects,
-                    )
-                })
-                .unwrap_or((None, None)),
-        };
-        let recipe_component = recipe.as_deref().and_then(|name| {
-            store
-                .get(PrototypeGroup::Recipe, name)
-                .and_then(|record| record.component::<RecipeComponent>())
-        });
-        let mut out = Vec::new();
-        for item_record in store.group(PrototypeGroup::Item) {
-            let Some(module) = item_record.component::<ModuleComponent>() else {
-                continue;
-            };
-            if auto_plan::module_allowed(module, &categories, &effects, recipe_component) {
-                out.push(item_record.name.clone());
-            }
-        }
-        // 稳定排序（catalog 顺序由 order 决定，这里按名称保证可预测）。
-        out.sort();
-        out
+        allowed_modules(&store, target, &machine, recipe.as_deref())
     })
     .await
     .map_err(|error| error.to_string())
@@ -4804,7 +4075,9 @@ pub fn prototype_detail(
             }
         }
     }
+    let mut quality_affects_slots = false;
     if let Some(machine) = record.component::<CraftingMachineComponent>() {
+        quality_affects_slots = machine.quality_affects_module_slots;
         detail.crafting_speed = Some(machine.crafting_speed);
         detail.module_slots = machine.module_slots;
         detail.allowed_module_categories = machine
@@ -4813,8 +4086,7 @@ pub fn prototype_detail(
             .unwrap_or_default();
         detail.energy_usage_j = Some(machine.energy_usage.amount);
         detail.categories = machine.crafting_categories.clone();
-        detail.machine_energy_source = Some(energy_source_kind(&machine.energy_source).to_string());
-        detail.burner_fuel_categories = burner_fuel_categories_of(&machine.energy_source);
+        describe_energy_source(&mut detail, &machine.energy_source);
         let receiver = machine.effect_receiver.as_ref();
         detail.uses_beacon_effects =
             Some(receiver.is_none_or(|receiver| receiver.uses_beacon_effects));
@@ -4822,12 +4094,12 @@ pub fn prototype_detail(
             Some(receiver.is_none_or(|receiver| receiver.uses_module_effects));
     }
     if let Some(drill) = record.component::<MiningDrillComponent>() {
+        quality_affects_slots = drill.quality_affects_module_slots;
         detail.categories = drill.resource_categories.clone();
         detail.module_slots = drill.module_slots;
         detail.allowed_module_categories =
             drill.allowed_module_categories.clone().unwrap_or_default();
-        detail.machine_energy_source = Some(energy_source_kind(&drill.energy_source).to_string());
-        detail.burner_fuel_categories = burner_fuel_categories_of(&drill.energy_source);
+        describe_energy_source(&mut detail, &drill.energy_source);
         let receiver = drill.effect_receiver.as_ref();
         detail.uses_beacon_effects =
             Some(receiver.is_none_or(|receiver| receiver.uses_beacon_effects));
@@ -4835,9 +4107,33 @@ pub fn prototype_detail(
             Some(receiver.is_none_or(|receiver| receiver.uses_module_effects));
     }
     if let Some(beacon) = record.component::<BeaconComponent>() {
+        quality_affects_slots = beacon.quality_affects_module_slots;
         detail.beacon_module_slots = Some(beacon.module_slots);
         detail.allowed_module_categories =
             beacon.allowed_module_categories.clone().unwrap_or_default();
+    }
+    if quality_affects_slots {
+        let base = usize::from(
+            detail
+                .beacon_module_slots
+                .or(detail.module_slots)
+                .unwrap_or(0),
+        );
+        for quality in store.quality_order() {
+            let slots = if detail.beacon_module_slots.is_some() {
+                metatorio_runtime::beacon_strategy::effective_beacon_module_slots(
+                    store,
+                    &IdWithQuality::new(&name, quality),
+                )
+            } else {
+                effective_module_slots(store, &name, quality)
+            };
+            if slots != base {
+                detail
+                    .module_slots_by_quality
+                    .insert(quality.clone(), slots);
+            }
+        }
     }
     if let Some(r#gen) = record.component::<GeneratorComponent>() {
         detail.effectivity = Some(r#gen.effectivity);
@@ -4859,19 +4155,17 @@ pub fn prototype_detail(
         if let metatorio_data::types::EnergySource::Heat(source) = &boiler.energy_source {
             detail.heat_working_temperature = Some(source.min_working_temperature);
         }
-        detail.boiler_mode = boiler.mode.map(|mode| {
-            match mode {
-                metatorio_data::types::BoilerMode::HeatFluidInside => "heat-fluid-inside",
+        detail.boiler_mode = Some(
+            match boiler.mode() {
                 metatorio_data::types::BoilerMode::OutputToSeparatePipe => {
                     "output-to-separate-pipe"
                 }
+                metatorio_data::types::BoilerMode::HeatFluidInside => "heat-fluid-inside",
             }
-            .to_string()
-        });
+            .to_string(),
+        );
         detail.fluid_filter = boiler.fluid_box.filter.clone();
-        detail.machine_energy_source = Some(energy_source_kind(&boiler.energy_source).to_string());
-        detail.burner_fuel_categories = burner_fuel_categories_of(&boiler.energy_source);
-        detail.burns_fluid = fluid_burns_fluid_of(&boiler.energy_source);
+        describe_energy_source(&mut detail, &boiler.energy_source);
     }
     if let Some(reactor) = record.component::<ReactorComponent>() {
         detail.heat_output_j = reactor
@@ -4879,8 +4173,7 @@ pub fn prototype_detail(
             .then_some(reactor.consumption.amount);
         detail.neighbour_bonus = Some(reactor.neighbour_bonus);
         detail.heating_radius = Some(reactor.heating_radius);
-        detail.machine_energy_source = Some(energy_source_kind(&reactor.energy_source).to_string());
-        detail.burner_fuel_categories = burner_fuel_categories_of(&reactor.energy_source);
+        describe_energy_source(&mut detail, &reactor.energy_source);
     }
     if let Some(reactor) = record.component::<FusionReactorComponent>() {
         detail.fluid_filter = reactor.input_fluid_box.filter.clone();
@@ -4979,21 +4272,126 @@ pub fn prototype_detail(
     Ok(Some(detail))
 }
 
+/// Inspect enabled machine configurations without solving or editing.
+pub async fn machine_review(
+    state: &AppState,
+    project: ProjectId,
+    target: metatorio_runtime::analysis::AnalysisScope,
+) -> Result<metatorio_runtime::MachineReview, String> {
+    ensure_context_for_project_offlock(state, project).await?;
+    let snapshot = with_runtime(state, |r| {
+        r.machine_review_snapshot(project, target)
+            .map_err(|e| e.to_string())
+    })?;
+    tokio::task::spawn_blocking(move || snapshot.inspect())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Load a pinned game outside the document lock *before* validating an
+/// edit. A genuinely offline project must remain editable. A guard obtained
+/// before a successful load will be rechecked against the new generation.
+pub(crate) async fn prepare_edit_context(
+    state: &AppState,
+    message: &AppMessage,
+) -> Result<(), metatorio_runtime::Diagnostic> {
+    use metatorio_runtime::ProjectAction;
+    if let AppMessage::Project {
+        action: ProjectAction::SetContext { context },
+        ..
+    } = message
+    {
+        if let Some(id) = context {
+            ensure_context_loaded_offlock(state, id)
+                .await
+                .map_err(|reason| {
+                    metatorio_runtime::Diagnostic::new("context-unavailable", reason)
+                })?;
+        }
+    } else if let Some(project) = message.project() {
+        // An unrelated offline edit does not depend on installing a new store.
+        let _ = ensure_context_for_project_offlock(state, project).await;
+    }
+    Ok(())
+}
+
+/// Shared by all live hosts. A selected destination can disappear between
+/// reading it and taking the document lock. File import and offline repair
+/// intentionally permit a document to refer to a missing context.
+pub(crate) fn commit_edit(
+    runtime: &mut Runtime,
+    expected: Option<&metatorio_runtime::EditGuard>,
+    message: AppMessage,
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    if let AppMessage::Project {
+        action: metatorio_runtime::ProjectAction::SetContext { context: Some(id) },
+        ..
+    } = &message
+        && runtime.context_store_by_id(id).is_none()
+    {
+        return Err(metatorio_runtime::RuntimeError::ContextNotFound(id.clone()).into());
+    }
+    match expected {
+        Some(guard) => runtime.dispatch_checked(guard, message),
+        None => runtime.dispatch(message).map_err(Into::into),
+    }
+}
+
 pub async fn dispatch(
     host: &Arc<dyn Host>,
     message: AppMessage,
 ) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    dispatch_at(host, None, message).await
+}
+
+/// Desktop and native editors submit a guard captured when the user saw
+/// the editable values. Legacy clients can still submit ordinary commands.
+pub async fn dispatch_edit(
+    host: &Arc<dyn Host>,
+    expected: Option<metatorio_runtime::EditGuard>,
+    message: AppMessage,
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    let Some(expected) = expected else {
+        return dispatch(host, message).await;
+    };
+    prepare_edit_context(host.state(), &message).await?;
+    let outcome = {
+        let mut runtime = host
+            .state()
+            .runtime
+            .lock()
+            .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        commit_edit(&mut runtime, Some(&expected), message)?
+    };
+    finish_dispatch(host, outcome, Some(&expected))
+        .await
+        .map_err(Into::into)
+}
+
+/// Compare a draft's document and game inputs and commit under the same lock.
+/// The optional precondition covers a concurrent dispatch from any other client.
+pub async fn dispatch_at(
+    host: &Arc<dyn Host>,
+    expected: Option<metatorio_runtime::InputVersion>,
+    message: AppMessage,
+) -> Result<DispatchResult, metatorio_runtime::Diagnostic> {
+    prepare_edit_context(host.state(), &message).await?;
     let outcome = {
         let state = host.state();
         let mut runtime = state
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-        runtime
-            .dispatch(message)
-            .map_err(metatorio_runtime::Diagnostic::from)?
+        if expected.is_some_and(|version| runtime.input_version() != version) {
+            return Err(metatorio_runtime::Diagnostic::new(
+                "stale-document",
+                "编辑期间工程或游戏数据已更改，请核对最新内容后重试",
+            ));
+        }
+        commit_edit(&mut runtime, None, message)?
     };
-    finish_dispatch(host, outcome)
+    finish_dispatch(host, outcome, None)
         .await
         .map_err(metatorio_runtime::Diagnostic::from)
 }
@@ -5001,6 +4399,7 @@ pub async fn dispatch(
 async fn finish_dispatch(
     host: &Arc<dyn Host>,
     mut outcome: DispatchResult,
+    expected: Option<&metatorio_runtime::EditGuard>,
 ) -> Result<DispatchResult, String> {
     // 在持久化或求解阻塞本次 IPC 前先行广播文档变更事件；
     // 最终返回值仍会包含命令失败信息及兼容修复/回写后的状态。
@@ -5012,22 +4411,19 @@ async fn finish_dispatch(
     // `context-error`），其余（落盘、关闭项目…）只有回执——丢弃回执就等于
     // **失败在界面上完全不可见**（例如自动保存写盘失败，用户以为已保存）。
     let state = host.state();
-    let state_ref = &state;
-    let app_ref = host;
     let (_solve, universe_solve, _commands, errors, diagnostics) =
-        run_commands(&outcome.commands, move |command| {
-            // 闭包返回值不能借用参数，故克隆命令进 async 块。
-            let command = command.clone();
-            async move { execute_command(app_ref, state_ref, &command).await }
-        })
-        .await;
+        run_dispatch_commands(host, &outcome, expected).await;
     if !errors.is_empty() {
         emit(host, "command-error", diagnostics);
     }
     outcome.universe_solve = universe_solve;
     with_runtime(state, |r| {
-        outcome.revision = r.state.revision;
-        outcome.history = r.state.history_status();
+        // A same-revision read would erase the undo/redo focus carried by
+        // the original receipt. A later write makes that focus obsolete.
+        if outcome.revision != r.state.revision {
+            outcome.revision = r.state.revision;
+            outcome.history = r.state.history_status();
+        }
         Ok(())
     })?;
     Ok(outcome)
@@ -5037,17 +4433,45 @@ pub async fn get_document(host: &Arc<dyn Host>) -> Result<AppDocument, String> {
     run_blocking(host, |runtime| Ok(runtime.state.document.clone())).await
 }
 
+pub async fn sync_document(
+    host: &Arc<dyn Host>,
+    base: Option<u64>,
+) -> Result<metatorio_runtime::DocumentSync, String> {
+    run_blocking(host, move |runtime| Ok(runtime.sync_document(base))).await
+}
+
 pub async fn history_state(
     host: &Arc<dyn Host>,
 ) -> Result<metatorio_runtime::HistoryStatus, String> {
     run_blocking(host, |runtime| Ok(runtime.state.history_status())).await
 }
 
+/// A read for the settings panel. Never mix a fresh derived limit with
+/// stale form fields, even when the project kept the same numeric IDs.
+pub async fn effective_quality_limit(
+    host: &Arc<dyn Host>,
+    expected: metatorio_runtime::EditGuard,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
+) -> Result<Option<String>, String> {
+    run_blocking(host, move |r| {
+        let project = expected.project;
+        if expected.session.is_empty()
+            || r.edit_guard(project).map_err(|e| e.to_string())? != expected
+        {
+            return Err("项目或游戏数据已更改，请刷新设置".into());
+        }
+        r.effective_quality_limit(project, target)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 pub async fn accessibility(
     host: &Arc<dyn Host>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Vec<Accessible>, String> {
-    read_project_accessibility(host, project, |_, accessibility| {
+    read_project_accessibility(host, project, target, |_, accessibility| {
         accessibility.accessible().iter().cloned().collect()
     })
     .await
@@ -5056,11 +4480,14 @@ pub async fn accessibility(
 pub async fn milestones_ordered(
     host: &Arc<dyn Host>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<Vec<metatorio_runtime::Milestone>, String> {
     let state = host.state();
     ensure_context_for_project_offlock(state, project).await?;
     let snapshot = with_runtime(state, |runtime| {
-        runtime.project_snapshot(project).map_err(|e| e.to_string())
+        runtime
+            .settings_snapshot(project, target)
+            .map_err(|e| e.to_string())
     })?;
     tokio::task::spawn_blocking(move || metatorio_runtime::ordered_milestones(&snapshot))
         .await
@@ -5070,8 +4497,9 @@ pub async fn milestones_ordered(
 pub async fn productivity(
     host: &Arc<dyn Host>,
     project: ProjectId,
+    target: Option<metatorio_runtime::analysis::AnalysisScope>,
 ) -> Result<metatorio_runtime::ProductivityView, String> {
-    read_project_accessibility(host, project, metatorio_runtime::productivity_view).await
+    read_project_accessibility(host, project, target, metatorio_runtime::productivity_view).await
 }
 
 pub fn project_save_path(state: &AppState, project: ProjectId) -> Option<String> {
@@ -5087,13 +4515,7 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
         registry.dir = dir;
         registry.scan();
     }
-    let newest: Option<String> = state.contexts.lock().ok().and_then(|registry| {
-        registry
-            .meta
-            .values()
-            .max_by_key(|meta| meta.created_at)
-            .map(|meta| meta.id.clone())
-    });
+    let newest = state.contexts.lock().ok().and_then(|r| r.newest_default());
     if let Some(id) = newest {
         let mut runtime = state.runtime.lock().expect("runtime 锁");
         if let Err(error) = ensure_context_loaded(state, &mut runtime, &id) {
@@ -5110,11 +4532,131 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 mod tests {
     use metatorio_runtime::SolveStatus;
     use metatorio_runtime::message::{
-        ApplicationAction, FactoryTemplate, MechanicAction, MechanicListAction,
-        RecipeMechanicAction,
+        ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
+        ProjectAction, RecipeMechanicAction,
     };
 
     use super::*;
+
+    #[test]
+    fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {
+        use metatorio_runtime::analysis::AnalysisScope;
+        use metatorio_runtime::{
+            FactoryDocument, PlanningAction, ProjectDocument, UniverseDocument, UniverseId,
+        };
+
+        let project = ProjectId(1);
+        let factory = FactoryId(2);
+        let universe = UniverseId(3);
+        let runtime = Runtime::from_document(AppDocument {
+            projects: vec![ProjectDocument {
+                id: project,
+                factories: vec![FactoryDocument {
+                    id: factory,
+                    ..Default::default()
+                }],
+                universes: vec![UniverseDocument {
+                    id: universe,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let publication = SolveOrigin {
+            revision: runtime.state.revision,
+            context_generation: Some(7),
+        };
+        let state = AppState::from_runtime(runtime);
+        let edit = |action| {
+            state
+                .runtime
+                .lock()
+                .unwrap()
+                .dispatch(AppMessage::Project { project, action })
+                .unwrap()
+        };
+        let accepts = |revision, context, expected| {
+            for scope in [
+                AnalysisScope::Factory(factory),
+                AnalysisScope::Universe(universe),
+            ] {
+                assert_eq!(
+                    publication.covers_plan(&state, project, scope, revision, Some(context),),
+                    expected
+                );
+            }
+        };
+        accepts(publication.revision, 7, true);
+        accepts(publication.revision, 8, false);
+        let renamed = edit(ProjectAction::SetName {
+            name: "metadata".into(),
+        });
+        assert!(renamed.changed);
+        accepts(renamed.revision, 7, true);
+        let count = state
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .project(project)
+            .unwrap()
+            .planning
+            .alternative_count;
+        let changed = edit(ProjectAction::Planning(
+            PlanningAction::SetAlternativeCount {
+                count: if count == 1 { 2 } else { 1 },
+            },
+        ));
+        assert!(changed.changed);
+        accepts(changed.revision, 7, false);
+        let restored = state.runtime.lock().unwrap().state.undo().unwrap();
+        accepts(restored.revision, 7, false);
+    }
+
+    #[test]
+    fn module_slot_quality_overrides_only_report_effective_changes() {
+        let store = PrototypeStore::load(&serde_json::json!({
+            "quality": {
+                "normal":{"level":0,"next":"rare"},
+                "rare":{"level":2,"mining_drill_module_slots_bonus":3}
+            },
+            "assembling-machine": {
+                "assembler":{"module_slots":2,"quality_affects_module_slots":true,
+                    "module_slots_quality_bonus":{"rare":4}},
+                "unchanged":{"module_slots":2,"quality_affects_module_slots":true,
+                    "module_slots_quality_bonus":{"rare":0}}
+            },
+            "mining-drill":{"drill":{"module_slots":2,"quality_affects_module_slots":true}},
+            "beacon":{"tower":{"module_slots":2,"quality_affects_module_slots":true}}
+        }))
+        .unwrap();
+        let state = AppState::default();
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .install_context("slots".into(), store);
+        let detail = |kind: &str, name: &str| {
+            prototype_detail(&state, "slots".into(), kind.into(), name.into())
+                .unwrap()
+                .unwrap()
+        };
+        for (kind, name, effective) in [
+            ("machine", "assembler", 6),
+            ("mining-machine", "drill", 5),
+            ("beacon", "tower", 4),
+        ] {
+            let d = detail(kind, name);
+            assert_eq!(d.beacon_module_slots.or(d.module_slots), Some(2));
+            assert_eq!(
+                d.module_slots_by_quality,
+                [("rare".into(), effective)].into()
+            );
+        }
+        let d = serde_json::to_value(detail("machine", "unchanged")).unwrap();
+        assert!(d.get("module_slots_by_quality").is_none());
+    }
 
     struct FileHost {
         state: AppState,
@@ -5208,7 +4750,7 @@ mod tests {
         assert!(preview("old").await.is_err());
         assert_eq!(get_document(&host).await.unwrap(), original);
         cancel_analysis(&file.state, "old").unwrap();
-        assert!(apply_frontier(&host, "old", 0).await.is_err());
+        assert!(apply_frontier(&host, "old", 0, None).await.is_err());
         preview("old").await.unwrap();
         file.state
             .runtime
@@ -5222,7 +4764,7 @@ mod tests {
             })
             .unwrap();
         assert!(
-            apply_frontier(&host, "old", 0)
+            apply_frontier(&host, "old", 0, Some(vec![]))
                 .await
                 .unwrap_err()
                 .contains("变化")
@@ -5233,16 +4775,39 @@ mod tests {
                 .is_empty()
         );
         preview("chosen").await.unwrap();
-        assert_eq!(inspect_frontier(&file.state, "chosen", 0).unwrap().supplies.len(), 1);
+        assert_eq!(
+            inspect_frontier(&file.state, "chosen", 0)
+                .unwrap()
+                .supplies
+                .len(),
+            1
+        );
         assert!(inspect_frontier(&file.state, "chosen", 1).is_err());
-        assert!(apply_frontier(&host, "chosen", 1).await.is_err());
-        assert!(apply_frontier(&host, "chosen", 0).await.unwrap().changed);
-        assert!(apply_frontier(&host, "chosen", 0).await.is_err());
+        assert!(apply_frontier(&host, "chosen", 1, None).await.is_err());
+        assert!(
+            apply_frontier(&host, "chosen", 0, Some(vec![]))
+                .await
+                .unwrap()
+                .changed
+        );
+        assert!(apply_frontier(&host, "chosen", 0, None).await.is_err());
         assert!(inspect_frontier(&file.state, "chosen", 0).is_err());
         assert_eq!(
             get_document(&host).await.unwrap().projects[0].factories[0].budgets[0].max,
             Some(1.)
         );
+        // Another open editor was still showing an empty budget list when
+        // "chosen" committed. Its next preview starts on a *current* snapshot.
+        let current = get_document(&host).await.unwrap();
+        preview("late").await.unwrap();
+        assert!(
+            apply_frontier(&host, "late", 0, Some(vec![]))
+                .await
+                .unwrap_err()
+                .contains("预算已被其他操作修改")
+        );
+        assert_eq!(get_document(&host).await.unwrap(), current);
+        assert!(inspect_frontier(&file.state, "late", 0).is_err());
         std::fs::remove_dir_all(&file.dir).unwrap();
     }
 
@@ -5257,16 +4822,15 @@ mod tests {
         let host: Arc<dyn Host> = file.clone();
         restore_contexts(&host);
         let dump = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
-        register_context_and_activate(
+        register_context_files(
             &file.state,
             "test".into(),
             None,
             Vec::new(),
             &std::fs::read(dump).unwrap(),
             None,
-            IconSource::None,
+            &IconSource::None,
         )
-        .await
         .unwrap();
         let (project, factory) = {
             let mut runtime = file.state.runtime.lock().unwrap();
@@ -5697,6 +5261,7 @@ mod tests {
             "not json",
             "{}",
             r#"{"projects":[]}"#,
+            r#"{"projects":[{"id":1,"id":2}]}"#,
             r#"{"schema_version":999,"projects":[{}]}"#,
         ] {
             let file = host.dir.join("invalid.metatorio");
@@ -5847,9 +5412,9 @@ mod tests {
         assert_ne!(a.reused, b.reused);
         let new_file = host.dir.join("saved-as.metatorio");
         persist_project(
-            &host.state,
+            &app,
             a.projects[0],
-            new_file.to_string_lossy().into(),
+            SaveTo::As(new_file.to_string_lossy().into()),
         )
         .await
         .unwrap();
@@ -5975,7 +5540,7 @@ mod tests {
             let mut registry = state.contexts.lock().expect("contexts 锁");
             registry.dir = dir.clone();
         }
-        let (id, needs_icons) = register_context_files(
+        let (info, needs_icons) = register_context_files(
             &state,
             "test".to_string(),
             Some("2.1.17".to_string()),
@@ -5992,6 +5557,7 @@ mod tests {
         )
         .expect("注册上下文");
         assert!(needs_icons, "新上下文必须要求渲染图标");
+        let id = info.id;
         let icon_root = {
             let registry = state.contexts.lock().expect("contexts 锁");
             registry.icon_root(&id)
@@ -6076,7 +5642,8 @@ mod tests {
             )
             .unwrap()
         };
-        let (id, needed) = register();
+        let (info, needed) = register();
+        let id = info.id;
         assert!(needed);
         let icons = state.contexts.lock().unwrap().icon_root(&id);
         let (report, _) = render_icons_into(&raw, &icons, &game, None).unwrap();
@@ -6200,6 +5767,7 @@ mod tests {
         let path = dir.join("context.json");
         let meta = ContextMeta {
             id: "hash-b".to_string(),
+            profile: None,
             name: "py".to_string(),
             created_at: 2,
             game_version: Some("2.1.17".to_string()),
@@ -6214,7 +5782,7 @@ mod tests {
                 },
             ],
         };
-        write_manifest(&path, &meta);
+        write_manifest(&path, &meta).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("source"), "元数据里不该再有路径字段：{raw}");
         let back = read_manifest(&path).expect("读回");
@@ -6802,12 +6370,7 @@ mod tests {
             (project, factory)
         };
         let host: Arc<dyn Host> = concrete.clone();
-        spawn_auto_plan(
-            host,
-            project,
-            factory,
-            RuntimeCommand::AutoPlan { project, factory },
-        );
+        spawn_auto_plan(host, project, factory, None);
         let diagnostic = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Some(AutoPlanState::Failed(diagnostic)) = concrete
@@ -6837,6 +6400,15 @@ mod tests {
             .find(|(name, _)| name == "solve-error")
             .unwrap();
         assert_eq!(
+            payload["context_generation"].as_u64(),
+            concrete
+                .state
+                .runtime
+                .lock()
+                .unwrap()
+                .context_generation(project)
+        );
+        assert_eq!(
             serde_json::from_value::<metatorio_runtime::Diagnostic>(payload.clone()).unwrap(),
             diagnostic
         );
@@ -6854,9 +6426,39 @@ mod tests {
             .map(|quality| quality.to_string())
             .collect();
         let q = |name: &str| IdWithQuality::new("thing", name);
-        let level = |mechanic: &Mechanic| mechanic_quality_level(&qualities, mechanic);
+        let level = |mechanic: &Mechanic| {
+            metatorio_runtime::state::mechanic_quality_level(&qualities, mechanic)
+        };
 
         // 各机制主设备（含曾被 `_` 吞掉的 Solar）。
+        assert_eq!(
+            level(&Mechanic::TileExtract(
+                metatorio_core::TileExtractMechanic {
+                    machine: q("epic"),
+                    ..Default::default()
+                }
+            )),
+            3
+        );
+        assert_eq!(
+            level(&Mechanic::TileDispose(
+                metatorio_core::TileDisposeMechanic {
+                    item: q("rare"),
+                    ..Default::default()
+                }
+            )),
+            2
+        );
+        assert_eq!(
+            level(&Mechanic::Boiler(metatorio_core::BoilerMechanic {
+                boiler: q("normal"),
+                fuel: Some(metatorio_core::Fuel::Item {
+                    item: q("legendary")
+                }),
+                ..Default::default()
+            })),
+            4
+        );
         assert_eq!(
             level(&Mechanic::Solar(metatorio_core::SolarMechanic {
                 solar_panel: q("legendary"),
@@ -7310,7 +6912,7 @@ mod fusion_tests {
                 .any(|s| s.key == "fusion-fuel-power" && (s.value - 160e6).abs() < 1e-5)
         );
         assert_eq!(
-            mechanic_quality_level(
+            metatorio_runtime::state::mechanic_quality_level(
                 &["normal".into(), "rare".into()],
                 &Mechanic::FusionGenerator(metatorio_core::FusionGeneratorMechanic {
                     generator: IdWithQuality::new("g", "rare"),

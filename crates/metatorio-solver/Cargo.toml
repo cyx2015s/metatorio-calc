@@ -9,7 +9,7 @@ license = "MIT"
 specta = ["dep:specta"]
 default = ["all-lp"]
 all-lp = ["clarabel", "highs", "microlp", "soplex"]
-clarabel = ["dep:good_lp", "good_lp/clarabel"]
+clarabel = ["dep:good_lp", "good_lp/clarabel", "dep:clarabel"]
 highs = ["dep:good_lp", "good_lp/highs", "dep:highs", "dep:highs-sys"]
 microlp = ["dep:good_lp", "good_lp/microlp"]
 soplex = ["dep:soplex-rs"]
@@ -18,6 +18,9 @@ soplex = ["dep:soplex-rs"]
 specta = { workspace = true, optional = true }
 ahash = { version = "0.8", features = ["serde"] }
 good_lp = { version = "1.15", default-features = false, optional = true }
+# Inspect the native status: good_lp 1.15 can return a dual-infeasibility
+# certificate through the ordinary solution interface.
+clarabel = { version = "0.11", optional = true }
 indexmap = { version = "2", features = ["rayon", "serde"] }
 log = "0.4"
 rayon = "1"

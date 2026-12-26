@@ -5,7 +5,7 @@ use super::{FluidPortKind, FluidPortRegistry};
 
 #[derive(Debug, Clone)]
 pub(super) struct RecipeFluid {
-    name: String,
+    pub(super) name: String,
     fixed: Option<usize>,
     optional: Vec<usize>,
 }
@@ -83,9 +83,18 @@ impl FluidPortRegistry {
         .get(recipe)
         .map(Vec::as_slice)
         .unwrap_or_default();
+        let mut physical = self.ports_for(entity);
+        if let Some(energy) = self.energy.get(entity)
+            && let Some(count) = energy.recipe_port_count()
+        {
+            if !slots.iter().any(|slot| slot.name == fluid) {
+                return energy.ports(kind, fluid);
+            }
+            physical = &physical[..count];
+        }
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut previous = None;
-        for (i, port) in self.ports_for(entity).iter().enumerate() {
+        for (i, port) in physical.iter().enumerate() {
             if port.kind != kind && port.kind != FluidPortKind::InputOutput {
                 continue;
             }

@@ -1,0 +1,23 @@
+[package]
+name = "metatorio-activity-io"
+version = "0.1.0"
+edition = "2024"
+description = "Portable, versioned activity catalogs for external Metatorio adapters"
+license = "MIT"
+
+[features]
+default = ["microlp"]
+specta = ["dep:specta", "metatorio-solver/specta"]
+clarabel = ["metatorio-solver/clarabel"]
+highs = ["metatorio-solver/highs"]
+microlp = ["metatorio-solver/microlp"]
+soplex = ["metatorio-solver/soplex"]
+
+[dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+metatorio-json.workspace = true
+ecs-app.workspace = true
+specta = { workspace = true, optional = true }
+metatorio-solver = { path = "../metatorio-solver", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }

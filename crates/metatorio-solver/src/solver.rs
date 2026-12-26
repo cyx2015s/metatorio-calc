@@ -388,18 +388,24 @@ where
         false
     }
 
-    pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I, R>, String> {
-        let mut problem_variables = crate::lp_model::ProblemVariables::new();
-        // Preserve first-seen item order and target membership (even zero terms).
+    /// A target replaces the ordinary balance for each named item, including
+    /// zero-weight members. Both LP assemblers must use the same membership.
+    pub(crate) fn target_terms(&self) -> AIndexMap<I, Vec<(usize, f64)>> {
         let mut targets_by_item = AIndexMap::<I, Vec<(usize, f64)>>::default();
         for (index, target) in self.target.iter().enumerate() {
             for (item, &coef) in &target.coefficients {
-                targets_by_item
-                    .entry(item.clone())
-                    .or_default()
-                    .push((index, coef));
+                let terms = targets_by_item.entry(item.clone()).or_default();
+                if coef != 0.0 {
+                    terms.push((index, coef));
+                }
             }
         }
+        targets_by_item
+    }
+
+    pub(crate) fn assemble(&self, phase: impl Fn(&str, usize)) -> Result<Assembly<I, R>, String> {
+        let mut problem_variables = crate::lp_model::ProblemVariables::new();
+        let targets_by_item = self.target_terms();
         // 用户提供的流编号 -> 变量的映射
         let mut flow_vars = AIndexMap::default();
         // 物品源变量
@@ -494,9 +500,7 @@ where
         for (item, terms) in &targets_by_item {
             if let Some(balance) = item_balances.get(item) {
                 for &(index, coef) in terms {
-                    if coef != 0.0 {
-                        target_exprs[index].add_scaled(coef, balance);
-                    }
+                    target_exprs[index].add_scaled(coef, balance);
                 }
             }
         }
@@ -826,6 +830,89 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "highs")]
+    use crate::LpSolver;
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn a_small_required_coproduct_purchase_still_costs_real_money() {
+        for shift in [14, 22, 24, 26, 32, 40, 50, 53] {
+            let price = 2f64.powi(if shift <= 40 { 26 } else { 42 });
+            let delta = 2f64.powi(-shift);
+            let make = 1. - delta;
+            let mut model = SolverData::new_simple(
+                [("a", make), ("b", 1.)].into_iter().collect(),
+                [("line", ([("a", 1.), ("b", 1.)].into_iter().collect(), 1.))]
+                    .into_iter()
+                    .collect(),
+            )
+            .with_solver(LpSolver::Highs)
+            .with_strict_source(true);
+            model.sources.insert("b", price);
+            let SolverSolution::Solved { prim, cost, .. } = model.solve() else {
+                panic!("exactly representable purchase 2^-{shift} was rejected")
+            };
+            assert_eq!(prim["line"], make);
+            assert_eq!(cost, make + delta * price, "2^-{shift}");
+        }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn a_disconnected_large_demand_cannot_erase_a_small_paid_balance() {
+        let session = crate::EditSession::default();
+        for power in [30, 40, 45, 55, 65] {
+            for shift in [26, 32, 42] {
+                let quantity = 2f64.powi(-30);
+                let purchase = quantity * 2f64.powi(-shift);
+                let make = quantity - purchase;
+                let mut model = SolverData::new_simple(
+                    [("a", make), ("b", quantity), ("other", 2f64.powi(power))]
+                        .into_iter()
+                        .collect(),
+                    [("line", ([("a", 1.), ("b", 1.)].into_iter().collect(), 1.))]
+                        .into_iter()
+                        .collect(),
+                )
+                .with_solver(LpSolver::Highs)
+                .with_strict_source(true);
+                model.sources.insert("b", 2f64.powi(shift));
+                model.sources.insert("other", 0.);
+                for warm in [None, Some(&session)] {
+                    let result = model.clone().solve_for_edit(warm, |_| {});
+                    let SolverSolution::Solved { prim, cost, .. } = result else {
+                        panic!("2^{power} vs 2^-{shift}: {result:?}");
+                    };
+                    assert_eq!(prim["line"], make);
+                    assert_eq!(cost, make + quantity);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "highs")]
+    #[test]
+    fn cancellation_cannot_turn_a_nonzero_target_into_a_certified_zero() {
+        let mut model = SolverData::new_simple(
+            [("a", 1e9)].into_iter().collect(),
+            [
+                ("x", ([("a", 1.)].into_iter().collect(), 1.)),
+                ("y", ([("b", 1.)].into_iter().collect(), 1.)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .with_solver(LpSolver::Highs)
+        .with_strict_source(true);
+        model.target.push(TargetSpec {
+            coefficients: [("a", 1.), ("b", -1.)].into_iter().collect(),
+            constant: 1e-9,
+        });
+        let SolverSolution::NotSolved { description, .. } = model.solve() else {
+            panic!("1e9 and 1e9 - 1e-9 are indistinguishable in binary64")
+        };
+        assert!(description.contains("残差"), "{description}");
+    }
 
     /// 最简单的冶炼：1 铁矿 → 1 铁板，成本 1；目标产出 1 铁板
     fn smelting_problem() -> SolverData<&'static str, &'static str> {
