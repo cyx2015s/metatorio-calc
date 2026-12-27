@@ -543,8 +543,30 @@ fn stress_universe_file() {
         context,
         PrototypeStore::load(&serde_json::from_slice(&dump).unwrap()).unwrap(),
     );
+    let target = metatorio_runtime::analysis::AnalysisScope::Universe(uid);
+    let effective = *rt
+        .state
+        .read_scope(id, target)
+        .unwrap()
+        .setting::<metatorio_runtime::settings::fields::Solver>()
+        .unwrap();
+    if effective != LpSolver::Highs {
+        // This benchmark explicitly selects HiGHS on its private copy,
+        // including a pre-existing universe-local backend.
+        rt.dispatch(metatorio_runtime::AppMessage::Settings {
+            project: id,
+            target,
+            action: metatorio_runtime::SettingAction::Set(Box::new(
+                metatorio_runtime::ProjectAction::SetSolver {
+                    solver: LpSolver::Highs,
+                },
+            )),
+        })
+        .unwrap();
+    }
     let start = Instant::now();
     let result = rt.auto_plan_universe(id, uid).unwrap();
+    assert_eq!(result.report.solver, LpSolver::Highs);
     let elapsed = start.elapsed();
     let metatorio_runtime::universe::UniverseSolveStatus::Solved { cost, flows, .. } =
         result.status

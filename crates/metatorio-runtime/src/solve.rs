@@ -6171,7 +6171,17 @@ mod tests {
         let store = PrototypeStore::load(&dump).expect("dump 加载失败");
         let mut runtime = Runtime::from_document(doc).unwrap();
         runtime.install_context(context_id, store);
+        let source = runtime
+            .state
+            .read_scope(project, crate::analysis::AnalysisScope::Factory(factory))
+            .unwrap();
+        assert_eq!(
+            *source.setting::<crate::settings::fields::Solver>().unwrap(),
+            metatorio_solver::LpSolver::Highs,
+            "AUTOPLAN_FIXTURE needs HiGHS. Check both the project and local settings in a copy of the file."
+        );
         let result = runtime.auto_plan(project, factory).expect("自动规划");
+        assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
         eprintln!("[fixture] report = {:?}", result.report);
         match &result.status {
             SolveStatus::Solved { mechanics, .. } => {
