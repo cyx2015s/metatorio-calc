@@ -105,13 +105,19 @@ local function machine(name)
     machine_names[name] = true
 end
 
+local function other_unlock(effect, id)
+    assert(effect.also_unlocked_by_techs == nil or type(effect.also_unlocked_by_techs) == "boolean",
+        "未知解锁条件 " .. id)
+    return effect.also_unlocked_by_techs and "（也可由科技解锁）" or ""
+end
+
 local function describe(tech, id, effect)
     if effect.type == "recipe-replacement" then
-        strict(effect, {type=true, old=true, new=true}, id)
+        strict(effect, {type=true, old=true, new=true, also_unlocked_by_techs=true}, id)
         recipe(effect.old)
         recipe(effect.new)
         group(recipes, effect, tech)
-        return effect.old .. " → " .. effect.new
+        return effect.old .. " → " .. effect.new .. other_unlock(effect, id)
     elseif effect.type == "machine-replacement" then
         strict(effect, {type=true, old=true, new=true}, id)
         machine(effect.old)
@@ -120,11 +126,9 @@ local function describe(tech, id, effect)
         return "设备 " .. effect.old .. " → " .. effect.new
     elseif effect.type == "unlock-recipe" then
         strict(effect, {type=true, recipe=true, also_unlocked_by_techs=true}, id)
-        assert(effect.also_unlocked_by_techs == nil or type(effect.also_unlocked_by_techs) == "boolean",
-            "未知解锁条件 " .. id)
         recipe(effect.recipe)
         unlocks[effect.recipe] = true
-        return "解锁 " .. effect.recipe .. (effect.also_unlocked_by_techs and "（也可由科技解锁）" or "")
+        return "解锁 " .. effect.recipe .. other_unlock(effect, id)
     elseif effect.type == "module-effects" then
         strict(effect, {type=true, modules=true}, id)
         local lines = {}
@@ -229,7 +233,7 @@ local function collect(values)
             for _, e in ipairs(masters[name].choices[id]) do
                 if e.type == "recipe-replacement" then
                     local targets = state.recipes[e.old] or {}
-                    targets[e.new] = true
+                    targets[e.new] = e
                     state.recipes[e.old] = targets
                 elseif e.type == "machine-replacement" then
                     assert(not state.machines[e.old], "多个选择争用同一设备 " .. e.old)
@@ -337,8 +341,10 @@ local function resolve_recipes(values, desired, result, out, owners)
         -- independently enabled siblings (e.g. zipir1-pyvoid-hatchery).
         if locked and plan then enabled[old] = true end
         if changed then
+            -- Py skips reversal for a replacement also unlocked by tech.
+            -- Do not re-enable its original or revoke the force's grant.
             for _, alt in ipairs(keys(before)) do
-                if not after[alt] and enabled[alt] then
+                if not after[alt] and enabled[alt] and not before[alt].also_unlocked_by_techs then
                     enabled[alt], enabled[old] = nil, true
                 end
             end
@@ -348,7 +354,13 @@ local function resolve_recipes(values, desired, result, out, owners)
             local first = values["@first/" .. old]
             if first ~= "@observed" and after[first] then
                 enabled[old] = nil
-                for _, alt in ipairs(targets) do enabled[alt] = nil end
+                for _, alt in ipairs(targets) do
+                    if alt ~= first and enabled[alt] and after[alt].also_unlocked_by_techs then
+                        push(result.blocked, old .. " 的替代配方 " .. alt ..
+                            " 已启用且可由科技解锁，指定替换顺序无法确定其停用条件。")
+                    end
+                    enabled[alt] = nil
+                end
                 enabled[first] = true
                 applied = first
                 if not plan then out.choice = "scenario" end
@@ -370,7 +382,8 @@ local function resolve_recipes(values, desired, result, out, owners)
             local current = active[1]
             -- An explicit replacement or the force's sole matching selection.
             -- Never infer the winner of competing selections from FP alone.
-            if current == applied or (#targets == 1 and before[current] and after[current]) then
+            if current == applied or (#targets == 1 and before[current] and after[current] and
+                    not after[current].also_unlocked_by_techs) then
                 claim(owners, current, recipes[old][current])
             end
             push(out.enabled_recipes, current)

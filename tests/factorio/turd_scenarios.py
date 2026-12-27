@@ -49,6 +49,39 @@ def run(cli, output, tmp, compiler=COMPILER):
         else:
             raise AssertionError(f"expected refusal: {message}")
 
+    # Synthetic variation. Py 3.1.9 unselect_recipes_for_subtech honours
+    # this flag for both unlocks and replacements. The stock dump exercises
+    # it only for unlocks. Changing one effect must not change its siblings.
+    shared = read(captures / "path1.json")
+    payload = shared["providers"][0]["payload"]
+    cold = payload["masters"]["arqad-upgrade"]["choices"]["air-conditioner"]
+    effect, = [e for e in cold if e.get("old") == "arqad-egg-1"]
+    clear = {"arqad-upgrade": "@none"}
+    effect["also_unlocked_by_techs"] = False
+    ordinary = physical(rules(shared, **clear))
+    assert ordinary == physical(rules("path1", **clear))
+    assert "arqad-egg-1" in ordinary["enabled_recipes"]
+    effect["also_unlocked_by_techs"] = True
+    captured_shared = rules(shared)
+    assert "arqad-egg-1-cold" in contributions(captured_shared)["choices"]["enabled_recipes"]
+    kept = rules(captured_shared, **clear)
+    values = physical(kept)
+    assert "arqad-egg-1-cold" in values["enabled_recipes"]
+    assert "arqad-egg-1" not in values["enabled_recipes"]
+    assert "arqad-egg-2" in values["enabled_recipes"]
+    assert {"from": "arqad-egg-1", "to": "arqad-egg-1-cold"} in values["recipe_substitutions"]
+    assert physical(rules(kept)) == values
+    effect["also_unlocked_by_techs"] = 1
+    invalid(shared, "未知解锁条件")
+    # A guessed winner cannot revoke a technology-granted alternative.
+    ambiguous = read(captures / "conflict-nc.json")
+    group = ambiguous["providers"][0]["payload"]["masters"]["numal-upgrade"]
+    neutron, = [e for e in group["choices"]["nc"] if e.get("old") == "numal"]
+    neutron["also_unlocked_by_techs"] = True
+    blocked(ambiguous, "停用条件", **{"@first/numal": "numal-earth-sample-turd"})
+    assert physical(rules(ambiguous)) == physical(rules("conflict-nc"))
+    print("Synthetic shared and exclusive replacement resets and replay OK")
+
     # The adapter sees only a baseline with no selections and the 60 master
     # values. No machine, coefficient, flag or FP map is copied from the target.
     reference = rules("unselected")
