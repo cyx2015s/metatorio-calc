@@ -91,10 +91,11 @@ struct DispatchParams {
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
     /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } } }`
-    /// - `{ "scope": "inspection", "action": { "project": 1, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
+    /// - `{ "scope": "inspection", "action": { "project": 1, "target": null, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
     /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "flow": { "add-to-target": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
     ///
+    /// 清空上下文、品质上限、星球、表面或插件槽时，字段值必须显式传 `null`。
     /// `action` 与界面走 IPC 时发的是同一个值；完整消息集见 `metatorio-runtime`
     /// 的 `AppMessage`。文档一有变化，GUI 会通过 `document-changed` 广播自动刷新。
     ///

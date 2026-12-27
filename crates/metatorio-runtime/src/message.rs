@@ -13,10 +13,18 @@ use crate::id::{
     UniverseId,
 };
 
+// A missing setter argument must not be interpreted as a deliberate reset.
+// deserialize_with makes the key mandatory while accepting an explicit null.
+// schema_with keeps the same nullable value in MCP (schemars(required) strips null).
 /// 与框架无关的「用户意图」。渲染层应当发出这些消息，而不是直接改项目文档。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "scope", content = "action", rename_all = "kebab-case")]
+#[serde(
+    tag = "scope",
+    content = "action",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
 pub enum AppMessage {
     Application(ApplicationAction),
     Project {
@@ -34,9 +42,12 @@ pub enum AppMessage {
         target: crate::analysis::AnalysisScope,
         action: crate::SettingAction,
     },
-    /// 只读分析的显示参数。target 为空时编辑项目默认值。
+    /// 只读分析的显示参数。编辑项目默认值时需明确传 target: null。
     Inspection {
         project: ProjectId,
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<crate::analysis::AnalysisScope>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<crate::analysis::AnalysisScope>))]
         target: Option<crate::analysis::AnalysisScope>,
         field: String,
         action: InspectionAction,
@@ -89,6 +100,35 @@ pub enum InspectionAction {
 
 pub type RuntimeMessage = AppMessage;
 
+// These records come from the save format. Preserve supported defaults
+// (e.g. omitted row IDs and older cost tables), but do not turn a misspelled
+// price, bound or tower configuration into its default during an edit.
+// Forward the original map so that duplicates still reach the typed decoder.
+fn named_input<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor, value::MapAccessDeserializer};
+
+    struct Record<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Record<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("含具名字段的编辑对象")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            let mut unknown = None;
+            let value = serde_ignored::deserialize(MapAccessDeserializer::new(map), |path| {
+                unknown.get_or_insert_with(|| path.to_string());
+            })?;
+            match unknown {
+                Some(path) => Err(M::Error::custom(format!("编辑参数含未知字段 {path}"))),
+                None => Ok(value),
+            }
+        }
+    }
+    d.deserialize_map(Record(std::marker::PhantomData))
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +149,7 @@ pub enum HistoryAction {
 /// 文件、游戏数据上下文、更新与进程级操作。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ApplicationAction {
     /// 新建项目及一个默认空工厂，两个 id 都由 created 回传。
     NewProject {
@@ -148,6 +188,9 @@ pub enum ApplicationAction {
     /// 接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
     /// 负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
     SetActiveContext {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         context: Option<String>,
     },
     /// 重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。
@@ -187,7 +230,7 @@ pub enum DeleteDecision {
 /// 项目级的持久改动（原先由 ProjectContext 承担）。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ProjectAction {
     SetName {
         name: String,
@@ -261,18 +304,25 @@ pub enum ProjectAction {
         ignore: bool,
     },
     SetRecipeProductivity {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = RecipeProductivity))]
         productivity: RecipeProductivity,
     },
     RemoveRecipeProductivity {
         recipe: String,
     },
     SetInfiniteTechLevel {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = InfiniteTechLevel))]
         level: InfiniteTechLevel,
     },
     RemoveInfiniteTechLevel {
         tech: String,
     },
     SetQualityLimit {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         quality: Option<String>,
     },
     /// 主品质。项目默认值可以在单个工厂中单独覆盖。
@@ -287,10 +337,15 @@ pub enum ProjectAction {
         estimates: std::collections::BTreeMap<String, u8>,
     },
     SetOrbitalTransportCosts {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = crate::document::OrbitalTransportCosts))]
         costs: crate::document::OrbitalTransportCosts,
     },
     /// 把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。
     SetContext {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         context: Option<String>,
     },
     Planning(PlanningAction),
@@ -307,13 +362,20 @@ pub enum FactoryTemplate {
 /// 对某个工厂文档的改动。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FactoryAction {
     /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
     SetBudgets {
+        #[serde(deserialize_with = "crate::analysis::metrics::requested_budgets")]
+        #[cfg_attr(feature = "specta", specta(type = Vec<crate::analysis::Budget>))]
         budgets: Vec<crate::analysis::Budget>,
         /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::analysis::metrics::expected_budgets"
+        )]
+        #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::analysis::Budget>>))]
         expected: Option<Vec<crate::analysis::Budget>>,
         #[serde(skip)]
         #[cfg_attr(feature = "specta", specta(skip))]
@@ -345,13 +407,20 @@ pub enum FactoryAction {
 /// 宇宙工厂的动作。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum UniverseAction {
     /// 一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。
     SetBudgets {
+        #[serde(deserialize_with = "crate::analysis::metrics::requested_budgets")]
+        #[cfg_attr(feature = "specta", specta(type = Vec<crate::analysis::Budget>))]
         budgets: Vec<crate::analysis::Budget>,
         /// 草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::analysis::metrics::expected_budgets"
+        )]
+        #[cfg_attr(feature = "specta", specta(type = Option<Vec<crate::analysis::Budget>>))]
         expected: Option<Vec<crate::analysis::Budget>>,
         #[serde(skip)]
         #[cfg_attr(feature = "specta", specta(skip))]
@@ -493,18 +562,32 @@ pub enum UniverseAction {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FactoryContextAction {
-    SetPlanet { planet: Option<String> },
-    SetSurface { surface: Option<String> },
+    SetPlanet {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
+        planet: Option<String>,
+    },
+    SetSurface {
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<String>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
+        surface: Option<String>,
+    },
     SetDebug { enabled: bool },
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TargetAction {
-    Add { target: FlowTarget },
+    Add {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = FlowTarget))]
+        target: FlowTarget,
+    },
     Remove { target: TargetId },
     SetFlow { target: TargetId, flow: DualVar },
     SetAmount { target: TargetId, amount: f64 },
@@ -513,9 +596,11 @@ pub enum TargetAction {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TargetExpressionAction {
     Add {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = TargetExpression))]
         expression: TargetExpression,
     },
     Remove {
@@ -527,6 +612,8 @@ pub enum TargetExpressionAction {
     },
     AddTerm {
         expression: TargetExpressionId,
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = TargetTerm))]
         term: TargetTerm,
     },
     RemoveTerm {
@@ -556,7 +643,7 @@ pub enum TargetExpressionAction {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ExternalInputAction {
     /// 显式设价。更新已有行或新增，整组只写一次历史。
     SetPrices {
@@ -564,6 +651,8 @@ pub enum ExternalInputAction {
     },
     /// 已有相同资源时保留原价格并返回 existing_external_input。
     Add {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = crate::document::ExternalInput))]
         input: crate::document::ExternalInput,
     },
     Remove {
@@ -599,7 +688,7 @@ pub enum ExternalLocation {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum MechanicListAction {
     Add {
         kind: MechanicKind,
@@ -857,13 +946,18 @@ impl From<ModuleConfigInput> for ModuleConfig {
 /// ReplaceConfig 以一次编辑替换整套插件和插件塔，其余操作按槽位或列表下标编辑。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ModuleAction {
     ReplaceConfig {
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = ModuleConfigInput))]
         config: ModuleConfigInput,
     },
     SetModuleSlot {
         slot: usize,
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[schemars(schema_with = "Option::<IdWithQuality>::json_schema")]
+        #[cfg_attr(feature = "specta", specta(type = Option<IdWithQuality>))]
         module: Option<IdWithQuality>,
     },
     /// 钳制插件数量到机器槽位上限（由外层适配层触发）。
@@ -914,7 +1008,7 @@ pub enum ModuleAction {
 /// 项目级的自动规划偏好：描述规划器如何枚举备选方案，**故意**不绑定任何单个机制。
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PlanningAction {
     SetIgnoreSurfaceConditions {
         ignore: bool,
@@ -975,6 +1069,8 @@ pub enum PlanningAction {
     },
     SetEnumeratedBeacon {
         beacon: usize,
+        #[serde(deserialize_with = "named_input")]
+        #[cfg_attr(feature = "specta", specta(type = AutoBeaconPlan))]
         plan: AutoBeaconPlan,
     },
     SetEnumeratedBeaconStrategy {
@@ -989,7 +1085,7 @@ pub enum PlanningAction {
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FlowAction {
     AddToTarget {
         flow: DualVar,

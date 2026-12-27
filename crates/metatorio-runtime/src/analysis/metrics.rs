@@ -64,7 +64,7 @@ pub struct Budget {
 /// though the frontier is normally used to set upper bounds. Keep the
 /// historical Budget decoder for saved documents. Forward the original map
 /// so duplicate fields cannot collapse before Budget checks them.
-pub(super) fn requested_budgets<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn requested_budgets<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Vec<Budget>, D::Error> {
     use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
@@ -87,6 +87,16 @@ pub(super) fn requested_budgets<'de, D: serde::Deserializer<'de>>(
         }
     }
     Vec::<Named>::deserialize(input).map(|items| items.into_iter().map(|item| item.0).collect())
+}
+
+/// Optimistic edits compare the same named bounds as an analysis preview.
+pub(crate) fn expected_budgets<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<Budget>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Expected(#[serde(deserialize_with = "requested_budgets")] Vec<Budget>);
+
+    Option::<Expected>::deserialize(input).map(|guard| guard.map(|x| x.0))
 }
 
 impl Indicator {

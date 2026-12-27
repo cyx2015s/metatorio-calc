@@ -516,7 +516,7 @@ async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarde
     assert_eq!(initial["effective"]["inspection_settings"][key], "false");
     let args = Parameters(serde_json::from_value(json!({
         "expected": before["edit_guard"],
-        "message":{"scope":"inspection","action":{"project":1,"field": key, "action":{"set":{"json":"true"}}}}
+        "message":{"scope":"inspection","action":{"project":1,"target":null,"field": key, "action":{"set":{"json":"true"}}}}
     })).unwrap());
     let _receipt = payload(mcp.dispatch(args).await.unwrap());
     let project = payload(read(json!({"project":1})).await.unwrap());

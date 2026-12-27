@@ -441,10 +441,10 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	target: AnalysisScope,
 	action: SettingAction_Deserialize,
 } } |
-/**  只读分析的显示参数。target 为空时编辑项目默认值。 */
+/**  只读分析的显示参数。编辑项目默认值时需明确传 target: null。 */
 { scope: "inspection"; action: {
 	project: ProjectId,
-	target?: AnalysisScope | null,
+	target: AnalysisScope | null,
 	field: string,
 	action: InspectionAction,
 } } |
@@ -481,7 +481,7 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	target: AnalysisScope,
 	action: SettingAction_Serialize,
 } } |
-/**  只读分析的显示参数。target 为空时编辑项目默认值。 */
+/**  只读分析的显示参数。编辑项目默认值时需明确传 target: null。 */
 { scope: "inspection"; action: {
 	project: ProjectId,
 	target: AnalysisScope | null,
@@ -542,7 +542,7 @@ export type ApplicationAction_Deserialize =
  *  负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
  */
 ({ "set-active-context": {
-	context?: string | null,
+	context: string | null,
 } }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } |
 /**  重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。 */
 ({ "rename-context": {
@@ -2088,9 +2088,9 @@ export type FactoryClusterZone = {
 export type FactoryContextAction = FactoryContextAction_Serialize | FactoryContextAction_Deserialize;
 
 export type FactoryContextAction_Deserialize = ({ "set-planet": {
-	planet?: string | null,
+	planet: string | null,
 } }) & { "set-debug"?: never; "set-surface"?: never } | ({ "set-surface": {
-	surface?: string | null,
+	surface: string | null,
 } }) & { "set-debug"?: never; "set-planet"?: never } | ({ "set-debug": {
 	enabled: boolean,
 } }) & { "set-planet"?: never; "set-surface"?: never };
@@ -3381,7 +3381,7 @@ export type ModuleAction_Deserialize = ({ "replace-config": {
 	config: ModuleConfigInput,
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | ({ "set-module-slot": {
 	slot: number,
-	module?: IdWithQuality | null,
+	module: IdWithQuality | null,
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } |
 /**  钳制插件数量到机器槽位上限（由外层适配层触发）。 */
 ({ "clamp-modules": {
@@ -3994,7 +3994,7 @@ export type ProjectAction_Deserialize = ({ "set-name": {
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-infinite-tech-level": {
 	tech: string,
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-quality-limit": {
-	quality?: string | null,
+	quality: string | null,
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  主品质。项目默认值可以在单个工厂中单独覆盖。 */
 ({ "set-major-quality": {
@@ -4010,7 +4010,7 @@ export type ProjectAction_Deserialize = ({ "set-name": {
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
-	context?: string | null,
+	context: string | null,
 } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never };
 
 /**  项目级的持久改动（原先由 ProjectContext 承担）。 */
