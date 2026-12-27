@@ -29,7 +29,11 @@ fn fixture(state: AppState) -> (MetatorioMcp, AnalysisRequest, AppDocument) {
         let mut r = state.runtime.lock().unwrap();
         r.install_context("asset".into(), prototype());
         r.set_active_context(Some("asset".into()));
-        r.state = RuntimeState::new(doc.clone()).unwrap();
+        r.state = RuntimeState::with_document_and_inspectors(
+            doc.clone(),
+            r.state.inspection_registry().as_ref().clone(),
+        )
+        .unwrap();
     }
     let request = serde_json::from_value(json!({
         "project":1,"scope":{"factory":2},"candidates":false,
@@ -499,5 +503,49 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
             id == "stats"
         );
         assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
+    }
+}
+
+#[tokio::test]
+async fn mcp_discovers_inspection_fields_and_preserves_the_wire_text_on_a_guarded_write() {
+    let (mcp, _, _) = fixture(AppState::default());
+    let read = |params| mcp.get_planning_state(Parameters(serde_json::from_value(params).unwrap()));
+    let before = payload(read(json!({"project":1})).await.unwrap());
+    let key = "equipment.details@1";
+    assert_eq!(before["inspection_catalog"][0]["field"], key);
+    assert_eq!(before["inspection_catalog"][0]["default_json"], "false");
+    assert!(before.get("inspection_settings").is_none());
+    let initial = payload(read(json!({"project":1,"factory":2})).await.unwrap());
+    assert_eq!(initial["effective"]["inspection_settings"][key], "false");
+    let args = Parameters(serde_json::from_value(json!({
+        "expected": before["edit_guard"],
+        "message":{"scope":"inspection","action":{"project":1,"field": key, "action":{"set":{"json":"true"}}}}
+    })).unwrap());
+    let _receipt = payload(mcp.dispatch(args).await.unwrap());
+    let project = payload(read(json!({"project":1})).await.unwrap());
+    assert_eq!(project["inspection_settings"][key], "true");
+    let factory = payload(read(json!({"project":1, "factory":2})).await.unwrap());
+    assert_eq!(factory["effective"]["inspection_settings"][key], "true");
+    assert!(
+        factory["factory_document"]
+            .get("inspection_settings")
+            .is_none()
+    );
+    let next_page = payload(
+        read(json!({"project":1,"limit":1,"offset":1}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(next_page["inspection_catalog"], json!([]));
+    assert_eq!(next_page["inspection_settings"], json!({}));
+    for path in ["inspection_catalog", "inspection_settings"] {
+        assert_eq!(next_page["page"]["totals"][path], 1);
+        assert!(
+            next_page["page"]["truncated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == path)
+        );
     }
 }

@@ -15,6 +15,7 @@ pub struct View {
     pub document: Arc<AppDocument>,
     pub dirty_projects: BTreeSet<ProjectId>,
     pub history: HistoryStatus,
+    pub(crate) inspectors: Arc<metatorio_runtime::settings::InspectionRegistry>,
     contexts: HashMap<ProjectId, Arc<PrototypeStore>>,
     guards: HashMap<ProjectId, EditGuard>,
     versions: Arc<metatorio_runtime::state::Generations>,
@@ -28,6 +29,7 @@ impl View {
             version: runtime.input_version(),
             dirty_projects: state.dirty_projects.clone(),
             history: state.history_status(),
+            inspectors: state.inspection_registry().clone(),
             versions: state.generations(),
             guards: document
                 .projects

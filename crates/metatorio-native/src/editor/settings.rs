@@ -10,6 +10,7 @@ use metatorio_runtime::{
 };
 
 mod controls;
+mod inspection;
 mod picker;
 use controls::Form;
 
@@ -30,6 +31,7 @@ pub(super) struct Panel {
     detached: Vec<Key>,
     key: Key,
     form: Form,
+    inspections: inspection::Page,
     confirm: Option<Vec<Key>>,
     error: Option<String>,
 }
@@ -89,13 +91,20 @@ impl Panel {
             detached: layer.iter().map(|entry| entry.key()).collect(),
             key,
             form: Form::default(),
+            inspections: inspection::Page::read(state, scope, defaults)?,
             confirm: None,
             error: None,
         })
     }
 
     pub(super) fn dirty(&self) -> bool {
-        self.form.dirty()
+        self.form.dirty() || self.inspections.dirty()
+    }
+
+    fn refresh(&self, state: &View, defaults: bool) -> Option<Self> {
+        let mut next = Self::read(state, self.scope, defaults, self.key)?;
+        next.inspections.visible = self.inspections.visible && next.inspections.available();
+        Some(next)
     }
 
     pub(super) fn finish(&mut self, state: &View, result: Result<(u64, bool), &Diagnostic>) {
@@ -110,7 +119,7 @@ impl Panel {
         // finish_dispatch may already report a *later* writer's revision.
         // Only continue editing automatically after precisely our own edit.
         if self.base.revision.checked_add(u64::from(changed)) == Some(revision)
-            && let Some(mut next) = Self::read(state, self.scope, self.defaults, self.key)
+            && let Some(mut next) = self.refresh(state, self.defaults)
             && next.base.revision == revision
             && next.base.session == self.base.session
             && next.base.context_generation == self.base.context_generation
@@ -184,8 +193,7 @@ impl Panel {
                                 .selectable_label(self.defaults == defaults, label)
                                 .clicked()
                                 && self.defaults != defaults
-                                && let Some(next) =
-                                    Self::read(state, self.scope, defaults, self.key)
+                                && let Some(next) = self.refresh(state, defaults)
                             {
                                 *self = next;
                             }
@@ -228,10 +236,15 @@ impl Panel {
                                         self.scope.project.0,
                                         self.defaults,
                                         self.key,
+                                        self.inspections.visible,
                                     ),
                                     |ui| {
                                         ScrollArea::vertical().id_salt("field").show(ui, |ui| {
-                                            command = self.field(ui, state);
+                                            command = if self.inspections.visible {
+                                                self.inspections.show(ui)
+                                            } else {
+                                                self.field(ui, state)
+                                            };
                                         });
                                     },
                                 );
@@ -249,11 +262,11 @@ impl Panel {
                         if self.dirty() {
                             if ui.button("放弃草稿").clicked() {
                                 self.form = Form::default();
+                                self.inspections.cancel();
                             }
                         } else if owner
                             && ui.button("重读设置").clicked()
-                            && let Some(next) =
-                                Self::read(state, self.scope, self.defaults, self.key)
+                            && let Some(next) = self.refresh(state, self.defaults)
                         {
                             *self = next;
                         }
@@ -268,6 +281,8 @@ impl Panel {
                         }
                     } else if self.dirty() {
                         ui.weak("先应用或取消当前输入，再切换设置。");
+                    } else if self.inspections.visible {
+                        ui.weak("分析选项只更改前沿报告的显示内容。");
                     } else if let Some(msg) = self.inheritance(ui) {
                         command = Some(msg);
                     }
@@ -294,12 +309,21 @@ impl Panel {
                 ui.spacing_mut().button_padding.y = 2.;
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.spacing_mut().interact_size.y = 20.;
+                if self.inspections.available()
+                    && ui
+                        .selectable_label(self.inspections.visible, "分析插件")
+                        .clicked()
+                {
+                    self.inspections.visible = true;
+                    self.form = Form::default();
+                    self.error = None;
+                }
                 for group in fields::CATALOG.chunk_by(|a, b| a.group == b.group) {
                     ui.add_space(4.);
                     ui.colored_label(ACCENT, RichText::new(group[0].group).strong());
                     for entry in group {
                         let key = entry.field;
-                        let selected = key == self.key;
+                        let selected = !self.inspections.visible && key == self.key;
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(selected, entry.short_label)
@@ -307,6 +331,7 @@ impl Panel {
                                 .clicked()
                                 && !selected
                             {
+                                self.inspections.visible = false;
                                 self.key = key;
                                 self.form = Form::default();
                                 self.error = None;

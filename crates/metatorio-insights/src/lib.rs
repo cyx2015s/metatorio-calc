@@ -7,6 +7,8 @@ use metatorio_runtime::analysis::{
     AnalysisReport, AnalysisResult, AnalysisScope, PlanInspection, PlanUsage, SupplyUsage,
 };
 
+use metatorio_runtime::settings::{InspectionRegistry, InspectionSettings, SettingField};
+
 mod equipment;
 mod supply;
 #[cfg(test)]
@@ -25,6 +27,13 @@ pub struct PointViewV1<'a> {
     pub cost: f64,
     pub mechanics: &'a [PlanUsage],
     pub supplies: &'a [SupplyUsage],
+    settings: &'a InspectionSettings,
+}
+
+impl PointViewV1<'_> {
+    pub fn setting<F: SettingField>(&self) -> Option<&F::Value> {
+        self.settings.get::<F>()
+    }
 }
 
 pub struct Findings {
@@ -36,6 +45,12 @@ pub struct Findings {
 /// `None` means the inspection does not apply. Errors are visible to the
 /// reader, but cannot invalidate a perfectly usable solution.
 pub trait Inspector: Send + Sync + 'static {
+    /// Called exactly once during assembly. A duplicate or invalid field
+    /// rejects the group before the host starts accepting documents.
+    fn register_settings(&self, _fields: &mut InspectionRegistry) -> Result<(), String> {
+        Ok(())
+    }
+
     fn inspect(&self, point: &PointViewV1<'_>) -> Result<Option<Findings>, String>;
 }
 
@@ -56,7 +71,10 @@ impl Slot for NamedInspector {
 }
 
 /// Immutable run list. The host chooses when to lend it a solved report.
-pub struct Inspectors(Vec<NamedInspector>);
+pub struct Inspectors {
+    providers: Vec<NamedInspector>,
+    settings: InspectionRegistry,
+}
 
 impl Inspectors {
     pub fn assemble(slots: &mut Slots<'_>) -> Result<Self, String> {
@@ -72,15 +90,26 @@ impl Inspectors {
             .chain(slots.take::<NamedInspector>())
             .collect();
         let mut names = std::collections::HashSet::new();
-        for NamedInspector { id, .. } in &providers {
+        let mut settings = InspectionRegistry::default();
+        for NamedInspector { id, inspector } in &providers {
             if id.is_empty() || id.contains(|c: char| c.is_whitespace() || c.is_control()) {
                 return Err(format!("无效的分析插件 ID {id:?}"));
             }
             if !names.insert(id) {
                 return Err(format!("重复注册分析插件 {id:?}"));
             }
+            inspector
+                .register_settings(&mut settings)
+                .map_err(|e| format!("{id}: {e}"))?;
         }
-        Ok(Self(providers))
+        Ok(Self {
+            providers,
+            settings,
+        })
+    }
+
+    pub fn settings(&self) -> &InspectionRegistry {
+        &self.settings
     }
 
     pub fn inspect(
@@ -88,6 +117,16 @@ impl Inspectors {
         scope: AnalysisScope,
         candidates: bool,
         report: &mut AnalysisReport,
+    ) -> Result<(), String> {
+        self.inspect_with_settings(scope, candidates, report, &self.settings.defaults())
+    }
+
+    pub fn inspect_with_settings(
+        &self,
+        scope: AnalysisScope,
+        candidates: bool,
+        report: &mut AnalysisReport,
+        settings: &InspectionSettings,
     ) -> Result<(), String> {
         let AnalysisResult::Frontier(frontier) = &mut report.result else {
             return Ok(());
@@ -100,9 +139,10 @@ impl Inspectors {
                 cost: point.cost,
                 mechanics: &point.mechanics,
                 supplies: &point.supplies,
+                settings,
             };
             let mut results = Vec::new();
-            for NamedInspector { id, inspector } in &self.0 {
+            for NamedInspector { id, inspector } in &self.providers {
                 metatorio_solver::control::check_cancelled()?;
                 let output = inspector.inspect(&view).and_then(|output| {
                     if let Some(f) = &output

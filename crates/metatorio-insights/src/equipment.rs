@@ -2,7 +2,9 @@ use crate::{Findings, InspectionFact, Inspector, PointViewV1};
 use ecs_app::{App, order::Node};
 use metatorio_core::LocatedMechanic;
 use metatorio_runtime::analysis::PlanColumn;
+use metatorio_runtime::settings::{Definition, InspectionRegistry, SettingField, SettingImpact};
 use metatorio_solver::CompensatedSum;
+use std::collections::BTreeMap;
 
 pub(crate) const ID: &str = "factory:equipment";
 
@@ -14,11 +16,30 @@ pub fn equipment(app: &mut App) {
 
 struct Equipment;
 
+struct Details;
+impl SettingField for Details {
+    type Value = bool;
+    const DEFINITION: Definition<bool> = Definition::new(
+        "equipment.details@1",
+        "按设备和品质展开主设备负荷",
+        SettingImpact::Display,
+        || false,
+    );
+}
+
 impl Inspector for Equipment {
+    fn register_settings(&self, fields: &mut InspectionRegistry) -> Result<(), String> {
+        fields.register::<Details>().map_err(|e| e.to_string())
+    }
     fn inspect(&self, point: &PointViewV1<'_>) -> Result<Option<Findings>, String> {
         let mut continuous = CompensatedSum::default();
         let mut dedicated = CompensatedSum::default();
         let mut near_integer = 0usize;
+        let mut details = point
+            .setting::<Details>()
+            .copied()
+            .unwrap_or(false)
+            .then(BTreeMap::<(&str, &str), CompensatedSum>::new);
         for (i, row) in point.mechanics.iter().enumerate() {
             if i.is_multiple_of(4096) {
                 metatorio_solver::control::check_cancelled()?;
@@ -28,7 +49,15 @@ impl Inspector for Equipment {
                 PlanColumn::Universe(LocatedMechanic::Local(m)) => &m.mechanic,
                 _ => continue,
             };
-            if row.amount > 0. && mechanic.references().machine.is_some() {
+            if row.amount > 0.
+                && let Some(machine) = mechanic.references().machine
+            {
+                if let Some(loads) = &mut details {
+                    loads
+                        .entry((&machine.id, &machine.quality))
+                        .or_default()
+                        .add(row.amount);
+                }
                 continuous.add(row.amount);
                 dedicated.add(row.amount.ceil());
                 // Even a very small load can be real. Warn about sensitivity
@@ -56,13 +85,19 @@ impl Inspector for Equipment {
                 "有 {near_integer} 条负荷超过下方整数（含零）不超过 0.0000001 台。微小需求或数值误差都会使每条多计一台，请核对。"
             ));
         }
+        let mut facts = vec![
+            fact("连续负荷", load),
+            fact("逐配置取整", installed),
+            fact("取整余量", installed - load),
+        ];
+        if let Some(loads) = details {
+            facts.extend(loads.into_iter().map(|((machine, quality), load)| {
+                fact(&format!("{machine} · {quality} · 连续负荷"), load.value())
+            }));
+        }
         Ok(Some(Findings {
             title: "主设备负荷与取整".into(),
-            facts: vec![
-                fact("连续负荷", load),
-                fact("逐配置取整", installed),
-                fact("取整余量", installed - load),
-            ],
+            facts,
             notes,
         }))
     }

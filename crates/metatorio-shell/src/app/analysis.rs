@@ -265,7 +265,12 @@ fn evaluate(
         .analyze(request.candidates, &request.query, progress)
         .map_err(|e| e.to_string())?;
     if matches!(report.result, AnalysisResult::Frontier(_)) {
-        inspectors?.inspect(request.scope, request.candidates, &mut report)?;
+        inspectors?.inspect_with_settings(
+            request.scope,
+            request.candidates,
+            &mut report,
+            snapshot.inspection_settings(),
+        )?;
     }
     Ok(report)
 }
@@ -313,7 +318,11 @@ pub async fn analyze_factory(
         return Err("分析已取消".into());
     }
     let report = report?;
-    if !with_runtime(state, |r| Ok(snapshot.current(r)))? {
+    if !with_runtime(state, |r| {
+        Ok(snapshot.current(r)
+            && (!matches!(report.result, AnalysisResult::Frontier(_))
+                || snapshot.inspections_current(r)))
+    })? {
         return Err("工厂、项目或游戏数据已变化，已丢弃过期结果".into());
     }
     if matches!(report.result, AnalysisResult::Frontier(_)) {
@@ -359,7 +368,9 @@ pub(crate) fn inspect_frontier(
             .map(|(_, preview)| Arc::clone(preview))
             .ok_or("预览已过期，请重新计算")?
     };
-    if !with_runtime(state, |r| Ok(preview.snapshot.current(r)))? {
+    if !with_runtime(state, |r| {
+        Ok(preview.snapshot.current(r) && preview.snapshot.inspections_current(r))
+    })? {
         return Err("工厂、项目或游戏数据已变化，请重新计算".into());
     }
     let AnalysisResult::Frontier(frontier) = &preview.report.result else {

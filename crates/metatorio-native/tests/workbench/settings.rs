@@ -587,3 +587,95 @@ fn a_local_list_starts_from_the_project_then_owns_even_an_empty_value() {
         p.planning.machine_preferences
     );
 }
+
+#[test]
+fn inspector_fields_use_the_same_guarded_editor_even_offline() {
+    use metatorio_runtime::{
+        message::InspectionAction as Action,
+        settings::{Definition, InspectionRegistry, SettingField, SettingImpact},
+    };
+    struct Toggle;
+    impl SettingField for Toggle {
+        type Value = bool;
+        const DEFINITION: Definition<bool> = Definition::new(
+            "test.enabled@1",
+            "扩展负荷视图",
+            SettingImpact::Display,
+            || false,
+        );
+    }
+    struct N;
+    impl SettingField for N {
+        type Value = u64;
+        const DEFINITION: Definition<u64> =
+            Definition::new("test.count@1", "显示数量", SettingImpact::Display, || 234);
+    }
+    let mut registry = InspectionRegistry::default();
+    registry.register::<Toggle>().unwrap();
+    registry.register::<N>().unwrap();
+    for scope in scopes() {
+        let mut r =
+            Runtime::with_document_and_inspectors(scenario::demo(), registry.clone()).unwrap();
+        let mut ui = opened(&r, scope);
+        ui.click("分析插件");
+        ui.click("跟随项目 · 复制为本地");
+        assert!(
+            matches!(submit(&mut ui,&mut r), AppMessage::Inspection{action:Action::Localize,target:Some(t),..} if t == scope.target)
+        );
+        ui.click("项目默认");
+        ui.click("启用");
+        assert!(
+            matches!(submit(&mut ui,&mut r), AppMessage::Inspection{action: Action::Set{json},target:None,..} if json=="true")
+        );
+        assert!(*r.state.setting::<Toggle>(scope.project, None).unwrap());
+        assert!(
+            !r.state
+                .setting::<Toggle>(scope.project, Some(scope.target))
+                .unwrap()
+        );
+        ui.click("当前工厂");
+        ui.click("恢复跟随");
+        submit(&mut ui, &mut r);
+        assert!(
+            *r.state
+                .setting::<Toggle>(scope.project, Some(scope.target))
+                .unwrap()
+        );
+        ui.click("编辑 JSON");
+        ui.type_in("234", "9007199254740993");
+        ui.click("应用 JSON");
+        let Some(Intent::Adjust { message, base }) = ui.action.take() else {
+            panic!("missing JSON edit");
+        };
+        assert_eq!(
+            message,
+            AppMessage::Inspection {
+                project: scope.project,
+                target: Some(scope.target),
+                field: "test.count@1".to_string(),
+                action: Action::Set {
+                    json: "9007199254740993".into()
+                },
+            }
+        );
+        assert!(r.dispatch_checked(&base, message).unwrap().changed);
+        // Without a host acknowledgement the draft must remain recoverable.
+        ui.view = View::capture(&r);
+        ui.click("放弃草稿");
+        ui.click("重读设置");
+        assert!(text(&ui.events(vec![]), "9007199254740993").is_some());
+        assert_eq!(
+            *r.state
+                .setting::<N>(scope.project, Some(scope.target))
+                .unwrap(),
+            9_007_199_254_740_993
+        );
+        r.state.undo().unwrap();
+        assert_eq!(
+            *r.state
+                .setting::<N>(scope.project, Some(scope.target))
+                .unwrap(),
+            234
+        );
+    }
+}

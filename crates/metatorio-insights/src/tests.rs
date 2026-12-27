@@ -200,3 +200,54 @@ fn invalid_numbers_are_visible_failures_and_cancellation_discards_work() {
     assert!(result[0].notes[0].contains("数值"));
     assert_eq!(result[1].id, "factory:equipment");
 }
+
+#[test]
+fn installed_equipment_provider_owns_its_setting_and_splits_only_the_observation() {
+    use metatorio_runtime::{AppDocument, RuntimeState};
+    let inspectors = App::new()
+        .add(equipment)
+        .try_finish(Inspectors::assemble)
+        .unwrap();
+    let [control] = inspectors.settings().controls() else {
+        panic!("missing control")
+    };
+    assert_eq!(control.field, "equipment.details@1");
+    assert_eq!(control.default_json, "false");
+    let source: AppDocument = serde_json::from_value(serde_json::json!({
+        "schema_version":4,"projects":[{"id":1, "inspection_settings":{(control.field.clone()):"true"}}]
+    })).unwrap();
+    let mut r = RuntimeState::new(source).unwrap();
+    r.attach_inspectors(inspectors.settings()).unwrap();
+    let selected = &r.document().projects[0].inspection_settings;
+    let mut input = report();
+    let AnalysisResult::Frontier(frontier) = &mut input.result else {
+        unreachable!()
+    };
+    for (m, quality) in frontier.points[0]
+        .mechanics
+        .iter_mut()
+        .zip(["rare", "normal", "epic"])
+    {
+        let PlanColumn::Universe(LocatedMechanic::Local(local)) = &mut m.column else {
+            unreachable!()
+        };
+        let Mechanic::Solar(solar) = &mut local.mechanic else {
+            unreachable!()
+        };
+        solar.solar_panel = IdWithQuality::new("solar-panel", quality);
+    }
+    inspectors.inspect(SCOPE, true, &mut input).unwrap();
+    let totals = &observations(&input)[0].facts;
+    assert_eq!(totals.len(), 3);
+    let summary = serde_json::to_value(totals).unwrap();
+    inspectors
+        .inspect_with_settings(SCOPE, true, &mut input, selected)
+        .unwrap();
+    let details = &observations(&input)[0].facts;
+    assert_eq!(serde_json::to_value(&details[..3]).unwrap(), summary);
+    assert_eq!(details.len(), 5);
+    assert!(details[3].label.contains("normal"));
+    assert_eq!(details[3].value, 1.25);
+    assert!(details[4].label.contains("rare"));
+    assert_eq!(details[4].value, 0.25);
+}

@@ -87,7 +87,8 @@ struct DispatchParams {
     /// `project` / `factory`——都在 `action` 里面）：
     ///
     /// - `{ "scope": "application", "action": { "new-project": { "name": "…" } } }`
-    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-mining-productivity": { "productivity": 0.5 } } } } }`
+    /// - `{ "scope": "settings", "action": { "project": 1, "target": { "factory": 2 }, "action": { "set": { "set-value": { "field": "mining_productivity", "value": 0.5 } } } } }`
+    /// - `{ "scope": "inspection", "action": { "project": 1, "field": "equipment.details@1", "action": { "set": { "json": "true" } } } }`
     /// - `{ "scope": "project", "action": { "project": 1, "action": { "add-factory": { "name": "…", "template": "empty" } } } }`
     /// - `{ "scope": "factory", "action": { "project": 1, "factory": 2, "action": { "flow": { "add-to-target": { "flow": { "Item": { "id": "iron-plate", "quality": "normal" } }, "amount": 60.0 } } } } }`
     ///
@@ -235,7 +236,8 @@ impl MetatorioMcp {
         不给 `project` → 项目索引（id / 名称 / 规模计数）；  \
         给 `project` → 该项目的设置与规划偏好 + 工厂索引；  \
         给 `project`+`factory` → 该工厂的文档（机制 / 目标 / 目标表达式 / 外部输入）；  \
-        指定 factory 或 universe 时，effective 包含继承后的 settings 和 planning，overrides 只记录本地字段。  \
+        项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
+        指定 factory 或 universe 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
         `config` 是它的零件（类型 / 机器 / 配方 / 插件 / 插件塔 / 燃料），`inputs`/\
         `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
@@ -421,7 +423,7 @@ impl MetatorioMcp {
                 .await
                 .map_err(|e| McpError::invalid_params(e, None))?;
         }
-        let (snapshot, revision, guard, notices, effective, planning_generation) = {
+        let (snapshot, revision, guard, notices, effective, planning_generation, inspectors) = {
             let state = host.state();
             let runtime = state.runtime.lock().map_err(|_| {
                 McpError::internal_error("runtime 锁已损坏（poisoned）".to_string(), None)
@@ -481,7 +483,15 @@ impl MetatorioMcp {
                 }
                 _ => (None, None),
             };
-            (snapshot, revision, guard, notices, effective, generation)
+            (
+                snapshot,
+                revision,
+                guard,
+                notices,
+                effective,
+                generation,
+                runtime.state.inspection_registry().clone(),
+            )
         };
         if let (Some(solved), Some(guard)) = (&solve, &guard) {
             verify_solve_read(guard, solved.revision, solved.report.context_generation)?;
@@ -551,6 +561,21 @@ impl MetatorioMcp {
         }
 
         let (mut value, mut report) = planning_state_value(&snapshot, page);
+        if let DocSnapshot::Project(project) = &snapshot {
+            if !inspectors.controls().is_empty() {
+                let (items, total) = page.slice(inspectors.controls());
+                report.record("inspection_catalog", total, items.len());
+                value["inspection_catalog"] = serde_json::json!(items);
+            }
+            if !project.inspection_settings.is_empty() {
+                value["inspection_settings"] = serde_json::json!(project.inspection_settings);
+                report.field_map(
+                    &mut value["inspection_settings"],
+                    "inspection_settings",
+                    page,
+                );
+            }
+        }
         if !notices.is_empty()
             && let Some(object) = value.as_object_mut()
         {
@@ -1868,6 +1893,20 @@ fn truncation_hint(total: usize, returned: usize) -> String {
 }
 
 impl PageReport {
+    fn field_map(&mut self, value: &mut serde_json::Value, path: &str, page: Page) {
+        let Some(fields) = value.as_object_mut() else {
+            return;
+        };
+        let total = fields.len();
+        let mut i = 0;
+        fields.retain(|_, _| {
+            let keep = (page.offset..page.offset.saturating_add(page.limit)).contains(&i);
+            i += 1;
+            keep
+        });
+        self.record(path, total, fields.len());
+    }
+
     fn trim_point(&mut self, point: &mut metatorio_runtime::analysis::PlanPoint, page: Page) {
         self.trim(&mut point.mechanics, "mechanics", page);
         self.trim(&mut point.supplies, "supplies", page);
@@ -1935,7 +1974,20 @@ fn effective_page(
     report: &mut PageReport,
     page: Page,
 ) -> serde_json::Value {
-    let mut value = serde_json::json!(settings);
+    let mut value = serde_json::json!({
+        "settings": settings.settings,
+        "planning": settings.planning
+    });
+    if !settings.extensions.is_empty() {
+        value["inspection_settings"] = serde_json::json!(
+            metatorio_runtime::settings::InspectionSettings::effective(settings)
+        );
+        report.field_map(
+            &mut value["inspection_settings"],
+            "effective.inspection_settings",
+            page,
+        );
+    }
     for section in ["settings", "planning"] {
         if let Some(fields) = value[section].as_object_mut() {
             let names = fields.keys().cloned().collect::<Vec<_>>();
@@ -1953,6 +2005,9 @@ fn page_overrides(
     report: &mut PageReport,
     page: Page,
 ) {
+    if let Some(fields) = document.get_mut("inspection_settings") {
+        report.field_map(fields, &format!("{prefix}.inspection_settings"), page);
+    }
     if let Some(entries) = document.get_mut("overrides").and_then(|v| v.as_array_mut()) {
         for entry in entries.iter_mut().filter_map(|v| v.as_object_mut()) {
             if let Some(field) = entry.get("field").and_then(|f| f.as_str()) {

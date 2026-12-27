@@ -370,11 +370,19 @@ impl AppState {
 
     /// Start an isolated session with prepared prototypes and a document.
     /// No file destinations or global configuration are implicitly adopted.
-    pub fn from_runtime(runtime: Runtime) -> Self {
-        Self {
-            runtime: Mutex::new(runtime),
-            ..Self::default()
+    pub fn from_runtime(runtime: Runtime) -> Result<Self, String> {
+        Self::default().embed(runtime)
+    }
+
+    fn embed(mut self, mut runtime: Runtime) -> Result<Self, String> {
+        if let Ok(providers) = &self.inspections {
+            runtime
+                .state
+                .attach_inspectors(providers.settings())
+                .map_err(|e| e.to_string())?;
         }
+        self.runtime = Mutex::new(runtime);
+        Ok(self)
     }
 
     /// Embed a runtime and a caller-owned plugin set. This path never
@@ -382,11 +390,8 @@ impl AppState {
     pub fn from_runtime_with_extensions(
         runtime: Runtime,
         extensions: crate::extensions::Extensions,
-    ) -> Self {
-        Self {
-            runtime: Mutex::new(runtime),
-            ..Self::with_extensions(extensions)
-        }
+    ) -> Result<Self, String> {
+        Self::with_extensions(extensions).embed(runtime)
     }
 
     /// A native host can borrow the current document without cloning the
@@ -422,12 +427,16 @@ impl AppState {
         loaders: Result<crate::activities::loaders::Loaders, String>,
         inspections: Result<metatorio_insights::Inspectors, String>,
     ) -> Self {
+        let runtime = inspections.as_ref().map_or_else(
+            |_| Runtime::new(),
+            |p| Runtime::with_inspectors(p.settings().clone()),
+        );
         Self {
             loaders,
             inspections: inspections.map(Arc::new),
             compilers: Ok(Default::default()),
             analyses: Mutex::default(),
-            runtime: Mutex::new(Runtime::new()),
+            runtime: Mutex::new(runtime),
             solve_jobs: solve_jobs::SolveJobs::default(),
             universe_jobs: solve_jobs::SolveJobs::default(),
             universe_plan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
@@ -4592,7 +4601,7 @@ mod tests {
             revision: runtime.state.revision,
             context_generation: Some(7),
         };
-        let state = AppState::from_runtime(runtime);
+        let state = AppState::from_runtime(runtime).unwrap();
         let edit = |action| {
             state
                 .runtime
@@ -4914,11 +4923,13 @@ mod tests {
             })
             .collect();
             project.factories.push(factory);
-            runtime.state.import_projects(&AppDocument {
-                projects: vec![project],
-                ..Default::default()
-            })
-            .unwrap();
+            runtime
+                .state
+                .import_projects(&AppDocument {
+                    projects: vec![project],
+                    ..Default::default()
+                })
+                .unwrap();
             let imported = runtime.state.document().projects.last().unwrap();
             (imported.id, imported.factories[0].id)
         };

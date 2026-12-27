@@ -136,18 +136,24 @@ impl Session {
         runtime: Runtime,
         ctx: &Context,
         workers: tokio::runtime::Handle,
-        state: impl FnOnce(Runtime) -> AppState,
+        state: impl FnOnce(Runtime) -> Result<AppState, String>,
     ) -> Result<Self, String> {
-        let view = View::capture(&runtime);
-        let mut editor = Editor::default();
-        for project in &view.document.projects {
-            for notice in runtime.state.import_notices(project.id) {
-                editor.report(notice.clone());
-            }
-        }
+        let state = state(runtime)?;
+        let (view, editor) = state
+            .try_read(|runtime| {
+                let view = View::capture(runtime);
+                let mut editor = Editor::default();
+                for project in &view.document.projects {
+                    for notice in runtime.state.import_notices(project.id) {
+                        editor.report(notice.clone());
+                    }
+                }
+                (view, editor)
+            })?
+            .ok_or("无法读取初始工程")?;
         let (tx, rx) = mpsc::channel();
         let host = Arc::new(NativeHost {
-            state: state(runtime),
+            state,
             temp: tempfile::tempdir().map_err(|e| e.to_string())?,
             tx,
             ctx: ctx.clone(),
