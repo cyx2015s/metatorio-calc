@@ -644,11 +644,7 @@ pub(crate) fn solve_universe_inner(
         })
         .transpose()
         .map_err(|e| e.to_string())?;
-    let entries: HashMap<_, _> = universe
-        .mechanics
-        .iter()
-        .map(|e| (e.id, &e.mechanic))
-        .collect();
+    let entries = universe.enabled_by_id().map_err(|e| e.to_string())?;
     let origins: HashMap<_, _> = mapping
         .iter()
         .map(|(&id, &mechanic)| {
@@ -672,8 +668,15 @@ pub(crate) fn solve_universe_inner(
     let (solution, budgets) = if universe.budgets.is_empty() {
         (problem.solve_for_edit(session, progress), vec![])
     } else {
-        crate::analysis::solve_universe_budgets(problem, universe, &mapping, session, progress)
-            .map_err(|e| e.to_string())?
+        crate::analysis::solve_universe_budgets(
+            problem,
+            &universe.budgets,
+            &entries,
+            &mapping,
+            session,
+            progress,
+        )
+        .map_err(|e| e.to_string())?
     };
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
 

@@ -267,7 +267,7 @@ impl RecipeQuotes {
                             prices,
                             &[],
                             &problem,
-                            &Columns::universe(&doc, &ids),
+                            &Columns::universe(&doc.enabled_by_id()?, &ids),
                             Some(&self.index),
                         )?;
                         validate(prices)

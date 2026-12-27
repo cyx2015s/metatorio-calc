@@ -2453,12 +2453,7 @@ pub(crate) fn build_enumerated_factory_problem(
     crate::validate::factory_profile(prototype, factory, false, &[])?;
     let all_sources = factory_source_prices(prototype, factory)?;
     let context = Context::new(prototype, game);
-    let mut mech_by_id = HashMap::with_capacity(factory.mechanics.len());
-    for entry in &factory.mechanics {
-        if entry.enabled {
-            mech_by_id.insert(entry.id, &entry.mechanic);
-        }
-    }
+    let mech_by_id = factory.enabled_by_id()?;
     let expansion = enumeration.expand(
         factory
             .mechanics

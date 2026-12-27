@@ -430,7 +430,7 @@ impl AnalysisSnapshot {
                 let mut report = analyze(
                     snapshot.revision,
                     Model::new(problem).map_err(|e| search.error(e))?,
-                    Columns::universe(doc, &ids),
+                    Columns::universe(&doc.enabled_by_id()?, &ids),
                     search,
                     &doc.budgets,
                     query,
@@ -444,7 +444,7 @@ impl AnalysisSnapshot {
                     pricing::quote_additional(
                         &mut report,
                         &problem,
-                        &Columns::universe(expanded, &ids),
+                        &Columns::universe(&expanded.enabled_by_id()?, &ids),
                     )?;
                 }
                 Ok(report)

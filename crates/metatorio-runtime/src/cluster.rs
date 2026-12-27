@@ -254,11 +254,7 @@ pub fn extract_factory_graph_with_game(
         return Err("传送带速率必须为正的有限值".into());
     }
     let ctx = Context::new(store, game);
-    let entry_by_id: HashMap<MechanicId, &Mechanic> = factory
-        .mechanics
-        .iter()
-        .map(|e| (e.id, &e.mechanic))
-        .collect();
+    let entry_by_id = factory.enabled_by_id().map_err(|e| e.to_string())?;
 
     let mut nodes: Vec<MechanicNode> = Vec::new();
     let mut producers: BTreeMap<Material, Vec<(usize, f64)>> = BTreeMap::new();

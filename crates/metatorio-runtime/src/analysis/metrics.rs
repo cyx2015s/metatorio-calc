@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::linear::{LinearIndicator, WeightsByKind, validate_definitions};
 use super::{BudgetUsage, Measure, PlanColumn, RuntimeError, analysis_error};
-use crate::{
-    ExpandedVarId, FactoryDocument, MechanicId, UniverseDocument, universe::UniverseVarId,
-};
+use crate::{ExpandedVarId, FactoryDocument, MechanicId, universe::UniverseVarId};
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -417,8 +415,10 @@ impl<'a> Columns<'a, ExpandedVarId> {
     }
 }
 impl<'a> Columns<'a, UniverseVarId> {
-    pub fn universe(doc: &'a UniverseDocument, ids: &HashMap<UniverseVarId, MechanicId>) -> Self {
-        let by_id: HashMap<_, _> = doc.mechanics.iter().map(|m| (m.id, &m.mechanic)).collect();
+    pub fn universe(
+        by_id: &HashMap<MechanicId, &'a LocatedMechanic>,
+        ids: &HashMap<UniverseVarId, MechanicId>,
+    ) -> Self {
         Self(
             ids.iter()
                 .map(|(&var, &id)| (var, (id, Origin::Universe(by_id[&id]))))
@@ -596,10 +596,11 @@ pub(crate) fn solve_candidate_budgets(
 
 pub(crate) fn solve_universe_budgets(
     problem: SolverData<LocatedDualVar, UniverseVarId>,
-    doc: &UniverseDocument,
+    budgets: &[Budget],
+    by_id: &HashMap<MechanicId, &LocatedMechanic>,
     ids: &HashMap<UniverseVarId, MechanicId>,
     session: Option<&EditSession>,
     progress: impl FnMut(ProblemSize),
 ) -> Result<BudgetSolution<LocatedDualVar, UniverseVarId>, RuntimeError> {
-    Columns::universe(doc, ids).solve(problem, &doc.budgets, session, progress)
+    Columns::universe(by_id, ids).solve(problem, budgets, session, progress)
 }

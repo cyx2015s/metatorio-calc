@@ -127,13 +127,7 @@ impl<'a> SolvedLoads<'a> {
                 let SolveStatus::Solved { mechanics, .. } = self.status else {
                     return Err("缺少原始负载".into());
                 };
-                let entries: HashMap<_, _> = self
-                    .factory
-                    .mechanics
-                    .iter()
-                    .filter(|entry| entry.enabled)
-                    .map(|entry| (entry.id, &entry.mechanic))
-                    .collect();
+                let entries = self.factory.enabled_by_id().map_err(|e| e.to_string())?;
                 let active = mechanics.iter().filter(|r| !r.is_virtual && r.amount != 0.);
                 let columns = expand(
                     active.clone().filter_map(|row| {
