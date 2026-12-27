@@ -299,6 +299,9 @@ pub(crate) fn configured_components(
 ) -> Result<(), RuntimeError> {
     profile::check_refs(store, id, row.references())?;
     category::check(store, id, row)?;
+    if let Some(fluid) = row.fluid {
+        check_inlet(store, id, row, fluid)?;
+    }
 
     // Stored rows and whole-row imports do not go through the individual
     // quality pickers. Never silently interpret a quality lost in a context
@@ -322,17 +325,47 @@ pub(crate) fn configured_components(
     }
     if row.kind == metatorio_core::mechanic::MechanicKind::Boiler
         && row.fluid.is_some_and(String::is_empty)
+        && inlet_filter(store, row).is_none()
     {
-        let filter = row
-            .machine
-            .and_then(|m| store.entity(&m.id))
-            .and_then(|r| r.component::<metatorio_data::BoilerComponent>())
-            .and_then(|b| b.fluid_box.filter.as_deref());
-        if filter.is_none_or(str::is_empty) {
-            return Ok(());
-        }
+        return Ok(());
     }
     burner_choice(store, id, row, fuel)
+}
+
+fn inlet_filter<'a>(
+    store: &'a PrototypeStore,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+) -> Option<&'a str> {
+    use metatorio_core::mechanic::MechanicKind;
+    use metatorio_data::{BoilerComponent, GeneratorComponent};
+
+    let machine = store.entity(&row.machine?.id)?;
+    let inlet = match row.kind {
+        MechanicKind::Generator => &machine.component::<GeneratorComponent>()?.fluid_box,
+        MechanicKind::Boiler => &machine.component::<BoilerComponent>()?.fluid_box,
+        _ => return None,
+    };
+    inlet.filter.as_deref().filter(|name| !name.is_empty())
+}
+
+// Expansion uses the device's fixed inlet before the row's chosen fluid.
+// A machine-only edit may leave a repairable draft. Do not overwrite it.
+pub(crate) fn check_inlet(
+    store: &PrototypeStore,
+    id: MechanicId,
+    row: metatorio_core::mechanic::MechanicComponents<'_>,
+    fluid: &str,
+) -> Result<(), RuntimeError> {
+    if !fluid.is_empty()
+        && let Some(required) = inlet_filter(store, row)
+        && required != fluid
+    {
+        return Err(RuntimeError::InvalidValue(format!(
+            "机制 {} 的流体入口只接受 {required}，不能使用 {fluid}，请更换流体或设备",
+            id.0
+        )));
+    }
+    Ok(())
 }
 
 /// Check the prospective fuel before a typed edit mutates the card. An empty
@@ -607,7 +640,10 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
         SetTemperature(TemperatureEdit::Heat(t)) => validate_heat_temperature(*t, 15.),
         SetMachine(machine) => require_id(store, PrototypeGroup::Entity, "机器", machine),
         SetRecipe(recipe) => require_id(store, PrototypeGroup::Recipe, "配方", recipe),
-        SetResource(resource) => require(store, PrototypeGroup::Entity, "资源", resource),
+        SetResource(resource) => {
+            require(store, PrototypeGroup::Entity, "资源", resource)?;
+            category::resource(store, resource).map(|_| ())
+        }
         SetFuel(fuel) => require_fuel(store, fuel),
         Module(action) => validate_module(store, action),
         SetItem(item) => require_id(store, PrototypeGroup::Item, "物品", item),

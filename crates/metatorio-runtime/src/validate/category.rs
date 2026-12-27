@@ -9,6 +9,23 @@ use metatorio_data::crafting::RecipeMismatch;
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{MiningDrillComponent, RecipeComponent, ResourceEntityComponent};
 
+// Buildings also have minable results so that the player can dismantle
+// them. Only a resource prototype can be the input of a mining drill.
+// Missing prototypes remain editable in old documents.
+pub(super) fn resource<'a>(
+    store: &'a PrototypeStore,
+    name: &str,
+) -> Result<Option<&'a ResourceEntityComponent>, RuntimeError> {
+    store
+        .entity(name)
+        .map(|record| {
+            record
+                .component::<ResourceEntityComponent>()
+                .ok_or_else(|| RuntimeError::InvalidValue(format!("实体 {name} 不是采矿资源")))
+        })
+        .transpose()
+}
+
 pub(super) fn check(
     store: &PrototypeStore,
     id: MechanicId,
@@ -52,14 +69,12 @@ pub(super) fn check(
         MechanicKind::Mining => {
             let selected = row.resource.expect("resource role");
             let host = row.machine.expect("drill role");
-            if let Some(resource) = store.entity(selected)
+            if let Some(resource) = resource(store, selected)?
                 && let Some(drill) = store
                     .entity(&host.id)
                     .and_then(|r| r.component::<MiningDrillComponent>())
             {
-                if let Some(resource) = resource.component::<ResourceEntityComponent>()
-                    && drill.supports_resource(resource) == Some(false)
-                {
+                if drill.supports_resource(resource) == Some(false) {
                     return Err(RuntimeError::InvalidValue(format!(
                         "机制 {}：采矿机 {} 无法开采资源 {}（需要 {} 类别），请更换采矿机或资源",
                         id.0,

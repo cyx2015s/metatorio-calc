@@ -173,6 +173,9 @@ impl Production<'_> {
     fn fluid(&mut self, fluid: String) -> Result<bool, RuntimeError> {
         use metatorio_core::mechanic::MechanicKind as Kind;
         let row = self.local()?;
+        if let Some(store) = self.store {
+            crate::validate::check_inlet(store, self.id, row, &fluid)?;
+        }
         match row.kind {
             Kind::Generator if row.machine.is_some_and(|m| self.burns_items(m)) => Err(
                 RuntimeError::InvalidOperation("固体燃料发电机没有流体入口，不能编辑流体或温度"),

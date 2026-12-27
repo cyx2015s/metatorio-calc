@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 #[path = "machine_categories/channels.rs"]
 mod channels;
+#[path = "machine_categories/inputs.rs"]
+mod inputs;
 #[path = "machine_categories/modules.rs"]
 mod modules;
 #[path = "machine_categories/review.rs"]
