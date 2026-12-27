@@ -4,7 +4,7 @@ use metatorio_blueprint::schema::Direction;
 use metatorio_core::Accessibility;
 use metatorio_runtime::{FactorySettings, ProjectSnapshot};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
@@ -526,7 +526,7 @@ fn load_blueprint_logistics_context(
     snapshot: &ProjectSnapshot,
     settings: &FactorySettings,
     access: &Accessibility,
-    dump_path: &std::path::Path,
+    state: &AppState,
     manual: bool,
 ) -> Result<
     (
@@ -535,11 +535,8 @@ fn load_blueprint_logistics_context(
     ),
     String,
 > {
-    let raw = std::fs::read(dump_path).map_err(|e| format!("读取上下文数据失败: {e}"))?;
-    metatorio_data::profile::check_binding(&snapshot.resolved_context_id, &raw)?;
-    let dump: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
-    let mut fluid_ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+    let mut fluid_ports =
+        super::catalog::blueprint_ports(state, &snapshot.resolved_context_id, &snapshot.store)?;
     let catalog = metatorio_blueprint::LogisticsCatalog::for_settings(
         snapshot,
         settings,
@@ -548,18 +545,6 @@ fn load_blueprint_logistics_context(
         manual,
     );
     Ok((fluid_ports, catalog))
-}
-
-async fn resolve_blueprint_snapshot_and_dump(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-) -> Result<(metatorio_runtime::SolveSnapshot, PathBuf), String> {
-    let snapshot = factory_snapshot(state, project, factory).await?;
-    // A project following the global context may already have switched
-    // again. Read its port geometry from the store captured for this solve.
-    let dump_path = super::context_dump_path(state, &snapshot.resolved_context_id)?;
-    Ok((snapshot, dump_path))
 }
 
 /// 查询当前工程与科技树下可用于蓝图生成的传送带、电线杆、机械臂与堆叠上限目录。
@@ -575,12 +560,11 @@ pub async fn get_blueprint_logistics_catalog(
     let menu = move |settings: FactorySettings,
                      snapshot: &ProjectSnapshot,
                      access: &Accessibility| {
-        let dump_path = super::context_dump_path(worker.state(), &snapshot.resolved_context_id)?;
         let (fluid_ports, catalog) = load_blueprint_logistics_context(
             snapshot,
             &settings,
             access,
-            &dump_path,
+            worker.state(),
             manual.unwrap_or_default(),
         )?;
         let max_stack = catalog.max_achievable_belt_stack_size();
@@ -695,9 +679,8 @@ pub async fn generate_factory_blueprint(
     factory: FactoryId,
     opts: BlueprintGenerateOptions,
 ) -> Result<BlueprintExportResult, String> {
-    let state = host.state();
-    let (snapshot, dump_path) =
-        resolve_blueprint_snapshot_and_dump(state, project, factory).await?;
+    let snapshot = factory_snapshot(host.state(), project, factory).await?;
+    let worker = host.clone();
 
     tokio::task::spawn_blocking(move || {
         let manual = opts.manual_logistics.unwrap_or_default();
@@ -706,7 +689,7 @@ pub async fn generate_factory_blueprint(
             &snapshot,
             &snapshot.factory_doc.settings,
             &access,
-            &dump_path,
+            worker.state(),
             manual,
         )?;
 

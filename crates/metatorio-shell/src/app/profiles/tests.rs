@@ -418,3 +418,33 @@ fn independent_game_invocations_never_consume_a_previous_dump() {
     drop(a);
     assert!(!script.exists());
 }
+
+#[tokio::test]
+async fn blueprint_rejects_a_different_profile_installed_under_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open(dir.path());
+    let state = host.state();
+    let base = seed(&host).await;
+    let first = install_profile(&host, base.clone(), rules(&base))
+        .await
+        .unwrap()
+        .id;
+    let store = context_store_arc(state, &first).await.unwrap();
+    assert!(catalog::blueprint_ports(state, &first, &store).is_ok());
+
+    // The file and its digest are unchanged, only the runtime projection differs.
+    let newer = profile::prepare(RAW, &rules(&base).replace("#1", "#2")).unwrap();
+    assert_ne!(store.profile_id(), newer.store.profile_id());
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .install_context(first.clone(), newer.store);
+    let replacement = context_store_arc(state, &first).await.unwrap();
+    assert!(catalog::blueprint_ports(state, &first, &store).is_err());
+    assert!(
+        catalog::blueprint_ports(state, &first, &replacement)
+            .unwrap_err()
+            .contains("规则档不同")
+    );
+}

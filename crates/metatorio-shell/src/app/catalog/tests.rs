@@ -160,3 +160,181 @@ async fn malformed_locale_is_retried_but_a_valid_empty_table_is_shared() {
         &catalog_index_for(&state, &id).await.unwrap()
     ));
 }
+
+#[tokio::test]
+async fn blueprint_disk_content_must_match_even_after_a_successful_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::default();
+    let id = register(&state, dir.path(), None);
+    let store = context_store_arc(&state, &id).await.unwrap();
+    let path = context_dump_path(&state, &id).unwrap();
+    let read = || blueprint_ports(&state, &id, &store);
+    let other = DEMO_DUMP.replace("iron-gear-wheel", "iron-gear-other");
+    assert_ne!(other, DEMO_DUMP);
+    assert_eq!(other.len(), DEMO_DUMP.len());
+    for _ in 0..2 {
+        // Same length and valid JSON, before the first read and again on a hot slot.
+        std::fs::write(&path, &other).unwrap();
+        assert!(read().unwrap_err().contains("上下文数据不匹配"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(read().unwrap_err().contains("读取上下文数据失败"));
+        std::fs::write(&path, DEMO_DUMP).unwrap();
+        assert!(
+            read()
+                .unwrap()
+                .recipe_output_stats("iron-gear-wheel")
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn blueprint_source_for_a_legacy_alias_is_bound_to_the_installed_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::default();
+    let id = register(&state, dir.path(), None);
+    let alias = "legacy";
+    let path = {
+        let mut r = state.contexts.lock().unwrap();
+        let mut meta = r.meta[&id].clone();
+        meta.id = alias.into();
+        r.meta.insert(alias.into(), meta);
+        std::fs::create_dir_all(r.store_dir(alias)).unwrap();
+        r.dump_path(alias)
+    };
+    std::fs::write(&path, DEMO_DUMP).unwrap();
+    let store = context_store_arc(&state, alias).await.unwrap();
+    assert!(blueprint_ports(&state, alias, &store).is_ok());
+    let other = DEMO_DUMP.replace("iron-gear-wheel", "iron-gear-other");
+    std::fs::write(&path, &other).unwrap();
+    assert!(
+        blueprint_ports(&state, alias, &store)
+            .unwrap_err()
+            .contains("上下文数据不匹配")
+    );
+
+    // A host can install a detached store under the same legacy alias.
+    // Do not attach our old source proof or reuse its physical tables.
+    let replacement = crate::profiles::parse(other.as_bytes()).unwrap().store;
+    state
+        .runtime
+        .lock()
+        .unwrap()
+        .install_context(alias.into(), replacement);
+    assert!(blueprint_ports(&state, alias, &store).is_err());
+    let current = context_store_arc(&state, alias).await.unwrap();
+    let ports = blueprint_ports(&state, alias, &current).unwrap();
+    assert!(ports.recipe_output_stats("iron-gear-other").is_some());
+    assert!(ports.recipe_output_stats("iron-gear-wheel").is_none());
+    assert!(
+        Slot::for_store(&state, alias, &current)
+            .unwrap()
+            .ports
+            .get()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn blueprint_readers_share_physics_until_slot_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::default();
+    state.contexts.lock().unwrap().dir = dir.path().join("contexts");
+    let raw = br#"{"recipe":{"cycle":{
+        "ingredients":[{"type":"item","name":"part","amount":1}],
+        "results":[{"type":"item","name":"part","amount":2}]
+    }}}"#;
+    let id = register_context_files(
+        &state,
+        "cycle".into(),
+        None,
+        vec![],
+        raw,
+        None,
+        &IconSource::None,
+    )
+    .unwrap()
+    .0
+    .id;
+    let store = context_store_arc(&state, &id).await.unwrap();
+    let read = || blueprint_ports(&state, &id, &store).unwrap();
+    let (a, b) = std::thread::scope(|s| {
+        let worker = s.spawn(read);
+        (read(), worker.join().unwrap())
+    });
+    let first = a.recipe_catalysts("cycle");
+    assert_eq!(first, ["part"]);
+    assert!(std::ptr::eq(first, b.recipe_catalysts("cycle")));
+    assert!(std::ptr::eq(first, read().recipe_catalysts("cycle")));
+
+    let slot = Arc::downgrade(&Slot::for_store(&state, &id, &store).unwrap());
+    let other = register(&state, dir.path(), None);
+    let next = context_store_arc(&state, &other).await.unwrap();
+    blueprint_ports(&state, &other, &next).unwrap();
+    assert!(slot.upgrade().is_none());
+    // A pinned solve can still read its own geometry after the default switches.
+    let fresh = read();
+    assert_eq!(fresh.recipe_catalysts("cycle"), first);
+    assert!(!std::ptr::eq(first, fresh.recipe_catalysts("cycle")));
+}
+
+#[tokio::test]
+#[ignore = "reports the time spent reading, parsing and indexing the real vanilla dump"]
+async fn blueprint_ports_real_dump_costs() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::default();
+    state.contexts.lock().unwrap().dir = dir.path().join("contexts");
+    let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    let id = register_context_files(
+        &state,
+        "stock".into(),
+        None,
+        vec![],
+        &std::fs::read(stock).unwrap(),
+        None,
+        &IconSource::None,
+    )
+    .unwrap()
+    .0
+    .id;
+    let store = context_store_arc(&state, &id).await.unwrap();
+    let path = context_dump_path(&state, &id).unwrap();
+
+    let start = Instant::now();
+    let bytes = std::fs::read(&path).unwrap();
+    metatorio_data::profile::check_binding(&id, &bytes).unwrap();
+    let verified = Instant::now();
+    let dump = serde_json::from_slice(&bytes).unwrap();
+    let parsed = Instant::now();
+    let raw = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+    raw.check_profile(Some(&store)).unwrap();
+    let built = Instant::now();
+    drop((dump, bytes));
+    let released = Instant::now();
+
+    let read = || blueprint_ports(&state, &id, &store).unwrap();
+    let first = read();
+    let cold = released.elapsed();
+    let machine = "assembling-machine-2";
+    let sample = first.ports_for(machine);
+    assert!(!sample.is_empty());
+    assert_eq!(sample.len(), raw.ports_for(machine).len());
+    let mut warm = std::array::from_fn::<_, 7, _>(|_| {
+        let start = Instant::now();
+        let next = read();
+        let elapsed = start.elapsed();
+        assert!(std::ptr::eq(sample, next.ports_for(machine)));
+        elapsed
+    });
+    warm.sort();
+    eprintln!(
+        "read+hash {:?}, JSON {:?}, ports {:?}, release JSON+bytes {:?}, cold {:?}, warm median {:?}",
+        verified - start,
+        parsed - verified,
+        built - parsed,
+        released - built,
+        cold,
+        warm[3]
+    );
+}

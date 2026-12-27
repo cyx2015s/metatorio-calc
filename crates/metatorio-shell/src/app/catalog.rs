@@ -1,4 +1,4 @@
-//! Shell-only display data. One hot catalog per host, with no ownership of a runtime store.
+//! Shell-only derived data. One hot catalog per host, with no ownership of a runtime store.
 //! Readers share the same slot while a load is in flight. Replacing the slot never lets an
 //! old worker publish into the new one.
 use super::*;
@@ -8,10 +8,13 @@ pub(super) struct Slot {
     id: String,
     store: Weak<PrototypeStore>,
     path: Option<PathBuf>,
+    source: Option<String>,
     instance: Option<Arc<()>>,
     labels: OnceLock<Labels>,
     // The desktop keeps its own index. Only MCP populates this cell.
     index: OnceLock<Arc<CatalogIndex>>,
+    // Raw geometry only. Callers apply logistics, research and speed to their own view.
+    ports: OnceLock<Result<metatorio_blueprint::FluidPortRegistry, String>>,
 }
 
 #[derive(Default)]
@@ -21,9 +24,35 @@ struct Labels {
 }
 
 impl ContextRegistry {
+    pub(super) fn install_store(
+        &mut self,
+        runtime: &mut Runtime,
+        id: &str,
+        store: PrototypeStore,
+        content: String,
+    ) {
+        // A concurrent install may have won. Never attest to the losing store's bytes.
+        if runtime.context_store_by_id(id).is_none() {
+            runtime.install_context(id.to_owned(), store);
+            self.instance(id).source = runtime
+                .context_arc_by_id(id)
+                .map(|installed| (Arc::downgrade(&installed), content));
+        }
+    }
+
     pub(super) fn discard_catalog(&mut self, id: &str) -> Option<Arc<Slot>> {
         self.catalog.take_if(|slot| slot.id == id)
     }
+}
+
+fn check_store(runtime: &Runtime, id: &str, store: &Arc<PrototypeStore>) -> Result<(), String> {
+    if !runtime
+        .context_arc_by_id(id)
+        .is_some_and(|now| Arc::ptr_eq(&now, store))
+    {
+        return Err("读取目录期间上下文已被移除或替换".into());
+    }
+    Ok(())
 }
 
 impl Slot {
@@ -35,12 +64,7 @@ impl Slot {
         store: &Arc<PrototypeStore>,
     ) -> Result<Arc<Self>, String> {
         let (slot, _) = with_runtime(state, |runtime| {
-            if !runtime
-                .context_arc_by_id(id)
-                .is_some_and(|now| Arc::ptr_eq(&now, store))
-            {
-                return Err("读取目录前上下文已被移除或替换".into());
-            }
+            check_store(runtime, id, store)?;
             let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
             let path = registry
                 .meta
@@ -58,9 +82,16 @@ impl Slot {
                 id: id.to_owned(),
                 store: Arc::downgrade(store),
                 instance: path.as_ref().map(|_| registry.instance(id).locale.clone()),
+                source: registry
+                    .instances
+                    .get(id)
+                    .and_then(|i| i.source.as_ref())
+                    .filter(|(installed, _)| installed.ptr_eq(&Arc::downgrade(store)))
+                    .map(|(_, content)| content.clone()),
                 path,
                 labels: OnceLock::new(),
                 index: OnceLock::new(),
+                ports: OnceLock::new(),
             });
             let old = registry.catalog.replace(slot.clone());
             Ok((slot, old))
@@ -124,6 +155,33 @@ impl Slot {
             entries: catalog_index_from_store(store, locale),
         }
     }
+}
+
+// Read from the directory captured for this solve, never the new global default.
+// A matching ID alone is insufficient for stores attached by an external host.
+pub(super) fn blueprint_ports(
+    state: &AppState,
+    id: &str,
+    store: &Arc<PrototypeStore>,
+) -> Result<metatorio_blueprint::FluidPortRegistry, String> {
+    let slot = Slot::for_store(state, id, store)?;
+    let raw = std::fs::read(context_dump_path(state, id)?)
+        .map_err(|e| format!("读取上下文数据失败: {e}"))?;
+    metatorio_data::profile::check_binding(slot.source.as_deref().unwrap_or(id), &raw)?;
+    let build = || -> Result<_, String> {
+        let dump = serde_json::from_slice(&raw).map_err(|e| format!("解析上下文数据失败: {e}"))?;
+        let ports = metatorio_blueprint::FluidPortRegistry::from_raw_dump(&dump);
+        ports.check_profile(Some(store))?;
+        Ok(ports)
+    };
+    // Only the decode is shared. Disk failures and changed bytes are checked on every call.
+    let ports = if slot.source.is_some() {
+        slot.ports.get_or_init(build).clone()?
+    } else {
+        build()?
+    };
+    with_runtime(state, |runtime| check_store(runtime, id, store))?;
+    Ok(ports)
 }
 
 pub(super) async fn desktop(state: &AppState, context_id: &str) -> Result<CatalogIndex, String> {

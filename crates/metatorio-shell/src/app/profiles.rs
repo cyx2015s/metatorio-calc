@@ -12,6 +12,7 @@ mod tests;
 pub(super) struct Loaded {
     pub id: String,
     pub store: PrototypeStore,
+    content: String,
     profile: Option<ProfileSummary>,
 }
 
@@ -23,20 +24,24 @@ impl Loaded {
     ) -> Result<Self, String> {
         let raw = fs::read(path).map_err(|e| e.to_string())?;
         let raw = raw.as_slice();
-        let id = if let Some(id) = expected {
-            profile::check_binding(id, raw)?;
-            id.to_owned()
-        } else {
-            context_id_of(raw)
-        };
+        let content = context_id_of(raw);
+        let id = expected.unwrap_or(&content).to_owned();
+        if id != content {
+            profile::check_binding(&id, raw)?;
+        }
         let crate::profiles::Parsed { store, profile, .. } =
             crate::profiles::parse_with(raw, passes)?;
         let profile = profile.map(ProfileSummary::from);
-        Ok(Self { id, store, profile })
+        Ok(Self {
+            id,
+            store,
+            content,
+            profile,
+        })
     }
 
     pub fn install(self, state: &AppState, runtime: &mut Runtime) -> Result<(), String> {
-        let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+        let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
         let meta = registry
             .meta
             .get(&self.id)
@@ -44,9 +49,7 @@ impl Loaded {
         if meta.profile != self.profile {
             return Err(format!("上下文 {} 的规则与清单不匹配", self.id));
         }
-        if runtime.context_store_by_id(&self.id).is_none() {
-            runtime.install_context(self.id, self.store);
-        }
+        registry.install_store(runtime, &self.id, self.store, self.content);
         Ok(())
     }
 }

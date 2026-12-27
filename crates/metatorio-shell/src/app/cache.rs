@@ -278,14 +278,13 @@ impl Registration {
         activate: bool,
     ) -> Result<ContextInfo, String> {
         with_runtime(state, |runtime| {
-            let registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
+            let mut registry = state.contexts.lock().map_err(|_| "contexts 锁损坏")?;
             self.check(&registry)?;
             if !registry.meta.contains_key(&self.id) {
                 return Err("该上下文已在导入期间被移除".into());
             }
-            if runtime.context_store_by_id(&self.id).is_none() {
-                runtime.install_context(self.id.clone(), store);
-            }
+            // Newly registered contexts are always addressed by their raw content ID.
+            registry.install_store(runtime, &self.id, store, self.id.clone());
             if activate {
                 runtime.set_active_context(Some(self.id.clone()));
             }
