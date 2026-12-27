@@ -27,6 +27,7 @@ serde_json.workspace = true
 # 为 AppMessage 派生 JsonSchema（供 MCP dispatch 工具生成 inputSchema）。
 schemars = { version = "1", features = ["chrono04"] }
 serde_ignored = "0.1"
+serde_path_to_error = "0.1"
 tempfile = "3"
 
 [dev-dependencies]

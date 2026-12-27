@@ -472,6 +472,12 @@ fn custom_layer_and_project_input_enforce_the_same_named_shape() {
     for bad in [
         r#"[{"field":"orbital_transport_costs","value":[]}]"#,
         r#"[{"field":"machine_preferences","value":[{"id":"x","quality":"rare","rank":3}]}]"#,
+    ] {
+        assert!(registry.parse_layer(bad).is_err(), "{bad}");
+        assert!(serde_json::from_str::<LocalSettings>(bad).is_err(), "{bad}");
+    }
+    // Only raw entry points can recover duplicate keys or a rounded-to-zero number.
+    for bad in [
         r#"[{"field":"reactor_neighbours","value":{"a":1,"\u0061":3}}]"#,
         r#"[{"field":"mining_productivity","value":1e-500}]"#,
     ] {

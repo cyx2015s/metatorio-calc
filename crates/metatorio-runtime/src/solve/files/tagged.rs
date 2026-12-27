@@ -5,8 +5,7 @@
 //! the same path, keeping only a single mechanism's projection at a time.
 use super::{AppDocument, RuntimeError, Value, unknown};
 use crate::{
-    FactoryDocument, LocalSettings, MechanicEntry, ProjectDocument, UniverseDocument,
-    UniverseMechanicEntry,
+    FactoryDocument, MechanicEntry, ProjectDocument, UniverseDocument, UniverseMechanicEntry,
 };
 
 pub(super) fn check(doc: &AppDocument, input: &Value) -> Result<(), RuntimeError> {
@@ -45,8 +44,6 @@ pub(super) enum Node<'a> {
     Factory(&'a FactoryDocument),
     Universes(&'a [UniverseDocument]),
     Universe(&'a UniverseDocument),
-    Overrides(&'a LocalSettings),
-    Setting(&'a LocalSettings),
     Entries(&'a [MechanicEntry]),
     LocatedEntries(&'a [UniverseMechanicEntry]),
     Entry(&'a MechanicEntry),
@@ -62,13 +59,13 @@ pub(super) enum Field<'a> {
     Index(usize),
 }
 
-/// Apply the same v3 named-field check to an independently installed layer.
+/// Apply the same named-field check to every local or installed setting.
 pub(crate) fn check_setting_fields(
     input: &Value,
     saved: &Value,
     field: &str,
 ) -> Result<(), RuntimeError> {
-    setting_fields(input, saved, field).map_err(Issue::into_runtime)
+    setting_fields(input, saved, field).map_err(|e| e.at(field).into_runtime())
 }
 
 // Unlike the historical document envelope, v3 settings have only ever
@@ -114,9 +111,6 @@ impl Node<'_> {
             (Project(p), Name("universes") | Index(6)) => Universes(&p.universes),
             (Factory(f), Name("mechanics") | Index(6)) => Entries(&f.mechanics),
             (Universe(u), Name("mechanics") | Index(2)) => LocatedEntries(&u.mechanics),
-            (Factory(f), Name("overrides") | Index(10)) => Overrides(&f.overrides),
-            (Universe(u), Name("overrides") | Index(9)) => Overrides(&u.overrides),
-            (Overrides(layer), Index(_)) => Setting(layer),
             (Projects(v), Index(i)) if i < v.len() => Project(&v[i]),
             (Factories(v), Index(i)) if i < v.len() => Factory(&v[i]),
             (Universes(v), Index(i)) if i < v.len() => Universe(&v[i]),
@@ -167,27 +161,6 @@ impl Node<'_> {
     pub(super) fn check(self, input: &Value) -> Result<(), Issue> {
         if matches!(self, Self::Ignore) {
             return Ok(());
-        }
-        if let Self::Setting(settings) = self {
-            // LocalSettings sorts the entries. Select by key, never by input
-            // position. When "value" precedes "field", serde buffers the value
-            // and an ordinary ignored-field visitor misses nested typos.
-            let field = input
-                .get("field")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Issue::Invalid("本地设置缺少 field 字段".into()))?;
-            let key = serde_json::from_value(input["field"].clone())
-                .map_err(|e| Issue::Invalid(e.to_string()))?;
-            let entry = settings
-                .get(key)
-                .ok_or_else(|| Issue::Invalid(format!("无法匹配本地设置 {field}")))?;
-            // A missing Option payload can otherwise turn into an explicit
-            // quality_limit = null, changing inheritance on round-trip.
-            if input.get("value").is_none() {
-                return Err(Issue::Invalid(format!("本地设置 {field} 缺少 value 字段")));
-            }
-            let saved = serde_json::to_value(entry).map_err(|e| Issue::Invalid(e.to_string()))?;
-            return setting_fields(input, &saved, field);
         }
         let saved = self.selected()?;
         let node = saved.as_ref().map(Node::Fields).unwrap_or(self);

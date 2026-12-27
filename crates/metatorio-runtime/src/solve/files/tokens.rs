@@ -42,7 +42,6 @@ impl<'a> Cursor<'a> {
     }
 
     fn value(&mut self, node: Node<'_>) -> Result<(), Issue> {
-        let start = self.pos;
         // Internally tagged enums also deserialize from positional sequences.
         // Select the same key projection for both representations.
         let saved = node.selected()?;
@@ -68,13 +67,6 @@ impl<'a> Cursor<'a> {
             b'f' => self.pos += 5,
             b'-' | b'0'..=b'9' => self.number()?,
             _ => return Err(self.invalid()),
-        }
-        // Only this entry needs a raw representation to match the sorted
-        // settings. The scan above still checks repeated keys and underflow.
-        if let Node::Setting(_) = node {
-            let setting = serde_json::from_str(&self.input[start..self.pos])
-                .map_err(|e| Issue::Invalid(e.to_string()))?;
-            node.check(&setting)?;
         }
         Ok(())
     }

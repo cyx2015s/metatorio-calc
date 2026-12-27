@@ -36,7 +36,13 @@ metatorio_json::json_record! {
 
 impl Record {
     fn checked(&self, registry: &SettingRegistry) -> Result<SettingValue, RuntimeError> {
-        let entry = self.decode(registry).map_err(RuntimeError::DataLoad)?;
+        let key = registry
+            .binding(&self.field)
+            .ok_or_else(|| RuntimeError::DataLoad(format!("未知设置：{}", self.field)))?;
+        let entry = key
+            .0
+            .decode(&self.value)
+            .map_err(|e| RuntimeError::DataLoad(format!("设置 {}：{e}", self.field)))?;
         let saved = entry
             .field
             .0
@@ -44,15 +50,6 @@ impl Record {
             .map_err(|e| RuntimeError::DataLoad(e.to_string()))?;
         crate::solve::check_setting_fields(&self.value, &saved, &self.field)?;
         Ok(entry)
-    }
-
-    fn decode(&self, registry: &SettingRegistry) -> Result<SettingValue, String> {
-        let key = registry
-            .binding(&self.field)
-            .ok_or_else(|| format!("未知设置：{}", self.field))?;
-        key.0
-            .decode(&self.value)
-            .map_err(|e| format!("设置 {}：{e}", self.field))
     }
 }
 
@@ -67,9 +64,14 @@ impl Serialize for SettingValue {
 }
 impl<'de> Deserialize<'de> for SettingValue {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Validate the supplied shape while this record still holds its input.
+        // Once the sparse layer is sorted and installed, ignored fields are lost.
         Record::deserialize(d)?
-            .decode(builtin_settings())
-            .map_err(D::Error::custom)
+            .checked(builtin_settings())
+            .map_err(|e| match e {
+                RuntimeError::DataLoad(message) => D::Error::custom(message),
+                other => D::Error::custom(other),
+            })
     }
 }
 impl<'de> Deserialize<'de> for LocalSettings {
@@ -108,9 +110,7 @@ impl SettingRegistry {
 pub(crate) fn deserialize_edit<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<SettingValue, D::Error> {
-    let value = Record::deserialize(d)?
-        .checked(builtin_settings())
-        .map_err(D::Error::custom)?;
+    let value = SettingValue::deserialize(d)?;
     value.direct().map_err(D::Error::custom)?;
     Ok(value)
 }

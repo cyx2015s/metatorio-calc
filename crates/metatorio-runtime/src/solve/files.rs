@@ -27,6 +27,20 @@ fn data_error(error: serde_json::Error) -> RuntimeError {
     RuntimeError::DataLoad(error.to_string())
 }
 
+// Track array positions only after a typed document fails. This retry is
+// confined to the file DTO: no host decoder, migration or import is rerun.
+fn document_error<'de>(
+    original: serde_json::Error,
+    source: impl serde::Deserializer<'de, Error = serde_json::Error>,
+) -> RuntimeError {
+    if original.is_data()
+        && let Err(located) = serde_path_to_error::deserialize::<_, AppDocument>(source)
+    {
+        return RuntimeError::DataLoad(located.to_string());
+    }
+    data_error(original)
+}
+
 fn io_error(error: std::io::Error) -> RuntimeError {
     RuntimeError::Io(error.to_string())
 }
@@ -40,12 +54,11 @@ fn read_json(path: &Path) -> Result<String, RuntimeError> {
 /// Keep the first path, without allocating a list for legacy documents.
 fn decode<'de, T: serde::Deserialize<'de>>(
     de: impl serde::Deserializer<'de, Error = serde_json::Error>,
-) -> Result<(T, Option<String>), RuntimeError> {
+) -> Result<(T, Option<String>), serde_json::Error> {
     let mut unused = None;
     let document = serde_ignored::deserialize(de, |path| {
         unused.get_or_insert_with(|| path.to_string());
-    })
-    .map_err(data_error)?;
+    })?;
     Ok((document, unused))
 }
 
@@ -54,7 +67,7 @@ fn decode<'de, T: serde::Deserialize<'de>>(
 pub(crate) fn strict_input<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, RuntimeError> {
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     let mut de = serde_json::Deserializer::from_str(json);
-    let (value, unused) = decode(&mut de)?;
+    let (value, unused) = decode(&mut de).map_err(data_error)?;
     de.end().map_err(data_error)?;
     if let Some(path) = unused {
         return Err(RuntimeError::InvalidValue(format!("输入含未知字段 {path}")));
@@ -87,7 +100,8 @@ impl ProjectImport {
     pub fn parse(json: &str) -> Result<Self, RuntimeError> {
         let json = json.strip_prefix('\u{feff}').unwrap_or(json);
         let mut de = serde_json::Deserializer::from_str(json);
-        let (document, unused) = decode::<AppDocument>(&mut de)?;
+        let (document, unused) = decode::<AppDocument>(&mut de)
+            .map_err(|e| document_error(e, &mut serde_json::Deserializer::from_str(json)))?;
         de.end().map_err(data_error)?;
         if document.projects.is_empty() || document.schema_version == 1 {
             // The egui format has no "projects" field. Only legacy formats
@@ -122,7 +136,7 @@ impl ProjectImport {
         if value.get("schema_version").and_then(Value::as_u64) == Some(1) {
             crate::migrate::remove_v1_defaults(&mut value);
         }
-        let (document, unused) = decode(&value)?;
+        let (document, unused) = decode(&value).map_err(|e| document_error(e, &value))?;
         Self::current(document, unused, |doc| tagged::check(doc, &value))
     }
 

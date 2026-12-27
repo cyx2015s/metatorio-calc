@@ -205,7 +205,11 @@ fn no_hidden_missing_duplicate_or_invalid_settings() {
         r#"{"value":[{"module_config":{"modules":[{"id":"speed","quality":"rare","tier":2}]}}],"field":"enumerate_beacons"}"#,
         r#"{"field":"fictional","value":false}"#,
     ] {
-        reject_both(&project(bad));
+        let text = project(bad);
+        reject_both(&text);
+        // A host may also deserialize the same structure before passing it
+        // to RuntimeState::new. Lossy conversion here cannot be repaired there.
+        assert!(serde_json::from_str::<AppDocument>(&text).is_err(), "{bad}");
     }
 
     // Only the raw entry point still has the original number spellings and
@@ -216,6 +220,48 @@ fn no_hidden_missing_duplicate_or_invalid_settings() {
         r#"{"field":"quality_limit","value":"epic","value":null}"#,
     ] {
         assert!(ProjectImport::parse(&project(bad)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn checked_overrides_preserve_defaults_numbers_and_uninstalled_inspectors() {
+    let opaque = r#"{"samples" : [9007199254740993, 0.10], "future": null}"#;
+    for scope in ["factories", "universes"] {
+        let input = json!({"schema_version":4,"projects":[{
+            "id":1, "settings":{"quality_limit":"epic","solver":"rust-based"},
+            scope:[{"id":2,"inspection_settings":{"demo.settings@2":opaque},"overrides":[
+                {"field":"quality_limit","value":null},
+                {"field":"orbital_transport_costs","value":{
+                    "rocket_export_per_kg":0,"orbital_drop_per_stack":0.1
+                }}
+            ]}]
+        }]});
+        let doc = parse(&input);
+        assert_eq!(serde_json::from_value::<AppDocument>(input).unwrap(), doc);
+        let saved = Runtime::from_document(doc.clone())
+            .unwrap()
+            .document_for_save(ProjectId(1))
+            .unwrap();
+        assert_eq!(saved, doc);
+        assert_eq!(parse(&json!(saved)), doc);
+        let p = &saved.projects[0];
+        let (layer, inspections) = if let Some(f) = p.factories.first() {
+            (&f.overrides, &f.inspection_settings)
+        } else {
+            let u = &p.universes[0];
+            (&u.overrides, &u.inspection_settings)
+        };
+        assert_eq!(inspections.raw("demo.settings@2"), Some(opaque));
+        assert_eq!(layer.value::<fields::QualityLimit>(), Some(&None));
+        let costs = layer.value::<fields::OrbitalTransportCosts>().unwrap();
+        assert_eq!(costs.rocket_export_per_kg, 0.);
+        assert_eq!(costs.orbital_drop_per_stack, 0.1);
+        let defaults = &p.settings.orbital_transport_costs;
+        assert_eq!(
+            costs.orbital_drop_spoil_penalty,
+            defaults.orbital_drop_spoil_penalty
+        );
+        assert_eq!(costs.item_flow_penalty_per_sec, 0.);
     }
 }
 

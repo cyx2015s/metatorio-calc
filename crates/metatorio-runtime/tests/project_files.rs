@@ -180,6 +180,28 @@ fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
 }
 
 #[test]
+fn typed_setting_errors_point_to_the_original_unsorted_override() {
+    use metatorio_runtime::ProjectImport;
+    for scope in ["factories", "universes"] {
+        let input = serde_json::json!({"schema_version":3,"projects":[{},{
+            scope:[{},{"overrides":[
+                {"field":"quality_limit","value":null},
+                {"field":"machine_preferences","value":[{"id":"mill","quality":"rare","rank":7}]}
+            ]}]
+        }]});
+        let mut runtime = Runtime::new();
+        let from_text = ProjectImport::parse(&input.to_string()).err().unwrap();
+        let from_value = runtime.import_document_value(input).unwrap_err();
+        let path = format!("projects[1].{scope}[1].overrides[1]");
+        for error in [from_text, from_value] {
+            let message = error.to_string();
+            assert!(message.contains(&path), "{message}");
+            assert!(message.contains("machine_preferences.0.rank"), "{message}");
+        }
+    }
+}
+
+#[test]
 fn flow_tags_and_escaped_names_keep_the_same_path_after_multiple_entries() {
     use metatorio_runtime::ProjectImport;
     let source = r#"{"projects":[{"factories":[{"mechanics":[

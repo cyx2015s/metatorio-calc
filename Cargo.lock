@@ -3627,6 +3627,7 @@ dependencies = [
  "serde",
  "serde_ignored",
  "serde_json",
+ "serde_path_to_error",
  "specta",
  "tempfile",
 ]
