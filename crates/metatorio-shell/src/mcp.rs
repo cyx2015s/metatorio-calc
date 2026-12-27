@@ -87,6 +87,7 @@ use writes::{Admission, Write};
 
 /// `dispatch`（逃生通道）的参数：一份原始 `AppMessage` JSON。
 #[derive(Debug, serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct DispatchParams {
     /// 相邻标签的 AppMessage。用 edit 修改两种工厂的共用字段、编辑机制或求解。
     /// 用 factory / universe 新建机制或编辑表格。项目和工厂编号均位于 action 内。
@@ -108,19 +109,22 @@ struct DispatchParams {
     /// **每秒**；项目的 `time-scale`（seconds/minutes/hours）只影响界面显示，
     /// 不改变数值。
     message: AppMessage,
-    /// 可选并发保护。把读取项目 / 工厂 / 机制时的 edit_guard 原样传回，
-    /// 目标或游戏数据已更改则返回 stale-edit，需重新读取后再决定。
+    /// 编辑项目内容时传回读取时的 edit_guard。撤销或重做时可传回
+    /// get_planning_state 项目索引的 history_cursor，保护共享历史。
+    /// 凭据过期会返回 stale-edit，需重新读取后再决定。
     #[serde(default)]
-    expected: Option<metatorio_runtime::EditGuard>,
+    expected: Option<DispatchGuard>,
     /// 幂等键（可选）：同一个 id 的重复调用只应用一次，重试直接拿回上次的
     /// 载荷（返回里带 `idempotent_replay: true`）。调用超时后重试请带上它，
     /// 避免重复添加目标 / 机制。
     #[serde(default)]
     request_id: Option<String>,
-    /// 每个集合的返回上限与偏移（默认 50、上限 1000）——求解结果里的
-    /// `mechanics` / `flows` 可能是几百条，必须由工具自己兜住。
-    #[serde(flatten)]
-    page: PageParams,
+    // Keep the page fields at the command boundary. Serde does not support
+    // flatten with deny_unknown_fields, and a typo can discard a precondition.
+    /// 每个集合最多返回多少条（默认 50，上限 1000）。
+    limit: Option<usize>,
+    /// 分页起点，默认 0。
+    offset: Option<usize>,
 }
 
 /// `list_prototypes` 的参数：某个游戏上下文里的领域词表，可按 kind 与名字子串收窄。
@@ -220,7 +224,8 @@ impl MetatorioMcp {
         `new-project` 同时创建一个默认空工厂，id 分别位于 `created.projects` 与 `created.factories`。  \
         **所有流量都是「每秒」**；项目的 time-scale 只影响界面显示。  \
         传 `request_id` 让重试幂等（同一个 id 只应用一次，重复调用回放上次的载荷）。  \
-        可用 scope=history、action=undo/redo 撤销/重做一次编辑；返回里的 `history` \
+        撤销或重做用 scope=history、action=undo/redo。建议先读项目索引，核对动作后\
+        把 `history_cursor` 原样传给 `expected`。省略凭据会操作最新共享记录。返回里的 `history` \
         字段带 can_undo/can_redo、动作标签与聚焦对象。  \
         `solve` 的输出始终有界：`mechanics`/`flows` 按 `limit`（默认 50、上限 1000）+\
         `offset` 分页，`page.totals`/`page.truncated` 如实说明被截断的集合。  \
@@ -236,7 +241,11 @@ impl MetatorioMcp {
             params.message,
             params.expected,
             params.request_id,
-            params.page.resolve(),
+            PageParams {
+                limit: params.limit,
+                offset: params.offset,
+            }
+            .resolve(),
         )
         .await
     }
@@ -246,11 +255,12 @@ impl MetatorioMcp {
     #[tool(
         description = "读取当前规划状态（共享文档快照）。**逐层读取**，任何一次调用都\
         不会把上下文撑爆：  \
-        不给 `project` → 项目索引（id / 名称 / 规模计数）；  \
+        不给 `project` → 项目索引（id / 名称 / 规模计数）、共享历史 `history` 和 `history_cursor`。  \
         给 `project` → 该项目的设置与规划偏好 + 工厂索引；  \
         给 `project`+`factory` → 该工厂的文档（机制 / 目标 / 目标表达式 / 外部输入）；  \
         项目级 inspection_catalog 是已装分析插件的设置目录，inspection_settings 保存显式设置，值为 JSON 文本。  \
         指定 factory 或 universe 时，effective 包含继承后的 settings、planning 和 inspection_settings，overrides 只记录本地字段。  \
+        若有 context_error，目录不可用，effective 仅按工程合并，未验证隐式品质上限。  \
         再加 `mechanic`（该工厂 `mechanics` 列表里的 id）→ **聚焦到这一个机制**：\
         `config` 是它的零件（类型 / 机器 / 配方 / 插件 / 插件塔 / 燃料），`inputs`/\
         `outputs` 是它在**系数 = 1 时每秒**的消耗与产出（已含机器速度、插件与插件塔\
@@ -331,9 +341,6 @@ impl MetatorioMcp {
             let project =
                 project.ok_or_else(|| McpError::invalid_params("universe 需要 project", None))?;
             let universe = metatorio_runtime::UniverseId(id);
-            crate::app::ensure_context_for_project_offlock(host.state(), project)
-                .await
-                .map_err(|e| McpError::invalid_params(e, None))?;
             let solve = if params.recompute {
                 Some(
                     crate::app::solve_universe_tracked(
@@ -350,13 +357,14 @@ impl MetatorioMcp {
                 None
             };
             let target = AnalysisScope::Universe(universe);
-            let (read, row) = PlanningRead::pin(
+            let (read, row) = PlanningRead::query(
                 host.state(),
                 Some(project),
                 Some(target),
                 params.mechanic,
                 page,
-            )?;
+            )
+            .await?;
             let scope = read.scope(project, target)?;
             let guard = read.guard.as_ref().expect("project guard");
             let revision = guard.revision;
@@ -377,8 +385,7 @@ impl MetatorioMcp {
                 value["expansion"] = serde_json::json!(preview);
                 value["rate_note"] = serde_json::json!(PREVIEW_RATES);
             } else {
-                value["effective"] =
-                    effective_page(&read.effective(project, target)?, &mut report, page);
+                read.add_effective(&mut value, project, target, &mut report, page)?;
                 value["universe"] = planning::scope_page(scope, page, &mut report)?;
             }
             if let Some(solve) = solve {
@@ -425,20 +432,14 @@ impl MetatorioMcp {
         };
 
         // 2) 在短锁内固定同一版 World 和目录，锁外物化所选的行。
-        if let Some(p) = project
-            && params.mechanic.is_some()
-        {
-            ensure_context_for_project_offlock(host.state(), p)
-                .await
-                .map_err(|e| McpError::invalid_params(e, None))?;
-        }
-        let (read, row) = PlanningRead::pin(
+        let (read, row) = PlanningRead::query(
             host.state(),
             project,
             factory.map(AnalysisScope::Factory),
             params.mechanic,
             page,
-        )?;
+        )
+        .await?;
         let revision = read.view.revision();
         let guard = &read.guard;
         let solve = solve
@@ -482,13 +483,19 @@ impl MetatorioMcp {
                 let scope = read.scope(p, target)?;
                 planning_generation = Some(scope.planning_version());
                 let mut value = planning::factory_value(p, f, scope, page, &mut report)?;
-                value["effective"] = effective_page(&read.effective(p, target)?, &mut report, page);
+                read.add_effective(&mut value, p, target, &mut report, page)?;
                 value
             }
         };
         read.add_notices(&mut value, &mut report);
         if let Some(guard) = guard {
             value["edit_guard"] = serde_json::json!(guard);
+        } else if let Some(history) = &read.history {
+            value["history"] = serde_json::json!(history);
+            value["history_cursor"] = serde_json::json!(DocumentCursor {
+                session: read.workspace.wire_session(),
+                revision,
+            });
         }
         // 工厂层：附上该工厂的**异步自动规划**状态（如果有），供 `auto_plan` 的
         // 调用方轮询。这是「稍后查这个 project + factory」的落点：状态与结果都由
@@ -1172,7 +1179,7 @@ impl ServerHandler for MetatorioMcp {
 async fn dispatch_message(
     host: &Arc<dyn Host>,
     message: AppMessage,
-    expected: Option<metatorio_runtime::EditGuard>,
+    expected: Option<DispatchGuard>,
     request_id: Option<String>,
     page: Page,
 ) -> Result<CallToolResult, McpError> {
@@ -1201,27 +1208,26 @@ async fn dispatch_message(
 async fn execute_dispatch(
     host: Arc<dyn Host>,
     message: AppMessage,
-    expected: Option<metatorio_runtime::EditGuard>,
+    expected: Option<DispatchGuard>,
     request: Write,
     page: Page,
 ) -> Result<CallToolResult, McpError> {
     let reduce_app = host.clone();
     let workspace = request.workspace;
-    let guard = expected.clone();
     let edit_error = |error: metatorio_runtime::Diagnostic| {
         McpError::invalid_params(
             format!("dispatch 执行失败: {error}"),
             serde_json::to_value(&error).ok(),
         )
     };
-    let pending = tokio::task::spawn_blocking(move || {
+    let (pending, expected) = tokio::task::spawn_blocking(move || {
         let state = reduce_app.state();
         let mut runtime = state
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
         writes::require_workspace(workspace, &runtime)?;
-        crate::app::commit_edit(&mut runtime, guard.as_ref(), message)
+        crate::app::commit_dispatch(&mut runtime, expected, message)
     })
     .await
     .map_err(|error| McpError::internal_error(format!("dispatch join 失败: {error}"), None))?
@@ -3173,6 +3179,37 @@ mod tests {
                 "schema 里缺少 scope {scope}"
             );
         }
+    }
+
+    #[test]
+    fn dispatch_never_drops_misnamed_write_guards_or_retry_keys() {
+        use serde_json::{from_value, json};
+
+        let message = json!({"scope":"edit","action":{
+            "project":1,"target":{"factory":2},"action":{"set-name":{"name":"next"}}
+        }});
+        let guard = json!({"project":1,"session":"host","revision":4,"context_generation":3});
+        for request in [
+            json!({"message":message,"edit_guard":guard}),
+            json!({"message":message,"expectd":guard}),
+            json!({"message":message,"requestId":"retry"}),
+            json!({"message":message,"page":{"limit":1}}),
+            json!({"message":message,"expected":{"edit_guard":guard}}),
+        ] {
+            assert!(
+                from_value::<DispatchParams>(request.clone()).is_err(),
+                "{request}"
+            );
+        }
+
+        let plain = from_value::<DispatchParams>(json!({"message":message})).unwrap();
+        assert!(plain.expected.is_none());
+        let checked = from_value::<DispatchParams>(json!({
+            "message":message,"expected":guard,"request_id":"retry","limit":3,"offset":4
+        }))
+        .unwrap();
+        assert!(checked.expected.is_some());
+        assert_eq!(checked.request_id.as_deref(), Some("retry"));
     }
 
     #[test]

@@ -8,6 +8,85 @@ fn params<T: serde::de::DeserializeOwned>(json: Value) -> Parameters<T> {
 }
 
 #[tokio::test]
+async fn mcp_history_cursor_pins_the_shared_stack_even_without_an_open_project() {
+    let state = AppState::with_extensions(crate::extensions::Extensions::bundled().unwrap());
+    // Restoring the focused factory schedules its ordinary solve as a follow-up.
+    {
+        let mut runtime = state.runtime.lock().unwrap();
+        let store = PrototypeStore::load(&json!({"quality":{"normal":{"level":0}}})).unwrap();
+        runtime.install_context("fixture".into(), store);
+        runtime.set_active_context(Some("fixture".into()));
+    }
+    let mcp = MetatorioMcp {
+        host: Arc::new(TestHost { state }),
+    };
+    let index = || mcp.get_planning_state(params(json!({})));
+    let send = |args| mcp.dispatch(params(args));
+    let add =
+        |name: &str| AppMessage::Application(ApplicationAction::NewProject { name: name.into() });
+    let undo = json!({"scope":"history","action":"undo"});
+    let redo = json!({"scope":"history","action":"redo"});
+    payload(send(json!({"message":add("A")})).await.unwrap());
+    let first = payload(index().await.unwrap());
+    assert_eq!(first["history"]["can_undo"], true);
+    assert!(first["history"]["undo_label"].is_string());
+    assert_eq!(first["history_cursor"]["revision"], first["revision"]);
+    assert!(first["history_cursor"]["session"].is_string());
+
+    // Another client publishes an unrelated project before we confirm.
+    crate::app::dispatch(&mcp.host, add("B")).await.unwrap();
+    let both = payload(index().await.unwrap());
+    let project = payload(
+        mcp.get_planning_state(params(json!({"project":both["projects"][0]["id"]})))
+            .await
+            .unwrap(),
+    );
+    let checked = |cursor: &Value| json!({"message":undo,"expected":cursor,"request_id":"undo-b"});
+    for request in [
+        checked(&first["history_cursor"]),
+        checked(&project["edit_guard"]),
+        json!({"message":add("wrong"),"expected":both["history_cursor"]}),
+    ] {
+        let error = send(request).await.unwrap_err();
+        assert_eq!(error.data.unwrap()["code"], "stale-edit");
+    }
+    assert_eq!(payload(index().await.unwrap()), both);
+    let request = checked(&both["history_cursor"]);
+    let result = payload(send(request.clone()).await.unwrap());
+    assert_eq!(result["changed"], true);
+    assert_eq!(
+        payload(send(request).await.unwrap())["idempotent_replay"],
+        true
+    );
+    let again = payload(index().await.unwrap());
+    assert_eq!(again["projects"], first["projects"]);
+    assert_ne!(again["history_cursor"], first["history_cursor"]);
+
+    // Omitting the cursor intentionally retains the original latest-entry action.
+    payload(send(json!({"message":undo})).await.unwrap());
+    let empty = payload(index().await.unwrap());
+    assert_eq!(empty["projects"], json!([]));
+    assert_eq!(empty["history"]["can_redo"], true);
+    {
+        let mut runtime = mcp.host.state().runtime.lock().unwrap();
+        let other = runtime.state().clone();
+        runtime.replace_workspace(other).unwrap();
+    }
+    let mounted = payload(index().await.unwrap());
+    assert_eq!(mounted["revision"], empty["revision"]);
+    assert_ne!(mounted["history_cursor"], empty["history_cursor"]);
+    let restore = |frame: &Value| send(json!({"message":redo,"expected":frame["history_cursor"]}));
+    let stale = restore(&empty).await.unwrap_err();
+    assert_eq!(stale.data.unwrap()["code"], "stale-edit");
+    assert_eq!(payload(index().await.unwrap()), mounted);
+    assert_eq!(payload(restore(&mounted).await.unwrap())["changed"], true);
+    assert_eq!(
+        payload(index().await.unwrap())["projects"],
+        first["projects"]
+    );
+}
+
+#[tokio::test]
 async fn mcp_read_edit_retry_and_stale_undo_share_one_runtime_guard() {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(BASE);

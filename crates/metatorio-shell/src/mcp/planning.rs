@@ -8,7 +8,7 @@ use super::{
     AppState, Arc, FactoryId, McpError, Page, PageReport, ProjectId, PrototypeStore, page_overrides,
 };
 use metatorio_runtime::{
-    EditGuard, MechanicId, ProjectSnapshot, ResolvedSettings, RuntimeError,
+    EditGuard, MechanicId, ProjectSnapshot, RuntimeError,
     analysis::AnalysisScope,
     settings::fields::MajorQuality,
     solve::SnapshotTask,
@@ -25,7 +25,9 @@ pub(super) struct PlanningRead {
     pub(super) view: ReadSnapshot,
     pub(super) workspace: metatorio_runtime::solve::WorkspaceId,
     pub(super) guard: Option<EditGuard>,
-    catalog: Option<Arc<PrototypeStore>>,
+    pub(super) history: Option<metatorio_runtime::HistoryStatus>,
+    // Only a scope document page needs a catalog for implicit quality floors.
+    catalog: Option<Result<Arc<PrototypeStore>, RuntimeError>>,
     notices: Vec<String>,
     notice_count: usize,
 }
@@ -35,6 +37,42 @@ fn invalid(e: RuntimeError) -> McpError {
 }
 
 impl PlanningRead {
+    /// Warm a referenced catalog before publishing the effective settings and
+    /// guard together. A document remains inspectable offline. A field picker
+    /// or expansion always requires its real game data.
+    pub(super) async fn query(
+        state: &AppState,
+        project: Option<ProjectId>,
+        scope: Option<AnalysisScope>,
+        mechanic: Option<u64>,
+        page: Page,
+    ) -> Result<(Self, Option<RowTask>), McpError> {
+        if let (Some(project), Some(_)) = (project, mechanic) {
+            crate::app::ensure_context_for_project_offlock(state, project)
+                .await
+                .map_err(|e| McpError::invalid_params(e, None))?;
+        }
+        let pin = || Self::pin(state, project, scope, mechanic, page);
+        let (read, row) = pin()?;
+        let Some(Err(RuntimeError::ContextNotFound(id))) = &read.catalog else {
+            return Ok((read, row));
+        };
+        let result = crate::app::ensure_context_loaded_offlock(state, id).await;
+        let (mut fresh, row) = pin()?;
+        if fresh.workspace != read.workspace || fresh.view.revision() != read.view.revision() {
+            return Err(super::stale_read());
+        }
+        if let Some(Err(error)) = &mut fresh.catalog {
+            // An install changes the generation. A failed load can describe
+            // only the original offline generation, which need not be zero.
+            if fresh.guard != read.guard {
+                return Err(super::stale_read());
+            }
+            *error = RuntimeError::DataLoad(result.err().ok_or_else(super::stale_read)?);
+        }
+        Ok((fresh, row))
+    }
+
     pub(super) fn pin(
         state: &AppState,
         project: Option<ProjectId>,
@@ -78,9 +116,10 @@ impl PlanningRead {
                 view,
                 workspace: runtime.workspace_id(),
                 guard,
+                history: project.is_none().then(|| runtime.state().history_status()),
                 catalog: project
                     .filter(|_| scope.is_some() && row.is_none())
-                    .and_then(|p| runtime.context_arc(p).ok()),
+                    .map(|p| runtime.context_arc(p)),
                 notices: notices
                     .iter()
                     .skip(page.offset)
@@ -110,16 +149,27 @@ impl PlanningRead {
         })
     }
 
-    pub(super) fn effective(
+    pub(super) fn add_effective(
         &self,
+        value: &mut Value,
         project: ProjectId,
         target: AnalysisScope,
-    ) -> Result<ResolvedSettings, McpError> {
-        match &self.catalog {
-            Some(store) => self.view.resolved_inputs(project, Some(target), store),
-            None => self.view.resolved_settings(project, Some(target)),
+        report: &mut PageReport,
+        page: Page,
+    ) -> Result<(), McpError> {
+        let settings = match self.catalog.as_ref().expect("scope document") {
+            Ok(store) => self.view.resolved_inputs(project, Some(target), store),
+            Err(error) => {
+                value["context_error"] = json!(metatorio_runtime::Diagnostic::new(
+                    "context-unavailable",
+                    format!("{error}。仅展示工程内的设置与继承，未应用游戏数据推导的品质上限。"),
+                ));
+                self.view.resolved_settings(project, Some(target))
+            }
         }
-        .map_err(invalid)
+        .map_err(invalid)?;
+        value["effective"] = super::effective_page(&settings, report, page);
+        Ok(())
     }
 
     pub(super) fn add_notices(&self, value: &mut Value, report: &mut PageReport) {
@@ -147,10 +197,8 @@ pub(super) async fn picker(
 ) -> Result<Value, McpError> {
     use metatorio_runtime::validate::{MechanicOptions as Options, ModuleOptions};
     let state = host.state();
-    crate::app::ensure_context_for_project_offlock(state, project)
-        .await
-        .map_err(|e| McpError::invalid_params(e, None))?;
-    let (read, row) = PlanningRead::pin(state, Some(project), Some(target), Some(mechanic), page)?;
+    let (read, row) =
+        PlanningRead::query(state, Some(project), Some(target), Some(mechanic), page).await?;
     let guard = read.guard.as_ref().expect("project guard");
     let row = row.expect("mechanic address");
     let mut options = crate::app::read_options(row.task, row.id, field)

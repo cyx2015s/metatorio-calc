@@ -46,6 +46,161 @@ async fn setup(name: &str, dump: &[u8]) -> (tempfile::TempDir, MetatorioMcp, Str
     (temp, MetatorioMcp { host }, base)
 }
 
+fn document_with_pinned_game(id: &str) -> metatorio_runtime::RuntimeState {
+    let item = json!({"Item":{"id":"ore","quality":"rare"}});
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1,"context_id":id,"settings":{"quality_limit":"normal","all_accessible":false},
+        "factories":[{"id":2,"targets":[{"id":4,"amount":1,"flow":item}]}],
+        "universes":[{"id":3,"targets":[{"id":5,"amount":2,
+            "flow":{"location":{"kind":"space"},"flow":item}}]}]
+    }]}))
+    .unwrap();
+    metatorio_runtime::RuntimeState::new(doc).unwrap()
+}
+
+fn local_mcp(dir: &std::path::Path) -> MetatorioMcp {
+    let host: Arc<dyn Host> = Arc::new(MemoryHost(
+        AppState::with_extensions(Extensions::bundled().unwrap()),
+        dir.to_owned(),
+    ));
+    app::restore_contexts(&host);
+    MetatorioMcp { host }
+}
+
+#[tokio::test]
+async fn both_scope_pages_warm_a_cold_catalog_before_issuing_the_edit_guard() {
+    use metatorio_runtime::ProjectId;
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = local_mcp(dir.path());
+    let state = mcp.host.state();
+    let path = dir.path().join("base.json");
+    fs::write(
+        &path,
+        br#"{"quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},"item":{"ore":{}}}"#,
+    )
+    .unwrap();
+    let id = app::load_dump(&mcp.host, path.to_string_lossy().into_owned())
+        .await
+        .unwrap()
+        .id;
+    {
+        let mut r = state.runtime.lock().unwrap();
+        r.replace_workspace(document_with_pinned_game(&id)).unwrap();
+        r.install_context(
+            "other".into(),
+            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        );
+        r.set_active_context(Some("other".into()));
+    }
+    for target in [json!({"factory":2}), json!({"universe":3})] {
+        let old = {
+            let mut r = state.runtime.lock().unwrap();
+            r.remove_context(&id);
+            assert!(r.context_generation(ProjectId(1)).is_none());
+            r.edit_guard(ProjectId(1)).unwrap()
+        };
+        assert_ne!(old.context_generation, 0);
+        let mut request = target.clone();
+        request["project"] = json!(1);
+        let page = response(mcp.get_planning_state(args(request)).await);
+        assert!(page.get("context_error").is_none());
+        assert_eq!(page["effective"]["settings"]["quality_limit"], "rare");
+        {
+            let r = state.runtime.lock().unwrap();
+            assert_eq!(r.active_context(), Some("other"));
+            let fresh = r.edit_guard(ProjectId(1)).unwrap();
+            assert_eq!(fresh.revision, old.revision);
+            assert_ne!(fresh.context_generation, old.context_generation);
+            assert_eq!(page["edit_guard"], json!(fresh));
+        }
+        let result = response(
+            mcp.dispatch(args(json!({
+                "expected":page["edit_guard"], "message":{"scope":"edit","action":{
+                    "project":1,"target":target,"action":{"set-name":{"name":"changed"}}
+                }}
+            })))
+            .await,
+        );
+        assert_eq!(result["changed"], true);
+    }
+}
+
+#[tokio::test]
+async fn missing_catalog_keeps_both_documents_readable_but_disables_dependent_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = local_mcp(dir.path());
+    let state = mcp.host.state();
+    let offline = {
+        let mut r = state.runtime.lock().unwrap();
+        r.replace_workspace(document_with_pinned_game("missing"))
+            .unwrap();
+        r.install_context(
+            "missing".into(),
+            metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+        );
+        r.remove_context("missing");
+        r.edit_guard(metatorio_runtime::ProjectId(1)).unwrap()
+    };
+    assert_ne!(offline.context_generation, 0);
+    for (query, key, amount) in [
+        (json!({"project":1,"factory":2}), "factory_document", 1.),
+        (json!({"project":1,"universe":3}), "universe", 2.),
+    ] {
+        let page = response(mcp.get_planning_state(args(query.clone())).await);
+        assert_eq!(page[key]["targets"][0]["amount"], amount);
+        assert_eq!(page["edit_guard"], json!(offline));
+        assert_eq!(page["effective"]["settings"]["quality_limit"], "normal");
+        assert_eq!(page["context_error"]["code"], "context-unavailable");
+        assert!(
+            page["context_error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing")
+        );
+        for need in [
+            json!({"recompute":true}),
+            json!({"mechanic":7}),
+            json!({"mechanic":7,"picker":"machine"}),
+        ] {
+            let mut strict = query.clone();
+            strict
+                .as_object_mut()
+                .unwrap()
+                .extend(need.as_object().unwrap().clone());
+            let err = mcp.get_planning_state(args(strict)).await.unwrap_err();
+            assert!(err.message.contains("missing"), "{err:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_catalog_failure_cannot_describe_a_replacement_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = local_mcp(dir.path());
+    let state = mcp.host.state();
+    let replace = || {
+        state
+            .runtime
+            .lock()
+            .unwrap()
+            .replace_workspace(document_with_pinned_game("missing"))
+            .unwrap()
+    };
+    replace();
+    let loading = state.context_loads.lock("missing".into()).await;
+    let read = mcp.get_planning_state(args(json!({"project":1,"factory":2})));
+    tokio::pin!(read);
+    tokio::select! {
+        biased;
+        response = &mut read => panic!("request did not wait for the catalog: {response:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    replace();
+    drop(loading);
+    let stale = read.await.unwrap_err();
+    assert_eq!(stale.data.unwrap()["code"], "stale-read");
+}
+
 #[tokio::test]
 async fn changes_require_an_exact_preview_and_never_rebind_the_project() {
     let (temp, mcp, base) =

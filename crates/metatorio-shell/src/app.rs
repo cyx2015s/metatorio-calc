@@ -3660,7 +3660,8 @@ pub async fn dispatch(
 
 metatorio_json::json_record! {
     #[cfg_attr(feature = "specta", derive(specta::Type))]
-    #[derive(Debug)]
+    #[derive(Debug, schemars::JsonSchema)]
+    #[schemars(deny_unknown_fields)]
     pub struct DocumentCursor {
         pub session: String,
         pub revision: u64,
@@ -3670,11 +3671,35 @@ metatorio_json::json_record! {
 /// Keep the project edit wire format. Both records reject unknown fields,
 /// so a partial project guard cannot fall through as a history cursor.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum DispatchGuard {
     Project(metatorio_runtime::EditGuard),
     History(DocumentCursor),
+}
+
+/// Check the workspace cursor and reduce under the same write lock. Only a
+/// project guard can apply to the follow-up commands of a successful edit.
+pub(crate) fn commit_dispatch(
+    runtime: &mut Runtime,
+    expected: Option<DispatchGuard>,
+    message: AppMessage,
+) -> Result<(PendingEdit, Option<metatorio_runtime::EditGuard>), metatorio_runtime::Diagnostic> {
+    let edit = match expected {
+        None => None,
+        Some(DispatchGuard::Project(guard)) => Some(guard),
+        Some(DispatchGuard::History(base)) => {
+            if !matches!(message, AppMessage::History(_)) {
+                return Err(metatorio_runtime::Diagnostic::new(
+                    "stale-edit",
+                    "工作区历史版本仅用于撤销或重做",
+                ));
+            }
+            runtime.check_history_cursor(&base.session, base.revision)?;
+            None
+        }
+    };
+    Ok((commit_edit(runtime, edit.as_ref(), message)?, edit))
 }
 
 pub async fn dispatch_desktop(
@@ -3734,17 +3759,10 @@ async fn dispatch_guarded(
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
-        let edit = match &expected {
-            DispatchGuard::Project(guard) => Some(guard),
-            DispatchGuard::History(base) => {
-                runtime.check_history_cursor(&base.session, base.revision)?;
-                None
-            }
-        };
-        (commit_edit(&mut runtime, edit, message)?, edit)
+        commit_dispatch(&mut runtime, Some(expected), message)?
     };
     let outcome = outcome.finish(host.state()).await?;
-    finish_dispatch(host, outcome, edit).await
+    finish_dispatch(host, outcome, edit.as_ref()).await
 }
 
 /// Compare a draft's document and game inputs and commit under the same lock.
