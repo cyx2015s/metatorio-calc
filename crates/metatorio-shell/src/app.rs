@@ -4053,25 +4053,28 @@ mod tests {
         assert!(runtime.state().read_project(project).is_some());
     }
 
-    #[tokio::test]
-    async fn best_modules_checks_the_displayed_edit_and_projects_without_the_runtime_lock() {
+    #[test]
+    fn best_modules_checks_the_displayed_edit_and_projects_without_the_runtime_lock() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(check_best_modules());
+    }
+
+    async fn check_best_modules() {
         use metatorio_runtime::settings::{
             Definition, InspectionRegistry, SettingField, SettingImpact,
         };
-        use std::sync::{OnceLock, Weak};
-        use std::thread::{ThreadId, current};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // A plugin setting observes the first projection of the captured
-        // inputs. No sleeps, no dependency on the size of the game graph.
-        static OWNER: OnceLock<Weak<FileHost>> = OnceLock::new();
-        static FIRST: OnceLock<(ThreadId, bool)> = OnceLock::new();
+        static COPIES: AtomicUsize = AtomicUsize::new(0);
         #[derive(Debug, PartialEq, Serialize, Deserialize)]
         struct Probe(u64);
         impl Clone for Probe {
             fn clone(&self) -> Self {
-                if let Some(host) = OWNER.get().and_then(Weak::upgrade) {
-                    FIRST.get_or_init(|| (current().id(), host.state.runtime.try_lock().is_ok()));
-                }
+                COPIES.fetch_add(1, Ordering::Relaxed);
                 Self(self.0)
             }
         }
@@ -4139,12 +4142,37 @@ mod tests {
             file.state.runtime.lock().unwrap().state().revision,
             fresh.revision
         );
-        assert!(OWNER.set(Arc::downgrade(&file)).is_ok());
+        // Occupy the only worker. Dispatch must release the editor before
+        // projecting the pinned inputs, even if another task is queued.
+        // A cancelled waiter must not commit once the worker is released.
+        let (release, gate) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || gate.recv());
+        let before = COPIES.load(Ordering::Relaxed);
+        let mut pending = Box::pin(dispatch_edit(&host, Some(fresh.clone()), message()));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(
+            file.state.runtime.try_lock().unwrap().state().revision,
+            fresh.revision
+        );
+        drop(pending);
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert_eq!(
+            file.state.runtime.try_lock().unwrap().state().revision,
+            fresh.revision
+        );
         let done = dispatch_edit(&host, Some(fresh), message()).await.unwrap();
         assert!(done.changed);
-        let (worker, unlocked) = FIRST.get().copied().expect("read plugin setting");
-        assert_ne!(worker, current().id());
-        assert!(unlocked);
+        assert_eq!(
+            COPIES.load(Ordering::Relaxed),
+            before,
+            "must share the plugin payload"
+        );
         assert_eq!(
             file.state
                 .runtime
