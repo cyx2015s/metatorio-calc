@@ -154,17 +154,6 @@ impl InspectionSettings {
             Entry::Typed(value, OnceLock::new()),
         );
     }
-    pub(crate) fn forget(&mut self, name: &str) -> bool {
-        self.values.remove(name).is_some()
-    }
-    fn install(&mut self, value: SettingValue) -> Result<bool, RuntimeError> {
-        let text = encoded(&value)?;
-        let key = value.key().name();
-        let changed = self.raw(key) != Some(text.as_str());
-        self.values
-            .insert(key.to_owned(), Entry::Typed(value, text.into()));
-        Ok(changed)
-    }
 }
 
 impl LocalSettings {
@@ -253,36 +242,6 @@ impl InspectionRegistry {
         }
         Ok(resolved)
     }
-    pub(crate) fn key(&self, name: &str) -> Result<SettingKey, RuntimeError> {
-        self.fields
-            .find(name)
-            .ok_or_else(|| invalid(name, "没有安装此版本的分析插件"))
-    }
-    pub(crate) fn edit(
-        &self,
-        layer: &mut InspectionSettings,
-        name: &str,
-        raw: &str,
-    ) -> Result<bool, RuntimeError> {
-        let field = self
-            .fields
-            .binding(name)
-            .ok_or_else(|| invalid(name, "没有安装此版本的分析插件"))?;
-        layer.install(decode(field, raw)?)
-    }
-    pub(crate) fn localize(
-        &self,
-        layer: &mut InspectionSettings,
-        name: &str,
-        w: &World,
-        target: Entity,
-    ) -> Result<bool, RuntimeError> {
-        let field = self
-            .fields
-            .binding(name)
-            .ok_or_else(|| invalid(name, "没有安装此版本的分析插件"))?;
-        layer.install(field.0.snapshot(w, target)?)
-    }
     pub(crate) fn bind(&self, layer: &mut InspectionSettings) -> Result<(), RuntimeError> {
         for (name, entry) in &mut layer.values {
             if let Some(field) = self.fields.binding(name) {
@@ -326,6 +285,80 @@ struct Layout {
 }
 
 impl InspectionRegistry {
+    /// Edit only the selected column. Presence is independent of the value:
+    /// an explicit project default and a localized inherited value both persist.
+    pub(crate) fn edit(
+        &self,
+        w: &mut World,
+        id: Entity,
+        parent: Option<Entity>,
+        name: &str,
+        action: crate::message::InspectionAction,
+    ) -> Result<bool, RuntimeError> {
+        use crate::message::InspectionAction;
+        let field = self
+            .fields
+            .binding(name)
+            .ok_or_else(|| invalid(name, "没有安装此版本的分析插件"))?;
+        let at = w
+            .get::<Layout>(id)
+            .and_then(|layout| layout.explicit.iter().position(|f| f.1 == field.1));
+        let next = match action {
+            InspectionAction::Set { json } => {
+                let value = decode(field, &json)?;
+                // Compare canonical payloads, including -0.0 and labels that
+                // a provider may choose to ignore in its PartialEq.
+                if at.is_some() && encoded(&field.0.snapshot(w, id)?)? == encoded(&value)? {
+                    return Ok(false);
+                }
+                Some(value)
+            }
+            InspectionAction::Localize => {
+                if parent.is_none() {
+                    return Err(RuntimeError::InvalidOperation("本地化需要指定工厂"));
+                }
+                if at.is_some() {
+                    return Ok(false);
+                }
+                Some(field.0.snapshot(w, id)?)
+            }
+            InspectionAction::Reset if at.is_none() => return Ok(false),
+            InspectionAction::Reset => None,
+        };
+        self.write_field(w, id, parent, field, next.as_ref());
+        if at.is_some() != next.is_some() {
+            if w.get::<Layout>(id).is_none() {
+                w.insert(id, Layout::default());
+            }
+            let layout = w.get_mut::<Layout>(id).unwrap();
+            if let Some(i) = at {
+                layout.explicit.remove(i);
+                if layout.explicit.is_empty() && layout.unavailable.is_empty() {
+                    w.remove::<Layout>(id);
+                }
+            } else {
+                layout.explicit.push(field);
+            }
+        }
+        Ok(true)
+    }
+
+    fn write_field(
+        &self,
+        w: &mut World,
+        id: Entity,
+        parent: Option<Entity>,
+        field: Binding,
+        value: Option<&SettingValue>,
+    ) {
+        if let Some(p) = parent {
+            field.0.write_scope(w, id, p, value);
+        } else {
+            let v = value.unwrap_or_else(|| self.defaults.get(field.1).unwrap());
+            field.0.write_scope(w, id, id, Some(v));
+        }
+    }
+
     pub(crate) fn write(
         &self,
         w: &mut World,
@@ -335,15 +368,7 @@ impl InspectionRegistry {
     ) {
         // All parsing and user validation completed before publication.
         for &field in &self.fields.keys {
-            if let Some(p) = parent {
-                field.0.write_scope(w, id, p, layer.bound(field.1));
-            } else {
-                // Absence restores the inspector's registered default on undo.
-                let v = layer
-                    .bound(field.1)
-                    .unwrap_or_else(|| self.defaults.get(field.1).unwrap());
-                field.0.write_scope(w, id, id, Some(v));
-            }
+            self.write_field(w, id, parent, field, layer.bound(field.1));
         }
         if layer.is_empty() {
             w.remove::<Layout>(id);

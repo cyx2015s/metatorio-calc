@@ -438,6 +438,99 @@ fn reports_observe_only_their_effective_inspection_fields() {
 }
 
 #[test]
+fn editing_one_inspector_never_clones_another_plugins_column() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Notes(Vec<u64>);
+    impl Clone for Notes {
+        fn clone(&self) -> Self {
+            COPIES.fetch_add(1, Relaxed);
+            Self(self.0.clone())
+        }
+    }
+    impl SettingField for Notes {
+        type Value = Self;
+        const DEFINITION: Definition<Self> =
+            Definition::new("extra.notes@1", "Notes", SettingImpact::Display, || {
+                Notes(vec![0])
+            });
+    }
+
+    let mut registry = registered();
+    registry.register::<Notes>().unwrap();
+    let mut initial = doc();
+    initial.schema_version = 4;
+    let layer = json!({"extra.notes@1": "[1,2,3]", "missing.notes@1": " [ 9007199254740993 ] "});
+    let p = &mut initial.projects[0];
+    p.inspection_settings = serde_json::from_value(layer.clone()).unwrap();
+    p.factories[0].inspection_settings = serde_json::from_value(layer.clone()).unwrap();
+    let mut r = Runtime::with_document_and_inspectors(initial, registry).unwrap();
+    let pinned = r.state().read_snapshot();
+    COPIES.store(0, Relaxed);
+    assert!(r.dispatch(set(None, 19)).unwrap().changed);
+    assert!(
+        r.dispatch(message(Some(F), Action::Localize))
+            .unwrap()
+            .changed
+    );
+    assert!(!r.dispatch(set(Some(F), 19)).unwrap().changed);
+    assert!(r.dispatch(set(Some(U), 23)).unwrap().changed);
+    assert_eq!(values(&r), [19, 19, 23]);
+    assert!(r.dispatch(message(Some(F), Action::Reset)).unwrap().changed);
+    assert!(r.dispatch(message(None, Action::Reset)).unwrap().changed);
+    assert_eq!(COPIES.load(Relaxed), 0);
+    assert_eq!(values(&r), [5, 5, 23]);
+
+    let old = pinned.project(P).unwrap();
+    let live = r.state().read_project(P).unwrap();
+    assert_eq!(live.inspection_settings(), old.inspection_settings());
+    let local = live.scope(F).unwrap().inspection_settings();
+    assert_eq!(serde_json::to_value(local).unwrap(), layer);
+}
+
+#[test]
+fn explicit_default_and_negative_zero_survive_inheritance_and_history() {
+    struct Offset;
+    impl SettingField for Offset {
+        type Value = f64;
+        const DEFINITION: Definition<f64> =
+            Definition::new(KEY, "Offset", SettingImpact::Display, || 0.);
+    }
+    let mut fields = InspectionRegistry::default();
+    fields.register::<Offset>().unwrap();
+    let mut r = Runtime::with_document_and_inspectors(doc(), fields).unwrap();
+    let put = |raw: &str| message(None, Action::Set { json: raw.into() });
+    assert!(r.dispatch(put("0.0")).unwrap().changed);
+    assert_eq!(r.state().read_snapshot().schema_version(), 4);
+    assert!(
+        r.dispatch(message(Some(U), Action::Localize))
+            .unwrap()
+            .changed
+    );
+    assert!(r.dispatch(put("-0.0")).unwrap().changed);
+    assert!(!r.dispatch(put(" -0.00 ")).unwrap().changed);
+    let negative = |r: &Runtime, s| {
+        r.state()
+            .setting::<Offset>(P, Some(s))
+            .unwrap()
+            .is_sign_negative()
+    };
+    assert!(negative(&r, F));
+    assert!(!negative(&r, U));
+    r.undo().unwrap();
+    assert!(!negative(&r, F));
+    r.redo().unwrap();
+    assert!(negative(&r, F));
+    r.dispatch(message(Some(U), Action::Reset)).unwrap();
+    assert!(negative(&r, U));
+    r.dispatch(message(None, Action::Reset)).unwrap();
+    assert_eq!(r.state().read_snapshot().schema_version(), 2);
+    assert!(!negative(&r, U));
+}
+
+#[test]
 fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 

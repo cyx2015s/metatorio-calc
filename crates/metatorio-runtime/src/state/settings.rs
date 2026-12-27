@@ -59,7 +59,7 @@ impl RuntimeState {
     }
 }
 
-use crate::settings::{InspectionSettings, Setting, builtin_settings};
+use crate::settings::{Setting, builtin_settings};
 use metatorio_ecs::{Entity, World};
 
 impl Edit<'_> {
@@ -70,26 +70,13 @@ impl Edit<'_> {
         name: &str,
         action: crate::message::InspectionAction,
     ) -> Result<Outcome, RuntimeError> {
-        use crate::message::InspectionAction;
         let schema = self.world.inspectors().clone();
-        schema.key(name)?;
         let owner = self.world.owner(project, target)?;
-        let mut next = InspectionSettings::read(self.ecs(), owner);
-        let changed = match action {
-            InspectionAction::Set { json } => schema.edit(&mut next, name, &json)?,
-            InspectionAction::Reset => next.forget(name),
-            InspectionAction::Localize => {
-                if target.is_none() {
-                    return Err(RuntimeError::InvalidOperation("本地化需要指定工厂"));
-                }
-                schema.localize(&mut next, name, self.ecs(), owner)?
-            }
-        };
+        let parent = target
+            .map(|_| self.world.owner(project, None))
+            .transpose()?;
+        let changed = schema.edit(self.ecs_mut(), owner, parent, name, action)?;
         if changed {
-            let parent = target
-                .map(|_| self.world.owner(project, None))
-                .transpose()?;
-            schema.write(self.ecs_mut(), owner, parent, &next);
             self.touch(owner);
         }
         Ok(Outcome::meta_if(changed, project))
