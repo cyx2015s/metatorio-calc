@@ -4,6 +4,7 @@
 use super::*;
 mod project;
 mod solve;
+pub use super::production::LocalEditPreview;
 use metatorio_core::{DualVar, IdWithQuality, mechanic::MechanicComponents};
 pub use project::ReadProject;
 

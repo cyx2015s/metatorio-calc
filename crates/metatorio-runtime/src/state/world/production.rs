@@ -2,7 +2,7 @@
 use super::*;
 use crate::document::{FrozenRows, UniverseMechanicEntry};
 use mechanism::Transport;
-use metatorio_core::mechanic::MechanicComponents;
+use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 
 fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     match scope {
@@ -19,27 +19,91 @@ fn missing((project, scope, mechanic): row::Key) -> RuntimeError {
     }
 }
 
+/// Consequences of a single edit to a local row, including dependent repairs.
+/// Describes the configuration, not overall production feasibility.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct LocalEditPreview {
+    /// The resulting machine, only if the machine or its quality changed.
+    pub machine: Option<IdWithQuality>,
+    /// Number of modules removed from the machine's own slots.
+    pub removed_modules: usize,
+    pub cleared_fields: Vec<String>,
+    /// The configuration check stops at the first conflict. Drafts may keep
+    /// the conflicting fields until the user chooses their replacements.
+    pub issues: Vec<String>,
+}
+
 impl read::ReadScope<'_> {
-    /// Inspect the local production row a single field edit would produce.
-    /// Supply the catalog pinned alongside this frame. This uses the same
-    /// dependent edits as a commit, without publishing or validating a whole
-    /// solve. The caller must still use the original guard when submitting.
-    pub fn preview_local_edit<T>(
+    pub fn preview_local_edit(
         self,
         store: &PrototypeStore,
         mechanic: MechanicId,
         action: MechanicAction,
-        inspect: impl FnOnce(MechanicComponents<'_>) -> T,
+    ) -> Result<LocalEditPreview, RuntimeError> {
+        self.inspect_local_edit(store, mechanic, action, |old, new| {
+            let slots = |row: MechanicComponents<'_>| row.modules.map_or(0, |v| v.modules.len());
+            let mut cleared_fields = Vec::new();
+            let mut cleared = |label: &str, was: bool, is: bool| {
+                if was && !is {
+                    cleared_fields.push(label.to_owned());
+                }
+            };
+            let named = |v: Option<&String>| v.is_some_and(|s| !s.is_empty());
+            cleared("工作流体", named(old.fluid), named(new.fluid));
+            cleared(
+                "输入温度",
+                old.input.copied().flatten().is_some(),
+                new.input.copied().flatten().is_some(),
+            );
+            cleared(
+                "输出温度",
+                old.output.copied().flatten().is_some(),
+                new.output.copied().flatten().is_some(),
+            );
+            cleared(
+                "热网温度",
+                old.heat.copied().flatten().is_some(),
+                new.heat.copied().flatten().is_some(),
+            );
+            cleared(
+                "燃料",
+                old.references().fuel.is_some(),
+                new.references().fuel.is_some(),
+            );
+            LocalEditPreview {
+                machine: new.machine.filter(|&v| Some(v) != old.machine).cloned(),
+                removed_modules: slots(old).saturating_sub(slots(new)),
+                cleared_fields,
+                issues: crate::validate::configured_components(store, mechanic, new)
+                    .err()
+                    .map(|error| error.to_string())
+                    .into_iter()
+                    .collect(),
+            }
+        })
+    }
+
+    /// Inspect the local production row a single field edit would produce.
+    /// Supply the catalog pinned alongside this frame. This uses the same
+    /// dependent edits as a commit, without publishing or validating a whole
+    /// solve. The caller must still use the original guard when submitting.
+    pub fn inspect_local_edit<T>(
+        self,
+        store: &PrototypeStore,
+        mechanic: MechanicId,
+        action: MechanicAction,
+        inspect: impl FnOnce(MechanicComponents<'_>, MechanicComponents<'_>) -> T,
     ) -> Result<T, RuntimeError> {
         let (_, id) = lookup(self.w, self.id, mechanic)
             .ok_or(RuntimeError::InvalidOperation("找不到要预览的机制"))?;
-        if self.w.get::<Transport>(id).is_some() {
-            return Err(RuntimeError::InvalidOperation("轨道货运没有本地生产配置"));
-        }
+        let old = mechanism::query(self.w, id)
+            .ok_or(RuntimeError::InvalidOperation("轨道货运没有本地生产配置"))?;
         crate::validate::validate_mechanic(store, &action)?;
         let mut trial = self.w.clone();
         consistency::apply_field(&mut trial, id, self.id, mechanic, action, Some(store))?;
         Ok(inspect(
+            old,
             mechanism::query(&trial, id).expect("edited local roles"),
         ))
     }

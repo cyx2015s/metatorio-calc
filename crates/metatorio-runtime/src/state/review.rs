@@ -100,11 +100,7 @@ fn inspect(
         let row = scope.row(i);
         if row.enabled
             && let ReadContent::Local(roles) = row.content
-            && let Err(error) = crate::validate::configured_machine(
-                store,
-                id,
-                &roles.to_mechanic().expect("valid local mechanism"),
-            )
+            && let Err(error) = crate::validate::configured_components(store, id, roles)
         {
             issues.push(MachineIssue {
                 mechanic: id,

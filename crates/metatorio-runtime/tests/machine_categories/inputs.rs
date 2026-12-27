@@ -19,6 +19,9 @@ fn game(row: Value) -> Runtime {
             "bare":{"minable":{"mining_time":1,"result":"part"}}
         },
         "fluid":{"water":{"default_temperature":15},"steam":{"default_temperature":15,"max_temperature":500}},
+        "burner-generator":{"wheel":{"max_power_output":"10MW",
+            "burner":{"type":"burner","fuel_inventory_size":1,"fuel_categories":["chemical"]},
+            "energy_source":{"type":"electric","usage_priority":"secondary-output"}}},
         "generator":{"engine":{"fluid_box":{"filter":"steam"},"maximum_temperature":500},
             "unfiltered-engine":{"maximum_temperature":500}},
         "boiler":{"heater":{"fluid_box":{"filter":"water"},"energy_source":{"type":"void"},
@@ -258,6 +261,41 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
 }
 
 #[test]
+fn generator_preview_sees_the_fields_which_will_disappear() {
+    let mut rt = game(
+        json!({"type":"generator","generator":IdWithQuality::from("engine"),"fluid":"steam","temperature":500}),
+    );
+    for target in [Factory(F), Universe(U)] {
+        let before = rt.state().read_snapshot();
+        let scope = before.scope(P, target).unwrap();
+        let id = scope.row(0).id;
+        let action = SetMachine("wheel".into());
+        let trial = scope
+            .preview_local_edit(rt.context_store(P).unwrap(), id, action.clone())
+            .unwrap();
+        assert_eq!(trial.cleared_fields, ["工作流体", "输入温度"]);
+        assert!(trial.issues.is_empty(), "{trial:?}");
+        assert!(before.is_current(rt.state()));
+        rt.dispatch(edit(target, action)).unwrap();
+        let after = rt
+            .state()
+            .read_scope(P, target)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap();
+        assert_eq!(after.machine, trial.machine.as_ref());
+        assert_eq!(after.input, Some(&None));
+        assert_eq!(after.fluid.map(String::as_str), Some(""));
+        rt.undo().unwrap();
+        assert_eq!(
+            scope.row(0).local(),
+            rt.state().read_scope(P, target).unwrap().row(0).local()
+        );
+    }
+}
+
+#[test]
 fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
     use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
 
@@ -296,11 +334,27 @@ fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
         let scope = before.scope(P, target).unwrap();
         let store = rt.context_store(P).unwrap();
         let id = scope.row(0).id;
-        let preview =
-            |action| scope.preview_local_edit(store, id, action, |row| row.to_mechanic().unwrap());
+        let preview = |action| {
+            scope.inspect_local_edit(store, id, action, |old, row| {
+                assert_eq!(old, ore);
+                row.to_mechanic().unwrap()
+            })
+        };
         assert!(preview(SetResource("missing".into())).is_err());
         assert!(preview(SetMachine("pumpjack".into())).is_err());
         let expected = preview(SetResource("crude-oil".into())).unwrap();
+        let plan = scope
+            .preview_local_edit(store, id, SetResource("crude-oil".into()))
+            .unwrap();
+        assert_eq!(
+            plan.machine.as_ref(),
+            Some(&IdWithQuality::new("pumpjack", "rare"))
+        );
+        assert_eq!(plan.removed_modules, 1);
+        assert!(
+            plan.cleared_fields.is_empty() && plan.issues.is_empty(),
+            "{plan:?}"
+        );
         assert!(before.is_current(rt.state()));
         assert_eq!(scope.row(0).local(), Some(ore));
         assert_eq!(ore.modules.unwrap().modules, installed);

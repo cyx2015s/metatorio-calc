@@ -9,8 +9,8 @@ use metatorio_data::{
     ResourceEntityComponent,
     store::{PrototypeGroup as Group, PrototypeRecord},
 };
-use metatorio_runtime::MechanicId;
 use metatorio_runtime::validate::{MechanicOptions as Choices, MechanicPicker as Pick};
+use metatorio_runtime::{MechanicId, state::read::LocalEditPreview};
 
 enum Field {
     Recipe(String),
@@ -28,18 +28,13 @@ impl Field {
     }
 }
 
-struct Preview {
-    machine: Option<String>,
-    removed: usize,
-}
-
 pub(super) struct Picker {
     field: Field,
     results: Search,
     allowed: Result<Option<Vec<String>>, String>,
     name: String,
     qualities: Vec<String>,
-    preview: Option<Result<Preview, String>>,
+    preview: Option<Result<LocalEditPreview, String>>,
 }
 
 impl Picker {
@@ -173,17 +168,8 @@ impl Picker {
             // The row guard covers the catalog and inherited preferences.
             // A repaint with the same selection never runs another trial.
             let preview = self.preview.get_or_insert_with(|| {
-                rows.preview_local_edit(store, id, action(), |next| {
-                    let used = |m: MechanicComponents<'_>| m.modules.map_or(0, |c| c.modules.len());
-                    Preview {
-                        machine: next
-                            .machine
-                            .filter(|&m| Some(m) != row.machine)
-                            .map(|m| format!("换用 {} · {}", m.id, m.quality)),
-                        removed: used(row).saturating_sub(used(next)),
-                    }
-                })
-                .map_err(|e| e.to_string())
+                rows.preview_local_edit(store, id, action())
+                    .map_err(|e| e.to_string())
             });
             match preview {
                 Err(error) => {
@@ -192,10 +178,22 @@ impl Picker {
                 }
                 Ok(changes) => {
                     if let Some(machine) = &changes.machine {
-                        ui.label(machine);
+                        ui.label(format!("换用 {} · {}", machine.id, machine.quality));
                     }
-                    if changes.removed > 0 {
-                        ui.colored_label(WARN, format!("将移除末尾 {} 个插件", changes.removed));
+                    if changes.removed_modules > 0 {
+                        ui.colored_label(
+                            WARN,
+                            format!("将移除末尾 {} 个插件", changes.removed_modules),
+                        );
+                    }
+                    if !changes.cleared_fields.is_empty() {
+                        ui.colored_label(
+                            WARN,
+                            format!("将清空{}", changes.cleared_fields.join("、")),
+                        );
+                    }
+                    for issue in &changes.issues {
+                        ui.colored_label(WARN, issue);
                     }
                 }
             }
