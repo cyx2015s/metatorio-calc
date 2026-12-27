@@ -45,7 +45,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   const result = await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
     const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const flows = () => window.__layoutCalls.filter(c => c.command === 'mechanic_flow').length;
+    const flows = () => window.__layoutCalls.filter(c => c.command === 'fixture:expand').length;
     const before = runtime.document, factories = runtime.selectedProject.factories, mechanics = runtime.selectedFactory.mechanics;
     const solve = runtime.solve;
     let count = flows();

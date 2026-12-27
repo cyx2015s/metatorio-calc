@@ -39,8 +39,10 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
       }
       if (cmd === 'solve_universe') return {project:p.id,universe:u.id,revision:s.revision,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}};
-      if (cmd !== 'universe_sources' && cmd !== 'universe_preview_batch') return original(cmd,args);
-      if (args.project !== p.id || args.universe !== u.id || args.revision !== s.revision ||
+      if (cmd !== 'universe_sources' && (cmd !== 'mechanic_preview_batch' || !('universe' in args.request.scope))) return original(cmd,args);
+      const request = args.request;
+      if (request.project !== p.id || request.scope.universe !== u.id || request.revision !== s.revision ||
+          request.session !== s.session || request.context_generation !== s.game ||
           (args.rows && (args.rows.length>512 || args.rows.some(([i,id]) => mechanics[i]?.id!==id)))) {
         s.invalid++;
         throw Error('wrong revision, page or address');
@@ -56,7 +58,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
           if (id===999 && fail) { fail=false; return {id:-1,flows:[],error:null,solar_balance:null}; }
           const m = mechanics[i].mechanic;
           const amount = m.type==='rocket-export' ? -stamp : stamp;
-          return {id,error:null,flows:[{flow:{location:m.location,flow:'Electricity'},amount,rate:amount,scale:1}],
+          return {id,error:null,flows:[[m.location,'Electricity',amount]],
             solar_balance:id===2 ? {continuous_daylight:false,average_power:42,peak_power:60,
               cycle_seconds:420,surplus_per_cycle:100,accumulator_capacity:500,recommended_accumulators:0.2} : null};
         });
@@ -131,7 +133,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     const old=row(0);
     s.u.mechanics[0].mechanic.location.name='gleba';
     await refresh();
-    const gate=s.hold('universe_preview_batch'), pending=failed(read(0));
+    const gate=s.hold('mechanic_preview_batch'), pending=failed(read(0));
     await gate.started;
     const moved=s.u.mechanics.shift();
     moved.mechanic.location.name='fulgora';
@@ -165,7 +167,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, ur
     // workspace. Never let either reply revive the old workspace's results.
     r.clearMechanicFlowCache();
     calls();
-    const pageGate=s.hold('universe_preview_batch'), oldPage=failed(read(4));
+    const pageGate=s.hold('mechanic_preview_batch'), oldPage=failed(read(4));
     await pageGate.started;
     const sourceGate=s.hold('universe_sources'), oldSources=failed(r.loadUniverseSources(1,2));
     await sourceGate.started;

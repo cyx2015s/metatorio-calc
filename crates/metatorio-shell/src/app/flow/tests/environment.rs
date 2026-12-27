@@ -1,5 +1,23 @@
 use super::*;
-use crate::app::{IconSource, implicit_sources, register_context_files, solar_balance};
+use crate::app::{IconSource, implicit_sources, register_context_files};
+
+pub(super) async fn panel(
+    host: &Arc<dyn Host>,
+    factory: FactoryId,
+    index: usize,
+    id: MechanicId,
+) -> Result<Option<metatorio_core::SolarBalance>, String> {
+    let request = request(host.state(), PROJECT, factory);
+    let row = mechanic_preview_batch(host, request, vec![(index, id)])
+        .await?
+        .pop()
+        .unwrap()
+        .ok_or("机制不存在")?;
+    if let Some(error) = row.error {
+        return Err(error);
+    }
+    Ok(row.solar_balance)
+}
 
 #[tokio::test]
 async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_quality() {
@@ -58,7 +76,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
         .lock()
         .unwrap()
         .remove_context(&catalog.id);
-    let balance = solar_balance(&host, PROJECT, FACTORY, MechanicId(6))
+    let balance = panel(&host, FACTORY, 0, MechanicId(6))
         .await
         .unwrap()
         .unwrap();
@@ -75,7 +93,7 @@ async fn cold_queries_use_the_pinned_world_and_preserve_exact_sources_and_panel_
 #[tokio::test]
 async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
     let host = host(4);
-    let solar = |id| solar_balance(&host, PROJECT, FACTORY, MechanicId(id));
+    let solar = |id| panel(&host, FACTORY, if id == 10 { 0 } else { 3 }, MechanicId(id));
     assert!(
         implicit_sources(&host, PROJECT, FACTORY)
             .await
@@ -84,15 +102,15 @@ async fn environment_errors_are_distinct_from_empty_and_non_solar_rows() {
     );
     assert!(solar(10).await.unwrap().is_none());
     assert_eq!(solar(99).await.unwrap_err(), "机制不存在");
-    let panel = solar(13).await.unwrap().unwrap();
-    assert!(panel.continuous_daylight);
-    assert!((panel.peak_power - 180_000.).abs() < 1e-9);
+    let info = solar(13).await.unwrap().unwrap();
+    assert!(info.continuous_daylight);
+    assert!((info.peak_power - 180_000.).abs() < 1e-9);
     // A universe exists at this address, not an ordinary factory.
     let missing = implicit_sources(&host, PROJECT, FactoryId(3))
         .await
         .unwrap_err();
     assert_eq!(
-        solar_balance(&host, PROJECT, FactoryId(3), MechanicId(13))
+        panel(&host, FactoryId(3), 3, MechanicId(13))
             .await
             .unwrap_err(),
         missing

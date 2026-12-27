@@ -1939,7 +1939,7 @@ struct PlanningStateParams {
 /// 为什么要这一层：文档里的机制只有 `machine` / `recipe` / `module_config` 这些零件，
 /// agent 光看机制名（甚至看零件）也推不出「一个系数到底消耗什么、产出什么」——机器
 /// 速度、插件、插件塔都参与之后更是如此。这里给的是 GUI 机制卡显示的**同一份展开
-/// 结果**（[`mechanic_flow_for`]），不是另写一套近似。
+/// 结果**（[`factory_row_preview`]），不是另写一套近似。
 async fn mechanic_level_value(
     host: &Arc<dyn Host>,
     project: u64,

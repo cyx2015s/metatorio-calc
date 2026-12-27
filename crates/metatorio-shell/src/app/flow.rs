@@ -4,9 +4,8 @@ use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
 use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
-    FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, SolveSnapshot, UniverseId,
-    UniverseMechanicEntry, document::FactorySettings, solve::SnapshotTask, state::read::ReadScope,
-    universe,
+    FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, UniverseMechanicEntry,
+    document::FactorySettings, solve::SnapshotTask, state::read::ReadScope, universe,
 };
 use metatorio_runtime::{InputVersion, analysis::AnalysisScope, validate};
 use std::sync::Arc;
@@ -17,82 +16,152 @@ mod tests;
 /// Maximum number of rows a single preview request can materialize.
 pub const MECHANIC_FLOW_BATCH_LIMIT: usize = 512;
 
-/// Positional results. A missing, moved or incompatible row is unavailable
-/// (None). Other rows remain usable. Some(empty) is a valid expansion.
-pub type MechanicFlowBatch = Vec<Option<Vec<(DualVar, f64)>>>;
-/// Same positional contract. A valid located row may itself report a
-/// diagnostic and/or solar balance, just as in the full universe preview.
-pub type UniversePreviewBatch = Vec<Option<universe::UniversePreviewEntry>>;
-type RowPreview = Result<Vec<(DualVar, f64)>, String>;
-
-/// The caller supplies positions from one document and checks that the
-/// document is still current before displaying the asynchronous result.
-pub async fn mechanic_flow_batch(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    revision: u64,
-    rows: Vec<(usize, MechanicId)>,
-) -> Result<MechanicFlowBatch, String> {
-    let task = page_task(host.state(), project, factory.into(), revision, &rows).await?;
-    let results = preview(
-        host.state(),
-        task,
-        move |scope| {
-            let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
-            let entries = select_page(scope, rows, |i| scope.factory_entry(i));
-            Ok((settings, entries))
-        },
-        |(settings, entries), inputs, accessibility| {
-            expand_rows(
-                inputs,
-                &settings,
-                accessibility,
-                entries.iter().map(Option::as_ref),
-            )
-        },
-    )
-    .await?;
-    Ok(results.into_iter().map(Result::ok).collect())
+// Published workspace and table. A project may still be cold at publication,
+// in which case the first read can load the pinned game from disk.
+metatorio_json::json_record! {
+    #[cfg_attr(feature = "specta", derive(specta::Type))]
+    #[derive(Clone, Debug)]
+    pub struct PreviewRequest {
+        pub session: String,
+        pub project: ProjectId,
+        pub scope: AnalysisScope,
+        pub revision: u64,
+        pub context_generation: Option<u64>,
+    }
 }
 
-pub async fn universe_preview_batch(
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct MechanicPreview {
+    pub id: MechanicId,
+    pub flows: MechanicColumn,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solar_balance: Option<metatorio_core::SolarBalance>,
+}
+
+impl MechanicPreview {
+    #[cfg(test)]
+    pub(crate) fn assert_located(&self, expected: &universe::UniversePreviewEntry) {
+        assert_eq!(self.id, expected.id);
+        assert_eq!(self.solar_balance, expected.solar_balance);
+        assert_eq!(self.error, expected.error);
+        assert_eq!(self.flows.len(), expected.flows.len());
+        for ((location, flow, amount), source) in self.flows.iter().zip(&expected.flows) {
+            assert_eq!(location.as_ref(), Some(&source.flow.location));
+            assert_eq!(flow, &source.flow.flow);
+            assert_eq!(*amount, source.amount);
+        }
+    }
+
+    fn local(context: &Context<'_>, entry: &MechanicEntry) -> Self {
+        let solar_balance = match &entry.mechanic {
+            metatorio_core::Mechanic::Solar(panel) => metatorio_core::solar_balance(context, panel),
+            _ => None,
+        };
+        let (flows, error) = match expand_entry(context, entry) {
+            Ok(flows) => (
+                flows.into_iter().map(|(key, v)| (None, key, v)).collect(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        Self {
+            id: entry.id,
+            flows,
+            error,
+            solar_balance,
+        }
+    }
+}
+
+impl From<universe::UniversePreviewEntry> for MechanicPreview {
+    fn from(entry: universe::UniversePreviewEntry) -> Self {
+        Self {
+            id: entry.id,
+            flows: entry
+                .flows
+                .into_iter()
+                .map(|v| (Some(v.flow.location), v.flow.flow, v.amount))
+                .collect(),
+            error: entry.error,
+            solar_balance: entry.solar_balance,
+        }
+    }
+}
+
+/// A missing or moved row is None. A configuration error stays on its
+/// own row and can be retried. A successful empty expansion is valid data.
+pub async fn mechanic_preview_batch(
     host: &Arc<dyn Host>,
-    project: ProjectId,
-    universe: UniverseId,
-    revision: u64,
+    request: PreviewRequest,
     rows: Vec<(usize, MechanicId)>,
-) -> Result<UniversePreviewBatch, String> {
-    let task = page_task(host.state(), project, universe.into(), revision, &rows).await?;
-    preview(
-        host.state(),
-        task,
-        move |scope| Ok(select_page(scope, rows, |i| scope.universe_entry(i))),
-        |entries, inputs, accessibility| {
-            let base = inputs.base_game_state(accessibility);
-            let mut page = universe::PreviewRows::new(
-                &inputs.store,
-                &base,
-                &inputs.selected.settings.orbital_transport_costs,
-            );
-            entries
-                .iter()
-                .map(|e| e.as_ref().map(|entry| page.row(entry)))
-                .collect()
-        },
-    )
-    .await
+) -> Result<Vec<Option<MechanicPreview>>, String> {
+    if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
+        return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
+    }
+    let state = host.state();
+    let task = request.pin(state, Some(&rows)).await?;
+    match request.scope {
+        AnalysisScope::Factory(_) => {
+            preview(
+                state,
+                task,
+                move |scope| {
+                    let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
+                    Ok((
+                        settings,
+                        select_page(scope, rows, |i| scope.factory_entry(i)),
+                    ))
+                },
+                |(settings, entries), inputs, accessibility| {
+                    let game = inputs.factory_game_state(&settings, accessibility);
+                    let context = Context::new(&inputs.store, &game);
+                    entries
+                        .iter()
+                        .map(|e| {
+                            e.as_ref()
+                                .map(|entry| MechanicPreview::local(&context, entry))
+                        })
+                        .collect()
+                },
+            )
+            .await
+        }
+        AnalysisScope::Universe(_) => {
+            preview(
+                state,
+                task,
+                move |scope| Ok(select_page(scope, rows, |i| scope.universe_entry(i))),
+                |entries, inputs, accessibility| {
+                    let base = inputs.base_game_state(accessibility);
+                    let mut page = universe::PreviewRows::new(
+                        &inputs.store,
+                        &base,
+                        &inputs.selected.settings.orbital_transport_costs,
+                    );
+                    entries
+                        .iter()
+                        .map(|e| e.as_ref().map(|entry| page.row(entry).into()))
+                        .collect()
+                },
+            )
+            .await
+        }
+    }
 }
 
 /// A source picker needs the referenced sites, not a simulation of every
 /// machine. Release the World before resolving which sites are accessible.
 pub async fn universe_sources(
     host: &Arc<dyn Host>,
-    project: ProjectId,
-    universe: UniverseId,
-    revision: u64,
+    request: PreviewRequest,
 ) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
-    let task = flow_task(host.state(), project, universe, Some(revision)).await?;
+    if !matches!(request.scope, AnalysisScope::Universe(_)) {
+        return Err("请选择宇宙工厂".into());
+    }
+    let task = request.pin(host.state(), None).await?;
     preview(
         host.state(),
         task,
@@ -104,6 +173,51 @@ pub async fn universe_sources(
         |sites, inputs, accessibility| sites.sources(&inputs.store, accessibility),
     )
     .await
+}
+
+impl PreviewRequest {
+    async fn pin(
+        &self,
+        state: &AppState,
+        rows: Option<&[(usize, MechanicId)]>,
+    ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+        let stale = "机制流预览的工程或游戏数据已过期";
+        if self.context_generation.is_none() {
+            ensure_context_for_project_offlock(state, self.project).await?;
+        }
+        let task = with_runtime(state, |runtime| {
+            if self.revision > runtime.state().revision
+                || self.session != runtime.workspace_id().wire_session()
+                || self
+                    .context_generation
+                    .is_some_and(|v| runtime.context_generation(self.project) != Some(v))
+            {
+                return Err(stale.into());
+            }
+            runtime
+                .settings_task(self.project, Some(self.scope))
+                .map_err(|e| e.to_string())
+        })?;
+        // The pinned World may already contain edits outside the visible page.
+        // Never reject a valid read for an unrelated revision: its view has
+        // no reason to invalidate a cached promise and issue another request.
+        let scope = task.scope().ok_or(stale)?;
+        let changed = match rows {
+            None => scope.solve_version() > self.revision,
+            Some(rows) => {
+                scope.inputs_version() > self.revision
+                    || rows.iter().any(|&(_, id)| {
+                        scope
+                            .mechanic_version(id)
+                            .is_some_and(|v| v > self.revision)
+                    })
+            }
+        };
+        if changed {
+            return Err(stale.into());
+        }
+        Ok(task)
+    }
 }
 
 fn select_page<R>(
@@ -122,32 +236,15 @@ fn select_page<R>(
         .collect()
 }
 
-async fn page_task(
-    state: &AppState,
-    project: ProjectId,
-    scope: AnalysisScope,
-    revision: u64,
-    rows: &[(usize, MechanicId)],
-) -> Result<SnapshotTask<ProjectSnapshot>, String> {
-    if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
-        return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
-    }
-    flow_task(state, project, scope, Some(revision)).await
-}
-
 pub(super) async fn flow_task(
     state: &AppState,
     project: ProjectId,
-    scope: impl Into<AnalysisScope>,
-    revision: Option<u64>,
+    factory: FactoryId,
 ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
     ensure_context_for_project_offlock(state, project).await?;
     with_runtime(state, |runtime| {
-        if revision.is_some_and(|base| runtime.state().revision != base) {
-            return Err("机制流预览的工程版本已过期".into());
-        }
         runtime
-            .settings_task(project, Some(scope.into()))
+            .settings_task(project, Some(factory.into()))
             .map_err(|e| e.to_string())
     })
 }
@@ -167,7 +264,7 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     + Send
     + 'static,
 ) -> Result<T, String> {
-    let task = flow_task(state, project, factory, None).await?;
+    let task = flow_task(state, project, factory).await?;
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or("工厂不存在")?;
         let settings = scope.factory_settings().ok_or("工厂不存在")?;
@@ -175,20 +272,6 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-pub(super) async fn mechanic_flow_for(
-    state: &AppState,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    let task = flow_task(state, project, factory, None).await?;
-    let index = task
-        .scope()
-        .and_then(|scope| scope.index(mechanic))
-        .ok_or("机制不存在")?;
-    Ok(factory_row_preview(state, task, index).await?.1)
 }
 
 /// Return configuration and expansion together. Both come from the task's
@@ -343,9 +426,10 @@ pub(super) async fn preview<S, T: Send + 'static>(
     Ok(flows)
 }
 
-/// For callers already holding a full solve snapshot.
-pub fn mechanic_flow_from_snapshot(
-    snapshot: &SolveSnapshot,
+/// Independent full snapshot oracle for the paged reader.
+#[cfg(test)]
+pub(super) fn mechanic_flow_from_snapshot(
+    snapshot: &metatorio_runtime::SolveSnapshot,
     mechanic: MechanicId,
 ) -> Result<Vec<(DualVar, f64)>, String> {
     let factory = &snapshot.factory_doc;
@@ -357,18 +441,6 @@ pub fn mechanic_flow_from_snapshot(
     let accessibility = snapshot.resolve_accessibility();
     let game = snapshot.game_state(&accessibility);
     expand_entry(&Context::new(&snapshot.store, &game), entry)
-}
-
-fn expand_rows<'a>(
-    inputs: &ProjectSnapshot,
-    settings: &FactorySettings,
-    accessibility: &Accessibility,
-    rows: impl Iterator<Item = Option<&'a MechanicEntry>>,
-) -> Vec<RowPreview> {
-    let game = inputs.factory_game_state(settings, accessibility);
-    let context = Context::new(&inputs.store, &game);
-    rows.map(|row| expand_entry(&context, row.ok_or("机制不存在")?))
-        .collect()
 }
 
 fn variables(
@@ -385,7 +457,10 @@ fn variables(
     )
 }
 
-fn expand_entry(context: &Context<'_>, entry: &MechanicEntry) -> RowPreview {
+fn expand_entry(
+    context: &Context<'_>,
+    entry: &MechanicEntry,
+) -> Result<Vec<(DualVar, f64)>, String> {
     // Preserve single-row semantics, including both ends of fluid interpolation.
     let mut flow: metatorio_core::prim_var::Flow = Default::default();
     for variable in variables(context, entry)? {
@@ -394,4 +469,20 @@ fn expand_entry(context: &Context<'_>, entry: &MechanicEntry) -> RowPreview {
         }
     }
     Ok(flow.into_iter().filter(|(_, v)| v.abs() > 1e-12).collect())
+}
+
+#[cfg(test)]
+pub(crate) fn request(
+    state: &AppState,
+    project: ProjectId,
+    scope: impl Into<AnalysisScope>,
+) -> PreviewRequest {
+    let r = state.runtime.lock().unwrap();
+    PreviewRequest {
+        session: r.workspace_id().wire_session(),
+        project,
+        scope: scope.into(),
+        revision: r.state().revision,
+        context_generation: r.context_generation(project),
+    }
 }

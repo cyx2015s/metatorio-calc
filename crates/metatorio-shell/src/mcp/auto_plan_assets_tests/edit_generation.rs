@@ -106,12 +106,10 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .universe_task(project, universe)
         .unwrap();
     let full = task.resolve().unwrap().preview();
-    let revision = state.runtime.lock().unwrap().state().revision;
-    let page = universe_preview_batch(
+    let request = crate::app::preview_request(state, project, universe);
+    let page = mechanic_preview_batch(
         &mcp.host,
-        project,
-        universe,
-        revision,
+        request.clone(),
         full.mechanics
             .iter()
             .enumerate()
@@ -120,14 +118,12 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
     )
     .await
     .unwrap();
+    assert_eq!(page.len(), full.mechanics.len());
+    for (actual, expected) in page.iter().zip(&full.mechanics) {
+        actual.as_ref().unwrap().assert_located(expected);
+    }
     assert_eq!(
-        page.iter().map(Option::as_ref).collect::<Vec<_>>(),
-        full.mechanics.iter().map(Some).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        universe_sources(&mcp.host, project, universe, revision)
-            .await
-            .unwrap(),
+        universe_sources(&mcp.host, request).await.unwrap(),
         full.sources
     );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();

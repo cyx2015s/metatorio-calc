@@ -555,7 +555,7 @@ pub async fn get_blueprint_logistics_catalog(
     manual: Option<bool>,
 ) -> Result<BlueprintLogisticsCatalog, String> {
     let state = host.state();
-    let task = super::flow::flow_task(state, project, factory, None).await?;
+    let task = super::flow::flow_task(state, project, factory).await?;
     let worker = host.clone();
     let menu =
         move |settings: FactorySettings, snapshot: &ProjectSnapshot, access: &Accessibility| {

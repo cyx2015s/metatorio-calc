@@ -32,7 +32,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
       }
       if (cmd==='solve_universe') return {project:1,universe:7,revision:rev,
         status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
-      if (cmd!=='universe_preview_batch') return invoke(cmd,args);
+      if (cmd!=='mechanic_preview_batch' || !('universe' in args.request.scope)) return invoke(cmd,args);
       const rows=args.rows;
       control.calls.push([rev,rows[0][0],rows.length]);
       const values=rows.map(([i,id])=>{
@@ -41,7 +41,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5368)}, async (browser, url
         if (rev===2 && i===0 && control.fail) { control.fail=false; return null; }
         const key=rev===1 ? 'coal' : i===0 ? 'iron-ore' : 'iron-plate';
         const flow={location:row.mechanic.location,flow:{Item:{id:key,quality:'normal'}}};
-        return {id,error:null,solar_balance:null,flows:[{flow,amount:1,rate:1,scale:1}]};
+        return {id,error:null,solar_balance:null,flows:[[flow.location,flow.flow,1]]};
       });
       if (rows[0][0]===control.size) {
         await new Promise(release=>control.blocked.set(rev,release));

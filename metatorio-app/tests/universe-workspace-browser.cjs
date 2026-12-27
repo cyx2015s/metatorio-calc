@@ -51,11 +51,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
        history:{can_undo:true,can_redo:false}} : result;
     }
     if(command==='universe_sources')return [{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}];
-    if(command==='universe_preview_batch')return args.rows.map(([index,id])=>{
+    if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
      const row=u.mechanics[index];
      if (row?.id!==id) return null;
      const {type,location}=row.mechanic;
-     const at=(location,amount)=>({flow:{location,flow},amount,rate:amount,scale:1});
+     const at=(location,amount)=>[location,flow,amount];
      const space={kind:'space'};
      const flows=type==='rocket-export'?[at(location,-1),at(space,1)]
        :type==='orbital-drop'?[at(space,-1),at(location,1)]

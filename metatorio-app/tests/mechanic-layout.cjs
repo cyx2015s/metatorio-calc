@@ -61,6 +61,13 @@ async function seed(page, count, withHeat = false) {
     factories:document.projects.flatMap(p=>(p.factories??[]).map(f=>[p.id,f.id,stamp])),
     universes:document.projects.flatMap(p=>(p.universes??[]).map(u=>[p.id,u.id,stamp])),
   });
+  // Logical per-row fixture. Invocations below are counted separately
+  // from this helper so tests can distinguish row work from IPC batches.
+  window.__expandRow=async args=>{
+     const output=(name,quality,n)=>[{Item:q(name,quality)},n];
+     const base=[['Electricity',-24000],[{Pollution:{name:'pollution'}},0.12],output('iron-ore','normal',-2),output('iron-plate','normal',1),output('iron-plate','rare',0.1),output('iron-plate','legendary',0.01)];
+     return args.mechanic===1 ? [...base,...Array.from({length:18},(_,i)=>output(`extra-${i}`,'normal',i+1))] : base;
+  };
   window.__TAURI_INTERNALS__={
    transformCallback(callback){const id=callbackId++;callbacks.set(id,callback);return id;},
    unregisterCallback(id){callbacks.delete(id);},
@@ -93,27 +100,27 @@ async function seed(page, count, withHeat = false) {
      return {kind:args.kind,name:args.name,localized_name:names[args.name]||args.name,module_slots:3,beacon_module_slots:2,uses_beacon_effects:true,machine_energy_source:withHeat&&args.kind==='boiler'?'heat':'electric',heat_working_temperature:withHeat&&args.kind==='boiler'?5000:null,boiler_mode:'heat-fluid-inside',boiler_burns_fluid:false,ingredients:[],results:args.kind==='recipe'?[product,{...product,productivity:2}]:[],categories:[],fuel_value_j:null,fuel_categories:[],rocket_launch_products:[],surface_conditions:[],calculation:{stats:args.kind==='recipe'?[stat('craft-time',2,'seconds')]:[],qualities,tile}};
     }
     if(command==='allowed_modules') return ['speed-module-3','quality-module-3'];
-    if(command==='solar_balance') return doc.projects[0]?.factories[0]?.settings.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
     if(command==='universe_sources')return [];
-    if(command==='universe_preview_batch') {
-     const universe=doc.projects.find(p=>p.id===args.project)?.universes?.find(u=>u.id===args.universe);
-     if(args.rows.length>512) throw Error('unbounded universe preview');
-     return args.rows.map(([index,id])=>universe?.mechanics[index]?.id===id
-       ? {id,flows:[],error:null,solar_balance:null}:null);
-    }
-    if(command==='mechanic_flow_batch') {
-     // One IPC call. Forward each logical expansion to the existing
-     // per-row fixture so individual descriptions and failures still apply.
+    if(command==='mechanic_preview_batch') {
+     const {project,scope}=args.request;
+     const current=doc.projects.find(p=>p.id===project);
      if(args.rows.length>512)throw Error('unbounded preview');
-     const ipc=window.__TAURI_INTERNALS__;
-     return Promise.all(args.rows.map(([,mechanic])=>ipc.invoke('mechanic_flow',{
-       project:args.project,factory:args.factory,mechanic,viaBatch:true,
-     }).catch(()=>null)));
-    }
-    if(command==='mechanic_flow') {
-     const output=(name,quality,n)=>[{Item:q(name,quality)},n];
-     const base=[['Electricity',-24000],[{Pollution:{name:'pollution'}},0.12],output('iron-ore','normal',-2),output('iron-plate','normal',1),output('iron-plate','rare',0.1),output('iron-plate','legendary',0.01)];
-     return args.mechanic===1 ? [...base,...Array.from({length:18},(_,i)=>output(`extra-${i}`,'normal',i+1))] : base;
+     if('universe' in scope) {
+      const universe=current?.universes?.find(u=>u.id===scope.universe);
+      return args.rows.map(([index,id])=>universe?.mechanics[index]?.id===id ? {id,flows:[]} : null);
+     }
+     const factory=scope.factory;
+     const local=current?.factories?.find(f=>f.id===factory);
+     const balance=local?.settings.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
+     return Promise.all(args.rows.map(async ([index,mechanic])=>{
+      const address={project,factory,mechanic};
+      calls.push({command:'fixture:expand',args:address});
+      try {
+       const data=await window.__expandRow(address);
+       const solar_balance=local?.mechanics[index]?.mechanic.type==='solar' ? balance : undefined;
+       return {id:mechanic,flows:data.map(([key,value])=>[null,key,value]),solar_balance};
+      } catch { return null; }
+     }));
     }
     if(command==='dispatch') {
      if(args.message.action?.['new-project']) {
@@ -412,7 +419,7 @@ async function run() {
     assert.equal(await longPage.locator('.mechanic-row').count(),1000);
     const mounted = await longPage.locator('.mech-card').count();
     assert.ok(mounted < 35, `mounted ${mounted} cards for 1000 rows`);
-    const requests = await longPage.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='mechanic_flow').length);
+    const requests = await longPage.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='fixture:expand').length);
     assert.ok(requests < 35, `requested ${requests} mechanism expansions on the first screen`);
     await longPage.locator('[data-mechanic-id="1"] .config-preview').click();
     await longPage.getByRole('dialog',{name:'插件与插件塔',exact:true}).waitFor();

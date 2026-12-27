@@ -1,9 +1,10 @@
 use super::*;
-use crate::app::{DEMO_DUMP, mechanic_flow};
+use crate::app::DEMO_DUMP;
 use metatorio_core::IdWithQuality;
 use metatorio_data::store::PrototypeStore;
 use metatorio_runtime::{
     AppDocument, AppMessage, HistoryAction, MechanicAction, Runtime, ScopeAction, TemperatureEdit,
+    UniverseId,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -24,6 +25,31 @@ impl Host for MemoryHost {
     fn emit(&self, _: &str, _: Value) {
         panic!("previews must not emit events")
     }
+}
+
+fn at(host: &Arc<dyn Host>, scope: impl Into<AnalysisScope>, revision: u64) -> PreviewRequest {
+    PreviewRequest {
+        revision,
+        ..request(host.state(), PROJECT, scope)
+    }
+}
+
+fn local(previews: Vec<Option<MechanicPreview>>) -> Vec<Option<Vec<(DualVar, f64)>>> {
+    previews
+        .into_iter()
+        .map(|p| {
+            p.map(|p| {
+                assert_eq!(p.error, None);
+                p.flows
+                    .into_iter()
+                    .map(|(location, key, amount)| {
+                        assert_eq!(location, None);
+                        (key, amount)
+                    })
+                    .collect()
+            })
+        })
+        .collect()
 }
 
 fn host(size: usize) -> Arc<dyn Host> {
@@ -81,17 +107,18 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
         (1, MechanicId(12)),
         (9, MechanicId(11)),
     ];
-    let flows = mechanic_flow_batch(&host, PROJECT, FACTORY, 0, rows.clone())
+    let flows = mechanic_preview_batch(&host, at(&host, FACTORY, 0), rows.clone())
         .await
         .unwrap();
     assert_eq!(flows.len(), rows.len());
+    assert!(flows[0].as_ref().unwrap().solar_balance.is_some());
+    for (preview, (_, id)) in flows.iter().zip(&rows).take(5) {
+        assert_eq!(preview.as_ref().unwrap().id, *id);
+    }
+    let flows = local(flows);
     for ((_, id), result) in rows.iter().zip(&flows).take(5) {
         let full = mechanic_flow_from_snapshot(&snapshot, *id).unwrap();
         assert_eq!(result.as_ref().unwrap(), &full);
-        assert_eq!(
-            mechanic_flow(&host, PROJECT, FACTORY, *id).await.unwrap(),
-            full
-        );
     }
     // Disabled rows still preview coefficients. Empty is not a failed lookup.
     let Some([(DualVar::Electricity, watts)]) = flows[0].as_deref() else {
@@ -119,11 +146,6 @@ async fn batch_preserves_order_empty_rows_quality_temperature_and_environment() 
     )));
     assert_eq!(flows[3], Some(vec![]));
     assert_eq!(flows[5..], [None, None]);
-    assert!(
-        mechanic_flow(&host, PROJECT, FACTORY, MechanicId(99))
-            .await
-            .is_err()
-    );
     let runtime = host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state().revision, 0);
     assert!(!runtime.state().history_status().can_undo);
@@ -177,25 +199,24 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
     let state = AppState::default();
     *state.runtime.lock().unwrap() = runtime;
     let host: Arc<dyn Host> = Arc::new(MemoryHost(state));
-    let page = mechanic_flow_batch(
+    let page = mechanic_preview_batch(
         &host,
-        PROJECT,
-        FACTORY,
-        0,
+        at(&host, FACTORY, 0),
         vec![(0, MechanicId(10)), (1, MechanicId(11))],
     )
     .await
     .unwrap();
-    assert_eq!(page[0], None);
-    let good = mechanic_flow_for(host.state(), PROJECT, FACTORY, MechanicId(11))
-        .await
-        .unwrap();
-    assert!(good.contains(&(DualVar::Item("part".into()), 1.)));
-    assert_eq!(page[1], Some(good));
+    let bad = page[0].as_ref().unwrap();
+    assert!(bad.flows.is_empty());
+    assert_eq!(bad.id, MechanicId(10));
+    let good = page[1].as_ref().unwrap();
+    assert_eq!(good.error, None);
+    assert!(
+        good.flows
+            .contains(&(None, DualVar::Item("part".into()), 1.))
+    );
     for error in [
-        mechanic_flow_for(host.state(), PROJECT, FACTORY, MechanicId(10))
-            .await
-            .unwrap_err(),
+        bad.error.clone().unwrap(),
         mechanic_flow_from_snapshot(&snapshot, MechanicId(10)).unwrap_err(),
         mechanic_columns(
             &host,
@@ -225,8 +246,13 @@ async fn profile_conflicts_are_diagnostic_without_poisoning_the_rest_of_a_page()
 #[tokio::test]
 async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     let host = host(4);
-    let read =
-        |version| mechanic_flow_batch(&host, PROJECT, FACTORY, version, vec![(1, MechanicId(11))]);
+    let read = |version| {
+        mechanic_preview_batch(
+            &host,
+            at(&host, FACTORY, version),
+            vec![(1, MechanicId(11))],
+        )
+    };
     let edit = |message| {
         host.state()
             .runtime
@@ -254,22 +280,18 @@ async fn batch_checks_scope_revision_after_edits_undo_redo_and_page_size() {
     let redo = edit(AppMessage::History(HistoryAction::Redo));
     assert_eq!(read(redo).await.unwrap(), new);
     assert!(
-        mechanic_flow_batch(
+        mechanic_preview_batch(
             &host,
-            PROJECT,
-            FactoryId(3),
-            redo,
+            at(&host, FactoryId(3), redo),
             vec![(1, MechanicId(11))]
         )
         .await
         .is_err()
     );
     assert!(
-        mechanic_flow_batch(
+        mechanic_preview_batch(
             &host,
-            PROJECT,
-            FACTORY,
-            redo,
+            at(&host, FACTORY, redo),
             vec![(1, MechanicId(11)); MECHANIC_FLOW_BATCH_LIMIT + 1]
         )
         .await
@@ -286,7 +308,7 @@ async fn benchmark_mechanic_flow_pages() {
         .map(|index| (index, MechanicId(10 + index as u64)))
         .collect();
     // Warm access to prototypes, the blocking pool and the accessibility cache.
-    mechanic_flow_batch(&host, PROJECT, FACTORY, 0, rows[..4].to_vec())
+    mechanic_preview_batch(&host, at(&host, FACTORY, 0), rows[..4].to_vec())
         .await
         .unwrap();
     // Bound work on the old path. It cloned the full project and factory
@@ -308,19 +330,19 @@ async fn benchmark_mechanic_flow_pages() {
         start.elapsed()
     );
     let start = Instant::now();
-    let first = mechanic_flow_batch(&host, PROJECT, FACTORY, 0, rows[..32].to_vec())
+    let first = mechanic_preview_batch(&host, at(&host, FACTORY, 0), rows[..32].to_vec())
         .await
         .unwrap();
     eprintln!("32 rows in one page: {:?}", start.elapsed());
-    assert_eq!(first, reference);
+    assert_eq!(local(first), reference);
     let start = Instant::now();
     let mut actual = Vec::new();
     for page in rows.chunks(MECHANIC_FLOW_BATCH_LIMIT) {
-        let results = mechanic_flow_batch(&host, PROJECT, FACTORY, 0, page.to_vec())
+        let results = mechanic_preview_batch(&host, at(&host, FACTORY, 0), page.to_vec())
             .await
             .unwrap();
         assert_eq!(results.len(), page.len());
-        actual.extend(results);
+        actual.extend(local(results));
     }
     eprintln!(
         "10000 rows in {} pages: {:?}",
@@ -336,7 +358,7 @@ async fn benchmark_mechanic_flow_pages() {
 #[tokio::test]
 #[ignore = "manual timing"]
 async fn time_environment_reads() {
-    use crate::app::{implicit_sources, solar_balance};
+    use crate::app::implicit_sources;
     for rows in [4, 10_004] {
         let host = host(rows);
         let query = || async {
@@ -346,7 +368,7 @@ async fn time_environment_reads() {
                     .unwrap()
                     .is_empty()
             );
-            let balance = solar_balance(&host, PROJECT, FACTORY, MechanicId(13))
+            let balance = environment::panel(&host, FACTORY, 3, MechanicId(13))
                 .await
                 .unwrap()
                 .unwrap();
@@ -367,4 +389,67 @@ async fn time_environment_reads() {
             times[30]
         );
     }
+}
+
+#[tokio::test]
+async fn preview_requires_its_own_inputs_and_workspace_not_an_exact_global_revision() {
+    let host = host(4);
+    let page = request(host.state(), PROJECT, FACTORY);
+    let sources = request(host.state(), PROJECT, UniverseId(3));
+    let read = |p| mechanic_preview_batch(&host, p, vec![(1, MechanicId(11))]);
+    let old = read(page.clone()).await.unwrap();
+    let edit = |message| {
+        host.state()
+            .runtime
+            .lock()
+            .unwrap()
+            .dispatch(message)
+            .unwrap()
+    };
+    // Renames do not trigger a new read. The old in-flight request is valid.
+    edit(AppMessage::edit(
+        PROJECT,
+        UniverseId(3),
+        ScopeAction::SetName {
+            name: "elsewhere".into(),
+        },
+    ));
+    assert_eq!(read(page.clone()).await.unwrap(), old);
+    assert!(universe_sources(&host, sources.clone()).await.is_ok());
+    // Yet a different row in the same factory may have changed meanwhile.
+    edit(AppMessage::edit(
+        PROJECT,
+        FACTORY,
+        ScopeAction::Mechanic {
+            mechanic: MechanicId(11),
+            action: MechanicAction::SetTemperature(TemperatureEdit::Input(Some(75))),
+        },
+    ));
+    assert!(read(page.clone()).await.is_err());
+    let other = mechanic_preview_batch(&host, page.clone(), vec![(0, MechanicId(10))])
+        .await
+        .unwrap();
+    assert!(other[0].is_some());
+    assert!(universe_sources(&host, sources.clone()).await.is_ok());
+
+    let latest = request(host.state(), PROJECT, FACTORY);
+    host.state().runtime.lock().unwrap().install_context(
+        "demo".into(),
+        PrototypeStore::load(&serde_json::from_str(DEMO_DUMP).unwrap()).unwrap(),
+    );
+    assert!(read(latest).await.is_err());
+    assert!(universe_sources(&host, sources.clone()).await.is_err());
+    // Restore a different workspace with exactly the same numerical IDs
+    // and catalog counter. A late request belongs to the old workspace.
+    let replacement = self::host(4);
+    *host.state().runtime.lock().unwrap() = std::mem::replace(
+        &mut *replacement.state().runtime.lock().unwrap(),
+        Runtime::new(),
+    );
+    let fresh = request(host.state(), PROJECT, FACTORY);
+    assert_eq!(fresh.context_generation, page.context_generation);
+    assert_eq!(fresh.revision, page.revision);
+    assert!(read(page).await.is_err());
+    assert!(universe_sources(&host, sources).await.is_err());
+    assert_eq!(read(fresh).await.unwrap(), old);
 }

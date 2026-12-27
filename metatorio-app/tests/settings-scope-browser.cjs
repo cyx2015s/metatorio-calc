@@ -130,7 +130,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     return {
       keys: scopes.map(s => [r.mechanicEnvironmentKey(s), r.analysisVersion(s)?.key]),
       values: scopes.map(s => r.projectFor(s).settings.mining_productivity),
-      previews: window.__layoutCalls.filter(c => c.command === 'mechanic_flow' && c.args.factory === 2).length,
+      previews: window.__layoutCalls.filter(c => c.command === 'fixture:expand' && c.args.factory === 2).length,
     };
   });
   const before = await signatures();

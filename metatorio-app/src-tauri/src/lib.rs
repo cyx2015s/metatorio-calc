@@ -169,37 +169,12 @@ async fn suggest(
 
 #[tauri::command]
 #[specta::specta]
-async fn mechanic_flow(
+async fn mechanic_preview_batch(
     host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    metatorio_shell::app::mechanic_flow(&host_of(&host), project, factory, mechanic).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn mechanic_flow_batch(
-    host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    revision: u64,
+    request: metatorio_shell::app::PreviewRequest,
     rows: Vec<(usize, MechanicId)>,
-) -> Result<metatorio_shell::app::MechanicFlowBatch, String> {
-    metatorio_shell::app::mechanic_flow_batch(&host_of(&host), project, factory, revision, rows)
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn solar_balance(
-    host: HostState<'_>,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Option<metatorio_core::SolarBalance>, String> {
-    metatorio_shell::app::solar_balance(&host_of(&host), project, factory, mechanic).await
+) -> Result<Vec<Option<metatorio_shell::app::MechanicPreview>>, String> {
+    metatorio_shell::app::mechanic_preview_batch(&host_of(&host), request, rows).await
 }
 
 #[tauri::command]
@@ -405,26 +380,11 @@ async fn solve_universe(
 
 #[tauri::command]
 #[specta::specta]
-async fn universe_preview_batch(
-    host: HostState<'_>,
-    project: ProjectId,
-    universe: UniverseId,
-    revision: u64,
-    rows: Vec<(usize, MechanicId)>,
-) -> Result<metatorio_shell::app::UniversePreviewBatch, String> {
-    metatorio_shell::app::universe_preview_batch(&host_of(&host), project, universe, revision, rows)
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
 async fn universe_sources(
     host: HostState<'_>,
-    project: ProjectId,
-    universe: UniverseId,
-    revision: u64,
+    request: metatorio_shell::app::PreviewRequest,
 ) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
-    metatorio_shell::app::universe_sources(&host_of(&host), project, universe, revision).await
+    metatorio_shell::app::universe_sources(&host_of(&host), request).await
 }
 
 #[tauri::command]

@@ -56,10 +56,10 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       return {active:id,contexts:[{...original.contexts[0],id,name:id}]};
      }
      if(command==='universe_sources')return entry.preview.sources;
-     if(command==='universe_preview_batch')return args.rows.map(([index,id])=>{
+     if(command==='mechanic_preview_batch' && 'universe' in args.request.scope)return args.rows.map(([index,id])=>{
       const row=entry.preview.mechanics[index];
       if(row?.id!==id) throw Error('saved universe row address mismatch');
-      return row;
+      return {...row,flows:row.flows.map(v=>[v.flow.location,v.flow.flow,v.amount])};
      });
      if(command==='solve_universe')return entry.solved;
      if(command==='icon') {

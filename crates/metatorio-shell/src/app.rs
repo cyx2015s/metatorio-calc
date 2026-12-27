@@ -17,7 +17,9 @@ use std::{
 
 use crate::host::{Host, Solution};
 use crate::options::Options;
-use metatorio_core::{Accessible, DualVar, IdWithQuality, Mechanic};
+#[cfg(test)]
+use metatorio_core::Mechanic;
+use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
@@ -29,7 +31,7 @@ use metatorio_data::{
 };
 use metatorio_runtime::{
     analysis::AnalysisScope,
-    id::{FactoryId, MechanicId, ProjectId},
+    id::{FactoryId, ProjectId},
     message::{AppMessage, RuntimeCommand, ScopeAction, SolveAction},
     prototype::{
         effective_module_slots, effective_probability, effective_recipe_categories,
@@ -1879,11 +1881,13 @@ pub use metatorio_runtime::suggestion::Suggestion;
 use metatorio_runtime::suggestion::suggest_for_flow;
 
 mod flow;
-use flow::mechanic_flow_for;
+#[cfg(test)]
+use flow::mechanic_flow_from_snapshot;
+#[cfg(test)]
+pub(crate) use flow::request as preview_request;
 pub use flow::{
-    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicFlowBatch, UniversePreviewBatch,
-    mechanic_columns, mechanic_flow_batch, mechanic_flow_from_snapshot, universe_preview_batch,
-    universe_sources,
+    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicPreview, PreviewRequest, mechanic_columns,
+    mechanic_preview_batch, universe_sources,
 };
 pub(crate) use flow::{factory_row_preview, universe_row_preview};
 
@@ -3213,42 +3217,6 @@ pub async fn suggest(
 ) -> Result<Vec<Suggestion>, String> {
     let state = host.state();
     suggest_for(state, &context_id, flow).await
-}
-
-pub async fn mechanic_flow(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Vec<(DualVar, f64)>, String> {
-    let state = host.state();
-    mechanic_flow_for(state, project, factory, mechanic).await
-}
-
-pub async fn solar_balance(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    factory: FactoryId,
-    mechanic: MechanicId,
-) -> Result<Option<metatorio_core::SolarBalance>, String> {
-    flow::read_factory_environment(
-        host.state(),
-        project,
-        factory,
-        move |store, settings, scope| {
-            let entry = scope
-                .index(mechanic)
-                .and_then(|index| scope.factory_entry(index))
-                .ok_or("机制不存在")?;
-            let Mechanic::Solar(panel) = &entry.mechanic else {
-                return Ok(None);
-            };
-            let game = metatorio_runtime::solve::factory_environment(store, settings);
-            let context = metatorio_core::Context::new(store, &game);
-            Ok(metatorio_core::solar_balance(&context, panel))
-        },
-    )
-    .await
 }
 
 pub async fn allowed_modules(
@@ -4721,7 +4689,7 @@ mod tests {
             .await
             .unwrap();
         // The menu warms the same scoped research cache used by generation.
-        let task = flow::flow_task(host.state(), project, factory, None)
+        let task = flow::flow_task(host.state(), project, factory)
             .await
             .unwrap();
         assert!(task.resolve().unwrap().has_cached_accessibility());
@@ -4871,14 +4839,8 @@ mod tests {
             task.resolve().unwrap()
         };
         let preview = || {
-            let revision = host.state().runtime.lock().unwrap().state().revision;
-            universe_preview_batch(
-                &host,
-                project,
-                universe,
-                revision,
-                vec![(0, metatorio_runtime::MechanicId(3))],
-            )
+            let request = flow::request(host.state(), project, universe);
+            mechanic_preview_batch(&host, request, vec![(0, metatorio_runtime::MechanicId(3))])
         };
         let reference = capture().preview();
         assert_eq!(reference.mechanics.len(), 1);
@@ -4886,7 +4848,7 @@ mod tests {
         let reference = reference
             .mechanics
             .into_iter()
-            .map(Some)
+            .map(|e| Some(MechanicPreview::from(e)))
             .collect::<Vec<_>>();
         assert!(!capture().has_cached_accessibility());
 

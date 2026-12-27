@@ -40,7 +40,7 @@ withBrowser({port:5223},async(browser,url)=>{
           if(kind==='numeric')await runtime.setValue({field:'mining_productivity',value:i%2?0.5:0.25});
           await paint();
           samples.push({ms:performance.now()-start,retained:old===runtime.selectedFactory.mechanics,
-            flows:window.__layoutCalls.slice(calls).filter(c=>c.command==='mechanic_flow').length});
+            flows:window.__layoutCalls.slice(calls).filter(c=>c.command==='fixture:expand').length});
         }
         rows.push({factory,kind,samples});
       }

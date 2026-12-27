@@ -178,6 +178,15 @@ function installServer({fixture, games}) {
     get history() { return history; },
     get response() { return response; },
   };
+  const expand = window.__expandRow;
+  window.__expandRow = async args => {
+    if (fixture?.quality) return [[{Item:{id:'iron-ore',quality:implicit() ? 'rare' : 'normal'}},-1]];
+    if (!fixture) {
+      const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.temperature === 15;
+      if (boiler || args.mechanic === rows.at(-1).id) return [[{Item:{id:'steel-plate',quality:'normal'}},1]];
+    }
+    return expand(args);
+  };
   ipc.invoke = async (command, args = {}) => {
     if (command === 'plugin:event|listen') {
       listeners.set(args.event, callbacks.get(args.handler));
@@ -327,19 +336,13 @@ function installServer({fixture, games}) {
         return {...receipt, revision, history:structuredClone(history)};
       return receipt;
     }
-    if (command === 'mechanic_flow_batch') {
-      if (args.project !== project.id || args.factory !== factory.id || args.revision !== revision ||
+    if (command === 'mechanic_preview_batch' && 'factory' in args.request.scope) {
+      const request = args.request;
+      if (request.project !== project.id || request.scope.factory !== factory.id ||
+          request.revision !== revision || request.session !== session ||
+          request.context_generation !== (new Map(versions).get(project.id) ?? null) ||
           args.rows.some(([index, id]) => rows[index]?.id !== id)) throw Error('incorrect snapshot address');
       return reply(command, await raw(command, args));
-    }
-    if (command === 'mechanic_flow' && fixture?.quality) {
-      return [[{Item:{id:'iron-ore',quality:implicit() ? 'rare' : 'normal'}},-1]];
-    }
-    if (command === 'mechanic_flow' && !fixture) {
-      const boiler = rows.length > 512 && args.mechanic === 84 && rows[83].mechanic.temperature === 15;
-      if (boiler || args.mechanic === rows.at(-1).id) {
-        return [[{Item:{id:'steel-plate',quality:'normal'}},1]];
-      }
     }
     return raw(command, args);
   };
@@ -966,14 +969,14 @@ async function sharedQuality(browser, url) {
   // The toggle only changed its solve generation. The two grade changes
   // must each refresh the card and filter with one shared IPC request.
   assert.deepEqual(await page.evaluate(() => window.__layoutCalls
-    .filter(c => c.command === 'mechanic_flow_batch').map(c => c.args.revision)), [0, 2, 3]);
+    .filter(c => c.command === 'mechanic_preview_batch').map(c => c.args.request.revision)), [0, 2, 3]);
   await close();
   console.log(mode, 'implicit quality and sparse coefficient cache passed');
 }
 
 async function previewRaces(browser, url) {
   const {page, close} = await open(browser, url, 1200);
-  await page.evaluate(() => { window.__held = window.__server.delay('mechanic_flow_batch'); });
+  await page.evaluate(() => { window.__held = window.__server.delay('mechanic_preview_batch'); });
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   await page.evaluate(() => window.__held.started);
   const panel = page.getByRole('region',{name:'机制流筛选'});
@@ -1004,7 +1007,7 @@ async function previewRaces(browser, url) {
   await ready();
   assert.deepEqual(await ids(), [1200]);
   const requests = await page.evaluate(() => window.__layoutCalls
-    .filter(c => c.command === 'mechanic_flow_batch').map(c => c.args));
+    .filter(c => c.command === 'mechanic_preview_batch').map(c => ({...c.args.request,rows:c.args.rows})));
   assert.equal(requests.filter(c => c.revision === 1).length, 3);
   for (const revision of [2,3]) {
     assert.deepEqual(requests.filter(c => c.revision === revision).flatMap(c => c.rows), [[83,84]]);
@@ -1114,8 +1117,8 @@ async function searchAndScroll(page, n) {
     const {tick} = window.__syncProbe;
     const index = performance.now() - opened;
     const calls = window.__layoutCalls;
-    const pages = calls.filter(c => c.command === 'mechanic_flow_batch');
-    const requests = pages.length + calls.filter(c => c.command === 'mechanic_flow' && !c.args.viaBatch).length;
+    const pages = calls.filter(c => c.command === 'mechanic_preview_batch');
+    const requests = pages.length;
     const pageSizes = pages.map(p => p.args.rows.length);
     const center = document.querySelector('.center');
     const list = document.querySelector('.mech-list');

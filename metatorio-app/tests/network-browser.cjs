@@ -235,7 +235,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
           if (action?.['set-recipe']) entry.mechanic.recipe = action['set-recipe'];
           if (action?.['set-machine']) entry.mechanic.machine = action['set-machine'];
         }
-        if (command !== 'mechanic_flow') return value;
+        return value;
+      };
+      window.__expandRow = async args => {
         if (args.mechanic === 95 && !failed) { failed = true; throw Error('retryable expansion failure'); }
         const item = (id, quality = 'normal') => ({Item: {id, quality}});
         if (args.mechanic === 1) return [[item('iron-plate'), 2], [item('iron-ore'), -2], ['Electricity', -24000]];
@@ -375,7 +377,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5203), preview: !!process
     await fontSettings.getByLabel('代码字体', {exact: true}).fill('Courier New');
     await page.keyboard.press('Escape');
     await waitFor(async () => (await renderer()).nodeFont.includes('Arial') && (await renderer()).rateFont.includes('Courier New'));
-    assert.equal(await page.evaluate(() => new Set(window.__layoutCalls.filter(c => c.command === 'mechanic_flow').map(c => c.args.mechanic)).size), 96);
+    assert.equal(await page.evaluate(() => new Set(window.__layoutCalls.filter(c => c.command === 'fixture:expand').map(c => c.args.mechanic)).size), 96);
     await graph.getByRole('checkbox', {name: '能量与污染', exact: true}).check();
     await ready();
     await graph.getByRole('combobox', {name: '搜索网络节点'}).fill('Electricity');

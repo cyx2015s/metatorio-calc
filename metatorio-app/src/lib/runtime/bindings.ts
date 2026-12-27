@@ -23,9 +23,7 @@ export const commands = {
 	prototypeDetail: (contextId: string, kind: string, name: string) => __TAURI_INVOKE<PrototypeDetail_Serialize | null>("prototype_detail", { contextId, kind, name }),
 	suggest: (contextId: string, flow: DualVar_Deserialize) => __TAURI_INVOKE<Suggestion_Serialize[]>("suggest", { contextId, flow }),
 	implicitSources: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<DualVar_Serialize[]>("implicit_sources", { project, factory }),
-	mechanicFlow: (project: ProjectId, factory: FactoryId, mechanic: MechanicId) => __TAURI_INVOKE<([DualVar_Serialize, number | null])[]>("mechanic_flow", { project, factory, mechanic }),
-	mechanicFlowBatch: (project: ProjectId, factory: FactoryId, revision: number, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(([DualVar_Serialize, number | null])[] | null)[]>("mechanic_flow_batch", { project, factory, revision, rows }),
-	solarBalance: (project: ProjectId, factory: FactoryId, mechanic: MechanicId) => __TAURI_INVOKE<SolarBalance | null>("solar_balance", { project, factory, mechanic }),
+	mechanicPreviewBatch: (request: PreviewRequest_Deserialize, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(MechanicPreview_Serialize | null)[]>("mechanic_preview_batch", { request, rows }),
 	allowedModules: (contextId: string, machineKind: string, machine: string, recipe: string | null) => __TAURI_INVOKE<string[]>("allowed_modules", { contextId, machineKind, machine, recipe }),
 	dispatch: (message: AppMessage_Deserialize, expected: DispatchGuard | null) => __TAURI_INVOKE<DispatchResult_Serialize>("dispatch", { message, expected }),
 	parseLinearIndicator: (json: string) => __TAURI_INVOKE<LinearIndicator_Serialize>("parse_linear_indicator", { json }),
@@ -44,8 +42,7 @@ export const commands = {
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
-	universePreviewBatch: (project: ProjectId, universe: UniverseId, revision: number, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(UniversePreviewEntry_Serialize | null)[]>("universe_preview_batch", { project, universe, revision, rows }),
-	universeSources: (project: ProjectId, universe: UniverseId, revision: number) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { project, universe, revision }),
+	universeSources: (request: PreviewRequest_Deserialize) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { request }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<DocumentSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
 	machineReview: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
@@ -3086,6 +3083,22 @@ export type MechanicListAction =
 	enabled: boolean,
 } }) & { "set-order"?: never; clone?: never; remove?: never; reorder?: never };
 
+export type MechanicPreview = MechanicPreview_Serialize | MechanicPreview_Deserialize;
+
+export type MechanicPreview_Deserialize = {
+	id: MechanicId,
+	flows: ([Location | null, DualVar_Deserialize, number | null])[],
+	error?: string | null,
+	solar_balance?: SolarBalance | null,
+};
+
+export type MechanicPreview_Serialize = {
+	id: MechanicId,
+	flows: ([Location | null, DualVar_Serialize, number | null])[],
+	error?: string,
+	solar_balance?: SolarBalance,
+};
+
 /**
  *  在同一实体上重建本地生产内容。先按 kind 初始化空行，
  *  若提供机器，先选择该设备（只允许一条），再按顺序应用其余字段。
@@ -3673,6 +3686,24 @@ export type PlantMechanic_Deserialize = {
 /**  种植组件。 */
 export type PlantMechanic_Serialize = {
 	seed: IdWithQuality,
+};
+
+export type PreviewRequest = PreviewRequest_Serialize | PreviewRequest_Deserialize;
+
+export type PreviewRequest_Deserialize = {
+	session: string,
+	project: ProjectId,
+	scope: AnalysisScope,
+	revision: number,
+	context_generation?: number | null,
+};
+
+export type PreviewRequest_Serialize = {
+	session: string,
+	project: ProjectId,
+	scope: AnalysisScope,
+	revision: number,
+	context_generation: number | null,
 };
 
 export type PriceCoefficient = PriceCoefficient_Serialize | PriceCoefficient_Deserialize;
@@ -5325,22 +5356,6 @@ export type UniverseMechanicEntry_Serialize = {
 	id: MechanicId,
 	enabled: boolean,
 	mechanic: LocatedMechanic_Serialize,
-};
-
-export type UniversePreviewEntry = UniversePreviewEntry_Serialize | UniversePreviewEntry_Deserialize;
-
-export type UniversePreviewEntry_Deserialize = {
-	id: MechanicId,
-	flows: LocatedFlow_Deserialize[],
-	error?: string | null,
-	solar_balance?: SolarBalance | null,
-};
-
-export type UniversePreviewEntry_Serialize = {
-	id: MechanicId,
-	flows: LocatedFlow_Serialize[],
-	error: string | null,
-	solar_balance: SolarBalance | null,
 };
 
 export type UniverseSolveError = UniverseSolveError_Serialize | UniverseSolveError_Deserialize;

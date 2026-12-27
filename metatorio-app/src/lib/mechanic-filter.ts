@@ -65,16 +65,10 @@ export class MechanicFlowCache<T> {
 // Shell enforces this bound too. A filter page never needs more than one
 // request, and other views can ask for individual coefficients as before.
 export { FLOW_PAGE_SIZE };
-type LocalBatch = typeof import('./runtime/client').mechanicFlowBatch;
-type LocatedBatch = typeof import('./runtime/client').universePreviewBatch;
-type RawRow<F extends LocalBatch | LocatedBatch> = NonNullable<Awaited<ReturnType<F>>[number]>;
-type LoadPage<T> = (...args: Parameters<LocalBatch>) => Promise<(T | null)[]>;
-type Page<T> = { rows: Parameters<LocalBatch>[3]; result: ReturnType<LoadPage<T>> };
+type LoadPage = typeof import('./runtime/client').mechanicPreviewBatch;
+type Request = Parameters<LoadPage>[0];
+type Page = { rows: Parameters<LoadPage>[1]; result: ReturnType<LoadPage> };
 export interface RowPreview { flows: ExpandedFlow[]; solar: SolarBalance | null }
-
-export function localPreview(data: RawRow<LocalBatch>): RowPreview {
-  return {solar: null, flows: data.map(([flow, amount]) => ({flow, amount: amount ?? NaN}))};
-}
 
 function located(flow: LocatedDualVar) {
   const location = flow?.location;
@@ -85,13 +79,6 @@ function located(flow: LocatedDualVar) {
   return flow;
 }
 
-export function locatedPreview(data: RawRow<LocatedBatch>, id: number): RowPreview {
-  if (data.id !== id) throw Error('宇宙预览行与请求的机制不匹配');
-  if (data.error != null) throw Error(data.error);
-  return {solar: data.solar_balance, flows: data.flows.map(({flow, amount}) =>
-    ({...located(flow), amount: amount ?? NaN}))};
-}
-
 export function checkedSources(sources: LocatedDualVar[]) {
   if (!Array.isArray(sources)) throw Error('宇宙来源响应格式错误');
   sources.forEach(located);
@@ -99,27 +86,23 @@ export function checkedSources(sources: LocatedDualVar[]) {
 }
 
 /** Collect cache misses from the current microtask by scope and version. */
-export class MechanicFlowPages<T> {
-  private collecting = new Map<string, Page<T>>();
-  private load: LoadPage<T>;
-  private decode: (data: T, id: number) => RowPreview;
-  constructor(load: LoadPage<T>, decode: (data: T, id: number) => RowPreview) {
-    this.load = load;
-    this.decode = decode;
-  }
+export class MechanicFlowPages {
+  private collecting = new Map<string, Page>();
+  private load: LoadPage;
+  constructor(load: LoadPage) { this.load = load; }
 
-  async get(project: number, factory: number, revision: number, index: number, id: number): Promise<RowPreview> {
-    const key = JSON.stringify([project, factory, revision]);
+  async get(request: Request, index: number, id: number): Promise<RowPreview> {
+    const key = JSON.stringify(request);
     let page = this.collecting.get(key);
     if (!page || page.rows.length === FLOW_PAGE_SIZE) {
-      const rows: Page<T>['rows'] = [];
+      const rows: Page['rows'] = [];
       const previous = page?.result;
       const result = Promise.resolve().then(async () => {
         if (this.collecting.get(key)?.rows === rows) this.collecting.delete(key);
         // Summary views may ask for all rows at once. Serialize their pages
         // without letting one failed page hide successful rows in the next.
         if (previous) await previous.catch(() => {});
-        const values = await this.load(project, factory, revision, rows);
+        const values = await this.load(request, rows);
         if (!Array.isArray(values) || values.length !== rows.length) throw Error('机制流响应行数不匹配');
         return values;
       });
@@ -127,8 +110,20 @@ export class MechanicFlowPages<T> {
       this.collecting.set(key, page);
     }
     const offset = page.rows.push([index, id]) - 1;
-    const flows = (await page.result)[offset];
-    if (flows == null) throw Error('机制不存在、位置已改变或配置不兼容，请刷新并检查设备');
-    return this.decode(flows, id);
+    const row = (await page.result)[offset];
+    if (row == null) throw Error('机制不存在、位置已改变或配置不兼容，请刷新并检查设备');
+    if (row.id !== id) throw Error('预览行与请求的机制不匹配');
+    if (row.error != null) throw Error(row.error);
+    const universe = 'universe' in request.scope;
+    const flows = row.flows.map(([location, flow, value]) => {
+      const amount = value ?? NaN;
+      if (!universe) {
+        if (location !== null || flow == null) throw Error('普通工厂的流或地点无效');
+        return { flow, amount };
+      }
+      if (!location) throw Error('宇宙工厂缺少地点');
+      return {...located({ location, flow }), amount};
+    });
+    return {flows, solar:row.solar_balance ?? null};
   }
 }

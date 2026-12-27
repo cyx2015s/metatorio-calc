@@ -7,11 +7,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     page.on('pageerror',error=>errors.push(String(error)));
     await seed(page,96);
     await page.addInitScript(()=>{
-      const invoke=window.__TAURI_INTERNALS__.invoke;
       let failed=false;
-      window.__TAURI_INTERNALS__.invoke=async(command,args)=>{
-        const result=await invoke(command,args);
-        if(command!=='mechanic_flow')return result;
+      window.__expandRow=async args=>{
         await new Promise(resolve=>setTimeout(resolve,12));
         if(args.mechanic===95&&!failed){failed=true;throw Error('retryable expansion error')}
         const item=(id,quality='normal')=>({Item:{id,quality}}), water=t=>({Fluid:{name:'water',temperature:[t,t]}});
@@ -28,14 +25,14 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5201) }, async (browser, 
     });
     await page.goto(url);
     await page.locator('.mech-card').first().waitFor();
-    await waitFor(async()=>await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='mechanic_flow').length>0));
-    assert.ok(await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='mechanic_flow').length)<96,'unused feature preserves virtual lazy expansion');
+    await waitFor(async()=>await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='fixture:expand').length>0));
+    assert.ok(await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='fixture:expand').length)<96,'unused feature preserves virtual lazy expansion');
     await page.getByRole('button',{name:'筛选',exact:true}).click();
     const panel=page.getByRole('region',{name:'机制流筛选'});
     await panel.getByText('1 个机制读取失败，尚未判定').waitFor();
     await panel.getByRole('button',{name:'重试',exact:true}).click();
     await waitFor(async()=>!(await panel.textContent()).includes('正在读取')&&!(await panel.textContent()).includes('读取失败'));
-    const calls=await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='mechanic_flow'));
+    const calls=await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='fixture:expand'));
     assert.equal(calls.length,97,'each expansion is cached, with one failed request retried');
     assert.equal(new Set(calls.map(c=>c.args.mechanic)).size,96,'offscreen mechanisms are indexed');
     const rows=page.locator('.mech-list [data-mechanic-row]');

@@ -12,6 +12,7 @@ withBrowser({ port: 5222 }, async (browser, url) => {
     {id:1,enabled:true,mechanic:{type:'fusion-reactor',reactor:q('r','rare'),neighbours:null,fuel:null}},
     {id:2,enabled:true,mechanic:{type:'fusion-generator',generator:q('g','rare'),temperature:4000000}});
    const raw=window.__TAURI_INTERNALS__.invoke;window.__fusionEdits=[];
+   window.__expandRow=async args=>args.mechanic===1?[['Electricity',-1e7],[{Fluid:{name:'plasma',temperature:[6e6,6e6]}},4]]:[['Electricity',5e7],[{Fluid:{name:'plasma',temperature:[4e6,4e6]}},-0.5]];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='catalog_index'){
      const index=await raw(command,args);
@@ -23,7 +24,6 @@ withBrowser({ port: 5222 }, async (browser, url) => {
      const c=document.createElement('canvas');c.width=c.height=32;const ctx=c.getContext('2d');ctx.fillStyle=args.name==='r'?'#b033aa':'#3456ab';ctx.fillRect(0,0,32,32);
      return Array.from(atob(c.toDataURL().split(',')[1]),c=>c.charCodeAt(0));
     }
-    if(command==='mechanic_flow')return args.mechanic===1?[['Electricity',-1e7],[{Fluid:{name:'plasma',temperature:[6e6,6e6]}},4]]:[['Electricity',5e7],[{Fluid:{name:'plasma',temperature:[4e6,4e6]}},-0.5]];
     if(command==='dispatch'&&args.message.action?.action?.mechanic){
      const value=args.message.action.action.mechanic,entry=factory.mechanics.find(e=>e.id===value.mechanic),a=value.action;window.__fusionEdits.push(value);
      if(a['set-temperature'])entry.mechanic.temperature=a['set-temperature'].input;

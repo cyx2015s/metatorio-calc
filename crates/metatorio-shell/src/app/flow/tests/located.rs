@@ -61,7 +61,7 @@ fn full(host: &Arc<dyn Host>) -> universe::UniversePreview {
 async fn only_referenced_sites_contribute_sources_including_disabled_rows_and_budget_only_planets()
 {
     let host = located(4);
-    let sites = universe_sources(&host, PROJECT, U, 0).await.unwrap();
+    let sites = universe_sources(&host, at(&host, U, 0)).await.unwrap();
     assert_eq!(sites, full(&host).sources);
     for planet in ["panel", "price", "goal", "term", "axis"] {
         assert!(
@@ -100,20 +100,24 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
         (1, MechanicId(11)),
         (2, MechanicId(102)),
     ];
-    let result = universe_preview_batch(&host, PROJECT, U, 0, rows)
+    let result = mechanic_preview_batch(&host, at(&host, U, 0), rows)
         .await
         .unwrap();
     let baseline = full(&host);
     let expected = [Some(2), Some(0), None, None, Some(1), Some(2)];
     for (item, index) in result.iter().zip(expected) {
-        assert_eq!(item.as_ref(), index.map(|i| &baseline.mechanics[i]));
+        match (item, index) {
+            (Some(item), Some(i)) => item.assert_located(&baseline.mechanics[i]),
+            (None, None) => (),
+            _ => panic!("wrong preview at {index:?}"),
+        }
     }
     assert_eq!(result.len(), expected.len());
     assert!(result[0].as_ref().unwrap().solar_balance.is_some());
     assert!(result[4].as_ref().unwrap().error.is_some());
     for n in [0, MECHANIC_FLOW_BATCH_LIMIT, MECHANIC_FLOW_BATCH_LIMIT + 1] {
         let batch =
-            universe_preview_batch(&host, PROJECT, U, 0, vec![(0, MechanicId(10)); n]).await;
+            mechanic_preview_batch(&host, at(&host, U, 0), vec![(0, MechanicId(10)); n]).await;
         if n > MECHANIC_FLOW_BATCH_LIMIT {
             assert!(batch.is_err());
         } else {
@@ -122,11 +126,11 @@ async fn page_keeps_order_repeated_positions_missing_and_per_row_errors_separate
     }
     for stale in [1, u64::MAX] {
         assert!(
-            universe_preview_batch(&host, PROJECT, U, stale, vec![])
+            mechanic_preview_batch(&host, at(&host, U, stale), vec![])
                 .await
                 .is_err()
         );
-        assert!(universe_sources(&host, PROJECT, U, stale).await.is_err());
+        assert!(universe_sources(&host, at(&host, U, stale)).await.is_err());
     }
 }
 
@@ -136,11 +140,9 @@ async fn universe_preview_10k() {
     use std::time::Instant;
     let host = located(10_000);
     let page = || {
-        universe_preview_batch(
+        mechanic_preview_batch(
             &host,
-            PROJECT,
-            U,
-            0,
+            at(&host, U, 0),
             (0..48)
                 .map(|i| {
                     (
@@ -151,17 +153,13 @@ async fn universe_preview_10k() {
                 .collect(),
         )
     };
-    let sources = || universe_sources(&host, PROJECT, U, 0);
+    let sources = || universe_sources(&host, at(&host, U, 0));
     let reference = full(&host);
-    assert_eq!(
-        page()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(Option::unwrap)
-            .collect::<Vec<_>>(),
-        reference.mechanics[..48]
-    );
+    let entries = page().await.unwrap();
+    assert_eq!(entries.len(), 48);
+    for (actual, expected) in entries.iter().zip(&reference.mechanics) {
+        actual.as_ref().unwrap().assert_located(expected);
+    }
     assert_eq!(sources().await.unwrap(), reference.sources);
     let mut samples = [vec![], vec![], vec![]];
     let mut bytes = [0; 3];

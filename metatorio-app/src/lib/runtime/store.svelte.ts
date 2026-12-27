@@ -21,7 +21,7 @@ import {
   persistFontPreference,
 } from "./theme-fonts.ts";
 import {
-  MechanicFlowCache, MechanicFlowPages, checkedSources, localPreview, locatedPreview, type RowPreview,
+  MechanicFlowCache, MechanicFlowPages, checkedSources, type RowPreview,
 } from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
 import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
@@ -60,10 +60,8 @@ import {
   milestonesOrdered,
   productivity,
   implicitSources,
-  mechanicFlowBatch,
-  universePreviewBatch,
+  mechanicPreviewBatch,
   universeSources,
-  solarBalance,
   solveUniverse,
   getBlueprintLogisticsCatalog,
   generateFactoryBlueprint,
@@ -95,7 +93,6 @@ import type {
   MechanicId,
   MechanicEntry,
   LocatedDualVar,
-  SolarBalance,
   Milestone,
   PlanningAction,
   ProductivityView,
@@ -304,10 +301,9 @@ class RuntimeStore {
   // One cache per kind of result. Pages collect only misses and never mix
   // factory and universe positions, even when the saved IDs are identical.
   private rowPreviews = new MechanicFlowCache<RowPreview>();
-  private solarPreviews = new MechanicFlowCache<SolarBalance | null>();
   private sourceLists = new MechanicFlowCache<LocatedDualVar[]>(8);
-  private factoryPages = new MechanicFlowPages(mechanicFlowBatch, localPreview);
-  private universePages = new MechanicFlowPages(universePreviewBatch, locatedPreview);
+  private pages = new MechanicFlowPages(mechanicPreviewBatch);
+  private lastEnvironments = new Map<string, string>();
   private flowPositions = new WeakMap<FactoryDocument['mechanics'] | UniverseDocument['mechanics'], Map<number, number>>();
   private flowSettings = new WeakMap<ProjectDocument, Map<string, { stamp: string; value: string }>>();
   private implicitFactoryQuality = $state.raw<ReadonlyMap<string, number>>();
@@ -1163,10 +1159,17 @@ class RuntimeStore {
     if (cached?.stamp === stamp) return cached.value;
     // Serialize and retain a large milestone list once per scope and environment.
     const actual = effectiveProject(project, factory.overrides);
-    const value = JSON.stringify([stamp, mechanicFlowSettings(actual.settings),
+    const next = JSON.stringify([stamp, mechanicFlowSettings(actual.settings),
       actual.planning?.ignore_surface_conditions ?? false,
       'settings' in factory ? factory.settings : null,
       cargo ? actual.settings.orbital_transport_costs : null]);
+    // Scalar edits replace the project shell. Reuse an equal string once
+    // per scope so a long milestone list isn't compared for every row.
+    const slot = pid + ':' + key;
+    const old = this.lastEnvironments.get(slot);
+    const value = old === next ? old : next;
+    if (old === undefined && this.lastEnvironments.size >= 64) this.lastEnvironments.clear();
+    this.lastEnvironments.set(slot, value);
     settings.set(key, {stamp, value});
     return value;
   }
@@ -1184,8 +1187,15 @@ class RuntimeStore {
     if (index != null) return {index, row: rows[index]};
   }
 
-  private previewRow<T>(scope: MechanicScope, entry: MechanicEntry, cache: MechanicFlowCache<T>,
-                        read: (index: number, revision: number) => Promise<T>): Promise<T> {
+  private previewRequest(scope: MechanicScope) {
+    const { project } = scope;
+    return {
+      session:this.session, project, scope:scopeTarget(scope), revision:this.publishedRevision,
+      context_generation:this.contextGenerations.get(project) ?? null,
+    };
+  }
+
+  loadMechanicPreview(scope: MechanicScope, entry: MechanicEntry): Promise<RowPreview> {
     const current = this.positionedRow(scope, entry.id);
     if (!current) return Promise.reject(Error('机制不存在'));
     const {index, row} = current;
@@ -1199,28 +1209,19 @@ class RuntimeStore {
     const key = JSON.stringify([scope.kind, scope.project, scope.factory, entry.id]);
     const hash = JSON.stringify(row.mechanic);
     const environment = this.mechanicEnvironmentKey(scope, entry);
-    const revision = this.publishedRevision;
-    return cache.get(key, hash, async () => {
-      const value = await read(index, revision);
+    const request = this.previewRequest(scope);
+    const pages = this.pages;
+    return this.rowPreviews.get(key, hash, async () => {
+      const value = await pages.get(request, index, entry.id);
       if (this.mechanicEnvironmentKey(scope, entry) !== environment) throw Error('机制环境已改变');
       const now = this.positionedRow(scope, entry.id)?.row;
       if (now !== row && (!now || JSON.stringify(now.mechanic) !== hash)) throw Error('机制配置已改变');
       return value;
-    }, revision, environment);
-  }
-
-  loadMechanicPreview(scope: MechanicScope, entry: MechanicEntry) {
-    const pages = scope.kind === 'universe' ? this.universePages : this.factoryPages;
-    return this.previewRow(scope, entry, this.rowPreviews,
-      (index, revision) => pages.get(scope.project, scope.factory, revision, index, entry.id));
+    }, request.revision, environment);
   }
 
   loadSolarBalance(scope: MechanicScope, entry: MechanicEntry) {
-    if (scope.kind === 'universe') {
-      return this.loadMechanicPreview(scope, entry).then(preview => preview.solar);
-    }
-    return this.previewRow(scope, entry, this.solarPreviews,
-      () => solarBalance(scope.project, scope.factory, entry.id));
+    return this.loadMechanicPreview(scope, entry).then(preview => preview.solar);
   }
 
   // Sources also depend on locations of targets, expressions, external inputs,
@@ -1232,20 +1233,19 @@ class RuntimeStore {
 
   loadUniverseSources(project: number, universe: number) {
     const signature = this.universeSourceKey(project, universe);
-    const revision = this.publishedRevision;
+    const request = this.previewRequest({project, factory: universe, kind: 'universe'});
     return this.sourceLists.get(JSON.stringify([project, universe]), signature, async () => {
-      const values = await universeSources(project, universe, revision);
+      const values = await universeSources(request);
       if (this.universeSourceKey(project, universe) !== signature) throw Error('宇宙来源已改变');
       return checkedSources(values);
-    }, revision);
+    }, request.revision);
   }
 
   clearMechanicFlowCache(): void {
     this.flowRevision++;
-    this.factoryPages = new MechanicFlowPages(mechanicFlowBatch, localPreview);
-    this.universePages = new MechanicFlowPages(universePreviewBatch, locatedPreview);
+    this.pages = new MechanicFlowPages(mechanicPreviewBatch);
+    this.lastEnvironments.clear();
     this.rowPreviews.clear();
-    this.solarPreviews.clear();
     this.sourceLists.clear();
   }
 
