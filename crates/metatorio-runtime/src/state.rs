@@ -2641,15 +2641,34 @@ fn apply_mechanic_action(
                 Ok(replace(&mut mechanic.weight_mode, weight_mode))
             }
         },
-        (MechanicAction::Generator(action), Mechanic::Generator(mechanic)) => match action {
-            GeneratorMechanicAction::SetGenerator { generator } => {
-                Ok(replace(&mut mechanic.generator, generator))
+        (MechanicAction::Generator(action), Mechanic::Generator(mechanic)) => {
+            let burns_items = |id: &str| {
+                store.and_then(|s| s.entity(id)).is_some_and(|r| {
+                    r.component::<metatorio_data::BurnerGeneratorComponent>()
+                        .is_some()
+                })
+            };
+            match action {
+                GeneratorMechanicAction::SetGenerator { generator } => {
+                    let mut changed = replace(&mut mechanic.generator, generator);
+                    if burns_items(&mechanic.generator.id) {
+                        // Clear the previous inlet in the same undoable edit.
+                        changed |= replace(&mut mechanic.fluid, String::new());
+                        changed |= replace(&mut mechanic.temperature, None);
+                    }
+                    Ok(changed)
+                }
+                _ if burns_items(&mechanic.generator.id) => Err(RuntimeError::InvalidOperation(
+                    "固体燃料发电机没有流体入口，不能编辑流体或温度",
+                )),
+                GeneratorMechanicAction::SetFluid { fluid } => {
+                    Ok(replace(&mut mechanic.fluid, fluid))
+                }
+                GeneratorMechanicAction::SetTemperature { temperature } => {
+                    Ok(replace(&mut mechanic.temperature, temperature))
+                }
             }
-            GeneratorMechanicAction::SetFluid { fluid } => Ok(replace(&mut mechanic.fluid, fluid)),
-            GeneratorMechanicAction::SetTemperature { temperature } => {
-                Ok(replace(&mut mechanic.temperature, temperature))
-            }
-        },
+        }
         (MechanicAction::Boiler(action), Mechanic::Boiler(mechanic)) => match action {
             BoilerMechanicAction::SetBoiler { boiler } => {
                 if mechanic.boiler.id != boiler.id {

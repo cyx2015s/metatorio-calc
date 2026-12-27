@@ -1,0 +1,8 @@
+{
+  "name": "metatorio-burner-lab",
+  "title": "Burner generator measurement",
+  "version": "0.1.0",
+  "factorio_version": "2.1",
+  "author": "Metatorio",
+  "dependencies": ["base >= 2.1.28"]
+}

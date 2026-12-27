@@ -1,5 +1,5 @@
-//! A legal prototype can have no point on the calculator's integer grid.
-//! Report this separately from an invalid, incompatible or missing fuel.
+//! Surface physical limits on energy candidates, including inlet temperatures
+//! outside the integer grid and item-dependent emissions on solid fuels.
 use super::*;
 use metatorio_data::FusionGeneratorComponent;
 
@@ -9,6 +9,17 @@ fn inspect(
     selected: Option<&Mechanic>,
     mut report: impl FnMut(String),
 ) {
+    if let Some(generator) = record.component::<BurnerGeneratorComponent>() {
+        if selected.is_none()
+            && let Err(reason) = metatorio_core::energy::validate_burner_generator(store, generator)
+        {
+            report(format!(
+                "燃烧发电机 {} 未参与自动规划，{reason}。",
+                record.name
+            ));
+        }
+        return;
+    }
     let mut check = |name: &str, [lo, hi]: [f64; 2]| {
         if lo.is_finite()
             && hi.is_finite()

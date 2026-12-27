@@ -74,7 +74,47 @@ pub(super) fn check(
                     })?;
             }
         }
+        // Legacy generators could carry fluid fields even on a solid-fuel
+        // device. Discarding them would silently change the model.
+        Mechanic::Generator(m) => {
+            if let Some(burner) = generator(store, &m.generator.id)? {
+                let error = |reason: &str| {
+                    RuntimeError::InvalidValue(format!(
+                        "机制 {}：燃烧发电机 {}，{reason}",
+                        id.0, m.generator.id
+                    ))
+                };
+                if !m.fluid.is_empty() || m.temperature.is_some() {
+                    return Err(error(
+                        "使用固体燃料，不能指定流体或温度，请重选发电机以清空残留值",
+                    ));
+                }
+                metatorio_core::energy::validate_burner_generator(store, burner).map_err(error)?;
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// A known entity in a generator row must have a matching expansion.
+/// Missing prototypes are handled by the normal reference checks.
+pub(super) fn generator<'a>(
+    store: &'a PrototypeStore,
+    name: &str,
+) -> Result<Option<&'a metatorio_data::BurnerGeneratorComponent>, RuntimeError> {
+    let Some(entity) = store.entity(name) else {
+        return Ok(None);
+    };
+    let burner = entity.component::<metatorio_data::BurnerGeneratorComponent>();
+    if burner.is_none()
+        && entity
+            .component::<metatorio_data::GeneratorComponent>()
+            .is_none()
+    {
+        return Err(RuntimeError::InvalidValue(format!(
+            "实体 {name} 不支持流体或固体燃料发电"
+        )));
+    }
+    Ok(burner)
 }

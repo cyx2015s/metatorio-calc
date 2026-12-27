@@ -480,7 +480,12 @@ impl Mechanic {
                 (&mut m.fuel, source)
             }
             Self::Generator(m) => {
-                fields.input = Some(&mut m.temperature);
+                if !entity(&m.generator.id).is_some_and(|r| {
+                    r.component::<metatorio_data::BurnerGeneratorComponent>()
+                        .is_some()
+                }) {
+                    fields.input = Some(&mut m.temperature);
+                }
                 return fields;
             }
             Self::FusionGenerator(m) => {

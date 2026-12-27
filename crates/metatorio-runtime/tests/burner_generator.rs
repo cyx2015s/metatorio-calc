@@ -1,0 +1,166 @@
+//! Run normally and with METATORIO_FULL_ENUM_AUTOPLAN=1. The same generator and
+//! item conversion must survive reachability checks, planning and replay.
+use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Location, Mechanic};
+use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::*;
+use serde_json::{Value, json};
+
+const P: ProjectId = ProjectId(1);
+const F: FactoryId = FactoryId(2);
+const U: UniverseId = UniverseId(3);
+
+fn data() -> Value {
+    json!({
+        "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
+        "item":{
+            "charged":{"fuel_value":"800MJ","fuel_categories":["other","cell"],"burnt_result":"spent"},
+            "spent":{}
+        },
+        "burner-generator":{"wheel":{
+            "max_power_output":"111MW", "collision_box":[[0,0],[1,1]],
+            "burner":{"type":"burner","fuel_inventory_size":1,"fuel_categories":["cell"],
+                "burnt_inventory_size":1,"effectivity":2,"emissions_per_minute":{"pollution":0}},
+            "energy_source":{"type":"electric","usage_priority":"secondary-output"}
+        }}
+    })
+}
+
+fn runtime(data: &Value, target: f64) -> Runtime {
+    let here = Location::planet("nauvis");
+    let source = DualVar::Item(IdWithQuality::from("charged"));
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":P,"context_id":"power","settings":{"all_accessible":true},
+        "planning":{"preserve_existing_mechanics":false},
+        "factories":[{"id":F,"settings":{"planet":"nauvis"},"strict_source":true,
+            "external_inputs":[{"id":4,"flow":source,"penalty":800.}],
+            "targets":[{"id":5,"flow":DualVar::Electricity,"amount":target}]}],
+        "universes":[{"id":U,"strict_source":true,
+            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),source),"penalty":800.}],
+            "targets":[{"id":7,"flow":LocatedDualVar::new(here,DualVar::Electricity),"amount":target}]}]
+    }]})).unwrap());
+    rt.install_context("power".into(), PrototypeStore::load(data).unwrap());
+    rt
+}
+
+fn check_cost(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-7, "{actual} vs {expected}");
+}
+
+#[test]
+fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
+    // One square of machinery plus 800 per 800 MJ of fuel. At 22 MW the
+    // default efficiency costs 22. The 111 MW model consumes 55.5 MJ/s.
+    for (power, watts, expected_cost, cells) in [
+        ("22MW", 22_000_000., 23., 0.0275),
+        ("111MW", 111_000_000., 56.5, 0.069375),
+    ] {
+        let mut d = data();
+        let g = &mut d["burner-generator"]["wheel"];
+        g["max_power_output"] = json!(power);
+        if power == "22MW" {
+            g["burner"].as_object_mut().unwrap().remove("effectivity");
+        }
+        let mut rt = runtime(&d, watts);
+        let f = rt.auto_plan(P, F).unwrap();
+        let u = rt.auto_plan_universe(P, U).unwrap();
+        assert!(f.report.planning_notices.is_empty());
+        assert!(u.report.planning_notices.is_empty());
+        let SolveStatus::Solved {
+            cost, mechanics, ..
+        } = f.status
+        else {
+            panic!("{f:?}")
+        };
+        check_cost(cost, expected_cost);
+        let p = &rt.state.document.projects[0];
+        let rows = &p.factories[0].mechanics;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let amount = mechanics
+                .iter()
+                .find(|m| m.mechanic == row.id)
+                .unwrap()
+                .amount;
+            match &row.mechanic {
+                Mechanic::Generator(g) => {
+                    assert_eq!(g.generator, IdWithQuality::from("wheel"));
+                    assert!(g.fluid.is_empty() && g.temperature.is_none());
+                    check_cost(amount, 1.);
+                }
+                Mechanic::ItemFuel(fuel) => {
+                    assert_eq!(fuel.item, IdWithQuality::from("charged"));
+                    check_cost(amount, cells);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+            panic!("{u:?}")
+        };
+        check_cost(cost, expected_cost);
+        let located = &p.universes[0].mechanics;
+        assert_eq!(located.len(), rows.len());
+        for row in rows {
+            assert!(
+                located
+                    .iter()
+                    .any(|m| matches!(&m.mechanic,LocatedMechanic::Local(l)
+                if l.location==Location::planet("nauvis") && l.mechanic==row.mechanic))
+            );
+        }
+        let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+            panic!()
+        };
+        check_cost(cost, expected_cost);
+        let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status
+        else {
+            panic!()
+        };
+        check_cost(cost, expected_cost);
+    }
+}
+
+#[test]
+fn fuel_category_and_spent_slot_are_both_required() {
+    for (key, value) in [
+        ("fuel_categories", json!(["chemical"])),
+        ("burnt_inventory_size", json!(0)),
+    ] {
+        let mut d = data();
+        d["burner-generator"]["wheel"]["burner"][key] = value;
+        let mut rt = runtime(&d, 111_000_000.);
+        assert!(rt.auto_plan(P, F).is_err());
+        assert!(rt.auto_plan_universe(P, U).is_err());
+    }
+}
+
+#[test]
+fn fuel_specific_pollution_is_explained_even_if_an_alternative_succeeds() {
+    let mut d = data();
+    d["item"]["charged"]["fuel_emissions_multiplier"] = json!(2);
+    d["burner-generator"]["wheel"]["burner"]["emissions_per_minute"]["pollution"] = json!(1);
+    let mut rt = runtime(&d, 111_000_000.);
+    for error in [
+        rt.auto_plan(P, F).unwrap_err(),
+        rt.auto_plan_universe(P, U).unwrap_err(),
+    ] {
+        let message = error.to_string();
+        assert!(
+            message.contains("wheel") && message.contains("排放倍率"),
+            "{message}"
+        );
+    }
+    d["burner-generator"]["clean"] = data()["burner-generator"]["wheel"].clone();
+    let mut rt = runtime(&d, 111_000_000.);
+    for report in [
+        rt.auto_plan(P, F).unwrap().report,
+        rt.auto_plan_universe(P, U).unwrap().report,
+    ] {
+        assert!(
+            report
+                .planning_notices
+                .iter()
+                .any(|note| note.contains("wheel") && note.contains("排放倍率"))
+        );
+    }
+}

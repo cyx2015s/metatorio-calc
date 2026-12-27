@@ -876,10 +876,18 @@ fn generator_inlet(
 }
 
 fn expand_generator(mechanic: &GeneratorMechanic, ctx: &Context) -> Option<Flow> {
-    let generator = ctx
-        .prototype
-        .entity(&mechanic.generator.id)
-        .and_then(|record| record.component::<GeneratorComponent>())?;
+    let record = ctx.prototype.entity(&mechanic.generator.id)?;
+    if let Some(generator) = record.component::<metatorio_data::BurnerGeneratorComponent>() {
+        if !mechanic.fluid.is_empty() || mechanic.temperature.is_some() {
+            return None;
+        }
+        return crate::energy::burner_generator_flow(
+            ctx.prototype,
+            generator,
+            default_quality_multiplier(ctx, &mechanic.generator.quality),
+        );
+    }
+    let generator = record.component::<GeneratorComponent>()?;
     let fluid_name = generator
         .fluid_box
         .filter

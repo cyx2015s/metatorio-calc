@@ -4144,6 +4144,7 @@ pub fn prototype_detail(
         detail.fluid_filter = r#gen.fluid_box.filter.clone();
     }
     if let Some(burner_gen) = record.component::<BurnerGeneratorComponent>() {
+        detail.effectivity = Some(burner_gen.burner.effectivity);
         detail.max_power_output_j = Some(burner_gen.max_power_output.amount);
         detail.fuel_categories = burner_gen.burner.fuel_categories.clone();
         detail.machine_energy_source = Some("burner".to_string());

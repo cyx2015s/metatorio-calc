@@ -10,7 +10,7 @@ use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{
     BurnerEnergySource, Effect, EnergyAmount, EnergySource, FluidEnergySource, HeatEnergySource,
 };
-use metatorio_data::{FluidComponent, ItemComponent};
+use metatorio_data::{BurnerGeneratorComponent, FluidComponent, ItemComponent};
 
 /// 明确选择的燃料。
 ///
@@ -157,18 +157,99 @@ pub fn burner_item<'a>(
     Ok(item)
 }
 
+fn burner_demand(source: &BurnerEnergySource) -> DualVar {
+    DualVar::ItemFuel {
+        category: source.fuel_categories.clone(),
+        has_burnt_result: source.burnt_inventory_size.is_some_and(|size| size > 0),
+    }
+}
+
+/// 检查固体燃料发电机能否由现有按类别供能的模型准确表达。
+/// 燃料转换已经按物品结算燃尽产物，但物品身份不会随焦耳传给用能端。
+/// 即使某类物品倍率全部相同，用户也可以直接外供该类别的抽象能源。
+pub fn validate_burner_generator(
+    store: &PrototypeStore,
+    generator: &BurnerGeneratorComponent,
+) -> Result<(), &'static str> {
+    burner_generator_watts(store, generator).map(|_| ())
+}
+
+fn burner_generator_watts(
+    store: &PrototypeStore,
+    generator: &BurnerGeneratorComponent,
+) -> Result<f64, &'static str> {
+    let source = &generator.burner;
+    let rated = generator.max_power_output.amount * 60.;
+    if !rated.is_finite() || rated <= 0. {
+        return Err("额定发电功率必须为有限正数");
+    }
+    let watts = match generator.energy_source.output_flow_limit {
+        Some(limit) if !limit.amount.is_finite() || limit.amount <= 0. => {
+            return Err("发电机电力输出上限必须为有限正数");
+        }
+        Some(limit) => rated.min(limit.amount * 60.),
+        None => rated,
+    };
+    let demand = watts / source.effectivity;
+    if !demand.is_finite() || demand <= 0. {
+        return Err("燃烧效率或所需燃料功率无效");
+    }
+    if source.fuel_inventory_size == Some(0)
+        || source.fuel_categories.is_empty()
+        || source.fuel_categories.iter().any(String::is_empty)
+    {
+        return Err("没有有效的燃料槽或燃料类别");
+    }
+    if source.emissions_per_minute.values().any(|&v| v != 0.)
+        && store.group(PrototypeGroup::Item).any(|r| {
+            r.component::<ItemComponent>().is_some_and(|item| {
+                item.fuel_emissions_multiplier != 1. && burner_item(store, source, &r.name).is_ok()
+            })
+        })
+    {
+        return Err("兼容燃料带有非 1 的排放倍率，按类别供能无法确定实际排放");
+    }
+    Ok(watts)
+}
+
+/// Factorio 2.1.28 中品质同时缩放输出、燃烧室消耗和排放。
+/// 电口限流在品质之前生效，燃烧室排放随实际负载变化，电侧排放不生效。
+pub(crate) fn burner_generator_flow(
+    store: &PrototypeStore,
+    generator: &BurnerGeneratorComponent,
+    quality: f64,
+) -> Option<Flow> {
+    let base = burner_generator_watts(store, generator).ok()?;
+    let source = &generator.burner;
+    let watts = base * quality;
+    let demand = watts / source.effectivity;
+    if !watts.is_finite() || watts <= 0. || !demand.is_finite() || demand <= 0. {
+        return None;
+    }
+    let mut flow = Flow::default();
+    add(&mut flow, DualVar::Electricity, watts);
+    add(&mut flow, burner_demand(source), -demand);
+    add_emissions(
+        &mut flow,
+        &source.emissions_per_minute,
+        &Effect::default(),
+        watts / (generator.max_power_output.amount * 60.),
+    );
+    Some(flow)
+}
+
 fn add_emissions(
     flow: &mut Flow,
     emissions_per_minute: &std::collections::BTreeMap<String, f64>,
     effects: &Effect,
-    fuel_multiplier: f64,
+    scale: f64,
 ) {
     let multiplier = (1.0 + effects.pollution) * (1.0 + effects.consumption);
     for (name, amount) in emissions_per_minute {
         add(
             flow,
             DualVar::Pollution { name: name.clone() },
-            amount * multiplier * fuel_multiplier / 60.0,
+            amount * multiplier * scale / 60.0,
         );
     }
 }
@@ -368,18 +449,7 @@ pub(crate) fn checked_operating_flow(
                     fuel_emissions_multiplier = item.fuel_emissions_multiplier;
                 }
                 Some(FuelSpec::Fluid(_)) => return None,
-                None => {
-                    add(
-                        &mut flow,
-                        DualVar::ItemFuel {
-                            category: source.fuel_categories.clone(),
-                            has_burnt_result: source
-                                .burnt_inventory_size
-                                .is_some_and(|size| size > 0),
-                        },
-                        -usage,
-                    );
-                }
+                None => add(&mut flow, burner_demand(source), -usage),
             }
 
             add_emissions(

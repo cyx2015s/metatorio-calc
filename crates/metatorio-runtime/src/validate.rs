@@ -757,7 +757,8 @@ fn validate_mechanic(store: &PrototypeStore, action: &MechanicAction) -> Result<
         },
         MechanicAction::Generator(action) => match action {
             crate::message::GeneratorMechanicAction::SetGenerator { generator } => {
-                require_id(store, PrototypeGroup::Entity, "发电机", generator)
+                require_id(store, PrototypeGroup::Entity, "发电机", generator)?;
+                category::generator(store, &generator.id).map(|_| ())
             }
             crate::message::GeneratorMechanicAction::SetFluid { fluid } => {
                 require(store, PrototypeGroup::Fluid, "流体", fluid)

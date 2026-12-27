@@ -116,15 +116,18 @@
   let machineName = $derived(entry.mechanic.machine?.id ?? "");
   let fluidName = $derived(entry.mechanic.fluid ?? "");
 
-  // The serialized input field is always present, even when set to null.
-  // Output, heat and fuel also depend on the machine's prototype.
-  const hasInputTemperature = $derived("temperature" in entry.mechanic);
-  const device = $derived(fuelDevice(entry.mechanic));
+  // The same generator row can refer to a fluid or a solid-fuel device.
+  const device = $derived(kind === "generator"
+    ? { kind: "generator" as const, id: primaryName }
+    : fuelDevice(entry.mechanic));
   const deviceKind = $derived(device?.kind);
   const deviceId = $derived(device?.id);
   const prototypeKey = $derived(runtime.prototypeKey);
   const hasFluidFuel = $derived(entry.mechanic.fuel?.kind === "fluid");
   let detail = $state.raw<PrototypeDetail | null>(null);
+  const burnerGenerator = $derived(kind === "generator" && detail?.machine_energy_source === "burner");
+  const unknownGenerator = $derived(kind === "generator" && !!primaryName && !detail && !fluidName);
+  const hasInputTemperature = $derived("temperature" in entry.mechanic && !burnerGenerator && !unknownGenerator);
   const heatFloor = $derived(detail?.heat_working_temperature == null
     ? null : Math.max(15, detail.heat_working_temperature));
   let invalidHeat = $state(false);
@@ -195,8 +198,8 @@
   let beaconCount = $derived(beacons.reduce((sum, beacon) => sum + beacon.count, 0));
   let hasMachine = $derived(kind === "recipe" || kind === "mining" || kind === "tile-extract");
   let hasModules = $derived(kind === "recipe" || kind === "mining");
-  let hasFuel = $derived(detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid" ||
-    kind === "boiler" || kind === "reactor" || kind === "fusion-reactor");
+  let hasFuel = $derived(!burnerGenerator && (detail?.machine_energy_source === "burner" || detail?.machine_energy_source === "fluid" ||
+    kind === "boiler" || kind === "reactor" || kind === "fusion-reactor"));
   let hasSettings = $derived(!entry.transport && (hasFuel || hasInputTemperature || kind === "solar" || kind === "item-launch"));
   let amountUnit = $derived(entry.transport ? "件/s" : hasMachine || ["generator", "fusion-generator", "boiler", "reactor", "fusion-reactor", "solar"].includes(kind) ? "台" : "系数");
   const kindText = $derived(entry.transport ? transportLabel(entry.transport) : kindLabel[kind]);
@@ -248,6 +251,10 @@
         <button class="icon-btn" aria-label="选择可销毁物品的地格" onclick={() => onPick("tile")}>
           <HoverIcon type="tile" name={entry.mechanic.tile || "+"} size={24} detailKind={entry.mechanic.tile ? "tile" : undefined} hint={entry.mechanic.tile ? "点击更换地格" : undefined} />
         </button>
+      {:else if unknownGenerator}
+        <span class="sub">等待发电机原型</span>
+      {:else if burnerGenerator}
+        <span class="sub" title="使用对应类别的燃料转换机制供能">燃料 · {detail?.burner_fuel_categories.join(" / ")}</span>
       {:else if kind === "generator" || kind === "boiler"}
         <button class="icon-btn" aria-label={`更换流体：${fluidLabel || "未选择"}`} onclick={() => onPick("fluid")}>
           <HoverIcon type="fluid" name={fluidName || "+"} size={24} detailKind={fluidName ? "fluid" : undefined} hint={fluidName ? "点击更换流体" : undefined} />
