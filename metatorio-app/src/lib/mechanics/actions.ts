@@ -124,13 +124,19 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     b?: number,
   ) {
     const entry = getEntry(mechanic);
+    const workTitle = (label: string) => {
+      if (!entry?.mechanic.machine?.id) return label;
+      return entry.mechanic.module_config?.modules?.length
+        ? label + " · 必要时会换机并移除超出槽位的插件"
+        : label + " · 必要时会自动换机";
+    };
     const { commands, openSelector, ready } = beginSelection(mechanic);
     try {
       switch (kind) {
         case "recipe":
           openSelector(
             "recipe",
-            "选择配方",
+            workTitle("选择配方"),
             (name, quality) => commands.setRecipe(mechanic, name, quality),
             [],
             [],
@@ -196,7 +202,7 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
           const options = await mechanicOptions(runtime.previewRequest(scope), mechanic, "resource");
           openSelector(
             "resource",
-            "选择资源",
+            workTitle("选择资源"),
             (name) => commands.setResource(mechanic, name),
             [{ kind: "resource", label: "资源" }],
             undefined,

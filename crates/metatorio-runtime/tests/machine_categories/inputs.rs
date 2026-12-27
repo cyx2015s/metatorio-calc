@@ -256,3 +256,78 @@ fn changing_work_keeps_a_manual_pair_but_never_guesses_a_new_machine_from_missin
         }
     }
 }
+
+#[test]
+fn changing_ore_can_retool_an_existing_row_in_one_undo_step() {
+    use validate::{MechanicOptions as Choices, MechanicPicker as Pick};
+
+    let original = IdWithQuality::new("electric-mining-drill", "rare");
+    let installed =
+        ["speed-module", "efficiency-module", "speed-module-2"].map(IdWithQuality::from);
+    let row = json!({"type":"mining","resource":"iron-ore","machine":original,
+        "module_config":{"modules":installed}});
+    let mut rt = Runtime::from_document(document(row, true)).unwrap();
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/data-raw-dump.json"
+    ))
+    .unwrap();
+    let store = PrototypeStore::load(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+    rt.install_context("game".into(), store);
+
+    for target in [Factory(F), Universe(U)] {
+        let before = rt.state().read_snapshot();
+        let ore = before.scope(P, target).unwrap().row(0).local().unwrap();
+        let choices = |field: Pick| {
+            field
+                .options(rt.context_store(P).unwrap(), ore)
+                .unwrap()
+                .unwrap()
+        };
+        let Choices::MiningMachine { names } = choices(Pick::Machine) else {
+            panic!()
+        };
+        assert!(names.contains(&original.id));
+        assert!(!names.iter().any(|name| name == "pumpjack"));
+        let Choices::Resource { names } = choices(Pick::Resource) else {
+            panic!()
+        };
+        assert!(names.iter().any(|name| name == "crude-oil"), "{names:?}");
+        assert!(
+            rt.dispatch(edit(target, SetMachine("pumpjack".into())))
+                .is_err()
+        );
+        rt.dispatch(edit(target, SetResource("crude-oil".into())))
+            .unwrap();
+        let oil = rt
+            .state()
+            .read_scope(P, target)
+            .unwrap()
+            .row(0)
+            .local()
+            .unwrap();
+        assert_eq!(oil.machine, Some(&IdWithQuality::new("pumpjack", "rare")));
+        assert_eq!(oil.resource.map(String::as_str), Some("crude-oil"));
+        assert_eq!(oil.modules.unwrap().modules, installed[..2]);
+        rt.undo().unwrap();
+        assert_eq!(
+            rt.state().read_scope(P, target).unwrap().row(0).local(),
+            Some(ore)
+        );
+        assert_eq!(ore.modules.unwrap().modules, installed);
+    }
+
+    // The catalog also contains an old drill with no category information.
+    // It is not evidence for retooling a known-incompatible current drill.
+    let rt = game(
+        json!({"type":"mining","machine":IdWithQuality::from("drill"),"resource":"modded-node"}),
+    );
+    assert_eq!(
+        Pick::Resource
+            .options(rt.context_store(P).unwrap(), first_row(&rt))
+            .unwrap(),
+        Some(Choices::Resource {
+            names: vec!["modded-node".into()]
+        })
+    );
+}

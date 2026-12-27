@@ -140,11 +140,24 @@ impl MechanicPicker {
                 else {
                     return Ok(None);
                 };
+                // Changing the work can reselect the machine in the same
+                // transaction. Filtering by the old drill alone would trap
+                // a solid mine forever, even when a pumpjack is available.
+                // Unknown categories can keep a manual choice but cannot
+                // justify automatic selection of a different drill.
+                let alternatives: Vec<_> = store
+                    .query::<MiningDrillComponent>()
+                    .filter(|(r, _)| r.group == PrototypeGroup::Entity)
+                    .map(|(_, drill)| drill)
+                    .collect();
                 let mut names: Vec<_> = store
                     .query::<ResourceEntityComponent>()
                     .filter(|(r, ore)| {
                         r.group == PrototypeGroup::Entity
-                            && drill.supports_resource(ore) != Some(false)
+                            && (drill.supports_resource(ore) != Some(false)
+                                || alternatives
+                                    .iter()
+                                    .any(|d| d.supports_resource(ore) == Some(true)))
                     })
                     .map(|(r, _)| r.name.clone())
                     .collect();
