@@ -3,11 +3,11 @@
 //! `demo_blueprints OUTPUT --compare BASELINE` also decodes the baseline
 //! blueprint strings and checks transport equivalence, width and footprint.
 
+mod solved;
+use solved::SolvedFactory;
 use std::path::PathBuf;
 
-use metatorio_blueprint::{
-    BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions, build_factory_blueprint,
-};
+use metatorio_blueprint::{BeltSpec, BeltTier, FluidPortRegistry, LayoutOptions};
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, ModuleConfig};
 use metatorio_data::store::PrototypeStore;
@@ -336,19 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let doc = build_doc(stage);
         let mut rt = Runtime::from_document(doc)?;
         rt.install_context("demo".to_string(), store.clone());
-        let solve_res = rt
-            .auto_plan(ProjectId(1), FactoryId(2))
-            .expect("auto_plan failed");
-
-        let project = &rt.state.document().projects[0];
-        let factory = &project.factories[0];
-        let mut game = metatorio_runtime::solve::make_game_state(&store, project);
-        metatorio_runtime::solve::apply_environment_to_game_state(
-            &store,
-            &mut game,
-            factory.settings.planet.as_deref(),
-            factory.settings.surface.as_deref(),
-        );
+        let solved = SolvedFactory::run(&mut rt, ProjectId(1), FactoryId(2), true)?;
         let options = LayoutOptions {
             belt_tier: stage.belt_tier,
             belt_spec: Some(BeltSpec::from_tier(stage.belt_tier).with_stack_size(stage.stack_size)),
@@ -360,15 +348,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..LayoutOptions::default()
         };
 
-        let generated = build_factory_blueprint(
-            factory,
-            &solve_res.status,
-            &store,
-            &fluid_ports,
-            &game,
-            &options,
-        )
-        .expect("blueprint generation failed");
+        let generated = solved
+            .build(&fluid_ports, &options)
+            .expect("blueprint generation failed");
 
         println!(
             "  Terminals: {} belts, {} pipes",

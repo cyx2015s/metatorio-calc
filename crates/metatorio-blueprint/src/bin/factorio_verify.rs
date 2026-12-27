@@ -16,6 +16,8 @@
 //!      cumulative deliveries, and --diagnose per-machine status histograms
 //!      and net use of external resources from per-surface statistics.
 
+mod solved;
+use solved::SolvedFactory;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,7 +25,7 @@ use std::time::Instant;
 
 use metatorio_blueprint::{
     BeltSpec, BeltTier, ColdStartSeed, FluidPortRegistry, LayoutOptions, LogisticsCatalog,
-    build_factory_blueprint, encode_blueprint_string, sandbox_io,
+    encode_blueprint_string, sandbox_io,
 };
 use metatorio_core::mechanic::BeaconConfig;
 use metatorio_core::{DualVar, IdWithQuality, Mechanic, ModuleConfig, RecipeMechanic};
@@ -1268,14 +1270,10 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
 fn solve_case(
     rt: &mut Runtime,
     cfg: &ScenarioConfig,
-) -> Result<metatorio_runtime::solve::SolveResult, metatorio_runtime::RuntimeError> {
+) -> Result<SolvedFactory, metatorio_runtime::RuntimeError> {
     // Preferences do not restrict candidate recipes. For example, recycling
     // a supplied green circuit could otherwise replace local wire production.
-    if cfg.fixed_recipes.is_empty() {
-        rt.auto_plan(ProjectId(1), FactoryId(2))
-    } else {
-        rt.solve_factory(ProjectId(1), FactoryId(2))
-    }
+    SolvedFactory::run(rt, ProjectId(1), FactoryId(2), cfg.fixed_recipes.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2899,7 +2897,7 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         let doc = build_doc(cfg);
         let mut rt = Runtime::from_document(doc)?;
         rt.install_context("demo".to_string(), store.clone());
-        let solve_res = match solve_case(&mut rt, cfg) {
+        let solved = match solve_case(&mut rt, cfg) {
             Ok(result) => result,
             Err(e) => {
                 metrics.push(ScenarioMetrics::failed(
@@ -2911,15 +2909,8 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
             }
         };
 
-        let project = &rt.state.document().projects[0];
-        let factory = &project.factories[0];
-        let mut game = metatorio_runtime::solve::make_game_state(&store, project);
-        metatorio_runtime::solve::apply_environment_to_game_state(
-            &store,
-            &mut game,
-            factory.settings.planet.as_deref(),
-            factory.settings.surface.as_deref(),
-        );
+        let factory = &solved.snapshot.factory_doc;
+        let game = &solved.game;
 
         let mut options = overrides
             .clone()
@@ -2933,20 +2924,13 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
         options.roboport = roboport.clone();
         options.pace_recovery = !suite_options.free_output;
         let t0 = Instant::now();
-        let build_res = build_factory_blueprint(
-            factory,
-            &solve_res.status,
-            &store,
-            &fluid_ports,
-            &game,
-            &options,
-        );
+        let build_res = solved.build(&fluid_ports, &options);
         let build_time_ms = t0.elapsed().as_millis();
 
         // Preserve what the planner chose even if synthesis failed.
         let auto_plan = cfg
             .free_imports
-            .then(|| autoplanning::Report::new(cfg, factory, &solve_res));
+            .then(|| autoplanning::Report::new(cfg, factory, &solved.result));
         match build_res {
             Err(e) => metrics.push(ScenarioMetrics {
                 auto_plan,
@@ -3136,12 +3120,16 @@ fn run(cmd: cli::Args) -> Result<bool, Box<dyn std::error::Error>> {
                                     .collect(),
                             )
                         }),
-                        ignore_productivity: project.settings.ignore_productivity,
+                        ignore_productivity: solved
+                            .snapshot
+                            .project_doc
+                            .settings
+                            .ignore_productivity,
                         slug: cfg.slug.to_string(),
                         planet: cfg.planet.to_string(),
                         lab_properties: cfg.probe.and_then(|_| {
                             metatorio_core::planet::surface_properties_of(
-                                &store,
+                                &solved.snapshot.store,
                                 factory.settings.planet.as_deref(),
                                 factory.settings.surface.as_deref(),
                             )

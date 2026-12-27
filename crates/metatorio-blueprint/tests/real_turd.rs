@@ -226,15 +226,16 @@ fn force_choices_survive_physical_layout_and_the_blueprint_codec() {
     let mut files = Vec::new();
     let mut manifest = Vec::new();
 
-    for (factory, line) in runtime.state.document().projects[0]
-        .factories
-        .iter()
-        .zip(lines)
-    {
+    let factories = runtime
+        .state
+        .read_project(ProjectId(1))
+        .unwrap()
+        .factories();
+    assert_eq!(factories.len(), lines.len());
+    for ((id, _), line) in factories.zip(lines) {
         eprintln!("checking {} in {}", line.recipe, line.machine);
-        let snapshot = runtime
-            .solve_snapshot_inputs(ProjectId(1), factory.id)
-            .unwrap();
+        let snapshot = runtime.solve_snapshot_inputs(ProjectId(1), id).unwrap();
+        let factory = &snapshot.factory_doc;
         let status = solve_snapshot_with(&snapshot, &access).unwrap().status;
         let SolveStatus::Solved {
             mechanics, flows, ..

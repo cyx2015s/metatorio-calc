@@ -491,25 +491,10 @@ mod tests {
             let mut rt =
                 super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
-            let solve = super::super::solve_case(&mut rt, cfg).unwrap();
-            let project = &rt.state.document().projects[0];
-            let factory = &project.factories[0];
-            let mut game = metatorio_runtime::solve::make_game_state(&store, project);
-            metatorio_runtime::solve::apply_environment_to_game_state(
-                &store,
-                &mut game,
-                factory.settings.planet.as_deref(),
-                factory.settings.surface.as_deref(),
-            );
-            let bp = super::super::build_factory_blueprint(
-                factory,
-                &solve.status,
-                &store,
-                &ports,
-                &game,
-                &spec.logistics(&catalog).unwrap(),
-            )
-            .unwrap();
+            let solved = super::super::solve_case(&mut rt, cfg).unwrap();
+            let bp = solved
+                .build(&ports, &spec.logistics(&catalog).unwrap())
+                .unwrap();
             // Keep all of the original layout checks on all three planets.
             // Importing Heat pays the operating cost, not a physical heat
             // connection. The native Aquilo case has a further obligation.
@@ -517,7 +502,7 @@ mod tests {
             assert!(verified.routing_passed(), "{recipe}: {verified:?}");
             let issues = super::super::verification_issues(verified);
             if location == "aquilo" {
-                assert!(game.entities_require_heating);
+                assert!(solved.game.entities_require_heating);
                 assert!(!verified.passed);
                 assert_eq!(
                     verified.unverified,
@@ -571,19 +556,9 @@ mod tests {
             let mut rt =
                 super::super::Runtime::from_document(super::super::build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
-            let solve = super::super::solve_case(&mut rt, cfg).unwrap();
-            let project = &rt.state.document().projects[0];
+            let solved = super::super::solve_case(&mut rt, cfg).unwrap();
             let options = spec.logistics(&catalog).unwrap();
-            let game = metatorio_runtime::solve::make_game_state(&store, project);
-            let bp = super::super::build_factory_blueprint(
-                &project.factories[0],
-                &solve.status,
-                &store,
-                &ports,
-                &game,
-                &options,
-            )
-            .unwrap();
+            let bp = solved.build(&ports, &options).unwrap();
             assert!(bp.verification.passed);
             let layout = &bp.layout_report;
             let budget = metatorio_blueprint::boundary::measure(&bp.plan, layout, &options);

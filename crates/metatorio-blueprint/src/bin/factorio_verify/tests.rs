@@ -1,5 +1,56 @@
 use super::*;
 
+#[cfg(feature = "highs")]
+#[test]
+fn solved_layout_uses_the_selected_table_access_and_surface() {
+    use serde_json::json;
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
+        "planet":{"ice":{"entities_require_heating":true,"solar_power_in_space":250,
+            "surface_properties":{"solar-power":25}}},
+        "surface":{"orbit":{}}
+    }))
+    .unwrap();
+    for surface in [None, Some("orbit")] {
+        // Keep both an unrelated project and an unrelated factory first.
+        let doc = serde_json::from_value(json!({"projects":[
+            {"id":1,"factories":[{"id":2}]},
+            {"id":8,"context_id":"survey","settings":{"all_accessible":true},
+             "factories":[{"id":9},{"id":12,"strict_source":true,
+                "settings":{"planet":"ice","surface":surface},
+                "overrides":[{"field":"all_accessible","value":false},
+                    {"field":"quality_limit","value":"normal"},
+                    {"field":"ignore_productivity","value":true}],
+                "external_inputs":[{"id":13,"flow":"Electricity","penalty":7.}],
+                "targets":[{"id":14,"flow":"Electricity","amount":2.}]
+            }]}
+        ]}))
+        .unwrap();
+        let mut rt = Runtime::from_document(doc).unwrap();
+        rt.install_context("survey".into(), store.clone());
+        rt.install_context("other".into(), PrototypeStore::default());
+        rt.set_active_context(Some("other".into()));
+        let solved = SolvedFactory::run(&mut rt, ProjectId(8), FactoryId(12), false).unwrap();
+        let metatorio_runtime::SolveStatus::Solved { cost, .. } = &solved.result.status else {
+            panic!("{:?}", solved.result.status);
+        };
+        assert!((*cost - 14.).abs() < 1e-8);
+        let snapshot = &solved.snapshot;
+        assert_eq!(snapshot.factory_doc.id, FactoryId(12));
+        assert!(snapshot.has_cached_accessibility());
+        assert!(snapshot.project_doc.factories.is_empty());
+        assert!(snapshot.project_doc.settings.ignore_productivity);
+        assert_eq!(solved.game.qualities, ["normal", "rare"]);
+        assert_eq!(solved.game.max_quality, 0);
+        assert_eq!(solved.game.entities_require_heating, surface.is_none());
+        assert_eq!(solved.game.solar_continuous_daylight, surface.is_some());
+        assert_eq!(
+            solved.game.solar_power_multiplier,
+            if surface.is_some() { 2.5 } else { 0.25 }
+        );
+    }
+}
+
 // Exercise the same auto-planner, prototype dump and options as the
 // headless suite. No Factorio install is needed for these regressions.
 #[cfg(feature = "highs")]
@@ -700,9 +751,9 @@ fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
     doc.projects[0].factories[0].strict_source = false;
     let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context("demo".into(), store.clone());
-    let solve = solve_case(&mut rt, &cfg).unwrap();
-    let metatorio_runtime::solve::SolveStatus::Solved { flows, .. } = &solve.status else {
-        panic!("{:?}", solve.status);
+    let solved = solve_case(&mut rt, &cfg).unwrap();
+    let metatorio_runtime::solve::SolveStatus::Solved { flows, .. } = &solved.result.status else {
+        panic!("{:?}", solved.result.status);
     };
     let watts = -flows
         .iter()
@@ -710,18 +761,8 @@ fn check_unbound_burner(cfg: ScenarioConfig<'_>, inlets: usize) {
         .unwrap()
         .amount;
     assert!((watts - 128_000. / 3.).abs() < 1e-5, "{flows:?}");
-    let project = &rt.state.document().projects[0];
-    let game = metatorio_runtime::solve::make_game_state(store, project);
     let options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
-    let bp = build_factory_blueprint(
-        &project.factories[0],
-        &solve.status,
-        store,
-        ports,
-        &game,
-        &options,
-    )
-    .unwrap();
+    let bp = solved.build(ports, &options).unwrap();
     assert!(bp.verification.passed);
     let inputs = &bp.plan.external_items;
     assert_eq!(bp.plan.inferred_fuels.len(), 1);
@@ -766,23 +807,13 @@ fn generate_using(
     );
     let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
     rt.install_context("demo".into(), store.clone());
-    let solve = solve_case(&mut rt, &cfg).unwrap();
-    let project = &rt.state.document().projects[0];
-    let factory = &project.factories[0];
-    let mut game = metatorio_runtime::solve::make_game_state(store, project);
-    metatorio_runtime::solve::apply_environment_to_game_state(
-        store,
-        &mut game,
-        factory.settings.planet.as_deref(),
-        factory.settings.surface.as_deref(),
-    );
+    let solved = solve_case(&mut rt, &cfg).unwrap();
     let mut options = layout_options(&cfg, &LogisticsCatalog::from_store(store, ports, None));
     settings(&mut options);
     if let Some(n) = dense_trials {
         options.search.placement_trials = n;
     }
-    let out =
-        build_factory_blueprint(factory, &solve.status, store, ports, &game, &options).unwrap();
+    let out = solved.build(ports, &options).unwrap();
     assert!(out.verification.passed, "{:?}", out.verification);
     assert_eq!(out.plan.target_outputs.len(), cfg.targets.len());
     for (target, rate) in &cfg.targets {
@@ -2355,15 +2386,13 @@ fn demand_using(
     let cfg = cases.iter().find(|c| c.slug == slug).unwrap();
     let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
     rt.install_context("demo".into(), store.clone());
-    let solve = solve_case(&mut rt, cfg).unwrap();
-    let project = &rt.state.document().projects[0];
-    let game = metatorio_runtime::solve::make_game_state(store, project);
+    let solved = solve_case(&mut rt, cfg).unwrap();
     let bp = metatorio_blueprint::dense::build_with_budget(
-        &project.factories[0],
-        &solve.status,
-        store,
+        &solved.snapshot.factory_doc,
+        &solved.result.status,
+        &solved.snapshot.store,
         ports,
-        &game,
+        &solved.game,
         &options,
         trials,
     )

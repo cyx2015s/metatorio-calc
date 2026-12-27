@@ -366,8 +366,8 @@ mod tests {
         }
         let mut rt = Runtime::from_document(doc).unwrap();
         rt.install_context("demo".into(), store);
-        let result = solve_case(&mut rt, &cfg).unwrap();
-        let report = Report::new(&cfg, &rt.state.document().projects[0].factories[0], &result);
+        let solved = solve_case(&mut rt, &cfg).unwrap();
+        let report = Report::new(&cfg, &solved.snapshot.factory_doc, &solved.result);
         assert!(report.candidates_used > 0 && report.candidates_total >= report.candidates_used);
         assert_eq!(report.targets_per_sec.len(), 2);
         for item in ["automation-science-pack", "logistic-science-pack"] {
@@ -400,21 +400,11 @@ mod tests {
             .unwrap();
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
-        let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document().projects[0];
-        let game = metatorio_runtime::solve::make_game_state(&store, project);
+        let solved = solve_case(&mut rt, &cfg).unwrap();
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
             .unwrap();
-        let bp = crate::build_factory_blueprint(
-            &project.factories[0],
-            &solve.status,
-            &store,
-            &ports,
-            &game,
-            &options,
-        )
-        .unwrap();
+        let bp = solved.build(&ports, &options).unwrap();
         let report = &bp.layout_report;
         assert!(bp.verification.passed);
         assert_eq!(bp.plan.target_outputs.len(), 65);
@@ -444,21 +434,11 @@ mod tests {
             .unwrap();
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
-        let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document().projects[0];
-        let game = metatorio_runtime::solve::make_game_state(&store, project);
+        let solved = solve_case(&mut rt, &cfg).unwrap();
         let options = spec
             .logistics(&crate::LogisticsCatalog::from_store(&store, &ports, None))
             .unwrap();
-        let bp = crate::build_factory_blueprint(
-            &project.factories[0],
-            &solve.status,
-            &store,
-            &ports,
-            &game,
-            &options,
-        )
-        .unwrap();
+        let bp = solved.build(&ports, &options).unwrap();
         assert!(bp.verification.passed);
         let counter = bp.layout_report.export_quota.as_ref().unwrap();
         assert!(counter.gates.contains_key("small-electric-pole"));
@@ -480,15 +460,13 @@ mod tests {
             let cfg = scenarios.iter().find(|s| s.slug.starts_with(id)).unwrap();
             let mut rt = Runtime::from_document(build_doc(cfg)).unwrap();
             rt.install_context("demo".into(), store.clone());
-            let solve = solve_case(&mut rt, cfg).unwrap();
-            let project = &rt.state.document().projects[0];
-            let game = metatorio_runtime::solve::make_game_state(&store, project);
+            let solved = solve_case(&mut rt, cfg).unwrap();
             let mut bp = metatorio_blueprint::dense::build_with_budget(
-                &project.factories[0],
-                &solve.status,
-                &store,
+                &solved.snapshot.factory_doc,
+                &solved.result.status,
+                &solved.snapshot.store,
                 &ports,
-                &game,
+                &solved.game,
                 &options,
                 metatorio_blueprint::dense::DEFAULT_PLACEMENT_TRIALS,
             )
@@ -630,18 +608,8 @@ mod tests {
         assert_eq!(options.belt_stack_size, 4);
         let mut rt = Runtime::from_document(build_doc(&cfg)).unwrap();
         rt.install_context("demo".into(), store.clone());
-        let solve = solve_case(&mut rt, &cfg).unwrap();
-        let project = &rt.state.document().projects[0];
-        let game = metatorio_runtime::solve::make_game_state(&store, project);
-        let bp = crate::build_factory_blueprint(
-            &project.factories[0],
-            &solve.status,
-            &store,
-            &ports,
-            &game,
-            &options,
-        )
-        .unwrap();
+        let solved = solve_case(&mut rt, &cfg).unwrap();
+        let bp = solved.build(&ports, &options).unwrap();
         assert!(bp.verification.passed);
         let [(item, rate)] = bp.plan.external_items.as_slice() else {
             panic!("unexpected imports")
