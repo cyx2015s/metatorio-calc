@@ -1341,10 +1341,7 @@
                 <summary>环境与约束 <span>跨星球 · 太空</span></summary>
                 <div class="env-row">
                   <span>新增条目地点</span>
-                  <LocationPicker
-                    value={runtime.universeAddLocation}
-                    onChange={(location) => (runtime.universeAddLocation = location)}
-                  />
+                  <LocationPicker forNew />
                 </div>
                 {@render strictControls(actions.commands.scope, factory.strict_source, factory.strict_sink)}
               </details>

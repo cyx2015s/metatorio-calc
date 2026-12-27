@@ -1,17 +1,30 @@
 <script lang="ts">
   import { runtime, type EditGuard } from '$lib/runtime/store.svelte';
-  import type { Location } from '$lib/runtime/types';
+  import type { Location, ProjectId } from '$lib/runtime/types';
   import { locationKey, locationLabel } from '$lib/mechanics/located';
   import LocationIcon from './LocationIcon.svelte';
   import SecondaryMenu from './SecondaryMenu.svelte';
-  let {value, onChange, project, planetsOnly=false, label='地点'}: {
-    value:Location;onChange:(value:Location, expected?:EditGuard)=>void;project?:number;planetsOnly?:boolean;label?:string;
-  }=$props();
-  let expected: EditGuard | undefined;
+  type Destination =
+    | { forNew: true; project?: never; value?: never; onChange?: never }
+    | { forNew?: false; project: ProjectId; value: Location; onChange: (value: Location, expected: EditGuard) => void };
+  let picker: Destination & { planetsOnly?: boolean; label?: string } = $props();
+  const label = $derived(picker.label ?? '地点');
+  const value = $derived(picker.forNew ? runtime.universeAddLocation : picker.value);
+
+  // Only the default for new rows is local. Bind a persisted edit to the
+  // publication shown when the user opened this menu, including across undo.
+  let choose: (location: Location) => void;
+  function beginChoice() {
+    if (picker.forNew) return (location: Location) => { runtime.universeAddLocation = location; };
+    const expected = runtime.captureEdit(picker.project);
+    const apply = picker.onChange;
+    return (location: Location) => apply(location, expected);
+  }
+
   const choices=$derived.by(()=>{
     const planets:Location[]=(runtime.catalogIndex?.entries.filter(e=>e.kind==='planet')??[]).map(e=>({kind:'planet',name:e.name}));
     if(value.kind==='planet'&&!planets.some(p=>locationKey(p)===locationKey(value)))planets.unshift(value);
-    return planetsOnly?planets:[...planets,{kind:'space'} as Location];
+    return picker.planetsOnly?planets:[...planets,{kind:'space'} as Location];
   });
   const name=(location:Location)=>locationLabel(location,(k,n)=>runtime.localizedName(k,n));
 </script>
@@ -19,14 +32,14 @@
   {#snippet trigger(toggle,open)}
     <button class="location-picker" aria-label={label} title={`${label}：${name(value)}`} aria-haspopup="dialog" aria-expanded={open}
       onclick={() => {
-        if (!open && project != null) expected = runtime.captureEdit(project);
+        if (!open) choose = beginChoice();
         toggle();
       }}><LocationIcon location={value} /></button>
   {/snippet}
   {#snippet children(close)}
     <div class="location-grid">
       {#each choices as location (locationKey(location))}
-        <button class="location-choice" class:selected={locationKey(location)===locationKey(value)} aria-label={name(location)} aria-pressed={locationKey(location)===locationKey(value)} title={name(location)} onclick={()=>{onChange(location, expected);close();}}><LocationIcon {location} size={36} /></button>
+        <button class="location-choice" class:selected={locationKey(location)===locationKey(value)} aria-label={name(location)} aria-pressed={locationKey(location)===locationKey(value)} title={name(location)} onclick={()=>{choose(location);close();}}><LocationIcon {location} size={36} /></button>
       {/each}
     </div>
   {/snippet}

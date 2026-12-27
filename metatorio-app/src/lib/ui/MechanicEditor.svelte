@@ -257,7 +257,10 @@
       <span class="kind-label" title={kindText}>{hasMachine && machineLabel ? machineLabel : kindText}</span>
     </div>
     <div class="configuration">
-      {#if entry.location}<LocationPicker value={entry.location} planetsOnly={!!entry.transport} label="机制地点" onChange={location => actions.setLocation(entry.id, location).catch(() => {})} />{/if}
+      {#if entry.location}
+        <LocationPicker {project} value={entry.location} planetsOnly={!!entry.transport} label="机制地点"
+          onChange={(location, expected) => actions.setLocation(entry.id, location, expected).catch(() => {})} />
+      {/if}
       <button class="icon-btn primary" aria-label={`更换${kindText}：${primaryLabel || "未设置"}`} onclick={() => onPick(primary.kind)}>
         <HoverIcon type={primaryIcon} name={primaryName || "+"} size={24} detailKind={primaryName ? primary.kind : undefined} quality={primaryQuality} hint={primaryName ? `点击更换${kindText}` : undefined} />
       </button>

@@ -12,6 +12,8 @@ withBrowser({ port: 5214 }, async (browser, url) => {
    const local=(id,location)=>({id,enabled:true,mechanic:{type:'local',location,mechanic:structuredClone(p.factories[0].mechanics[0].mechanic)}});
    p.universes=[{id:7,name:'宇宙工厂',external_inputs:[],strict_source:true,strict_sink:false,mechanics:[local(101,planet('nauvis')),local(102,planet('fulgora')),{id:103,enabled:true,mechanic:{type:'rocket-export',location:planet('nauvis'),item:q('iron-plate')}}],targets:[{id:201,flow:{location:planet('nauvis'),flow:{Fluid:{name:'water',temperature:[15,100]}}},amount:1},{id:202,flow:{location:{kind:'space'},flow},amount:2}],target_expressions:[{id:301,constant:1,terms:[{id:401,flow:{location:planet('fulgora'),flow},coefficient:1},{id:402,flow:{location:{kind:'space'},flow},coefficient:2}]}]}];
    const u=p.universes[0],raw=window.__TAURI_INTERNALS__.invoke;let next=500,revision=0,inputs=0;
+   // A location edit followed by undo restores the exact rows under newer guards.
+   window.__undoLocation=()=>{revision+=2;inputs=revision;};
    window.__universeWrites=[];window.__universeSolves=0;window.__locationIcons=[];window.__pngExports=[];
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
     if(command==='sync_document') {
@@ -101,7 +103,11 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      if(external.remove)u.external_inputs=u.external_inputs.filter(i=>i.id!==external.remove.input);
      const find=id=>u.mechanics.find(e=>e.id===id);
      if(list?.['set-enabled']){const v=list['set-enabled'];find(v.mechanic).enabled=v.enabled;}
-     if(a['set-mechanic-location']){const v=a['set-mechanic-location'];find(v.mechanic).mechanic.location=v.location;}
+     if(a['set-mechanic-location']){
+      window.__locationGuard=args.expected;
+      if(args.expected?.revision!==revision)throw {code:'stale-edit',message:'机制地点已变更'};
+      const v=a['set-mechanic-location'];find(v.mechanic).mechanic.location=v.location;
+     }
      if(list?.clone){const e=structuredClone(find(list.clone.mechanic));e.id=next++;u.mechanics.push(e);}
      if(list?.remove)u.mechanics=u.mechanics.filter(e=>e.id!==list.remove.mechanic);
      if(list?.reorder){const {mechanic,position}=list.reorder;u.mechanics.splice(position,0,...u.mechanics.splice(u.mechanics.findIndex(e=>e.id===mechanic),1));}
@@ -203,8 +209,10 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await waitFor(()=>heatCost.evaluate(el=>el===document.activeElement));
   assert.deepEqual(await readInputs(),localInputs);
   const defaults=inputsPanel.getByRole('button',{name:'外部输入默认地点',exact:true});
+  const beforeDefault=await page.evaluate(()=>window.__universeWrites.length);
   await defaults.click();
   await page.getByRole('dialog',{name:'外部输入默认地点'}).getByRole('button',{name:'太空',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.__universeWrites.length),beforeDefault,'default location stays local');
   await inputsPanel.getByRole('button',{name:'+ 免费电力与热量',exact:true}).click();
   await waitFor(async()=>(await readInputs()).length===4);
   const allInputs=await readInputs();
@@ -256,8 +264,29 @@ withBrowser({ port: 5214 }, async (browser, url) => {
   await card.getByRole('switch').click();
   await waitFor(async()=>page.evaluate(()=>window.__universeWrites.some(w=>w.action.action['mechanic-list']?.['set-enabled'])));
   await page.waitForTimeout(250);assert.equal(await page.evaluate(()=>window.__universeSolves),solvesBefore+1,'backend dispatch supplies result without timer-based duplicate solve');
-  await card.getByRole('button',{name:'机制地点',exact:true}).click();await page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true}).click();
+  const place=card.getByRole('button',{name:'机制地点',exact:true});
+  const fulgora=page.getByRole('dialog',{name:'机制地点',exact:true}).getByRole('button',{name:'fulgora',exact:true});
+  await waitFor(async()=>page.evaluate(()=>!!window.__publishedUniverse()));
+  await place.click();
+  const atOpen=await page.evaluate(async()=>{
+    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+    const guard=runtime.captureEdit(1);
+    window.__undoLocation();
+    await runtime.refresh();
+    return guard;
+  });
+  await fulgora.click();
+  await page.waitForFunction(()=>window.__locationGuard!==undefined);
+  assert.deepEqual(await page.evaluate(()=>window.__locationGuard),atOpen,'the open menu must not rebase after undo');
+  await page.waitForFunction(async()=>{
+    const {runtime}=await import('/src/lib/runtime/store.svelte.ts');
+    return !runtime.busy && runtime.lastDiagnostic?.code==='stale-edit';
+  });
+  assert.equal(await page.evaluate(()=>window.__publishedUniverse().mechanics[0].mechanic.location.name),'nauvis');
+  await place.click();
+  await fulgora.click();
   await waitFor(async()=>page.evaluate(()=>window.__layoutDocument.projects[0].universes[0].mechanics[0].mechanic.location.name==='fulgora'));
+  assert.equal(await page.evaluate(()=>window.__locationGuard.revision),atOpen.revision+2,'the reopened menu uses the new guard');
   await page.mouse.move(1200,80);await page.getByRole('tooltip').waitFor({state:'detached'});
   await card.getByRole('button', {name: /^更多机制操作/}).click();
   await page.getByRole('menuitem', {name: '克隆机制'}).click();

@@ -23,7 +23,7 @@
       {/if}
     </button>
     {#if runtime.selectedUniverse && !compact}
-      <LocationPicker value={runtime.universeAddLocation} label="外部输入默认地点" onChange={location => runtime.universeAddLocation = location} />
+      <LocationPicker forNew label="外部输入默认地点" />
     {/if}
   </div>
   <button

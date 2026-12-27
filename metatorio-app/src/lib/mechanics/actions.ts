@@ -1,8 +1,8 @@
 import { mechanicOptions } from '../runtime/client';
 import { diagnosticFrom } from '../diagnostic';
-import type { CatalogKind, DualVar, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
+import type { CatalogKind, DualVar, Location, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
 import type { MechanicScope } from '../runtime/mechanic-commands';
-import type { runtime as Runtime } from '../runtime/store.svelte';
+import type { EditGuard, runtime as Runtime } from '../runtime/store.svelte';
 
 export type MechanicPickKind = CatalogKind | 'beacon-module';
 export interface MechanicSelection {
@@ -431,7 +431,8 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
   async function loadFlow(entry: MechanicEntry) {
     return (await runtime.loadMechanicPreview(scope, entry)).flows;
   }
-  const setLocation = (id: number, location: import('../runtime/types').Location) => runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}});
+  const setLocation = (id: MechanicId, location: Location, expected: EditGuard) =>
+    runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}}, expected);
   return {commands, pick, pickTransport, pickFuel, addBeacon, loadFlow, setLocation, cancelPending};
 }
 export type MechanicActions = ReturnType<typeof createMechanicActions>;

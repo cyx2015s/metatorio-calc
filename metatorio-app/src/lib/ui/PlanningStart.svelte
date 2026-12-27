@@ -68,7 +68,7 @@
       {#if runtime.selectedUniverse}
         <div class="location">
           新增目标与输入的地点
-          <LocationPicker value={runtime.universeAddLocation} label="起步区新增地点" onChange={location => runtime.universeAddLocation = location} />
+          <LocationPicker forNew label="起步区新增地点" />
         </div>
       {/if}
       <div class="goals">
