@@ -719,9 +719,11 @@ where
         // the all-zero solution, relaxing just the targets guarantees Phase I
         // feasibility. Its optimum is zero iff the original LP is feasible.
         if !self.compact_phase_one {
-            for &(row, _) in self.item_to_row.values() {
+            for (item, &(row, _)) in &self.item_to_row {
                 pb.add_column(1.0, 0.0.., [(row, 1.0)]);
-                if self.strict_sink {
+                // A fixed producer may need a consumer not yet priced in.
+                // Every equality needs relief in both directions in Phase I.
+                if self.strict_sink || self.exact_balance.contains(item) {
                     pb.add_column(1.0, 0.0.., [(row, -1.0)]);
                 }
             }
@@ -1201,6 +1203,36 @@ mod tests {
         assert_eq!(master.num_rows(), 1);
         let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
             panic!("unexpected extra balance");
+        };
+        assert_eq!(cost, 7.);
+    }
+
+    #[test]
+    fn phase_one_prices_a_forced_exact_coproduct_with_free_surplus_elsewhere() {
+        let mut data = SolverData::new_simple(
+            AIndexMap::from_iter([("target", 1.)]),
+            AIndexMap::from_iter([(
+                1,
+                (
+                    Flow::from_iter([("target", 1.), ("link", 1.), ("surplus", 3.)]),
+                    2.,
+                ),
+            )]),
+        );
+        data.flows[&1].fixed = Some(1.);
+        data.strict_sink = false;
+        data.exact_balance.insert("link");
+        let mut master = HighsColumnGenMaster::from_seed(&data).unwrap();
+        master.use_compact_phase_one();
+        let state = master.solve_phase1().unwrap();
+        assert!((state.artificial_sum - 1.).abs() < 1e-9);
+        assert!(state.effective_duals["link"] < 0.);
+        master
+            .add_flow(2, Flow::from_iter([("link", -1.)]), 5.)
+            .unwrap();
+        assert!(master.solve_phase1().unwrap().artificial_sum < 1e-9);
+        let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
+            panic!("the consumer must allow the fixed producer to run");
         };
         assert_eq!(cost, 7.);
     }
