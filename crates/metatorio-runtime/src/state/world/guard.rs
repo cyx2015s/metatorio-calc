@@ -172,7 +172,7 @@ impl DocumentWorld {
             planning: solve.max(local.planning).max(base.planning),
         }
     }
-    fn scopes(&self, mut visit: impl FnMut(ProjectId, AnalysisScope, Entity, Dependencies)) {
+    fn scopes(&self, mut visit: impl FnMut(ProjectId, AnalysisScope, Dependencies)) {
         let w = &self.w;
         for p in nodes::<ProjectId>(w, self.root) {
             let project = *part(w, p);
@@ -180,7 +180,6 @@ impl DocumentWorld {
                 visit(
                     project,
                     AnalysisScope::Factory(*part(w, e)),
-                    e,
                     self.dependencies(p, e),
                 );
             }
@@ -188,7 +187,6 @@ impl DocumentWorld {
                 visit(
                     project,
                     AnalysisScope::Universe(*part(w, e)),
-                    e,
                     self.dependencies(p, e),
                 );
             }
@@ -198,9 +196,7 @@ impl DocumentWorld {
         self.frames
             .get_or_init(|| {
                 let mut view = Generations::default();
-                let mut scopes = HashMap::new();
-                self.scopes(|p, s, e, versions| {
-                    scopes.insert(e, (p, s));
+                self.scopes(|p, s, versions| {
                     view.0.insert(
                         (p, s),
                         Frame {
@@ -209,13 +205,11 @@ impl DocumentWorld {
                         },
                     );
                 });
-                for (e, stamp) in self.w.iter::<Changed>() {
-                    if let Some(id) = self.w.get::<MechanicId>(e)
-                        && let Some(key) = scopes.get(&part::<ChildOf>(&self.w, e).0)
-                        && let Some(frame) = view.0.get_mut(key)
+                for (project, scope, id, stamp) in mechanism::rows::<Changed>(&self.w) {
+                    if let Some(frame) = view.0.get_mut(&(project, scope))
                         && stamp.0 > frame.versions.inputs
                     {
-                        frame.rows.insert(*id, stamp.0);
+                        frame.rows.insert(id, stamp.0);
                     }
                 }
                 Arc::new(view)
@@ -224,7 +218,7 @@ impl DocumentWorld {
     }
     pub(in crate::state) fn solve_generations(&self) -> SolveGenerations {
         let mut result = SolveGenerations::default();
-        self.scopes(|p, s, _, v| match s {
+        self.scopes(|p, s, v| match s {
             AnalysisScope::Factory(f) => result.factories.push((p, f, v.solve)),
             AnalysisScope::Universe(u) => result.universes.push((p, u, v.solve)),
         });
@@ -309,12 +303,7 @@ impl DocumentWorld {
         self.frames.take();
         let project = self.project(after.id).expect("published project");
         if old.shared != new.shared {
-            set_default_revision(
-                &mut self.w,
-                project,
-                fields::QualityLimit::KEY,
-                revision,
-            );
+            set_default_revision(&mut self.w, project, fields::QualityLimit::KEY, revision);
         }
         let mut changed = false;
         let mut observe = |scope| {

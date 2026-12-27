@@ -3,16 +3,52 @@
 //! Only materialized document rows live in the World. The optimizer still
 //! works directly with its native candidate representation.
 
+use super::ChildOf;
+use crate::{FactoryId, MechanicId, ProjectId, UniverseId, analysis::AnalysisScope};
 use metatorio_core::mechanic::{MechanicComponents, MechanicKind};
 use metatorio_core::{Fuel, IdWithQuality, Mechanic, ModuleConfig};
 use metatorio_ecs::{Entity, World};
+
+/// Borrow one sparse column together with each row's stable address.
+/// Includes disabled rows. Iteration order is not document order.
+/// Both kinds of factory can have the same mechanic ID. A shared
+/// component like [super::Enabled] also includes transport rows.
+///
+/// For joins that need the session entity use [World::iter] and
+/// [World::reader] on the same read-only world.
+pub fn rows<T: Send + Sync + 'static>(
+    world: &World,
+) -> impl Iterator<Item = (ProjectId, AnalysisScope, MechanicId, &T)> {
+    let key = world.reader::<MechanicId>();
+    let parent = world.reader::<ChildOf>();
+    let project = world.reader::<ProjectId>();
+    let factory = world.reader::<FactoryId>();
+    let universe = world.reader::<UniverseId>();
+    world.iter::<T>().filter_map(move |(entity, value)| {
+        let id = *key(entity)?;
+        let scope = parent(entity)?.0;
+        let owner = *project(parent(scope)?.0)?;
+        let target = match factory(scope) {
+            Some(f) => AnalysisScope::Factory(*f),
+            None => AnalysisScope::Universe(*universe(scope)?),
+        };
+        Some((owner, target, id, value))
+    })
+}
 
 // Different meanings of IdWithQuality (or String, Option<i32>, ...) must
 // never address the same column. Associate each role with its concrete
 // column once. This layer does not know which kinds use that column.
 macro_rules! columns {
     ($( $field:ident: $column:ident($ty:ty) ),+ $(,)?) => {
-        $( pub(super) struct $column(pub(super) $ty); )+
+        $(
+            #[doc = concat!("Stored ", stringify!($field), " of a local production mechanism.")]
+            #[derive(Debug)]
+            pub struct $column($ty);
+            impl $column {
+                pub fn value(&self) -> &$ty { &self.0 }
+            }
+        )+
 
         /// Borrow installed roles without cloning the row or its module
         /// vectors. A stale handle or a cargo row has no local components.

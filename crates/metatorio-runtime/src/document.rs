@@ -686,8 +686,17 @@ mod tests {
     #[test]
     fn all_current_core_mechanics_have_runtime_defaults() {
         for kind in MechanicKind::ALL {
-            assert!(kind.default_mechanic().is_some());
+            let row = MechanicEntry::new(MechanicId(7), kind).unwrap();
+            assert_eq!(kind.default_mechanic(), Some(row.mechanic.clone()));
+            assert_eq!(row.kind(), kind);
+            let wire = serde_json::to_value(&row).unwrap();
+            assert_eq!(
+                wire["mechanic"]["type"],
+                serde_json::to_value(kind).unwrap()
+            );
+            assert_eq!(serde_json::from_value::<MechanicEntry>(wire).unwrap(), row);
         }
+        assert!(MechanicEntry::new(MechanicId(7), MechanicKind::Unsupported).is_none());
     }
 
     #[test]

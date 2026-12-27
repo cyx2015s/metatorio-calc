@@ -21,7 +21,7 @@ pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
 mod history;
 mod ids;
-mod mechanism;
+pub mod mechanism;
 mod plan;
 mod review;
 mod row;

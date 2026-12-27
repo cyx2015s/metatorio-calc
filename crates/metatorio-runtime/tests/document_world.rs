@@ -145,6 +145,51 @@ fn local_and_located_roles_are_queryable_and_history_tracks_the_real_components(
 }
 
 #[test]
+fn sparse_roles_keep_scope_and_borrow_the_live_values() {
+    use metatorio_runtime::state::mechanism::{self, InputTemperature, Machine};
+    let mut s = session();
+    let read = |state: &RuntimeState| {
+        mechanism::rows::<InputTemperature>(state.world())
+            .map(|(project, scope, id, value)| ((project, scope, id), *value.value()))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    // The solar panel and the orbital drop have no inlet column. The two
+    // generators share an ID but their owners differ.
+    s.dispatch(toggle(false)).unwrap();
+    let before = read(&s);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[&(P, HERE, M)], Some(165));
+    assert_eq!(before[&(P, THERE, M)], Some(165));
+    assert_eq!(mechanism::rows::<Enabled>(s.world()).count(), 4);
+    {
+        let world = s.world();
+        let enabled = world.reader::<Enabled>();
+        let inlet = world.reader::<InputTemperature>();
+        let mut active = world
+            .iter::<Machine>()
+            .filter(|(e, _)| enabled(*e).unwrap().0 && inlet(*e).is_some());
+        let (e, machine) = active.next().unwrap();
+        assert!(active.next().is_none());
+        assert_eq!(
+            s.child_entity(s.scope_entity(P, THERE).unwrap(), M),
+            Some(e)
+        );
+        assert!(std::ptr::eq(
+            machine.value(),
+            s.production(e).unwrap().machine.unwrap()
+        ));
+    }
+    s.dispatch(list(MechanicListAction::Remove { mechanic: M }))
+        .unwrap();
+    assert_eq!(
+        read(&s),
+        std::collections::HashMap::from([((P, THERE, M), Some(165))])
+    );
+    s.undo().unwrap();
+    assert_eq!(read(&s), before);
+}
+
+#[test]
 fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     let mut s = session();
     let p = s.project_entity(P).unwrap();
