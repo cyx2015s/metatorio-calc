@@ -2961,7 +2961,7 @@ fn max_quality_index(
     }
 }
 
-fn catalog_game(store: &PrototypeStore) -> GameState {
+pub(crate) fn catalog_game(store: &PrototypeStore) -> GameState {
     let mut game = GameState::default();
     let qualities = store.quality_order();
     if !qualities.is_empty() {

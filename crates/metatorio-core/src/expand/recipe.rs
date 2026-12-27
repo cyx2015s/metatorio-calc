@@ -102,13 +102,7 @@ impl<'a> RecipeTerms<'a> {
             .iter()
             .map(|ingredient| match ingredient {
                 Ingredient::Item(item) => {
-                    let q = bounded_quality(
-                        self.ctx,
-                        self.quality,
-                        i32::from(item.quality_change),
-                        item.quality_min.as_ref(),
-                        item.quality_max.as_ref(),
-                    );
+                    let q = recipe_ingredient_quality(self.ctx, self.quality, item);
                     (
                         DualVar::Item(IdWithQuality::new(&item.name, quality_name(self.ctx, q))),
                         f64::from(item.amount),

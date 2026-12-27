@@ -19,7 +19,7 @@ use crate::host::{Host, Solution};
 use crate::options::Options;
 use metatorio_core::{Accessible, DualVar, IdWithQuality, Mechanic};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
-use metatorio_data::types::{Ingredient, Product, TechnologyMaxLevel};
+use metatorio_data::types::TechnologyMaxLevel;
 use metatorio_data::{
     BeaconComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
     EntityComponent, FluidComponent, FusionGeneratorComponent, FusionReactorComponent,
@@ -2244,17 +2244,8 @@ pub(crate) async fn suggest_for(
         .map_err(|error| error.to_string())
 }
 
-/// 建议候选：给定一条流，列出能产出/消耗它的机制（配方/矿点/燃料/发电机）。
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-pub struct Suggestion {
-    pub kind: metatorio_runtime::MechanicKind,
-    /// A typed initial selection, passed unchanged to the shared list command.
-    pub initial: metatorio_runtime::MechanicAction,
-    pub name: String,
-    /// "producer" = 产出该流；"consumer" = 消耗该流（作为原料）。
-    pub role: String,
-}
+pub use metatorio_runtime::suggestion::Suggestion;
+use metatorio_runtime::suggestion::suggest_for_flow;
 
 mod flow;
 use flow::mechanic_flow_for;
@@ -2263,140 +2254,6 @@ pub use flow::{
     mechanic_flow_batch, mechanic_flow_from_snapshot,
 };
 pub(crate) use flow::{factory_row_preview, universe_row_preview};
-
-/// 生成编辑器的供需建议。自动规划按可达性、地点和配置独立枚举。
-///
-/// 对物品/流体同时收集：
-/// - producer：产出该流的配方 / 产出矿点
-/// - consumer：把该流作为原料的配方
-///
-/// 其余能量类流沿用旧逻辑（只列生产者）。
-pub(crate) fn suggest_for_flow(store: &PrototypeStore, flow: DualVar) -> Vec<Suggestion> {
-    let mut out = Vec::new();
-    use metatorio_runtime::{MechanicAction as Field, MechanicKind as Kind};
-    let mut push = |kind, name: &str, role: &str, field: fn(&str) -> Field| {
-        out.push(Suggestion {
-            kind,
-            initial: field(name),
-            name: name.to_string(),
-            role: role.to_string(),
-        });
-    };
-    let set_machine = |name: &str| Field::SetMachine(name.into());
-    let set_recipe = |name: &str| Field::SetRecipe(name.into());
-    let set_item = |name: &str| Field::SetItem(name.into());
-    match flow {
-        DualVar::VirtualScience(name) => push(Kind::VirtualScience, &name, "producer", set_item),
-        DualVar::Item(item) => {
-            let target = item.id.as_str();
-            for record in store.group(PrototypeGroup::Recipe) {
-                let Some(recipe) = record.component::<RecipeComponent>() else {
-                    continue;
-                };
-                if recipe
-                    .results
-                    .iter()
-                    .any(|product| matches!(product, Product::Item(p) if p.name == target))
-                {
-                    push(Kind::Recipe, &record.name, "producer", set_recipe);
-                }
-                if recipe
-                    .ingredients
-                    .iter()
-                    .any(|ingredient| matches!(ingredient, Ingredient::Item(p) if p.name == target))
-                {
-                    push(Kind::Recipe, &record.name, "consumer", set_recipe);
-                }
-            }
-            for record in store.group(PrototypeGroup::Entity) {
-                if record.type_ != "resource" {
-                    continue;
-                }
-                let Some(minable) = record
-                    .component::<EntityComponent>()
-                    .and_then(|entity| entity.minable())
-                else {
-                    continue;
-                };
-                let yields_item = minable.result.as_deref() == Some(target)
-                    || minable
-                        .results
-                        .iter()
-                        .any(|product| matches!(product, Product::Item(p) if p.name == target));
-                if yields_item {
-                    push(Kind::Mining, &record.name, "producer", |v| {
-                        Field::SetResource(v.into())
-                    });
-                }
-            }
-        }
-        DualVar::Fluid { name, .. } => {
-            for record in store.group(PrototypeGroup::Entity) {
-                if let Some(r) = record.component::<FusionReactorComponent>() {
-                    if r.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionReactor, &record.name, "producer", set_machine);
-                    }
-                    if r.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionReactor, &record.name, "consumer", set_machine);
-                    }
-                }
-                if let Some(g) = record.component::<FusionGeneratorComponent>() {
-                    if g.output_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionGenerator, &record.name, "producer", set_machine);
-                    }
-                    if g.input_fluid_box.filter.as_deref() == Some(name.as_str()) {
-                        push(Kind::FusionGenerator, &record.name, "consumer", set_machine);
-                    }
-                }
-            }
-            for record in store.group(PrototypeGroup::Recipe) {
-                let Some(recipe) = record.component::<RecipeComponent>() else {
-                    continue;
-                };
-                if recipe
-                    .results
-                    .iter()
-                    .any(|product| matches!(product, Product::Fluid(p) if p.name == *name))
-                {
-                    push(Kind::Recipe, &record.name, "producer", set_recipe);
-                }
-                if recipe
-                    .ingredients
-                    .iter()
-                    .any(|ingredient| matches!(ingredient, Ingredient::Fluid(p) if p.name == *name))
-                {
-                    push(Kind::Recipe, &record.name, "consumer", set_recipe);
-                }
-            }
-        }
-        DualVar::Electricity => {
-            for record in store.group(PrototypeGroup::Entity) {
-                if record.has("FusionGeneratorComponent") {
-                    push(Kind::FusionGenerator, &record.name, "producer", set_machine);
-                }
-                if record.has("GeneratorComponent") || record.has("BurnerGeneratorComponent") {
-                    push(Kind::Generator, &record.name, "producer", set_machine);
-                }
-            }
-        }
-        DualVar::ItemFuel { category, .. } | DualVar::ItemFuelSupply { category, .. } => {
-            for record in store.group(PrototypeGroup::Item) {
-                let Some(item) = record.component::<ItemComponent>() else {
-                    continue;
-                };
-                if item.fuel_value().amount > 0.0
-                    && category
-                        .iter()
-                        .any(|candidate| item.fuel_categories.contains(candidate))
-                {
-                    push(Kind::ItemFuel, &record.name, "producer", set_item);
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
 
 /// 科技的最低等级：名字以 `-<number>` 结尾时取该数字（Factorio 规则），
 /// 否则为 0（非升级档科技）。
@@ -4783,6 +4640,35 @@ mod tests {
     use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 
     use super::*;
+
+    #[test]
+    fn suggestions_for_a_quality_item_are_not_normal_recipe_rows() {
+        let store = PrototypeStore::load(&serde_json::json!({
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}},
+            "item":{"gear":{"stack_size":10}},
+            "recipe":{
+                "stamp":{"enabled":true,"ingredients":[],
+                    "results":[{"type":"item","name":"gear","amount":1}]},
+                "use":{"enabled":true,"ingredients":[{"type":"item","name":"gear","amount":1}],
+                    "results":[]}
+            }
+        }))
+        .unwrap();
+        for quality in ["normal", "rare"] {
+            let suggestions =
+                suggest_for_flow(&store, DualVar::Item(IdWithQuality::new("gear", quality)));
+            for (name, role) in [("stamp", "producer"), ("use", "consumer")] {
+                let choice = suggestions
+                    .iter()
+                    .find(|s| s.name == name && s.role == role)
+                    .unwrap();
+                assert_eq!(
+                    choice.initial,
+                    MechanicAction::SetRecipe(IdWithQuality::new(name, quality))
+                );
+            }
+        }
+    }
 
     #[test]
     fn desktop_history_cursor_rejects_incomplete_or_mistyped_project_guards() {

@@ -26,6 +26,7 @@ pub mod prototype;
 pub mod settings;
 pub mod solve;
 pub mod state;
+pub mod suggestion;
 pub mod supply;
 pub mod universe;
 pub mod validate;

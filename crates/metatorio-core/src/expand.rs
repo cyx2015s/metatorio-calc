@@ -451,24 +451,35 @@ pub fn mining_effects(
     machine_effects(effects, machine.effect_receiver.as_ref(), research)
 }
 
-fn recipe_output_quality(
+/// 配方输入端口的品质等级，含配方等级偏移与上下限。
+pub fn recipe_ingredient_quality(
+    ctx: &Context,
+    base: usize,
+    item: &metatorio_data::types::ItemIngredient,
+) -> usize {
+    bounded_quality(
+        ctx,
+        base,
+        i32::from(item.quality_change),
+        item.quality_min.as_ref(),
+        item.quality_max.as_ref(),
+    )
+}
+
+/// 配方产出端口的品质等级。base 为配方品质，level 为品质加成分布中的等级。
+pub fn recipe_output_quality(
     ctx: &Context,
     base: usize,
     item: &metatorio_data::types::ItemProduct,
     level: usize,
 ) -> usize {
-    if !item.affected_by_quality {
-        return bounded_quality(
-            ctx,
-            base,
-            i32::from(item.quality_change),
-            item.quality_min.as_ref(),
-            item.quality_max.as_ref(),
-        );
-    }
     bounded_quality(
         ctx,
-        level,
+        if item.affected_by_quality {
+            level
+        } else {
+            base
+        },
         i32::from(item.quality_change),
         item.quality_min.as_ref(),
         item.quality_max.as_ref(),
