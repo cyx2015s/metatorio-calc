@@ -3,7 +3,7 @@ use metatorio_runtime::analysis::AnalysisScope::{self, Factory, Universe};
 
 fn fixture(target: AnalysisScope) -> Runtime {
     let mut rt = runtime(recipe("preset", "plain"), true);
-    let mut raw = serde_json::to_value(rt.state.document()).unwrap();
+    let mut raw = serde_json::to_value(rt.state.read_snapshot().export_document()).unwrap();
     let p = &mut raw["projects"][0];
     p["settings"]["quality_limit"] = json!("normal");
     let rows = match target {
@@ -99,7 +99,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
                 .iter()
                 .any(|c| matches!(c, RuntimeCommand::Persist { project: P, .. }))
         );
-        let mut expected = before.document().clone();
+        let mut expected = before.read_snapshot().export_document();
         let p = &mut expected.projects[0];
         match target {
             Factory(_) => {
@@ -127,7 +127,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
                 )));
             }
         }
-        assert_eq!(rt.state.document(), &expected);
+        assert_eq!(rt.state.read_snapshot().export_document(), expected);
         assert!(
             rt.machine_review_snapshot(P, target)
                 .unwrap()
@@ -138,7 +138,10 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         );
         rt.dispatch(AppMessage::History(HistoryAction::Undo))
             .unwrap();
-        assert_eq!(rt.state.document(), before.document());
+        assert_eq!(
+            rt.state.read_snapshot().export_document(),
+            before.read_snapshot().export_document()
+        );
         let undone = rt.state.clone();
         assert_eq!(
             rt.dispatch_checked(&report.guard, request)
@@ -149,7 +152,7 @@ fn exact_machine_check_is_read_only_and_disabling_is_one_guarded_transaction() {
         assert_eq!(rt.state, undone);
         rt.dispatch(AppMessage::History(HistoryAction::Redo))
             .unwrap();
-        assert_eq!(rt.state.document(), &expected);
+        assert_eq!(rt.state.read_snapshot().export_document(), expected);
     }
 }
 

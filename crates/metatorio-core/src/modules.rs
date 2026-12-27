@@ -177,11 +177,13 @@ impl<'a> ModuleHost<'a> {
                     device.id, device.quality
                 )
             })?;
-            if let Some(module) = store
-                .item(&id.id)
-                .and_then(|r| r.component::<ModuleComponent>())
-                && !self.accepts(module)
-            {
+            let Some(item) = store.item(&id.id) else {
+                continue;
+            };
+            let Some(module) = item.component::<ModuleComponent>() else {
+                return Err(format!("物品 {} 不是可用插件", id.id));
+            };
+            if !self.accepts(module) {
                 return Err(format!(
                     "{}（{}）的设备或配方不支持插件 {}",
                     device.id, device.quality, id.id
@@ -215,10 +217,11 @@ impl BeaconConfig {
     /// describes a single tower before placement determines its count.
     pub fn check_modules(&self, store: &PrototypeStore, towers: usize) -> Result<(), String> {
         if towers > 0
-            && let Some(tower) = store
-                .entity(&self.beacon.id)
-                .and_then(|r| r.component::<BeaconComponent>())
+            && let Some(entity) = store.entity(&self.beacon.id)
         {
+            let Some(tower) = entity.component::<BeaconComponent>() else {
+                return Err(format!("实体 {} 不是可用插件塔", self.beacon.id));
+            };
             ModuleHost::Beacon(tower).check_modules(
                 store,
                 &self.beacon,

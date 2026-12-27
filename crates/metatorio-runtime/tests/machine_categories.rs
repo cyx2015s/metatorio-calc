@@ -62,11 +62,20 @@ fn runtime(row: Value, enabled: bool) -> Runtime {
     rt
 }
 
+fn first_row(rt: &Runtime) -> metatorio_core::mechanic::MechanicComponents<'_> {
+    rt.state
+        .read_scope(P, analysis::AnalysisScope::Factory(F))
+        .unwrap()
+        .row(0)
+        .local()
+        .unwrap()
+}
+
 fn expanded(rt: &Runtime) -> bool {
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let m = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic;
+    let m = &first_row(rt).to_mechanic().unwrap();
     !expand([((), m)], &ctx).variables.is_empty()
 }
 
@@ -141,8 +150,8 @@ fn editor_preserves_the_unmatched_row_and_replaces_only_with_a_compatible_machin
         },
     };
     let has = |rt: &Runtime, machine: &str, name: &str| {
-        matches!(&rt.state.factory(P, F).unwrap().mechanics[0].mechanic,
-            Mechanic::Recipe(m) if m.machine.id == machine && m.recipe.id == name)
+        let row = first_row(rt);
+        row.machine.is_some_and(|m| m.id == machine) && row.recipe.is_some_and(|r| r.id == name)
     };
     rt.dispatch(set("alien")).unwrap();
     assert!(has(&rt, "assembler", "alien"));

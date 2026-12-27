@@ -80,17 +80,15 @@ fn set(action: RecipeMechanicAction) -> AppMessage {
 #[test]
 fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_speed() {
     let mut rt = installed(recipe("free", "plain"), config(1, vec![]));
-    let before = rt.state.document().clone();
+    let before = rt.state.read_snapshot();
     assert!(expanded(&rt));
     rt.dispatch(set(RecipeMechanicAction::SetMachine {
         machine: IdWithQuality::from("restricted"),
     }))
     .unwrap();
-    let Mechanic::Recipe(after) = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic else {
-        panic!()
-    };
-    assert_eq!(after.machine.id, "restricted");
-    assert_eq!(after.module_config.modules, [module()]);
+    let after = first_row(&rt);
+    assert_eq!(after.machine.unwrap().id, "restricted");
+    assert_eq!(after.modules.unwrap().modules, [module()]);
     assert!(!expanded(&rt));
     assert!(
         rt.solve_factory(P, F)
@@ -99,7 +97,10 @@ fn switching_machines_retains_the_module_for_repair_and_undo_without_phantom_spe
             .contains("gain")
     );
     rt.state.undo().unwrap();
-    assert_eq!(rt.state.document(), &before);
+    assert_eq!(
+        rt.state.read_snapshot().export_document(),
+        before.export_document()
+    );
     assert!(expanded(&rt));
     rt.state.redo().unwrap();
     let replace = |n| {
@@ -171,7 +172,7 @@ fn capacities_are_quality_aware_and_towers_cannot_borrow_slots_from_neighbours()
     let store = rt.context_arc(P).unwrap();
     let game = GameState::default();
     let ctx = Context::new(&store, &game);
-    let m = &rt.state.factory(P, F).unwrap().mechanics[0].mechanic;
+    let m = &first_row(&rt).to_mechanic().unwrap();
     let expansion = expand([((), m)], &ctx);
     let flow = &expansion.variables[0].flow;
     assert_eq!(flow[&DualVar::Item(IdWithQuality::from("part"))], 1.);
@@ -274,4 +275,102 @@ pub(super) fn check_core_miner(store: &PrototypeStore) {
         });
         assert_eq!(!expand([((), &row)], &ctx).variables.is_empty(), valid);
     }
+}
+
+fn wrong_types() -> [(ModuleConfig, &'static str); 3] {
+    let part = IdWithQuality::from("part");
+    let mut bad = beacon("tower", 1);
+    bad.modules[0].0 = part.clone();
+    [
+        (
+            ModuleConfig {
+                modules: vec![part],
+                beacons: vec![],
+            },
+            "part",
+        ),
+        (config(0, vec![bad]), "part"),
+        (config(0, vec![beacon("free", 1)]), "free"),
+    ]
+}
+
+#[test]
+fn a_known_item_is_not_always_a_module_or_a_known_machine_a_beacon() {
+    for (cfg, name) in wrong_types() {
+        let mut r = installed(recipe("free", "plain"), cfg);
+        let original = r.state.read_snapshot();
+        check_error(&mut r, name);
+        assert_eq!(
+            original.export_document(),
+            r.state.read_snapshot().export_document()
+        );
+        // The archived rows are still editable. An invalid physical choice
+        // becomes harmless when the user removes or disables it.
+        r.dispatch(set(RecipeMechanicAction::Module(
+            ModuleAction::ClearModules,
+        )))
+        .unwrap();
+        assert!(expanded(&r));
+        r.state.undo().unwrap();
+        assert_eq!(
+            original.export_document(),
+            r.state.read_snapshot().export_document()
+        );
+        r.dispatch(AppMessage::Universe {
+            project: P,
+            universe: U,
+            action: UniverseAction::SetMechanicEnabled {
+                mechanic: MechanicId(5),
+                enabled: false,
+            },
+        })
+        .unwrap();
+        r.solve_universe(P, U).unwrap();
+    }
+    // A missing mod is not evidence of a known type mismatch. Zero
+    // quantities and absent towers do not contribute to production.
+    let mut empty = beacon("tower", 0);
+    empty.modules[0].0 = IdWithQuality::from("part");
+    let mut off = beacon("free", 1);
+    off.count = 0;
+    let cfg = ModuleConfig {
+        modules: vec![IdWithQuality::from("unknown-module")],
+        beacons: vec![empty, off, beacon("unknown-beacon", 1)],
+    };
+    assert!(expanded(&installed(recipe("free", "plain"), cfg)));
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn invalid_legacy_tower_types_are_reported_without_removing_bare_candidates() {
+    let mut rt = with_planning(recipe("free", "plain"), config(0, vec![]), |p| {
+        for (cfg, _) in wrong_types().into_iter().skip(1) {
+            p.enumerate_beacons.push(AutoBeaconPlan {
+                strategy: BeaconLayoutStrategy::Custom,
+                module_config: cfg,
+            });
+        }
+    });
+    let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert!(candidates.iter().any(|m| matches!(m, Mechanic::Recipe(_))));
+    assert!(
+        candidates
+            .iter()
+            .filter_map(|m| m.references().modules)
+            .all(|m| m.beacons.is_empty())
+    );
+    let result = rt.auto_plan(P, F).unwrap();
+    assert!(matches!(result.status, SolveStatus::Solved { .. }));
+    let notices = result.report.planning_notices.join("\n");
+    assert!(
+        notices.contains("part") && notices.contains("free"),
+        "{notices}"
+    );
+    let result = rt.auto_plan_universe(P, U).unwrap();
+    assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
+    let notices = result.report.planning_notices.join("\n");
+    assert!(
+        notices.contains("part") && notices.contains("free"),
+        "{notices}"
+    );
 }
