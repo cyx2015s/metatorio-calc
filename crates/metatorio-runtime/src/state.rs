@@ -18,6 +18,7 @@ mod generations;
 pub use consistency::mechanic_quality_level;
 mod history;
 mod ids;
+mod mechanism;
 mod plan;
 mod review;
 mod row;
@@ -2578,16 +2579,38 @@ fn set_temperature(
 /// 普通工厂与宇宙工厂的本地机制共享此入口。能力从当前文档解析，
 /// 不信任前端缓存的机制种类或原型详情。
 fn apply_mechanic_action(
+    id: MechanicId,
     row: &mut Mechanic,
     action: MechanicAction,
     store: Option<&PrototypeStore>,
 ) -> Result<bool, RuntimeError> {
+    let set_fuel = |row: &mut Mechanic, fuel: Option<Fuel>| {
+        if let (Some(store), Some(value)) = (store, fuel.as_ref()) {
+            crate::validate::burner_choice(store, id, row, value)?;
+        }
+        let slot = row
+            .components_mut()
+            .fuel
+            .ok_or(RuntimeError::InvalidOperation("该机制没有燃料选项"))?;
+        Ok(replace(slot, fuel))
+    };
     let legacy_fuel = |row: &mut Mechanic, t| {
         // Older clients sent this for solid and automatic fuel too.
         if !matches!(row.references().fuel, Some(Fuel::Fluid { .. })) {
             return Ok(false);
         }
         set_temperature(row, store, TemperatureEdit::Fuel(t))
+    };
+    let modules = |row: &mut Mechanic, action| {
+        let fields = row.components_mut();
+        let (Some(machine), Some(config)) = (fields.machine, fields.modules) else {
+            return Err(RuntimeError::InvalidOperation("该机制没有插件配置"));
+        };
+        let site = match fields.recipe {
+            Some(recipe) => ModuleSite::Recipe(machine, recipe),
+            None => ModuleSite::Mining(machine),
+        };
+        apply_module_action(config, action, store, site)
     };
     match (action, &mut *row) {
         (MechanicAction::SetTemperature(edit), _) => set_temperature(row, store, edit),
@@ -2596,16 +2619,11 @@ fn apply_mechanic_action(
             RecipeMechanicAction::SetMachine { machine } => {
                 Ok(replace(&mut mechanic.machine, machine))
             }
-            RecipeMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
+            RecipeMechanicAction::SetFuel { fuel } => set_fuel(row, fuel),
             RecipeMechanicAction::SetFuelTemperature { temperature } => {
                 legacy_fuel(row, temperature)
             }
-            RecipeMechanicAction::Module(action) => apply_module_action(
-                &mut mechanic.module_config,
-                action,
-                store,
-                ModuleSite::Recipe(&mechanic.machine, &mechanic.recipe),
-            ),
+            RecipeMechanicAction::Module(action) => modules(row, action),
         },
         (MechanicAction::VirtualScience(action), Mechanic::VirtualScience(mechanic)) => {
             match action {
@@ -2619,16 +2637,11 @@ fn apply_mechanic_action(
             MiningMechanicAction::SetMachine { machine } => {
                 Ok(replace(&mut mechanic.machine, machine))
             }
-            MiningMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
+            MiningMechanicAction::SetFuel { fuel } => set_fuel(row, fuel),
             MiningMechanicAction::SetFuelTemperature { temperature } => {
                 legacy_fuel(row, temperature)
             }
-            MiningMechanicAction::Module(action) => apply_module_action(
-                &mut mechanic.module_config,
-                action,
-                store,
-                ModuleSite::Mining(&mechanic.machine),
-            ),
+            MiningMechanicAction::Module(action) => modules(row, action),
         },
         (MechanicAction::Spoil(action), Mechanic::Spoil(mechanic)) => match action {
             SpoilMechanicAction::SetItem { item } => Ok(replace(&mut mechanic.item, item)),
@@ -2692,7 +2705,7 @@ fn apply_mechanic_action(
             BoilerMechanicAction::SetHeatTemperature { temperature } => {
                 set_temperature(row, store, TemperatureEdit::Heat(temperature))
             }
-            BoilerMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
+            BoilerMechanicAction::SetFuel { fuel } => set_fuel(row, fuel),
             BoilerMechanicAction::SetFuelTemperature { temperature } => {
                 legacy_fuel(row, temperature)
             }
@@ -2713,7 +2726,7 @@ fn apply_mechanic_action(
                 ReactorMechanicAction::SetReactor { reactor } => {
                     Ok(replace(&mut mechanic.reactor, reactor))
                 }
-                ReactorMechanicAction::SetFuel { fuel } => Ok(replace(&mut mechanic.fuel, fuel)),
+                ReactorMechanicAction::SetFuel { fuel } => set_fuel(row, fuel),
                 ReactorMechanicAction::SetNeighbours { neighbours } => {
                     Ok(replace(&mut mechanic.neighbours, neighbours))
                 }

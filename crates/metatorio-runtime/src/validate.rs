@@ -324,40 +324,8 @@ pub(crate) fn burner_choice(
     row: &Mechanic,
     fuel: &Fuel,
 ) -> Result<(), RuntimeError> {
-    use metatorio_data::types::EnergySource;
-    use metatorio_data::{
-        BoilerComponent, CraftingMachineComponent, FusionReactorComponent, MiningDrillComponent,
-        ReactorComponent,
-    };
-    let Some(machine) = row.references().machine else {
-        return Ok(());
-    };
-    let Some(entity) = store.entity(&machine.id) else {
-        return Ok(());
-    };
-    let source = match row {
-        Mechanic::Recipe(_) => entity
-            .component::<CraftingMachineComponent>()
-            .map(|m| &m.energy_source),
-        Mechanic::Mining(_) => entity
-            .component::<MiningDrillComponent>()
-            .map(|m| &m.energy_source),
-        Mechanic::Boiler(_) => entity
-            .component::<BoilerComponent>()
-            .map(|m| &m.energy_source),
-        Mechanic::Reactor(_) => entity
-            .component::<ReactorComponent>()
-            .map(|m| &m.energy_source),
-        _ => None,
-    };
-    let burner = match (source, row) {
-        (Some(EnergySource::Burner(b)), _) => Some(b),
-        (_, Mechanic::FusionReactor(_)) => entity
-            .component::<FusionReactorComponent>()
-            .map(|m| &m.burner),
-        _ => None,
-    };
-    let Some(burner) = burner else {
+    let fields = row.components();
+    let (Some(machine), Some(burner)) = (fields.machine, fields.burner(store)) else {
         return Ok(());
     };
     let (name, result) = match fuel {

@@ -52,25 +52,10 @@ impl RuntimeState {
                 &mut local.mechanic
             }
         };
-        if let Some(store) = store {
-            let choice = match &action {
-                MechanicAction::Recipe(RecipeMechanicAction::SetFuel { fuel })
-                | MechanicAction::Mining(MiningMechanicAction::SetFuel { fuel })
-                | MechanicAction::Boiler(BoilerMechanicAction::SetFuel { fuel })
-                | MechanicAction::Reactor(ReactorMechanicAction::SetFuel { fuel })
-                | MechanicAction::FusionReactor(ReactorMechanicAction::SetFuel { fuel }) => {
-                    fuel.as_ref()
-                }
-                _ => None,
-            };
-            if let Some(fuel) = choice {
-                crate::validate::burner_choice(store, mechanic, row, fuel)?;
-            }
-        }
         // A new machine may fall back to the one already in use.
         // Only this operation can turn the original change into a no-op.
         let before = (compat && clamp && store.is_some()).then(|| row.clone());
-        if !apply_mechanic_action(row, action, store)? {
+        if !apply_mechanic_action(mechanic, row, action, store)? {
             return Ok(Outcome::none());
         }
 
@@ -79,10 +64,9 @@ impl RuntimeState {
         {
             let replaced = compat && select_machine(row, store, &preferences);
             if replaced || clamp {
-                match row {
-                    Mechanic::Recipe(m) => truncate(&mut m.module_config, &m.machine, store),
-                    Mechanic::Mining(m) => truncate(&mut m.module_config, &m.machine, store),
-                    _ => {}
+                let fields = row.components_mut();
+                if let (Some(machine), Some(config)) = (fields.machine, fields.modules) {
+                    truncate(config, machine, store);
                 }
             }
         }

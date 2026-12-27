@@ -225,8 +225,7 @@ impl Draft {
         if let Content::Local(m) = row.content {
             // One editable row, only when selected or changed. Use exactly
             // the same capability check as the reducer, including fuel mode.
-            let mut copy = m.clone();
-            let supported = copy.temperature_fields_mut(store);
+            let supported = m.temperature_fields(store);
             if let Some(v) = supported.input {
                 fields.push(Temperature::new(TemperatureEdit::Input(*v)))
             }
