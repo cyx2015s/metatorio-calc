@@ -281,6 +281,9 @@ async fn persist_with(
     expected: Option<metatorio_runtime::EditGuard>,
     stage: impl FnOnce(&AppDocument, &Path) -> Result<tempfile::NamedTempFile, String> + Send + 'static,
 ) -> Result<Vec<RuntimeCommand>, String> {
+    // Capture the workspace before waiting. Ordinary edits while queued must
+    // still be included when the writer reaches the head of the queue.
+    let workspace = with_runtime(host.state(), |runtime| Ok(runtime.workspace_id()))?;
     let guard = host.state().project_io.clone().lock_owned().await;
     let close = matches!(destination, SaveTo::BeforeClose);
     let save_as = matches!(destination, SaveTo::As(_));
@@ -320,7 +323,15 @@ async fn persist_with(
             }
             Ok::<_, String>(())
         };
+        let same_workspace = |runtime: &Runtime| {
+            if runtime.workspace_id() != workspace {
+                return Err("保存期间工作区已更换，无法把旧任务关联到当前工程。".to_owned());
+            }
+            Ok(())
+        };
+
         let snapshot = with_runtime(state, |runtime| {
+            same_workspace(runtime)?;
             check(runtime)?;
             let paths = state.project_paths.lock().map_err(|e| e.to_string())?;
             if files.conflicts(&origin, project, runtime)
@@ -333,11 +344,8 @@ async fn persist_with(
                 ));
             }
             drop(paths);
-            runtime
-                .document_for_save(project)
-                .map_err(|e| e.to_string())
+            runtime.document_for_save(project).map_err(|e| e.to_string())
         })?;
-
         // Outside runtime/path locks. The file queue still owns this path.
         let expected = if save_as {
             if target.try_exists().map_err(|e| format!("无法检查另存目标「{path}」：{e}"))? {
@@ -351,6 +359,10 @@ async fn persist_with(
                 .map_or(Destination::New, |s| Destination::Bound(s.version))
         };
         let staged = stage(&snapshot, target).map_err(|e| format!("写入工程「{path}」失败：{e}"))?;
+        // A new session can have exactly the same IDs, revision and file
+        // bytes. Refuse a detached writer before the final rename and
+        // recheck before touching the host's file bindings or dirty state.
+        with_runtime(state, |runtime| same_workspace(runtime))?;
         let version = match publish(staged, target, &origin, expected) {
             Ok(version) => version,
             Err(error) => {
@@ -358,6 +370,7 @@ async fn persist_with(
                 // its saved copy has been replaced by an outside writer.
                 if !save_as {
                     with_runtime(state, |runtime| {
+                        same_workspace(runtime)?;
                         if runtime.state.project(project).is_ok() {
                             runtime.state.dirty_projects.insert(project);
                         }
@@ -369,6 +382,7 @@ async fn persist_with(
         };
         let actual = dunce::canonicalize(target).map_err(|e| e.to_string())?;
         with_runtime(state, |runtime| {
+            same_workspace(runtime)?;
             let current = runtime.state.project(project).map_err(|e| e.to_string())?;
             let unchanged = *current == snapshot.projects[0] && check(runtime).is_ok();
             // A successful Save As switches future writes even if an edit is queued.

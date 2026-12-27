@@ -42,7 +42,9 @@ pub struct EditGuard {
 impl Runtime {
     // The public state can be replaced without changing the host or its
     // installed stores. Both lifetimes must match for an asynchronous edit.
-    pub(super) fn session_key(&self) -> WorkspaceId {
+    /// Local lifetime of the host and its document. Neither a project ID
+    /// nor a revision alone identifies the workspace of an asynchronous job.
+    pub fn workspace_id(&self) -> WorkspaceId {
         WorkspaceId {
             host: self.session.0,
             world: self.state.document_instance(),
@@ -51,7 +53,7 @@ impl Runtime {
 
     pub(super) fn wire_session(&self) -> String {
         static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
-        let WorkspaceId { host, world } = self.session_key();
+        let WorkspaceId { host, world } = self.workspace_id();
         format!("{:016x}-{host}-{world}", *PROCESS)
     }
 

@@ -211,6 +211,42 @@ async fn detached_copy_cannot_inherit_a_destination_from_an_abandoned_branch() {
 }
 
 #[tokio::test]
+async fn queued_save_as_cannot_cross_workspace_boundaries() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("queued.metatorio");
+    let gate = file.state.project_io.clone().lock_owned().await;
+    let mut save = Box::pin(persist_project(&host, p, save_as(&path)));
+    queue(save.as_mut()).await;
+    {
+        let mut runtime = file.state.runtime.lock().unwrap();
+        runtime.state = runtime.state.clone();
+    }
+    drop(gate);
+    assert!(save.await.is_err());
+    assert!(dirty(&file.state, p));
+    assert!(project_save_path(&file.state, p).is_none());
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn save_as_cannot_bind_an_identical_replacement_workspace() {
+    let (host, file, p) = fixture();
+    let path = file.dir.path().join("old-session.metatorio");
+    let (release, task) = paused(&host, p, save_as(&path)).await;
+    {
+        let mut runtime = file.state.runtime.lock().unwrap();
+        // Same file IDs, byte-identical project, same revision, new lifetimes.
+        runtime.state = runtime.state.clone();
+    }
+    assert!(dirty(&file.state, p));
+    release.send(()).unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert!(dirty(&file.state, p));
+    assert!(project_save_path(&file.state, p).is_none());
+    assert!(!path.exists());
+}
+
+#[tokio::test]
 async fn late_save_does_not_mark_new_edits_clean_and_ignores_other_projects() {
     let (host, file, p) = fixture();
     let path = file.dir.path().join("current.metatorio");
@@ -806,7 +842,11 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
 
 #[tokio::test]
 async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo() {
-    use metatorio_runtime::{SettingAction, settings::{SettingField as _,fields},analysis::AnalysisScope};
+    use metatorio_runtime::{
+        SettingAction,
+        analysis::AnalysisScope,
+        settings::{SettingField as _, fields},
+    };
 
     let (host, file, plain) = fixture();
     let v2 = file.dir.path().join("plain.metatorio");

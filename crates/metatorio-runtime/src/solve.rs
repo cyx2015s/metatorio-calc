@@ -283,7 +283,7 @@ impl Runtime {
 
     pub fn input_version(&self) -> InputVersion {
         InputVersion {
-            session: self.session_key(),
+            session: self.workspace_id(),
             revision: self.state.revision,
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
         }
@@ -740,7 +740,7 @@ impl Runtime {
     ) -> bool {
         // Comparing the bytes alone misses a user changing a solver input
         // and restoring it while this plan was running (ABA).
-        snapshot.session == self.session_key()
+        snapshot.session == self.workspace_id()
             && snapshot.revision <= self.state.revision
             && self
                 .state
