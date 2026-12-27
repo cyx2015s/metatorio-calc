@@ -103,7 +103,7 @@ impl Number {
     fn label(&self) -> &str {
         match &self.kind {
             Amount::Mining => "采矿产能加成",
-            Amount::Alternatives => "每种配方的候选机器数",
+            Amount::Alternatives => "每项操作补选至几种机型",
             Amount::Research(tech) => tech,
             Amount::Recipe(recipe) => recipe,
             Amount::Neighbours(id) => id,
@@ -304,7 +304,7 @@ impl Form {
                 }
             }
             Key::AlternativeCount => {
-                ui.label("增加候选数可保留运行条件不同的替代设备，但会增加规划规模。");
+                ui.label("符合条件的偏好全部保留。同机型不同品质各自参选，只占一个名额。增加机型会扩大规划规模。");
                 self.number(
                     ui,
                     Number::new(Amount::Alternatives, active.planning.alternative_count),

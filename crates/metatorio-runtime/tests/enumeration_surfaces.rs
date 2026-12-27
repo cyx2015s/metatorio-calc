@@ -880,3 +880,147 @@ fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap(
     assert_eq!(count["minimum"].as_f64(), Some(1.0), "{count}");
     assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
 }
+
+#[test]
+fn machine_preference_grades_are_explicit_accessible_and_count_as_one_type() {
+    let store = PrototypeStore::load(&fixture()).unwrap();
+    let game = GameState::default();
+    let mut opts = options(Some("nauvis"), None);
+    let preferred = ["slow", "slow-drill", "pump"];
+    for name in preferred {
+        for quality in ["legendary", "normal", "normal", "unknown"] {
+            opts.machine_preferences
+                .push(IdWithQuality::new(name, quality));
+        }
+    }
+    let run = |opts: &EnumerateOptions, qualities: &[&str]| {
+        let set = auto_plan::enumerate_with_coverage(
+            &store,
+            &Context::new(&store, &game),
+            opts,
+            None,
+            false,
+        );
+        let machines: Vec<_> = set
+            .mechanics
+            .iter()
+            .filter_map(|row| match row {
+                Mechanic::Recipe(r) if r.recipe.quality == "normal" => Some(&r.machine),
+                Mechanic::Mining(r) => Some(&r.machine),
+                Mechanic::TileExtract(r) => Some(&r.machine),
+                _ => None,
+            })
+            .collect();
+        for id in preferred {
+            let chosen: Vec<_> = machines
+                .iter()
+                .filter(|m| m.id == id)
+                .map(|m| m.quality.as_str())
+                .collect();
+            assert_eq!(chosen, qualities, "{id}");
+        }
+        let extra = usize::from(opts.alternative_count > 1);
+        assert_eq!(
+            machines.len(),
+            preferred.len() * qualities.len() + extra * 2
+        );
+        assert!(
+            machines
+                .iter()
+                .filter(|m| m.id.starts_with("fast"))
+                .all(|m| m.quality == "normal")
+        );
+        let notices = set.machine_search.notices();
+        if extra == 0 {
+            assert!(notices.join(" ").contains("1/2"), "{notices:?}");
+        } else {
+            assert!(notices.is_empty(), "{notices:?}");
+        }
+    };
+    run(&opts, &["normal"]);
+    opts.quality_limit = 1;
+    run(&opts, &["legendary", "normal"]);
+    opts.alternative_count = 2;
+    run(&opts, &["legendary", "normal"]);
+    opts.accessibility = Some(metatorio_core::compute_accessibility(
+        &store,
+        &AccessibilityOptions {
+            forced_accessible: ["slow", "slow-drill", "fast", "fast-drill", "pump"]
+                .into_iter()
+                .map(|name| Accessible::Entity(name.into()))
+                .collect(),
+            forced_inaccessible: [Accessible::Quality("legendary".into())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+    ));
+    run(&opts, &["normal"]);
+}
+
+#[test]
+fn explicitly_selected_second_grade_is_available_to_a_hard_machine_budget() {
+    let store = PrototypeStore::load(&json!({
+        "quality":{"normal":{"level":0,"next":"rare"}, "rare":{"level":2}},
+        "item":{"sample":{}},
+        "recipe":{"make":{"enabled":true, "energy_required":1, "ingredients":[],
+            "results":[{"type":"item","name":"sample","amount":1}]}},
+        "assembling-machine":{"mill":{"crafting_speed":1, "crafting_categories":["crafting"],
+            "energy_usage":"0W", "energy_source":{"type":"void"}}}
+    }))
+    .unwrap();
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1, "context_id":"test", "settings":{"all_accessible":true},
+        "planning":{"alternative_count":1},
+        "factories":[{"id":2, "strict_source":true,
+            "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}],
+            "budgets":[{"metric":{"machine":{"id":"mill","quality":"normal"}},"max":0.0}],
+            "mechanics":[{"id":4,"mechanic":{"type":"recipe"}}]}]
+    }]}))
+    .unwrap();
+    let mut runtime = Runtime::from_document(doc);
+    runtime.install_context("test".into(), store);
+    let project = ProjectId(1);
+    let factory = FactoryId(2);
+    let prefer = |quality: &str| AppMessage::Project {
+        project,
+        action: ProjectAction::Planning(PlanningAction::AddMachinePreference {
+            machine: IdWithQuality::new("mill", quality),
+        }),
+    };
+    runtime.dispatch(prefer("normal")).unwrap();
+    assert!(runtime.auto_plan(project, factory).is_err());
+    runtime.dispatch(prefer("rare")).unwrap();
+    runtime
+        .dispatch(AppMessage::Factory {
+            project,
+            factory,
+            action: FactoryAction::Mechanic {
+                mechanic: MechanicId(4),
+                action: MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
+                    recipe: "make".into(),
+                }),
+            },
+        })
+        .unwrap();
+    let check = |r: &Runtime, quality: &str| {
+        let rows = &r.state.project(project).unwrap().factories[0].mechanics;
+        assert!(
+            matches!(rows.as_slice(), [entry] if matches!(&entry.mechanic,
+            Mechanic::Recipe(m) if m.machine == IdWithQuality::new("mill", quality)))
+        );
+    };
+    check(&runtime, "normal");
+    assert!(matches!(
+        runtime.solve_factory(project, factory).unwrap().status,
+        SolveStatus::NotSolved { .. }
+    ));
+    let solved = runtime.auto_plan(project, factory).unwrap();
+    assert!(matches!(solved.status, SolveStatus::Solved { .. }));
+    assert!(solved.report.planning_notices.is_empty());
+    check(&runtime, "rare");
+    runtime
+        .dispatch(AppMessage::History(HistoryAction::Undo))
+        .unwrap();
+    check(&runtime, "normal");
+}

@@ -164,7 +164,7 @@
       </div>
 
       <div class="prefs-section">
-        <div class="prefs-title">机器偏好（自动选机时优先）</div>
+        <div class="prefs-title">机器偏好（同机型不同品质各自参选，只占一个名额）</div>
         <div class="prefs-list">
           {#each planning.machine_preferences as pref, i (i)}
             <div class="prefs-item">

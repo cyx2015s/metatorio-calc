@@ -213,7 +213,7 @@ pub(crate) fn visit_families(
         };
         let (machines, mut omitted) = pick_machines(
             crafters.iter().copied(),
-            &options.machine_preferences,
+            &environment.machine_preferences,
             options.alternative_count,
             &major_quality,
             |r| r.candidate_for_recipe(&record.name, recipe).is_some(),
@@ -272,7 +272,7 @@ pub(crate) fn visit_families(
         };
         let (machines, mut omitted) = pick_machines(
             store.group(PrototypeGroup::Entity),
-            &options.machine_preferences,
+            &environment.machine_preferences,
             options.alternative_count,
             &major_quality,
             |r| {

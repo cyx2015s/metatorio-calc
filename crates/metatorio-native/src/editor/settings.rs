@@ -450,7 +450,7 @@ impl Panel {
                     (
                         Key::MachinePreferences,
                         format!(
-                            "{} 项偏好 · {} 台候选",
+                            "{} 项偏好 · 补至 {} 种机型",
                             planning.machine_preferences.len(),
                             planning.alternative_count
                         ),

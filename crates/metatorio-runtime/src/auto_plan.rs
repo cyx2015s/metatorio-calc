@@ -359,7 +359,7 @@ pub(crate) fn enumerate_tiles(
         }
         let (machines, omitted) = pick_machines(
             store.group(PrototypeGroup::Entity),
-            &options.machine_preferences,
+            &environment.machine_preferences,
             options.alternative_count,
             &major_quality,
             |machine| {
@@ -395,6 +395,7 @@ pub(crate) fn enumerate_tiles(
 /// 同一次枚举共享地形闭包，避免为每个机器/配方重复计算铺地可达性。
 pub(crate) struct SurfaceEnvironment {
     fuels: fluids::FuelCatalog,
+    machine_preferences: Vec<IdWithQuality>,
     pub(crate) fixed_search: MachineSearch,
     pub(crate) properties: Option<std::collections::BTreeMap<String, f64>>,
     tiles: Option<Vec<TileComponent>>,
@@ -404,12 +405,33 @@ pub(crate) struct SurfaceEnvironment {
 
 impl SurfaceEnvironment {
     pub(crate) fn new(store: &PrototypeStore, options: &EnumerateOptions) -> Self {
-        Self::at(
+        let mut env = Self::at(
             store,
             options.planet.as_deref(),
             options.surface.as_deref(),
             options.ignore_surface_conditions,
-        )
+        );
+        // Check grades once per location. A legacy dump without a quality
+        // table has only the implicit normal grade.
+        let order = store.quality_order();
+        let mut seen = std::collections::HashSet::new();
+        for machine in &options.machine_preferences {
+            let allowed = if order.is_empty() {
+                machine.quality == NORMAL_QUALITY
+            } else {
+                order
+                    .iter()
+                    .position(|q| q == &machine.quality)
+                    .is_some_and(|i| i <= options.quality_limit)
+                    && options.accessibility.as_ref().is_none_or(|a| {
+                        a.is_accessible(&Accessible::Quality(machine.quality.clone()))
+                    })
+            };
+            if allowed && seen.insert(machine) {
+                env.machine_preferences.push(machine.clone());
+            }
+        }
+        env
     }
 
     fn at(
@@ -436,6 +458,7 @@ impl SurfaceEnvironment {
             });
         Self {
             fuels: Default::default(),
+            machine_preferences: Vec::new(),
             fixed_search: Default::default(),
             properties: if ignore {
                 None
@@ -593,26 +616,30 @@ where
         .collect();
     let mut out: Vec<IdWithQuality> = Vec::new();
     let available = candidates.len();
-    // 候选来自按名称唯一的实体表，选中的项已从自动补选列表中移除。
+    // 同机型的不同偏好品质均保留，只占一个名额。实体表按名称唯一。
     for pref in prefs {
         if let Some(index) = candidates
             .iter()
             .position(|(record, _)| record.name == pref.id)
         {
             candidates.remove(index);
-            out.push(pref.clone());
+        } else if !out.iter().any(|m| m.id == pref.id) {
+            continue;
         }
+        out.push(pref.clone());
     }
     candidates.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.0.name.cmp(&b.0.name))
     });
-    for (record, _) in candidates {
-        if out.len() >= alternative_count.max(1) {
+    let preferred = available - candidates.len();
+    for (i, (record, _)) in candidates.into_iter().enumerate() {
+        let selected = preferred + i;
+        if selected >= alternative_count.max(1) {
             let omitted = OmittedMachine {
                 first: &record.identity().name,
-                selected: out.len(),
+                selected,
                 available,
             };
             return (out, Some(omitted));

@@ -898,7 +898,7 @@ pub enum PlanningAction {
     SetAlternativeCount {
         #[schemars(
             range(min = 1),
-            description = "自动规划按每项操作补选至指定的机型数。兼容的机器偏好全部保留，已计入该数量。"
+            description = "自动规划按每项操作补选至指定的机型数。符合条件的机器偏好全部保留并计入该数量。同机型不同品质各自参选，只占一个名额。"
         )]
         count: usize,
     },
