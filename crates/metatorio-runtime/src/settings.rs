@@ -183,17 +183,6 @@ impl<T> Definition<T> {
         };
         read(&project.settings, &project.planning)
     }
-    pub(crate) fn slot<'a>(
-        &self,
-        settings: &'a mut ProjectSettings,
-        planning: &'a mut PlanningPreferences,
-    ) -> &'a mut T {
-        let Origin::Builtin { write, .. } = self.origin else {
-            unreachable!("only built-in edits use a legacy projection")
-        };
-        write(settings, planning)
-    }
-
     pub const fn validate(mut self, check: fn(&T) -> bool) -> Self {
         self.check = check;
         self

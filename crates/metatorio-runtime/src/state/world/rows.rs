@@ -1,6 +1,7 @@
 //! The two kinds of factory share the same document operations. Native
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
+use crate::document::FrozenRows;
 use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
 use metatorio_core::{DualVar, LocatedDualVar, OrbitalCargoMechanic};
 
@@ -84,7 +85,9 @@ impl Node for UniverseMechanicEntry {
     }
 }
 
-pub(super) trait Leaf: Clone + PartialEq + Send + Sync + 'static {
+pub(in crate::state) trait Leaf:
+    Clone + PartialEq + Send + Sync + 'static
+{
     type Key: Key;
     fn key(&self) -> Self::Key;
 }
@@ -135,7 +138,11 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
     }
     fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, rev: u64) {
         w.insert(id, Constant(self.constant));
-        reconcile(w, id, old.map_or(&[][..], |v| &v.terms), &self.terms, rev);
+        if let Some(previous) = old {
+            replace_rows(w, id, &previous.terms, &self.terms, rev);
+        } else {
+            install(w, id, &self.terms, rev);
+        }
     }
     fn read(w: &World, id: Entity) -> Self {
         Self {
@@ -154,10 +161,10 @@ impl<F: Clone + PartialEq + Send + Sync + 'static> Node for TargetExpression<F> 
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) struct Constraints {
-    pub(super) strict_source: bool,
-    pub(super) strict_sink: bool,
-    pub(super) budgets: Vec<crate::analysis::Budget>,
+pub(in crate::state) struct Constraints {
+    pub(in crate::state) strict_source: bool,
+    pub(in crate::state) strict_sink: bool,
+    pub(in crate::state) budgets: Vec<crate::analysis::Budget>,
 }
 
 /// Both scopes have the same four tables, with distinct flow and row
@@ -169,35 +176,20 @@ struct Contents<'a, M, P, F> {
     target_expressions: &'a [TargetExpression<F>],
 }
 impl<
-    M: Node<Id = MechanicId>,
+    M: Node<Id = MechanicId> + Clone + Send + Sync + 'static,
     P: Node<Id = ExternalInputId>,
     F: metatorio_solver::ItemIdent + Send + Sync + 'static,
 > Contents<'_, M, P, F>
 {
-    fn put(&self, w: &mut World, id: Entity, old: Option<Self>, rev: u64) -> bool {
-        let old = old.unwrap_or(Self {
-            mechanics: &[],
-            external_inputs: &[],
-            targets: &[],
-            target_expressions: &[],
-        });
-        let rows_changed = !std::ptr::eq(old.mechanics, self.mechanics)
-            && reconcile(w, id, old.mechanics, self.mechanics, rev);
-        let prices_changed = reconcile(w, id, old.external_inputs, self.external_inputs, rev);
-        let targets_changed = reconcile(w, id, old.targets, self.targets, rev);
-        let expressions_changed =
-            reconcile(w, id, old.target_expressions, self.target_expressions, rev);
-        quality::rebuild(
-            w,
-            id,
-            rows_changed,
-            prices_changed || targets_changed || expressions_changed,
-        );
-        rows_changed
-            || prices_changed
-            || !same_targets(old.targets, self.targets)
-            || !same_expressions(old.target_expressions, self.target_expressions)
+    fn install(&self, w: &mut World, id: Entity, rev: u64) {
+        install(w, id, self.mechanics, rev);
+        install(w, id, self.external_inputs, rev);
+        install(w, id, self.targets, rev);
+        install(w, id, self.target_expressions, rev);
+        w.insert(id, FrozenRows::<M>::default());
+        quality::rebuild(w, id, true, true);
     }
+
     fn collect(w: &World, id: Entity, out: &mut Vec<Entity>) {
         collect::<M>(w, id, out);
         collect::<P>(w, id, out);
@@ -240,10 +232,8 @@ fn put_header(
     rev: u64,
 ) {
     w.insert(id, Title(name.to_owned()));
-    let prev = w.insert(id, constraints);
-    if prev.as_ref() != w.get::<Constraints>(id) {
-        invalidate(w, id, rev);
-    }
+    w.insert(id, constraints);
+    invalidate(w, id, rev);
     builtin_settings()
         .write_scope(w, id, parent, overrides)
         .expect("validated scoped settings");
@@ -258,7 +248,7 @@ impl Node for FactoryDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, old: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, parent: Entity, _: Option<&Self>, rev: u64) {
         let constraints = Constraints {
             strict_source: self.strict_source,
             strict_sink: self.strict_sink,
@@ -266,13 +256,8 @@ impl Node for FactoryDocument {
         };
         put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
         inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
-        if old.is_none_or(|o| o.settings != self.settings) {
-            w.insert(id, self.settings.clone());
-            invalidate(w, id, rev);
-        }
-        if self.table_data().put(w, id, old.map(Self::table_data), rev) && rev != 0 {
-            invalidation(w, id).solve = rev;
-        }
+        w.insert(id, self.settings.clone());
+        self.table_data().install(w, id, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         let c = part::<Constraints>(w, id);
@@ -280,7 +265,7 @@ impl Node for FactoryDocument {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
             settings: part::<crate::document::FactorySettings>(w, id).clone(),
-            mechanics: materialize::<MechanicEntry>(w, id).into(),
+            mechanics: part::<FrozenRows<MechanicEntry>>(w, id).get(|| materialize(w, id)),
             external_inputs: materialize(w, id),
             targets: materialize(w, id),
             target_expressions: materialize(w, id),
@@ -303,7 +288,7 @@ impl Node for UniverseDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, parent: Entity, old: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, parent: Entity, _: Option<&Self>, rev: u64) {
         let constraints = Constraints {
             strict_source: self.strict_source,
             strict_sink: self.strict_sink,
@@ -311,16 +296,14 @@ impl Node for UniverseDocument {
         };
         put_header(w, id, parent, &self.name, constraints, &self.overrides, rev);
         inspectors(w, parent).write(w, id, Some(parent), &self.inspection_settings);
-        if self.table_data().put(w, id, old.map(Self::table_data), rev) && rev != 0 {
-            invalidation(w, id).solve = rev;
-        }
+        self.table_data().install(w, id, rev);
     }
     fn read(w: &World, id: Entity) -> Self {
         let c = part::<Constraints>(w, id);
         Self {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
-            mechanics: materialize::<UniverseMechanicEntry>(w, id).into(),
+            mechanics: part::<FrozenRows<UniverseMechanicEntry>>(w, id).get(|| materialize(w, id)),
             external_inputs: materialize(w, id),
             targets: materialize(w, id),
             target_expressions: materialize(w, id),
@@ -347,77 +330,19 @@ impl Node for ProjectDocument {
     fn key(&self) -> Self::Id {
         self.id
     }
-    fn put(&self, w: &mut World, id: Entity, _: Entity, old: Option<&Self>, rev: u64) {
+    fn put(&self, w: &mut World, id: Entity, _: Entity, _: Option<&Self>, rev: u64) {
         w.insert(id, Title(self.name.clone()));
-        if old.is_none_or(|o| o.context_id != self.context_id) {
-            w.insert(id, CatalogId(self.context_id.clone()));
-            invalidate(w, id, rev);
-        }
+        w.insert(id, CatalogId(self.context_id.clone()));
+        invalidate(w, id, rev);
         let fields = builtin_settings();
         fields
             .install_project(w, id, &self.settings, &self.planning)
             .expect("project role");
         inspectors(w, id).write(w, id, None, &self.inspection_settings);
-        reconcile(
-            w,
-            id,
-            old.map_or(&[][..], |o| &o.factories),
-            &self.factories,
-            rev,
-        );
-        reconcile(
-            w,
-            id,
-            old.map_or(&[][..], |o| &o.universes),
-            &self.universes,
-            rev,
-        );
-        let Some(before) = old else { return };
-        let defaults = fields.changes(before, None, self, None);
-        for change in &defaults {
-            set_default_revision(w, id, change.key, rev);
-        }
-        // An owner switch invalidates a draft even if the numerical value
-        // did not move. An overridden project setting is invisible here.
-        let mut observe =
-            |scope: AnalysisScope, prev: &crate::LocalSettings, current: &crate::LocalSettings| {
-                if defaults.is_empty() && prev == current {
-                    return;
-                }
-                let e = scope_id(w, id, scope).expect("installed scope");
-                for change in fields.changes(before, Some(prev), self, Some(current)) {
-                    w.insert(e, Changed(rev));
-                    let deps = invalidation(w, e);
-                    deps.inputs = rev;
-                    if change.value_changed && change.impact.solve() {
-                        deps.solve = rev;
-                    }
-                    if change.value_changed && change.impact.planning() {
-                        deps.planning = rev;
-                    }
-                }
-            };
-        let factories = before
-            .factories
-            .iter()
-            .map(|v| (v.id, &v.overrides))
-            .collect::<HashMap<_, _>>();
-        let universes = before
-            .universes
-            .iter()
-            .map(|v| (v.id, &v.overrides))
-            .collect::<HashMap<_, _>>();
-        for f in &self.factories {
-            if let Some(old) = factories.get(&f.id) {
-                observe(AnalysisScope::Factory(f.id), old, &f.overrides);
-            }
-        }
-        for u in &self.universes {
-            if let Some(old) = universes.get(&u.id) {
-                observe(AnalysisScope::Universe(u.id), old, &u.overrides);
-            }
-        }
+        install(w, id, &self.factories, rev);
+        install(w, id, &self.universes, rev);
     }
+
     fn read(w: &World, id: Entity) -> Self {
         let settings = builtin_settings().project(w, id).expect("project settings");
         Self {

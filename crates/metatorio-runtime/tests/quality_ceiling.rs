@@ -516,6 +516,16 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 .dispatch(AppMessage::History(HistoryAction::Redo))
                 .unwrap();
             assert_peers(&r, &redo, None, !local);
+            for receipt in [&undo, &redo] {
+                let first = receipt.commands.iter().find_map(|command| match command {
+                    RuntimeCommand::Recompute { factory, .. } if !universe => Some(factory.0),
+                    RuntimeCommand::RecomputeUniverse { universe: id, .. } if universe => {
+                        Some(id.0)
+                    }
+                    _ => None,
+                });
+                assert_eq!(first, Some(5));
+            }
         }
     }
 }

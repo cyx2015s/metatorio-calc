@@ -335,8 +335,8 @@ impl Runtime {
             // Resolve its pinned catalog against the same live installation.
             let active = self.active_context.as_deref();
             let contexts = &self.contexts;
-            return self.state.step_history(action, |doc| {
-                let id = doc.context_id.as_deref().or(active)?;
+            return self.state.step_history(action, |pinned| {
+                let id = pinned.or(active)?;
                 contexts.get(id).map(|installed| installed.store.as_ref())
             });
         }

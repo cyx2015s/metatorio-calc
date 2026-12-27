@@ -130,10 +130,10 @@ impl RuntimeState {
         if document.projects.len() != 1 {
             return Err(RuntimeError::InvalidOperation("旧版工程必须包含一个项目"));
         }
-        let index = self.document().projects.len();
+        let index = self.world.project_ids().count();
         self.import_projects(document)?;
         if !notices.is_empty() {
-            let id = self.document().projects[index].id;
+            let id = self.world.project_ids().nth(index).expect("legacy import");
             self.import_notices.entry(id).or_default().extend(notices);
         }
         Ok(())
@@ -152,7 +152,7 @@ impl RuntimeState {
         }
         let mut edit = self.transaction();
         let mut available = edit.claimable_ids(imported.projects.iter().flat_map(project_ids));
-        let mut live: HashSet<_> = edit.document.projects.iter().map(|p| p.id).collect();
+        let mut live: HashSet<_> = edit.world.project_ids().collect();
         // File bindings and legacy unguarded commands can outlive even
         // a discarded history branch. Never reissue its project address.
         for mut project in projects {
@@ -179,9 +179,9 @@ impl RuntimeState {
             project.migrate_major_quality();
             let notices = crate::supply::normalize(&mut project);
             if !notices.is_empty() {
-                edit.state.import_notices.insert(project.id, notices);
+                edit.notices.push((project.id, notices));
             }
-            edit.document.projects.push(project);
+            edit.add_project(project);
         }
         edit.record("导入项目");
         Ok(())
@@ -218,7 +218,7 @@ impl RuntimeState {
             ids.external_inputs
                 .extend(f.external_inputs.iter().map(|i| i.id));
         }
-        edit.document.projects.push(project);
+        edit.add_project(project);
         edit.commit(outcome, "新建规划项目")
     }
 }
@@ -238,7 +238,7 @@ impl Edit<'_> {
                 std::sync::Arc::make_mut(&mut self.ids.sparse),
                 available.iter().copied(),
             );
-            for id in self.document.projects.iter().flat_map(project_ids) {
+            for id in self.world.stable_ids() {
                 available.remove(&id);
                 if available.is_empty() {
                     break;

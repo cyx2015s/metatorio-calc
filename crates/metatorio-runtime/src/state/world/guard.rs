@@ -290,38 +290,33 @@ impl DocumentWorld {
     // to notify editors, planners and consumers of a numerical change.
     pub(in crate::state) fn publish_implicit_quality(
         &mut self,
-        before: &ProjectDocument,
-        after: &ProjectDocument,
+        before: &Self,
+        p: ProjectId,
         store: &metatorio_data::store::PrototypeStore,
         revision: u64,
     ) -> bool {
-        let old = before.implicit_quality(store);
-        let new = after.implicit_quality(store);
+        let old = before.implicit_quality(p, store);
+        let new = self.implicit_quality(p, store);
         if old == new {
             return false;
         }
         self.frames.take();
-        let project = self.project(after.id).expect("published project");
+        let project = self.project(p).expect("published project");
         if old.shared != new.shared {
             set_default_revision(&mut self.w, project, fields::QualityLimit::KEY, revision);
         }
-        let mut changed = false;
-        let mut observe = |scope| {
-            let id = scope_id(&self.w, project, scope).expect("published scope");
-            invalidate(&mut self.w, id, revision);
-            changed = true;
-        };
-        for f in &after.factories {
-            if old.factories.get(&f.id) != new.factories.get(&f.id) {
-                observe(AnalysisScope::Factory(f.id));
-            }
+        let affected = self
+            .scope_ids(p)
+            .filter(|scope| match scope {
+                AnalysisScope::Factory(f) => old.factories.get(f) != new.factories.get(f),
+                AnalysisScope::Universe(u) => old.universes.get(u) != new.universes.get(u),
+            })
+            .collect::<Vec<_>>();
+        for &scope in &affected {
+            let id = scope_id(&self.w, project, scope).expect("live scope");
+            invalidate_inputs(&mut self.w, id, revision);
         }
-        for u in &after.universes {
-            if old.universes.get(&u.id) != new.universes.get(&u.id) {
-                observe(AnalysisScope::Universe(u.id));
-            }
-        }
-        changed
+        !affected.is_empty()
     }
 }
 

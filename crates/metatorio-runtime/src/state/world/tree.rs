@@ -4,7 +4,7 @@
 use super::*;
 use std::hash::Hash;
 
-pub(super) trait Key: Copy + Eq + Hash + Send + Sync + 'static {}
+pub(in crate::state) trait Key: Copy + Eq + Hash + Send + Sync + 'static {}
 impl<K: Copy + Eq + Hash + Send + Sync + 'static> Key for K {}
 
 #[derive(Clone)]
@@ -31,12 +31,37 @@ pub(super) fn lookup<K: Key>(world: &World, parent: Entity, key: K) -> Option<(u
     Some((i, links.order[i]))
 }
 
-// Adjacent history entries identify exact positions, even when a manually
-// built document contains more than one occurrence of the same file key.
-pub(super) fn at<K: Key>(w: &World, parent: Entity, index: usize, key: K) -> Entity {
-    let id = part::<Links<K>>(w, parent).order[index];
-    assert!(*part::<K>(w, id) == key, "stale document position");
-    id
+/// A public edit by stable ID always addresses the first occurrence. If a
+/// malformed legacy table contains duplicates, invalidate both sides of a
+/// retargeting, including the row which will become first again on undo.
+pub(super) fn mark_retargeted<K: Key>(old: &World, w: &mut World, owner: Entity, rev: u64) -> bool {
+    let Some(previous) = old.get::<Links<K>>(owner) else {
+        return false;
+    };
+    if previous.order.len() == previous.by_id.len() {
+        return false;
+    }
+    let Some(next) = w.get::<Links<K>>(owner) else {
+        return false;
+    };
+    if Arc::ptr_eq(&previous.order, &next.order) {
+        return false;
+    }
+    let mut changed = Vec::new();
+    for (key, &i) in previous.by_id.iter() {
+        if let Some(&j) = next.by_id.get(key)
+            && previous.order[i] != next.order[j]
+        {
+            changed.push(next.order[j]);
+            if w.contains(previous.order[i]) {
+                changed.push(previous.order[i]);
+            }
+        }
+    }
+    for &id in &changed {
+        w.insert(id, Changed(rev));
+    }
+    !changed.is_empty()
 }
 
 pub(super) fn order<K: Key>(world: &World, parent: Entity) -> &[Entity] {
@@ -60,7 +85,7 @@ pub(super) fn part<T: Send + Sync + 'static>(world: &World, id: Entity) -> &T {
 
 /// Each document node owns its immediate child tables. Leaves can store a
 /// single typed value. Composite nodes read/write their individual columns.
-pub(super) trait Node: Sized + PartialEq {
+pub(in crate::state) trait Node: Sized + PartialEq {
     type Id: Key;
     fn key(&self) -> Self::Id;
     fn put(&self, w: &mut World, id: Entity, parent: Entity, previous: Option<&Self>, rev: u64);
@@ -84,70 +109,141 @@ pub(super) fn collect<T: Node>(w: &World, owner: Entity, out: &mut Vec<Entity>) 
     }
 }
 
-/// Reconcile an ordered table by stable ID and return whether its contents
-/// changed, independent of order. A minimal hand-crafted fixture may repeat
-/// IDs. Preserve all values and address the first one, as in file lookup.
-pub(super) fn reconcile<T: Node>(
+/// Build a fresh subtree only at the file boundary, when duplicating a
+/// subtree, or when appending a new value to an ordered table.
+fn spawn<T: Node>(w: &mut World, parent: Entity, value: &T, rev: u64) -> Entity {
+    let id = w.spawn();
+    w.insert(id, value.key());
+    w.insert_linked(id, ChildOf(parent));
+    value.put(w, id, parent, None, rev);
+    if rev != 0 {
+        w.insert(id, Changed(rev));
+    }
+    id
+}
+
+pub(super) fn install<T: Node>(w: &mut World, parent: Entity, values: &[T], rev: u64) {
+    debug_assert!(w.get::<Links<T::Id>>(parent).is_none());
+    if values.is_empty() {
+        return;
+    }
+    let order = values.iter().map(|v| spawn(w, parent, v, rev)).collect();
+    set_order::<T::Id>(w, parent, order);
+}
+
+pub(super) fn set_order<K: Key>(w: &mut World, parent: Entity, order: Vec<Entity>) {
+    if order.is_empty() {
+        w.remove::<Links<K>>(parent);
+        return;
+    }
+    let mut by_id = HashMap::with_capacity(order.len());
+    let key = w.reader::<K>();
+    for (i, &e) in order.iter().enumerate() {
+        by_id.entry(*key(e).expect("child key")).or_insert(i);
+    }
+    w.insert_linked(
+        parent,
+        Links {
+            order: Arc::new(order),
+            by_id: Arc::new(by_id),
+        },
+    );
+}
+
+pub(super) fn append<T: Node>(
+    w: &mut World,
+    parent: Entity,
+    value: &T,
+    rev: u64,
+    at: Option<usize>,
+) -> Entity {
+    let e = spawn(w, parent, value, rev);
+    let mut next = order::<T::Id>(w, parent).to_vec();
+    next.insert(at.unwrap_or(next.len()), e);
+    set_order::<T::Id>(w, parent, next);
+    e
+}
+
+pub(super) fn move_child<K: Key>(w: &mut World, parent: Entity, at: usize, pos: usize) -> bool {
+    let mut next = order::<K>(w, parent).to_vec();
+    if !move_item(&mut next, at, pos) {
+        return false;
+    }
+    set_order::<K>(w, parent, next);
+    true
+}
+
+pub(super) fn destroy<T: Node>(w: &mut World, id: Entity) {
+    let mut ids = Vec::new();
+    T::children(w, id, &mut ids);
+    for e in ids {
+        assert!(w.despawn(e));
+    }
+    assert!(w.despawn(id));
+}
+
+pub(super) fn erase<T: Node>(w: &mut World, parent: Entity, index: usize) {
+    let mut next = order::<T::Id>(w, parent).to_vec();
+    destroy::<T>(w, next.remove(index));
+    set_order::<T::Id>(w, parent, next);
+}
+
+/// Bulk row edits preserve the entities of surviving file IDs, including
+/// user components that no file DTO can represent. There is no parent
+/// document to compare or replace. Handle duplicate legacy IDs in order.
+pub(super) fn replace_rows<T: Node>(
     w: &mut World,
     parent: Entity,
     old: &[T],
     next: &[T],
     rev: u64,
-) -> bool {
+) {
     if old == next {
-        return false;
+        return;
     }
-    let previous = w.remove::<Links<T::Id>>(parent);
-    let mut old_ids: Vec<_> = previous
-        .as_ref()
-        .into_iter()
-        .flat_map(|t| t.order.iter().copied().map(Some))
-        .collect();
+    let previous = order::<T::Id>(w, parent).to_vec();
+    debug_assert_eq!(previous.len(), old.len());
+    if old.len() == next.len() && old.iter().zip(next).all(|(a, b)| a.key() == b.key()) {
+        for ((before, value), id) in old.iter().zip(next).zip(previous) {
+            update(w, parent, id, before, value, rev);
+        }
+        return;
+    }
+    let mut slots = HashMap::with_capacity(old.len());
+    let mut chain = vec![None; old.len()];
+    for (i, item) in old.iter().enumerate().rev() {
+        chain[i] = slots.insert(item.key(), i);
+    }
     let mut order = Vec::with_capacity(next.len());
-    let mut by_id = HashMap::with_capacity(next.len());
-    let mut dirty = false;
+    let mut remove = vec![true; old.len()];
     for value in next {
         let key = value.key();
-        let prior = previous
-            .as_ref()
-            .and_then(|t| t.by_id.get(&key))
-            .and_then(|&i| old_ids[i].take().map(|e| (e, &old[i])));
-        let (id, old_value) = match prior {
-            Some((e, last)) => (e, Some(last)),
-            None => {
-                let id = w.spawn();
-                w.insert(id, key);
-                w.insert_linked(id, ChildOf(parent));
-                (id, None)
+        let id = match slots.remove(&key) {
+            Some(i) => {
+                remove[i] = false;
+                if let Some(other) = chain[i] {
+                    slots.insert(key, other);
+                }
+                update(w, parent, previous[i], &old[i], value, rev);
+                previous[i]
             }
+            None => spawn(w, parent, value, rev),
         };
-        if old_value != Some(value) {
-            value.put(w, id, parent, old_value, rev);
-            dirty = true;
-            if rev != 0 && old_value.is_none_or(|old| value.changed(old)) {
-                w.insert(id, Changed(rev));
-            }
-        }
-        by_id.entry(key).or_insert(order.len());
         order.push(id);
     }
-    let mut removed = Vec::new();
-    for id in old_ids.into_iter().flatten() {
-        T::children(w, id, &mut removed);
-        removed.push(id);
+    for (id, remove) in previous.into_iter().zip(remove) {
+        if remove {
+            destroy::<T>(w, id);
+        }
     }
-    dirty |= !removed.is_empty();
-    for id in removed {
-        assert!(w.despawn(id));
+    set_order::<T::Id>(w, parent, order);
+}
+
+fn update<T: Node>(w: &mut World, parent: Entity, id: Entity, previous: &T, value: &T, rev: u64) {
+    if previous != value {
+        value.put(w, id, parent, Some(previous), rev);
+        if value.changed(previous) {
+            w.insert(id, Changed(rev));
+        }
     }
-    if !order.is_empty() {
-        w.insert_linked(
-            parent,
-            Links {
-                order: Arc::new(order),
-                by_id: Arc::new(by_id),
-            },
-        );
-    }
-    dirty
 }

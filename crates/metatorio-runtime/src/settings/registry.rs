@@ -218,6 +218,57 @@ impl SettingRegistry {
         Ok(out)
     }
 
+    pub(crate) fn has_overrides(&self, w: &World) -> bool {
+        w.iter::<Owner>().any(|(id, role)| {
+            matches!(role, Owner::Scope(_)) && self.keys.iter().any(|k| k.0.owns(w, id))
+        })
+    }
+
+    pub(crate) fn write_value(
+        &self,
+        w: &mut World,
+        owner: Entity,
+        value: &SettingValue,
+    ) -> Result<bool, RuntimeError> {
+        self.require(value.field)?;
+        check_owner(w, owner)?;
+        let field = value.field.0;
+        field.validate(value)?;
+        if field.owns(w, owner) && field.equal(&field.snapshot(w, owner)?, value) {
+            return Ok(false);
+        }
+        // Explicit writes always own the value, even when equal to a parent.
+        field.write_scope(w, owner, owner, Some(value));
+        Ok(true)
+    }
+
+    /// Compare linked components directly. Equal values can still change
+    /// ownership and invalidate an open editor without changing a solve.
+    pub(crate) fn component_changes(
+        &self,
+        a: &World,
+        b: &World,
+        id: Entity,
+    ) -> Result<(bool, Vec<SettingChange>), RuntimeError> {
+        let mut stored = false;
+        let mut changes = Vec::new();
+        for &Binding(field, key) in &self.keys {
+            let owns = field.owns(b, id);
+            let ownership_changed = field.owns(a, id) != owns;
+            let value_changed = field.different(a, b, id)?;
+            if ownership_changed || value_changed {
+                stored |= ownership_changed || owns;
+                changes.push(SettingChange {
+                    key,
+                    ownership_changed,
+                    value_changed,
+                    impact: key.impact(),
+                });
+            }
+        }
+        Ok((stored, changes))
+    }
+
     /// Compare published values, not messages or world-local entity handles.
     /// Both sparse layers are sorted, so each one is read at most once.
     pub fn changes(
@@ -322,6 +373,7 @@ pub(super) trait Column: Sync + Send {
         persisted: bool,
     ) -> Result<(), RuntimeError>;
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool;
+    fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError>;
     fn changed(
         &self,
         before: &ProjectDocument,
@@ -405,6 +457,9 @@ impl<F: SettingField> Column for Typed<F> {
             return Ok(());
         }
         check
+    }
+    fn different(&self, a: &World, b: &World, id: Entity) -> Result<bool, RuntimeError> {
+        Ok(Setting::<F>::resolve(a, id)? != Setting::<F>::resolve(b, id)?)
     }
     fn equal(&self, a: &SettingValue, b: &SettingValue) -> bool {
         a.typed::<F>() == b.typed::<F>()

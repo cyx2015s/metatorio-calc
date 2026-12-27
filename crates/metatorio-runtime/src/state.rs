@@ -20,6 +20,7 @@ mod world;
 pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
 mod cleanup;
+mod flows;
 mod history;
 mod ids;
 pub mod mechanism;
@@ -58,6 +59,7 @@ use crate::message::{
 #[derive(Debug, PartialEq)]
 pub struct RuntimeState {
     world: DocumentWorld,
+    views: world::Views,
     pub revision: u64,
     pub dirty_projects: BTreeSet<ProjectId>,
     // Kept outside history and project files. An import warning follows
@@ -67,7 +69,7 @@ pub struct RuntimeState {
     /// 当前上下文用——项目创建后自含上下文，不再依赖全局 active_context 回退）。
     pub active_context: Option<String>,
     ids: ids::IdSpace,
-    /// 内存中的撤销/重做时间线。只快照 `AppDocument`；不落盘、不跨重启。
+    /// Immutable World checkpoints. File IDs and live revisions never roll back.
     history: History,
 }
 
@@ -75,6 +77,7 @@ impl Clone for RuntimeState {
     fn clone(&self) -> Self {
         Self {
             world: self.world.independent(),
+            views: Default::default(),
             history: self.history.clone(),
             revision: self.revision,
             dirty_projects: self.dirty_projects.clone(),
@@ -142,9 +145,8 @@ impl RuntimeState {
         let world = DocumentWorld::with_inspectors(&document, registry);
         Self {
             import_notices,
-            // The normalized input is already the exact first read model.
-            // Keep it for readers instead of allocating it a second time.
-            history: History::new(document),
+            history: History::new(&world),
+            views: Default::default(),
             world,
             revision: 0,
             dirty_projects: BTreeSet::new(),
@@ -251,7 +253,7 @@ impl RuntimeState {
     pub(crate) fn step_history<'a>(
         &mut self,
         action: HistoryAction,
-        catalog: impl Fn(&ProjectDocument) -> Option<&'a PrototypeStore>,
+        catalog: impl Fn(Option<&str>) -> Option<&'a PrototypeStore>,
     ) -> Result<DispatchResult, RuntimeError> {
         let redo = action == HistoryAction::Redo;
         if !(if redo {
@@ -261,133 +263,65 @@ impl RuntimeState {
         }) {
             return self.finish(Outcome::none());
         }
-        let rev = self.next_revision();
-        let versions = &mut self.world;
-        let (outcome, focus) = if let Some(row) = self.history.adjacent_row(redo) {
-            let before = self.history.current();
-            let focus = row.focus(before);
-            versions.publish_row(row, before, rev);
-            let mut outcome = Outcome::meta(focus.project.expect("a row has a project"));
-            outcome.factory = focus.factory;
-            outcome.universe = focus.universe;
-            let old = row.project(before);
-            let implicit = catalog(old)
-                .filter(|store| row.changes_quality(before, store.quality_order()))
-                .map(|store| (store, self.history.shared(), row.clone()));
-            self.history.step(redo, rev);
-            if let Some((store, prior, row)) = implicit {
-                outcome.recompute_all = versions.publish_implicit_quality(
-                    row.project(&prior),
-                    row.project(self.history.current()),
-                    store,
-                    rev,
-                );
-            }
-            (outcome, focus)
-        } else {
-            let before = self.history.shared();
-            self.history.step(redo, rev);
-            let after = self.history.shared();
-            let focus = if redo {
-                focus_between(&before, &after)
-            } else {
-                focus_between(&after, &before)
-            };
-            versions.publish(&before, &after, rev);
-            self.ids.reserve_document(&after);
-            (self.outcome_for_diff(&before, &after, catalog), focus)
+        let old = self.history.key();
+        let rev = self
+            .revision
+            .checked_add(1)
+            .expect("session revision exhausted");
+        let (mut next, focus, row) = self.history.step(&self.world, redo, rev);
+        let mut outcome = Outcome {
+            changed: true,
+            ..Default::default()
         };
+        let changed: Vec<_> = next
+            .project_ids()
+            .filter(|&p| next.project_changed(p, rev))
+            .collect();
+        for p in changed {
+            if self.world.project_ids().any(|id| id == p)
+                && self.world.context(p) == next.context(p)
+                && let Some(store) = catalog(next.context(p))
+            {
+                next.publish_implicit_quality(&self.world, p, store, rev);
+            }
+            self.dirty_projects.insert(p);
+            outcome.commands.push(RuntimeCommand::Persist {
+                project: p,
+                path: None,
+            });
+            // The shell returns the first solve of each kind. If restoring
+            // a single row changes the shared quality floor, lead with that
+            // row's scope before scheduling its inherited peers.
+            let primary = row.filter(|key| key.0 == p).map(|key| key.1);
+            for target in primary
+                .into_iter()
+                .chain(next.scope_ids(p).filter(|&s| Some(s) != primary))
+            {
+                if next.solve(p, target) == Some(rev) {
+                    outcome.commands.push(match target {
+                        AnalysisScope::Factory(factory) => RuntimeCommand::Recompute {
+                            project: p,
+                            factory,
+                        },
+                        AnalysisScope::Universe(universe) => RuntimeCommand::RecomputeUniverse {
+                            project: p,
+                            universe,
+                        },
+                    });
+                }
+            }
+        }
+        for p in self.world.project_ids() {
+            if next.owner(p, None).is_err() {
+                self.dirty_projects.remove(&p);
+            }
+        }
+        self.views.advance(old, self.history.key());
+        self.world = next;
+        self.revision = rev;
         let mut result = self.finish(outcome)?;
         result.history.focus = Some(focus);
         Ok(result)
-    }
-
-    /// 变化的项目落盘。对精确还原的历史文档，补入只在游戏数据载入后
-    /// 才能确定的依赖变化，再按同一份求解代际派发重算。
-    fn outcome_for_diff<'a>(
-        &mut self,
-        before: &AppDocument,
-        after: &AppDocument,
-        catalog: impl Fn(&ProjectDocument) -> Option<&'a PrototypeStore>,
-    ) -> Outcome {
-        let mut outcome = Outcome {
-            changed: true,
-            ..Outcome::default()
-        };
-        for project in &after.projects {
-            let previous = before.projects.iter().find(|p| p.id == project.id);
-            if previous == Some(project) {
-                continue;
-            }
-            // A new project or changed context was fully invalidated by publish().
-            if let Some(old) = previous
-                && old.context_id == project.context_id
-                && let Some(store) = catalog(project)
-            {
-                self.world
-                    .publish_implicit_quality(old, project, store, self.revision);
-            }
-            self.dirty_projects.insert(project.id);
-            outcome.commands.push(RuntimeCommand::Persist {
-                project: project.id,
-                path: None,
-            });
-            for factory in &project.factories {
-                if self.solve_inputs_changed(project.id, AnalysisScope::Factory(factory.id)) {
-                    outcome.commands.push(RuntimeCommand::Recompute {
-                        project: project.id,
-                        factory: factory.id,
-                    });
-                }
-            }
-            for universe in &project.universes {
-                if self.solve_inputs_changed(project.id, AnalysisScope::Universe(universe.id)) {
-                    outcome.commands.push(RuntimeCommand::RecomputeUniverse {
-                        project: project.id,
-                        universe: universe.id,
-                    });
-                }
-            }
-        }
-        // 撤销「新建项目」时把脏标记一并收回。
-        for project in &before.projects {
-            if !after.projects.iter().any(|p| p.id == project.id) {
-                self.dirty_projects.remove(&project.id);
-            }
-        }
-        outcome
-    }
-
-    pub fn project(&self, id: ProjectId) -> Result<&ProjectDocument, RuntimeError> {
-        self.document()
-            .projects
-            .iter()
-            .find(|project| project.id == id)
-            .ok_or(RuntimeError::ProjectNotFound(id))
-    }
-
-    pub fn factory(
-        &self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<&FactoryDocument, RuntimeError> {
-        self.project(project)?
-            .factories
-            .iter()
-            .find(|candidate| candidate.id == factory)
-            .ok_or(RuntimeError::FactoryNotFound { project, factory })
-    }
-
-    pub fn universe(
-        &self,
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-    ) -> Result<&crate::document::UniverseDocument, RuntimeError> {
-        self.project(project)?
-            .universes
-            .iter()
-            .find(|candidate| candidate.id == universe)
-            .ok_or(RuntimeError::UniverseNotFound { project, universe })
     }
 
     /// 用给定机制整体替换工厂的机制列表（自动规划回写用）。
@@ -524,33 +458,29 @@ impl RuntimeState {
                         .push(RuntimeCommand::RecomputeUniverse { project, universe });
                 }
                 if outcome.recompute_all {
-                    let doc = self.project(project)?;
-                    for f in &doc.factories {
-                        if Some(f.id) != outcome.factory
-                            && self
-                                .calculation_inputs_changed(project, AnalysisScope::Factory(f.id))
-                        {
-                            outcome.commands.push(RuntimeCommand::Recompute {
-                                project,
-                                factory: f.id,
-                            });
+                    for scope in self.world.scope_ids(project) {
+                        if !self.calculation_inputs_changed(project, scope) {
+                            continue;
                         }
-                    }
-                    for u in &doc.universes {
-                        if Some(u.id) != outcome.universe
-                            && self
-                                .calculation_inputs_changed(project, AnalysisScope::Universe(u.id))
-                        {
-                            outcome.commands.push(RuntimeCommand::RecomputeUniverse {
-                                project,
-                                universe: u.id,
-                            });
+                        match scope {
+                            AnalysisScope::Factory(factory) if Some(factory) != outcome.factory => {
+                                outcome
+                                    .commands
+                                    .push(RuntimeCommand::Recompute { project, factory })
+                            }
+                            AnalysisScope::Universe(universe)
+                                if Some(universe) != outcome.universe =>
+                            {
+                                outcome
+                                    .commands
+                                    .push(RuntimeCommand::RecomputeUniverse { project, universe })
+                            }
+                            _ => {}
                         }
                     }
                 }
             }
         }
-
         Ok(DispatchResult {
             existing_external_input: outcome.existing_external_input,
             universe_solve: None,
@@ -574,10 +504,8 @@ impl RuntimeState {
         milestones: Vec<crate::document::Milestone>,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
-        let changed = replace(
-            &mut edit.project_mut(project_id)?.settings.milestones,
-            milestones,
-        );
+        let changed =
+            edit.set_default::<crate::settings::fields::Milestones>(project_id, milestones)?;
         edit.commit(Outcome::solve_all_if(changed, project_id), "默认里程碑")
     }
 
@@ -600,10 +528,8 @@ impl RuntimeState {
         store: Option<&PrototypeStore>,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
-        let changed = replace(
-            &mut edit.project_mut(project_id)?.planning.enumerate_modules,
-            modules,
-        );
+        let changed =
+            edit.set_default::<crate::settings::fields::EnumerateModules>(project_id, modules)?;
         edit.commit_edit(
             Outcome::solve_all_if(changed, project_id),
             "使用最佳插件",
@@ -679,17 +605,10 @@ impl Edit<'_> {
         if outcome.removed_scope
             && let (Some(id), Some(store)) = (outcome.project, store)
         {
-            let before = self.state.history.shared();
-            let state = self.record(label);
-            if let Some(old) = before.projects.iter().find(|p| p.id == id)
-                && let Some(new) = state.history.current().projects.iter().find(|p| p.id == id)
-            {
-                outcome.recompute_all =
-                    state
-                        .world
-                        .publish_implicit_quality(old, new, store, state.revision);
-            }
-            return state.finish(outcome);
+            outcome.recompute_all =
+                self.world
+                    .publish_implicit_quality(&self.state.world, id, store, self.rev);
+            return self.commit(outcome, label);
         }
         // Check dependencies before publishing any values. A quality
         // increase affects every scope, including those not being edited.
@@ -700,27 +619,9 @@ impl Edit<'_> {
             && let Some(project) = outcome.project
         {
             if let Some(store) = store
-                && self.needs_reconciliation(store)
+                && self.apply_quality_floor(project, store)?
             {
-                let previous = self
-                    .state
-                    .history
-                    .current()
-                    .projects
-                    .iter()
-                    .find(|p| p.id == project);
-                let doc = self
-                    .document
-                    .projects
-                    .iter_mut()
-                    .find(|p| p.id == project)
-                    .ok_or(RuntimeError::ProjectNotFound(project))?;
-                if doc.reconcile_quality(previous, store) {
-                    outcome.recompute_all = true;
-                    if previous == Some(doc) {
-                        return self.state.finish(Outcome::none());
-                    }
-                }
+                outcome.recompute_all = true;
             }
             outcome
                 .commands
@@ -730,7 +631,19 @@ impl Edit<'_> {
     }
 
     /// 提交一次编辑（有变化时记录历史快照），然后走统一的收尾流程。
-    fn commit(self, outcome: Outcome, label: &'static str) -> Result<DispatchResult, RuntimeError> {
+    fn commit(
+        mut self,
+        outcome: Outcome,
+        label: &'static str,
+    ) -> Result<DispatchResult, RuntimeError> {
+        if outcome.changed
+            && let Some(p) = self.settings_changed
+        {
+            self.flush_settings(p)?;
+            if !self.world.project_changed(p, self.rev) {
+                return self.state.finish(Outcome::none());
+            }
+        }
         let state = if outcome.changed {
             self.record(label)
         } else {
@@ -745,7 +658,8 @@ impl Edit<'_> {
         factory: FactoryId,
         mechanics: Vec<Mechanic>,
     ) -> Result<Outcome, RuntimeError> {
-        self.factory(project, factory)?;
+        self.world
+            .owner(project, Some(AnalysisScope::Factory(factory)))?;
         let entries: Vec<MechanicEntry> = mechanics
             .into_iter()
             .map(|mechanic| {
@@ -758,7 +672,8 @@ impl Edit<'_> {
             })
             .collect();
         let created: Vec<MechanicId> = entries.iter().map(|entry| entry.id).collect();
-        self.factory_mut(project, factory)?.mechanics = entries.into();
+        let old = self.state.factory(project, factory)?.mechanics.clone();
+        self.install_plan_rows(project, AnalysisScope::Factory(factory), &old, &entries)?;
         let mut outcome = Outcome::solve_factory(project, factory);
         outcome.created.mechanics.extend(created);
         Ok(outcome)
@@ -787,7 +702,7 @@ impl Edit<'_> {
         let id = self.allocate_id();
         let factory_id = self.allocate_id();
         let factory = self.new_factory(factory_id, factory_name, template);
-        self.document.projects.push(ProjectDocument {
+        self.add_project(ProjectDocument {
             id,
             name: non_empty(name, "Unnamed project"),
             context_id: self.state.active_context.clone(),
@@ -811,20 +726,20 @@ impl Edit<'_> {
                 Ok(Outcome::command(RuntimeCommand::LoadProject { path }))
             }
             ApplicationAction::SaveProject { project } => {
-                self.project(project)?;
+                self.world.owner(project, None)?;
                 // 显式保存用专用命令：没有记忆路径时 app 层报错，而不是像自动
                 // 落盘那样静默跳过（否则 agent 无法区分「已保存」与「没保存」）。
                 Ok(Outcome::command(RuntimeCommand::SaveProject { project }))
             }
             ApplicationAction::SaveProjectAs { project, path } => {
-                self.project(project)?;
+                self.world.owner(project, None)?;
                 Ok(Outcome::command(RuntimeCommand::Persist {
                     project,
                     path: Some(path),
                 }))
             }
             ApplicationAction::CloseProject { project, decision } => {
-                self.project(project)?;
+                self.world.owner(project, None)?;
                 match decision {
                     CloseDecision::Cancel => Ok(Outcome::none()),
                     CloseDecision::Discard => {
@@ -845,18 +760,12 @@ impl Edit<'_> {
                     self.remove_project(project)?;
                     Ok(Outcome::meta_without_project())
                 } else {
-                    self.project(project)?;
+                    self.world.owner(project, None)?;
                     Ok(Outcome::none())
                 }
             }
             ApplicationAction::ReorderProject { project, position } => {
-                let index = self
-                    .document
-                    .projects
-                    .iter()
-                    .position(|candidate| candidate.id == project)
-                    .ok_or(RuntimeError::ProjectNotFound(project))?;
-                let changed = move_item(&mut self.document.projects, index, position);
+                let changed = self.reorder_project(project, position)?;
                 Ok(Outcome::meta_if(changed, project))
             }
             ApplicationAction::LoadGameContext {
@@ -903,12 +812,11 @@ impl Edit<'_> {
         action: ProjectAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        self.project(project_id)?;
+        self.world.owner(project_id, None)?;
 
         match action {
             ProjectAction::SetName { name } => {
-                let project = self.project_mut(project_id)?;
-                let changed = replace(&mut project.name, non_empty(name, "Unnamed project"));
+                let changed = self.rename(project_id, None, non_empty(name, "Unnamed project"))?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             ProjectAction::AddFactory { name, template } => {
@@ -916,57 +824,31 @@ impl Edit<'_> {
                 let factory = self.new_factory(factory_id, name, template);
                 let template_mechanics: Vec<MechanicId> =
                     factory.mechanics.iter().map(|entry| entry.id).collect();
-                self.project_mut(project_id)?.factories.push(factory);
+                self.add_scope(project_id, &factory)?;
                 let mut outcome = Outcome::solve_factory(project_id, factory_id);
                 outcome.created.factory(factory_id);
                 outcome.created.mechanics.extend(template_mechanics);
                 Ok(outcome)
             }
             ProjectAction::CloneFactory { factory } => {
-                let source = self
-                    .project(project_id)?
-                    .factories
-                    .iter()
-                    .find(|candidate| candidate.id == factory)
-                    .cloned()
-                    .ok_or(RuntimeError::FactoryNotFound {
-                        project: project_id,
-                        factory,
-                    })?;
+                let source = self.state.factory(project_id, factory)?.clone();
                 let clone = self.clone_factory(source);
                 let clone_id = clone.id;
-                self.project_mut(project_id)?.factories.push(clone);
+                self.add_scope(project_id, &clone)?;
                 let mut outcome = Outcome::solve_factory(project_id, clone_id);
                 outcome.created.factory(clone_id);
                 Ok(outcome)
             }
             ProjectAction::RemoveFactory { factory } => {
-                let project = self.project_mut(project_id)?;
-                let index = project
-                    .factories
-                    .iter()
-                    .position(|candidate| candidate.id == factory)
-                    .ok_or(RuntimeError::FactoryNotFound {
-                        project: project_id,
-                        factory,
-                    })?;
-                project.factories.remove(index);
+                self.remove_scope(project_id, AnalysisScope::Factory(factory))?;
                 Ok(Outcome {
                     removed_scope: true,
                     ..Outcome::meta(project_id)
                 })
             }
             ProjectAction::ReorderFactory { factory, position } => {
-                let project = self.project_mut(project_id)?;
-                let index = project
-                    .factories
-                    .iter()
-                    .position(|candidate| candidate.id == factory)
-                    .ok_or(RuntimeError::FactoryNotFound {
-                        project: project_id,
-                        factory,
-                    })?;
-                let changed = move_item(&mut project.factories, index, position);
+                let changed =
+                    self.reorder_scope(project_id, AnalysisScope::Factory(factory), position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             ProjectAction::AddUniverse { name } => {
@@ -976,76 +858,45 @@ impl Edit<'_> {
                     name: non_empty(name, "Unnamed universe"),
                     ..crate::document::UniverseDocument::default()
                 };
-                self.project_mut(project_id)?.universes.push(universe);
+                self.add_scope(project_id, &universe)?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.universe(universe_id);
                 Ok(outcome)
             }
             ProjectAction::CloneUniverse { universe } => {
-                let source = self
-                    .project(project_id)?
-                    .universes
-                    .iter()
-                    .find(|candidate| candidate.id == universe)
-                    .cloned()
-                    .ok_or(RuntimeError::UniverseNotFound {
-                        project: project_id,
-                        universe,
-                    })?;
+                let source = self.state.universe(project_id, universe)?.clone();
                 let clone = self.clone_universe(source);
                 let clone_id = clone.id;
-                self.project_mut(project_id)?.universes.push(clone);
+                self.add_scope(project_id, &clone)?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.universe(clone_id);
                 Ok(outcome)
             }
             ProjectAction::RemoveUniverse { universe } => {
-                let project = self.project_mut(project_id)?;
-                let index = project
-                    .universes
-                    .iter()
-                    .position(|candidate| candidate.id == universe)
-                    .ok_or(RuntimeError::UniverseNotFound {
-                        project: project_id,
-                        universe,
-                    })?;
-                project.universes.remove(index);
+                self.remove_scope(project_id, AnalysisScope::Universe(universe))?;
                 Ok(Outcome {
                     removed_scope: true,
                     ..Outcome::meta(project_id)
                 })
             }
             ProjectAction::ReorderUniverse { universe, position } => {
-                let project = self.project_mut(project_id)?;
-                let index = project
-                    .universes
-                    .iter()
-                    .position(|candidate| candidate.id == universe)
-                    .ok_or(RuntimeError::UniverseNotFound {
-                        project: project_id,
-                        universe,
-                    })?;
-                let changed = move_item(&mut project.universes, index, position);
+                let changed =
+                    self.reorder_scope(project_id, AnalysisScope::Universe(universe), position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             ProjectAction::RenameUniverse { universe, name } => {
-                let target = self
-                    .project_mut(project_id)?
-                    .universes
-                    .iter_mut()
-                    .find(|candidate| candidate.id == universe)
-                    .ok_or(RuntimeError::UniverseNotFound {
-                        project: project_id,
-                        universe,
-                    })?;
-                let changed = replace(&mut target.name, non_empty(name, "Unnamed universe"));
+                let changed = self.rename(
+                    project_id,
+                    Some(AnalysisScope::Universe(universe)),
+                    non_empty(name, "Unnamed universe"),
+                )?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             ProjectAction::SetContext { context } => {
-                let changed = replace(&mut self.project_mut(project_id)?.context_id, context);
+                let changed = self.set_context(project_id, context)?;
                 Ok(Outcome::solve_all_if(changed, project_id))
             }
-            action => settings::apply_setting(self.project_mut(project_id)?, action, store),
+            action => self.apply_setting(project_id, action, store),
         }
     }
 
@@ -1056,13 +907,12 @@ impl Edit<'_> {
         action: crate::message::UniverseAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        use crate::document::{
-            LocatedTarget, LocatedTargetExpression, LocatedTargetTerm, UniverseMechanicEntry,
-        };
+        use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
         use crate::message::UniverseAction;
         use metatorio_core::OrbitalCargoMechanic;
 
-        self.universe(project_id, universe_id)?;
+        let scope = AnalysisScope::Universe(universe_id);
+        self.world.owner(project_id, Some(scope))?;
         let recompute = !matches!(
             &action,
             UniverseAction::ReorderMechanic { .. }
@@ -1071,6 +921,7 @@ impl Edit<'_> {
                 | UniverseAction::ReorderTargetExpressionTerm { .. }
                 | UniverseAction::ReorderExternalInput { .. }
         );
+        let mut tables = flows::Tables::universe(self, project_id, universe_id);
         let mut outcome = match action {
             UniverseAction::SetBudgets {
                 budgets,
@@ -1078,7 +929,7 @@ impl Edit<'_> {
                 plan,
             } => {
                 crate::analysis::Budget::validate_edit(
-                    &self.universe(project_id, universe_id)?.budgets,
+                    &self.constraints(project_id, scope)?.budgets,
                     expected.as_deref(),
                     &budgets,
                     true,
@@ -1087,10 +938,8 @@ impl Edit<'_> {
                     .map(|rows| self.install_universe_plan(project_id, universe_id, rows, store))
                     .transpose()?
                     .unwrap_or_default();
-                let budgets_changed = replace(
-                    &mut self.universe_mut(project_id, universe_id)?.budgets,
-                    budgets,
-                );
+                let budgets_changed = self
+                    .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
                 let mut outcome = Outcome::meta_if(budgets_changed || applied.changed, project_id);
                 outcome.created.mechanics = applied.created;
                 Ok(outcome)
@@ -1112,75 +961,30 @@ impl Edit<'_> {
                     action,
                 }))
             }
-            UniverseAction::SetExternalPrices { prices } => {
-                let rows = &self.universe(project_id, universe_id)?.external_inputs;
-                let mut edited = crate::supply::set_prices(rows, prices)?;
-                if rows == &edited {
-                    return Ok(Outcome::none());
-                }
-                let mut outcome = Outcome::meta(project_id);
-                for row in &mut edited[rows.len()..] {
-                    row.id = self.allocate_id();
-                    outcome.created.external_input(row.id);
-                }
-                self.universe_mut(project_id, universe_id)?.external_inputs = edited;
-                Ok(outcome)
-            }
+            UniverseAction::SetExternalPrices { prices } => tables.set_prices(prices),
             UniverseAction::AddExternalInput { flow, penalty } => {
-                validate_non_negative("外部输入成本", penalty)?;
-                let rows = &self.universe(project_id, universe_id)?.external_inputs;
-                if let Some(row) = crate::supply::find(rows, &flow) {
-                    return Ok(Outcome::existing_input(row.id, row.penalty));
-                }
-                let id = self.allocate_id();
-                self.universe_mut(project_id, universe_id)?
-                    .external_inputs
-                    .push(crate::document::LocatedExternalInput { id, flow, penalty });
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.external_input(id);
-                Ok(outcome)
+                tables.add_input(LocatedExternalInput {
+                    id: ExternalInputId::default(),
+                    flow,
+                    penalty,
+                })
             }
-            UniverseAction::RemoveExternalInput { input } => {
-                let inputs = &mut self.universe_mut(project_id, universe_id)?.external_inputs;
-                let changed = remove_by_id(inputs, input)?;
-                Ok(Outcome::meta_if(changed, project_id))
-            }
+            UniverseAction::RemoveExternalInput { input } => tables.remove_input(input),
             UniverseAction::SetExternalInputFlow { input, flow } => {
-                let inputs = &mut self.universe_mut(project_id, universe_id)?.external_inputs;
-                let index = index_by_id(inputs, input)?;
-                crate::supply::check_move(inputs, input, &flow)?;
-                let changed = replace(&mut inputs[index].flow, flow);
-                Ok(Outcome::meta_if(changed, project_id))
+                tables.set_input_flow(input, flow)
             }
             UniverseAction::SetExternalInputPenalty { input, penalty } => {
-                if !penalty.is_finite() || penalty < 0.0 {
-                    return Err(RuntimeError::InvalidValue(
-                        "外部输入成本必须为非负有限数".into(),
-                    ));
-                }
-                let inputs = &mut self.universe_mut(project_id, universe_id)?.external_inputs;
-                let index = index_by_id(inputs, input)?;
-                let changed = replace(&mut inputs[index].penalty, penalty);
-                Ok(Outcome::meta_if(changed, project_id))
+                tables.set_penalty(input, penalty)
             }
             UniverseAction::ReorderExternalInput { input, position } => {
-                let inputs = &mut self.universe_mut(project_id, universe_id)?.external_inputs;
-                let index = index_by_id(inputs, input)?;
-                let changed = move_item(inputs, index, position);
-                Ok(Outcome::meta_if(changed, project_id))
+                tables.reorder_input(input, position)
             }
             UniverseAction::CloneMechanic { mechanic } => {
-                let mut entry = self
-                    .universe(project_id, universe_id)?
-                    .mechanics
-                    .iter()
-                    .find(|e| e.id == mechanic)
-                    .cloned()
-                    .ok_or(RuntimeError::UniverseMechanicNotFound {
-                        project: project_id,
-                        universe: universe_id,
-                        mechanic,
-                    })?;
+                let row::Row::Universe(_, mut entry) =
+                    self.read_row((project_id, scope, mechanic))?
+                else {
+                    unreachable!()
+                };
                 if entry.enabled
                     && let Some(store) = store
                 {
@@ -1188,21 +992,21 @@ impl Edit<'_> {
                 }
                 let id = self.allocate_id();
                 entry.id = id;
-                self.universe_mut(project_id, universe_id)?
-                    .mechanics
-                    .push(entry);
+                self.insert_mechanic(project_id, scope, &entry, None)?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.mechanic(id);
                 Ok(outcome)
             }
             UniverseAction::SetTransportItem { mechanic, item } => {
-                let entry = self.universe_mechanic_mut(project_id, universe_id, mechanic)?;
-                let (LocatedMechanic::RocketExport(transfer)
-                | LocatedMechanic::OrbitalDrop(transfer)) = &mut entry.mechanic
-                else {
-                    return Err(RuntimeError::InvalidValue("机制不是轨道货运".into()));
-                };
-                let changed = replace(&mut transfer.item, item);
+                let changed = self.edit_located((project_id, scope, mechanic), |entry| {
+                    let (LocatedMechanic::RocketExport(transfer)
+                    | LocatedMechanic::OrbitalDrop(transfer)) = &mut entry.mechanic
+                    else {
+                        return Err(RuntimeError::InvalidValue("机制不是轨道货运".into()));
+                    };
+                    let changed = replace(&mut transfer.item, item);
+                    Ok(changed)
+                })?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
 
@@ -1211,16 +1015,19 @@ impl Edit<'_> {
                 let mechanic = kind
                     .default_mechanic()
                     .ok_or(RuntimeError::UnsupportedMechanic)?;
-                self.universe_mut(project_id, universe_id)?
-                    .mechanics
-                    .push(UniverseMechanicEntry {
+                self.insert_mechanic(
+                    project_id,
+                    scope,
+                    &UniverseMechanicEntry {
                         id: mechanic_id,
                         enabled: true,
                         mechanic: LocatedMechanic::Local(LocalLocatedMechanic {
                             location,
                             mechanic,
                         }),
-                    });
+                    },
+                    None,
+                )?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.mechanic(mechanic_id);
                 Ok(outcome)
@@ -1242,9 +1049,10 @@ impl Edit<'_> {
                     ));
                 }
                 let mechanic_id = self.allocate_id();
-                self.universe_mut(project_id, universe_id)?
-                    .mechanics
-                    .push(UniverseMechanicEntry {
+                self.insert_mechanic(
+                    project_id,
+                    scope,
+                    &UniverseMechanicEntry {
                         id: mechanic_id,
                         enabled: true,
                         mechanic: if is_drop {
@@ -1252,83 +1060,58 @@ impl Edit<'_> {
                         } else {
                             LocatedMechanic::RocketExport(OrbitalCargoMechanic { location, item })
                         },
-                    });
+                    },
+                    None,
+                )?;
                 let mut outcome = Outcome::meta(project_id);
                 outcome.created.mechanic(mechanic_id);
                 Ok(outcome)
             }
             UniverseAction::RemoveMechanic { mechanic } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .mechanics
-                    .iter()
-                    .position(|entry| entry.id == mechanic)
-                    .ok_or(RuntimeError::UniverseMechanicNotFound {
-                        project: project_id,
-                        universe: universe_id,
-                        mechanic,
-                    })?;
-                universe.mechanics.remove(index);
+                self.remove_mechanic((project_id, scope, mechanic))?;
                 Ok(Outcome::meta(project_id))
             }
             UniverseAction::ReorderMechanic { mechanic, position } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .mechanics
-                    .iter()
-                    .position(|entry| entry.id == mechanic)
-                    .ok_or(RuntimeError::UniverseMechanicNotFound {
-                        project: project_id,
-                        universe: universe_id,
-                        mechanic,
-                    })?;
-                let changed = move_item(&mut universe.mechanics, index, position);
+                let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::SetMechanicEnabled { mechanic, enabled } => {
-                let entry = self.universe_mechanic_mut(project_id, universe_id, mechanic)?;
-                if enabled
-                    && !entry.enabled
-                    && let Some(store) = store
-                {
-                    crate::validate::check_located_profile_row(store, mechanic, &entry.mechanic)?;
-                }
-                let changed = replace(&mut entry.enabled, enabled);
+                let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::SetStrictSource { strict } => {
-                let changed = replace(
-                    &mut self.universe_mut(project_id, universe_id)?.strict_source,
-                    strict,
-                );
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_source, strict)
+                })?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::SetStrictSink { strict } => {
-                let changed = replace(
-                    &mut self.universe_mut(project_id, universe_id)?.strict_sink,
-                    strict,
-                );
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_sink, strict)
+                })?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::SetMechanicLocation { mechanic, location } => {
-                let entry = self.universe_mechanic_mut(project_id, universe_id, mechanic)?;
-                if matches!(location, Location::Space)
-                    && matches!(
-                        entry.mechanic,
-                        LocatedMechanic::RocketExport(_) | LocatedMechanic::OrbitalDrop(_)
-                    )
-                {
-                    return Err(RuntimeError::InvalidValue(
-                        "轨道货运的地点必须是星球".to_string(),
-                    ));
-                }
-                let changed = match &mut entry.mechanic {
-                    LocatedMechanic::Local(local) => replace(&mut local.location, location),
-                    LocatedMechanic::RocketExport(transfer)
-                    | LocatedMechanic::OrbitalDrop(transfer) => {
-                        replace(&mut transfer.location, location)
+                let changed = self.edit_located((project_id, scope, mechanic), |entry| {
+                    if matches!(location, Location::Space)
+                        && matches!(
+                            entry.mechanic,
+                            LocatedMechanic::RocketExport(_) | LocatedMechanic::OrbitalDrop(_)
+                        )
+                    {
+                        return Err(RuntimeError::InvalidValue(
+                            "轨道货运的地点必须是星球".to_string(),
+                        ));
                     }
-                };
+                    let changed = match &mut entry.mechanic {
+                        LocatedMechanic::Local(local) => replace(&mut local.location, location),
+                        LocatedMechanic::RocketExport(transfer)
+                        | LocatedMechanic::OrbitalDrop(transfer) => {
+                            replace(&mut transfer.location, location)
+                        }
+                    };
+                    Ok(changed)
+                })?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::SetLocalMechanic {
@@ -1337,20 +1120,22 @@ impl Edit<'_> {
             } => {
                 let parsed: metatorio_core::Mechanic = serde_json::from_str(&mechanic_json)
                     .map_err(|error| RuntimeError::InvalidValue(error.to_string()))?;
-                let entry = self.universe_mechanic_mut(project_id, universe_id, mechanic)?;
-                let LocatedMechanic::Local(local) = &mut entry.mechanic else {
-                    return Err(RuntimeError::InvalidValue(
-                        "轨道货运不支持普通机制编辑".to_string(),
-                    ));
-                };
-                if let Some(store) = store {
-                    if entry.enabled {
-                        crate::validate::configured_machine(store, mechanic, &parsed)?;
-                    } else {
-                        crate::validate::check_profile_row(store, mechanic, &parsed)?;
+                let changed = self.edit_located((project_id, scope, mechanic), |entry| {
+                    let LocatedMechanic::Local(local) = &mut entry.mechanic else {
+                        return Err(RuntimeError::InvalidValue(
+                            "轨道货运不支持普通机制编辑".to_string(),
+                        ));
+                    };
+                    if let Some(store) = store {
+                        if entry.enabled {
+                            crate::validate::configured_machine(store, mechanic, &parsed)?;
+                        } else {
+                            crate::validate::check_profile_row(store, mechanic, &parsed)?;
+                        }
                     }
-                }
-                let changed = replace(&mut local.mechanic, parsed);
+                    let changed = replace(&mut local.mechanic, parsed);
+                    Ok(changed)
+                })?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             UniverseAction::Mechanic { mechanic, action } => self.edit_mechanic(
@@ -1362,192 +1147,58 @@ impl Edit<'_> {
             ),
             UniverseAction::AddTarget { flow, amount } => {
                 validate_finite("目标速率", amount)?;
-                let target_id = self.allocate_id();
-                self.universe_mut(project_id, universe_id)?
-                    .targets
-                    .push(LocatedTarget {
-                        id: target_id,
-                        flow,
-                        amount,
-                    });
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.target(target_id);
-                Ok(outcome)
+                tables.add_target(FlowTarget {
+                    id: TargetId::default(),
+                    flow,
+                    amount,
+                })
             }
-            UniverseAction::RemoveTarget { target } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .targets
-                    .iter()
-                    .position(|candidate| candidate.id == target)
-                    .ok_or(RuntimeError::UniverseTargetNotFound {
-                        universe: universe_id,
-                        target,
-                    })?;
-                universe.targets.remove(index);
-                Ok(Outcome::meta(project_id))
-            }
-            UniverseAction::SetTargetFlow { target, flow } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let entry = universe
-                    .targets
-                    .iter_mut()
-                    .find(|candidate| candidate.id == target)
-                    .ok_or(RuntimeError::UniverseTargetNotFound {
-                        universe: universe_id,
-                        target,
-                    })?;
-                let changed = replace(&mut entry.flow, flow);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
-            UniverseAction::SetTargetAmount { target, amount } => {
-                validate_finite("目标速率", amount)?;
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let entry = universe
-                    .targets
-                    .iter_mut()
-                    .find(|candidate| candidate.id == target)
-                    .ok_or(RuntimeError::UniverseTargetNotFound {
-                        universe: universe_id,
-                        target,
-                    })?;
-                let changed = replace(&mut entry.amount, amount);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
+            UniverseAction::RemoveTarget { target } => tables.remove_target(target),
+            UniverseAction::SetTargetFlow { target, flow } => tables.set_flow(target, flow),
+            UniverseAction::SetTargetAmount { target, amount } => tables.set_amount(target, amount),
             UniverseAction::ReorderTarget { target, position } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .targets
-                    .iter()
-                    .position(|candidate| candidate.id == target)
-                    .ok_or(RuntimeError::UniverseTargetNotFound {
-                        universe: universe_id,
-                        target,
-                    })?;
-                let changed = move_item(&mut universe.targets, index, position);
-                Ok(Outcome::reorder_if(
-                    changed,
-                    project_id,
-                    AnalysisScope::Universe(universe_id),
-                ))
-            }
-            UniverseAction::ReorderTargetExpression {
-                expression,
-                position,
-            } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .target_expressions
-                    .iter()
-                    .position(|e| e.id == expression)
-                    .ok_or(RuntimeError::InvalidValue("目标表达式不存在".into()))?;
-                let changed = move_item(&mut universe.target_expressions, index, position);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
-            UniverseAction::ReorderTargetExpressionTerm {
-                expression,
-                term,
-                position,
-            } => {
-                let entry = find_located_expression_mut(
-                    &mut self
-                        .universe_mut(project_id, universe_id)?
-                        .target_expressions,
-                    expression,
-                )?;
-                let index = entry
-                    .terms
-                    .iter()
-                    .position(|e| e.id == term)
-                    .ok_or(RuntimeError::InvalidValue("目标表达式项不存在".into()))?;
-                let changed = move_item(&mut entry.terms, index, position);
-                Ok(Outcome::reorder_if(
-                    changed,
-                    project_id,
-                    AnalysisScope::Universe(universe_id),
-                ))
+                tables.reorder_target(target, position)
             }
             UniverseAction::AddTargetExpression => {
-                let expression_id = self.allocate_id();
-                self.universe_mut(project_id, universe_id)?
-                    .target_expressions
-                    .push(LocatedTargetExpression {
-                        id: expression_id,
-                        constant: 1.0,
-                        terms: Vec::new(),
-                    });
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.expression(expression_id);
-                Ok(outcome)
+                tables.add_expression(TargetExpression::default())
             }
             UniverseAction::RemoveTargetExpression { expression } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let index = universe
-                    .target_expressions
-                    .iter()
-                    .position(|candidate| candidate.id == expression)
-                    .ok_or(RuntimeError::InvalidValue("目标表达式不存在".to_string()))?;
-                universe.target_expressions.remove(index);
-                Ok(Outcome::meta(project_id))
+                tables.remove_expression(expression)
             }
             UniverseAction::SetTargetExpressionConstant {
                 expression,
                 constant,
-            } => {
-                validate_finite("目标表达式常数", constant)?;
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let entry =
-                    find_located_expression_mut(&mut universe.target_expressions, expression)?;
-                let changed = replace(&mut entry.constant, constant);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
-            UniverseAction::AddTargetExpressionTerm { expression, flow } => {
-                let term_id = self.allocate_id();
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let entry =
-                    find_located_expression_mut(&mut universe.target_expressions, expression)?;
-                entry.terms.push(LocatedTargetTerm {
-                    id: term_id,
+            } => tables.set_constant(expression, constant),
+            UniverseAction::AddTargetExpressionTerm { expression, flow } => tables.add_term(
+                expression,
+                TargetTerm {
+                    id: TargetTermId::default(),
                     flow,
                     coefficient: 1.0,
-                });
-                let mut outcome = Outcome::meta(project_id);
-                outcome.created.term(term_id);
-                Ok(outcome)
-            }
+                },
+            ),
             UniverseAction::RemoveTargetExpressionTerm { expression, term } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let entry =
-                    find_located_expression_mut(&mut universe.target_expressions, expression)?;
-                let index = entry
-                    .terms
-                    .iter()
-                    .position(|candidate| candidate.id == term)
-                    .ok_or(RuntimeError::InvalidValue("目标表达式项不存在".to_string()))?;
-                entry.terms.remove(index);
-                Ok(Outcome::meta(project_id))
+                tables.remove_term(expression, term)
             }
             UniverseAction::SetTargetExpressionTermFlow {
                 expression,
                 term,
                 flow,
-            } => {
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let term = find_located_term_mut(universe, expression, term)?;
-                let changed = replace(&mut term.flow, flow);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
+            } => tables.set_term_flow(expression, term, flow),
             UniverseAction::SetTargetExpressionTermCoefficient {
                 expression,
                 term,
                 coefficient,
-            } => {
-                validate_finite("目标项系数", coefficient)?;
-                let universe = self.universe_mut(project_id, universe_id)?;
-                let term = find_located_term_mut(universe, expression, term)?;
-                let changed = replace(&mut term.coefficient, coefficient);
-                Ok(Outcome::meta_if(changed, project_id))
-            }
+            } => tables.set_coefficient(expression, term, coefficient),
+            UniverseAction::ReorderTargetExpression {
+                expression,
+                position,
+            } => tables.reorder_expression(expression, position),
+            UniverseAction::ReorderTargetExpressionTerm {
+                expression,
+                term,
+                position,
+            } => tables.reorder_term(expression, term, position),
         }?;
         if outcome.changed && recompute {
             outcome.universe = Some(universe_id);
@@ -1562,7 +1213,9 @@ impl Edit<'_> {
         action: FactoryAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        self.factory(project_id, factory_id)?;
+        let scope = AnalysisScope::Factory(factory_id);
+        self.world.owner(project_id, Some(scope))?;
+        let mut tables = flows::Tables::factory(self, project_id, factory_id);
 
         match action {
             FactoryAction::SetBudgets {
@@ -1571,7 +1224,7 @@ impl Edit<'_> {
                 plan,
             } => {
                 crate::analysis::Budget::validate_edit(
-                    &self.factory(project_id, factory_id)?.budgets,
+                    &self.constraints(project_id, scope)?.budgets,
                     expected.as_deref(),
                     &budgets,
                     false,
@@ -1580,10 +1233,8 @@ impl Edit<'_> {
                     .map(|rows| self.install_factory_plan(project_id, factory_id, rows, store))
                     .transpose()?
                     .unwrap_or_default();
-                let budgets_changed = replace(
-                    &mut self.factory_mut(project_id, factory_id)?.budgets,
-                    budgets,
-                );
+                let budgets_changed = self
+                    .change_constraints(project_id, scope, |c| replace(&mut c.budgets, budgets))?;
                 let mut outcome = Outcome::solve_factory_if(
                     budgets_changed || applied.changed,
                     project_id,
@@ -1593,41 +1244,90 @@ impl Edit<'_> {
                 Ok(outcome)
             }
             FactoryAction::SetName { name } => {
-                let changed = replace(
-                    &mut self.factory_mut(project_id, factory_id)?.name,
-                    non_empty(name, "Unnamed factory"),
-                );
+                let changed =
+                    self.rename(project_id, Some(scope), non_empty(name, "Unnamed factory"))?;
                 // 改名是纯元数据：只落盘，不必重解。
                 Ok(Outcome::meta_if(changed, project_id))
             }
             FactoryAction::SetStrictSource { strict } => {
-                let changed = replace(
-                    &mut self.factory_mut(project_id, factory_id)?.strict_source,
-                    strict,
-                );
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_source, strict)
+                })?;
                 Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
             }
             FactoryAction::SetStrictSink { strict } => {
-                let changed = replace(
-                    &mut self.factory_mut(project_id, factory_id)?.strict_sink,
-                    strict,
-                );
+                let changed = self.change_constraints(project_id, scope, |c| {
+                    replace(&mut c.strict_sink, strict)
+                })?;
                 Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
             }
             FactoryAction::Context(action) => {
-                let changed = apply_factory_context(
-                    &mut self.factory_mut(project_id, factory_id)?.settings,
-                    action,
-                )?;
+                let changed = self.change_context(project_id, factory_id, action)?;
                 Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
             }
-            FactoryAction::Target(action) => self.apply_target(project_id, factory_id, action),
-            FactoryAction::TargetExpression(action) => {
-                self.apply_target_expression(project_id, factory_id, action)
-            }
-            FactoryAction::ExternalInput(action) => {
-                self.apply_external_input(project_id, factory_id, action)
-            }
+            FactoryAction::Target(action) => match action {
+                TargetAction::Add { target } => tables.add_target(target),
+                TargetAction::Remove { target } => tables.remove_target(target),
+                TargetAction::SetFlow { target, flow } => tables.set_flow(target, flow),
+                TargetAction::SetAmount { target, amount } => tables.set_amount(target, amount),
+                TargetAction::Reorder { target, position } => {
+                    tables.reorder_target(target, position)
+                }
+            },
+            FactoryAction::TargetExpression(action) => match action {
+                TargetExpressionAction::Add { expression } => tables.add_expression(expression),
+                TargetExpressionAction::Remove { expression } => {
+                    tables.remove_expression(expression)
+                }
+                TargetExpressionAction::SetConstant {
+                    expression,
+                    constant,
+                } => tables.set_constant(expression, constant),
+                TargetExpressionAction::AddTerm { expression, term } => {
+                    tables.add_term(expression, term)
+                }
+                TargetExpressionAction::RemoveTerm { expression, term } => {
+                    tables.remove_term(expression, term)
+                }
+                TargetExpressionAction::SetTermFlow {
+                    expression,
+                    term,
+                    flow,
+                } => tables.set_term_flow(expression, term, flow),
+                TargetExpressionAction::SetTermCoefficient {
+                    expression,
+                    term,
+                    coefficient,
+                } => tables.set_coefficient(expression, term, coefficient),
+                TargetExpressionAction::Reorder {
+                    expression,
+                    position,
+                } => tables.reorder_expression(expression, position),
+                TargetExpressionAction::ReorderTerm {
+                    expression,
+                    term,
+                    position,
+                } => tables.reorder_term(expression, term, position),
+            },
+            FactoryAction::ExternalInput(action) => match action {
+                ExternalInputAction::SetPrices { prices } => tables.set_prices(prices),
+                ExternalInputAction::Add { input } => tables.add_input(input),
+                ExternalInputAction::Remove { input } => tables.remove_input(input),
+                ExternalInputAction::SetFlow { input, flow } => tables.set_input_flow(input, flow),
+                ExternalInputAction::SetPenalty { input, penalty } => {
+                    tables.set_penalty(input, penalty)
+                }
+                ExternalInputAction::Reorder { input, position } => {
+                    tables.reorder_input(input, position)
+                }
+                ExternalInputAction::ReplaceFromLocation { location } => {
+                    Ok(Outcome::command(RuntimeCommand::ReplaceExternalInputs {
+                        project: project_id,
+                        factory: factory_id,
+                        location,
+                    }))
+                }
+            },
             FactoryAction::MechanicList(action) => {
                 self.apply_mechanic_list(project_id, factory_id, action, store)
             }
@@ -1639,31 +1339,18 @@ impl Edit<'_> {
                 store,
             ),
             FactoryAction::Flow(action) => match action {
-                FlowAction::AddToTarget { flow, amount } => {
-                    let target = FlowTarget {
-                        id: self.allocate_id(),
+                FlowAction::AddToTarget { flow, amount } => tables.add_target(FlowTarget {
+                    id: TargetId::default(),
+                    flow,
+                    amount,
+                }),
+                FlowAction::AddToExternalInput { flow, penalty } => {
+                    tables.add_input(ExternalInput {
+                        id: ExternalInputId::default(),
                         flow,
-                        amount,
-                    };
-                    let target_id = target.id;
-                    self.factory_mut(project_id, factory_id)?
-                        .targets
-                        .push(target);
-                    let mut outcome = Outcome::solve_factory(project_id, factory_id);
-                    outcome.created.target(target_id);
-                    Ok(outcome)
+                        penalty,
+                    })
                 }
-                FlowAction::AddToExternalInput { flow, penalty } => self.apply_external_input(
-                    project_id,
-                    factory_id,
-                    ExternalInputAction::Add {
-                        input: ExternalInput {
-                            flow,
-                            penalty,
-                            ..Default::default()
-                        },
-                    },
-                ),
                 FlowAction::RequestSuggestions { flow, amount } => {
                     Ok(Outcome::command(RuntimeCommand::RequestSuggestions {
                         project: project_id,
@@ -1691,252 +1378,6 @@ impl Edit<'_> {
         }
     }
 
-    fn apply_target(
-        &mut self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
-        action: TargetAction,
-    ) -> Result<Outcome, RuntimeError> {
-        if let TargetAction::Add { mut target } = action {
-            if target.id.0 != 0 {
-                ensure_unique_target(self.factory(project_id, factory_id)?, target.id)?;
-            }
-            self.assign_edit_ids(once(&mut target.id.0));
-            let factory = self.factory_mut(project_id, factory_id)?;
-            let target_id = target.id;
-            factory.targets.push(target);
-            let mut outcome = Outcome::solve_factory(project_id, factory_id);
-            outcome.created.target(target_id);
-            return Ok(outcome);
-        }
-
-        let factory = self.factory_mut(project_id, factory_id)?;
-        let changed = match action {
-            TargetAction::Add { .. } => unreachable!("handled above"),
-            TargetAction::Remove { target } => remove_by_id(&mut factory.targets, target)?,
-            TargetAction::SetFlow { target, flow } => replace(
-                &mut find_target_mut(&mut factory.targets, target)?.flow,
-                flow,
-            ),
-            TargetAction::SetAmount { target, amount } => {
-                validate_finite("目标速率", amount)?;
-                replace(
-                    &mut find_target_mut(&mut factory.targets, target)?.amount,
-                    amount,
-                )
-            }
-            TargetAction::Reorder { target, position } => {
-                let index = index_by_id(&factory.targets, target)?;
-                let changed = move_item(&mut factory.targets, index, position);
-                return Ok(Outcome::reorder_if(
-                    changed,
-                    project_id,
-                    AnalysisScope::Factory(factory_id),
-                ));
-            }
-        };
-        Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
-    }
-
-    fn apply_target_expression(
-        &mut self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
-        action: TargetExpressionAction,
-    ) -> Result<Outcome, RuntimeError> {
-        if let TargetExpressionAction::Add { mut expression } = action {
-            if expression.id.0 != 0 {
-                ensure_unique_expression(self.factory(project_id, factory_id)?, expression.id)?;
-            }
-            self.assign_edit_ids(
-                once(&mut expression.id.0)
-                    .chain(expression.terms.iter_mut().map(|term| &mut term.id.0)),
-            );
-            let factory = self.factory_mut(project_id, factory_id)?;
-            let mut outcome = Outcome::solve_factory(project_id, factory_id);
-            outcome.created.expression(expression.id);
-            for term in &expression.terms {
-                outcome.created.term(term.id);
-            }
-            factory.target_expressions.push(expression);
-            return Ok(outcome);
-        }
-
-        if let TargetExpressionAction::AddTerm {
-            expression,
-            mut term,
-        } = action
-        {
-            let factory = self.factory(project_id, factory_id)?;
-            let index = factory
-                .target_expressions
-                .iter()
-                .position(|item| item.id == expression)
-                .ok_or(RuntimeError::TargetExpressionNotFound(expression))?;
-            if term.id.0 != 0
-                && factory.target_expressions[index]
-                    .terms
-                    .iter()
-                    .any(|t| t.id == term.id)
-            {
-                return Err(RuntimeError::DuplicateId("目标项"));
-            }
-            self.assign_edit_ids(once(&mut term.id.0));
-            let mut outcome = Outcome::solve_factory(project_id, factory_id);
-            outcome.created.term(term.id);
-            let factory = self.factory_mut(project_id, factory_id)?;
-            factory.target_expressions[index].terms.push(term);
-            return Ok(outcome);
-        }
-        let factory = self.factory_mut(project_id, factory_id)?;
-        let meta_only = matches!(action, TargetExpressionAction::Reorder { .. });
-        let changed = match action {
-            TargetExpressionAction::Add { .. } | TargetExpressionAction::AddTerm { .. } => {
-                unreachable!("handled above")
-            }
-            TargetExpressionAction::Remove { expression } => {
-                remove_by_id(&mut factory.target_expressions, expression)?
-            }
-            TargetExpressionAction::SetConstant {
-                expression,
-                constant,
-            } => {
-                validate_finite("目标表达式常数", constant)?;
-                replace(
-                    &mut find_expression_mut(&mut factory.target_expressions, expression)?.constant,
-                    constant,
-                )
-            }
-            TargetExpressionAction::RemoveTerm { expression, term } => {
-                let expression = find_expression_mut(&mut factory.target_expressions, expression)?;
-                remove_by_id(&mut expression.terms, term)?
-            }
-            TargetExpressionAction::SetTermFlow {
-                expression,
-                term,
-                flow,
-            } => replace(&mut find_term_mut(factory, expression, term)?.flow, flow),
-            TargetExpressionAction::SetTermCoefficient {
-                expression,
-                term,
-                coefficient,
-            } => {
-                validate_finite("目标项系数", coefficient)?;
-                replace(
-                    &mut find_term_mut(factory, expression, term)?.coefficient,
-                    coefficient,
-                )
-            }
-            TargetExpressionAction::Reorder {
-                expression,
-                position,
-            } => {
-                let index = index_by_id(&factory.target_expressions, expression)?;
-                move_item(&mut factory.target_expressions, index, position)
-            }
-            TargetExpressionAction::ReorderTerm {
-                expression,
-                term,
-                position,
-            } => {
-                let expression = find_expression_mut(&mut factory.target_expressions, expression)?;
-                let index = index_by_id(&expression.terms, term)?;
-                let changed = move_item(&mut expression.terms, index, position);
-                return Ok(Outcome::reorder_if(
-                    changed,
-                    project_id,
-                    AnalysisScope::Factory(factory_id),
-                ));
-            }
-        };
-        Ok(if meta_only {
-            Outcome::meta_if(changed, project_id)
-        } else {
-            Outcome::solve_factory_if(changed, project_id, factory_id)
-        })
-    }
-
-    fn apply_external_input(
-        &mut self,
-        project_id: ProjectId,
-        factory_id: FactoryId,
-        action: ExternalInputAction,
-    ) -> Result<Outcome, RuntimeError> {
-        if let ExternalInputAction::SetPrices { prices } = action {
-            let rows = &self.factory(project_id, factory_id)?.external_inputs;
-            let mut edited = crate::supply::set_prices(rows, prices)?;
-            if rows == &edited {
-                return Ok(Outcome::none());
-            }
-            let mut outcome = Outcome::solve_factory(project_id, factory_id);
-            for row in &mut edited[rows.len()..] {
-                row.id = self.allocate_id();
-                outcome.created.external_input(row.id);
-            }
-            self.factory_mut(project_id, factory_id)?.external_inputs = edited;
-            return Ok(outcome);
-        }
-        if let ExternalInputAction::Add { mut input } = action {
-            validate_non_negative("外部输入惩罚系数", input.penalty)?;
-            let rows = &self.factory(project_id, factory_id)?.external_inputs;
-            if let Some(row) = crate::supply::find(rows, &input.flow) {
-                return Ok(Outcome::existing_input(row.id, row.penalty));
-            }
-            if input.id.0 != 0 {
-                ensure_unique_external(self.factory(project_id, factory_id)?, input.id)?;
-            }
-            self.assign_edit_ids(once(&mut input.id.0));
-            let factory = self.factory_mut(project_id, factory_id)?;
-            let input_id = input.id;
-            factory.external_inputs.push(input);
-            let mut outcome = Outcome::solve_factory(project_id, factory_id);
-            outcome.created.external_input(input_id);
-            return Ok(outcome);
-        }
-
-        let factory = self.factory_mut(project_id, factory_id)?;
-        // 外部输入按 flow 存进 map，顺序不影响 LP：只落盘。
-        let meta_only = matches!(action, ExternalInputAction::Reorder { .. });
-        let changed = match action {
-            ExternalInputAction::Add { .. } | ExternalInputAction::SetPrices { .. } => {
-                unreachable!("handled above")
-            }
-            ExternalInputAction::Remove { input } => {
-                remove_by_id(&mut factory.external_inputs, input)?
-            }
-            ExternalInputAction::SetFlow { input, flow } => {
-                crate::supply::check_move(&factory.external_inputs, input, &flow)?;
-                replace(
-                    &mut find_external_mut(&mut factory.external_inputs, input)?.flow,
-                    flow,
-                )
-            }
-            ExternalInputAction::SetPenalty { input, penalty } => {
-                validate_non_negative("外部输入惩罚系数", penalty)?;
-                replace(
-                    &mut find_external_mut(&mut factory.external_inputs, input)?.penalty,
-                    penalty,
-                )
-            }
-            ExternalInputAction::Reorder { input, position } => {
-                let index = index_by_id(&factory.external_inputs, input)?;
-                move_item(&mut factory.external_inputs, index, position)
-            }
-            ExternalInputAction::ReplaceFromLocation { location } => {
-                return Ok(Outcome::command(RuntimeCommand::ReplaceExternalInputs {
-                    project: project_id,
-                    factory: factory_id,
-                    location,
-                }));
-            }
-        };
-        Ok(if meta_only {
-            Outcome::meta_if(changed, project_id)
-        } else {
-            Outcome::solve_factory_if(changed, project_id, factory_id)
-        })
-    }
-
     fn apply_mechanic_list(
         &mut self,
         project_id: ProjectId,
@@ -1944,37 +1385,27 @@ impl Edit<'_> {
         action: MechanicListAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
+        let scope = AnalysisScope::Factory(factory_id);
         match action {
             MechanicListAction::Add { kind } => {
                 let id = self.allocate_id();
                 let entry =
                     MechanicEntry::new(id, kind).ok_or(RuntimeError::UnsupportedMechanic)?;
-                self.factory_mut(project_id, factory_id)?
-                    .mechanics
-                    .push(entry);
+                self.insert_mechanic(project_id, scope, &entry, None)?;
                 let mut outcome = Outcome::solve_factory(project_id, factory_id);
                 outcome.created.mechanic(id);
                 Ok(outcome)
             }
             MechanicListAction::Remove { mechanic } => {
-                let changed = remove_by_id(
-                    &mut self.factory_mut(project_id, factory_id)?.mechanics,
-                    mechanic,
-                )?;
-                Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
+                self.remove_mechanic((project_id, scope, mechanic))?;
+                Ok(Outcome::solve_factory(project_id, factory_id))
             }
             MechanicListAction::Clone { mechanic } => {
-                let mut clone = self
-                    .factory(project_id, factory_id)?
-                    .mechanics
-                    .iter()
-                    .find(|entry| entry.id == mechanic)
-                    .cloned()
-                    .ok_or(RuntimeError::MechanicNotFound {
-                        project: project_id,
-                        factory: factory_id,
-                        mechanic,
-                    })?;
+                let row::Row::Factory(index, mut clone) =
+                    self.read_row((project_id, scope, mechanic))?
+                else {
+                    unreachable!()
+                };
                 if clone.enabled
                     && let Some(store) = store
                 {
@@ -1982,33 +1413,17 @@ impl Edit<'_> {
                 }
                 clone.id = self.allocate_id();
                 let clone_id = clone.id;
-                let mechanics = &mut self.factory_mut(project_id, factory_id)?.mechanics;
-                let index = index_by_id(mechanics, mechanic)?;
-                mechanics.insert(index + 1, clone);
+                self.insert_mechanic(project_id, scope, &clone, Some(index + 1))?;
                 let mut outcome = Outcome::solve_factory(project_id, factory_id);
                 outcome.created.mechanic(clone_id);
                 Ok(outcome)
             }
             MechanicListAction::Reorder { mechanic, position } => {
-                let mechanics = &mut self.factory_mut(project_id, factory_id)?.mechanics;
-                let index = index_by_id(mechanics, mechanic)?;
-                let changed = move_item(mechanics, index, position);
-                // 机制顺序不影响 LP（求解按 id 展开，顺序无意义）：只落盘。
+                let changed = self.move_mechanic((project_id, scope, mechanic), position)?;
                 Ok(Outcome::meta_if(changed, project_id))
             }
             MechanicListAction::SetEnabled { mechanic, enabled } => {
-                let row =
-                    self.stage_row(project_id, AnalysisScope::Factory(factory_id), mechanic)?;
-                let row::Row::Factory(_, entry) = row else {
-                    unreachable!()
-                };
-                if enabled
-                    && !entry.enabled
-                    && let Some(store) = store
-                {
-                    crate::validate::check_profile_row(store, mechanic, &entry.mechanic)?;
-                }
-                let changed = replace(&mut entry.enabled, enabled);
+                let changed = self.set_enabled((project_id, scope, mechanic), enabled, store)?;
                 Ok(Outcome::solve_factory_if(changed, project_id, factory_id))
             }
         }
@@ -2037,63 +1452,6 @@ impl Edit<'_> {
             }
         }
         factory
-    }
-
-    fn remove_project(&mut self, id: ProjectId) -> Result<(), RuntimeError> {
-        let index = self
-            .document
-            .projects
-            .iter()
-            .position(|project| project.id == id)
-            .ok_or(RuntimeError::ProjectNotFound(id))?;
-        self.document.projects.remove(index);
-        self.state.dirty_projects.remove(&id);
-        Ok(())
-    }
-
-    fn project_mut(&mut self, id: ProjectId) -> Result<&mut ProjectDocument, RuntimeError> {
-        self.document
-            .projects
-            .iter_mut()
-            .find(|project| project.id == id)
-            .ok_or(RuntimeError::ProjectNotFound(id))
-    }
-
-    fn factory_mut(
-        &mut self,
-        project: ProjectId,
-        factory: FactoryId,
-    ) -> Result<&mut FactoryDocument, RuntimeError> {
-        self.project_mut(project)?
-            .factories
-            .iter_mut()
-            .find(|candidate| candidate.id == factory)
-            .ok_or(RuntimeError::FactoryNotFound { project, factory })
-    }
-
-    fn universe_mut(
-        &mut self,
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-    ) -> Result<&mut crate::document::UniverseDocument, RuntimeError> {
-        self.project_mut(project)?
-            .universes
-            .iter_mut()
-            .find(|candidate| candidate.id == universe)
-            .ok_or(RuntimeError::UniverseNotFound { project, universe })
-    }
-
-    fn universe_mechanic_mut(
-        &mut self,
-        project: ProjectId,
-        universe: crate::id::UniverseId,
-        mechanic: MechanicId,
-    ) -> Result<&mut crate::document::UniverseMechanicEntry, RuntimeError> {
-        let row = self.stage_row(project, AnalysisScope::Universe(universe), mechanic)?;
-        let row::Row::Universe(_, entry) = row else {
-            unreachable!()
-        };
-        Ok(entry)
     }
 }
 
@@ -2139,67 +1497,6 @@ pub struct HistoryFocus {
     pub universe: Option<crate::UniverseId>,
     pub project: Option<ProjectId>,
     pub factory: Option<FactoryId>,
-}
-
-/// 从两份相邻文档推断「这一步改了谁」，供撤销/重做后前端聚焦。
-fn focus_between(before: &AppDocument, after: &AppDocument) -> HistoryFocus {
-    for project in &after.projects {
-        let previous = before.projects.iter().find(|p| p.id == project.id);
-        if previous == Some(project) {
-            continue;
-        }
-        let changed_universes: Vec<_> = project
-            .universes
-            .iter()
-            .filter(|u| {
-                previous.is_none_or(|p| p.universes.iter().find(|old| old.id == u.id) != Some(u))
-            })
-            .collect();
-        if changed_universes.len() == 1 {
-            return HistoryFocus {
-                project: Some(project.id),
-                factory: None,
-                universe: Some(changed_universes[0].id),
-            };
-        }
-        let factory = match previous {
-            Some(previous) => {
-                let changed: Vec<FactoryId> = project
-                    .factories
-                    .iter()
-                    .filter(|f| previous.factories.iter().find(|p| p.id == f.id) != Some(f))
-                    .map(|f| f.id)
-                    .collect();
-                if changed.len() == 1 {
-                    Some(changed[0])
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        return HistoryFocus {
-            universe: None,
-            project: Some(project.id),
-            factory,
-        };
-    }
-    // after 里没有「新增/变化」的项目：这步是「删除/关闭项目」。返回被删项目
-    // 的 id——撤销把它恢复后前端即可聚焦；重做时它已不存在，前端会回退到首项目。
-    for project in &before.projects {
-        if !after.projects.iter().any(|p| p.id == project.id) {
-            return HistoryFocus {
-                universe: None,
-                project: Some(project.id),
-                factory: None,
-            };
-        }
-    }
-    HistoryFocus {
-        universe: None,
-        project: None,
-        factory: None,
-    }
 }
 
 /// 一步编辑的动作标签（供撤销/重做菜单显示）。
@@ -2995,155 +2292,6 @@ fn apply_module_action(
             Ok(replace(&mut slot.1, count))
         }),
     }
-}
-
-fn ensure_unique_target(factory: &FactoryDocument, id: TargetId) -> Result<(), RuntimeError> {
-    if factory.targets.iter().any(|target| target.id == id) {
-        Err(RuntimeError::DuplicateId("目标"))
-    } else {
-        Ok(())
-    }
-}
-
-fn ensure_unique_expression(
-    factory: &FactoryDocument,
-    id: TargetExpressionId,
-) -> Result<(), RuntimeError> {
-    if factory
-        .target_expressions
-        .iter()
-        .any(|expression| expression.id == id)
-    {
-        Err(RuntimeError::DuplicateId("目标表达式"))
-    } else {
-        Ok(())
-    }
-}
-
-fn ensure_unique_external(
-    factory: &FactoryDocument,
-    id: ExternalInputId,
-) -> Result<(), RuntimeError> {
-    if factory.external_inputs.iter().any(|input| input.id == id) {
-        Err(RuntimeError::DuplicateId("外部输入"))
-    } else {
-        Ok(())
-    }
-}
-
-trait HasId {
-    type Id;
-    fn id(&self) -> Self::Id;
-}
-
-fn find_term_mut(
-    factory: &mut FactoryDocument,
-    expression: TargetExpressionId,
-    term: TargetTermId,
-) -> Result<&mut TargetTerm, RuntimeError> {
-    let expression = find_expression_mut(&mut factory.target_expressions, expression)?;
-    find_by_id_mut(
-        &mut expression.terms,
-        term,
-        RuntimeError::TargetTermNotFound(term),
-    )
-}
-
-fn find_located_expression_mut(
-    items: &mut [crate::document::LocatedTargetExpression],
-    id: TargetExpressionId,
-) -> Result<&mut crate::document::LocatedTargetExpression, RuntimeError> {
-    find_by_id_mut(
-        items,
-        id,
-        RuntimeError::InvalidValue("目标表达式不存在".into()),
-    )
-}
-
-fn find_located_term_mut(
-    universe: &mut crate::document::UniverseDocument,
-    expression: TargetExpressionId,
-    term: TargetTermId,
-) -> Result<&mut crate::document::LocatedTargetTerm, RuntimeError> {
-    let expression = find_located_expression_mut(&mut universe.target_expressions, expression)?;
-    find_by_id_mut(
-        &mut expression.terms,
-        term,
-        RuntimeError::InvalidValue("目标表达式项不存在".into()),
-    )
-}
-
-fn find_target_mut(
-    items: &mut [FlowTarget],
-    id: TargetId,
-) -> Result<&mut FlowTarget, RuntimeError> {
-    find_by_id_mut(items, id, RuntimeError::TargetNotFound(id))
-}
-
-fn find_expression_mut(
-    items: &mut [TargetExpression],
-    id: TargetExpressionId,
-) -> Result<&mut TargetExpression, RuntimeError> {
-    find_by_id_mut(items, id, RuntimeError::TargetExpressionNotFound(id))
-}
-
-fn find_external_mut(
-    items: &mut [ExternalInput],
-    id: ExternalInputId,
-) -> Result<&mut ExternalInput, RuntimeError> {
-    find_by_id_mut(items, id, RuntimeError::ExternalInputNotFound(id))
-}
-
-fn find_by_id_mut<T: HasId>(
-    items: &mut [T],
-    id: T::Id,
-    error: RuntimeError,
-) -> Result<&mut T, RuntimeError>
-where
-    T::Id: PartialEq,
-{
-    items.iter_mut().find(|item| item.id() == id).ok_or(error)
-}
-
-fn index_by_id<T>(items: &[T], id: T::Id) -> Result<usize, RuntimeError>
-where
-    T: HasId,
-    T::Id: Copy + PartialEq,
-{
-    items
-        .iter()
-        .position(|item| item.id() == id)
-        .ok_or(RuntimeError::InvalidOperation("找不到物品"))
-}
-
-fn remove_by_id<T>(items: &mut Vec<T>, id: T::Id) -> Result<bool, RuntimeError>
-where
-    T: HasId,
-    T::Id: Copy + PartialEq,
-{
-    let index = index_by_id(items, id)?;
-    items.remove(index);
-    Ok(true)
-}
-
-macro_rules! impl_has_id {
-    ($($row:ty => $id:ty),* $(,)?) => {
-        $(impl HasId for $row {
-            type Id = $id;
-            fn id(&self) -> Self::Id { self.id }
-        })*
-    };
-}
-impl_has_id! {
-    FlowTarget => TargetId,
-    TargetExpression => TargetExpressionId,
-    TargetTerm => TargetTermId,
-    ExternalInput => ExternalInputId,
-    MechanicEntry => MechanicId,
-    crate::document::LocatedExternalInput => ExternalInputId,
-    crate::document::LocatedTargetExpression => TargetExpressionId,
-    crate::document::LocatedTargetTerm => TargetTermId,
-    crate::document::UniverseMechanicEntry => MechanicId,
 }
 
 fn move_item<T>(items: &mut Vec<T>, index: usize, position: usize) -> bool {

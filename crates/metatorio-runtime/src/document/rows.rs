@@ -75,3 +75,26 @@ impl<T: Clone> IntoIterator for MechanicRows<T> {
         Arc::unwrap_or_clone(self.0).into_iter()
     }
 }
+
+/// A scope can share its compact array with overlapping read jobs and IPC
+/// exports. Never keep a strong reference in history. Only the identity of
+/// this cache is part of the scope, reset on a row value or order change.
+#[derive(Clone)]
+pub(crate) struct FrozenRows<T>(Arc<std::sync::Mutex<std::sync::Weak<Vec<T>>>>);
+
+impl<T> Default for FrozenRows<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+impl<T> FrozenRows<T> {
+    pub(crate) fn get(&self, build: impl FnOnce() -> Vec<T>) -> MechanicRows<T> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rows) = slot.upgrade() {
+            return MechanicRows(rows);
+        }
+        let rows = Arc::new(build());
+        *slot = Arc::downgrade(&rows);
+        MechanicRows(rows)
+    }
+}

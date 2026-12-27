@@ -71,7 +71,8 @@ macro_rules! columns {
 
         pub(super) fn write(world: &mut World, entity: Entity, value: &Mechanic) {
             let data = value.components();
-            let previous = world.insert(entity, data.kind);
+            let previous = world.get::<MechanicKind>(entity).copied();
+            if previous!=Some(data.kind) { world.insert(entity,data.kind); }
             let switching = previous.is_some_and(|old| old != data.kind);
             $(
                 if let Some(v) = data.$field {

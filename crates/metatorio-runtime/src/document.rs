@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod rows;
+pub(crate) use rows::FrozenRows;
 pub use rows::MechanicRows;
 
 use crate::id::{

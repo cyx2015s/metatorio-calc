@@ -172,3 +172,103 @@ impl DocumentWorld {
         Ok(increases(&self.w, id, order))
     }
 }
+
+// Offline files may contain an implicit ceiling. Persist the prior floor
+// only while the user has not changed this limit or its owner.
+impl Edit<'_> {
+    pub(in crate::state) fn apply_quality_floor(
+        &mut self,
+        p: ProjectId,
+        store: &PrototypeStore,
+    ) -> Result<bool, RuntimeError> {
+        use crate::settings::fields::QualityLimit;
+        let order = store.quality_order();
+        if order.len() < 2 {
+            return Ok(false);
+        }
+        let mut required = self.world.increases(p, order)?;
+        let old = &self.state.world;
+        if self.world.context(p) == old.context(p)
+            && let Ok(prior) = old.increases(p, order)
+        {
+            if self.setting::<QualityLimit>(p, None)?
+                == self.state.setting::<QualityLimit>(p, None)?
+            {
+                required.shared = required.shared.max(prior.shared);
+            }
+            for (scope, above) in prior.local {
+                let Some(owner) = self.world.scope(p, scope) else {
+                    continue;
+                };
+                if !matches!(
+                    self.ecs().get::<Setting<QualityLimit>>(owner),
+                    Some(Setting::Own(_))
+                ) || self.setting::<QualityLimit>(p, Some(scope))?
+                    != self.state.setting::<QualityLimit>(p, Some(scope))?
+                {
+                    continue;
+                }
+                if let Some((_, current)) = required.local.iter_mut().find(|(s, _)| *s == scope) {
+                    *current = (*current).max(above);
+                } else {
+                    required.local.push((scope, above));
+                }
+            }
+        }
+        if required.is_empty() {
+            return Ok(false);
+        }
+        if required.shared > 0 {
+            self.set_default::<QualityLimit>(p, Some(order[required.shared].clone()))?;
+        }
+        for (scope, above) in required.local {
+            let owner = self.world.owner(p, Some(scope))?;
+            self.ecs_mut().insert_linked(
+                owner,
+                Setting::<QualityLimit>::Own(Some(order[above].clone())),
+            );
+        }
+        self.settings_changed = Some(p);
+        Ok(true)
+    }
+}
+
+impl DocumentWorld {
+    pub(super) fn implicit_quality(
+        &self,
+        p: ProjectId,
+        store: &PrototypeStore,
+    ) -> consistency::ImplicitQuality {
+        use crate::settings::fields::QualityLimit;
+        let Ok(required) = self.increases(p, store.quality_order()) else {
+            return Default::default();
+        };
+        let mut out = consistency::ImplicitQuality {
+            shared: required.shared,
+            ..Default::default()
+        };
+        let mut add = |scope, level| match scope {
+            AnalysisScope::Factory(f) => {
+                out.factories.insert(f, level);
+            }
+            AnalysisScope::Universe(u) => {
+                out.universes.insert(u, level);
+            }
+        };
+        if required.shared > 0 {
+            for scope in self.scope_ids(p) {
+                let e = self.scope(p, scope).expect("live scope");
+                if matches!(
+                    self.w.get::<Setting<QualityLimit>>(e),
+                    Some(Setting::Inherit(_))
+                ) {
+                    add(scope, required.shared);
+                }
+            }
+        }
+        for (scope, above) in required.local {
+            add(scope, above);
+        }
+        out
+    }
+}

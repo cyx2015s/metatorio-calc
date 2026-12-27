@@ -1,10 +1,9 @@
-//! Read the document and history labels at one revision. Compare actual
-//! committed states, not the intent of a command: undo, MCP edits and
-//! follow-up repairs use exactly the same read path.
+//! IPC updates come from the committed frame. Consecutive edits can share
+//! a patch only when their entire history range names the same live row.
 use super::{HistoryStatus, RuntimeState};
 use crate::{
-    AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectDocument, ProjectId,
-    UniverseDocument, UniverseId, UniverseMechanicEntry,
+    AppDocument, FactoryDocument, FactoryId, MechanicEntry, ProjectId, UniverseDocument,
+    UniverseId, UniverseMechanicEntry,
 };
 use serde::Serialize;
 
@@ -60,11 +59,6 @@ pub enum DocumentUpdate {
 }
 
 impl RuntimeState {
-    /// Native readers share the immutable publication with the history cursor.
-    pub fn document_snapshot(&self) -> std::sync::Arc<AppDocument> {
-        self.history.shared()
-    }
-
     /// `base` is the last document revision accepted by this client. It is
     /// not the highest revision seen in events or command acknowledgements.
     pub fn sync_document(&self, base: Option<u64>) -> DocumentSync {
@@ -72,9 +66,8 @@ impl RuntimeState {
             if base == self.revision {
                 return Some(DocumentUpdate::Current { base });
             }
-            self.history
-                .updated_row(base)
-                .map(|row| row.update(self.document(), base))
+            let key = self.history.updated_row(base)?;
+            self.world.row_at(key).map(|row| row.update(key, base))
         });
         DocumentSync {
             session: String::new(),
@@ -92,24 +85,10 @@ impl RuntimeState {
     }
 }
 
-// Destructure without `..` so adding a parent field requires an explicit
-// decision here. Only the named lists are compared separately below.
-macro_rules! parent_comparison {
-    ($name:ident, $ty:ident { $($field:ident),+ ; $($list:ident),+ }) => {
-        pub(super) fn $name(a: &$ty, b: &$ty) -> bool {
-            let $ty { $($field),+, $($list: _),+ } = a;
-            $($field == &b.$field)&&+
-        }
-    };
-}
-
-parent_comparison!(same_project, ProjectDocument {
-    id, name, settings, planning, inspection_settings, context_id; factories, universes
-});
 // A saved external price is unique by resource. Its visual placement
 // affects document synchronization, but not a pending plan or its costs.
 macro_rules! scope_comparison {
-    ($same:ident,$ty:ident {$($field:ident),+}) => {
+    ($ty:ident {$($field:ident),+}) => {
         impl $ty {
             fn same_header_except_overrides(&self, b: &Self) -> bool {
                 let $ty { $($field),+, overrides: _, inspection_settings: _, mechanics: _, external_inputs: _ } = self;
@@ -127,38 +106,28 @@ macro_rules! scope_comparison {
                     && self.mechanics == other.mechanics && self.same_prices(other)
             }
         }
-        pub(super) fn $same(a:&$ty,b:&$ty)->bool {
-            a.same_header_except_overrides(b) && a.overrides == b.overrides
-                && a.inspection_settings == b.inspection_settings && a.external_inputs == b.external_inputs
-        }
     }
 }
+
 fn planning_overrides(layer: &crate::LocalSettings) -> impl Iterator<Item = &crate::SettingValue> {
     layer.iter().filter(|value| value.key().impact().planning())
 }
-scope_comparison!(
-    same_factory,
-    FactoryDocument {
-        id,
-        name,
-        settings,
-        targets,
-        target_expressions,
-        strict_source,
-        strict_sink,
-        budgets
-    }
-);
-scope_comparison!(
-    same_universe,
-    UniverseDocument {
-        id,
-        name,
-        targets,
-        target_expressions,
-        strict_source,
-        strict_sink,
-        budgets
-    }
-);
-parent_comparison!(same_document, AppDocument { schema_version; projects });
+scope_comparison!(FactoryDocument {
+    id,
+    name,
+    settings,
+    targets,
+    target_expressions,
+    strict_source,
+    strict_sink,
+    budgets
+});
+scope_comparison!(UniverseDocument {
+    id,
+    name,
+    targets,
+    target_expressions,
+    strict_source,
+    strict_sink,
+    budgets
+});

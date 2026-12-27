@@ -1,12 +1,12 @@
 //! Inspect enabled configurations with the exact checks used when building
 //! the LP. A failed solve is never by itself a reason to disable a row.
-use super::{Outcome, RuntimeState};
-use crate::analysis::AnalysisScope;
-use crate::{
-    AppDocument, Diagnostic, DispatchResult, EditGuard, MechanicId, ProjectId, Runtime,
-    RuntimeError,
+use super::{
+    Outcome, RuntimeState,
+    read::{ReadContent, ReadSnapshot},
 };
-use metatorio_core::{LocatedMechanic, Location, Mechanic};
+use crate::analysis::AnalysisScope;
+use crate::{Diagnostic, DispatchResult, EditGuard, MechanicId, ProjectId, Runtime, RuntimeError};
+use metatorio_core::Location;
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 use std::{collections::HashSet, sync::Arc};
@@ -32,7 +32,7 @@ pub struct MachineReview {
 pub struct MachineReviewSnapshot {
     guard: EditGuard,
     target: AnalysisScope,
-    document: Arc<AppDocument>,
+    document: ReadSnapshot,
     store: Arc<PrototypeStore>,
 }
 
@@ -47,7 +47,7 @@ impl Runtime {
         Ok(MachineReviewSnapshot {
             guard,
             target,
-            document: self.state.document_snapshot(),
+            document: self.state.read_snapshot(),
             store,
         })
     }
@@ -71,22 +71,25 @@ impl MachineReviewSnapshot {
 }
 
 fn inspect(
-    document: &AppDocument,
+    document: &ReadSnapshot,
     store: &PrototypeStore,
     project: ProjectId,
     target: AnalysisScope,
     selected: Option<&HashSet<MechanicId>>,
 ) -> Result<Vec<MachineIssue>, RuntimeError> {
-    let owner = document
-        .projects
-        .iter()
-        .find(|p| p.id == project)
-        .ok_or(RuntimeError::ProjectNotFound(project))?;
+    if document.project_name(project).is_none() {
+        return Err(RuntimeError::ProjectNotFound(project));
+    }
+    let scope = document.scope(project, target).ok_or(match target {
+        AnalysisScope::Factory(factory) => RuntimeError::FactoryNotFound { project, factory },
+        AnalysisScope::Universe(universe) => RuntimeError::UniverseNotFound { project, universe },
+    })?;
     let mut issues = Vec::new();
     let mut seen = HashSet::new();
-    let mut check = |id, enabled: bool, location: Option<&Location>, row: Option<&Mechanic>| {
+    for i in 0..scope.len() {
+        let id = scope.row_id(i).unwrap();
         if selected.is_some_and(|ids| !ids.contains(&id)) {
-            return Ok(());
+            continue;
         }
         if !seen.insert(id) {
             return Err(RuntimeError::InvalidValue(format!(
@@ -94,43 +97,20 @@ fn inspect(
                 id.0
             )));
         }
-        if enabled
-            && let Some(row) = row
-            && let Err(error) = crate::validate::configured_machine(store, id, row)
+        let row = scope.row(i);
+        if row.enabled
+            && let ReadContent::Local(roles) = row.content
+            && let Err(error) = crate::validate::configured_machine(
+                store,
+                id,
+                &roles.to_mechanic().expect("valid local mechanism"),
+            )
         {
             issues.push(MachineIssue {
                 mechanic: id,
-                location: location.cloned(),
+                location: row.location.cloned(),
                 diagnostic: error.into(),
             });
-        }
-        Ok(())
-    };
-    match target {
-        AnalysisScope::Factory(factory) => {
-            let f = owner
-                .factories
-                .iter()
-                .find(|f| f.id == factory)
-                .ok_or(RuntimeError::FactoryNotFound { project, factory })?;
-            for e in &f.mechanics {
-                check(e.id, e.enabled, None, Some(&e.mechanic))?;
-            }
-        }
-        AnalysisScope::Universe(universe) => {
-            let u = owner
-                .universes
-                .iter()
-                .find(|u| u.id == universe)
-                .ok_or(RuntimeError::UniverseNotFound { project, universe })?;
-            for e in &u.mechanics {
-                match &e.mechanic {
-                    LocatedMechanic::Local(m) => {
-                        check(e.id, e.enabled, Some(&m.location), Some(&m.mechanic))?
-                    }
-                    _ => check(e.id, e.enabled, None, None)?,
-                }
-            }
         }
     }
     Ok(issues)
@@ -151,7 +131,13 @@ impl RuntimeState {
         if ids.is_empty() || ids.len() != mechanics.len() {
             return Err(RuntimeError::InvalidOperation("请选择不重复的设备冲突行"));
         }
-        let issues = inspect(&edit.document, store, project, target, Some(&ids))?;
+        let issues = inspect(
+            &edit.state.read_snapshot(),
+            store,
+            project,
+            target,
+            Some(&ids),
+        )?;
         if issues.len() != ids.len() {
             return Err(RuntimeError::InvalidOperation(
                 "选择包含缺失、已禁用或没有设备冲突的行，未作变更，请重新检查",
@@ -159,23 +145,15 @@ impl RuntimeState {
         }
 
         let mut outcome = Outcome::meta(project);
+        for &id in &ids {
+            edit.set_enabled((project, target, id), false, None)?;
+        }
+        if ids.len() > 1 {
+            edit.row = None;
+        }
         match target {
-            AnalysisScope::Factory(id) => {
-                for e in &mut edit.factory_mut(project, id)?.mechanics {
-                    if ids.contains(&e.id) {
-                        e.enabled = false;
-                    }
-                }
-                outcome.factory = Some(id);
-            }
-            AnalysisScope::Universe(id) => {
-                for e in &mut edit.universe_mut(project, id)?.mechanics {
-                    if ids.contains(&e.id) {
-                        e.enabled = false;
-                    }
-                }
-                outcome.universe = Some(id);
-            }
+            AnalysisScope::Factory(id) => outcome.factory = Some(id),
+            AnalysisScope::Universe(id) => outcome.universe = Some(id),
         }
         // Quality floors include disabled cards. No setting, reference or
         // quantity changes, including implicit legacy floors.

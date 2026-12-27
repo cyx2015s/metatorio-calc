@@ -40,9 +40,11 @@ impl SupplyFlow for LocatedDualVar {
 pub(crate) trait Entry: Clone {
     type Flow: SupplyFlow;
     fn id(&self) -> ExternalInputId;
+    fn id_mut(&mut self) -> &mut ExternalInputId;
     fn flow(&self) -> &Self::Flow;
+    fn flow_mut(&mut self) -> &mut Self::Flow;
     fn price(&self) -> f64;
-    fn set_price(&mut self, value: f64);
+    fn set_price(&mut self, value: f64) -> bool;
     fn new(id: ExternalInputId, price: ExternalPrice<Self::Flow>) -> Self;
 }
 
@@ -53,14 +55,20 @@ macro_rules! entry {
             fn id(&self) -> ExternalInputId {
                 self.id
             }
+            fn id_mut(&mut self) -> &mut ExternalInputId {
+                &mut self.id
+            }
+            fn flow_mut(&mut self) -> &mut Self::Flow {
+                &mut self.flow
+            }
             fn flow(&self) -> &Self::Flow {
                 &self.flow
             }
             fn price(&self) -> f64 {
                 self.penalty
             }
-            fn set_price(&mut self, value: f64) {
-                self.penalty = value;
+            fn set_price(&mut self, value: f64) -> bool {
+                std::mem::replace(&mut self.penalty, value) != value
             }
             fn new(id: ExternalInputId, price: ExternalPrice<Self::Flow>) -> Self {
                 Self {
@@ -152,27 +160,37 @@ pub(crate) fn explicit_prices<T: Entry>(
 /// Unlike Add, an explicit price edit may update an existing row. Keep its
 /// document ID, flow spelling, and position. New rows follow request order.
 pub(crate) fn set_prices<T: Entry>(
-    rows: &[T],
+    rows: &mut Vec<T>,
     prices: Vec<ExternalPrice<T::Flow>>,
-) -> Result<Vec<T>, RuntimeError> {
+) -> Result<bool, RuntimeError> {
     check_prices(prices.iter().map(|p| (&p.flow, p.penalty)))?;
     let mut positions: HashMap<_, _> = rows
         .iter()
         .enumerate()
         .map(|(i, r)| (r.flow().supply_key(), i))
         .collect();
-    let mut edited = rows.to_vec();
-    for price in &prices {
-        let i = *positions
-            .entry(price.flow.supply_key())
-            .or_insert(edited.len());
-        if let Some(row) = edited.get_mut(i) {
-            row.set_price(price.penalty);
+    // Resolve borrowed keys before editing the transaction's owned table.
+    // Repeated aliases share the first new position, just like existing rows.
+    let mut next = rows.len();
+    let mut indices = Vec::with_capacity(prices.len());
+    for p in &prices {
+        let i = *positions.entry(p.flow.supply_key()).or_insert(next);
+        if i == next {
+            next += 1;
+        }
+        indices.push(i);
+    }
+    drop(positions);
+    let mut changed = false;
+    for (i, price) in indices.into_iter().zip(prices) {
+        if let Some(row) = rows.get_mut(i) {
+            changed |= row.set_price(price.penalty);
         } else {
-            edited.push(T::new(ExternalInputId::default(), price.clone()));
+            rows.push(T::new(ExternalInputId::default(), price));
+            changed = true;
         }
     }
-    Ok(edited)
+    Ok(changed)
 }
 
 /// Compatibility *only at import*. Historical IndexMap::insert used the

@@ -40,17 +40,6 @@ impl Cleanup<'_> {
             }
         }
     }
-
-    fn apply<T: HasId<Id = MechanicId>>(&self, entries: &mut Vec<T>) {
-        match self.action {
-            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
-                entries.retain(|row| self.keep(row.id()))
-            }
-            CleanupAction::SortBySolutionRate => {
-                entries.sort_by(|a, b| self.compare(a.id(), b.id()))
-            }
-        }
-    }
 }
 
 impl RuntimeState {
@@ -72,15 +61,19 @@ impl RuntimeState {
             return self.finish(Outcome::none());
         }
         let mut edit = self.transaction();
+        edit.filter_rows(project, target, |entries| match action {
+            CleanupAction::RemoveUnused | CleanupAction::RemoveUnsolvable => {
+                entries.retain(|(_, id)| cleanup.keep(*id))
+            }
+            CleanupAction::SortBySolutionRate => entries.sort_by(|a, b| cleanup.compare(a.1, b.1)),
+        })?;
         let mut outcome = Outcome::meta(project);
         let label = match target {
             AnalysisScope::Factory(id) => {
-                cleanup.apply(&mut edit.factory_mut(project, id)?.mechanics);
                 outcome.factory = Some(id);
                 "清理机制"
             }
             AnalysisScope::Universe(id) => {
-                cleanup.apply(&mut edit.universe_mut(project, id)?.mechanics);
                 outcome.universe = Some(id);
                 "清理宇宙机制"
             }

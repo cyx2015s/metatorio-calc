@@ -297,7 +297,6 @@ pub struct Toggle {
 /// must remain behind their own commands, even for offline edits.
 pub(crate) struct Direct {
     pub(super) schema: fn(&mut schemars::SchemaGenerator) -> schemars::Schema,
-    pub(crate) write: fn(&mut document::ProjectDocument, &super::SettingValue) -> bool,
 }
 
 struct Group {
@@ -353,15 +352,6 @@ const fn direct<F: SettingField<Value: schemars::JsonSchema>>(group: Group) -> F
     let mut entry = field::<F>(group);
     entry.direct = Some(Direct {
         schema: |g| g.subschema_for::<F::Value>(),
-        write: |project, value| {
-            let slot = F::DEFINITION.slot(&mut project.settings, &mut project.planning);
-            let next = value.typed::<F>();
-            if slot == next {
-                return false;
-            }
-            slot.clone_from(next);
-            true
-        },
     });
     entry
 }

@@ -7,7 +7,13 @@ use crate::{UniverseDocument, UniverseId, settings::builtin_settings};
 use metatorio_ecs::{Entity, EntityLinks, EntityMap, World};
 use std::{collections::BTreeMap, sync::OnceLock};
 
+mod production;
 pub mod read;
+mod restore;
+mod write;
+pub(super) use write::FlowRow;
+mod views;
+pub(super) use views::Views;
 mod tree;
 use tree::*;
 mod quality;
@@ -29,13 +35,11 @@ impl EntityLinks for ChildOf {
 #[derive(Clone)]
 struct Schema {
     version: u32,
-    needs_update: bool,
 }
 impl From<&AppDocument> for Schema {
     fn from(doc: &AppDocument) -> Self {
         Self {
             version: doc.schema_version,
-            needs_update: doc.schema_version != doc.required_schema_version(),
         }
     }
 }
@@ -68,6 +72,11 @@ fn invalidation(w: &mut World, id: Entity) -> &mut Dependencies {
 fn invalidate(w: &mut World, id: Entity, rev: u64) {
     if rev != 0 {
         w.insert(id, Changed(rev));
+        invalidate_inputs(w, id, rev);
+    }
+}
+fn invalidate_inputs(w: &mut World, id: Entity, rev: u64) {
+    if rev != 0 {
         w.insert(
             id,
             Dependencies {
@@ -117,7 +126,7 @@ impl DocumentWorld {
         let root = w.spawn();
         w.insert(root, registry);
         w.insert(root, Schema::from(doc));
-        reconcile(&mut w, root, &[], &doc.projects, 0);
+        install(&mut w, root, &doc.projects, 0);
         Self {
             w,
             root,
@@ -129,32 +138,6 @@ impl DocumentWorld {
     pub(super) fn inspectors(&self) -> &Arc<InspectionRegistry> {
         part(&self.w, self.root)
     }
-    pub(super) fn attach_inspectors(
-        &mut self,
-        doc: &AppDocument,
-        registry: Arc<InspectionRegistry>,
-    ) {
-        // A new host can activate previously opaque inputs. Reject guards
-        // and pending work from the old host, but keep live entity handles.
-        self.instance = Self::next_instance();
-        self.w.insert(self.root, registry.clone());
-        let projects: Vec<_> = nodes::<ProjectId>(&self.w, self.root).collect();
-        for (owner, project) in projects.into_iter().zip(&doc.projects) {
-            registry.write(&mut self.w, owner, None, &project.inspection_settings);
-            let children: Vec<_> = nodes::<FactoryId>(&self.w, owner)
-                .chain(nodes::<UniverseId>(&self.w, owner))
-                .collect();
-            let options = project
-                .factories
-                .iter()
-                .map(|f| &f.inspection_settings)
-                .chain(project.universes.iter().map(|u| &u.inspection_settings));
-            for (id, layer) in children.into_iter().zip(options) {
-                registry.write(&mut self.w, id, Some(owner), layer);
-            }
-        }
-    }
-
     pub(super) fn export(&self) -> AppDocument {
         AppDocument {
             schema_version: part::<Schema>(&self.w, self.root).version,
@@ -162,9 +145,6 @@ impl DocumentWorld {
         }
     }
 
-    pub(super) fn needs_schema_update(&self) -> bool {
-        part::<Schema>(&self.w, self.root).needs_update
-    }
     pub(super) fn issued(&self, id: ProjectId) -> bool {
         self.issued.contains(&id)
     }
@@ -215,95 +195,19 @@ impl DocumentWorld {
         scope_id(&self.w, self.project(p)?, s)
     }
 
-    /// Structural transactions and history jumps reconcile stable keys,
-    /// preserving handles and independent extension columns on survivors.
-    pub(super) fn publish(&mut self, before: &AppDocument, after: &AppDocument, rev: u64) {
-        self.frames.take();
-        Arc::make_mut(&mut self.issued).extend(after.projects.iter().map(|p| p.id));
-        if before
-            .projects
-            .iter()
-            .map(|p| p.id)
-            .ne(after.projects.iter().map(|p| p.id))
-        {
-            self.w.insert(self.root, Changed(rev));
-        }
-        self.w.insert(self.root, Schema::from(after));
-        reconcile(
-            &mut self.w,
-            self.root,
-            &before.projects,
-            &after.projects,
-            rev,
-        );
-    }
-
     pub(super) fn row(&self, p: ProjectId, s: AnalysisScope, key: MechanicId) -> Option<row::Row> {
         let w = &self.w;
-        let (project, owner) = lookup(w, self.root, p)?;
-        let (scope, table) = scope_index(w, owner, s)?;
-        let (index, id) = lookup(w, table, key)?;
-        let pos = row::Position {
-            project,
-            scope,
-            index,
-        };
+        let table = self.scope(p, s)?;
+        let (index, _) = lookup(w, table, key)?;
+        self.row_at((p, s, index))
+    }
+    pub(super) fn row_at(&self, (p, s, index): row::Address) -> Option<row::Row> {
+        let w = &self.w;
+        let id = *order::<MechanicId>(w, self.scope(p, s)?).get(index)?;
         Some(match s {
-            AnalysisScope::Factory(_) => row::Row::Factory(pos, MechanicEntry::read(w, id)),
+            AnalysisScope::Factory(_) => row::Row::Factory(index, MechanicEntry::read(w, id)),
             AnalysisScope::Universe(_) => {
-                row::Row::Universe(pos, crate::UniverseMechanicEntry::read(w, id))
-            }
-        })
-    }
-
-    pub(super) fn quality_verified(
-        &self,
-        row: &row::Row,
-        before: &AppDocument,
-        order: &[String],
-    ) -> bool {
-        if order.len() < 2 {
-            return true;
-        }
-        if row.changes_quality(before, order) {
-            return false;
-        }
-        let project = row.project(before);
-        self.increases(project.id, order)
-            .is_ok_and(|q| q.is_empty())
-    }
-
-    /// Replace exactly one row and publish its actual component values.
-    pub(super) fn publish_row(
-        &mut self,
-        row: &row::Row,
-        before: &AppDocument,
-        rev: u64,
-    ) -> row::Row {
-        self.frames.take();
-        let (project, scope, key) = row.identity(before);
-        let (row::Row::Factory(pos, _) | row::Row::Universe(pos, _)) = row;
-        let owner = at(&self.w, self.root, pos.project, project);
-        let parent = match scope {
-            AnalysisScope::Factory(f) => at(&self.w, owner, pos.scope, f),
-            AnalysisScope::Universe(u) => at(&self.w, owner, pos.scope, u),
-        };
-        let id = at(&self.w, parent, pos.index, key);
-        let w = &mut self.w;
-        for changed in [owner, parent, id] {
-            w.insert(changed, Changed(rev));
-        }
-        invalidation(w, parent).solve = rev;
-        quality::replace_row(w, parent, id, |w| match row {
-            row::Row::Factory(pos, v) => {
-                let old = &before.projects[pos.project].factories[pos.scope].mechanics[pos.index];
-                v.put(w, id, parent, Some(old), rev);
-                row::Row::Factory(*pos, MechanicEntry::read(w, id))
-            }
-            row::Row::Universe(pos, v) => {
-                let old = &before.projects[pos.project].universes[pos.scope].mechanics[pos.index];
-                v.put(w, id, parent, Some(old), rev);
-                row::Row::Universe(*pos, crate::UniverseMechanicEntry::read(w, id))
+                row::Row::Universe(index, crate::UniverseMechanicEntry::read(w, id))
             }
         })
     }

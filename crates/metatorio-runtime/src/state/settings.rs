@@ -2,7 +2,7 @@
 //! operation sees the displayed value, including inherited entries.
 use super::*;
 use crate::{
-    LocalSettings, SettingAction, SettingKey, SettingValue,
+    SettingAction, SettingKey, SettingValue,
     settings::{SettingField, SettingImpact, fields},
 };
 
@@ -32,12 +32,16 @@ impl RuntimeState {
                 "工程已绑定其他分析插件，不能替换运行中的设置",
             ));
         }
-        if self.history.bind_inspectors(registry)? {
-            let revision = self.next_revision();
-            self.history.republish(revision);
+        let mut history = self.history.clone();
+        let mut world = self.world.clone();
+        let new = Arc::new(registry.clone());
+        let normalized = history.bind_inspectors(new.clone())?;
+        if world.attach_inspectors(new)? || normalized {
+            history.republish(self.next_revision());
         }
-        self.world
-            .attach_inspectors(self.history.current(), Arc::new(registry.clone()));
+        self.history = history;
+        self.world = world;
+        self.views = Default::default();
         Ok(())
     }
 
@@ -49,12 +53,16 @@ impl RuntimeState {
         store: &PrototypeStore,
     ) -> Result<DispatchResult, RuntimeError> {
         let mut edit = self.transaction();
-        let mut next = edit.project(project)?.overrides(target)?.clone();
-        next.set(value);
-        let change = edit.set_local_settings(project, target, next)?;
+        let id = edit.world.owner(project, Some(target))?;
+        builtin_settings().write_value(edit.ecs_mut(), id, &value)?;
+        let change = edit.local_changes(project, id)?;
         edit.commit_edit(change, "工厂设置", Some(store))
     }
 }
+
+use crate::settings::{InspectionSettings, Setting, builtin_settings};
+use metatorio_ecs::{Entity, World};
+
 impl Edit<'_> {
     pub(super) fn apply_inspection(
         &mut self,
@@ -66,39 +74,26 @@ impl Edit<'_> {
         use crate::message::InspectionAction;
         let schema = self.world.inspectors().clone();
         schema.key(name)?;
-        let mut next = match target {
-            Some(AnalysisScope::Factory(f)) => {
-                self.factory(project, f)?.inspection_settings.clone()
-            }
-            Some(AnalysisScope::Universe(u)) => {
-                self.universe(project, u)?.inspection_settings.clone()
-            }
-            None => self.project(project)?.inspection_settings.clone(),
-        };
+        let owner = self.world.owner(project, target)?;
+        let mut next = InspectionSettings::read(self.ecs(), owner);
         let changed = match action {
             InspectionAction::Set { json } => schema.edit(&mut next, name, &json)?,
             InspectionAction::Reset => next.forget(name),
             InspectionAction::Localize => {
-                let owner = target
-                    .and_then(|t| self.scope_entity(project, t))
-                    .ok_or(RuntimeError::InvalidOperation("本地化需要指定工厂"))?;
-                schema.localize(&mut next, name, self.world(), owner)?
+                if target.is_none() {
+                    return Err(RuntimeError::InvalidOperation("本地化需要指定工厂"));
+                }
+                schema.localize(&mut next, name, self.ecs(), owner)?
             }
         };
-        if !changed {
-            return Ok(Outcome::none());
+        if changed {
+            let parent = target
+                .map(|_| self.world.owner(project, None))
+                .transpose()?;
+            schema.write(self.ecs_mut(), owner, parent, &next);
+            self.touch(owner);
         }
-        let slot = match target {
-            Some(AnalysisScope::Factory(f)) => {
-                &mut self.factory_mut(project, f)?.inspection_settings
-            }
-            Some(AnalysisScope::Universe(u)) => {
-                &mut self.universe_mut(project, u)?.inspection_settings
-            }
-            None => &mut self.project_mut(project)?.inspection_settings,
-        };
-        *slot = next;
-        Ok(Outcome::meta(project))
+        Ok(Outcome::meta_if(changed, project))
     }
 
     pub(super) fn apply_local_settings(
@@ -108,89 +103,99 @@ impl Edit<'_> {
         action: SettingAction,
         store: Option<&PrototypeStore>,
     ) -> Result<Outcome, RuntimeError> {
-        let owner = self.project(project)?;
-        let mut next = owner.overrides(target)?.clone();
+        let id = self.world.owner(project, Some(target))?;
+        let fields = builtin_settings();
         match action {
-            SettingAction::Localize { fields } => {
-                let mut active = next.resolve(owner);
-                if fields.contains(&fields::QualityLimit::KEY)
-                    && !next.contains(fields::QualityLimit::KEY)
-                    && let Some(q) = store.and_then(|s| owner.required_quality_increase(s))
-                {
-                    active.settings.quality_limit = Some(q.to_owned());
-                }
-                for field in fields {
-                    if !next.contains(field) {
-                        next.set(crate::settings::builtin_settings().capture(field, &active)?);
+            SettingAction::Set(action) => {
+                Site::Live(self.ecs_mut(), id).apply(&action, store)?;
+            }
+            SettingAction::Localize { fields: keys } => {
+                let active = self.world.resolve(project, Some(target), store)?;
+                let prior = fields.overrides(self.ecs(), id)?;
+                for key in keys {
+                    if !prior.contains(key) {
+                        let value = fields.capture(key, &active)?;
+                        fields.write_value(self.ecs_mut(), id, &value)?;
                     }
                 }
             }
-            SettingAction::Inherit { fields } => next.inherit(&fields),
-            SettingAction::Set(action) => {
-                Site::Local(owner, &mut next).apply(&action, store)?;
+            SettingAction::Inherit { fields: keys } => {
+                let parent = self.world.owner(project, None)?;
+                let mut layer = fields.overrides(self.ecs(), id)?;
+                layer.inherit(&keys);
+                fields.write_scope(self.ecs_mut(), id, parent, &layer)?;
             }
         }
-        self.set_local_settings(project, target, next)
+        self.local_changes(project, id)
     }
 
-    fn set_local_settings(
-        &mut self,
-        project: ProjectId,
-        target: AnalysisScope,
-        next: LocalSettings,
-    ) -> Result<Outcome, RuntimeError> {
-        next.validate()?;
-        // Display-only edits must not reconcile implicit quality floors in
-        // unrelated factories. Classify only fields this batch actually edits.
-        let owner = self.project(project)?;
-        let changes = crate::settings::builtin_settings().changes(
-            owner,
-            Some(owner.overrides(target)?),
-            owner,
-            Some(&next),
-        );
-        let slot = match target {
-            AnalysisScope::Factory(f) => &mut self.factory_mut(project, f)?.overrides,
-            AnalysisScope::Universe(u) => &mut self.universe_mut(project, u)?.overrides,
-        };
-        let changed = replace(slot, next);
+    fn local_changes(&mut self, p: ProjectId, id: Entity) -> Result<Outcome, RuntimeError> {
+        let (_, changes) =
+            builtin_settings().component_changes(self.state.world(), self.ecs(), id)?;
+        if changes.is_empty() {
+            return Ok(Outcome::none());
+        }
+        self.settings_changed = Some(p);
         Ok(
             if changes.iter().all(|c| c.impact == SettingImpact::Display) {
-                Outcome::meta_if(changed, project)
+                Outcome::meta(p)
             } else {
-                Outcome::solve_all_if(changed, project)
+                Outcome::solve_all(p)
             },
         )
     }
-}
 
-pub(super) fn apply_setting(
-    doc: &mut ProjectDocument,
-    action: ProjectAction,
-    store: Option<&PrototypeStore>,
-) -> Result<Outcome, RuntimeError> {
-    let old = doc.settings.quality_limit.clone();
-    let (key, mut changed) = Site::Project(doc).apply(&action, store)?;
-    if key == fields::QualityLimit::KEY
-        && let Some(store) = store
-        && let Some(required) = doc.required_quality_increase(store)
-    {
-        doc.settings.quality_limit = Some(required.to_owned());
-        changed = doc.settings.quality_limit != old;
+    pub(super) fn set_default<F: SettingField>(
+        &mut self,
+        p: ProjectId,
+        value: F::Value,
+    ) -> Result<bool, RuntimeError> {
+        let owner = self.world.owner(p, None)?;
+        if Setting::<F>::resolve(self.ecs(), owner)? == &value {
+            return Ok(false);
+        }
+        self.ecs_mut()
+            .insert_linked(owner, Setting::<F>::Own(value));
+        self.settings_changed = Some(p);
+        Ok(true)
     }
-    Ok(if key.impact() == SettingImpact::Display {
-        Outcome::meta_if(changed, doc.id)
-    } else {
-        Outcome::solve_all_if(changed, doc.id)
-    })
+
+    pub(super) fn apply_setting(
+        &mut self,
+        p: ProjectId,
+        action: ProjectAction,
+        store: Option<&PrototypeStore>,
+    ) -> Result<Outcome, RuntimeError> {
+        let owner = self.world.owner(p, None)?;
+        let (key, mut changed) = Site::Live(self.ecs_mut(), owner).apply(&action, store)?;
+        if key == fields::QualityLimit::KEY
+            && let Some(store) = store
+        {
+            let level = self.world.increases(p, store.quality_order())?.shared;
+            if level > 0 {
+                self.set_default::<fields::QualityLimit>(
+                    p,
+                    Some(store.quality_order()[level].clone()),
+                )?;
+            }
+            changed = self.setting::<fields::QualityLimit>(p, None)?
+                != self.state.setting::<fields::QualityLimit>(p, None)?;
+        }
+        if changed {
+            self.settings_changed = Some(p);
+        }
+        Ok(if key.impact() == SettingImpact::Display {
+            Outcome::meta_if(changed, p)
+        } else {
+            Outcome::solve_all_if(changed, p)
+        })
+    }
 }
 
 enum Site<'a> {
     Inspect,
-    Project(&'a mut ProjectDocument),
-    Local(&'a ProjectDocument, &'a mut LocalSettings),
+    Live(&'a mut World, Entity),
 }
-
 type Applied = Result<(SettingKey, bool), RuntimeError>;
 
 impl SettingKey {
@@ -265,22 +270,25 @@ impl Site<'_> {
         self,
         apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
     ) -> Applied {
-        let def = F::DEFINITION;
         let changed = match self {
             Self::Inspect => false,
-            Self::Project(p) => apply(def.slot(&mut p.settings, &mut p.planning))?,
-            Self::Local(project, local) => {
-                let mut value = local
-                    .value::<F>()
-                    .unwrap_or_else(|| def.project(project))
-                    .clone();
+            Self::Live(w, id) => {
+                let mut value = Setting::<F>::resolve(w, id)?.clone();
                 apply(&mut value)?;
-                // An explicit write detaches even an equal value.
-                let changed = local.value::<F>() != Some(&value);
-                if changed {
-                    local.set(SettingValue::new::<F>(value));
+                let local = matches!(w.get::<Setting<F>>(id), Some(Setting::Inherit(_)));
+                if local
+                    || w.get::<FactoryId>(id).is_some()
+                    || w.get::<crate::UniverseId>(id).is_some()
+                {
+                    crate::settings::validate_field::<F>(&value)?;
                 }
-                changed
+                if matches!(w.get::<Setting<F>>(id), Some(Setting::Own(previous)) if *previous == value)
+                {
+                    false
+                } else {
+                    w.insert_linked(id, Setting::<F>::Own(value));
+                    true
+                }
             }
         };
         Ok((F::KEY, changed))
@@ -290,17 +298,10 @@ impl Site<'_> {
         use ProjectAction as E;
         if let Some(value) = edit.replacement() {
             let key = value.key();
-            let direct = value.direct()?;
+            value.direct()?;
             let changed = match self {
                 Self::Inspect => false,
-                Self::Project(project) => (direct.write)(project, &value),
-                Self::Local(_, local) => {
-                    let changed = local.get(key) != Some(&value);
-                    if changed {
-                        local.set(value);
-                    }
-                    changed
-                }
+                Self::Live(w, id) => builtin_settings().write_value(w, id, &value)?,
             };
             return Ok((key, changed));
         }

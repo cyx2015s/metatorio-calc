@@ -372,7 +372,12 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     let first = state
         .child_entity(state.scope_entity(P, HERE).unwrap(), M)
         .unwrap();
+    let base = state.revision;
     state.apply_auto_plan(P, F, plan.clone()).unwrap();
+    assert!(matches!(
+        state.sync_document(Some(base)).update,
+        state::DocumentUpdate::FactoryRow { index: 1, entry, .. } if entry.enabled && entry.mechanic == plan[1]
+    ));
     let rows = &state.factory(P, F).unwrap().mechanics;
     assert_eq!(rows[1].mechanic, plan[1]);
     assert!(rows.iter().all(|r| r.enabled));
@@ -382,6 +387,62 @@ fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     state.redo().unwrap();
     assert_eq!(state.factory(P, F).unwrap().mechanics[1].mechanic, plan[1]);
     assert_eq!(state.world().get::<Enabled>(first), Some(&Enabled(true)));
+}
+
+#[test]
+fn rebinding_a_legacy_duplicate_key_cannot_retarget_a_pending_edit() {
+    for action in [
+        MechanicListAction::Reorder {
+            mechanic: M,
+            position: 1,
+        },
+        MechanicListAction::Remove { mechanic: M },
+    ] {
+        let mut d = session().document().clone();
+        d.projects[0].factories[0].mechanics[1].id = M;
+        let mut runtime = Runtime::from_document(d).unwrap();
+        let old = runtime.edit_guard(P).unwrap();
+        let changed = runtime.dispatch(list(action)).unwrap();
+        assert!(changed.changed);
+        assert_eq!(
+            runtime.state.generations().solve(P, HERE),
+            Some(changed.revision)
+        );
+        assert!(runtime.dispatch_checked(&old, toggle(false)).is_err());
+        let next = runtime.edit_guard(P).unwrap();
+        let undo = runtime.state.undo().unwrap();
+        assert_eq!(
+            runtime.state.generations().solve(P, HERE),
+            Some(undo.revision)
+        );
+        assert!(runtime.dispatch_checked(&next, toggle(false)).is_err());
+        let restored = runtime.edit_guard(P).unwrap();
+        runtime.state.redo().unwrap();
+        assert!(runtime.dispatch_checked(&restored, toggle(false)).is_err());
+    }
+}
+
+#[test]
+fn inheriting_a_project_setting_updates_inputs_without_stealing_focus() {
+    let mut s = session();
+    s.dispatch(AppMessage::Project {
+        project: P,
+        action: ProjectAction::SetQualityLimit {
+            quality: Some("epic".into()),
+        },
+    })
+    .unwrap();
+    for action in [HistoryAction::Undo, HistoryAction::Redo] {
+        let r = s.dispatch(AppMessage::History(action)).unwrap();
+        let focus = r.history.focus.unwrap();
+        assert_eq!(
+            (focus.project, focus.factory, focus.universe),
+            (Some(P), None, None)
+        );
+        for scope in [HERE, THERE] {
+            assert_eq!(s.generations().solve(P, scope), Some(r.revision));
+        }
+    }
 }
 
 #[test]

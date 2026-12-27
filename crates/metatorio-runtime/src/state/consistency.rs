@@ -27,7 +27,9 @@ impl Edit<'_> {
         } else {
             Vec::new()
         };
-        let row = match self.stage_row(project, scope, mechanic)? {
+        let key = (project, scope, mechanic);
+        let mut pending = self.read_row(key)?;
+        let row = match &mut pending {
             row::Row::Factory(_, entry) => &mut entry.mechanic,
             row::Row::Universe(_, entry) => {
                 let LocatedMechanic::Local(local) = &mut entry.mechanic else {
@@ -60,6 +62,7 @@ impl Edit<'_> {
         if before.as_ref() == Some(row) {
             return Ok(Outcome::none());
         }
+        self.write_row(key, &pending)?;
         let mut outcome = Outcome::meta(project);
         match scope {
             AnalysisScope::Factory(factory) => {
@@ -245,37 +248,6 @@ impl RuntimeState {
 }
 
 impl ProjectDocument {
-    pub(super) fn implicit_quality(&self, store: &PrototypeStore) -> ImplicitQuality {
-        let Increases { shared, local } = self.increases(store);
-        let mut out = ImplicitQuality {
-            shared,
-            ..Default::default()
-        };
-        if shared > 0 {
-            for f in &self.factories {
-                if !f.overrides.contains(fields::QualityLimit::KEY) {
-                    out.factories.insert(f.id, shared);
-                }
-            }
-            for u in &self.universes {
-                if !u.overrides.contains(fields::QualityLimit::KEY) {
-                    out.universes.insert(u.id, shared);
-                }
-            }
-        }
-        for (scope, above) in local {
-            match scope {
-                AnalysisScope::Factory(id) => {
-                    out.factories.insert(id, above);
-                }
-                AnalysisScope::Universe(id) => {
-                    out.universes.insert(id, above);
-                }
-            }
-        }
-        out
-    }
-
     fn increases(&self, store: &PrototypeStore) -> Increases {
         self.increases_with(store.quality_order(), None, None)
     }
@@ -449,61 +421,5 @@ impl Increases {
             result.settings.quality_limit = Some(store.quality_order()[above].clone());
         }
         result
-    }
-}
-
-impl ProjectDocument {
-    // Old documents can have an implicit floor, even when opened offline.
-    // Persist it in the same transaction as the edit that removed the last
-    // high-quality row. Explicit changes of owner or limit take precedence.
-    pub(super) fn reconcile_quality(&mut self, old: Option<&Self>, store: &PrototypeStore) -> bool {
-        use crate::SettingValue;
-        let mut required = self.increases(store);
-        if let Some(old) = old.filter(|p| p.context_id == self.context_id) {
-            let prior = old.increases(store);
-            if self.settings.quality_limit == old.settings.quality_limit {
-                required.shared = required.shared.max(prior.shared);
-            }
-            for (scope, above) in prior.local {
-                if self.overrides(scope).is_ok_and(|o| {
-                    o.get(fields::QualityLimit::KEY)
-                        == old
-                            .overrides(scope)
-                            .ok()
-                            .and_then(|v| v.get(fields::QualityLimit::KEY))
-                }) {
-                    if let Some((_, target)) = required.local.iter_mut().find(|e| e.0 == scope) {
-                        *target = (*target).max(above);
-                    } else {
-                        required.local.push((scope, above));
-                    }
-                }
-            }
-        }
-        let order = store.quality_order();
-        if required.shared > 0 {
-            self.settings.quality_limit = Some(order[required.shared].clone());
-        }
-        let changed = required.shared > 0 || !required.local.is_empty();
-        for (scope, above) in required.local {
-            let target = match scope {
-                AnalysisScope::Factory(f) => self
-                    .factories
-                    .iter_mut()
-                    .find(|s| s.id == f)
-                    .map(|s| &mut s.overrides),
-                AnalysisScope::Universe(u) => self
-                    .universes
-                    .iter_mut()
-                    .find(|s| s.id == u)
-                    .map(|s| &mut s.overrides),
-            };
-            if let Some(target) = target {
-                target.set(SettingValue::new::<crate::settings::fields::QualityLimit>(
-                    Some(order[above].clone()),
-                ));
-            }
-        }
-        changed
     }
 }

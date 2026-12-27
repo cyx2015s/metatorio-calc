@@ -230,7 +230,7 @@ impl InspectionRegistry {
             .ok_or_else(|| invalid(name, "没有安装此版本的分析插件"))?;
         layer.install(field.0.snapshot(w, target)?)
     }
-    fn bind(&self, layer: &mut InspectionSettings) -> Result<(), RuntimeError> {
+    pub(crate) fn bind(&self, layer: &mut InspectionSettings) -> Result<(), RuntimeError> {
         layer.bound = LocalSettings::default();
         for (name, raw) in &mut layer.values {
             if let Some(field) = self.fields.binding(name) {
@@ -310,6 +310,9 @@ impl InspectionRegistry {
 }
 
 impl InspectionSettings {
+    pub(crate) fn present(world: &World) -> bool {
+        world.iter::<Layout>().next().is_some()
+    }
     pub(crate) fn read(w: &World, id: Entity) -> Self {
         let Some(layout) = w.get::<Layout>(id) else {
             return Self::default();

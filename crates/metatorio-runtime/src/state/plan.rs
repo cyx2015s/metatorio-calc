@@ -22,11 +22,11 @@ impl Edit<'_> {
             project,
             Some(AnalysisScope::Factory(factory)),
         )?;
-        let doc = self.factory_mut(project, factory)?;
+        let doc = self.state.factory(project, factory)?;
         if let Some(store) = store {
             crate::validate::factory_profile(store, doc, preserve, &plan)?;
         }
-        let original = std::mem::take(&mut doc.mechanics);
+        let original = doc.mechanics.clone();
         let mut applied = Applied::default();
         // Preserve the ordinary factory convention: if every payload was
         // selected in replacement mode, re-enable it without losing its ID.
@@ -59,10 +59,14 @@ impl Edit<'_> {
                 },
             )
         };
-        let doc = self.factory_mut(project, factory)?;
-        doc.mechanics = rows;
-        applied.changed = changed || !doc.strict_source;
-        doc.strict_source = true;
+        let target = AnalysisScope::Factory(factory);
+        if changed {
+            let old = self.state.factory(project, factory)?.mechanics.clone();
+            self.install_plan_rows(project, target, &old, &rows)?;
+        }
+        let strict =
+            self.change_constraints(project, target, |c| replace(&mut c.strict_source, true))?;
+        applied.changed = changed || strict;
         Ok(applied)
     }
 
@@ -77,11 +81,11 @@ impl Edit<'_> {
             project,
             Some(AnalysisScope::Universe(universe)),
         )?;
-        let doc = self.universe_mut(project, universe)?;
+        let doc = self.state.universe(project, universe)?;
         if let Some(store) = store {
             crate::validate::universe_profile(store, doc, preserve, &plan)?;
         }
-        let original = std::mem::take(&mut doc.mechanics);
+        let original = doc.mechanics.clone();
         let mut applied = Applied::default();
         let (rows, changed) = merge_plan(
             original,
@@ -98,10 +102,14 @@ impl Edit<'_> {
                 }
             },
         );
-        let doc = self.universe_mut(project, universe)?;
-        doc.mechanics = rows;
-        applied.changed = changed || !doc.strict_source;
-        doc.strict_source = true;
+        let target = AnalysisScope::Universe(universe);
+        if changed {
+            let old = self.state.universe(project, universe)?.mechanics.clone();
+            self.install_plan_rows(project, target, &old, &rows)?;
+        }
+        let strict =
+            self.change_constraints(project, target, |c| replace(&mut c.strict_source, true))?;
+        applied.changed = changed || strict;
         Ok(applied)
     }
 }
