@@ -319,7 +319,7 @@ pub(crate) fn prepare_candidates<'a>(
 /// 有别的产同种流体的方式，显式更利于解读）。
 ///
 /// **销毁**（`TileDispose`）也在同一趟里枚举：当前环境只取**一个**
-/// `destroys_dropped_items` 的地格，再对全部物品展开——只需一个地格就能
+/// `destroys_dropped_items` 的地格，再对每个物品及其各档品质展开——只需一个地格就能
 /// 代表该环境的销毁途径，按地格展开只会让候选数乘上地格数。
 pub(crate) fn enumerate_tiles(
     store: &PrototypeStore,
@@ -334,13 +334,7 @@ pub(crate) fn enumerate_tiles(
     if generated.is_some_and(|tiles| tiles.is_empty()) {
         return;
     }
-    // 销毁：**当前环境只取一个**可销毁的地格。有一个地格能销毁，就意味着该环境
-    // 上有便宜的销毁途径——按地格展开只会让候选数乘上地格数，没有任何新信息。
-    // 取到的那个地格再对所有物品展开（物品维度是必须的：销毁流要指名消耗什么）。
     let mut disposal_tile: Option<String> = None;
-    if environment.is_space_platform {
-        disposal_tile = Some("empty-space".to_string());
-    }
     for record in store.group(PrototypeGroup::Tile) {
         if metatorio_solver::control::check_cancelled().is_err() {
             return;
@@ -351,7 +345,10 @@ pub(crate) fn enumerate_tiles(
         let Some(tile) = record.component::<TileComponent>() else {
             continue;
         };
-        if tile.destroys_dropped_items && disposal_tile.is_none() {
+        // 平台优先使用真实存在的背景地格。精简原型可能只含启动包可铺出的销毁地格。
+        if (environment.is_space_platform && record.name == "empty-space")
+            || (tile.destroys_dropped_items && disposal_tile.is_none())
+        {
             disposal_tile = Some(record.name.clone());
         }
         if tile.fluid.is_none() {
@@ -384,10 +381,16 @@ pub(crate) fn enumerate_tiles(
 
     if let Some(tile) = disposal_tile {
         for record in store.group(PrototypeGroup::Item) {
-            out.push(Mechanic::TileDispose(metatorio_core::TileDisposeMechanic {
-                tile: tile.clone(),
-                item: IdWithQuality::new(record.name.clone(), &major_quality),
-            }));
+            if metatorio_solver::control::check_cancelled().is_err() {
+                return;
+            }
+            // 销毁消耗精确的物品品质。机器主品质不能代替配方或采矿产生的副产品品质。
+            for quality in 0..=options.quality_limit {
+                out.push(Mechanic::TileDispose(metatorio_core::TileDisposeMechanic {
+                    tile: tile.clone(),
+                    item: IdWithQuality::new(record.name.clone(), quality_name(ctx, quality)),
+                }));
+            }
         }
     }
 }

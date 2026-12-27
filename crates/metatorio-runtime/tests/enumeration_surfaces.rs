@@ -325,6 +325,106 @@ fn mining_candidates_are_not_duplicated_by_product_quality_limit() {
 }
 
 #[test]
+fn disposal_covers_the_quality_range_without_duplicating_equivalent_tiles() {
+    let mut dump = fixture();
+    // Nauvis already has lava. A second eligible tile has identical flow and cost.
+    dump["tile"]["water"]["destroys_dropped_items"] = json!(true);
+    let store = PrototypeStore::load(&dump).unwrap();
+    let mut opts = options(Some("nauvis"), None);
+    let qualities = |opts: &EnumerateOptions| {
+        enumerate(&store, opts)
+            .into_iter()
+            .filter_map(|m| match m {
+                Mechanic::TileDispose(d) if d.item.id == "gear" => Some(d.item.quality),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(qualities(&opts), ["normal"]);
+    opts.quality_limit = 1;
+    for major in 0..=1 {
+        opts.major_quality = major;
+        assert_eq!(qualities(&opts), ["normal", "legendary"]);
+    }
+}
+
+#[test]
+fn strict_sink_disposes_the_coproduct_at_its_own_quality_in_both_scopes() {
+    use metatorio_core::{DualVar, LocatedDualVar, LocatedMechanic, Location};
+    let dump = json!({
+        "quality":{"normal":{"level":0, "next":"legendary"}, "legendary":{"level":5}},
+        "tile":{"lava":{"destroys_dropped_items":true}},
+        "planet":{"nauvis":{"map_gen_settings":{
+            "autoplace_settings":{"tile":{"settings":{"lava":{}}}}
+        }}},
+        "item":{
+            "ore":{"stack_size":10,"weight":1000}, "gear":{"stack_size":10,"weight":1000},
+            "slag":{"stack_size":10,"weight":1000}
+        },
+        "recipe":{"gear":{"enabled":true, "energy_required":1,
+            "ingredients":[{"type":"item","name":"ore","amount":1}],
+            "results":[{"type":"item","name":"gear","amount":1},{"type":"item","name":"slag","amount":2}]
+        }},
+        "assembling-machine":{"press":{
+            "crafting_speed":1, "crafting_categories":["crafting"], "collision_box":[[0,0],[1,1]],
+            "energy_usage":"0W", "energy_source":{"type":"void"}
+        }}
+    });
+    let here = Location::planet("nauvis");
+    let ore = DualVar::Item(IdWithQuality::new("ore", "legendary"));
+    let gear = DualVar::Item(IdWithQuality::new("gear", "legendary"));
+    let mut rt = Runtime::from_document(serde_json::from_value(json!({"projects":[{
+        "id":1, "context_id":"tiles", "settings":{"all_accessible":true, "major_quality":"normal"},
+        "planning":{"preserve_existing_mechanics":false},
+        "factories":[{"id":2, "settings":{"planet":"nauvis"}, "strict_sink":true,
+            "external_inputs":[{"id":4,"flow":ore,"penalty":2.}],
+            "targets":[{"id":5,"flow":gear,"amount":1.}]}],
+        "universes":[{"id":3, "strict_sink":true,
+            "external_inputs":[{"id":6,"flow":LocatedDualVar::new(here.clone(),ore),"penalty":2.}],
+            "targets":[{"id":7,"flow":LocatedDualVar::new(here.clone(),gear),"amount":1.}]}]
+    }]})).unwrap());
+    rt.install_context("tiles".into(), PrototypeStore::load(&dump).unwrap());
+    let p = ProjectId(1);
+    let f = FactoryId(2);
+    let u = UniverseId(3);
+    // One legendary ore, a normal 1x1 press and two legendary slag per second.
+    let expected = 2. + 1. + 2. / 16.;
+    rt.auto_plan(p, f).unwrap();
+    rt.auto_plan_universe(p, u).unwrap();
+    let slag = IdWithQuality::new("slag", "legendary");
+    let dumps_slag =
+        |m: &Mechanic| matches!(m, Mechanic::TileDispose(d) if d.tile == "lava" && d.item == slag);
+    assert!(
+        rt.state
+            .factory(p, f)
+            .unwrap()
+            .mechanics
+            .iter()
+            .any(|row| row.enabled && dumps_slag(&row.mechanic))
+    );
+    assert!(
+        rt.state
+            .universe(p, u)
+            .unwrap()
+            .mechanics
+            .iter()
+            .any(|row| {
+                row.enabled
+                    && matches!(&row.mechanic, LocatedMechanic::Local(m)
+            if m.location == here && dumps_slag(&m.mechanic))
+            })
+    );
+    let SolveStatus::Solved { cost, .. } = rt.solve_factory(p, f).unwrap().status else {
+        panic!("factory cannot replay its disposal");
+    };
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(p, u).unwrap().status else {
+        panic!("universe cannot replay its disposal");
+    };
+    assert!((cost - expected).abs() < 1e-7, "{cost}");
+}
+
+#[test]
 fn resources_and_plants_obey_their_own_surface_conditions() {
     let mut dump = fixture();
     dump["resource"]["ore-node"]["surface_conditions"] =
@@ -554,7 +654,7 @@ fn platform_starter_tiles_are_roots_and_do_not_require_an_orbit_planet() {
     assert!(
         enumerate(&store, &options(None, Some("space-platform")))
             .iter()
-            .any(|m| matches!(m, Mechanic::TileDispose(_)))
+            .any(|m| matches!(m, Mechanic::TileDispose(d) if d.tile == "lava"))
     );
 }
 
