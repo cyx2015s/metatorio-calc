@@ -665,3 +665,40 @@ fn adjacent_value_replays_keep_live_stamps_without_recopying_the_whole_column() 
     assert_eq!(again.get::<Velocity>(b), Some(&Velocity(3)));
     assert_eq!(first.get::<Velocity>(b), None);
 }
+
+#[test]
+fn replay_keeps_local_membership_but_detects_writes_to_either_kind_of_pinned_column() {
+    let mut first = World::default();
+    let a = first.spawn();
+    let b = first.spawn();
+    first.insert(a, Position(1));
+    first.insert(a, Velocity(2));
+    first.insert_linked(a, Link(b));
+    let mut next = first.clone();
+    next.insert(a, Position(3));
+
+    for shared in [false, true] {
+        let mut replay = Replay::new([TypeId::of::<Velocity>()]);
+        let current = replay.restore(&first, &first, &first, |w, _| {
+            w.remove::<Velocity>(a);
+            w.insert(b, Velocity(4));
+        });
+        let edited = replay.restore(&current, &first, &next, |w, map| {
+            assert!(map.is_none());
+            assert_eq!(w.get::<Velocity>(a), None);
+            assert_eq!(w.get::<Velocity>(b), Some(&Velocity(4)));
+            if shared {
+                w.insert_linked(a, Link(a));
+            } else {
+                w.get_mut::<Position>(a).unwrap().0 = 5;
+            }
+        });
+        let mut branch = edited.clone();
+        assert!(branch.despawn(a));
+        assert!(branch.despawn(b));
+        assert_eq!(branch.iter::<Velocity>().count(), 0);
+        let clean = replay.restore(&edited, &next, &next, |_, map| assert!(map.is_some()));
+        assert_eq!(clean.get::<Link>(a), Some(&Link(b)));
+        assert_eq!(clean.get::<Position>(a), Some(&Position(3)));
+    }
+}

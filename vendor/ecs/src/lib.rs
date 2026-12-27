@@ -164,17 +164,23 @@ impl Replay {
         // rekeyed stamp pages a second time when reviving a large subtree.
         let slots = next.ids.slot_id();
         let indices = next.indices.clone();
-        let protected: Vec<_> = indices
-            .iter()
-            .filter(|(ty, _)| !self.local.contains(ty))
-            .map(|(_, &i)| (i, next.columns[i].clone()))
-            .collect();
+        // The immutable checkpoint already pins shared columns. Keep an
+        // extra strong reference only for replayed or rekeyed columns.
+        let mut protected = Vec::with_capacity(indices.len());
+        for (ty, &i) in indices.iter() {
+            if !self.local.contains(ty) {
+                let column = &next.columns[i];
+                let pin = (!Arc::ptr_eq(column, &to.columns[i])).then(|| column.clone());
+                protected.push((i, pin));
+            }
+        }
         adjust(&mut next, map.as_ref());
         let clean = slots.ptr_eq(&next.ids.slot_id())
             && Arc::ptr_eq(&indices, &next.indices)
-            && protected
-                .iter()
-                .all(|(i, column)| Arc::ptr_eq(column, &next.columns[*i]));
+            && protected.iter().all(|(i, pin)| {
+                let column = pin.as_ref().unwrap_or(&to.columns[*i]);
+                Arc::ptr_eq(column, &next.columns[*i])
+            });
         self.last = clean.then(|| (Snapshot::of(to), Snapshot::of(&next)));
         next
     }
