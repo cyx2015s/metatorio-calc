@@ -16,7 +16,7 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    internals.invoke=async(command,args={})=>{
     if(command==='plugin:event|listen')events.set(args.event,args.handler);
     if(window.__updateDeferred.has(command)) {
-     const value=command==='get_document'?structuredClone(window.__layoutDocument):command==='implicit_sources'&&args.factory===9?['Heat']:command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await raw(command,args);
+     const value=command==='implicit_sources'&&args.factory===9?['Heat']:command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await raw(command,args);
      return new Promise(resolve=>window.__updatePending.push({command,args,resolve:()=>resolve(value)}));
     }
     if(command==='productivity'&&args.project===10)return {recipes:[],mining:10,auto_mining:0,infinite_levels:[],ignore:false};
@@ -34,9 +34,9 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   assert.equal(await run(()=>window.__layoutCalls.slice(window.__callStart).filter(c=>c.command==='dispatch').length),0);
 
   // An old snapshot is deliberately held while a newer refresh is requested.
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.add('get_document');window.__oldRefresh=r.refresh();});
-  await waitFor(async()=>await run(()=>window.__updatePending.some(p=>p.command==='get_document')));
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__layoutDocument.projects[0].factories[0].mechanics[0].enabled=false;window.__updateDeferred.delete('get_document');window.__newRefresh=r.refresh();const pending=window.__updatePending.find(p=>p.command==='get_document');pending.resolve();});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.add('sync_document');window.__oldRefresh=r.refresh();});
+  await waitFor(async()=>await run(()=>window.__updatePending.some(p=>p.command==='sync_document')));
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__layoutDocument.projects[0].factories[0].mechanics[0].enabled=false;window.__updateDeferred.delete('sync_document');window.__newRefresh=r.refresh();const pending=window.__updatePending.find(p=>p.command==='sync_document');pending.resolve();});
   await run(async()=>{await window.__oldRefresh;await window.__newRefresh;});
   await waitFor(async()=>(await page.locator('[data-mechanic-id="1"] .enabled').getAttribute('aria-checked'))==='false');
 

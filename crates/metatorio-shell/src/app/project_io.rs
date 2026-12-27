@@ -5,9 +5,10 @@
 //! queries never take the gate. Lock order: project_io, runtime, project_paths.
 
 use super::{
-    AppDocument, AppState, Host, ProjectFileOpen, ProjectId, Runtime, RuntimeCommand, emit,
+    AppState, Host, ProjectFileOpen, ProjectId, Runtime, RuntimeCommand, emit,
     ensure_context_loaded_offlock, with_runtime,
 };
+use metatorio_runtime::AppDocument;
 use std::{
     collections::HashMap,
     fs::{self, File},

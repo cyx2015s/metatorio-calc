@@ -45,10 +45,10 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
     const raw=window.__TAURI_INTERNALS__.invoke;
     window.__realFixtureExports=[];
     window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
-     if(command==='get_document')return structuredClone(doc);
      if(command==='sync_document') {
       const sync=await raw(command,args),generation=entry.solved.report.context_generation;
       return {...sync,revision:entry.solved.revision,
+        update:{kind:'full',document:structuredClone(doc)},solve_generations:window.__scopeVersions(doc,entry.solved.revision),
        context_generations:generation==null?[]:[[entry.project,generation]]};
      }
      if(command==='list_contexts') {

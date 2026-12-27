@@ -16,12 +16,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     window.__externalEdit = () => { generation = ++revision; };
     window.__previewRequests = [];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
-      if (command === 'sync_document') return { ...await invoke(command, args), revision,
-        solve_generations: window.__scopeVersions(doc, generation) };
-      if (command === 'get_document' && window.__delayDocument) {
+      if (command === 'sync_document') {
+        const publication = { ...await invoke(command, args), revision,
+          solve_generations: window.__scopeVersions(doc, generation) };
+        if (!window.__delayDocument) return publication;
         window.__delayDocument = false;
-        const old = structuredClone(doc);
-        return new Promise(resolve => window.__releaseDocument = () => resolve(old));
+        return new Promise(resolve => window.__releaseDocument = () => resolve(publication));
       }
       if (command === 'universe_preview') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
       if (command === 'dispatch') {

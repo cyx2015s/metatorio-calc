@@ -106,7 +106,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5269)}, async (browser, url
         // The layout fixture treats every dispatch as an edit. A factory
         // cache miss requests a read-only solve with no new revision.
         if (a.message.scope === 'factory' && a.message.action.action.solve === 'recompute') {
-          return {revision:state.revision, changed:false, created:{}, commands:[], history:await base('history_state')};
+          return {revision:state.revision, changed:false, created:{}, commands:[], history:(await base('sync_document', {base:null})).history};
         }
       }
       if (cmd === 'evaluate_activity_catalog' || cmd === 'configure_activity') return window.activityBridge(a);

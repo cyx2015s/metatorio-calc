@@ -86,9 +86,7 @@ fn an_installed_activity_can_supply_a_live_factory_without_publishing_machine_ro
     assert!(!session.show_processes);
     assert_eq!(session.revision(), revision);
     assert_eq!(
-        &workers
-            .block_on(app::get_document(&session.host()))
-            .unwrap(),
+        &published(&session).export_document(),
         &before.export_document()
     );
 }

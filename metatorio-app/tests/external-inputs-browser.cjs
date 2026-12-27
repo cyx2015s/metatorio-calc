@@ -19,7 +19,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
         if (command === 'dispatch') {
           const action = args.message.action?.action?.['external-input'];
           // Match Tauri's JSON boundary: do not retain Svelte proxy objects in
-          // the mock document, which get_document later structured-clones.
+          // the mock document, which sync_document later structured-clones.
           const find = flow => factory.external_inputs.find(input => JSON.stringify(input.flow) === JSON.stringify(flow));
           if (action?.add) {
             const old = find(action.add.input.flow);

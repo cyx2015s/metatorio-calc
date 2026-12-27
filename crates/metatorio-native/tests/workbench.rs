@@ -617,10 +617,10 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
     tick(&mut session, &ctx);
     assert_eq!(session.editor.cost(), Some(cost));
     let host = session.host();
-    let original = workers.block_on(app::get_document(&host)).unwrap();
+    let original = published(&session).export_document();
     session.send(scenario::cycle(7, 0)[0].1.clone());
     finish(&mut session, &ctx);
-    let edited = workers.block_on(app::get_document(&host)).unwrap();
+    let edited = published(&session).export_document();
     assert_ne!(original, edited);
     let after = session.editor.cost().expect("editor should recompute");
     assert!((cost - after).abs() > 1e-5);
@@ -635,17 +635,14 @@ fn native_and_headless_match_real_factory_and_delivery_and_late_publications_are
         ))
         .unwrap_err();
     assert_eq!(stale.code, "stale-document");
-    assert_eq!(workers.block_on(app::get_document(&host)).unwrap(), edited);
+    assert_eq!(published(&session).export_document(), edited);
     for (action, expected) in [
         (HistoryAction::Undo, &original),
         (HistoryAction::Redo, &edited),
     ] {
         session.send(AppMessage::History(action));
         finish(&mut session, &ctx);
-        assert_eq!(
-            &workers.block_on(app::get_document(&host)).unwrap(),
-            expected
-        );
+        assert_eq!(&published(&session).export_document(), expected);
     }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("factory.metatorio");

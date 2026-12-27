@@ -74,15 +74,11 @@ async function seed(page, count, withHeat = false) {
     if(command==='plugin:app|version') return '1.5.33';
     if(command==='take_project_open_requests') return [];
     if(command==='sync_document') {
-     // Full snapshots for fixtures without a revision log. Delegate both
-     // reads so scenarios can still delay or replace the backing document.
-     const ipc=window.__TAURI_INTERNALS__;
-     const [document,history]=await Promise.all([ipc.invoke('get_document'),ipc.invoke('history_state')]);
+     // One publication owns both the history cursor and the displayed rows.
+     const document=structuredClone(doc);
      return {session:'browser',revision:0,history,offline_generations:[],context_generations:[],
        solve_generations:window.__scopeVersions(document),update:{kind:'full',document}};
     }
-    if(command==='get_document') return structuredClone(doc);
-    if(command==='history_state') return history;
     if(command==='list_contexts') return {active:'test',contexts:[ctx]};
     if(command==='catalog_index') return index;
     if(command==='icon') return null;

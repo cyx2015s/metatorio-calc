@@ -28,7 +28,6 @@ use metatorio_data::{
     ResourceEntityComponent, TechnologyComponent,
 };
 use metatorio_runtime::{
-    document::AppDocument,
     id::{FactoryId, MechanicId, ProjectId},
     message::{AppMessage, RuntimeCommand},
     prototype::{
@@ -4645,25 +4644,11 @@ where
     .map_err(|error| error.to_string())?
 }
 
-pub async fn get_document(host: &Arc<dyn Host>) -> Result<AppDocument, String> {
-    read_document(host, |runtime| {
-        let snapshot = runtime.state.read_snapshot();
-        move || snapshot.export_document()
-    })
-    .await
-}
-
 pub async fn sync_document(
     host: &Arc<dyn Host>,
     base: Option<u64>,
 ) -> Result<metatorio_runtime::DocumentSync, String> {
     read_document(host, move |runtime| runtime.sync_task(base)).await
-}
-
-pub async fn history_state(
-    host: &Arc<dyn Host>,
-) -> Result<metatorio_runtime::HistoryStatus, String> {
-    run_blocking(host, |runtime| Ok(runtime.state.history_status())).await
 }
 
 /// A read for the settings panel. Never mix a fresh derived limit with
@@ -4757,7 +4742,7 @@ mod tests {
         ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
         ProjectAction,
     };
-    use metatorio_runtime::{SolveStatus, analysis::AnalysisScope};
+    use metatorio_runtime::{AppDocument, SolveStatus, analysis::AnalysisScope};
 
     use super::*;
 
@@ -5237,7 +5222,8 @@ mod tests {
         let preview = |id: &str| analyze_factory(&host, id.into(), request.clone());
         preview("old").await.unwrap();
         assert!(preview("old").await.is_err());
-        assert_eq!(get_document(&host).await.unwrap(), original);
+        let frame = || file.state.runtime.lock().unwrap().state.read_snapshot();
+        assert_eq!(frame().export_document(), original);
         cancel_analysis(&file.state, "old").unwrap();
         assert!(apply_frontier(&host, "old", 0, None).await.is_err());
         preview("old").await.unwrap();
@@ -5259,8 +5245,10 @@ mod tests {
                 .contains("变化")
         );
         assert!(
-            get_document(&host).await.unwrap().projects[0].factories[0]
-                .budgets
+            frame()
+                .scope(project, AnalysisScope::Factory(factory))
+                .unwrap()
+                .budgets()
                 .is_empty()
         );
         preview("chosen").await.unwrap();
@@ -5282,12 +5270,16 @@ mod tests {
         assert!(apply_frontier(&host, "chosen", 0, None).await.is_err());
         assert!(inspect_frontier(&file.state, "chosen", 0).is_err());
         assert_eq!(
-            get_document(&host).await.unwrap().projects[0].factories[0].budgets[0].max,
+            frame()
+                .scope(project, AnalysisScope::Factory(factory))
+                .unwrap()
+                .budgets()[0]
+                .max,
             Some(1.)
         );
         // Another open editor was still showing an empty budget list when
         // "chosen" committed. Its next preview starts on a *current* snapshot.
-        let current = get_document(&host).await.unwrap();
+        let current = frame();
         preview("late").await.unwrap();
         assert!(
             apply_frontier(&host, "late", 0, Some(vec![]))
@@ -5295,7 +5287,7 @@ mod tests {
                 .unwrap_err()
                 .contains("预算已被其他操作修改")
         );
-        assert_eq!(get_document(&host).await.unwrap(), current);
+        assert_eq!(frame().export_document(), current.export_document());
         assert!(inspect_frontier(&file.state, "late", 0).is_err());
         std::fs::remove_dir_all(&file.dir).unwrap();
     }

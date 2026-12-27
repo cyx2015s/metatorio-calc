@@ -208,7 +208,7 @@ class RuntimeStore {
     this.lastError = this.lastDiagnostic.message;
   }
   ready = $state(false);
-  /** 撤销/重做可用性（启动时 history_state 初始化，之后每次 dispatch 回执同步）。 */
+  /** 撤销/重做可用性（随文档一同发布）。 */
   history = $state<HistoryStatus>({
     can_undo: false,
     can_redo: false,

@@ -17,7 +17,6 @@ const commands = new Proxy(generatedCommands, {
 });
 
 export const dispatch = commands.dispatch;
-export const getDocument = commands.getDocument;
 export const syncDocument = commands.syncDocument;
 export const universePreview = commands.universePreview;
 export const machineReview = commands.machineReview;
@@ -49,7 +48,6 @@ export const autoPlanUniverse = commands.autoPlanUniverse;
 export const beginNetworkPng = commands.beginNetworkPng;
 export const finishNetworkPng = commands.finishNetworkPng;
 export const abortNetworkPng = commands.abortNetworkPng;
-export const historyState = commands.historyState;
 export const accessibility = commands.accessibility;
 export const milestonesOrdered = commands.milestonesOrdered;
 export const productivity = commands.productivity;

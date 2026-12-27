@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use metatorio_core::{Accessible, DualVar};
-use metatorio_runtime::document::AppDocument;
 use metatorio_runtime::id::{FactoryId, MechanicId, ProjectId, UniverseId};
 use metatorio_runtime::message::AppMessage;
 use metatorio_runtime::state::DispatchResult;
@@ -467,23 +466,11 @@ async fn generate_factory_blueprint(
 
 #[tauri::command]
 #[specta::specta]
-async fn get_document(host: HostState<'_>) -> Result<AppDocument, String> {
-    metatorio_shell::app::get_document(&host_of(&host)).await
-}
-
-#[tauri::command]
-#[specta::specta]
 async fn sync_document(
     host: HostState<'_>,
     base: Option<u64>,
 ) -> Result<metatorio_runtime::DocumentSync, String> {
     metatorio_shell::app::sync_document(&host_of(&host), base).await
-}
-
-#[tauri::command]
-#[specta::specta]
-async fn history_state(host: HostState<'_>) -> Result<metatorio_runtime::HistoryStatus, String> {
-    metatorio_shell::app::history_state(&host_of(&host)).await
 }
 
 #[tauri::command]

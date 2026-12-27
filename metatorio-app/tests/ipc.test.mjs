@@ -44,7 +44,7 @@ test('generated commands preserve wire names, argument casing and UI adapters', 
 test('string and structured command errors still reject without result wrapping', async () => {
   for (const error of ['failure', { code: 'invalid-command', message: 'invalid' }]) {
     mockIPC(() => Promise.reject(error));
-    await assert.rejects(client.getDocument(), actual => actual === error);
+    await assert.rejects(client.syncDocument(null), actual => actual === error);
   }
 });
 
@@ -72,7 +72,7 @@ test('typed event subscriptions retain payloads and support unlisten', async () 
 
 test('browser command guard produces a useful rejection', async () => {
   delete window.__TAURI_INTERNALS__;
-  await assert.rejects(client.getDocument(), /不在 Tauri 环境中/);
+  await assert.rejects(client.syncDocument(null), /不在 Tauri 环境中/);
 });
 
 test('JSON null floats are displayed as unavailable instead of zero', () => {
