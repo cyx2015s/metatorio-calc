@@ -629,6 +629,7 @@ export type AutoPlanProgress = AutoPlanProgress_Serialize | AutoPlanProgress_Des
 export type AutoPlanProgressEvent = AutoPlanProgressEvent_Serialize | AutoPlanProgressEvent_Deserialize;
 
 export type AutoPlanProgressEvent_Deserialize = {
+	session: string,
 	project: ProjectId,
 	target: AnalysisScope,
 	run_id: number,
@@ -636,6 +637,7 @@ export type AutoPlanProgressEvent_Deserialize = {
 } & AutoPlanProgress_Deserialize;
 
 export type AutoPlanProgressEvent_Serialize = {
+	session: string,
 	project: ProjectId,
 	target: AnalysisScope,
 	run_id: number,
@@ -2247,6 +2249,7 @@ export type FactorySettings_Serialize = {
 export type FactorySolveError = FactorySolveError_Serialize | FactorySolveError_Deserialize;
 
 export type FactorySolveError_Deserialize = {
+	session: string,
 	project: ProjectId,
 	factory: FactoryId,
 	revision: number,
@@ -2254,6 +2257,7 @@ export type FactorySolveError_Deserialize = {
 } & Diagnostic_Deserialize;
 
 export type FactorySolveError_Serialize = {
+	session: string,
 	project: ProjectId,
 	factory: FactoryId,
 	revision: number,
@@ -4716,6 +4720,10 @@ export type SolarMechanic_Serialize = {
 	accumulator: IdWithQuality,
 };
 
+export type SolutionEvent<T> = {
+	session: string,
+} & T;
+
 export type SolveAction =
 /**  按工厂**当前的** `strict_source` / `strict_sink` 重新求解（不修改文档设置）。 */
 "recompute" |
@@ -4784,15 +4792,9 @@ export type SolveDiagnostics_Serialize = {
 
 export type SolveErrorEvent = SolveErrorEvent_Serialize | SolveErrorEvent_Deserialize;
 
-export type SolveErrorEvent_Deserialize = SolveErrorPayload_Deserialize;
+export type SolveErrorEvent_Deserialize = FactorySolveError_Deserialize;
 
-export type SolveErrorEvent_Serialize = SolveErrorPayload_Serialize;
-
-export type SolveErrorPayload = SolveErrorPayload_Serialize | SolveErrorPayload_Deserialize;
-
-export type SolveErrorPayload_Deserialize = string | FactorySolveError_Deserialize;
-
-export type SolveErrorPayload_Serialize = string | FactorySolveError_Serialize;
+export type SolveErrorEvent_Serialize = FactorySolveError_Serialize;
 
 /**
  *  Last publication that changed the numerical inputs of each live scope.
@@ -4808,9 +4810,9 @@ export type SolveResult = SolveResult_Serialize | SolveResult_Deserialize;
 
 export type SolveResultEvent = SolveResultEvent_Serialize | SolveResultEvent_Deserialize;
 
-export type SolveResultEvent_Deserialize = SolveResult_Deserialize;
+export type SolveResultEvent_Deserialize = SolutionEvent<SolveResult_Deserialize>;
 
-export type SolveResultEvent_Serialize = SolveResult_Serialize;
+export type SolveResultEvent_Serialize = SolutionEvent<SolveResult_Serialize>;
 
 export type SolveResult_Deserialize = {
 	/**  用于检验过期前端事件的文档版本。 */
@@ -5343,6 +5345,7 @@ export type UniverseSolveErrorEvent_Deserialize = UniverseSolveError_Deserialize
 export type UniverseSolveErrorEvent_Serialize = UniverseSolveError_Serialize;
 
 export type UniverseSolveError_Deserialize = {
+	session: string,
 	project: ProjectId,
 	universe: UniverseId,
 	revision: number,
@@ -5351,6 +5354,7 @@ export type UniverseSolveError_Deserialize = {
 };
 
 export type UniverseSolveError_Serialize = {
+	session: string,
 	project: ProjectId,
 	universe: UniverseId,
 	revision: number,
@@ -5362,9 +5366,9 @@ export type UniverseSolveResult = UniverseSolveResult_Serialize | UniverseSolveR
 
 export type UniverseSolveResultEvent = UniverseSolveResultEvent_Serialize | UniverseSolveResultEvent_Deserialize;
 
-export type UniverseSolveResultEvent_Deserialize = UniverseSolveResult_Deserialize;
+export type UniverseSolveResultEvent_Deserialize = SolutionEvent<UniverseSolveResult_Deserialize>;
 
-export type UniverseSolveResultEvent_Serialize = UniverseSolveResult_Serialize;
+export type UniverseSolveResultEvent_Serialize = SolutionEvent<UniverseSolveResult_Serialize>;
 
 export type UniverseSolveResult_Deserialize = {
 	revision?: number,

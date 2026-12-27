@@ -4,7 +4,16 @@ use serde::Serialize;
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
+pub struct SolutionEvent<T> {
+    pub session: String,
+    #[serde(flatten)]
+    pub result: T,
+}
+
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
 pub struct AutoPlanProgressEvent {
+    pub session: String,
     pub project: ProjectId,
     pub target: metatorio_runtime::analysis::AnalysisScope,
     pub run_id: u64,
@@ -16,6 +25,7 @@ pub struct AutoPlanProgressEvent {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct FactorySolveError {
+    pub session: String,
     pub project: ProjectId,
     pub factory: FactoryId,
     pub revision: u64,
@@ -28,6 +38,7 @@ pub struct FactorySolveError {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize)]
 pub struct UniverseSolveError {
+    pub session: String,
     pub project: ProjectId,
     pub universe: UniverseId,
     pub revision: u64,
@@ -43,14 +54,6 @@ pub struct UniverseSolveError {
 pub enum EventError {
     Message(String),
     Diagnostic(Diagnostic),
-}
-
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-pub enum SolveErrorPayload {
-    Message(String),
-    Failure(FactorySolveError),
 }
 
 #[cfg_attr(feature = "specta", derive(specta::Type))]

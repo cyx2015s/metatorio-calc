@@ -1,7 +1,7 @@
 //! Format published solver results once on the worker, not on every frame.
 use crate::project::Scope;
 use metatorio_core::{DualVar, IdWithQuality};
-use metatorio_runtime::{MechanicId, SolveStatus, UniverseSolveStatus};
+use metatorio_runtime::{MechanicId, SolveStatus, UniverseSolveStatus, solve::WorkspaceId};
 use metatorio_shell::host::Solution;
 use std::collections::HashMap;
 
@@ -12,6 +12,7 @@ pub(crate) struct Readings {
 }
 
 pub(crate) struct ResultView {
+    pub workspace: WorkspaceId,
     pub revision: u64,
     pub context_generation: Option<u64>,
     pub scope: Scope,
@@ -52,7 +53,7 @@ pub(crate) fn unit(flow: &DualVar) -> &'static str {
 }
 
 impl ResultView {
-    pub fn new(solution: Solution<'_>) -> Self {
+    pub fn new(workspace: WorkspaceId, solution: Solution<'_>) -> Self {
         let (scope, revision, report, readings) = match solution {
             Solution::Factory(r) => (
                 Scope::new(r.project, r.factory),
@@ -114,6 +115,7 @@ impl ResultView {
             notices.push(format!("保留 {count} 条用于温度转换的零负荷配置。"));
         }
         Self {
+            workspace,
             revision,
             context_generation: report.context_generation,
             scope,

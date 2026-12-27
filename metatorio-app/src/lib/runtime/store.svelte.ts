@@ -174,6 +174,7 @@ class RuntimeStore {
   private contextGenerations = new Map<ProjectId, number>();
   private refreshGeneration = 0;
   private refreshTask: Promise<void> | null = null;
+  private progressProbe?: { session: string; task: Promise<void> };
   private pendingSends = 0;
   private implicitGeneration = 0;
   private implicitScope = '';
@@ -318,7 +319,7 @@ class RuntimeStore {
   /** Subscribe to backend events; call once at app start. */
   async init(): Promise<void> {
     await onProjectOpenRequested(() => { if (this.ready) void this.consumeProjectOpenRequests(); });
-    await onAutoPlanProgress((progress) => {
+    await onAutoPlanProgress(progress => this.withSolveSession(progress.session, () => {
       const key = planKey(progress.project, progress.target.factory ?? null, progress.target.universe);
       const latest = this.latestAutoPlanRuns.get(key);
       if (latest && (progress.run_id < latest.id ||
@@ -326,15 +327,11 @@ class RuntimeStore {
       this.latestAutoPlanRuns.set(key, { id: progress.run_id, finished: !progress.running });
       if (progress.running) this.autoPlanProgressByFactory[key] = progress;
       else delete this.autoPlanProgressByFactory[key];
-    });
-    onUniverseSolveResult(async result => {
-      if (!this.currentUniverseRevision(result)) return;
-      this.revision = Math.max(this.revision, result.revision ?? 0);
-      if (!await this.refreshForSolveEvent()) return;
+    }, "progress"));
+    onUniverseSolveResult(result => this.withSolveSession(result.session, () => {
       this.publishUniverseSolve(result);
-    });
-    onUniverseSolveError(async error => {
-      if (!await this.refreshForSolveEvent()) return;
+    }));
+    onUniverseSolveError(error => this.withSolveSession(error.session, () => {
       if ((error.context_generation ?? undefined) !== this.contextGenerations.get(error.project)) return;
       if (this.selectedProjectId !== error.project || this.selectedUniverseId !== error.universe) return;
       if (!this.currentUniverseRevision(error)) return;
@@ -342,12 +339,10 @@ class RuntimeStore {
       this.universeSolveDiagnostic = diagnosticFrom(error.message);
       this.universeSolveError = this.universeSolveDiagnostic.message;
       this.universeSolving = false;
-    });
-    onSolveResult(async (result) => {
+    }));
+    onSolveResult(result => this.withSolveSession(result.session, () => {
       const key = `${result.project}:${result.factory}`;
-      if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
-      if (!await this.refreshForSolveEvent()) return;
-      if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
+      if (result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
       if (!this.currentGame(result)) return;
       this.solveCache.set(key, result);
       if (this.selectedUniverseId == null && this.selectedProjectId === result.project && this.selectedFactoryId === result.factory) {
@@ -356,18 +351,15 @@ class RuntimeStore {
         this.solveDiagnostic = null;
       }
       if (this.solving?.project === result.project && this.solving?.factory === result.factory) this.solving = null;
-    });
-    onSolveError(async (message) => {
-      if (typeof message === 'object' && message !== null && 'project' in message) {
-        if (!await this.refreshForSolveEvent()) return;
-        if ((message.context_generation ?? undefined) !== this.contextGenerations.get(message.project)) return;
-        if (message.project !== this.selectedProjectId || message.factory !== this.selectedFactoryId || this.selectedUniverseId != null) return;
-        if (message.revision < (this.factorySignatures.get(`${message.project}:${message.factory}`)?.since ?? 0)) return;
-      }
+    }));
+    onSolveError(message => this.withSolveSession(message.session, () => {
+      if ((message.context_generation ?? undefined) !== this.contextGenerations.get(message.project)) return;
+      if (message.project !== this.selectedProjectId || message.factory !== this.selectedFactoryId || this.selectedUniverseId != null) return;
+      if (message.revision < (this.factorySignatures.get(`${message.project}:${message.factory}`)?.since ?? 0)) return;
       this.solveDiagnostic = diagnosticFrom(message);
       this.solveError = this.solveDiagnostic.message;
       this.solving = null;
-    });
+    }));
     onContextsChanged(() => {
       // An unrelated game can be activated while an editor is pinned.
       // Invalidate on a new effective ID or installation in the receipts below.
@@ -400,11 +392,6 @@ class RuntimeStore {
     });
     try {
       await this.refresh();
-      // 前端持有选择态：初始选中第一个项目（如有）+ 其第一个工厂。
-      const firstProject = this.document?.projects[0] ?? null;
-      this.selectedProjectId = firstProject?.id ?? null;
-      this.selectedFactoryId = firstProject?.factories[0]?.id ?? null;
-      this.selectedMechanic = null;
       await this.refreshContexts();
       // 及早拉取目录索引（含本地化显示名），保证产能/机制等面板在
       // 首个渲染就能用上译名，而不是回退到内部 id。
@@ -442,12 +429,30 @@ class RuntimeStore {
     return this.refreshTask;
   }
 
-  // The event and the reply to its refresh can straddle a replacement
-  // even when the new store, revision and scope numbers happen to match.
-  private async refreshForSolveEvent(): Promise<boolean> {
-    const workspace = this.workspace;
-    await this.refresh();
-    return this.workspace === workspace;
+  // The event identifies its source, never the active workspace. A new
+  // session can send a result before its document notification, even at
+  // the same revision. Publish only after sync confirms that session.
+  private async withSolveSession(
+    session: string, publish: () => void, kind: "solve" | "progress" = "solve",
+  ): Promise<void> {
+    try {
+      if (kind === "solve") {
+        // Even a pending progress probe may predate this result.
+        await this.refresh();
+      } else if (session !== this.session) {
+        // Coalesce a burst from one unknown session. Keep at most one
+        // probe, so late progress from a retired job does not poll IPC.
+        if (!this.progressProbe || this.progressProbe.session !== session) {
+          this.progressProbe = { session, task: this.refresh() };
+        }
+        await this.progressProbe.task;
+      }
+    } catch (error) {
+      if (this.progressProbe?.session === session) this.progressProbe = undefined;
+      if (session === this.session) this.setOperationError(error);
+      return;
+    }
+    if (session === this.session) publish();
   }
 
   private async refreshSnapshot(generation: number): Promise<void> {
@@ -499,7 +504,12 @@ class RuntimeStore {
     this.factorySignatures = afterFactory;
     this.universeSignatures = afterUniverse;
     if (!this.document) {
+      // An event may have triggered the very first sync during init().
       this.document = shared;
+      const first = shared.projects[0];
+      this.selectedProjectId = first?.id ?? null;
+      this.selectedFactoryId = first?.factories[0]?.id ?? null;
+      this.selectedMechanic = null;
       return;
     }
     if (shared === this.document && beforeFactory === afterFactory && beforeUniverse === afterUniverse) return;
@@ -1359,8 +1369,12 @@ class RuntimeStore {
       if (this.pendingSends || this.revision > this.publishedRevision ||
           ('value' in reply && !this.currentGame(reply.value))) {
         await this.refresh();
-        if (!current()) return;
+      } else if (this.refreshTask) {
+        // A newer event may be waiting for its document. Do not use its
+        // unverified revision as a watermark for this direct read.
+        await this.refreshTask;
       }
+      if (!current()) return;
       if ('error' in reply) throw reply.error;
       this.publishUniverseSolve(reply.value);
     } catch (error) {

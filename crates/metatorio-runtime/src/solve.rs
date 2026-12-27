@@ -81,6 +81,12 @@ pub struct InputVersion {
     pub accessibility_epoch: u64,
 }
 
+impl InputVersion {
+    pub fn workspace_id(&self) -> WorkspaceId {
+        self.session
+    }
+}
+
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SolveResult {
@@ -496,7 +502,7 @@ impl Runtime {
         &self,
         base: Option<u64>,
     ) -> impl FnOnce() -> crate::DocumentSync + Send + use<> {
-        let session = self.wire_session();
+        let session = self.workspace_id().wire_session();
         let mut qualities = Vec::new();
         let mut online = Vec::new();
         let mut offline = Vec::new();

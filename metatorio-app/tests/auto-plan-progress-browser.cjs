@@ -34,7 +34,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     const status = page.locator('.auto-plan-progress');
     const button = page.getByRole('button', {name: '自动规划', exact: true});
     const emit = payload => page.evaluate(payload => window.__emitPlanProgress(payload), payload);
-    const progress = (run_id, extra = {}) => ({project: 1, target: {factory: 2}, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
+    const progress = (run_id, extra = {}) => ({session: 'browser', project: 1, target: {factory: 2}, run_id, running: true, stage: 'solving', variables: 1_000_000, constraints: 10_000, ...extra});
 
     await button.click();
     await waitFor(async () => (await status.textContent()).includes('待构建'));
@@ -65,8 +65,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await waitFor(async () => (await status.textContent()).includes('300 个变量'));
     await page.evaluate(async () => { const {runtime} = await import('/src/lib/runtime/store.svelte.ts'); runtime.selectedFactoryId = 2; });
     await waitFor(async () => (await status.textContent()).includes('1,000,000'));
-    await emit(progress(11, {stage: 'verifying', variables: 37, constraints: 22}));
+    await emit(progress(11, {stage: 'solving', variables: 37, constraints: 22}));
     await waitFor(async () => (await status.textContent()).includes('37 个变量'));
+    assert.ok((await status.textContent()).includes('求解中'));
     await emit(progress(11, {running: false}));
     await page.evaluate(() => window.__completePlan());
     await button.waitFor();
@@ -93,5 +94,5 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5204) }, async (browser, 
     await emit(progress(15));
     assert.equal(await status.count(), 0);
     assert.deepEqual(errors, []);
-    console.log('PASS: pending dimensions, persistent counts, verification, factory scope, MCP runs, stale events, success and failure cleanup');
+    console.log('PASS: pending dimensions, persistent counts, solver updates, factory scope, MCP runs, stale events, success and failure cleanup');
 }).catch(error => { console.error(error); process.exitCode = 1; });

@@ -6,7 +6,8 @@
 
 use std::path::PathBuf;
 
-use crate::app::AppState;
+use crate::{app::AppState, events::SolutionEvent};
+pub use metatorio_runtime::solve::WorkspaceId;
 
 /// Large results can be consumed directly by a native view. The wire
 /// representation remains the default for event-based hosts.
@@ -26,11 +27,26 @@ pub trait Host: Send + Sync + 'static {
     /// 向前端广播一个事件。没有前端（headless）时应当是 no-op，而不是错误。
     fn emit(&self, event: &str, payload: serde_json::Value);
 
-    fn publish_solution(&self, solution: Solution<'_>) {
+    /// The workspace belongs to the numerical read. Sampling it here would
+    /// let a late delivery impersonate a new document with the same IDs.
+    fn publish_solution(&self, workspace: WorkspaceId, solution: Solution<'_>) {
+        let session = workspace.wire_session();
         let (name, payload) = match solution {
-            Solution::Factory(result) => ("solve-result", serde_json::to_value(result)),
-            Solution::Universe(result) => ("universe-solve-result", serde_json::to_value(result)),
+            Solution::Factory(result) => (
+                "solve-result",
+                serde_json::to_value(SolutionEvent { session, result }),
+            ),
+            Solution::Universe(result) => (
+                "universe-solve-result",
+                serde_json::to_value(SolutionEvent { session, result }),
+            ),
         };
-        self.emit(name, payload.unwrap_or(serde_json::Value::Null));
+        match payload {
+            Ok(data) => self.emit(name, data),
+            Err(error) => self.emit(
+                "command-error",
+                serde_json::json!([format!("无法传送求解结果 {error}")]),
+            ),
+        }
     }
 }

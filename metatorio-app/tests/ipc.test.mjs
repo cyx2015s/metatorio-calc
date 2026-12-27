@@ -56,11 +56,15 @@ test('string and structured command errors still reject without result wrapping'
 test('typed event subscriptions retain payloads and support unlisten', async () => {
   mockIPC(() => {}, { shouldMockEvents: true });
   const cases = [
-    ['auto-plan-progress', client.onAutoPlanProgress, { project: 1, target: {factory: 2}, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
-    ['solve-error', client.onSolveError, { project: 1, factory: 2, revision: 3, code: 'solver', message: 'failure' }],
-    ['solve-error', client.onSolveError, 'legacy string failure'],
+    ['auto-plan-progress', client.onAutoPlanProgress, { session: 's', project: 1, target: {factory: 2}, run_id: 3, running: true, stage: 'solving', variables: 10, constraints: 4 }],
+    ['solve-result', client.onSolveResult, { session: 's', project: 1, factory: 2, revision: 3,
+      status: { solved: { cost: 4, mechanics: [], flows: [] } }, report: {} }],
+    ['solve-error', client.onSolveError, { session: 's', project: 1, factory: 2, revision: 3,
+      code: 'solver', message: 'failure', no_provider: [], no_consumer: [], flows: [] }],
     ['command-error', client.onCommandError, ['failure', { code: 'invalid', message: 'failure' }]],
-    ['universe-solve-error', client.onUniverseSolveError, { project: 1, universe: 2, revision: 3, message: 'failure' }],
+    ['universe-solve-result', client.onUniverseSolveResult, { session: 's', project: 1, universe: 2, revision: 3,
+      status: { status: 'solved', cost: 4, mechanics: [], flows: [] }, report: {} }],
+    ['universe-solve-error', client.onUniverseSolveError, { session: 's', project: 1, universe: 2, revision: 3, message: 'failure' }],
     ['document-changed', client.onDocumentChanged, 42],
     ['document-changed', client.onDocumentChanged, null],
   ];

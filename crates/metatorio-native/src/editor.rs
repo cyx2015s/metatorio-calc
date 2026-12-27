@@ -5,7 +5,7 @@ use crate::{
     solution::ResultView,
 };
 use egui::{Align, Button, Color32, Context, Key, Layout, RichText, ScrollArea, TextEdit};
-use metatorio_runtime::{analysis::AnalysisScope, *};
+use metatorio_runtime::{analysis::AnalysisScope, solve::WorkspaceId, *};
 use std::ops::Range;
 
 mod fields;
@@ -88,7 +88,7 @@ pub struct Editor {
     pub(crate) running: usize,
     search: String,
     matches: Vec<usize>,
-    matched_revision: Option<u64>,
+    matched_revision: Option<(WorkspaceId, u64)>,
     results: Vec<ResultView>,
     pub(crate) preview: Option<Preview>,
     show_flows: bool,
@@ -150,6 +150,10 @@ impl Editor {
                 .retain(|r| r.scope != result.scope && state.current_result(r));
             self.results.push(result);
         }
+    }
+
+    pub(crate) fn retain_results(&mut self, state: &View) {
+        self.results.retain(|r| state.current_result(r));
     }
 
     pub fn cost(&self) -> Option<f64> {
@@ -231,7 +235,7 @@ impl Editor {
     }
 
     fn document(&mut self, ctx: &Context, state: &View) -> Option<Intent> {
-        self.results.retain(|r| state.current_result(r));
+        self.retain_results(state);
         let mut intent = None;
         let blocked = self.has_draft() || self.submitting || self.panel.is_some();
         if self.scope.and_then(|s| s.rows(state)).is_none() && !blocked {
@@ -440,7 +444,7 @@ impl Editor {
             });
             return intent;
         };
-        let revision = state.version.revision;
+        let revision = (state.version.workspace_id(), state.version.revision);
         if self.selection.is_none() && !rows.is_empty() {
             self.selection = Some(Selection::at(rows, 0));
         }
@@ -514,12 +518,14 @@ impl Editor {
                     return;
                 };
                 let stale = selected.is_none_or(|index| !draft.current(state, index));
-                let key = (
+                let key = egui::Id::new((
+                    &draft.base.session,
                     draft.scope.project.0,
+                    draft.scope.target,
                     draft.id.0,
                     draft.base.revision,
                     draft.base.context_generation,
-                );
+                ));
                 let discard = ScrollArea::vertical()
                     .id_salt("properties")
                     .show(ui, |ui| {

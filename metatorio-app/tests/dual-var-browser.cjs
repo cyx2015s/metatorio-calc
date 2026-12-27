@@ -33,7 +33,9 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
   await page.goto(url);
   await page.locator('.mech-card').first().waitFor();
   const before=await page.evaluate(()=>window.__layoutCalls.filter(c=>c.command==='prototype_detail').length);
-  await page.evaluate(()=>window.__emitReferenceTest('solve-error',window.__referenceDiagnostic));
+  await page.evaluate(()=>window.__emitReferenceTest('solve-error',{
+    session:'browser',project:1,factory:2,revision:0,...window.__referenceDiagnostic,
+  }));
   const diagnostic=page.locator('.solve-panel [data-diagnostic-code="auto-plan-not-solved"]');
   await diagnostic.waitFor();
   assert.equal(await diagnostic.locator('.flow-ref').count(),15);
@@ -59,7 +61,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT||5202) }, async (browser, ur
   assert.equal(await custom.textContent(),'<b>literal-custom</b>[color=red]');
   assert.equal(await custom.locator('b').count(),0);
   await page.mouse.move(1200,80);await entity.locator('.hover-icon').blur();
-  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{project:1,factory:2,status:{'not-solved':{
+  await page.evaluate(()=>window.__emitReferenceTest('solve-result',{session:'browser',revision:0,project:1,factory:2,status:{'not-solved':{
    description:'普通重算失败',no_provider:window.__referenceDiagnostic.no_provider.slice(0,2),no_consumer:[],
   }}}));
   assert.equal(await page.locator('.solve-panel [data-diagnostic-code="not-solved"] .flow-ref').count(),2);

@@ -13,14 +13,31 @@ withBrowser({ port: 5223 }, async (browser, url) => {
    window.__updatePending=[];window.__updateDeferred=new Set();
    const p=window.__layoutDocument.projects[0];p.factories.push({...structuredClone(p.factories[0]),id:9,name:'second'});
    window.__layoutDocument.projects.push({...structuredClone(p),id:10,name:'other project',factories:[{...structuredClone(p.factories[0]),id:11}]});
+   // The numerical writes in this scenario all affect factory 2. Snapshot
+   // the stamp at invocation, before either the read or receipt is held.
+   let revision=0;
+   const invoke=async(command,args)=>{
+    const edit=command==='dispatch' && args.message.action?.action?.['mechanic-list']?.['set-enabled'];
+    if(edit && (args.message.scope!=='edit' || args.message.action.project!==1 || args.message.action.target?.factory!==2))
+     throw Error('Unexpected owner for the numerical edit');
+    const changed=edit && p.factories[0].mechanics.find(row=>row.id===edit.mechanic).enabled!==edit.enabled;
+    const stamp=changed ? ++revision : revision;
+    const value=await raw(command,args);
+    if(command==='sync_document'){
+     value.revision=stamp;
+     value.solve_generations.factories.find(([project,factory])=>project===1 && factory===2)[2]=stamp;
+    }
+    if(command==='dispatch') return {...value,revision:stamp,...(edit && {changed})};
+    return value;
+   };
    internals.invoke=async(command,args={})=>{
     if(command==='plugin:event|listen')events.set(args.event,args.handler);
     if(window.__updateDeferred.has(command)) {
-     const value=command==='implicit_sources'&&args.factory===9?['Heat']:command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await raw(command,args);
-     return new Promise(resolve=>window.__updatePending.push({command,args,resolve:()=>resolve(value)}));
+     const value=command==='implicit_sources'&&args.factory===9?['Heat']:command==='accessibility'?[{Item:'iron-plate'}]:command==='milestones_ordered'?[{node:{Item:'iron-plate'},unlocked:true}]:await invoke(command,args);
+     return new Promise(resolve=>window.__updatePending.push({command,args,revision:value?.revision,resolve:()=>resolve(value)}));
     }
     if(command==='productivity'&&args.project===10)return {recipes:[],mining:10,auto_mining:0,infinite_levels:[],ignore:false};
-    return raw(command,args);
+    return invoke(command,args);
    };
   });
   await page.goto(url);await page.locator('[data-mechanic-id="1"]').waitFor();
@@ -36,22 +53,29 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   // An old snapshot is deliberately held while a newer refresh is requested.
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.add('sync_document');window.__oldRefresh=r.refresh();});
   await waitFor(async()=>await run(()=>window.__updatePending.some(p=>p.command==='sync_document')));
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__layoutDocument.projects[0].factories[0].mechanics[0].enabled=false;window.__updateDeferred.delete('sync_document');window.__newRefresh=r.refresh();const pending=window.__updatePending.find(p=>p.command==='sync_document');pending.resolve();});
+  await run(async()=>{
+    const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
+    await window.__TAURI_INTERNALS__.invoke('dispatch',{message:{scope:'edit',action:{project:1,target:{factory:2},
+      action:{'mechanic-list':{'set-enabled':{mechanic:1,enabled:false}}}}}});
+    window.__updateDeferred.delete('sync_document');
+    window.__newRefresh=r.refresh();
+    window.__updatePending.find(p=>p.command==='sync_document').resolve();
+  });
   await run(async()=>{await window.__oldRefresh;await window.__newRefresh;});
   await waitFor(async()=>(await page.locator('[data-mechanic-id="1"] .enabled').getAttribute('aria-checked'))==='false');
 
   // Results belong to their payload factory, even when the user switched elsewhere.
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{project:1,factory:2,status:{solved:{cost:12,mechanics:[],flows:[]}},report:{temperature_witnesses:2,planning_notices:['热源流量需在游戏内验证']}});});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{session:'browser',revision:1,project:1,factory:2,status:{solved:{cost:12,mechanics:[],flows:[]}},report:{temperature_witnesses:2,planning_notices:['热源流量需在游戏内验证']}});});
   await waitFor(async()=>await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve?.status?.solved?.cost===12}));
   assert.match(await page.locator('.temperature-notice').innerText(), /2 条零负荷配置.*温度转换/);
   assert.equal(await page.locator('.planning-notice').innerText(), '热源流量需在游戏内验证');
-  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{project:1,factory:9,status:{solved:{cost:99,mechanics:[],flows:[]}}});});
+  await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateEmit('solve-result',{session:'browser',revision:0,project:1,factory:9,status:{solved:{cost:99,mechanics:[],flows:[]}}});});
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.solved.cost}),12);
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(9);});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.solved.cost}),99);
   assert.equal(await page.locator('.temperature-notice').count(), 0);
-  await run(()=>window.__updateEmit('solve-error',{project:1,factory:2,revision:0,code:'operation-failed',message:'late error',no_provider:[],no_consumer:[],flows:[]}));
+  await run(()=>window.__updateEmit('solve-error',{session:'browser',project:1,factory:2,revision:1,code:'operation-failed',message:'late error',no_provider:[],no_consumer:[],flows:[]}));
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solveError}),null);
 
   // A late implicit-source request for the previous factory cannot populate this one.
@@ -64,16 +88,23 @@ withBrowser({ port: 5223 }, async (browser, url) => {
   // dispatches must keep busy set until both have completed.
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');window.__updateDeferred.add('dispatch');window.__editA=r.mechanicCommands().setMechanicEnabled(1,true);window.__editB=r.mechanicCommands().setMechanicEnabled(2,false);});
   await waitFor(async()=>await run(()=>window.__updatePending.filter(p=>p.command==='dispatch').length===2));
-  await run(()=>window.__updateEmit('document-changed',2));
+  const receipts=await run(()=>window.__updatePending.filter(p=>p.command==='dispatch').map(p=>p.revision));
+  assert.deepEqual(receipts,[2,3]);
+  await run(()=>window.__updateEmit('document-changed',3));
   await waitFor(async()=>(await page.locator('[data-mechanic-id="1"] .enabled').getAttribute('aria-checked'))==='true');
   await run(async()=>{window.__updatePending.filter(p=>p.command==='dispatch')[0].resolve();await window.__editA;});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.busy}),true);
   await run(async()=>{window.__updateDeferred.delete('dispatch');window.__updatePending.filter(p=>p.command==='dispatch')[1].resolve();await window.__editB;});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.busy}),false);
-  await run(()=>window.__updateEmit('solve-result',{revision:1,project:1,factory:2,status:{solved:{cost:888,mechanics:[],flows:[]}}}));
+  assert.deepEqual(await run(async()=>{
+    const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');
+    return [r.captureEdit(1).revision,r.analysisVersion({project:1,factory:2}).since,
+      r.analysisVersion({project:1,factory:9}).since,r.solve];
+  }),[3,3,0,null],'only the edited factory invalidates its previous solution');
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',revision:1,project:1,factory:2,status:{solved:{cost:888,mechanics:[],flows:[]}}}));
   assert.notEqual(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve?.status?.solved?.cost}),888);
   // A newer edit in factory 2 must not invalidate a still-current result of 9.
-  await run(()=>window.__updateEmit('solve-result',{revision:0,project:1,factory:9,status:{solved:{cost:77,mechanics:[],flows:[]}}}));
+  await run(()=>window.__updateEmit('solve-result',{session:'browser',revision:0,project:1,factory:9,status:{solved:{cost:77,mechanics:[],flows:[]}}}));
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.refresh();});
   await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');await r.selectFactory(9);});
   assert.equal(await run(async()=>{const {runtime:r}=await import('/src/lib/runtime/store.svelte.ts');return r.solve.status.solved.cost}),77);

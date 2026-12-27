@@ -128,7 +128,12 @@ impl Host for HeadlessHost {
 
     // MCP reads the typed command result. No WebView subscribes to a
     // second copy of the complete solution serialized as a JSON tree.
-    fn publish_solution(&self, _: metatorio_shell::host::Solution<'_>) {}
+    fn publish_solution(
+        &self,
+        _: metatorio_shell::host::WorkspaceId,
+        _: metatorio_shell::host::Solution<'_>,
+    ) {
+    }
 }
 
 /// 处理 --check-update / --self-update。返回 Some(exit_code) 表示应当退出。

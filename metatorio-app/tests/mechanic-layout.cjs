@@ -67,7 +67,7 @@ async function seed(page, count, withHeat = false) {
    async invoke(command,args={}) {
     calls.push({command,args});
     if(command==='plugin:event|listen') {
-     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{project:1,factory:2,status:{solved:{cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,rate:1,scale:1})),flows:[]}}}}),100);
+     if(args.event==='solve-result') setTimeout(()=>callbacks.get(args.handler)?.({payload:{session:'browser',revision:0,project:1,factory:2,status:{solved:{cost:100,mechanics:mechanics.map((m,i)=>({mechanic:m.id,amount:(i+1)/3,cost:4,rate:1,scale:1})),flows:[]}}}}),100);
      return callbackId++;
     }
     if(command==='plugin:event|unlisten') return;
@@ -120,6 +120,13 @@ async function seed(page, count, withHeat = false) {
      const action=args.message.action?.action;
      if(action?.['mechanic-list']?.['set-enabled']) {const a=action['mechanic-list']['set-enabled']; mechanics.find(m=>m.id===a.mechanic).enabled=a.enabled;}
      if(action?.['mechanic-list']?.reorder) {const a=action['mechanic-list'].reorder; const i=mechanics.findIndex(m=>m.id===a.mechanic); mechanics.splice(a.position,0,...mechanics.splice(i,1));}
+     if(action?.['mechanic-list']?.['set-order']) {
+      const order=action['mechanic-list']['set-order'].mechanics;
+      const rows=new Map(mechanics.map(row=>[row.id,row]));
+      if(order.length!==mechanics.length || new Set(order).size!==order.length || order.some(id=>!rows.has(id)))
+       throw Error('Expected a permutation of all mechanism IDs');
+      mechanics.splice(0,mechanics.length,...order.map(id=>rows.get(id)));
+     }
      if(action?.mechanic){ const entry=mechanics.find(m=>m.id===action.mechanic.mechanic); const a=action.mechanic.action;
        if('set-fuel' in a) entry.mechanic.fuel=a['set-fuel'];
        const t=a['set-temperature'];
@@ -370,6 +377,7 @@ async function run() {
     await page.locator('.center').evaluate((node) => node.scrollTop = 0);
     // Merged groups, rather than raw mechanisms, are the actual draggable children.
     const group = page.locator('.mech-list > .mech-group').first();
+    const dragStart = await page.evaluate(() => window.__layoutCalls.length);
     await group.focus();
     await page.keyboard.press('Space');
     await page.keyboard.press('ArrowDown');
@@ -378,6 +386,13 @@ async function run() {
     const ids = await page.evaluate(() => window.__layoutDocument.projects[0].factories[0].mechanics.map(m=>m.id));
     assert.equal(new Set(ids).size,65);
     assert.equal(ids.length,65);
+    const moves = await page.evaluate(start => window.__layoutCalls.slice(start)
+      .filter(call=>call.command==='dispatch' && call.args.message.action?.action?.['mechanic-list'])
+      .map(call=>call.args), dragStart);
+    assert.equal(moves.length,1,'a group drag commits one guarded edit');
+    assert.equal(moves[0].expected?.session,'browser');
+    assert.deepEqual(moves[0].message,{scope:'edit',action:{project:1,target:{factory:2},
+      action:{'mechanic-list':{'set-order':{mechanics:ids}}}}});
     assert.deepEqual(errors, []);
     await page.close();
 

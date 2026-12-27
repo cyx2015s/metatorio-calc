@@ -221,7 +221,8 @@ impl Panel {
                             ui.add_enabled_ui(!pending && !stale && self.confirm.is_none(), |ui| {
                                 // Distinct egui IDs also isolate text-edit undo, IME and popup state.
                                 ui.push_id(
-                                    (
+                                    egui::Id::new((
+                                        &self.base.session,
                                         owner_id,
                                         self.base.revision,
                                         self.base.context_generation,
@@ -229,7 +230,7 @@ impl Panel {
                                         self.defaults,
                                         self.key,
                                         self.inspections.visible,
-                                    ),
+                                    )),
                                     |ui| {
                                         ScrollArea::vertical().id_salt("field").show(ui, |ui| {
                                             command = if self.inspections.visible {

@@ -1,6 +1,10 @@
 // Rust 侧拥有线协议契约；这里只保留浏览器环境守卫和界面参数顺序适配。
 import { commands as generatedCommands, events } from "./bindings.ts";
-import type { AutoPlanProgress, ContextList, DualVar, RuntimeDiagnostic, SolveResult, UniverseSolveResult } from "./types";
+import type {
+  AutoPlanProgressNotification_Serialize, SolveErrorEvent_Serialize, SolveResultEvent_Serialize,
+  UniverseSolveErrorEvent_Serialize, UniverseSolveResultEvent_Serialize,
+} from "./bindings";
+import type { ContextList, DualVar, RuntimeDiagnostic } from "./types";
 export type { UniversePreview_Serialize as UniversePreview, ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
 const commands = new Proxy(generatedCommands, {
@@ -88,12 +92,12 @@ export async function writeNetworkPngTile(exportId: number, x: number, y: number
 }
 
 export const onProjectOpenRequested = (handler: () => void) => events.projectOpenRequested.listen(handler);
-export const onAutoPlanProgress = (handler: (progress: AutoPlanProgress) => void) => events.autoPlanProgress.listen(event => handler(event.payload));
-export const onSolveResult = (handler: (result: SolveResult) => void) => events.solveResult.listen(event => handler(event.payload));
-export const onSolveError = (handler: (message: import("./bindings").SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));
+export const onAutoPlanProgress = (handler: (progress: AutoPlanProgressNotification_Serialize) => void) => events.autoPlanProgress.listen(event => handler(event.payload));
+export const onSolveResult = (handler: (result: SolveResultEvent_Serialize) => void) => events.solveResult.listen(event => handler(event.payload));
+export const onSolveError = (handler: (message: SolveErrorEvent_Serialize) => void) => events.solveError.listen(event => handler(event.payload));
 export const onContextsChanged = (handler: (list: ContextList) => void) => events.contextsChanged.listen(event => handler(event.payload));
 export const onContextError = (handler: (message: string) => void) => events.contextError.listen(event => handler(event.payload));
 export const onDocumentChanged = (handler: (revision: number | null) => void) => events.documentChanged.listen(event => handler(event.payload));
 export const onCommandError = (handler: (errors: (string | RuntimeDiagnostic)[]) => void) => events.commandError.listen(event => handler(event.payload));
-export const onUniverseSolveResult = (handler: (result: UniverseSolveResult) => void) => events.universeSolveResult.listen(event => handler(event.payload));
-export const onUniverseSolveError = (handler: (error: import("./bindings").UniverseSolveError) => void) => events.universeSolveError.listen(event => handler(event.payload));
+export const onUniverseSolveResult = (handler: (result: UniverseSolveResultEvent_Serialize) => void) => events.universeSolveResult.listen(event => handler(event.payload));
+export const onUniverseSolveError = (handler: (error: UniverseSolveErrorEvent_Serialize) => void) => events.universeSolveError.listen(event => handler(event.payload));

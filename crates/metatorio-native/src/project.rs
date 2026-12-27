@@ -77,7 +77,10 @@ impl View {
 
     pub(crate) fn current_result(&self, result: &crate::solution::ResultView) -> bool {
         let scope = result.scope;
-        self.context_store(scope.project).is_some()
+        // A replacement can reuse all file IDs and revision counters.
+        // Within the same workspace, only numerical edits expire a solution.
+        result.workspace == self.version.workspace_id()
+            && self.context_store(scope.project).is_some()
             && self.guard(scope.project).is_some_and(|g| {
                 !g.session.is_empty() && Some(g.context_generation) == result.context_generation
             })

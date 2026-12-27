@@ -9,7 +9,7 @@ use crate::{
 use egui::Context;
 use metatorio_runtime::{
     AppMessage, ApplicationAction, Diagnostic, EditGuard, HistoryFocus, MachineReview, Runtime,
-    state::read::ReadSnapshot,
+    solve::WorkspaceId, state::read::ReadSnapshot,
 };
 use metatorio_shell::{
     Host,
@@ -34,10 +34,14 @@ enum Event {
     Preview(Preview),
     Errors(Vec<Diagnostic>),
     Finished {
+        workspace: WorkspaceId,
         source: Submission,
         status: Result<(u64, bool, Option<HistoryFocus>), Diagnostic>,
     },
-    Opened(Result<app::ProjectFileOpen, String>),
+    Opened {
+        workspace: WorkspaceId,
+        result: Result<app::ProjectFileOpen, String>,
+    },
     Reviewed {
         serial: u64,
         review: Result<MachineReview, String>,
@@ -68,8 +72,8 @@ impl Host for NativeHost {
         self.temp.path().to_owned()
     }
 
-    fn publish_solution(&self, solution: Solution<'_>) {
-        self.notify(Event::Result(ResultView::new(solution)));
+    fn publish_solution(&self, workspace: WorkspaceId, solution: Solution<'_>) {
+        self.notify(Event::Result(ResultView::new(workspace, solution)));
     }
 
     fn emit(&self, event: &str, payload: serde_json::Value) {
@@ -238,7 +242,11 @@ impl Session {
                 None => app::dispatch_at(&host, Some(version), message).await,
             }
             .map(|receipt| (receipt.revision, receipt.changed, receipt.history.focus));
-            native.notify(Event::Finished { source, status });
+            native.notify(Event::Finished {
+                workspace: version.workspace_id(),
+                source,
+                status,
+            });
         });
     }
 
@@ -265,11 +273,12 @@ impl Session {
 
     pub fn open_copy(&mut self, path: String) {
         let native = self.host.clone();
+        let workspace = self.view.version.workspace_id();
         self.editor.running += 1;
         self.workers.spawn(async move {
             let host: Arc<dyn Host> = native.clone();
-            let opened = app::import_project_copy(&host, path).await;
-            native.notify(Event::Opened(opened));
+            let result = app::import_project_copy(&host, path).await;
+            native.notify(Event::Opened { workspace, result });
         });
     }
 
@@ -295,30 +304,40 @@ impl Session {
                         self.editor.report(e);
                     }
                 }
-                Event::Finished { source, status } => {
+                Event::Finished {
+                    workspace,
+                    source,
+                    status,
+                } => {
                     self.editor.running -= 1;
+                    // A successful edit in a retired workspace must not release
+                    // the draft or move the history focus in the new one.
+                    let current = workspace == state.version.workspace_id();
                     if source != Submission::Command {
                         self.editor.submitting = false;
-                        if source == Submission::Panel {
+                        if current && source == Submission::Panel {
                             self.editor.adjusted(
                                 state,
                                 status.as_ref().map(|&(rev, changed, _)| (rev, changed)),
                             );
-                        } else if status.is_ok() {
+                        } else if current && status.is_ok() {
                             self.editor.accepted();
                         }
                     }
                     match status {
                         Err(e) => self.editor.report(e),
-                        Ok((revision, _, Some(focus))) if revision == state.version.revision => {
+                        Ok((revision, _, Some(focus)))
+                            if current && revision == state.version.revision =>
+                        {
                             self.editor.follow(focus, state)
                         }
                         _ => {}
                     }
                 }
-                Event::Opened(result) => {
+                Event::Opened { workspace, result } => {
                     self.editor.running -= 1;
                     match result {
+                        Ok(_) if workspace != state.version.workspace_id() => continue,
                         Ok(opened) => {
                             for notice in opened.notices {
                                 self.editor.report(notice);
@@ -378,6 +397,11 @@ impl Session {
                 // Dropping the previous view can release the last references
                 // to old component pages or game data. Keep it off the lock.
                 if let Some(view) = next {
+                    if self.show_processes {
+                        // The editor won't render this frame, but its published
+                        // readings are still accessible through Editor::cost.
+                        self.editor.retain_results(&view);
+                    }
                     self.view = view;
                 }
                 self.drain();
@@ -444,5 +468,56 @@ impl Session {
         }
         ctx.request_repaint();
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario;
+    use metatorio_runtime::{FactoryId, ProjectId, RuntimeState, UniverseId};
+
+    #[test]
+    fn late_history_receipts_cannot_focus_the_same_id_in_a_new_workspace() {
+        let mut runtime = Runtime::from_document(scenario::demo()).unwrap();
+        let edit = scenario::cycle(7, 0)[0].1.clone();
+        runtime.dispatch(edit.clone()).unwrap();
+        let old = runtime.workspace_id();
+        let first = runtime.undo().unwrap();
+        runtime
+            .replace_workspace(RuntimeState::new(scenario::demo()).unwrap())
+            .unwrap();
+        runtime.dispatch(edit).unwrap();
+        let ctx = Context::default();
+        let workers = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut session = Session::new(runtime, &ctx, workers.handle().clone()).unwrap();
+        let current = session.view.version.workspace_id();
+        let second = workers
+            .block_on(app::dispatch_at(
+                &session.host(),
+                Some(session.view.version),
+                AppMessage::History(metatorio_runtime::HistoryAction::Undo),
+            ))
+            .unwrap();
+        assert_eq!(first.revision, second.revision);
+        session.view = session.host.state.try_read(View::capture).unwrap().unwrap();
+        assert_ne!(old, current);
+        let factory = Scope::new(ProjectId(1), FactoryId(2));
+        let universe = Scope::new(ProjectId(1), UniverseId(21));
+        session.editor.select(universe);
+        for (workspace, receipt, expected) in [(old, first, universe), (current, second, factory)] {
+            session.editor.running += 1;
+            session.waiting.push(Event::Finished {
+                workspace,
+                source: Submission::Command,
+                status: Ok((receipt.revision, receipt.changed, receipt.history.focus)),
+            });
+            session.drain();
+            assert_eq!(session.pending(), 0);
+            assert_eq!(session.editor.current(), Some(expected));
+        }
     }
 }

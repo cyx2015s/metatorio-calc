@@ -10,13 +10,24 @@ pub(super) fn solve_error(
     origin: Option<SolveOrigin>,
     diagnostic: Diagnostic,
 ) {
-    let revision = origin.map_or(0, |o| o.revision);
-    let context_generation = origin.and_then(|o| o.context_generation);
+    let Some(SolveOrigin {
+        workspace,
+        revision,
+        context_generation,
+        ..
+    }) = origin
+    else {
+        // No readable version (for example a poisoned lock). Return the
+        // error to the requester without attributing it to an editor.
+        return;
+    };
+    let session = workspace.wire_session();
     match target {
         AnalysisScope::Factory(factory) => emit(
             host,
             "solve-error",
             crate::events::FactorySolveError {
+                session,
                 project,
                 factory,
                 revision,
@@ -28,6 +39,7 @@ pub(super) fn solve_error(
             host,
             "universe-solve-error",
             crate::events::UniverseSolveError {
+                session,
                 project,
                 universe,
                 revision,
@@ -80,7 +92,7 @@ pub(super) async fn recompute(
             if let Some(d) = &stale {
                 result.report.planning_notices.push(d.message.clone());
             }
-            host.publish_solution(Solution::Factory(result));
+            host.publish_solution(read.workspace, Solution::Factory(result));
         }
         CommandEffect::UniverseSolve(result) => {
             if let Some(report) = report {
@@ -89,7 +101,7 @@ pub(super) async fn recompute(
             if let Some(d) = &stale {
                 result.report.planning_notices.push(d.message.clone());
             }
-            host.publish_solution(Solution::Universe(result));
+            host.publish_solution(read.workspace, Solution::Universe(result));
         }
         _ => unreachable!("only numerical solutions are constructed above"),
     }
@@ -105,9 +117,24 @@ pub(super) async fn plan(
     target: AnalysisScope,
     expected: Option<&EditGuard>,
 ) -> CommandOutcome {
-    let mut origin = SolveOrigin::initial(state, project);
-    let progress =
-        crate::auto_plan_progress::PlanningProgress::start(host.clone(), project, target);
+    let Some(initial) = SolveOrigin::initial(state, project) else {
+        return CommandOutcome::failed("无法获取自动规划的工作区".to_owned());
+    };
+    // A background request can be polled for the very first time after
+    // another workspace took over. It owns no progress slot in that world.
+    if expected.is_some_and(|guard| guard.session != initial.workspace.wire_session()) {
+        return CommandOutcome::failed(Diagnostic::new(
+            "stale-edit",
+            "工作区已更换，请重新发起规划",
+        ));
+    }
+    let mut origin = Some(initial);
+    let progress = crate::auto_plan_progress::PlanningProgress::start(
+        host.clone(),
+        initial.workspace,
+        project,
+        target,
+    );
     let observe = progress.observer();
     let commit: Result<_, Diagnostic> = async {
         ensure_context_for_project_offlock(state, project).await?;
@@ -120,6 +147,12 @@ pub(super) async fn plan(
                         .runtime
                         .lock()
                         .map_err(|_| "runtime 锁已损坏（poisoned）".to_owned())?;
+                    if runtime.workspace_id() != initial.workspace {
+                        return Err(Diagnostic::new(
+                            "stale-edit",
+                            "加载期间工作区已更换，请重新发起规划",
+                        ));
+                    }
                     origin = Some(SolveOrigin::capture(&runtime, project));
                     if let Some(guard) = expected {
                         runtime.check_edit(

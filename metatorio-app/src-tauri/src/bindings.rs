@@ -20,9 +20,9 @@ macro_rules! event_contracts {
 
 event_contracts! {
     AnalysisProgressEvent(metatorio_shell::events::AnalysisProgress) => "analysis-progress",
-    SolveResultEvent(metatorio_runtime::SolveResult) => "solve-result",
-    SolveErrorEvent(metatorio_shell::events::SolveErrorPayload) => "solve-error",
-    UniverseSolveResultEvent(metatorio_runtime::UniverseSolveResult) => "universe-solve-result",
+    SolveResultEvent(metatorio_shell::events::SolutionEvent<metatorio_runtime::SolveResult>) => "solve-result",
+    SolveErrorEvent(metatorio_shell::events::FactorySolveError) => "solve-error",
+    UniverseSolveResultEvent(metatorio_shell::events::SolutionEvent<metatorio_runtime::UniverseSolveResult>) => "universe-solve-result",
     UniverseSolveErrorEvent(metatorio_shell::events::UniverseSolveError) => "universe-solve-error",
     AutoPlanProgressNotification(metatorio_shell::events::AutoPlanProgressEvent) => "auto-plan-progress",
     ContextsChangedEvent(ContextList) => "contexts-changed",

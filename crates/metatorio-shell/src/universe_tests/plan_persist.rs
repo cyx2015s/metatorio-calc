@@ -110,6 +110,15 @@ async fn assert_conflict_result(target: AnalysisScope) {
         "unexpected sibling or duplicate result"
     );
     assert!(*unlocked);
+    let session = host
+        .state
+        .runtime
+        .lock()
+        .unwrap()
+        .edit_guard(P)
+        .unwrap()
+        .session;
+    assert_eq!(result["session"], session);
     assert_eq!(result["project"], P.0);
     assert_eq!(result["revision"], receipt.revision);
     assert!(result["report"]["candidates_used"].as_u64().unwrap() > 0);
@@ -121,10 +130,9 @@ async fn assert_conflict_result(target: AnalysisScope) {
     } else {
         assert_eq!(name, "universe-solve-result");
         assert_eq!(result["universe"], 3);
-        assert_eq!(
-            &serde_json::to_value(receipt.universe_solve.unwrap()).unwrap(),
-            result
-        );
+        let mut expected = serde_json::to_value(receipt.universe_solve.unwrap()).unwrap();
+        expected["session"] = session.into();
+        assert_eq!(result, &expected);
         assert_eq!(result["status"]["status"], "solved");
         &result["status"]
     };

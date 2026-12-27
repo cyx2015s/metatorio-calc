@@ -3241,7 +3241,7 @@ async fn cleanup_offlock(
     if let (Some(count), Some(mut publication)) = (witnesses, origin) {
         publication.revision = written.revision;
         if let Some(solution) = outcome.cleanup_report(publication, project, scope, count) {
-            host.publish_solution(solution);
+            host.publish_solution(publication.workspace, solution);
         }
     }
     outcome
@@ -6622,6 +6622,24 @@ mod tests {
     }
 
     #[cfg(feature = "highs")]
+    #[derive(Default)]
+    struct DiagnosticHost {
+        state: AppState,
+        events: Mutex<Vec<(String, serde_json::Value)>>,
+    }
+    #[cfg(feature = "highs")]
+    impl Host for DiagnosticHost {
+        fn state(&self) -> &AppState {
+            &self.state
+        }
+        fn app_data_dir(&self) -> PathBuf {
+            PathBuf::new()
+        }
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.events.lock().unwrap().push((event.into(), payload));
+        }
+    }
+    #[cfg(feature = "highs")]
     #[tokio::test]
     async fn a_delayed_failure_or_cancel_cannot_end_a_replacement_poll() {
         let mut runtime = Runtime::from_document(
@@ -6635,10 +6653,9 @@ mod tests {
             "game".into(),
             PrototypeStore::load(&serde_json::json!({})).unwrap(),
         );
-        let dir = tempfile::tempdir().unwrap();
-        let host = Arc::new(FileHost {
+        let host = Arc::new(DiagnosticHost {
             state: AppState::from_runtime(runtime).unwrap(),
-            dir: dir.path().to_owned(),
+            events: Mutex::default(),
         });
         let (p, f) = (ProjectId(1), FactoryId(2));
         let queue = || {
@@ -6657,6 +6674,10 @@ mod tests {
         // reserved its slot. No scheduling or timer assumptions.
         drop(abandoned);
         old.await;
+        assert!(
+            host.events.lock().unwrap().is_empty(),
+            "a delayed job attributed progress or failure to the replacement"
+        );
         assert!(matches!(
             host.state.auto_plan_status(p, f),
             Some(AutoPlanState::Running(_))
@@ -6670,22 +6691,6 @@ mod tests {
     #[cfg(feature = "highs")]
     #[tokio::test]
     async fn autoplan_failure_emits_structured_flow_diagnostic() {
-        #[derive(Default)]
-        struct DiagnosticHost {
-            state: AppState,
-            events: Mutex<Vec<(String, serde_json::Value)>>,
-        }
-        impl Host for DiagnosticHost {
-            fn state(&self) -> &AppState {
-                &self.state
-            }
-            fn app_data_dir(&self) -> PathBuf {
-                PathBuf::new()
-            }
-            fn emit(&self, event: &str, payload: serde_json::Value) {
-                self.events.lock().unwrap().push((event.into(), payload));
-            }
-        }
         let concrete = Arc::new(DiagnosticHost::default());
         let (project, factory) = {
             let mut runtime = concrete.state.runtime.lock().unwrap();
@@ -6752,6 +6757,17 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "solve-error")
             .unwrap();
+        assert_eq!(
+            payload["session"],
+            concrete
+                .state
+                .runtime
+                .lock()
+                .unwrap()
+                .edit_guard(project)
+                .unwrap()
+                .session
+        );
         assert_eq!(
             payload["context_generation"].as_u64(),
             concrete

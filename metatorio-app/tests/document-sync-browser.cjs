@@ -173,6 +173,7 @@ function installServer({fixture, games}) {
       patch = undefined;
     },
     force: kind => forced = kind,
+    get session() { return session; },
     get revision() { return revision; },
     get history() { return history; },
     get response() { return response; },
@@ -181,8 +182,22 @@ function installServer({fixture, games}) {
     if (command === 'plugin:event|listen') {
       listeners.set(args.event, callbacks.get(args.handler));
       if (args.event === 'document-changed') changed = callbacks.get(args.handler);
+      // Wait for the callback *inside* listener registration. Waiting for
+      // init() in that callback would deadlock before the initial sync.
+      if (fixture?.earlyResult && args.event === 'auto-plan-progress') {
+        await listeners.get(args.event)({payload:{session, project:1, target:{factory:2}, run_id:41,
+          running:true, stage:'solving', variables:10, constraints:2}});
+        return args.handler;
+      }
       // The layout fixture schedules an unrelated solve 100 ms after launch.
-      if (args.event === 'solve-result') return args.handler;
+      if (args.event === 'solve-result') {
+        if (fixture?.earlyResult) {
+          // A valid result can arrive before the first document publication.
+          await listeners.get(args.event)({payload:{session, revision, project:1, factory:2,
+            report:{context_generation:1}, status:{solved:{cost:11, mechanics:[], flows:[]}}}});
+        }
+        return args.handler;
+      }
     }
     if (command === 'sync_document') {
       const base = args.base;
@@ -509,7 +524,7 @@ async function gameRaces(browser, url) {
     const {runtime:r} = window.__syncProbe, s = window.__server;
     const revision = s.revision, before = r.document;
     const publish = async (event, payload) => {
-      await s.emit(event, {revision, project:1, ...payload});
+      await s.emit(event, {session:s.session, revision, project:1, ...payload});
       await r.refresh();
     };
     const factory = (gen, cost) => publish('solve-result', {
@@ -538,8 +553,9 @@ async function gameRaces(browser, url) {
     await rejected.started;
     await factory(3, 13);
     await factory(1, 91);
-    await publish('solve-error', {factory:2, context_generation:1, message:'stale'});
-    await publish('solve-error', {factory:2, message:'old unavailable game'});
+    const failure = {factory:2, code:'solver', no_provider:[], no_consumer:[], flows:[]};
+    await publish('solve-error', {...failure, context_generation:1, message:'stale'});
+    await publish('solve-error', {...failure, message:'old unavailable game'});
     rejected.release();
     const failed = await recompute;
     const fresh = [r.solve?.status.solved.cost, r.solveError, failed];
@@ -581,7 +597,7 @@ async function gameRaces(browser, url) {
     const previous = r.accessibility;
     const version = r.analysisVersion({project:1, factory:7, kind:'universe'});
     const slow = s.delay('sync_document');
-    const result = s.emit('universe-solve-result', {revision:s.revision, project:1, universe:7,
+    const result = s.emit('universe-solve-result', {session:s.session, revision:s.revision, project:1, universe:7,
       report:{context_generation:4}, status:{status:'solved', cost:999, mechanics:[], flows:[]}});
     await slow.started;
     // Keep every visible input and ID equal. The only change is the world.
@@ -645,6 +661,86 @@ async function gameRaces(browser, url) {
   assert.deepEqual(history, {refused:true, paired:true, replaced:true, latest:true, focus:9});
   await close();
   console.log(mode, 'late solve, error, cache, reinstall and removal at one revision passed');
+}
+
+// Matching project, factory, context and revision do not identify a workspace.
+async function workspaceEvents(browser, url) {
+  const {page, close} = await open(browser, url, 4, {earlyResult:true}, true);
+  const state = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const previous = s.session, initial = [r.solve?.status.solved.cost, r.autoPlanProgress?.run_id];
+    const event = (name, session, payload) => s.emit(name, {session, project:1, revision:s.revision, ...payload});
+    const progress = (session, run_id, running) => event('auto-plan-progress', session, {
+      target:{factory:2}, run_id, running, stage:'solving', variables:10, constraints:2,
+    });
+    const report = {context_generation:1};
+    const result = cost => ({cost, mechanics:[], flows:[]});
+    const factory = (session, cost) => event('solve-result', session, {factory:2, report, status:{solved:result(cost)}});
+    const universe = (session, cost, revision = s.revision) => event('universe-solve-result', session, {
+      universe:7, revision, report, status:{status:'solved', ...result(cost)},
+    });
+    s.restart(false, false);
+    await r.refresh();
+    const current = s.session;
+    const cleared = !r.autoPlanning && r.solve === null && r.captureEdit(1).session === current;
+    await factory(current, 12);
+    await progress(current, 1, true);
+    // The old results arrive *after* the replacement and its first fresh solve.
+    await factory(previous, 92);
+    await event('solve-error', previous, {factory:2, ...report, code:'solver', message:'old failure',
+      no_provider:[], no_consumer:[], flows:[]});
+    await progress(previous, 41, false);
+    const live = [r.solve?.status.solved.cost, r.solveError, r.autoPlanProgress?.run_id];
+    await progress(current, 1, false);
+    await progress(previous, 42, true);
+    const stopped = !r.autoPlanning;
+
+    await universe(current, 23);
+    await universe(previous, 93);
+    await r.selectUniverse(7);
+    const cached = r.universeSolve?.status.cost;
+    await universe(previous, 94, s.revision + 500);
+    await event('universe-solve-error', previous, {universe:7, ...report, message:'old failure'});
+    const active = [r.universeSolve?.status.cost, r.universeSolveError, r.revision === s.revision];
+
+    // New-session events can precede the document notification. A progress
+    // probe may already be reading a frame older than the final solution.
+    const externalWrite = strict => window.__TAURI_INTERNALS__.invoke('dispatch', {
+      message:{scope:'edit',action:{project:1, target:{universe:7}, action:{'set-strict-source':{strict}}}},
+    });
+    s.restart(false, false);
+    s.force('full');
+    const held = s.delay('sync_document');
+    const loading = progress(s.session, 2, true);
+    await held.started;
+    await externalWrite(false);
+    const solved = universe(s.session, 24);
+    held.release();
+    await Promise.all([loading, solved]);
+    s.force(null);
+    const cursor = r.captureEdit(1);
+    const early = [r.universeSolve?.status.cost, cursor.session === s.session, cursor.revision === s.revision];
+
+    // A direct read must not publish old inputs while the event's newer
+    // revision is still waiting for its matching document.
+    const previousRead = s.delay('solve_universe');
+    const read = r.solveSelectedUniverse();
+    await previousRead.started;
+    await externalWrite(true);
+    const sync = s.delay('sync_document');
+    const updated = universe(s.session, 25);
+    await sync.started;
+    previousRead.release();
+    await new Promise(requestAnimationFrame);
+    const pending = r.universeSolve?.status.cost;
+    sync.release();
+    await Promise.all([read, updated]);
+    const latest = r.universeSolve?.status.cost;
+    return {initial, cleared, live, stopped, cached, active, early, pending, latest};
+  });
+  assert.deepEqual(state, {initial:[11, 41], cleared:true, live:[12, null, 1], stopped:true,
+    cached:23, active:[23, null, true], early:[24, true, true], pending:24, latest:25});
+  await close();
 }
 
 async function scalarEdits(browser, url) {
@@ -722,7 +818,7 @@ async function universePlanning(browser, url) {
       action:{project:1,target:{universe:7},action:{'set-strict-source':{strict:false}}}}});
     await verify();
     const refreshed = [r.selectedUniverse.strict_source, r.universeSolve === null, r.universeSolveError];
-    await s.emit('universe-solve-error', {project:1, universe:7, revision:s.revision,
+    await s.emit('universe-solve-error', {session:s.session, project:1, universe:7, revision:s.revision,
       context_generation:1, message:'重算失败'});
     await r.refresh();
     const stamped = r.universeSolveError;
@@ -1093,6 +1189,7 @@ async function benchmark(browser, url, n, fixture, merged, full) {
 withSite(async (browser, url) => {
   await regressions(browser,url);
   await gameRaces(browser,url);
+  await workspaceEvents(browser,url);
   await universeEdits(browser,url);
   await universePlanning(browser,url);
   await scalarEdits(browser,url);

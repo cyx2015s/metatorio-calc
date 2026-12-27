@@ -40,6 +40,16 @@ metatorio_json::json_record! {
     }
 }
 
+impl WorkspaceId {
+    /// The same opaque identity used in document sync, guards and events.
+    /// Generate it from the captured workspace, even after a replacement.
+    pub fn wire_session(self) -> String {
+        static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
+        let WorkspaceId { host, world } = self;
+        format!("{:016x}-{host}-{world}", *PROCESS)
+    }
+}
+
 impl Runtime {
     // Replacing a workspace keeps the same host session and its
     // installed stores. Both lifetimes must match for an asynchronous edit.
@@ -52,16 +62,10 @@ impl Runtime {
         }
     }
 
-    pub(super) fn wire_session(&self) -> String {
-        static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
-        let WorkspaceId { host, world } = self.workspace_id();
-        format!("{:016x}-{host}-{world}", *PROCESS)
-    }
-
     /// Undo and redo depend on the entire history, including changes in other
     /// projects. The last project may already be gone.
     pub fn check_history_cursor(&self, session: &str, revision: u64) -> Result<(), Diagnostic> {
-        if self.state.revision != revision || self.wire_session() != session {
+        if self.state.revision != revision || self.workspace_id().wire_session() != session {
             return Err(Diagnostic::new(
                 "stale-edit",
                 "撤销或重做记录已更改，请核对最新记录后重试",
@@ -74,7 +78,7 @@ impl Runtime {
     pub fn edit_guard(&self, project: ProjectId) -> Result<EditGuard, crate::RuntimeError> {
         let binding = self.state.project_context(project)?;
         Ok(EditGuard {
-            session: self.wire_session(),
+            session: self.workspace_id().wire_session(),
             project,
             revision: self.state.revision,
             context_generation: self.edit_generation(binding),
@@ -82,7 +86,7 @@ impl Runtime {
     }
 
     pub fn check_edit(&self, expected: &EditGuard, message: &AppMessage) -> Result<(), Diagnostic> {
-        if self.wire_session() != expected.session
+        if self.workspace_id().wire_session() != expected.session
             || self
                 .state
                 .project_context(expected.project)

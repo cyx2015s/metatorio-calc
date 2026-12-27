@@ -1,5 +1,5 @@
 //! GUI 与 MCP 自动规划入口共用的单次运行进度事件。
-use crate::Host;
+use crate::{Host, events::AutoPlanProgressEvent, host::WorkspaceId};
 use metatorio_runtime::{ProjectId, analysis::AnalysisScope, solve::AutoPlanProgress};
 use std::sync::{
     Arc, Mutex,
@@ -8,66 +8,50 @@ use std::sync::{
 
 static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
 
-struct State {
-    active: bool,
-    progress: AutoPlanProgress,
-}
-
 /// 命令结束（含错误、超时或取消）即关闭进度推送；
 /// 已超时的阻塞工作线程即使继续跑完，也不得重新恢复该进度事件。
 pub(crate) struct PlanningProgress {
     host: Arc<dyn Host>,
-    project: ProjectId,
-    target: AnalysisScope,
-    run_id: u64,
-    state: Arc<Mutex<State>>,
+    event: Arc<Mutex<AutoPlanProgressEvent>>,
 }
 
-fn send(host: &dyn Host, project: ProjectId, target: AnalysisScope, run_id: u64, state: &State) {
+fn send(host: &dyn Host, event: &AutoPlanProgressEvent) {
     host.emit(
         "auto-plan-progress",
-        serde_json::to_value(crate::events::AutoPlanProgressEvent {
-            project,
-            target,
-            run_id,
-            running: state.active,
-            progress: state.progress,
-        })
-        .expect("progress event serialization"),
+        serde_json::to_value(event).expect("progress event serialization"),
     );
 }
 
 impl PlanningProgress {
-    pub(crate) fn start(host: Arc<dyn Host>, project: ProjectId, target: AnalysisScope) -> Self {
-        let state = State {
-            active: true,
-            progress: AutoPlanProgress::preparing(),
-        };
-        let run_id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
-        send(host.as_ref(), project, target, run_id, &state);
-        Self {
-            host,
+    pub(crate) fn start(
+        host: Arc<dyn Host>,
+        workspace: WorkspaceId,
+        project: ProjectId,
+        target: AnalysisScope,
+    ) -> Self {
+        let event = AutoPlanProgressEvent {
+            session: workspace.wire_session(),
             project,
             target,
-            run_id,
-            state: Arc::new(Mutex::new(state)),
+            run_id: NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+            running: true,
+            progress: AutoPlanProgress::preparing(),
+        };
+        send(host.as_ref(), &event);
+        Self {
+            host,
+            event: Arc::new(Mutex::new(event)),
         }
     }
 
     pub(crate) fn observer(&self) -> Box<dyn Fn(AutoPlanProgress) + Send + Sync> {
-        let (host, project, target, run_id, state) = (
-            self.host.clone(),
-            self.project,
-            self.target,
-            self.run_id,
-            self.state.clone(),
-        );
+        let (host, event) = (self.host.clone(), self.event.clone());
         Box::new(move |progress| {
-            if let Ok(mut state) = state.lock()
-                && state.active
+            if let Ok(mut event) = event.lock()
+                && event.running
             {
-                state.progress = progress;
-                send(host.as_ref(), project, target, run_id, &state);
+                event.progress = progress;
+                send(host.as_ref(), &event);
             }
         })
     }
@@ -75,15 +59,9 @@ impl PlanningProgress {
 
 impl Drop for PlanningProgress {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.active = false;
-            send(
-                self.host.as_ref(),
-                self.project,
-                self.target,
-                self.run_id,
-                &state,
-            );
+        if let Ok(mut event) = self.event.lock() {
+            event.running = false;
+            send(self.host.as_ref(), &event);
         }
     }
 }
@@ -117,8 +95,17 @@ mod tests {
     #[test]
     fn closing_a_run_preserves_dimensions_and_blocks_late_worker_events() {
         let host = Arc::new(EventHost::default());
-        let run = PlanningProgress::start(host.clone(), ProjectId(1), FactoryId(2).into());
+        let workspace = host.state.runtime.lock().unwrap().workspace_id();
+        let run =
+            PlanningProgress::start(host.clone(), workspace, ProjectId(1), FactoryId(2).into());
         let observe = run.observer();
+        host.state
+            .runtime
+            .lock()
+            .unwrap()
+            .replace_workspace(Default::default())
+            .unwrap();
+        assert_ne!(workspace, host.state.runtime.lock().unwrap().workspace_id());
         observe(AutoPlanProgress {
             stage: AutoPlanStage::Solving,
             variables: Some(1_000_000),
@@ -128,6 +115,9 @@ mod tests {
         observe(AutoPlanProgress::preparing());
         let events = host.events.lock().unwrap();
         assert_eq!(events.len(), 3);
+        for event in events.iter() {
+            assert_eq!(event["session"], workspace.wire_session());
+        }
         assert_eq!(events[0]["variables"], serde_json::Value::Null);
         assert_eq!(events[1]["running"], true);
         assert_eq!(events[2]["running"], false);
