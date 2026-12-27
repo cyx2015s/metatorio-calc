@@ -413,7 +413,9 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
             }
             let mut rt = Runtime::from_document(doc).unwrap();
             rt.install_context("bench".into(), store.clone());
-            let reply = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+            let reply = rt
+                .auto_plan(ProjectId(1), FactoryId(2))
+                .unwrap_or_else(|e| panic!("amount={amount} shared={shared}: {e:?}"));
             let SolveStatus::Solved {
                 cost,
                 mechanics,
@@ -445,4 +447,70 @@ fn an_epic_circuit_keeps_its_unit_cost_across_disparate_bounds() {
             );
         }
     });
+}
+
+#[test]
+fn a_free_purchase_can_satisfy_the_entire_plan_but_cannot_escape_a_supply_budget() {
+    use metatorio_core::{LocatedDualVar, Location};
+    use metatorio_runtime::{UniverseId, UniverseSolveStatus};
+    column_generation_session(|| {
+        let (store, _) = side_project(1., None);
+        let key = DualVar::Custom {
+            name: "water-credit".into(),
+        };
+        let site = LocatedDualVar::new(Location::planet("nauvis"), key.clone());
+        for cap in [None, Some(3.), Some(2.)] {
+            let budgets = |location| {
+                cap.map(|max| Budget {
+                    metric: Indicator::Supply(Resource {
+                        flow: key.clone(),
+                        location,
+                    }),
+                    min: None,
+                    max: Some(max),
+                    penalty: None,
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+            };
+            let doc:AppDocument=serde_json::from_value(json!({"projects":[{
+               "id":1,"context_id":"bench","settings":{"solver":LpSolver::Highs,"all_accessible":true},
+               "factories":[{"id":2,"strict_source":true,"strict_sink":false,
+                    "targets":[{"id":3,"flow":key,"amount":3}],
+                    "external_inputs":[{"id":4,"flow":key,"penalty":0}],
+                    "budgets": budgets(None)}],
+               "universes":[{"id":5,"strict_source":true,"strict_sink":false,
+                    "targets":[{"id":6,"flow":site,"amount":3}],
+                    "external_inputs":[{"id":7,"flow":site,"penalty":0}],
+                    "budgets":budgets(Some(site.location.clone()))}]
+            }]})).unwrap();
+            let run = || {
+                let mut rt = Runtime::from_document(doc.clone()).unwrap();
+                rt.install_context("bench".into(), store.clone());
+                let local = rt.auto_plan(ProjectId(1), FactoryId(2));
+                let located = rt.auto_plan_universe(ProjectId(1), UniverseId(5));
+                if cap == Some(2.) {
+                    assert!(local.is_err() && located.is_err(), "{local:?} {located:?}");
+                    assert_eq!(rt.state().revision, 0);
+                    return;
+                }
+                let local = local.unwrap();
+                let located = located.unwrap();
+                assert!(
+                    matches!(local.status,SolveStatus::Solved{cost,ref mechanics,..} if cost==0. && mechanics.is_empty())
+                );
+                assert!(
+                    matches!(located.status,UniverseSolveStatus::Solved{cost,ref mechanics,..} if cost==0. && mechanics.is_empty())
+                );
+                for report in [&local.report, &located.report] {
+                    assert_eq!(report.candidates_used, 0);
+                    if cap.is_some() {
+                        assert_eq!(report.budgets[0].value, 3.);
+                    }
+                }
+            };
+            run();
+            with_full_enumeration(run);
+        }
+    })
 }

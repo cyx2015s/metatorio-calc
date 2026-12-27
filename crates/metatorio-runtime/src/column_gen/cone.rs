@@ -23,7 +23,7 @@ pub(super) fn prune_single_factory_backward_cone(
     ctx: &Context,
 ) -> Option<AIndexSet<DualVar>> {
     let supports = groups.iter().map(|group| pricing_group_io(group, ctx));
-    let (rows, mut keep) = prune(problem, supports, |_, _, _| {})?;
+    let (rows, mut keep) = prune(problem, supports, |_, _, _| false)?;
     groups.retain(|_| keep.next().unwrap());
     debug_assert!(keep.next().is_none());
     Some(rows)
@@ -58,7 +58,11 @@ pub(super) fn prune_universe_backward_cone(
     });
     let (rows, mut keep) = prune(problem, supports, |row, target, push| {
         let DualVar::Item(item) = &row.flow else {
-            return;
+            // A transport column can also consume launch capacity.
+            return matches!(
+                row.flow,
+                DualVar::RocketWeightCapacity | DualVar::RocketSlotCapacity
+            );
         };
         match &row.location {
             Location::Planet(_) => {
@@ -86,6 +90,9 @@ pub(super) fn prune_universe_backward_cone(
             }
             Location::Space => {}
         }
+        // Transport is priced separately from local production. Even a
+        // purchase in orbit with no local recipe may supply a later drop.
+        true
     })?;
     for local in locations {
         local.groups.retain(|_| keep.next().unwrap());
@@ -98,10 +105,12 @@ pub(super) fn prune_universe_backward_cone(
 /// target, cannot supply a retained input, and dropping their consumption
 /// only increases free surplus. No negative cost or fixed column is allowed.
 /// The iterator preserves the order of the supplied pricing groups.
+/// `extra_inputs` also tells us if a separately priced route can touch
+/// the row. Call only without side constraints (including supply budgets).
 fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
     problem: &mut SolverData<I, R>,
     groups: impl Iterator<Item = (Vec<I>, O)>,
-    extra_inputs: impl Fn(&I, bool, &mut dyn FnMut(I)),
+    extra_inputs: impl Fn(&I, bool, &mut dyn FnMut(I)) -> bool,
 ) -> Option<(AIndexSet<I>, std::vec::IntoIter<bool>)> {
     if problem.strict_sink
         || problem.target.is_empty()
@@ -118,6 +127,7 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
         return None;
     }
     let mut targets = AIndexSet::default();
+    let mut shared = AIndexSet::default();
     for target in &problem.target {
         for (item, &coefficient) in &target.coefficients {
             // Membership in a target expression overrides ordinary balance
@@ -125,7 +135,9 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
             if coefficient == 0.0 || problem.unconstrained.contains(item) {
                 return None;
             }
-            targets.insert(item.clone());
+            if !targets.insert(item.clone()) {
+                shared.insert(item.clone());
+            }
         }
     }
     if targets.is_empty() {
@@ -194,8 +206,33 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
                 }
             }
         }
-        extra_inputs(&row, targets.contains(&row), &mut push);
+        let target = targets.contains(&row);
+        if extra_inputs(&row, target, &mut push) && target {
+            shared.insert(row);
+        }
     }
+
+    // Solve a disconnected, free purchase x = demand exactly. Keeping
+    // e.g. a 1e12 bound here can exhaust the master's scaling range for a
+    // separate 1e-9 factory. On a target, producers indexes BOTH signs of
+    // all seed and delayed groups. No route, shared expression or side
+    // row may refer to this variable. The final compact solve still uses
+    // the original, complete document, including this supply and demand.
+    problem.target.retain(|target| {
+        if target.coefficients.len() == 1
+            && let Some((key, &1.0)) = target.coefficients.first()
+            && target.constant >= 0.
+            && target.constant.is_finite()
+            && problem.sources.get(key) == Some(&0.)
+            && !problem.sinks.contains_key(key)
+            && !shared.contains(key)
+            && !producers.contains_key(key)
+        {
+            useful.swap_remove(key);
+            return false;
+        }
+        true
+    });
 
     let mut keep = keep.into_iter();
     problem.flows.retain(|_, _| keep.next().unwrap());
@@ -204,4 +241,47 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
         targets.contains(k) || (useful.contains(k) && problem.exact_balance.contains(k))
     });
     Some((useful, keep))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eliminate_only_a_provably_isolated_free_purchase() {
+        let keys = [
+            "isolated", "seed", "consumed", "produced", "route", "shared", "negative", "paid",
+            "sink", "weighted",
+        ];
+        let mut p = SolverData::new_simple(
+            keys.map(|k| (k, 1e12)).into_iter().collect(),
+            [(1u8, ([("seed", -1.)].into_iter().collect(), 1.))]
+                .into_iter()
+                .collect(),
+        );
+        p.sources = keys.map(|k| (k, 0.)).into_iter().collect();
+        p.sources.insert("paid", 1.);
+        p.sinks.insert("sink", 0.);
+        p.target[6].constant = -1.;
+        p.target[9].coefficients.insert("weighted", 2.);
+        let mut expression = p.target[5].clone();
+        expression.coefficients.insert("seed", 1.);
+        p.target.push(expression);
+        let mut expected = p.clone();
+        expected.target.remove(0);
+        expected.sources.shift_remove("isolated");
+        let groups = [(vec!["consumed"], vec![]), (vec![], vec!["produced"])];
+        let (useful, kept) =
+            prune(&mut p, groups.into_iter(), |key, _, _| *key == "route").unwrap();
+        assert!(!useful.contains("isolated"));
+        assert!(kept.eq([true, true]));
+        assert_eq!(p.sources, expected.sources);
+        assert_eq!(p.sinks, expected.sinks);
+        assert_eq!(p.flows.len(), 1);
+        assert_eq!(p.target.len(), expected.target.len());
+        for (actual, original) in p.target.iter().zip(expected.target.iter()) {
+            assert_eq!(actual.coefficients, original.coefficients);
+            assert_eq!(actual.constant, original.constant);
+        }
+    }
 }
