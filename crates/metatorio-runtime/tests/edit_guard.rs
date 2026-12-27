@@ -116,6 +116,30 @@ fn independent_drafts_commit_and_aba_is_rejected_in_either_scope() {
 }
 
 #[test]
+fn project_positions_follow_membership_and_order_but_not_unrelated_edits() {
+    let mut r = fixture();
+    let guard = r.edit_guard(P).unwrap();
+    let reorder = |project, position| {
+        AppMessage::Application(ApplicationAction::ReorderProject { project, position })
+    };
+    r.dispatch(project(
+        ProjectId(8),
+        ProjectAction::SetName {
+            name: "peer".into(),
+        },
+    ))
+    .unwrap();
+    assert!(r.check_edit(&guard, &reorder(P, 1)).is_ok());
+    assert!(r.dispatch(reorder(ProjectId(8), 0)).unwrap().changed);
+    stale(&mut r, &guard, reorder(P, 0));
+    r.state.undo().unwrap();
+    stale(&mut r, &guard, reorder(P, 1));
+    let fresh = r.edit_guard(P).unwrap();
+    r.state.close_project(ProjectId(8)).unwrap();
+    stale(&mut r, &fresh, reorder(P, 1));
+}
+
+#[test]
 fn reordering_preserves_row_identity_but_removal_and_reinsertion_do_not() {
     let mut r = fixture();
     let start = r.edit_guard(P).unwrap();
@@ -314,6 +338,34 @@ fn disconnected_drafts_cannot_authorize_edits_even_when_bytes_match_again() {
     let published = r.edit_guard(P).unwrap();
     assert!(
         r.dispatch_checked(&published, enabled(4, false))
+            .unwrap()
+            .changed
+    );
+}
+
+#[test]
+fn replacing_the_world_expires_guards_and_plans_even_at_the_same_revision() {
+    let mut r = fixture();
+    r.install_context(
+        "A".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({})).unwrap(),
+    );
+    let old = r.edit_guard(P).unwrap();
+    let ordinary = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
+    let universe = r.universe_snapshot_inputs(P, UniverseId(6)).unwrap();
+    let version = r.input_version();
+    r.state = r.state.clone();
+    let fresh = r.edit_guard(P).unwrap();
+    assert_eq!(old.revision, fresh.revision);
+    assert_eq!(old.context_generation, fresh.context_generation);
+    assert_ne!(old.session, fresh.session);
+    assert_eq!(r.sync_document(None).session, fresh.session);
+    assert_ne!(r.input_version(), version);
+    stale(&mut r, &old, enabled(3, false));
+    assert!(!r.document_matches(&ordinary));
+    assert!(!r.universe_document_matches(&universe));
+    assert!(
+        r.dispatch_checked(&fresh, enabled(3, false))
             .unwrap()
             .changed
     );

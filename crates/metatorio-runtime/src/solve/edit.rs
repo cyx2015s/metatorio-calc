@@ -15,14 +15,15 @@ use std::{
 /// Distinguish different runtimes even in release builds. A process nonce
 /// also keeps a reconnected editor from reusing handles across restarts.
 #[derive(Debug)]
-pub(super) struct Session(pub(super) String);
+pub(super) struct Session(u64);
 
 impl Default for Session {
     fn default() -> Self {
-        static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self(format!("{:016x}-{number}", *PROCESS))
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("runtime instance exhausted"),
+        )
     }
 }
 
@@ -39,11 +40,23 @@ pub struct EditGuard {
 }
 
 impl Runtime {
+    // The public state can be replaced without changing the host or its
+    // installed stores. Both lifetimes must match for an asynchronous edit.
+    pub(super) fn session_key(&self) -> [u64; 2] {
+        [self.session.0, self.state.document_instance()]
+    }
+
+    pub(super) fn wire_session(&self) -> String {
+        static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
+        let [host, world] = self.session_key();
+        format!("{:016x}-{host}-{world}", *PROCESS)
+    }
+
     /// All guards refer to committed versions in this runtime.
     pub fn edit_guard(&self, project: ProjectId) -> Result<EditGuard, crate::RuntimeError> {
         let document = self.state.project(project)?;
         Ok(EditGuard {
-            session: self.session.0.clone(),
+            session: self.wire_session(),
             project,
             revision: self.state.revision,
             context_generation: self.edit_generation(document),
@@ -51,7 +64,7 @@ impl Runtime {
     }
 
     pub fn check_edit(&self, expected: &EditGuard, message: &AppMessage) -> Result<(), Diagnostic> {
-        if self.session.0 != expected.session
+        if self.wire_session() != expected.session
             || self
                 .state
                 .project(expected.project)

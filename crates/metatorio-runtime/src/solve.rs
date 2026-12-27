@@ -55,6 +55,7 @@ impl ExpandedVarId {
 /// invalidates a solve even when the document bytes did not change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputVersion {
+    session: [u64; 2],
     pub revision: u64,
     pub accessibility_epoch: u64,
 }
@@ -267,6 +268,7 @@ impl Runtime {
 
     pub fn input_version(&self) -> InputVersion {
         InputVersion {
+            session: self.session_key(),
             revision: self.state.revision,
             accessibility_epoch: self.accessibility_epoch.load(Ordering::SeqCst),
         }
@@ -501,11 +503,8 @@ impl Runtime {
     /// These process-local generations never enter project files or history.
     pub fn sync_document(&self, base: Option<u64>) -> crate::DocumentSync {
         let mut sync = self.state.sync_document(base);
-        // The GUI constructs EditGuard from this reply. Untracked full
-        // reads must keep the empty session, just like edit_guard().
-        if sync.solve_generations.is_some() {
-            sync.session = self.session.0.clone();
-        }
+        // The GUI constructs EditGuard from this same publication.
+        sync.session = self.wire_session();
         for project in &self.state.document().projects {
             if let Ok((_, _, generation)) = self.installed(project) {
                 sync.context_generations.push((project.id, generation));
@@ -754,7 +753,8 @@ impl Runtime {
     ) -> bool {
         // Comparing the bytes alone misses a user changing a solver input
         // and restoring it while this plan was running (ABA).
-        snapshot.revision <= self.state.revision
+        snapshot.session == self.session_key()
+            && snapshot.revision <= self.state.revision
             && self
                 .state
                 .planning_version(snapshot.project, scope)
@@ -870,6 +870,7 @@ impl Runtime {
             .unwrap()
             .find(&installed.store, &accessibility_options);
         Ok(ProjectSnapshot {
+            session: self.session_key(),
             solve_generation: None,
             edit_sessions: self.edit_sessions.clone(),
             project: project_id,
@@ -1517,6 +1518,7 @@ fn plan_universe(
 /// 大型 mod 上下文里同样耗时（可达性 BFS 约 2.5s），不应占着 runtime 锁。
 #[derive(Debug, Clone)]
 pub struct ProjectSnapshot {
+    session: [u64; 2],
     pub project: ProjectId,
     /// Numerical model lifetime for one tracked factory or universe.
     /// Absent for general projections and out-of-transaction edits.

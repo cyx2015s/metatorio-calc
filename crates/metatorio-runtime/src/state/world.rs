@@ -83,6 +83,9 @@ fn scope_id(w: &World, project: Entity, scope: AnalysisScope) -> Option<Entity> 
 pub(super) struct DocumentWorld {
     w: World,
     root: Entity,
+    // Moves preserve identity. A fresh world, including Clone, starts
+    // another publication lifetime even if every stable ID is identical.
+    instance: u64,
     // Project IDs also address open file bindings. Never reuse even a
     // closed ID from a discarded branch for another import.
     issued: BTreeSet<ProjectId>,
@@ -91,6 +94,8 @@ pub(super) struct DocumentWorld {
 
 impl DocumentWorld {
     pub(super) fn new(doc: &AppDocument) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut w = World::default();
         let root = w.spawn();
         w.insert(root, Schema::from(doc));
@@ -98,6 +103,9 @@ impl DocumentWorld {
         Self {
             w,
             root,
+            instance: NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("document instance exhausted"),
             issued: doc.projects.iter().map(|p| p.id).collect(),
             frames: OnceLock::new(),
         }
@@ -127,6 +135,14 @@ impl DocumentWorld {
     pub(super) fn publish(&mut self, before: &AppDocument, after: &AppDocument, rev: u64) {
         self.frames.take();
         self.issued.extend(after.projects.iter().map(|p| p.id));
+        if before
+            .projects
+            .iter()
+            .map(|p| p.id)
+            .ne(after.projects.iter().map(|p| p.id))
+        {
+            self.w.insert(self.root, Changed(rev));
+        }
         self.w.insert(self.root, Schema::from(after));
         reconcile(
             &mut self.w,
@@ -193,6 +209,7 @@ impl DocumentWorld {
     fn ordered_nodes(&self) -> Vec<Entity> {
         let mut out = Vec::new();
         collect::<ProjectDocument>(&self.w, self.root, &mut out);
+        out.push(self.root);
         out
     }
     fn versions(&self, id: Entity) -> (Option<&Changed>, Option<&Dependencies>, Option<&Defaults>) {
@@ -248,6 +265,10 @@ impl RuntimeState {
             .project_entity(project)
             .ok_or(RuntimeError::ProjectNotFound(project))?;
         Ok(ProjectDocument::read(self.world(), id))
+    }
+
+    pub(crate) fn document_instance(&self) -> u64 {
+        self.world.instance
     }
 
     pub(crate) fn planning_version(&self, p: ProjectId, s: AnalysisScope) -> Option<u64> {

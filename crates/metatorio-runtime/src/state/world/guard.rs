@@ -244,6 +244,11 @@ impl DocumentWorld {
         let w = &self.w;
         let project = self.project(project)?;
         let (scope, row) = match message {
+            // A position is relative to the entire workspace, including
+            // projects that may have appeared or moved since the drag began.
+            AppMessage::Application(ApplicationAction::ReorderProject { .. }) => {
+                return Some(changed(w, project).max(changed(w, self.root)));
+            }
             AppMessage::Settings { target, .. }
             | AppMessage::DisableIncompatible { target, .. } => {
                 (scope_id(w, project, *target)?, None)
