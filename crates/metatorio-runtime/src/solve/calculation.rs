@@ -21,7 +21,7 @@ impl std::ops::Deref for FactoryCalculation {
 impl FactoryCalculation {
     pub(super) fn read(scope: ReadScope<'_>, inputs: ProjectSnapshot, factory: FactoryId) -> Self {
         let table = Input::bind(&inputs, &inputs.edit_sessions.prepared, |base| {
-            scope.target_values(base)
+            base.world_values(scope)
         })
         .unwrap_or_else(|| Input::Full(Cow::Owned(scope.numerical_factory())));
         Self {
@@ -135,23 +135,8 @@ pub(super) fn solve_document(
     check_solve_cancelled()?;
     let factory = &snapshot.factory_doc;
     if let (Some(session), Some(slot), None) = (session, templates, &witnesses) {
-        let table = Input::bind(snapshot, slot, |base| {
-            if !base.mechanics.same_storage(&factory.mechanics) {
-                return None;
-            }
-            base.target_values(
-                &factory.settings,
-                (factory.strict_source, factory.strict_sink),
-                &factory.budgets,
-                factory.external_inputs.iter(),
-                factory.targets.iter(),
-                factory
-                    .target_expressions
-                    .iter()
-                    .map(|row| (row.constant, row.terms.iter())),
-            )
-        })
-        .unwrap_or(Input::Full(Cow::Borrowed(factory)));
+        let table = Input::bind(snapshot, slot, |base| base.draft_values(factory))
+            .unwrap_or(Input::Full(Cow::Borrowed(factory)));
         return table.solve(snapshot, snapshot.factory, game, session, slot);
     }
     solve_cold(
@@ -199,6 +184,9 @@ impl FactoryTemplate {
         std::borrow::Cow::Owned(result)
     }
 }
+
+#[cfg(test)]
+mod located;
 
 #[cfg(test)]
 mod tests {

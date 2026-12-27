@@ -1,6 +1,7 @@
 //! The two kinds of factory share the same document operations. Native
 //! Factorio coefficients and candidate expansion stay in metatorio-core.
 use super::*;
+mod numerical;
 mod persisted;
 use crate::document::{FrozenRows, MechanicRows};
 use crate::document::{LocatedExternalInput, UniverseMechanicEntry};
@@ -444,6 +445,10 @@ impl<'a> read::ReadScope<'a> {
         TableRead::full(self.w, self.id).numerical_factory()
     }
 
+    pub(crate) fn numerical_universe(self) -> UniverseDocument {
+        TableRead::full(self.w, self.id).numerical_universe()
+    }
+
     /// Only a serialization capability is returned. A partial table is
     /// not a valid solver input, import or undo checkpoint.
     pub fn document_page(self, range: std::ops::Range<usize>) -> impl serde::Serialize + 'a {
@@ -528,10 +533,21 @@ impl<'a> TableRead<'a> {
 
     fn universe(&self) -> UniverseDocument {
         let (w, id) = (self.world, self.owner);
+        UniverseDocument {
+            name: part::<Title>(w, id).0.clone(),
+            overrides: builtin_settings()
+                .overrides(w, id)
+                .expect("universe settings"),
+            inspection_settings: InspectionSettings::read(w, id),
+            ..self.numerical_universe()
+        }
+    }
+
+    fn numerical_universe(&self) -> UniverseDocument {
+        let (w, id) = (self.world, self.owner);
         let c = part::<Constraints>(w, id);
         UniverseDocument {
             id: *part(w, id),
-            name: part::<Title>(w, id).0.clone(),
             mechanics: self.mechanics(),
             external_inputs: self.rows(),
             targets: self.rows(),
@@ -539,10 +555,7 @@ impl<'a> TableRead<'a> {
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
-            overrides: builtin_settings()
-                .overrides(w, id)
-                .expect("universe settings"),
-            inspection_settings: InspectionSettings::read(w, id),
+            ..Default::default()
         }
     }
 }
