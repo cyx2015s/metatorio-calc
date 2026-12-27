@@ -2,6 +2,7 @@
 //! cargo run --release -p metatorio-runtime --example document_bench -- 10000 64
 //! Add an optional third argument (e.g. assets/data-raw-dump.json) for online dispatch.
 //! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
+//! Use 10000 127 --world to measure pinned native edits and history after deleting a subtree.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
 use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
@@ -465,6 +466,86 @@ fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
+/// Keep the file/IPC benchmarks above unchanged for paired comparisons.
+/// Here a native editor pins a World, reads one row and submits one edit.
+/// Deletion in the last frame exercises repeated restoration past a rekey.
+fn world_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
+    let row = MechanicId(99 + rows as u64);
+    let scope = Scope::Factory(F);
+    let steps = edits.min(127);
+    let mut ns = json!({});
+    let mut sig = json!({"rows": rows, "steps": steps});
+    for case in ["value", "row", "factory"] {
+        let mut state = RuntimeState::new(fixture(rows))?;
+        let f = state.scope_entity(P, scope).unwrap();
+        let id = state.child_entity(f, row).unwrap();
+        let initial = state.read_snapshot();
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            drop(black_box(state.read_snapshot()));
+        }
+        ns[case]["pin"] = json!(start.elapsed().as_nanos() / 10_000);
+
+        let mut receipts = Vec::with_capacity(3 * steps);
+        let start = Instant::now();
+        for i in 0..(steps - 1) {
+            let frame = state.read_snapshot();
+            let table = frame.scope(P, scope).unwrap();
+            let index = table.index(row).unwrap();
+            black_box(table.row(index));
+            receipts.push(state.dispatch(temperature(row, 180 + (i % 20) as i32))?);
+            assert_eq!(table.mechanic_version(row), Some(i as u64));
+        }
+        ns[case]["pinned_edit"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
+        let last = match case {
+            "row" => list(MechanicListAction::Remove { mechanic: row }),
+            "factory" => AppMessage::Project {
+                project: P,
+                action: ProjectAction::RemoveFactory { factory: F },
+            },
+            _ => temperature(row, 400),
+        };
+        let start = Instant::now();
+        receipts.push(state.dispatch(last)?);
+        ns[case]["last_edit"] = json!(start.elapsed().as_nanos());
+        assert_eq!(state.world().contains(id), case == "value");
+        let end = state.read_snapshot();
+        let start = Instant::now();
+        receipts.push(state.undo()?);
+        let owner = state.scope_entity(P, scope).unwrap();
+        let restored = state.child_entity(owner, row).unwrap();
+        assert_eq!(restored == id, case == "value");
+        ns[case]["first_undo"] = json!(start.elapsed().as_nanos());
+        let start = Instant::now();
+        for _ in 1..steps {
+            receipts.push(state.undo()?);
+            assert!(state.world().contains(restored));
+        }
+        ns[case]["older_undo"] = json!(start.elapsed().as_nanos() / (steps - 1) as u128);
+        assert_eq!(state.read_snapshot().scope(P, scope).unwrap().len(), rows);
+        assert_eq!(
+            initial.scope(P, scope).unwrap().mechanic_version(row),
+            Some(0)
+        );
+        assert!(initial.world().contains(id));
+        assert!(!state.history_status().can_undo);
+        let start = Instant::now();
+        for _ in 0..steps {
+            receipts.push(state.redo()?);
+        }
+        ns[case]["redo"] = json!(start.elapsed().as_nanos() / steps as u128);
+        assert_eq!(state.world().contains(restored), case == "value");
+        assert_eq!(
+            end.scope(P, scope).map(|s| s.len()),
+            state.read_snapshot().scope(P, scope).map(|s| s.len())
+        );
+        assert!(receipts.iter().all(|r| r.changed));
+        sig[case] = json!({"receipts":checksum(&receipts),"file":checksum(state.document()),
+            "revision":state.revision,"stamps":stamps(&state,row)});
+    }
+    Ok(json!({"signature":sig,"ns":ns}))
+}
+
 fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
@@ -476,6 +557,7 @@ fn main() -> Result<(), RuntimeError> {
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
     let result = match dump {
         Some(mode) if mode == "--settings" => settings_history(rows, edits)?,
+        Some(mode) if mode == "--world" => world_history(rows, edits)?,
         Some(path) => online(rows, edits, path)?,
         None => run(rows, edits)?,
     };
