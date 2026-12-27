@@ -2668,14 +2668,14 @@ impl CommandOutcome {
                 if id == r.factory
                     && current(r.project, r.revision, r.report.context_generation) =>
             {
-                r.report.temperature_witnesses = Some(witnesses);
+                r.report.conversion_witnesses = Some(witnesses);
                 Some(Solution::Factory(r))
             }
             (AnalysisScope::Universe(id), CommandEffect::UniverseSolve(r))
                 if id == r.universe
                     && current(r.project, r.revision, r.report.context_generation) =>
             {
-                r.report.temperature_witnesses = Some(witnesses);
+                r.report.conversion_witnesses = Some(witnesses);
                 Some(Solution::Universe(r))
             }
             _ => None,
@@ -4459,8 +4459,8 @@ mod tests {
             assert!(outcome.cleanup_report(fresh, project, sibling, 7).is_none());
             let solution = outcome.cleanup_report(fresh, project, scope, 1).unwrap();
             let count = match solution {
-                Solution::Factory(r) => r.report.temperature_witnesses,
-                Solution::Universe(r) => r.report.temperature_witnesses,
+                Solution::Factory(r) => r.report.conversion_witnesses,
+                Solution::Universe(r) => r.report.conversion_witnesses,
             };
             assert_eq!(count, Some(1));
         }

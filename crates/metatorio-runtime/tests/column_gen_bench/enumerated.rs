@@ -299,7 +299,7 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                 run.apply(&mut rt, 0).unwrap();
             } else {
                 let result = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
-                assert_eq!(result.report.temperature_witnesses, Some(1));
+                assert_eq!(result.report.conversion_witnesses, Some(1));
             }
             let scope = bench_factory(&rt);
             assert!(

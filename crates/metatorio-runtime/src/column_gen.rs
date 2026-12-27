@@ -55,7 +55,7 @@ fn improves(rc: f64, original_cost_lower_bound: f64) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct ColumnGenStats {
     /// 恢复零负荷候选以保留降温转换时单独计数。
-    pub temperature_witnesses: usize,
+    pub conversion_witnesses: usize,
     pub planning_notices: Vec<String>,
     /// 初始放进 RMP 的种子候选数。
     pub seed_candidates: usize,
@@ -385,7 +385,7 @@ fn columns_only<M, I>(result: ColumnAttempt<M, I>) -> ColumnPlan<M, I> {
 }
 
 /// Build all paths from one resolved set of local supplies, manual rows
-/// and planning preferences. A temperature witness cannot see a different
+/// and planning preferences. A conversion witness cannot see a different
 /// list of exclusions from the delayed pricer.
 pub(crate) struct FactoryColumns<'a> {
     pub store: &'a PrototypeStore,
@@ -399,7 +399,7 @@ pub(crate) struct FactoryColumns<'a> {
 }
 
 /// 运行基于 HiGHS 延迟列生成的单工厂自动规划，返回 `(选中机制, 最优成本, 统计信息)`。
-/// 构建器须可重复调用。必要时会传入精简后的机制清单，验证温度转换仍可用。
+/// 构建器须可重复调用。必要时会传入精简后的机制清单，验证资源转换仍可用。
 /// 返回清单与调用方保留的 `extra_seed_mechanics` 共同组成重算输入。
 pub fn solve_autoplan_column_gen(
     store: &PrototypeStore,
@@ -487,17 +487,23 @@ pub(crate) fn solve_factory_columns(
     }
 
     let mut seed_problem = build_seed_problem(&active_mechanics);
-    if price_emissions
-        && crate::solve::combustion::candidates(store, &active_mechanics, &mut seed_problem)
-            .map_err(|e| (e.to_string(), vec![]))?
-            .ambiguous()
-    {
-        return Ok(None);
-    }
-    let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
-        id.mechanic().is_some()
-    })
-    .map_err(|e| (e.to_string(), Vec::new()))?;
+    let routing = if price_emissions {
+        let routing =
+            crate::solve::combustion::candidates(store, &active_mechanics, &mut seed_problem)
+                .map_err(|e| (e.to_string(), vec![]))?;
+        if routing.ambiguous() {
+            return Ok(None);
+        }
+        routing
+    } else {
+        Default::default()
+    };
+    let conversions =
+        crate::solve::support::ConversionSupport::collect(&seed_problem, &routing, |id| {
+            id.mechanic().is_some()
+        })
+        .map_err(|e| (e.to_string(), Vec::new()))?;
+    drop(routing);
     if budgets.is_empty() {
         defer_single_factory_back_edges(
             &mut seed_problem,
@@ -691,7 +697,7 @@ pub(crate) fn solve_factory_columns(
                 stats.pricing_ms += t_price.elapsed().as_secs_f64() * 1000.0;
 
                 if winners.is_empty() {
-                    let witnesses = cooling
+                    let witnesses = conversions
                         .active(&primal_flows)
                         .filter_map(|id| id.mechanic().map(|id| &active_mechanics[id.0 as usize]))
                         .collect::<Vec<_>>();
@@ -712,7 +718,7 @@ pub(crate) fn solve_factory_columns(
                         &build_seed_problem,
                     );
                     match verified {
-                        Ok(count) => stats.temperature_witnesses = count,
+                        Ok(count) => stats.conversion_witnesses = count,
                         // Preserve the complete restricted master. A change of
                         // units invalidates the certificate of the old basis:
                         // price again, including every delayed candidate.
@@ -1284,11 +1290,12 @@ pub(crate) fn plan_universe_selected(
     if routing.ambiguous() {
         return Ok(None);
     }
+    let conversions =
+        crate::solve::support::ConversionSupport::collect(&seed_problem, &routing, |id| {
+            var_to_mechanic.contains_key(id)
+        })
+        .map_err(|e| (e.to_string(), Vec::new()))?;
     drop(routing);
-    let cooling = crate::solve::support::TemperatureSupport::collect(&seed_problem, |id| {
-        var_to_mechanic.contains_key(id)
-    })
-    .map_err(|e| (e.to_string(), Vec::new()))?;
     let mut active_entries = temp.mechanics;
 
     // Material reachability says nothing about production required by an
@@ -1680,7 +1687,7 @@ pub(crate) fn plan_universe_selected(
                         .keys()
                         .filter_map(|id| var_to_mechanic.get(id).copied())
                         .collect();
-                    let witnesses = cooling
+                    let witnesses = conversions
                         .active(&primal_flows)
                         .map(|id| var_to_mechanic[id])
                         .collect::<Vec<_>>();
@@ -1703,7 +1710,7 @@ pub(crate) fn plan_universe_selected(
                         );
                         match verified {
                             Ok(count) => {
-                                stats.temperature_witnesses = count;
+                                stats.conversion_witnesses = count;
                                 return Ok(Some((used, cost, stats)));
                             }
                             Err(_) if !universe_doc.strict_sink && master.refine_bound_scale() => {

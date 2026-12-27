@@ -85,7 +85,7 @@ fn factory(n: u64) -> SolveResult {
                 charge: 0.,
                 tight: true,
             }],
-            temperature_witnesses: Some(2),
+            conversion_witnesses: Some(2),
             ..Default::default()
         },
     }

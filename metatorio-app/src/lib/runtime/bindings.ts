@@ -3566,14 +3566,14 @@ export type PlanUsage = PlanUsage_Serialize | PlanUsage_Deserialize;
 export type PlanUsage_Deserialize = {
 	id: MechanicId,
 	column: PlanColumn_Deserialize,
-	/**  A zero-load configuration can preserve a cooling temperature in a candidate plan. */
+	/**  An idle configuration may preserve a conversion needed by the plan. */
 	amount: number | null,
 };
 
 export type PlanUsage_Serialize = {
 	id: MechanicId,
 	column: PlanColumn_Serialize,
-	/**  A zero-load configuration can preserve a cooling temperature in a candidate plan. */
+	/**  An idle configuration may preserve a conversion needed by the plan. */
 	amount: number | null,
 };
 
@@ -4865,8 +4865,8 @@ export type SolveDiagnostics_Deserialize = {
 	candidates_total: number,
 	candidates_considered: number,
 	candidates_used: number,
-	/**  为使原解的温度转换可重算，额外保留的候选解零负荷配置数。 */
-	temperature_witnesses?: number | null,
+	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
+	conversion_witnesses?: number | null,
 };
 
 /**  见 [`SolveResult::report`]。 */
@@ -4889,8 +4889,8 @@ export type SolveDiagnostics_Serialize = {
 	candidates_total: number,
 	candidates_considered: number,
 	candidates_used: number,
-	/**  为使原解的温度转换可重算，额外保留的候选解零负荷配置数。 */
-	temperature_witnesses?: number,
+	/**  重算时仍需使用的资源转换所依赖的零负荷配置数。 */
+	conversion_witnesses?: number,
 };
 
 export type SolveErrorEvent = SolveErrorEvent_Serialize | SolveErrorEvent_Deserialize;

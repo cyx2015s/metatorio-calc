@@ -221,7 +221,7 @@ fn timed(store: &PrototypeStore, physical: bool) -> (f64, usize) {
         "{:?}",
         report.planning_notices
     );
-    assert_eq!(report.temperature_witnesses, 0);
+    assert_eq!(report.conversion_witnesses, 0);
     let [(first_cols, constraints)] = matrices[..] else {
         panic!("{label} expected one LP build, possible fallback: {matrices:?}");
     };

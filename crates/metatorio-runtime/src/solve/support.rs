@@ -1,6 +1,6 @@
-//! The LP contains zero-cost conversions between *observed* temperatures.
-//! A zero-load candidate can be the sole reason that a cooling destination
-//! exists. Removing that candidate may invalidate a perfectly good solution.
+//! Conversions are defined on the coordinates observed in a scope.
+//! An idle row can be the only witness of a cooling grade or an outlet
+//! for unspent energy. Removing that row can change the feasible set.
 
 use super::{ExpandedVarId, RuntimeError, check_solve_cancelled};
 use crate::analysis::{Budget, metrics::Key};
@@ -9,18 +9,19 @@ use crate::id::MechanicId;
 use metatorio_core::{DualVar, LocatedMechanic, Mechanic};
 use metatorio_solver::{AIndexMap, Flow, ItemIdent, SolverData, SolverSolution};
 
-/// Each edge points to an observed fluid key and one real candidate
+/// Each edge points to an observed resource and one real candidate
 /// witnessing it. Intern grades because O(n²) cooling edges can share only
 /// n destinations. Keep the complete key, including the location. Never
 /// invent a grade or recipe by looking it up in the prototype store.
-pub(crate) struct TemperatureSupport<K, R> {
+pub(crate) struct ConversionSupport<K, R> {
     edges: Vec<(R, usize)>,
     grades: Vec<(K, R)>,
 }
 
-impl<K: Key, R: ItemIdent> TemperatureSupport<K, R> {
-    pub(crate) fn collect(
-        problem: &SolverData<K, R>,
+impl<K: Key, R: ItemIdent> ConversionSupport<K, R> {
+    pub(crate) fn collect<'a>(
+        problem: &'a SolverData<K, R>,
+        routing: &'a super::combustion::Routing<K, R>,
         real: impl Fn(&R) -> bool,
     ) -> Result<Self, RuntimeError> {
         // Both native builders append conversions as a contiguous suffix.
@@ -28,6 +29,30 @@ impl<K: Key, R: ItemIdent> TemperatureSupport<K, R> {
         // model needs no scan of real columns and no extra solve.
         let mut edges = Vec::new();
         let mut grades: AIndexMap<&K, Option<&R>> = AIndexMap::default();
+        let owned = |key: &K| {
+            problem
+                .target
+                .iter()
+                .any(|t| t.coefficients.contains_key(key))
+        };
+        let mut record = |id: &R, key: &'a K| {
+            let grade = if let Some(index) = grades.get_index_of(key) {
+                index
+            } else {
+                if problem.sources.contains_key(key) || owned(key) {
+                    return;
+                }
+                grades.insert_full(key, None).0
+            };
+            edges.push((id.clone(), grade));
+        };
+        // A metered surplus is subtracted before crossing the public
+        // bridge. Its real discharge coordinate lives only on the receipt.
+        for (id, key) in &routing.vent {
+            if matches!(key.flow(), DualVar::ItemFuel { .. }) {
+                record(id, key);
+            }
+        }
         for (i, (id, spec)) in problem.flows.iter().rev().enumerate() {
             if i.is_multiple_of(4096) {
                 check_solve_cancelled()?;
@@ -36,33 +61,37 @@ impl<K: Key, R: ItemIdent> TemperatureSupport<K, R> {
                 break;
             }
             for (key, amount) in &spec.coefficients {
-                let DualVar::Fluid {
-                    temperature: [a, b],
-                    ..
-                } = key.flow()
-                else {
-                    continue;
-                };
-                // A fixed cooling destination can feed a wider interval.
-                // In relaxed supply mode the *input* can also depend on an
-                // idle column: an unprovided grade can be borrowed directly.
-                if !((*amount > 0. && a == b) || (*amount < 0. && !problem.strict_source)) {
-                    continue;
-                }
-                let grade = if let Some(index) = grades.get_index_of(key) {
-                    index
-                } else {
-                    if problem.sources.contains_key(key)
-                        || problem
-                            .target
-                            .iter()
-                            .any(|t| t.coefficients.contains_key(key))
-                    {
-                        continue;
+                match key.flow() {
+                    // A fixed grade may feed a wider interval. In relaxed
+                    // supply mode a missing input may itself be borrowed.
+                    DualVar::Fluid {
+                        temperature: [a, b],
+                        ..
+                    } if (*amount > 0. && a == b) || (*amount < 0. && !problem.strict_source) => {
+                        record(id, key)
                     }
-                    grades.insert_full(key, None).0
-                };
-                edges.push((id.clone(), grade));
+                    // Without a target on the supply, an ordinary fuel can
+                    // already discard at its origin. With one, an unspent
+                    // demand key may be the only outlet for a forced excess.
+                    DualVar::ItemFuel {
+                        has_burnt_result: false,
+                        ..
+                    } if *amount > 0.
+                        && !problem.strict_sink
+                        && spec.coefficients.keys().any(|s| {
+                            matches!(
+                                s.flow(),
+                                DualVar::ItemFuelSupply {
+                                    has_burnt_result: false,
+                                    ..
+                                }
+                            ) && owned(s)
+                        }) =>
+                    {
+                        record(id, key)
+                    }
+                    _ => {}
+                }
             }
         }
         let mut remaining = grades.len();
@@ -74,8 +103,7 @@ impl<K: Key, R: ItemIdent> TemperatureSupport<K, R> {
                 check_solve_cancelled()?;
             }
             for key in spec.coefficients.keys() {
-                if matches!(key.flow(), DualVar::Fluid { .. })
-                    && let Some(slot) = grades.get_mut(key)
+                if let Some(slot) = grades.get_mut(key)
                     && slot.is_none()
                     && real(id)
                 {
@@ -88,7 +116,7 @@ impl<K: Key, R: ItemIdent> TemperatureSupport<K, R> {
             .into_iter()
             .map(|(key, id)| {
                 id.map(|id| (key.clone(), id.clone())).ok_or_else(|| {
-                    RuntimeError::InvalidValue(format!("无法追溯温度转换的来源配置：{key:?}"))
+                    RuntimeError::InvalidValue(format!("无法追溯资源转换的来源配置：{key:?}"))
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -304,7 +332,7 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn no_dynamic_temperature_or_budget_needs_no_second_solve() {
+    fn no_dynamic_conversion_or_budget_needs_no_second_solve() {
         let mut flows = AIndexMap::default();
         let plate = DualVar::Item(metatorio_core::IdWithQuality::new("plate", "normal"));
         for id in 0..1024 {
@@ -315,7 +343,7 @@ mod tests {
         }
         let problem = SolverData::new_simple(Flow::default(), flows);
         let checks = Cell::new(0);
-        let cooling = TemperatureSupport::collect(&problem, |id| {
+        let conversions = ConversionSupport::collect(&problem, &Default::default(), |id| {
             checks.set(checks.get() + 1);
             id.mechanic().is_some()
         })
@@ -326,7 +354,7 @@ mod tests {
         let added = certify(
             &mut used,
             std::iter::empty(),
-            cooling.active(&prim),
+            conversions.active(&prim),
             false,
             |_| panic!("no compact solve on an ordinary item plan"),
         )

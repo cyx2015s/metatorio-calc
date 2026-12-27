@@ -669,10 +669,10 @@ pub(crate) fn solve_universe_inner(
         None,
     )?;
     let witnesses = support.map(|(_, ids)| ids);
-    let cooling = witnesses
+    let conversions = witnesses
         .as_ref()
         .map(|_| {
-            crate::solve::support::TemperatureSupport::collect(&problem, |id| {
+            crate::solve::support::ConversionSupport::collect(&problem, &routing, |id| {
                 mapping.contains_key(id)
             })
         })
@@ -760,8 +760,8 @@ pub(crate) fn solve_universe_inner(
         }
     };
 
-    if let (Some(cooling), Some(witnesses)) = (cooling, witnesses) {
-        witnesses.extend(cooling.active(&prim).map(|id| mapping[id]));
+    if let (Some(conversions), Some(witnesses)) = (conversions, witnesses) {
+        witnesses.extend(conversions.active(&prim).map(|id| mapping[id]));
     }
     // Preserve first occurrence in the solver's ordered columns. Iterating
     // a HashMap here reshuffled deliveries on each read of one snapshot.

@@ -440,7 +440,7 @@ pub(crate) struct Routing<K, R> {
     loads: Vec<Vec<(R, f64)>>,
     draws: Vec<(R, usize, usize)>,
     rates: Vec<Vec<(String, f64, f64)>>,
-    vent: Vec<(R, K)>,
+    pub(super) vent: Vec<(R, K)>,
     pub grades: Vec<(K, f64, K)>,
     pub exclusive: Vec<[R; 2]>,
     neutral: HashMap<K, R>,

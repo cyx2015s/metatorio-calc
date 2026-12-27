@@ -135,9 +135,9 @@ pub struct SolveDiagnostics {
     pub candidates_total: usize,
     pub candidates_considered: usize,
     pub candidates_used: usize,
-    /// 为使原解的温度转换可重算，额外保留的候选解零负荷配置数。
+    /// 重算时仍需使用的资源转换所依赖的零负荷配置数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature_witnesses: Option<usize>,
+    pub conversion_witnesses: Option<usize>,
 }
 
 impl SolveDiagnostics {
@@ -971,14 +971,14 @@ impl Runtime {
             AnalysisScope::Factory(f) => {
                 let mut result = self.solve_factory(project, f)?;
                 if witnesses.is_some() {
-                    result.report.temperature_witnesses = witnesses;
+                    result.report.conversion_witnesses = witnesses;
                 }
                 CommandEffect::Solve(result)
             }
             AnalysisScope::Universe(u) => {
                 let mut result = self.solve_universe(project, u)?;
                 if witnesses.is_some() {
-                    result.report.temperature_witnesses = witnesses;
+                    result.report.conversion_witnesses = witnesses;
                 }
                 CommandEffect::UniverseSolve(result)
             }
@@ -1059,8 +1059,8 @@ pub fn attach_auto_plan_report(result: &mut SolveResult, report: AutoPlanReport)
 
 fn attach_planning_diagnostics(diagnostics: &mut SolveDiagnostics, report: AutoPlanReport) {
     diagnostics.planning_notices = report.planning_notices;
-    diagnostics.temperature_witnesses =
-        (report.temperature_witnesses > 0).then_some(report.temperature_witnesses);
+    diagnostics.conversion_witnesses =
+        (report.conversion_witnesses > 0).then_some(report.conversion_witnesses);
     diagnostics.candidates_total = report.candidates_total;
     diagnostics.candidates_considered = report.candidates_considered;
     diagnostics.candidates_used = report.candidates_used;
@@ -1327,9 +1327,9 @@ fn plan_universe(
                 if std::env::var_os("METATORIO_CG_TRACE").is_some() {
                     eprintln!("[UNIV-CG] cost={_cost} {stats:?}");
                 }
-                let candidates_used = used.len() - stats.temperature_witnesses;
+                let candidates_used = used.len() - stats.conversion_witnesses;
                 let report = AutoPlanReport {
-                    temperature_witnesses: stats.temperature_witnesses,
+                    conversion_witnesses: stats.conversion_witnesses,
                     planning_notices: stats.planning_notices,
                     candidates_total: stats.final_cols,
                     candidates_considered: stats.seed_candidates + stats.added_columns,
@@ -1421,7 +1421,7 @@ fn plan_universe(
         })
         .collect();
     let candidates_used = used.len();
-    let temperature_witnesses = support::universe(
+    let conversion_witnesses = support::universe(
         &inputs,
         &mut used,
         witnesses
@@ -1433,7 +1433,7 @@ fn plan_universe(
         },
     )?;
     let report = AutoPlanReport {
-        temperature_witnesses,
+        conversion_witnesses,
         planning_notices,
         candidates_total,
         candidates_considered: candidates_total,
@@ -1983,13 +1983,13 @@ fn plan_factory(
                 if profile {
                     eprintln!("[CG] {stats:?}");
                 }
-                let candidates_used = used.len() - stats.temperature_witnesses;
+                let candidates_used = used.len() - stats.conversion_witnesses;
                 phase("column-gen-complete", candidates_used);
                 return Ok((
                     used,
                     AutoPlanReport {
                         planning_notices: stats.planning_notices,
-                        temperature_witnesses: stats.temperature_witnesses,
+                        conversion_witnesses: stats.conversion_witnesses,
                         cutoff: 1e-9,
                         candidates_total: stats.final_cols,
                         candidates_considered: stats.seed_candidates + stats.added_columns,
@@ -2049,7 +2049,8 @@ fn plan_factory(
     let expansion = enumeration.expand(indexed(&candidates), &context, false)?;
     let mut problem = build(&candidates, expansion);
     let routing = combustion::candidates(store, &candidates, &mut problem)?;
-    let cooling = support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some())?;
+    let conversions =
+        support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())?;
     phase("expanded", problem.flows.len());
     check_solve_cancelled()?;
     let on_size = |size| progress(AutoPlanProgress::sized(AutoPlanStage::Solving, size));
@@ -2104,13 +2105,13 @@ fn plan_factory(
             .iter()
             .filter(|(_, value)| **value != 0.)
             .map(|(id, _)| id)
-            .chain(cooling.active(&prim))
+            .chain(conversions.active(&prim))
             .filter_map(|id| id.mechanic())
         {
             enumeration.restore(id, &mut candidates[id.0 as usize]);
         }
     }
-    let witnesses = cooling
+    let witnesses = conversions
         .active(&prim)
         .filter_map(|id| id.mechanic().map(|id| &candidates[id.0 as usize]))
         .collect::<Vec<_>>();
@@ -2118,7 +2119,7 @@ fn plan_factory(
     let filtered = crate::auto_plan::used_candidates(&candidates, prim);
     let mut used = filtered.used;
     let candidates_used = used.len();
-    let temperature_witnesses = support::factory(
+    let conversion_witnesses = support::factory(
         store,
         &mut used,
         factory_doc
@@ -2139,7 +2140,7 @@ fn plan_factory(
         used,
         AutoPlanReport {
             planning_notices,
-            temperature_witnesses,
+            conversion_witnesses,
             cutoff: filtered.cutoff,
             candidates_total: candidates.len(),
             candidates_considered: filtered.considered,
@@ -2308,8 +2309,8 @@ fn build_autoplan_problem(
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AutoPlanReport {
     pub planning_notices: Vec<String>,
-    /// 另行保留的零负荷温度配置，不计作候选解非零变量。
-    pub temperature_witnesses: usize,
+    /// 另行保留的零负荷转换配置，不计作候选解非零变量。
+    pub conversion_witnesses: usize,
     /// 候选过滤阈值。
     pub cutoff: f64,
     /// 进入 LP 的候选总数。
@@ -2572,9 +2573,11 @@ fn solve_cold(
     });
     let (problem, variable_costs, routing) =
         build_factory_problem(prototype, project, factory, &game, target)?;
-    let cooling = witnesses
+    let conversions = witnesses
         .as_ref()
-        .map(|_| support::TemperatureSupport::collect(&problem, |id| id.mechanic().is_some()))
+        .map(|_| {
+            support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())
+        })
         .transpose()?;
     check_solve_cancelled()?;
     let mut prepared = None;
@@ -2589,10 +2592,10 @@ fn solve_cold(
         crate::analysis::solve_factory_budgets(problem, factory, &routing.exclusive, session)?
     };
     check_solve_cancelled()?;
-    if let (Some(cooling), Some(witnesses), SolverSolution::Solved { prim, .. }) =
-        (cooling, witnesses, &solution)
+    if let (Some(conversions), Some(witnesses), SolverSolution::Solved { prim, .. }) =
+        (conversions, witnesses, &solution)
     {
-        witnesses.extend(cooling.active(prim).filter_map(|id| id.mechanic()));
+        witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
     }
     let receipts = routing.decode(&mut solution, |id| {
         id.mechanic().expect("physical fuel row")
@@ -3273,7 +3276,7 @@ mod tests {
             candidates_total: 100,
             candidates_considered: 90,
             candidates_used: 2,
-            temperature_witnesses: 1,
+            conversion_witnesses: 1,
         };
         let mut universe = crate::universe::UniverseSolveResult {
             revision: 1,
@@ -3290,7 +3293,7 @@ mod tests {
         attach_auto_plan_report(&mut result, report);
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["report"]["variables_before"], 100);
-        assert_eq!(json["report"]["temperature_witnesses"], 1);
+        assert_eq!(json["report"]["conversion_witnesses"], 1);
         assert_eq!(json["report"]["planning_notices"][0], "notice");
         assert_eq!(result.report.variables_after, 2);
         assert_eq!(result.report.solver, metatorio_solver::LpSolver::Soplex);

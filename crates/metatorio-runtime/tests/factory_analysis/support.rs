@@ -165,7 +165,7 @@ fn cleanup_also_prevents_losing_a_borrowed_input_in_relaxed_supply_mode() {
         let solve::CommandEffect::Solve(solved) = outcome else {
             panic!("{outcome:?}")
         };
-        assert_eq!(solved.report.temperature_witnesses, Some(1));
+        assert_eq!(solved.report.conversion_witnesses, Some(1));
         assert_eq!(rt.state().revision, revision);
         assert!(!ordinary(&rt.state().read_snapshot()).strict_source());
         close(cost(&mut rt), 0.);
@@ -238,7 +238,7 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     let CommandEffect::Solve(result) = rt.run_command(&f).unwrap() else {
         panic!()
     };
-    assert_eq!(result.report.temperature_witnesses, Some(1));
+    assert_eq!(result.report.conversion_witnesses, Some(1));
     let frame = rt.state().read_snapshot();
     let table = ordinary(&frame);
     let ids: Vec<_> = (0..table.len())
@@ -252,7 +252,7 @@ fn cleanup_preserves_required_temperature_ids_but_removes_other_idle_mechanisms(
     let CommandEffect::UniverseSolve(result) = rt.run_command(&u).unwrap() else {
         panic!()
     };
-    assert_eq!(result.report.temperature_witnesses, Some(1));
+    assert_eq!(result.report.conversion_witnesses, Some(1));
     let frame = rt.state().read_snapshot();
     let table = located_rows(&frame);
     let ids: Vec<_> = (0..table.len())
@@ -384,7 +384,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 };
                 close(objective, 1.);
                 assert_eq!(f.report.candidates_used, 1);
-                assert_eq!(f.report.temperature_witnesses, (!existing).then_some(1));
+                assert_eq!(f.report.conversion_witnesses, (!existing).then_some(1));
                 if budgeted {
                     close(f.report.budgets[0].value, 1.);
                 }
@@ -401,7 +401,7 @@ fn automatic_plans_preserve_only_a_needed_zero_load_temperature_witness() {
                 };
                 close(objective, 1.);
                 assert_eq!(u.report.candidates_used, 1);
-                assert_eq!(u.report.temperature_witnesses, (!existing).then_some(1));
+                assert_eq!(u.report.conversion_witnesses, (!existing).then_some(1));
                 if budgeted {
                     close(u.report.budgets[0].value, 1.);
                 }
@@ -458,7 +458,7 @@ fn a_target_already_naming_its_grade_needs_no_temperature_witness() {
         });
         let f = rt.auto_plan(PROJECT, FACTORY).unwrap();
         assert!(matches!(f.status, SolveStatus::Solved { .. }));
-        assert_eq!(f.report.temperature_witnesses, None);
+        assert_eq!(f.report.conversion_witnesses, None);
         assert_eq!(ordinary(&rt.state().read_snapshot()).len(), 1);
     });
 }
@@ -611,7 +611,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .find(|f| matches!(f.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
-        assert_eq!(f.report.temperature_witnesses, Some(1));
+        assert_eq!(f.report.conversion_witnesses, Some(1));
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
         let UniverseSolveStatus::Solved { cost, flows, .. } = u.status else {
             panic!("{u:?}")
@@ -622,7 +622,7 @@ fn strict_sink_cooling_keeps_the_released_heat_and_the_temperature_witness() {
             .find(|f| matches!(f.flow.flow, DualVar::FluidHeat { .. }))
             .unwrap();
         close(heat.amount, 67000.);
-        assert_eq!(u.report.temperature_witnesses, Some(1));
+        assert_eq!(u.report.conversion_witnesses, Some(1));
     });
 }
 
@@ -653,7 +653,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         );
         assert_eq!(
             entries.len(),
-            f.report.candidates_used + f.report.temperature_witnesses.unwrap_or_default()
+            f.report.candidates_used + f.report.conversion_witnesses.unwrap_or_default()
         );
         close(cost(&mut rt), 1.);
         let u = rt.auto_plan_universe(PROJECT, UNIVERSE).unwrap();
@@ -672,7 +672,7 @@ fn planned_support_replays_without_cutting_small_positive_amounts() {
         )));
         assert_eq!(
             entries.len(),
-            u.report.candidates_used + u.report.temperature_witnesses.unwrap_or_default()
+            u.report.candidates_used + u.report.conversion_witnesses.unwrap_or_default()
         );
         // The fixed support must remain feasible for the interior solver
         // as well. Selection above always uses the HiGHS planner.

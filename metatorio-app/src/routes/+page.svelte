@@ -1325,7 +1325,7 @@
   />
 
   <PlanningNotices
-    temperatureWitnesses={(universe ? runtime.universeSolve : solve)?.report?.temperature_witnesses}
+    conversionWitnesses={(universe ? runtime.universeSolve : solve)?.report?.conversion_witnesses}
     notices={(universe ? runtime.universeSolve : solve)?.report?.planning_notices}
   />
 

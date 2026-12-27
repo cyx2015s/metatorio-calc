@@ -111,8 +111,10 @@ impl ResultView {
             ),
         };
         let mut notices = report.planning_notices.clone();
-        if let Some(count) = report.temperature_witnesses {
-            notices.push(format!("保留 {count} 条用于温度转换的零负荷配置。"));
+        if let Some(count) = report.conversion_witnesses {
+            notices.push(format!(
+                "保留 {count} 条用于温度转换或燃料分配的零负荷配置。"
+            ));
         }
         Self {
             workspace,

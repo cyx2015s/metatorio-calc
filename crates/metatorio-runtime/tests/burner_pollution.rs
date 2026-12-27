@@ -22,6 +22,8 @@ use serde_json::json;
 
 #[path = "burner_pollution/loads.rs"]
 mod loads;
+#[path = "burner_pollution/witness.rs"]
+mod witness;
 
 const P: ProjectId = ProjectId(1);
 const MACHINE: &str = "assembling-machine-1";

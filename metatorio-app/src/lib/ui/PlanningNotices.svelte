@@ -1,6 +1,6 @@
 <script lang="ts">
-  let { temperatureWitnesses, notices }: {
-    temperatureWitnesses?: number | null;
+  let { conversionWitnesses, notices }: {
+    conversionWitnesses?: number | null;
     notices?: string[];
   } = $props();
 </script>
@@ -9,14 +9,14 @@
   <div class="planning-notice" role="status">{message}</div>
 {/each}
 
-{#if temperatureWitnesses}
-  <div class="temperature-notice" role="status">
-    本次保留了 {temperatureWitnesses} 条零负荷配置，用于确定流体温度转换的范围。删除后可能无法重现当前方案。
+{#if conversionWitnesses}
+  <div class="conversion-notice" role="status">
+    本次保留了 {conversionWitnesses} 条零负荷配置，用于维持温度转换或燃料分配。删除后可能无法重现当前方案。
   </div>
 {/if}
 
 <style>
-  .planning-notice, .temperature-notice {
+  .planning-notice, .conversion-notice {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
@@ -29,5 +29,5 @@
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-  .temperature-notice { color: var(--muted); border-color: currentColor; }
+  .conversion-notice { color: var(--muted); border-color: currentColor; }
 </style>

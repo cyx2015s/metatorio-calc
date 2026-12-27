@@ -170,7 +170,7 @@ pub struct BudgetUsage {
 pub struct PlanUsage {
     pub id: MechanicId,
     pub column: PlanColumn,
-    /// A zero-load configuration can preserve a cooling temperature in a candidate plan.
+    /// An idle configuration may preserve a conversion needed by the plan.
     pub amount: f64,
 }
 
@@ -551,12 +551,14 @@ fn analyze<K: Key, R: ItemIdent>(
                     progress,
                 )
                 .map_err(|e| search.error(e))?;
-            let cooling = search
+            let conversions = search
                 .candidates
                 .then(|| {
-                    crate::solve::support::TemperatureSupport::collect(model.data(), |id| {
-                        columns.0.contains_key(id)
-                    })
+                    crate::solve::support::ConversionSupport::collect(
+                        model.data(),
+                        &routing,
+                        |id| columns.0.contains_key(id),
+                    )
                 })
                 .transpose()?;
             let mut previous: Option<(f64, f64)> = None;
@@ -579,7 +581,7 @@ fn analyze<K: Key, R: ItemIdent>(
                     y: p.y,
                     cost: sol.cost,
                     exchange,
-                    mechanics: plan_usage(&model, &columns, sol, cooling.as_ref()),
+                    mechanics: plan_usage(&model, &columns, sol, conversions.as_ref()),
                     supplies: model
                         .supplies(sol)
                         .filter(|(_, v)| *v > 0.)
@@ -624,9 +626,9 @@ fn plan_usage<K: Key, R: ItemIdent>(
     model: &Model<K, R>,
     columns: &Columns<R>,
     sol: &LpSolution,
-    cooling: Option<&crate::solve::support::TemperatureSupport<K, R>>,
+    conversions: Option<&crate::solve::support::ConversionSupport<K, R>>,
 ) -> Vec<PlanUsage> {
-    let cooling = cooling.filter(|c| !c.is_empty());
+    let conversions = conversions.filter(|c| !c.is_empty());
     let mut covered = std::collections::HashSet::new();
     let mut active_aux = std::collections::HashSet::new();
     let mut usage = metatorio_solver::AIndexMap::<MechanicId, PlanUsage>::default();
@@ -635,7 +637,7 @@ fn plan_usage<K: Key, R: ItemIdent>(
             continue;
         }
         if let Some(&(id, origin)) = columns.0.get(r) {
-            if cooling.is_some() {
+            if conversions.is_some() {
                 covered.extend(model.data().flows[r].coefficients.keys());
             }
             usage
@@ -646,13 +648,13 @@ fn plan_usage<K: Key, R: ItemIdent>(
                     amount: 0.,
                 })
                 .amount += amount;
-        } else if cooling.is_some() {
+        } else if conversions.is_some() {
             active_aux.insert(r);
         }
     }
     // Preserve the point's actual conversion support without solving a second
     // LP per vertex or doing a new solve under the editor's transaction lock.
-    for (grade, witness) in cooling
+    for (grade, witness) in conversions
         .into_iter()
         .flat_map(|c| c.needed(|id| active_aux.contains(id)))
     {
