@@ -3,8 +3,10 @@
 //! properties of best-module selection. Never import the target to force a pass.
 use super::*;
 use metatorio_data::ItemComponent;
+#[cfg(feature = "highs")]
 use std::io::Write;
 
+#[cfg(feature = "highs")]
 const QUALITIES: [&str; 5] = ["normal", "uncommon", "rare", "epic", "legendary"];
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,7 @@ fn import_targets() -> &'static [ImportTarget] {
     })
 }
 
+#[cfg(feature = "highs")]
 fn env_number(name: &str, fallback: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -77,6 +80,7 @@ fn env_number(name: &str, fallback: usize) -> usize {
         .unwrap_or(fallback)
 }
 
+#[cfg(feature = "highs")]
 fn selected_targets() -> Vec<&'static ImportTarget> {
     let wanted = std::env::var("AUTOPLAN_ITEMS").ok();
     let asset = std::env::var("AUTOPLAN_ASSET").ok();
@@ -96,6 +100,7 @@ fn selected_targets() -> Vec<&'static ImportTarget> {
     targets
 }
 
+#[cfg(feature = "highs")]
 fn needs_remote_biter_eggs(item: &ImportTarget) -> bool {
     item.asset == BASE
         && matches!(
@@ -111,6 +116,7 @@ fn beacon_layout(count: usize, share: f64, beacon_quality: &str, module_quality:
         "modules":[{"module":{"id":"speed-module-3","quality":module_quality},"count":count*2}]}])
 }
 
+#[cfg(feature = "highs")]
 #[derive(Debug, Clone)]
 struct Configuration {
     major: &'static str,
@@ -119,6 +125,7 @@ struct Configuration {
     layout: usize,
 }
 
+#[cfg(feature = "highs")]
 impl Configuration {
     fn arguments(&self, item: &ImportTarget) -> Value {
         let beacons = match self.layout {
@@ -134,6 +141,7 @@ impl Configuration {
     }
 }
 
+#[cfg(feature = "highs")]
 fn report_file(label: &str, offset: usize) -> std::fs::File {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../local/auto-plan-{label}-{offset}.jsonl"));
@@ -142,11 +150,13 @@ fn report_file(label: &str, offset: usize) -> std::fs::File {
     std::fs::File::create(path).unwrap()
 }
 
+#[cfg(feature = "highs")]
 struct CaseOutcome {
     cost: Option<f64>,
     internal_error: bool,
 }
 
+#[cfg(feature = "highs")]
 async fn run_case(
     item: &ImportTarget,
     config: &Configuration,
@@ -242,6 +252,7 @@ async fn run_case(
     }
 }
 
+#[cfg(feature = "highs")]
 pub(super) async fn run_import_location_sweep() {
     let _permit = GATE.acquire().await.unwrap();
     let offset = env_number("AUTOPLAN_SWEEP_OFFSET", 0);
@@ -281,6 +292,7 @@ pub(super) async fn run_import_location_sweep() {
 
 /// Full = 5 major qualities x 5 target qualities x best on/off x 4
 /// beacon layouts. Smoke = all 5 qualities on each axis in 20 configurations.
+#[cfg(feature = "highs")]
 fn configurations(profile: &str) -> Vec<Configuration> {
     let mut cases = Vec::new();
     match profile {
@@ -319,6 +331,7 @@ fn configurations(profile: &str) -> Vec<Configuration> {
     cases
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "import-location major/target quality and beacon matrix; run with --release"]
 async fn stress_import_location_quality_matrix() {
@@ -390,6 +403,7 @@ async fn stress_import_location_quality_matrix() {
     );
 }
 
+#[cfg(feature = "highs")]
 async fn standard_beacon_regression(item_name: &str, best: bool) {
     let _permit = GATE.acquire().await.unwrap();
     let item = import_targets()
@@ -411,6 +425,7 @@ async fn standard_beacon_regression(item_name: &str, best: bool) {
 
 /// The specialty smoke sweep previously left these cases
 /// unproved (singular hints, dense row guards, or exhausted search budgets).
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "full specialty recovery sweep, including the unfinished legendary seed case"]
 async fn specialty_smoke_internal_errors_have_certified_outcomes() {
@@ -453,6 +468,7 @@ async fn specialty_smoke_internal_errors_have_certified_outcomes() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "full heavily modded asset solver regression"]
 async fn modded_stack_inserter_quality_solver_regression() {
@@ -482,11 +498,13 @@ async fn modded_stack_inserter_quality_solver_regression() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn agricultural_science_best_modules_standard_beacons_regression() {
     standard_beacon_regression("agricultural-science-pack", true).await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn electromagnetic_science_no_modules_standard_beacons_regression() {
     standard_beacon_regression("electromagnetic-science-pack", false).await;
@@ -495,6 +513,7 @@ async fn electromagnetic_science_no_modules_standard_beacons_regression() {
 /// Match the supplied project: legendary machines/modules, two beacon layouts,
 /// ignored productivity bonuses, strict supply and strict output. Keep each
 /// quality's outcome even when another case exhausts its solver budget.
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "full strict-output Fulgora quality comparison"]
 async fn fulgora_strict_quality_comparison() {
@@ -559,6 +578,7 @@ async fn fulgora_strict_quality_comparison() {
     assert!(failed.is_empty(), "strict Fulgora failures: {failed:?}");
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn legendary_machines_do_not_supply_missing_product_quality() {
     let _permit = GATE.acquire().await.unwrap();

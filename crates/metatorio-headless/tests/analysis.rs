@@ -114,6 +114,7 @@ fn replacing_budgets_is_explicit_and_misspelled_or_unrepresentable_terms_are_not
     }
 }
 
+#[cfg(feature = "highs")]
 #[test]
 fn offline_quote_page_preserves_candidate_ids_without_a_host_cache() {
     let mut request: Value = serde_json::from_str(FACTORY).unwrap();

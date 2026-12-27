@@ -137,6 +137,7 @@ async fn import_and_repeated_add_report_the_price_that_will_be_used() {
     assert_eq!(receipt["revision"], read["revision"]);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     let _permit = GATE.acquire().await.unwrap();
@@ -199,6 +200,7 @@ async fn late_configuration_failure_leaves_no_revision_or_undoable_ghost() {
     assert_eq!(after, before);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_configuration_never_resurrects_an_intermediate_form() {
     let _permit = GATE.acquire().await.unwrap();

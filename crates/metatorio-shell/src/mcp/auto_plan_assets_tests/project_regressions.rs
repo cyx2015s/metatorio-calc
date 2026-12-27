@@ -89,11 +89,6 @@ async fn ammonia_quantum_dot_existing_and_auto_plan() {
 async fn project_file_auto_plan_benchmark() {
     use metatorio_runtime::{AppDocument, Runtime};
     let _permit = GATE.acquire().await.unwrap();
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(std::env::var_os("LP_BENCH_REPORT").expect("LP_BENCH_REPORT"))
-        .unwrap();
     let begun = Instant::now();
     let context = if let Some(path) = std::env::var_os("LP_BENCH_CONTEXT_DUMP") {
         let dump = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -118,6 +113,23 @@ async fn project_file_auto_plan_benchmark() {
     project.context_id = Some("asset".into());
     let project_id = project.id;
     let factory_id = project.factories[0].id;
+    // A saved factory can override the project backend. Do not benchmark a
+    // different solver or create an empty report on a rejected input.
+    let effective = project.factories[0]
+        .overrides
+        .value::<fields::Solver>()
+        .copied()
+        .unwrap_or(project.settings.solver);
+    assert_eq!(
+        effective,
+        metatorio_solver::LpSolver::Highs,
+        "LP_BENCH_PROJECT requires HiGHS for the first factory. Check the project and factory overrides in a copy of the input."
+    );
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(std::env::var_os("LP_BENCH_REPORT").expect("LP_BENCH_REPORT"))
+        .unwrap();
     let input = serde_json::to_value(&project).unwrap();
     let mut runtime = Runtime::from_document(document).unwrap();
     runtime.install_context("asset".into(), context);
@@ -142,6 +154,7 @@ async fn project_file_auto_plan_benchmark() {
     output.flush().unwrap();
     eprintln!("[PROJECT-BENCH] auto_plan_ms={elapsed_ms}");
     let result = result.expect("project replay must return a result");
+    assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(matches!(result.status, SolveStatus::Solved { .. }));
 }
 

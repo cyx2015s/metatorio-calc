@@ -1,16 +1,25 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use metatorio_runtime::{SolveStatus, analysis::AnalysisScope, settings::fields};
+use metatorio_runtime::analysis::AnalysisScope;
+#[cfg(feature = "highs")]
+use metatorio_runtime::{SolveStatus, settings::fields};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "highs")]
+use std::time::Instant;
 
+// Keep protocol and preflight tests available on every backend. Cases
+// that actually plan use the production HiGHS entry even in mixed builds.
 mod edit_generation;
 mod import_location_tests;
 mod inspection_tests;
+#[cfg(feature = "highs")]
 mod plan_publication;
+#[cfg(feature = "highs")]
 mod project_regressions;
+#[cfg(feature = "highs")]
 mod quote_windows;
 
 const BASE: &str = "data-raw-dump.json";
@@ -68,6 +77,7 @@ fn payload(result: CallToolResult) -> Value {
     result.structured_content.expect("MCP structured content")
 }
 
+#[cfg(feature = "highs")]
 async fn start(mcp: &MetatorioMcp, args: Value) -> Value {
     payload(
         mcp.auto_plan(Parameters(serde_json::from_value(args).unwrap()))
@@ -76,6 +86,7 @@ async fn start(mcp: &MetatorioMcp, args: Value) -> Value {
     )
 }
 
+#[cfg(feature = "highs")]
 async fn poll(mcp: &MetatorioMcp, ids: &Value, limit: usize, offset: usize) -> Value {
     payload(
         mcp.get_planning_state(Parameters(
@@ -90,6 +101,7 @@ async fn poll(mcp: &MetatorioMcp, ids: &Value, limit: usize, offset: usize) -> V
     )
 }
 
+#[cfg(feature = "highs")]
 async fn finish(mcp: &MetatorioMcp, ids: &Value) -> Value {
     assert_eq!(ids["auto_plan"]["status"], "running");
     assert_eq!(ids["poll"]["arguments"]["project"], ids["project"]);
@@ -115,10 +127,12 @@ fn export_for_comparison(state: &AppState) -> metatorio_runtime::AppDocument {
     frame.export_document()
 }
 
+#[cfg(feature = "highs")]
 fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     assert_eq!(state["auto_plan"]["status"], "done", "{state}");
     let result: metatorio_runtime::SolveResult =
         serde_json::from_value(state["auto_plan"]["result"].clone()).unwrap();
+    assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     let SolveStatus::Solved {
         cost,
         mechanics,
@@ -172,6 +186,7 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     *cost
 }
 
+#[cfg(feature = "highs")]
 async fn success(asset: &str, args: Value) {
     let _permit = GATE.acquire().await.unwrap();
     let mcp = handler(asset);
@@ -223,6 +238,7 @@ async fn success(asset: &str, args: Value) {
 
 macro_rules! item_cases {
     ($asset:expr; $($name:ident => $item:literal),* $(,)?) => {$ (
+        #[cfg(feature = "highs")]
         #[tokio::test]
         async fn $name() {
             success($asset, json!({"targets":[{"item":$item,"amount":1.0}]})).await;
@@ -259,6 +275,7 @@ item_cases!(MODDED;
 
 macro_rules! planet_cases {
     ($($name:ident => ($planet:literal, $item:literal)),* $(,)?) => {$ (
+        #[cfg(feature = "highs")]
         #[tokio::test]
         async fn $name() {
             let mut args = json!({"planet":$planet,"targets":[{"item":$item,"amount":1.0}]});
@@ -297,6 +314,7 @@ planet_cases!(
 
 macro_rules! imported_module_cases {
     ($($name:ident => ($item:literal, $import:literal)),* $(,)?) => {$ (
+        #[cfg(feature = "highs")]
         #[tokio::test]
         async fn $name() {
             success(BASE, json!({"targets":[{"item":$item,"amount":1.0}],
@@ -311,6 +329,7 @@ imported_module_cases!(
     base_quality_module => ("quality-module-3", "superconductor"),
 );
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn simultaneous_same_request_id_creates_only_one_project() {
     let _permit = GATE.acquire().await.unwrap();
@@ -340,6 +359,7 @@ async fn simultaneous_same_request_id_creates_only_one_project() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     let _permit = GATE.acquire().await.unwrap();
@@ -643,6 +663,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     assert_eq!(read(), applied);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn repeated_planning_keeps_equivalent_document_revision() {
     let _permit = GATE.acquire().await.unwrap();
@@ -677,6 +698,7 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
     assert_eq!(after.revision(), before.revision());
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn target_order_and_duplicate_targets_preserve_cost() {
     let _permit = GATE.acquire().await.unwrap();
@@ -746,6 +768,7 @@ async fn missing_active_context_rejects_without_creating_documents() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn explicit_context_survives_active_context_change_during_planning() {
     let _permit = GATE.acquire().await.unwrap();
@@ -764,6 +787,7 @@ async fn explicit_context_survives_active_context_change_during_planning() {
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn cheaper_external_supply_cannot_increase_optimal_cost() {
     let _permit = GATE.acquire().await.unwrap();
@@ -788,12 +812,14 @@ async fn cheaper_external_supply_cannot_increase_optimal_cost() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn fluid_interval_target_and_explicit_import() {
     success(BASE, json!({"targets":[{"item":"steam","temperature":[165,500],"amount":10.0}],
         "external_inputs":[{"flow":{"Fluid":{"name":"water","temperature":[15,15]}},"penalty":0.1}]})).await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn module_exclusion_is_applied_after_best_selection() {
     success(
@@ -809,6 +835,7 @@ async fn module_exclusion_is_applied_after_best_selection() {
     .await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn impossible_temperature_is_reported_as_async_failure() {
     let _permit = GATE.acquire().await.unwrap();
@@ -826,12 +853,14 @@ async fn impossible_temperature_is_reported_as_async_failure() {
 
 /// Only explicitly declared import locations, using the item's own planet.
 /// Aquilo is excluded. The report retains every unavailable target for review.
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "real import-location sweep; run with --release; supports offset/limit"]
 async fn stress_import_location_products() {
     import_location_tests::run_import_location_sweep().await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn fluid_temperature_matrix() {
     for (item, temperature) in [
@@ -850,6 +879,7 @@ async fn fluid_temperature_matrix() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn multi_target_shared_upstream() {
     success(
@@ -862,6 +892,7 @@ async fn multi_target_shared_upstream() {
     .await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn external_input_supply_and_penalties() {
     success(
@@ -875,6 +906,7 @@ async fn external_input_supply_and_penalties() {
     .await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn request_id_replay_before_and_after_completion() {
     let _permit = GATE.acquire().await.unwrap();
@@ -893,6 +925,7 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(runtime.state.project_rows().len(), 1);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn invalid_configuration_is_atomic_and_retryable() {
     let _permit = GATE.acquire().await.unwrap();
@@ -955,6 +988,7 @@ async fn invalid_configuration_is_atomic_and_retryable() {
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn result_pagination_preserves_totals_and_revision() {
     let _permit = GATE.acquire().await.unwrap();
@@ -982,6 +1016,7 @@ async fn result_pagination_preserves_totals_and_revision() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "full-context module, beacon and quality enumeration; run explicitly"]
 async fn stress_modules_beacons_quality_and_scale() {
@@ -1009,6 +1044,7 @@ async fn stress_modules_beacons_quality_and_scale() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 #[ignore = "scale metamorphism over both complete asset contexts"]
 async fn stress_scale_invariance() {
@@ -1031,6 +1067,7 @@ async fn stress_scale_invariance() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn modded_large_plastic_target_preserves_solvability() {
     success(
@@ -1040,11 +1077,13 @@ async fn modded_large_plastic_target_preserves_solvability() {
     .await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn epic_large_circuit_with_shared_beacons_preserves_solvability() {
     success(BASE, epic_beacon_request(1e6)).await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn epic_unit_circuit_with_shared_beacons_preserves_solvability() {
     success(BASE, epic_beacon_request(1.0)).await;
@@ -1071,6 +1110,7 @@ async fn epic_shared_beacon_unit_cost_is_stable_at_micro_rates() {
     }
 }
 
+#[cfg(feature = "highs")]
 fn epic_beacon_request(amount: f64) -> Value {
     json!({
         "targets":[{"item":"electronic-circuit","quality":"epic","amount":amount}],
@@ -1080,6 +1120,7 @@ fn epic_beacon_request(amount: f64) -> Value {
     })
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn legendary_large_circuit_preserves_solvability() {
     success(
@@ -1090,6 +1131,7 @@ async fn legendary_large_circuit_preserves_solvability() {
     .await;
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn legendary_large_circuit_with_shared_beacons_preserves_solvability() {
     success(

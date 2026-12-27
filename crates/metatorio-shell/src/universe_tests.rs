@@ -36,15 +36,7 @@ impl Host for TestHost {
     }
 }
 fn scenario() -> AppDocument {
-    // Exercise the original microlp scenario whenever that backend is built.
-    // These tests also run in a HiGHS-only host, with the same model and checks.
-    use metatorio_solver::LpSolver;
-    let solver = if LpSolver::Microlp.is_available() {
-        LpSolver::Microlp
-    } else {
-        LpSolver::default()
-    };
-    serde_json::from_value(json!({"projects":[{"id":1,"settings":{"solver":solver,"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap()
+    serde_json::from_value(json!({"projects":[{"id":1,"settings":{"all_accessible":true},"factories":[{"id":2}],"universes":[{"id":3,"targets":[{"id":10,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"plate","quality":"normal"}}},"amount":1}],"external_inputs":[{"id":11,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":{"Item":{"id":"ore","quality":"normal"}}},"penalty":0},{"id":12,"flow":{"location":{"kind":"planet","name":"nauvis"},"flow":"Electricity"},"penalty":0}]}]}]})).unwrap()
 }
 fn host(doc: AppDocument) -> Arc<TestHost> {
     let host = Arc::new(TestHost::default());
@@ -63,6 +55,7 @@ fn add_configured(doc: &mut AppDocument) {
     let entry=serde_json::from_value(json!({"id":20,"enabled":true,"mechanic":{"type":"local","location":{"kind":"planet","name":"nauvis"},"mechanic":{"type":"recipe","recipe":{"id":"smelt","quality":"normal"},"machine":{"id":"big","quality":"normal"},"module_config":{"modules":[{"id":"speed","quality":"normal"},{"id":"speed","quality":"normal"}]}}}})).unwrap();
     doc.projects[0].universes[0].mechanics.push(entry);
 }
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
     let concrete = host(scenario());
@@ -89,6 +82,7 @@ async fn universe_planning_runs_unlocked_persists_and_emits_scoped_progress() {
         result.status,
         metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
     ));
+    assert_eq!(result.report.solver, metatorio_solver::LpSolver::Highs);
     assert!(result.report.candidates_total > 0);
     let disk: AppDocument = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(disk.projects[0].universes[0].strict_source);

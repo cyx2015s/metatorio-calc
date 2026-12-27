@@ -6609,6 +6609,7 @@ mod tests {
         assert_eq!(serialized.len(), 2, "每条命令都应序列化");
     }
 
+    #[cfg(feature = "highs")]
     #[tokio::test]
     async fn autoplan_failure_emits_structured_flow_diagnostic() {
         #[derive(Default)]
@@ -6923,9 +6924,8 @@ mod tests {
     /// fulgora → 主品质 legendary → 规划偏好"使用最佳插件"（枚举传奇
     /// 品质 module-3 四件套）→ 严格输入 → 自动规划。
     ///
-    /// 诊断：对比目标倍率的可解性（倍率不变性问题暂缓，见
-    /// global_scale_sensitivity 测试注释）。跑一次约 100 秒（真实 dump
-    /// 16 万候选），标记 ignore 避免拖慢常规测试；调查时手动运行。
+    /// 诊断真实 dump 上目标倍率变化后的解算结果。单独运行此较大的案例。
+    #[cfg(feature = "highs")]
     #[test]
     #[ignore]
     fn fulgora_legendary_plant_auto_plan_scale_invariance() {
@@ -7118,9 +7118,7 @@ mod tests {
         }
 
         // 复刻用户操作：fulgora 传奇电磁工厂自动规划，对比目标倍率
-        // （1e-6 vs 1.0）的可解性。这是诊断测试：记录两种倍率的结果，
-        // 不强制断言（倍率不变性问题暂缓，根因是 dual_scale 达 5.85e5
-        // 导致 global_scale 极小、microlp 数值路径随目标常数变化）。
+        // （1e-6 vs 1.0）的可解性。这里只记录 HiGHS 结果，不断言倍率不变。
         let mut outcomes = Vec::new();
         for (label, amount) in [("1e-6（小目标）", 1e-6), ("1.0（大目标）", 1.0)] {
             let factory = make_factory(&mut runtime, project, amount);

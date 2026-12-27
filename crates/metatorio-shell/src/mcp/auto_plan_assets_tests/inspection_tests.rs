@@ -335,8 +335,8 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
     }
     eprintln!(
         "SE {} activities, {} targets, {} points, cost {:.9}, script deliveries {:.9}, charge {:.9}",
-        factory.mechanics.len(),
-        factory.targets.len(),
+        factory.len(),
+        factory.target_count(),
         frontier.points.len(),
         point.cost,
         quantity,
