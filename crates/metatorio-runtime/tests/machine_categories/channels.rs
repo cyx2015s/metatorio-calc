@@ -1,13 +1,19 @@
 //! A channel belongs to the actual receiver, not to a project-wide plan.
 use super::*;
-#[cfg(feature = "highs")]
-use metatorio_core::LocatedMechanic;
 use metatorio_core::{Accessibility, BeaconConfig, ModuleConfig};
 use metatorio_data::profile;
 use metatorio_runtime::analysis::AnalysisScope::{Factory, Universe};
 use metatorio_runtime::beacon_strategy::resolve_auto_beacon_plan;
 
 fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
+    configured(machine, towers, |_| {})
+}
+
+fn configured(
+    machine: &str,
+    towers: Vec<BeaconConfig>,
+    configure: impl FnOnce(&mut ProjectDocument),
+) -> Runtime {
     let craft = |receives| {
         json!({
             "crafting_categories":["crafting"], "crafting_speed":1, "module_slots":1,
@@ -55,7 +61,9 @@ fn fixture(machine: &str, towers: Vec<BeaconConfig>) -> Runtime {
         recipe(machine, "part")
     };
     row["module_config"] = json!(config(towers));
-    let mut rt = Runtime::from_document(document(row, true)).unwrap();
+    let mut doc = document(row, true);
+    configure(&mut doc.projects[0]);
+    let mut rt = Runtime::from_document(doc).unwrap();
     rt.install_context(
         "game".into(),
         profile::prepare(&raw, &rules.to_string()).unwrap().store,
@@ -93,24 +101,23 @@ fn saved_empty_towers_stop_production_preview_review_and_writeback() {
             assert_eq!(review.issues.len(), 1);
             assert!(review.issues[0].diagnostic.message.contains("AM1"));
         }
-        let p = &before.document().projects[0];
+        let f = rt.solve_snapshot_inputs(P, F).unwrap();
+        let u = rt.universe_snapshot_inputs(P, U).unwrap();
         let preview = universe::preview_universe(
-            &rt.context_arc(P).unwrap(),
-            p,
-            &p.universes[0],
+            &u.store,
+            &u.project_doc,
+            &u.universe_doc,
             &Accessibility::default(),
         );
         let entry = &preview.mechanics[0];
         assert!(entry.flows.is_empty());
         assert!(entry.error.as_deref().unwrap().contains("AM1"));
-        let f = rt.solve_snapshot_inputs(P, F).unwrap();
-        let u = rt.universe_snapshot_inputs(P, U).unwrap();
         for err in [
             rt.solve_factory(P, F).unwrap_err(),
             rt.solve_universe(P, U).unwrap_err(),
-            rt.publish_plan(&f, vec![p.factories[0].mechanics[0].mechanic.clone()])
+            rt.publish_plan(&f, vec![f.factory_doc.mechanics[0].mechanic.clone()])
                 .unwrap_err(),
-            rt.publish_universe_plan(&u, vec![p.universes[0].mechanics[0].mechanic.clone()])
+            rt.publish_universe_plan(&u, vec![u.universe_doc.mechanics[0].mechanic.clone()])
                 .unwrap_err(),
         ] {
             let message = err.to_string();
@@ -250,37 +257,32 @@ fn automatic_templates_are_checked_after_geometry_for_the_specific_receiver() {
 #[cfg(feature = "highs")]
 #[test]
 fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
-    let mut rt = fixture("press", vec![]);
     let boosted = |id, count| BeaconConfig {
         modules: vec![("speed".into(), count)],
         ..tower(id, count)
     };
     let pair = vec![boosted("A", 1), boosted("C", 1)];
-    let mut doc = rt.state.document().clone();
-    let p = &mut doc.projects[0];
-    #[cfg(feature = "highs")]
-    {
+    let mut rt = configured("press", vec![], |p| {
         p.settings.solver = LpSolver::Highs;
-    }
-    p.settings.quality_limit = Some("normal".into());
-    p.planning.alternative_count = 1;
-    p.planning.machine_preferences = vec!["press".into()];
-    p.planning.enumerate_modules = vec!["speed".into()];
-    p.planning.enumerate_beacons = [
-        vec![boosted("A", 5)],
-        vec![boosted("A", 1), boosted("B", 1)],
-        pair.clone(),
-    ]
-    .map(|beacons| AutoBeaconPlan {
-        module_config: config(beacons),
-        ..Default::default()
-    })
-    .into();
-    // 1 base + 0.5 hidden + 1 machine slot + 2 legal physical towers.
-    // A same-channel row of five would be cheaper at 14 / 7.5 per part.
-    p.factories[0].targets[0].amount = 4.5;
-    p.universes[0].targets[0].amount = 4.5;
-    rt.state = RuntimeState::new(doc).unwrap();
+        p.settings.quality_limit = Some("normal".into());
+        p.planning.alternative_count = 1;
+        p.planning.machine_preferences = vec!["press".into()];
+        p.planning.enumerate_modules = vec!["speed".into()];
+        p.planning.enumerate_beacons = [
+            vec![boosted("A", 5)],
+            vec![boosted("A", 1), boosted("B", 1)],
+            pair.clone(),
+        ]
+        .map(|beacons| AutoBeaconPlan {
+            module_config: config(beacons),
+            ..Default::default()
+        })
+        .into();
+        // 1 base + 0.5 hidden + 1 machine slot + 2 legal physical towers.
+        // A same-channel row of five would be cheaper at 14 / 7.5 per part.
+        p.factories[0].targets[0].amount = 4.5;
+        p.universes[0].targets[0].amount = 4.5;
+    });
     let candidates = solve::factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
     let rows = candidates
         .iter()
@@ -300,12 +302,9 @@ fn only_a_compatible_pair_can_join_the_scripted_bonus_in_either_planner() {
         panic!()
     };
     assert!((cost - 11.).abs() < 1e-9, "{cost}");
-    let p = &rt.state.document().projects[0];
-    let LocatedMechanic::Local(local) = &p.universes[0].mechanics[0].mechanic else {
-        panic!()
-    };
-    for row in [&p.factories[0].mechanics[0].mechanic, &local.mechanic] {
-        let installed = row.references().modules.unwrap();
+    for scope in [Factory(F), Universe(U)] {
+        let row = rt.state.read_scope(P, scope).unwrap().row(0);
+        let installed = row.local().unwrap().references().modules.unwrap();
         assert_eq!(installed.beacons, pair);
         assert_eq!(installed.modules, [IdWithQuality::from("speed")]);
     }

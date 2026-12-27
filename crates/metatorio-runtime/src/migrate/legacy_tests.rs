@@ -82,15 +82,19 @@ fn legacy_sort_indices_and_both_expression_formats_are_accepted() {
         }]}),
     )
     .unwrap();
-    let f = &rt.state.document().projects[0].factories[0];
-    assert_eq!(f.mechanics.len(), 1);
-    for (e, flow, weight) in [
-        (&f.target_expressions[0], DualVar::Electricity, -2.),
-        (&f.target_expressions[1], DualVar::Heat, 1.),
-    ] {
-        assert_eq!(e.terms.len(), 1);
-        assert_eq!(e.terms[0].flow, flow);
-        assert_eq!(e.terms[0].coefficient, weight);
+    let (_, f) = rt
+        .state
+        .project_rows()
+        .next()
+        .unwrap()
+        .factories()
+        .next()
+        .unwrap();
+    assert_eq!(f.len(), 1);
+    for (index, flow, weight) in [(0, DualVar::Electricity, -2.), (1, DualVar::Heat, 1.)] {
+        let mut terms = f.terms(index);
+        assert_eq!(terms.len(), 1);
+        assert_eq!(terms.next(), Some((None, &flow, weight)));
     }
 }
 
@@ -164,10 +168,12 @@ fn unresolved_legacy_quality_is_atomic_and_can_be_retried_with_the_matching_chai
     rt.install_context("matched".into(), store);
     rt.set_active_context(Some("matched".into()));
     read(&mut rt, &old).unwrap();
-    assert_eq!(rt.state.document().projects.len(), 2);
+    let mut projects = rt.state.project_rows();
+    assert_eq!(projects.len(), 2);
+    let (_, factory) = projects.nth(1).unwrap().factories().nth(1).unwrap();
     assert_eq!(
-        rt.state.document().projects[1].factories[1].targets[0].flow,
-        DualVar::Item(IdWithQuality::new("gear", "legendary"))
+        factory.target(0).1,
+        &DualVar::Item(IdWithQuality::new("gear", "legendary"))
     );
 }
 
@@ -199,7 +205,12 @@ fn implicit_legacy_quality_order_requires_a_real_chain_from_normal() {
         )
         .unwrap();
         assert_eq!(
-            rt.state.document().projects[0].settings.major_quality,
+            rt.state
+                .project_rows()
+                .next()
+                .unwrap()
+                .setting::<crate::settings::fields::MajorQuality>()
+                .unwrap(),
             "normal"
         );
     }
@@ -339,7 +350,17 @@ fn exact_legacy_fuels_keep_temperature_or_grade_according_to_machine() {
             &legacy_with_fuel("recipe", "machine", machine, second),
         )
         .unwrap();
-        let row = &rt.state.document().projects.last().unwrap().factories[0].mechanics[0];
-        assert_eq!(row.mechanic.references().fuel, Some(&expected));
+        let (_, factory) = rt
+            .state
+            .project_rows()
+            .last()
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
+        assert_eq!(
+            factory.row(0).local().unwrap().references().fuel,
+            Some(&expected)
+        );
     }
 }

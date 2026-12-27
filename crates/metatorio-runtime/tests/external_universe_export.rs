@@ -39,18 +39,18 @@ fn prepare(override_for_soplex: bool) {
             .unwrap();
     let contexts: Vec<_> = runtime
         .state
-        .document()
-        .projects
-        .iter()
-        .map(|p| p.context_id.clone().unwrap_or_else(|| "fixture".into()))
+        .project_rows()
+        .map(|p| p.context_id().unwrap_or("fixture").to_owned())
         .collect();
     for context in &contexts {
         runtime.install_context(context.clone(), store.clone());
     }
     runtime.set_active_context(contexts.first().cloned());
     if override_for_soplex {
-        for project in &runtime.state.document_snapshot().projects {
-            let mut costs = project.settings.orbital_transport_costs;
+        for project in runtime.state.read_snapshot().project_rows() {
+            let mut costs = *project
+                .setting::<metatorio_runtime::settings::fields::OrbitalTransportCosts>()
+                .unwrap();
             costs.orbital_drop_spoil_penalty = 216000.0;
             for action in [
                 ProjectAction::SetSolver {
@@ -60,7 +60,7 @@ fn prepare(override_for_soplex: bool) {
             ] {
                 runtime
                     .dispatch(AppMessage::Project {
-                        project: project.id,
+                        project: project.id(),
                         action,
                     })
                     .unwrap();
@@ -68,11 +68,10 @@ fn prepare(override_for_soplex: bool) {
         }
     }
     let mut universes = Vec::new();
-    for project in runtime.state.document().projects.clone() {
-        for universe in &project.universes {
-            let snapshot = runtime
-                .universe_snapshot_inputs(project.id, universe.id)
-                .unwrap();
+    let frame = runtime.state.read_snapshot();
+    for project in frame.project_rows() {
+        for (id, universe) in project.universes() {
+            let snapshot = runtime.universe_snapshot_inputs(project.id(), id).unwrap();
             let accessibility = snapshot.resolve_accessibility();
             let preview = metatorio_runtime::universe::preview_universe(
                 &snapshot.store,
@@ -95,7 +94,7 @@ fn prepare(override_for_soplex: bool) {
                     .collect::<Vec<_>>()
                     .join("; ")
             );
-            let solved = runtime.solve_universe(project.id, universe.id).unwrap();
+            let solved = runtime.solve_universe(project.id(), id).unwrap();
             if !override_for_soplex {
                 assert!(
                     matches!(
@@ -116,10 +115,10 @@ fn prepare(override_for_soplex: bool) {
             };
             println!(
                 "fixture project={} universe={} context={:?} mechanics={} expanded_flows={} status={}",
-                project.id.0,
-                universe.id.0,
-                project.context_id,
-                universe.mechanics.len(),
+                project.id().0,
+                id.0,
+                project.context_id(),
+                universe.len(),
                 preview
                     .mechanics
                     .iter()
@@ -127,7 +126,9 @@ fn prepare(override_for_soplex: bool) {
                     .sum::<usize>(),
                 status
             );
-            universes.push(json!({"project":project.id,"universe":universe.id,"preview":preview,"solved":solved}));
+            universes.push(
+                json!({"project":project.id(),"universe":id,"preview":preview,"solved":solved}),
+            );
         }
     }
     assert!(
@@ -136,7 +137,7 @@ fn prepare(override_for_soplex: bool) {
     );
     std::fs::write(
         output,
-        serde_json::to_vec(&json!({"document":runtime.state.document(),"universes":universes}))
+        serde_json::to_vec(&json!({"document":frame.export_document(),"universes":universes}))
             .unwrap(),
     )
     .unwrap();
