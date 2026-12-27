@@ -967,7 +967,7 @@ impl Runtime {
 /// `revision` 记录快照依据的文档版本，调用方据此丢弃过期结果。
 #[derive(Debug, Clone)]
 pub struct SolveSnapshot {
-    pub inputs: ProjectSnapshot,
+    inputs: ProjectSnapshot,
     pub factory: FactoryId,
     pub factory_doc: FactoryDocument,
 }
@@ -981,10 +981,16 @@ impl std::ops::Deref for SolveSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct UniverseSnapshot {
-    pub inputs: ProjectSnapshot,
+    inputs: ProjectSnapshot,
     pub universe_doc: crate::document::UniverseDocument,
 }
 impl UniverseSnapshot {
+    /// Release the rows after an off-lock preview, keeping only the settings
+    /// and catalog needed to publish a computed accessibility graph.
+    pub fn into_inputs(self) -> ProjectSnapshot {
+        self.inputs
+    }
+
     pub fn solve_with(
         &self,
         accessibility: &Accessibility,
@@ -1423,6 +1429,8 @@ fn plan_universe(
 #[derive(Debug, Clone)]
 pub struct ProjectSnapshot {
     session: WorkspaceId,
+    // Stable even when the detached factory rows are used for draft solves.
+    target: Option<crate::analysis::AnalysisScope>,
     pub project: ProjectId,
     /// Numerical model lifetime for one tracked factory or universe.
     /// Absent for general projections and out-of-transaction edits.

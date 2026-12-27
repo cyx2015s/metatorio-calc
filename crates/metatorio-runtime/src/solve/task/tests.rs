@@ -154,6 +154,33 @@ fn pinned_plans_tolerate_sibling_edits_but_keep_the_full_source_check() {
 }
 
 #[test]
+fn a_detached_plan_cannot_be_redirected_to_an_identical_sibling() {
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id": P,"context_id":"game",
+        "factories":[{"id":F, "name":"same"},{"id":4,"name":"same"}],
+        "universes":[{"id":U, "name":"same"},{"id":5,"name":"same"}]
+    }]}))
+    .unwrap();
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("game".into(), catalog());
+    let mut factory = rt.solve_snapshot_inputs(P, F).unwrap();
+    let mut universe = rt.universe_snapshot_inputs(P, U).unwrap();
+    assert!(rt.document_matches(&factory));
+    assert!(rt.universe_document_matches(&universe));
+    factory.factory = FactoryId(4);
+    factory.factory_doc.id = FactoryId(4);
+    universe.universe_doc.id = UniverseId(5);
+    let matches = [
+        rt.document_matches(&factory),
+        rt.universe_document_matches(&universe),
+    ];
+    assert_eq!(matches, [false, false]);
+    assert!(rt.publish_plan(&factory, vec![]).is_err());
+    assert!(rt.publish_universe_plan(&universe, vec![]).is_err());
+    assert_eq!(rt.state.revision, 0);
+}
+
+#[test]
 fn extracted_dtos_cannot_use_the_sealed_publication_shortcut() {
     let mut r = runtime();
     let mut ordinary = r

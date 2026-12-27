@@ -46,7 +46,8 @@ impl<'a> PlanSource<'a> {
             return Check::Known(false);
         };
         // Byte equality misses an input restored during the solve (ABA).
-        if snapshot.session != runtime.workspace_id()
+        if snapshot.target != Some(scope)
+            || snapshot.session != runtime.workspace_id()
             || snapshot.revision > state.revision
             || live.planning_version() > snapshot.revision
             || generation != snapshot.context_generation

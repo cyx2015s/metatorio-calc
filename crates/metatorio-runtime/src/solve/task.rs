@@ -20,7 +20,11 @@ struct Source {
 }
 
 impl Source {
-    fn assemble(self, project_doc: ProjectDocument) -> ProjectSnapshot {
+    fn assemble(
+        self,
+        target: Option<AnalysisScope>,
+        project_doc: ProjectDocument,
+    ) -> ProjectSnapshot {
         let accessibility_options = project_accessibility_options(&project_doc);
         let accessibility = self
             .accessibilities
@@ -34,6 +38,7 @@ impl Source {
             .clone();
         ProjectSnapshot {
             session: self.version.session,
+            target,
             solve_generation: None,
             edit_sessions: self.edit_sessions,
             project: project_doc.id,
@@ -99,7 +104,7 @@ impl<T> SnapshotTask<T> {
             self.target,
             &self.source.installed.store,
         )?;
-        let mut inputs = self.source.assemble(doc);
+        let mut inputs = self.source.assemble(self.target, doc);
         inputs.solve_generation = self.generation;
         Ok(FixedSnapshot {
             version,

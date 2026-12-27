@@ -2989,8 +2989,8 @@ pub async fn universe_preview_offlock(
         let snapshot = task.resolve().map_err(|e| e.to_string())?.into_inner();
         let accessibility = snapshot.resolve_accessibility();
         let preview = snapshot.preview_with(&accessibility);
-        let cold =
-            (!snapshot.has_cached_accessibility()).then_some((snapshot.inputs, accessibility));
+        let cold = (!snapshot.has_cached_accessibility())
+            .then_some((snapshot.into_inputs(), accessibility));
         Ok::<_, String>((preview, cold))
     })
     .await
