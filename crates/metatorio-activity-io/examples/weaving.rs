@@ -71,7 +71,7 @@ impl NativeProgram for Weaving {
     }
 }
 
-fn install(app: &mut App) {
+pub fn install(app: &mut App) {
     let loader = Loader::native("Weaving", "Two independent looms", |text, eval| {
         let compiled = Weaving::compile(demand(text)?).map_err(Failure::invalid)?;
         eval.native(&compiled)
@@ -94,6 +94,8 @@ fn install(app: &mut App) {
     app.provide::<Editor>(Node::new("weaving", editor));
 }
 
+// The shell's contract test imports the real plugin without running this demo.
+#[cfg_attr(test, allow(dead_code))]
 fn main() {
     let loaders = App::new()
         .add(loaders::install)

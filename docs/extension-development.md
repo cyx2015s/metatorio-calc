@@ -9,7 +9,7 @@
 | 不重编译宿主，在分析完成后运行 Lua | [脚本检查器与离线请求](lua-inspectors.md) | 只读。按需读取单个前沿点内的机制与外供 |
 | 解释已有 Factorio 前沿解 | [设备统计](../crates/metatorio-insights/src/equipment.rs) 或 [SE 实际外供](../crates/metatorio-insights/src/supply.rs) | 只读，只访问本次前沿上已求解的点 |
 | 限制现有工厂或比较多种目标 | [熔炉占地](../example/extensions/furnace-area.json) 或 [SE 脚本外供](../example/extensions/se-script-inputs.json) | 可以。指标由 Rust 投影为当前工厂的列系数 |
-| 采集存档中已经生效的规则 | [游戏内伴随 Mod](../example/extensions/factorio-bridge/) | 游戏侧提供者按势力交付最终规则。仅收取 API 1 能准确表示的选择 |
+| 采集并改选游戏存档中的升级和设备 | [游戏伴随 Mod 与本地 Lua](factorio-profile-extensions.md) | 可读取原始配方解锁来源，声明可编辑字段并生成版本 2 规则。已知最终状态也可用[静态快照](factorio-profiles.md) |
 | 已知 Mod 选择引发配方替换或改变制造机基础速度与能耗 | [规则副本](factorio-profiles.md) | 可以。项目显示绑定的独立上下文，可切回原始数据 |
 | 脚本的投入和产出要与现有工厂同时优化 | [外接轧机](factory-exchange.md) | 只读联合试算。按单向端口、严格供给、完整活动表及既有机器约束求解 |
 | 新游戏、专属资源或独立生产过程 | [洗矿](../example/extensions/ore-washing/) 或 [原生混料工程](../crates/metatorio-foundry/) | 可以。适配器构建自己的数学问题，不会改写已打开的 Factorio 工程 |
@@ -39,7 +39,7 @@ cargo build --locked -p metatorio-headless --no-default-features --features high
 cargo run --locked -p metatorio-activity-io --example weaving
 ```
 
-输入是 `ribbon 7` 这样的原生文本。每米耗用某台织机一分钟。1 号每小时只开放 3 分钟，每米 1 枚币。2 号开放 8 分钟，每米 2 枚币。织机时间不能跨设备借用。7 米的最小成本为 11，12 米超出总容量，负订单在读入时就会被拒绝。这个小游戏复用同一张数字表单，修改后仍是 `ribbon 8` 这样的纯文本，成本为 13。小数输入即使符合数字表单，也会被原生整数格式拒绝。最后一步把原文与完整目录打包，交给没有织带插件的第二个宿主，复核原文、版本和成本。
+输入是 `ribbon 7` 这样的原生文本。每米耗用某台织机一分钟。1 号每小时只开放 3 分钟，每米 1 枚币。2 号开放 8 分钟，每米 2 枚币。织机时间不能跨设备借用。7 米的最小成本为 11，12 米超出总容量，负订单在读入时就会被拒绝。这个小游戏复用同一张数字表单，修改后仍是 `ribbon 8` 这样的纯文本，成本为 13。示例先用 `Fields::pending_value` 读取待提交的原始文本，检查无符号整数。即使 `11.0000000000000001` 被浮点转换舍入成 11，也不会变成合法订单。最后一步把原文与完整目录打包，交给没有织带插件的第二个宿主，复核原文、版本和成本。
 
 要从自己的仓库试验，在 Metatorio 目录旁建立一个独立的 Cargo 包，把这个文件复制为 `src/main.rs`。假设此仓库的目录名是 `metatorio`，可使用以下清单。工作区内的源码路径按实际相对位置调整。用原始工作区清单时保留完整检出，Cargo 需要定位其他成员。运行织带程序用不到 Factorio 数据或洗矿样例。
 
@@ -70,9 +70,11 @@ python -B crates/metatorio-activity-io/check_standalone.py
 
 内置加载器和 Lua 适配器使用 JSON。自建 Rust 加载器可以读写其他 UTF-8 文本。命令行 `--set` 和 `--unpack source` 输出原文，不另加一行。`.mactivity` 的外层仍为 JSON。图形界面支持「选择模型…」或「载入模型」。Web 的文件扩展名只用来帮助用户保存与打开文件。以 `.mactivity` 结尾的文件总是先进入工程包核对流程。下载原生文本时用 JSON 语法建议 `.json` 或 `.txt`，不据此改写文件、选择加载器或授权执行。详见[恢复说明](activity-projects.md)。
 
+运行 `cargo test --locked -p metatorio-shell --no-default-features --features microlp --test extensions installed_weaving` 可在同一进程内验证两种宿主。[回归测试](../crates/metatorio-shell/tests/extensions.rs) 将示例的 `install` 装到一个独立宿主，按已有工程包重编 `ribbon 8`，改成 `ribbon 2` 后，在只装通用加载器的宿主复算。
+
 **跨宿主复核。** 默认应用没有 `weaving`。可以直接打开仓库里的[已保存订单](../example/extensions/weaving.mactivity)，取回 `ribbon 8` 并在冻结模式下复算。若要验证可编辑的一侧，请在另一个工作区副本中准备带织带插件的宿主。
 
-1. 提取 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 中到 `fn main` 之前的类型和装配代码，新库中将 `install` 设为 `pub`。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-shell`，再在 [Extensions::loaders](../crates/metatorio-shell/src/extensions.rs) 中加一次 `.add(ribbon::install)`。
+1. 在新库中复用 [weaving.rs](../crates/metatorio-activity-io/examples/weaving.rs) 的类型和 `pub fn install`，省略独立演示入口 `main` 及其属性。用上方清单中的三个依赖，后端由宿主指定。将新库作为路径依赖加入该副本的 `metatorio-shell`，再在 [Extensions::loaders](../crates/metatorio-shell/src/extensions.rs) 中加一次 `.add(ribbon::install)`。
 2. 在副本中用 `cargo build -p metatorio-headless --no-default-features --features microlp` 构建，首次需要更新该副本的锁文件。运行 `metatorio-headless activities --list-loaders` 核对有 `weaving`。不要用它替换默认程序。
 3. 将 `METATORIO_HEADLESS` 指向常规宿主，将 `METATORIO_WEAVING_HEADLESS` 指向新增插件的宿主。安装 Playwright 和 Chromium 后，在原工程的 `metatorio-app` 中运行 `node tests/activity-project-browser.cjs`。浏览器由测试入口将 IPC 请求交给相应的真实 CLI。附加场景读入 `order.ribbon`，修改需求、撤销、重做，比较重开的成本和工程包字节。常规用例不依赖第二个可执行文件。
 
@@ -112,7 +114,14 @@ pub fn install(app: &mut App) {
 
 把新 crate 加到工作区并作为组合入口的依赖，在 [Extensions::loaders](../crates/metatorio-shell/src/extensions.rs) 添加 `.add(my_game::install)`。在现有的 `bundled_catalog` 与 `metatorio_foundry::install` 之后追加即可。前者已提供 `catalog`，再次注册 `loaders::install` 会因同名而失败。加载器 ID 以 ASCII 字母或数字开头，后面还可用点、短横线和下划线。每个加载器至多有一个同名编辑器。标题、说明及示例会随加载器列表一起返回。现有字段种类和通用导出足够时，无需调整求解器、Factorio 枚举、命令、生成绑定或任何前端游戏分支。
 
-自建宿主可使用 `Extensions::assemble` 和 `AppState::with_extensions`。加载器、编辑器和只读检查器三个静态槽各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
+自建宿主可使用 `Extensions::assemble` 和 `AppState::with_extensions`。加载器、编辑器、原型处理和只读检查器各自排序，动态 `Adapter` 按提供顺序接在静态加载器之后。默认 `catalog` 必须来自 `loaders::install` 或 `Loader::catalog()`。它还用于不依赖扩展组的冻结复算。`Loader::native` 的回调拿到 `NativeRequest`，只能为当前调用交付一份程序，不能在回调中改变授权、版本或后端。重复 ID、缺失必需依赖、顺序环、没有对应加载器的编辑器或无人接收的槽都应在启动时给出诊断。依赖关系仅决定安装顺序，不会让两个求解器约束自动合并。注册后的只读服务在每个宿主内独立存在。原生 Rust 扩展与进程具有相同权限，只安装可信代码。
+
+## 为现有原型或工程增加一列
+
+- **由目录确定的属性**在 `dyn CatalogPass` 的安装步骤中推导。用 `CatalogBuilder::attach` 给记录加组件，`attach_resource` 保存整个目录共享的结果。后续步骤可按类型稀疏查询。示例见[多步骤注册和预加载检查](../crates/metatorio-shell/tests/catalog_extensions.rs)。已经装载的目录不能默认视为经过了新插件的处理。若扩展能核对已有的标志，可用 `accepts_preloaded` 明确说明。
+- **本次工程会话中的标注或链接**用 [`SessionComponent`](../crates/metatorio-runtime/tests/world_extensions.rs)。文档实体和原型实体各在不同的 World 中，需分别定位。跨工程另存时这些标注会丢失。需要永久保存时，请另选有文件编码的接口。
+- **可保存的只读分析参数**在检查器中声明并向 `InspectionRegistry` 注册。可选择是否给出预设值。项目默认值、两种工厂分开继承、重新挂载以及缺失插件时保留 JSON 的行为见[设置作用域](settings-scopes.md)和[注册示例](../crates/metatorio-runtime/tests/inspection_settings.rs)。这些参数不参与优化约束。
+- **配方的授权来源**可直接从 `PrototypeRecord::recipe_unlocks()` 获取。返回当前目录中仍存在的科技和固定配方设备，调用者可继续读取它们的组件。Lua 可用[受限查询](factorio-profile-extensions.md#只读查询原始配方)获得相应的基础事实。
 
 ## 写一个只读分析工具
 
