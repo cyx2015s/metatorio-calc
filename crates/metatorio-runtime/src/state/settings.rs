@@ -1,9 +1,8 @@
-//! Compatibility adapter for ProjectAction. Identify and edit the same typed
-//! field in a single dispatch. Local collection operations see exactly the
-//! displayed list. Never construct or mutate a temporary ProjectDocument.
+//! Apply the same typed edit to the project or a detached field. A collection
+//! operation sees the displayed value, including inherited entries.
 use super::*;
 use crate::{
-    LocalSettings, ProjectSettings, ResolvedSettings, SettingAction, SettingKey, SettingValue,
+    LocalSettings, SettingAction, SettingKey, SettingValue,
     settings::{SettingField, SettingImpact, fields},
 };
 
@@ -35,8 +34,8 @@ impl Edit<'_> {
         match action {
             SettingAction::Localize { fields } => {
                 let mut active = next.resolve(owner);
-                if fields.contains(&SettingKey::QualityLimit)
-                    && !next.contains(SettingKey::QualityLimit)
+                if fields.contains(&fields::QualityLimit::KEY)
+                    && !next.contains(fields::QualityLimit::KEY)
                     && let Some(q) = store.and_then(|s| owner.required_quality_increase(s))
                 {
                     active.settings.quality_limit = Some(q.to_owned());
@@ -76,10 +75,10 @@ pub(super) fn apply_setting(
     action: ProjectAction,
     store: Option<&PrototypeStore>,
 ) -> Result<Outcome, RuntimeError> {
-    let requested = matches!(action, ProjectAction::SetQualityLimit { .. })
-        .then(|| doc.settings.quality_limit.clone());
+    let old = doc.settings.quality_limit.clone();
     let (key, mut changed) = Site::Project(doc).apply(&action, store)?;
-    if let (Some(old), Some(store)) = (requested, store)
+    if key == fields::QualityLimit::KEY
+        && let Some(store) = store
         && let Some(required) = doc.required_quality_increase(store)
     {
         doc.settings.quality_limit = Some(required.to_owned());
@@ -106,25 +105,67 @@ impl SettingKey {
     }
 }
 
+impl ProjectAction {
+    /// Older MCP clients address a setting by a specific command. Only
+    /// translate the payload here. Validation and mutation are shared.
+    pub(crate) fn replacement(&self) -> Option<SettingValue> {
+        use PlanningAction as P;
+        use SettingValue as V;
+        Some(match self {
+            Self::SetValue(v) => v.clone(),
+            Self::SetTimeScale { time_scale } => V::new::<fields::TimeScale>(*time_scale),
+            Self::SetAllAccessible { enabled } => V::new::<fields::AllAccessible>(*enabled),
+            Self::SetIgnoreProductivity { ignore } => V::new::<fields::IgnoreProductivity>(*ignore),
+            Self::SetSolver { solver } => V::new::<fields::Solver>(*solver),
+            Self::SetReactorNeighbours { estimates } => {
+                V::new::<fields::ReactorNeighbours>(estimates.clone())
+            }
+            Self::SetQualityLimit { quality } => V::new::<fields::QualityLimit>(quality.clone()),
+            Self::SetMajorQuality { quality } => V::new::<fields::MajorQuality>(quality.clone()),
+            Self::SetOrbitalTransportCosts { costs } => {
+                V::new::<fields::OrbitalTransportCosts>(*costs)
+            }
+            Self::SetMiningProductivity { productivity } => {
+                V::new::<fields::MiningProductivity>(*productivity)
+            }
+            Self::Planning(P::SetIgnoreSurfaceConditions { ignore }) => {
+                V::new::<fields::IgnoreSurfaceConditions>(*ignore)
+            }
+            Self::Planning(P::SetPreserveExistingMechanics { preserve }) => {
+                V::new::<fields::PreserveExistingMechanics>(*preserve)
+            }
+            Self::Planning(P::SetAlternativeCount { count }) => {
+                V::new::<fields::AlternativeCount>(*count)
+            }
+            _ => return None,
+        })
+    }
+}
+
+const DEFAULT_MILESTONES: &str =
+    "set-default-milestones must be dispatched through Runtime (needs the prototype store)";
+const BEST_MODULES: &str =
+    "use-best-modules must be dispatched through Runtime (needs the prototype store)";
+
 impl Site<'_> {
-    /// All legacy edits touch one field. The planning reducer needs a
-    /// PlanningPreferences projection; only that one field is populated.
-    fn edit<F: SettingField<Value: Default>>(
+    fn requires_runtime<F: SettingField>(self, message: &'static str) -> Applied {
+        self.field::<F>(|_| Err(RuntimeError::InvalidOperation(message)))
+    }
+
+    fn field<F: SettingField>(
         self,
-        apply: impl FnOnce(&mut ProjectSettings, &mut PlanningPreferences) -> Result<bool, RuntimeError>,
+        apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
     ) -> Applied {
-        let key = SettingKey::of::<F>();
+        let def = F::DEFINITION;
         let changed = match self {
             Self::Inspect => false,
-            Self::Project(p) => apply(&mut p.settings, &mut p.planning)?,
+            Self::Project(p) => apply(def.slot(&mut p.settings, &mut p.planning))?,
             Self::Local(project, local) => {
-                let def = F::DEFINITION;
-                let mut draft = ResolvedSettings::default();
-                let old = local.value::<F>().unwrap_or_else(|| def.project(project));
-                def.slot(&mut draft.settings, &mut draft.planning)
-                    .clone_from(old);
-                apply(&mut draft.settings, &mut draft.planning)?;
-                let value = std::mem::take(def.slot(&mut draft.settings, &mut draft.planning));
+                let mut value = local
+                    .value::<F>()
+                    .unwrap_or_else(|| def.project(project))
+                    .clone();
+                apply(&mut value)?;
                 // An explicit write detaches even an equal value.
                 let changed = local.value::<F>() != Some(&value);
                 if changed {
@@ -133,87 +174,190 @@ impl Site<'_> {
                 changed
             }
         };
-        Ok((key, changed))
-    }
-
-    fn field<F: SettingField<Value: Default>>(
-        self,
-        apply: impl FnOnce(&mut F::Value) -> Result<bool, RuntimeError>,
-    ) -> Applied {
-        self.edit::<F>(|s, p| apply(F::DEFINITION.slot(s, p)))
-    }
-
-    fn set<F: SettingField<Value: Default>>(self, value: &F::Value) -> Applied {
-        self.field::<F>(|v| Ok(replace(v, value.clone())))
+        Ok((F::KEY, changed))
     }
 
     fn apply(self, edit: &ProjectAction, store: Option<&PrototypeStore>) -> Applied {
         use ProjectAction as E;
-        match edit {
-            E::SetTimeScale{time_scale}=>self.set::<fields::TimeScale>(time_scale),
-            E::SetAllAccessible{enabled}=>self.set::<fields::AllAccessible>(enabled),
-            E::SetIgnoreProductivity{ignore}=>self.set::<fields::IgnoreProductivity>(ignore),
-            E::SetSolver{solver}=>self.set::<fields::Solver>(solver),
-            E::SetReactorNeighbours{estimates}=>self.set::<fields::ReactorNeighbours>(estimates),
-            E::SetQualityLimit{quality}=>self.set::<fields::QualityLimit>(quality),
-            E::SetMajorQuality{quality}=>self.field::<fields::MajorQuality>(|slot|{
-                if quality.is_empty(){return Err(RuntimeError::InvalidValue("品质不能为空".to_string()));}
-                Ok(replace(slot,quality.clone()))
-            }),
-            E::SetOrbitalTransportCosts{costs}=>self.field::<fields::OrbitalTransportCosts>(|slot|{
-                costs.validate().map_err(RuntimeError::InvalidValue)?;
-                Ok(replace(slot,costs.clone()))
-            }),
-            E::SetMiningProductivity{productivity}=>self.field::<fields::MiningProductivity>(|slot|{
-                validate_non_negative("采矿产能", *productivity)?;
-                Ok(replace(slot,*productivity))
-            }),
-            E::AddMilestone{node,unlocked}=>self.field::<fields::Milestones>(|list|{
-                let m=crate::document::Milestone{node:node.clone(),unlocked:*unlocked};
-                Ok(upsert(list,m,|i|&i.node==node))
-            }),
-            E::SetMilestoneUnlocked{node,unlocked}=>self.field::<fields::Milestones>(|list|{
-                let m=list.iter_mut().find(|i|&i.node==node)
-                    .ok_or_else(|| RuntimeError::InvalidValue(format!("未知的里程碑目标：{node:?}")))?;
-                Ok(replace(&mut m.unlocked,*unlocked))
-            }),
-            E::RemoveMilestone{node}=>self.field::<fields::Milestones>(|list|{
-                Ok(remove(list, |i|&i.node==node))
-            }),
-            E::SetDefaultMilestones=>self.field::<fields::Milestones>(|_|Err(RuntimeError::InvalidOperation(
-                "set-default-milestones must be dispatched through Runtime (needs the prototype store)",
-            ))),
-            E::SetRecipeProductivity{productivity:p}=>self.field::<fields::RecipeProductivity>(|list|{
-                validate_non_negative("配方产能", p.productivity)?;
-                Ok(upsert(list,p.clone(),|i|i.recipe==p.recipe))
-            }),
-            E::RemoveRecipeProductivity{recipe}=>self.field::<fields::RecipeProductivity>(|list|{
-                Ok(remove(list,|i|&i.recipe==recipe))
-            }),
-            E::SetInfiniteTechLevel{level}=>self.field::<fields::InfiniteLevels>(|list|{
-                Ok(upsert(list,level.clone(),|i|i.tech==level.tech))
-            }),
-            E::RemoveInfiniteTechLevel{tech}=>self.field::<fields::InfiniteLevels>(|list|{
-                Ok(remove(list, |i|&i.tech==tech))
-            }),
-            E::Planning(plan)=>{
-                use PlanningAction as P;
-                let apply=|_:&mut ProjectSettings, p:&mut PlanningPreferences|apply_planning_action(p,plan.clone(),store);
-                match plan {
-                    P::SetPreserveExistingMechanics{..}=>self.edit::<fields::PreserveExistingMechanics>(apply),
-                    P::SetIgnoreSurfaceConditions{..}=>self.edit::<fields::IgnoreSurfaceConditions>(apply),
-                    P::SetAlternativeCount{..}=>self.edit::<fields::AlternativeCount>(apply),
-                    P::AddMachinePreference{..}|P::RemoveMachinePreference{..}|P::ReorderMachinePreference{..}
-                        =>self.edit::<fields::MachinePreferences>(apply),
-                    P::AddEnumeratedModule{..}|P::RemoveEnumeratedModule{..}|P::UseBestModules{..}
-                        =>self.edit::<fields::EnumerateModules>(apply),
-                    P::AddEnumeratedBeacon|P::AddEnumeratedBeaconWithPrototype{..}
-                    |P::RemoveEnumeratedBeacon{..}|P::SetEnumeratedBeacon{..}
-                    |P::SetEnumeratedBeaconStrategy{..}|P::EnumeratedBeaconModule{..}
-                        =>self.edit::<fields::EnumerateBeacons>(apply),
+        if let Some(value) = edit.replacement() {
+            let key = value.key();
+            let direct = value.direct()?;
+            let changed = match self {
+                Self::Inspect => false,
+                Self::Project(project) => (direct.write)(project, &value),
+                Self::Local(_, local) => {
+                    let changed = local.get(key) != Some(&value);
+                    if changed {
+                        local.set(value);
+                    }
+                    changed
                 }
+            };
+            return Ok((key, changed));
+        }
+        match edit {
+            E::AddMilestone { node, unlocked } => self.field::<fields::Milestones>(|list| {
+                let m = crate::document::Milestone {
+                    node: node.clone(),
+                    unlocked: *unlocked,
+                };
+                Ok(upsert(list, m, |i| &i.node == node))
+            }),
+            E::SetMilestoneUnlocked { node, unlocked } => {
+                self.field::<fields::Milestones>(|list| {
+                    let m = list.iter_mut().find(|i| &i.node == node).ok_or_else(|| {
+                        RuntimeError::InvalidValue(format!("未知的里程碑目标：{node:?}"))
+                    })?;
+                    Ok(replace(&mut m.unlocked, *unlocked))
+                })
             }
-            _=>Err(RuntimeError::InvalidOperation("此操作不是可单独覆盖的工厂设置")),
+            E::RemoveMilestone { node } => {
+                self.field::<fields::Milestones>(|list| Ok(remove(list, |i| &i.node == node)))
+            }
+            E::SetDefaultMilestones => {
+                self.requires_runtime::<fields::Milestones>(DEFAULT_MILESTONES)
+            }
+            E::SetRecipeProductivity { productivity: p } => self
+                .field::<fields::RecipeProductivity>(|list| {
+                    validate_non_negative("配方产能", p.productivity)?;
+                    Ok(upsert(list, p.clone(), |i| i.recipe == p.recipe))
+                }),
+            E::RemoveRecipeProductivity { recipe } => {
+                self.field::<fields::RecipeProductivity>(|list| {
+                    Ok(remove(list, |i| &i.recipe == recipe))
+                })
+            }
+            E::SetInfiniteTechLevel { level } => self.field::<fields::InfiniteLevels>(|list| {
+                Ok(upsert(list, level.clone(), |i| i.tech == level.tech))
+            }),
+            E::RemoveInfiniteTechLevel { tech } => {
+                self.field::<fields::InfiniteLevels>(|list| Ok(remove(list, |i| &i.tech == tech)))
+            }
+            E::Planning(plan) => self.plan(plan, store),
+            _ => Err(RuntimeError::InvalidOperation(
+                "此操作不是可单独覆盖的工厂设置",
+            )),
+        }
+    }
+
+    fn plan(self, action: &PlanningAction, store: Option<&PrototypeStore>) -> Applied {
+        use PlanningAction as P;
+        match action {
+            P::AddMachinePreference { machine } => {
+                self.field::<fields::MachinePreferences>(|list| {
+                    if list.contains(machine) {
+                        return Ok(false);
+                    }
+                    list.push(machine.clone());
+                    Ok(true)
+                })
+            }
+            P::RemoveMachinePreference { machine } => {
+                self.field::<fields::MachinePreferences>(|list| {
+                    Ok(remove(list, |candidate| candidate == machine))
+                })
+            }
+            P::ReorderMachinePreference { machine, position } => self
+                .field::<fields::MachinePreferences>(|list| {
+                    let index = list
+                        .iter()
+                        .position(|candidate| candidate == machine)
+                        .ok_or_else(|| {
+                            RuntimeError::InvalidValue("机器偏好不在列表里".to_string())
+                        })?;
+                    Ok(move_item(list, index, *position))
+                }),
+            P::AddEnumeratedModule { module } => self.field::<fields::EnumerateModules>(|list| {
+                if list.contains(module) {
+                    return Ok(false);
+                }
+                list.insert(0, module.clone());
+                Ok(true)
+            }),
+            P::RemoveEnumeratedModule { module } => {
+                self.field::<fields::EnumerateModules>(|list| {
+                    Ok(remove(list, |candidate| candidate == module))
+                })
+            }
+            P::UseBestModules { .. } => {
+                self.requires_runtime::<fields::EnumerateModules>(BEST_MODULES)
+            }
+            P::AddEnumeratedBeacon => self.field::<fields::EnumerateBeacons>(|list| {
+                list.push(AutoBeaconPlan::default());
+                Ok(true)
+            }),
+            P::AddEnumeratedBeaconWithPrototype { beacon } => self
+                .field::<fields::EnumerateBeacons>(|list| {
+                    let mut plan = AutoBeaconPlan::default();
+                    apply_module_action(
+                        &mut plan.module_config,
+                        ModuleAction::AddBeacon {
+                            beacon: beacon.clone(),
+                        },
+                        store,
+                        ModuleSite::Plan(plan.strategy),
+                    )?;
+                    list.push(plan);
+                    Ok(true)
+                }),
+            P::RemoveEnumeratedBeacon { beacon } => {
+                self.field::<fields::EnumerateBeacons>(|list| {
+                    if *beacon >= list.len() {
+                        return Err(RuntimeError::InvalidValue("枚举插件塔下标越界".to_string()));
+                    }
+                    list.remove(*beacon);
+                    Ok(true)
+                })
+            }
+            P::SetEnumeratedBeacon { beacon, plan } => {
+                self.field::<fields::EnumerateBeacons>(|list| {
+                    let current = list.get_mut(*beacon).ok_or_else(|| {
+                        RuntimeError::InvalidValue("枚举插件塔下标越界".to_string())
+                    })?;
+                    if current != plan
+                        && let Some(store) = store
+                    {
+                        crate::validate::module_config(
+                            Some(store),
+                            ModuleSite::Plan(plan.strategy),
+                            &plan.module_config,
+                        )?;
+                    }
+                    Ok(replace(current, plan.clone()))
+                })
+            }
+            P::SetEnumeratedBeaconStrategy { beacon, strategy } => self
+                .field::<fields::EnumerateBeacons>(|list| {
+                    let current = list.get_mut(*beacon).ok_or_else(|| {
+                        RuntimeError::InvalidValue("枚举插件塔下标越界".to_string())
+                    })?;
+                    if current.strategy == crate::BeaconLayoutStrategy::Custom
+                        && *strategy != crate::BeaconLayoutStrategy::Custom
+                        && let Some(store) = store
+                    {
+                        crate::validate::automatic_layout(
+                            store,
+                            current.module_config.beacons.iter(),
+                        )?;
+                    }
+                    Ok(replace(&mut current.strategy, *strategy))
+                }),
+            P::EnumeratedBeaconModule { beacon, action } => {
+                self.field::<fields::EnumerateBeacons>(|list| {
+                    let plan = list.get_mut(*beacon).ok_or_else(|| {
+                        RuntimeError::InvalidValue("枚举插件塔下标越界".to_string())
+                    })?;
+                    apply_module_action(
+                        &mut plan.module_config,
+                        action.clone(),
+                        store,
+                        ModuleSite::Plan(plan.strategy),
+                    )
+                })
+            }
+            P::SetIgnoreSurfaceConditions { .. }
+            | P::SetPreserveExistingMechanics { .. }
+            | P::SetAlternativeCount { .. } => unreachable!("translated by replacement"),
         }
     }
 }

@@ -24,7 +24,7 @@
 
 <script lang="ts">
   import { untrack } from "svelte";
-  import { planningToggles } from "$lib/runtime/project-settings";
+  import { planningToggles, toggleSetting, type DirectSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import type {
     AutoBeaconPlan, BeaconConfig, BeaconLayoutStrategy, IdWithQuality, ModuleAction, PlanningAction, ProjectDocument,
@@ -68,13 +68,16 @@
     return owner == null ? null : runtime.captureEdit(owner);
   }
 
-  async function submit(action: PlanningAction, expected = capture()) {
+  type Edit = PlanningAction | DirectSetting;
+  async function submit(action: Edit, expected = capture()) {
     if (!expected || !prefsOpen || expected.project !== runtime.selectedProjectId || selection !== runtime.selectedTarget) {
       onNotice("原项目的规划偏好已关闭，请重新选择。", "warn");
       return false;
     }
     try {
-      return await runtime.planningMessage(action, expected);
+      return await (typeof action === "object" && "field" in action
+        ? runtime.setValue(action, expected)
+        : runtime.setSetting({ planning: action }, expected));
     } catch (error) {
       onNotice(diagnosticFrom(error).message, "warn");
       return false;
@@ -107,7 +110,7 @@
     if (owner != null) beginEdit(input, owner);
   }
 
-  async function commit(input: EditControl, read: () => number | string | null, action: PlanningAction) {
+  async function commit(input: EditControl, read: () => number | string | null, action: Edit) {
     const raw = input.value;
     const expected = owner == null ? null : editGuard(input, owner);
     const receipt = await submit(action, expected);
@@ -118,7 +121,7 @@
     }
   }
 
-  function numberChanged(input: HTMLInputElement, read: () => number | null, build: (n: number) => PlanningAction) {
+  function numberChanged(input: HTMLInputElement, read: () => number | null, build: (n: number) => Edit) {
     const value = input.valueAsNumber;
     const valid = input.step === "any" ? value > 0 : Number.isSafeInteger(value);
     if (!valid || !Number.isFinite(value) || underflowed(input) || !input.validity.valid) {
@@ -143,7 +146,7 @@
             <input type="checkbox" checked={planning[field] ?? false}
               disabled={runtime.busy || runtime.autoPlanning}
               onchange={e => commitToggle(e.currentTarget, () => planning?.[field] ?? false,
-                next => submit((next ? toggle.on : toggle.off).planning))} />
+                next => submit(toggleSetting(field, next)))} />
             {label}
           </label>
           {#if toggle.help}<p>{toggle.help}</p>{/if}
@@ -159,7 +162,7 @@
           title="替代数量必须是正整数。符合条件的机器偏好全部保留，并计入该数量。"
           onfocus={event => begin(event.currentTarget)}
           onchange={event => numberChanged(event.currentTarget, () => planning.alternative_count,
-            count => ({ "set-alternative-count": { count } }))}
+            value => ({ field: "alternative_count", value }))}
         />
       </div>
 

@@ -202,6 +202,12 @@ pub enum ProjectAction {
         universe: UniverseId,
         name: String,
     },
+    SetValue(
+        #[serde(deserialize_with = "crate::settings::wire::deserialize_edit")]
+        #[schemars(schema_with = "crate::settings::wire::edit_schema")]
+        #[cfg_attr(feature = "specta", specta(type = crate::settings::wire::Values<true>))]
+        crate::SettingValue,
+    ),
     SetTimeScale {
         time_scale: TimeScale,
     },

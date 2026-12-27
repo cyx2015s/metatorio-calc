@@ -3,6 +3,7 @@ use super::{
     WARN, picker::Picker,
 };
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{
     BeaconLayoutStrategy as Strategy, InfiniteTechLevel, LpSolver, PlanningAction as Plan,
     RecipeProductivity, TimeScale,
@@ -57,16 +58,13 @@ impl Number {
                 .ok_or("请输入范围内的非负数。")
         };
         Ok(match &self.kind {
-            Amount::Mining => Edit::SetMiningProductivity {
-                productivity: real()?,
-            },
-            Amount::Alternatives => Edit::Planning(Plan::SetAlternativeCount {
-                count: raw
-                    .parse()
+            Amount::Mining => Edit::replace::<fields::MiningProductivity>(real()?),
+            Amount::Alternatives => Edit::replace::<fields::AlternativeCount>(
+                raw.parse()
                     .ok()
                     .filter(|&x| x > 0)
                     .ok_or("请输入正整数。")?,
-            }),
+            ),
             Amount::Research(tech) => Edit::SetInfiniteTechLevel {
                 level: InfiniteTechLevel {
                     tech: tech.clone(),
@@ -85,7 +83,7 @@ impl Number {
                     id.clone(),
                     raw.parse().map_err(|_| "请输入 0 到 255 之间的整数。")?,
                 );
-                Edit::SetReactorNeighbours { estimates }
+                Edit::replace::<fields::ReactorNeighbours>(estimates)
             }
             Amount::Cost(kind) => {
                 let mut costs = active.settings.orbital_transport_costs;
@@ -95,7 +93,7 @@ impl Number {
                     Cost::Spoil => costs.orbital_drop_spoil_penalty = real()?,
                     Cost::Flow => costs.item_flow_penalty_per_sec = real()?,
                 }
-                Edit::SetOrbitalTransportCosts { costs }
+                Edit::replace::<fields::OrbitalTransportCosts>(costs)
             }
         })
     }
@@ -177,7 +175,7 @@ impl Form {
                 Amount::Neighbours(id) if ui.button("移除").clicked() => {
                     let mut estimates = active.settings.reactor_neighbours.clone();
                     estimates.remove(&id);
-                    Some(Edit::SetReactorNeighbours { estimates })
+                    Some(Edit::replace::<fields::ReactorNeighbours>(estimates))
                 }
                 _ => None,
             }
@@ -221,9 +219,11 @@ impl Form {
             return changed.then(|| (toggle.edit)(value));
         }
         match key {
-            Key::MajorQuality | Key::QualityLimit => return quality(ui, key, active, store),
-            Key::Milestones => return self.milestones(ui, active, store),
-            Key::InfiniteLevels => {
+            fields::MajorQuality::KEY | fields::QualityLimit::KEY => {
+                return quality(ui, key, active, store);
+            }
+            fields::Milestones::KEY => return self.milestones(ui, active, store),
+            fields::InfiniteLevels::KEY => {
                 ui.label("研究次数直接控制科技产能贡献。移除后按可达性自动推算。");
                 self.add(ui, key, store, "添加研究次数");
                 for t in &s.infinite_levels {
@@ -233,7 +233,7 @@ impl Form {
                     }
                 }
             }
-            Key::MiningProductivity => {
+            fields::MiningProductivity::KEY => {
                 ui.weak("使用小数，例如 0.1 表示 10%。设为 0 恢复自动推算。");
                 self.number(
                     ui,
@@ -241,7 +241,7 @@ impl Form {
                     active,
                 );
             }
-            Key::RecipeProductivity => {
+            fields::RecipeProductivity::KEY => {
                 ui.label("手动值替换配方自动推算的产能加成。0.1 表示 10%。");
                 self.add(ui, key, store, "添加配方加成");
                 for r in &s.recipe_productivity {
@@ -251,7 +251,7 @@ impl Form {
                     }
                 }
             }
-            Key::TimeScale => {
+            fields::TimeScale::KEY => {
                 ui.horizontal(|ui| {
                     for (time_scale, label) in [
                         (TimeScale::Seconds, "秒"),
@@ -263,13 +263,13 @@ impl Form {
                             .clicked()
                             && time_scale != s.time_scale
                         {
-                            result = Some(Edit::SetTimeScale { time_scale });
+                            result = Some(Edit::replace::<fields::TimeScale>(time_scale));
                         }
                     }
                 });
                 ui.weak("设置工程显示单位。当前原生流量预览仍使用每秒。");
             }
-            Key::Solver => {
+            fields::Solver::KEY => {
                 ui.label(format!("当前后端  {}", s.solver.label()));
                 for solver in LpSolver::ALL.into_iter().filter(|v| v.is_available()) {
                     if ui
@@ -277,12 +277,12 @@ impl Form {
                         .clicked()
                         && solver != s.solver
                     {
-                        result = Some(Edit::SetSolver { solver });
+                        result = Some(Edit::replace::<fields::Solver>(solver));
                     }
                 }
                 ui.weak("仅列出本次构建可用的后端。");
             }
-            Key::ReactorNeighbours => {
+            fields::ReactorNeighbours::KEY => {
                 ui.label("核反应堆与聚变反应堆按原型分别设置，未指定时估算为 3。");
                 self.add(ui, key, store, "添加反应堆");
                 for (id, count) in &s.reactor_neighbours {
@@ -292,7 +292,7 @@ impl Form {
                     }
                 }
             }
-            Key::OrbitalTransportCosts => {
+            fields::OrbitalTransportCosts::KEY => {
                 let c = s.orbital_transport_costs;
                 for (kind, amount) in [
                     (Cost::Launch, c.rocket_export_per_kg),
@@ -303,7 +303,7 @@ impl Form {
                     self.number(ui, Number::new(Amount::Cost(kind), amount), active);
                 }
             }
-            Key::AlternativeCount => {
+            fields::AlternativeCount::KEY => {
                 ui.label("符合条件的偏好全部保留。同机型不同品质各自参选，只占一个名额。增加机型会扩大规划规模。");
                 self.number(
                     ui,
@@ -311,10 +311,10 @@ impl Form {
                     active,
                 );
             }
-            Key::MachinePreferences | Key::EnumerateModules => {
+            fields::MachinePreferences::KEY | fields::EnumerateModules::KEY => {
                 return self.preferences(ui, key, active, store);
             }
-            Key::EnumerateBeacons => return beacons(ui, active),
+            fields::EnumerateBeacons::KEY => return beacons(ui, active),
             _ => {
                 ui.weak("此设置没有可用的专用编辑器。");
             }
@@ -334,7 +334,7 @@ impl Form {
             ui.colored_label(WARN, "已开启无视可达性，里程碑暂不限制规划。");
         }
         ui.label("勾选可强制解锁。取消勾选会锁定该节点，并阻断依赖它的路径。");
-        self.add(ui, Key::Milestones, store, "添加里程碑");
+        self.add(ui, fields::Milestones::KEY, store, "添加里程碑");
         if ui
             .add_enabled(store.is_some(), Button::new("用默认科技瓶替换列表"))
             .clicked()
@@ -375,7 +375,7 @@ impl Form {
         let s = &active.settings;
         let p = &active.planning;
         let mut result = None;
-        let machines = key == Key::MachinePreferences;
+        let machines = key == fields::MachinePreferences::KEY;
         let list = if machines {
             &p.machine_preferences
         } else {
@@ -460,7 +460,7 @@ fn quality(
 ) -> Option<Edit> {
     let s = &active.settings;
     let mut result = None;
-    let limit = key == Key::QualityLimit;
+    let limit = key == fields::QualityLimit::KEY;
     let selected = if limit {
         s.quality_limit.as_deref()
     } else {
@@ -475,19 +475,15 @@ fn quality(
     ui.horizontal_wrapped(|ui| {
         if limit && ui.selectable_label(selected.is_none(), "默认").clicked() && selected.is_some()
         {
-            result = Some(Edit::SetQualityLimit { quality: None });
+            result = Some(Edit::replace::<fields::QualityLimit>(None));
         }
         for name in qualities {
             let on = selected == Some(name);
             if ui.selectable_label(on, name).clicked() && !on {
                 result = Some(if limit {
-                    Edit::SetQualityLimit {
-                        quality: Some(name.clone()),
-                    }
+                    Edit::replace::<fields::QualityLimit>(Some(name.clone()))
                 } else {
-                    Edit::SetMajorQuality {
-                        quality: name.clone(),
-                    }
+                    Edit::replace::<fields::MajorQuality>(name.clone())
                 });
             }
         }

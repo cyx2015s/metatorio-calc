@@ -1,6 +1,7 @@
 //! Edit lifetimes belong to the entities. A reader pinning a frame may
 //! take a compact immutable snapshot of just the versions it can display.
 use super::*;
+use crate::settings::{SettingField as _, fields};
 use crate::{Diagnostic, UniverseAction};
 
 /// Last publication that changed the numerical inputs of each live scope.
@@ -311,7 +312,7 @@ impl DocumentWorld {
             set_default_revision(
                 &mut self.w,
                 project,
-                crate::SettingKey::QualityLimit,
+                fields::QualityLimit::KEY,
                 revision,
             );
         }

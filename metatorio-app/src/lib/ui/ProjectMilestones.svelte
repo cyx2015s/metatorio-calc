@@ -5,7 +5,7 @@
   import HoverIcon from "./HoverIcon.svelte";
   import RichText from "./RichText.svelte";
   import SettingsScope from "./SettingsScope.svelte";
-  import { settingLabels, toggles } from "$lib/runtime/project-settings";
+  import { settingLabels, toggles, toggleSetting } from "$lib/runtime/project-settings";
   import { commitToggle } from "./edit-guard";
   import { createBackdropClose } from "./modal-backdrop";
   import type { OpenSelectorFn } from "./PlanningPreferencesModal.svelte";
@@ -60,7 +60,7 @@
         type="checkbox"
         checked={project.settings.all_accessible}
         onchange={e => commitToggle(e.currentTarget, () => project.settings.all_accessible,
-          enabled => runtime.setAllAccessible(enabled))}
+          enabled => runtime.setValue(toggleSetting("all_accessible", enabled)))}
       />
       {settingLabels.all_accessible}（全部可用）
     </label>

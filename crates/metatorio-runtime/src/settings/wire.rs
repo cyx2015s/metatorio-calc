@@ -35,6 +35,17 @@ metatorio_json::json_record! {
 }
 
 impl Record {
+    fn checked(&self, registry: &SettingRegistry) -> Result<SettingValue, RuntimeError> {
+        let entry = self.decode(registry).map_err(RuntimeError::DataLoad)?;
+        let saved = entry
+            .field
+            .0
+            .json(&entry)
+            .map_err(|e| RuntimeError::DataLoad(e.to_string()))?;
+        crate::solve::check_setting_fields(&self.value, &saved, &self.field)?;
+        Ok(entry)
+    }
+
     fn decode(&self, registry: &SettingRegistry) -> Result<SettingValue, String> {
         let key = registry
             .binding(&self.field)
@@ -88,17 +99,39 @@ impl SettingRegistry {
         let records: Vec<Record> = crate::solve::strict_input(input)?;
         let mut entries = Vec::with_capacity(records.len());
         for record in records {
-            let entry = record.decode(self).map_err(RuntimeError::DataLoad)?;
-            let saved = entry
-                .field
-                .0
-                .json(&entry)
-                .map_err(|e| RuntimeError::DataLoad(e.to_string()))?;
-            crate::solve::check_setting_fields(&record.value, &saved, &record.field)?;
-            entries.push(entry);
+            entries.push(record.checked(self)?);
         }
         LocalSettings::checked(entries)
     }
+}
+
+pub(crate) fn deserialize_edit<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<SettingValue, D::Error> {
+    let value = Record::deserialize(d)?
+        .checked(builtin_settings())
+        .map_err(D::Error::custom)?;
+    value.direct().map_err(D::Error::custom)?;
+    Ok(value)
+}
+
+pub(crate) fn edit_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let edits: Vec<_> = fields::CATALOG
+        .iter()
+        .filter_map(|entry| {
+            let schema = (entry.direct.as_ref()?.schema)(g);
+            Some(schemars::json_schema!({
+                "type": "object",
+                "required": ["field", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "field": { "const": entry.field.name() },
+                    "value": schema
+                }
+            }))
+        })
+        .collect();
+    schemars::json_schema!({ "oneOf": edits })
 }
 
 // Export the exact built-in union from the same descriptors. There is no
@@ -113,7 +146,7 @@ pub(super) use specta::Type as BuiltinType;
 #[cfg(feature = "specta")]
 pub(super) struct Keys;
 #[cfg(feature = "specta")]
-pub(super) struct Values;
+pub(crate) struct Values<const DIRECT: bool = false>;
 
 #[cfg(feature = "specta")]
 impl specta::Type for Keys {
@@ -128,7 +161,7 @@ impl specta::Type for Keys {
     }
 }
 #[cfg(feature = "specta")]
-impl specta::Type for Values {
+impl<const DIRECT: bool> specta::Type for Values<DIRECT> {
     fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
         use specta::datatype::{Enum, Field, Variant};
         let mut shape = Enum::default();
@@ -140,6 +173,9 @@ impl specta::Type for Values {
             .attributes
             .insert("serde:container:content", "value".to_owned());
         for entry in fields::CATALOG {
+            if DIRECT && entry.direct.is_none() {
+                continue;
+            }
             let payload = Field::new(entry.binding.0.shape(types));
             shape.variants.push((
                 entry.field.name().into(),

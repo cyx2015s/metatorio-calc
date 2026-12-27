@@ -2328,16 +2328,10 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
         }
         // 撤销/重做也会恢复里程碑、上下文和无视可达性设置。
         AppMessage::History(_) => true,
-        AppMessage::Project { action, .. } => matches!(
-            action,
-            ProjectAction::SetAllAccessible { .. }
-                | ProjectAction::Planning(PlanningAction::SetIgnoreSurfaceConditions { .. })
-                | ProjectAction::AddMilestone { .. }
-                | ProjectAction::SetMilestoneUnlocked { .. }
-                | ProjectAction::RemoveMilestone { .. }
-                | ProjectAction::SetDefaultMilestones
-                | ProjectAction::SetContext { .. }
-        ),
+        AppMessage::Project { action, .. } => {
+            matches!(action, ProjectAction::SetContext { .. })
+                || crate::SettingKey::for_edit(action).is_ok_and(|key| key.impact().accessibility())
+        }
         AppMessage::Application(action) => matches!(
             action,
             ApplicationAction::LoadGameContext { .. }

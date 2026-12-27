@@ -132,7 +132,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     assert.notEqual(after.keys[scope][1], before.keys[scope][1]);
   }
   await write({ settings: { time_scale: 'seconds' } }, () => scale.selectOption('seconds'),
-    { scope: 'project', action: { project: 1, action: { 'set-time-scale': { time_scale: 'seconds' } } } });
+    { scope: 'project', action: { project: 1, action: { 'set-value': { field: 'time_scale', value: 'seconds' } } } });
   assert.equal(await active(), '/h');
   assert.equal(await scale.inputValue(), 'seconds');
   assert.equal(await page.locator('#quality-limit').inputValue(), 'legendary');
@@ -194,7 +194,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
 
   const edited = local.map(o => o.field === 'time_scale' ? { ...o, value: 'minutes' } : o);
   await write({ local: edited }, () => scale.selectOption('minutes'),
-    factory({ set: { 'set-time-scale': { time_scale: 'minutes' } } }));
+    factory({ set: { 'set-value': { field: 'time_scale', value: 'minutes' } } }));
   assert.equal(await active(), '/m');
   const marks = [...edited, { field: 'milestones', value: [] }];
   await write({ local: marks }, () => button('设置默认里程碑').click(), factory({ set: 'set-default-milestones' }));
@@ -202,7 +202,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   const prefs = page.locator('.prefs-modal');
   const preserve = prefs.getByLabel('保留已有机制', { exact: true });
   await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
-    factory({ set: { planning: { 'set-preserve-existing-mechanics': { preserve: true } } } }));
+    factory({ set: { 'set-value': { field: 'preserve_existing_mechanics', value: true } } }));
   assert.equal(await preserve.isChecked(), false);
   const setCount = async value => {
     const local = [...marks, { field: 'alternative_count', value }];
@@ -210,7 +210,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
       const count = prefs.locator('#alt-count');
       await count.fill(String(value));
       await count.blur();
-    }, factory({ set: { planning: { 'set-alternative-count': { count: value } } } }));
+    }, factory({ set: { 'set-value': { field: 'alternative_count', value } } }));
     return local;
   };
   await setCount(2);
@@ -220,7 +220,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   assert.equal(await scale.inputValue(), 'seconds');
   // A production shortcut showing an override must never rewrite the default.
   await write({ local: [...local, ...prefsLocal.slice(local.length)] }, () => button('/h').click(),
-    factory({ set: { 'set-time-scale': { time_scale: 'hours' } } }));
+    factory({ set: { 'set-value': { field: 'time_scale', value: 'hours' } } }));
   assert.equal(await scale.inputValue(), 'seconds');
 
   await button('当前工厂').click();
@@ -260,7 +260,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   }), ['scope-9', 'mark-9', 9]);
   assert.equal(await scale.inputValue(), 'minutes');
   await write({ universe: [{ field: 'time_scale', value: 'hours' }] }, () => scale.selectOption('hours'),
-    settings({ universe: 9 }, { set: { 'set-time-scale': { time_scale: 'hours' } } }));
+    settings({ universe: 9 }, { set: { 'set-value': { field: 'time_scale', value: 'hours' } } }));
   assert.equal(await active(), '/h');
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');

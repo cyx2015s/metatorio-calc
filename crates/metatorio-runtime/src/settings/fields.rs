@@ -251,29 +251,7 @@ impl SettingField for EnumerateBeacons {
     });
 }
 
-// Compatibility names for the existing Rust API. New fields only need
-// an implementation of SettingField and registration in the host.
-#[allow(non_upper_case_globals)]
 impl SettingKey {
-    pub const AllAccessible: Self = Self::of::<AllAccessible>();
-    pub const Milestones: Self = Self::of::<Milestones>();
-    pub const InfiniteLevels: Self = Self::of::<InfiniteLevels>();
-    pub const IgnoreProductivity: Self = Self::of::<IgnoreProductivity>();
-    pub const MiningProductivity: Self = Self::of::<MiningProductivity>();
-    pub const RecipeProductivity: Self = Self::of::<RecipeProductivity>();
-    pub const MajorQuality: Self = Self::of::<MajorQuality>();
-    pub const QualityLimit: Self = Self::of::<QualityLimit>();
-    pub const TimeScale: Self = Self::of::<TimeScale>();
-    pub const Solver: Self = Self::of::<Solver>();
-    pub const ReactorNeighbours: Self = Self::of::<ReactorNeighbours>();
-    pub const OrbitalTransportCosts: Self = Self::of::<OrbitalTransportCosts>();
-    pub const PreserveExistingMechanics: Self = Self::of::<PreserveExistingMechanics>();
-    pub const IgnoreSurfaceConditions: Self = Self::of::<IgnoreSurfaceConditions>();
-    pub const AlternativeCount: Self = Self::of::<AlternativeCount>();
-    pub const MachinePreferences: Self = Self::of::<MachinePreferences>();
-    pub const EnumerateModules: Self = Self::of::<EnumerateModules>();
-    pub const EnumerateBeacons: Self = Self::of::<EnumerateBeacons>();
-
     pub const ALL: &'static [Self] = &{
         let mut keys = [CATALOG[0].field; CATALOG.len()];
         let mut i = 0;
@@ -291,6 +269,8 @@ impl SettingKey {
 pub struct Field {
     #[serde(skip)]
     pub(super) binding: Binding,
+    #[serde(skip)]
+    pub(super) direct: Option<Direct>,
     pub field: SettingKey,
     pub label: &'static str,
     #[serde(skip)]
@@ -303,23 +283,21 @@ pub struct Field {
     pub toggle: Option<Toggle>,
 }
 
+#[derive(serde::Serialize)]
 pub struct Toggle {
     pub title: &'static str,
     pub help: &'static str,
+    #[serde(skip)]
     pub read: fn(&super::ResolvedSettings) -> bool,
+    #[serde(skip)]
     pub edit: fn(bool) -> crate::ProjectAction,
 }
 
-impl serde::Serialize for Toggle {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut toggle = serializer.serialize_struct("Toggle", 4)?;
-        toggle.serialize_field("title", self.title)?;
-        toggle.serialize_field("help", self.help)?;
-        toggle.serialize_field("on", &(self.edit)(true))?;
-        toggle.serialize_field("off", &(self.edit)(false))?;
-        toggle.end()
-    }
+/// Whole-value editors are opt-in. Lists with element-level validation
+/// must remain behind their own commands, even for offline edits.
+pub(crate) struct Direct {
+    pub(super) schema: fn(&mut schemars::SchemaGenerator) -> schemars::Schema,
+    pub(crate) write: fn(&mut document::ProjectDocument, &super::SettingValue) -> bool,
 }
 
 struct Group {
@@ -348,6 +326,7 @@ const fn field<F: SettingField>(group: Group) -> Field {
     let key = binding.1;
     Field {
         binding,
+        direct: None,
         field: key,
         label: key.label,
         short_label: key.label,
@@ -370,17 +349,33 @@ impl Field {
     }
 }
 
+const fn direct<F: SettingField<Value: schemars::JsonSchema>>(group: Group) -> Field {
+    let mut entry = field::<F>(group);
+    entry.direct = Some(Direct {
+        schema: |g| g.subschema_for::<F::Value>(),
+        write: |project, value| {
+            let slot = F::DEFINITION.slot(&mut project.settings, &mut project.planning);
+            let next = value.typed::<F>();
+            if slot == next {
+                return false;
+            }
+            slot.clone_from(next);
+            true
+        },
+    });
+    entry
+}
+
 const fn toggle<F: SettingField<Value = bool>>(
     group: Group,
     title: &'static str,
     help: &'static str,
-    edit: fn(bool) -> crate::ProjectAction,
 ) -> Field {
-    let mut entry = field::<F>(group);
+    let mut entry = direct::<F>(group);
     entry.toggle = Some(Toggle {
         title,
         help,
-        edit,
+        edit: crate::ProjectAction::replace::<F>,
         read: |v| match F::DEFINITION.origin {
             super::Origin::Builtin { read, .. } => *read(&v.settings, &v.planning),
             super::Origin::Extension(default) => {
@@ -391,20 +386,17 @@ const fn toggle<F: SettingField<Value = bool>>(
     entry
 }
 
-use crate::{PlanningAction as Plan, ProjectAction as Edit};
-
 /// This is also the built-in component registry. Keep each group contiguous
 /// so editors can render it without building a separate index.
 pub const CATALOG: &[Field] = &[
-    field::<MajorQuality>(GENERAL),
-    field::<QualityLimit>(GENERAL),
-    field::<TimeScale>(GENERAL),
-    field::<Solver>(GENERAL),
+    direct::<MajorQuality>(GENERAL),
+    direct::<QualityLimit>(GENERAL),
+    direct::<TimeScale>(GENERAL),
+    direct::<Solver>(GENERAL),
     toggle::<AllAccessible>(
         PROGRESS,
         "全部原型可用",
         "开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。",
-        |enabled| Edit::SetAllAccessible { enabled },
     ),
     field::<Milestones>(PROGRESS),
     field::<InfiniteLevels>(PROGRESS).compact("无限科技"),
@@ -412,26 +404,19 @@ pub const CATALOG: &[Field] = &[
         PROGRESS,
         "忽略自动推算的产能加成",
         "手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。",
-        |ignore| Edit::SetIgnoreProductivity { ignore },
     ),
-    field::<MiningProductivity>(PROGRESS),
+    direct::<MiningProductivity>(PROGRESS),
     field::<RecipeProductivity>(PROGRESS),
-    toggle::<PreserveExistingMechanics>(
-        PLANNING,
-        "保留已启用的手动机制并追加规划结果",
-        "",
-        |preserve| Edit::Planning(Plan::SetPreserveExistingMechanics { preserve }),
-    ),
+    toggle::<PreserveExistingMechanics>(PLANNING, "保留已启用的手动机制并追加规划结果", ""),
     toggle::<IgnoreSurfaceConditions>(
         PLANNING,
         "放宽地表条件和地格限制",
         "放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。",
-        |ignore| Edit::Planning(Plan::SetIgnoreSurfaceConditions { ignore }),
     ),
-    field::<AlternativeCount>(PLANNING).compact("候选机器数量"),
+    direct::<AlternativeCount>(PLANNING).compact("候选机器数量"),
     field::<MachinePreferences>(PLANNING),
     field::<EnumerateModules>(PLANNING),
     field::<EnumerateBeacons>(PLANNING),
-    field::<ReactorNeighbours>(ESTIMATES),
-    field::<OrbitalTransportCosts>(ESTIMATES).compact("运输与流量成本"),
+    direct::<ReactorNeighbours>(ESTIMATES),
+    direct::<OrbitalTransportCosts>(ESTIMATES).compact("运输与流量成本"),
 ];

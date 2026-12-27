@@ -5,7 +5,7 @@ import {factoryImplicitSignature} from '$lib/mechanics/factory-signature';
 import {solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
-import { effectiveProject, scopeDocument, toggleSetting } from './project-settings';
+import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
 import { universeView } from "$lib/mechanics/located";
 import { universePreview, type UniversePreview } from "./client";
 import { MechanicCommands, type MechanicScope } from "./mechanic-commands";
@@ -88,7 +88,6 @@ import type {
   HistoryStatus,
   IdWithQuality,
   InfiniteTechLevel,
-  LpSolver,
   MechanicId,
   Milestone,
   PlanningAction,
@@ -1511,24 +1510,16 @@ class RuntimeStore {
     await this.setSetting(action, expected);
   }
 
-  async setTimeScale(time_scale: TimeScale): Promise<void> {
-    await this.setSetting({ "set-time-scale": { time_scale } }, undefined, this.shortcutTarget("time_scale"));
+  setValue(value: DirectSetting, expected?: EditGuard): Promise<DispatchResult> {
+    return this.setSetting({ "set-value": value }, expected);
   }
 
-  setAllAccessible(enabled: boolean): Promise<void> {
-    return this.sendSetting(toggleSetting("all_accessible", enabled));
+  async setShortcut(value: DirectSetting): Promise<void> {
+    await this.setSetting({ "set-value": value }, undefined, this.shortcutTarget(value.field));
   }
 
-  setQualityLimit(quality: string | null, expected?: EditGuard): Promise<DispatchResult> {
-    return this.setSetting({ "set-quality-limit": { quality } }, expected);
-  }
-
-  setSolver(solver: LpSolver): Promise<void> {
-    return this.sendSetting({ "set-solver": { solver } });
-  }
-
-  setMiningProductivity(productivity: number): Promise<void> {
-    return this.sendSetting({ "set-mining-productivity": { productivity } });
+  setTimeScale(value: TimeScale): Promise<void> {
+    return this.setShortcut({ field: "time_scale", value });
   }
 
   // ── 里程碑 / 配方产能 ────────────────────────────────────────────
@@ -1584,10 +1575,6 @@ class RuntimeStore {
     }
   }
 
-  setIgnoreProductivity(ignore: boolean): Promise<void> {
-    return this.sendSetting(toggleSetting("ignore_productivity", ignore));
-  }
-
   setRecipeProductivity(recipe: string, productivity: number, expected?: EditGuard): Promise<void> {
     return this.sendSetting({ "set-recipe-productivity": { productivity: { recipe, productivity } } }, expected);
   }
@@ -1620,10 +1607,6 @@ class RuntimeStore {
       scope: "factory",
       action: { project, factory, action: { context: { "set-surface": { surface } } } },
     });
-  }
-
-  setProjectMajorQuality(quality: string, expected?: EditGuard): Promise<void> {
-    return this.sendSetting({ "set-major-quality": { quality } }, expected);
   }
 
   async setStrictSource(strict: boolean): Promise<void> {
@@ -1834,25 +1817,8 @@ class RuntimeStore {
 
   // ── 自动规划偏好（项目级全局） ──────────────────────────────────
 
-  planningMessage(action: PlanningAction): Promise<void>;
-  planningMessage(action: PlanningAction, expected: EditGuard): Promise<DispatchResult>;
-  planningMessage(action: PlanningAction, expected?: EditGuard): Promise<void | DispatchResult> {
-    if (!expected) return this.sendSetting({ planning: action });
-    return this.setSetting({ planning: action }, expected);
-  }
-
-  async setAlternativeCount(count: number): Promise<void> {
-    await this.planningMessage({ "set-alternative-count": { count } });
-  }
-
-  async setIgnoreSurfaceConditions(ignore: boolean): Promise<void> {
-    await this.setSetting(toggleSetting("ignore_surface_conditions", ignore),
-      undefined, this.shortcutTarget("ignore_surface_conditions"));
-  }
-
-  async setPreserveExistingMechanics(preserve: boolean): Promise<void> {
-    await this.setSetting(toggleSetting("preserve_existing_mechanics", preserve),
-      undefined, this.shortcutTarget("preserve_existing_mechanics"));
+  private planningMessage(action: PlanningAction): Promise<void> {
+    return this.sendSetting({ planning: action });
   }
 
   async addMachinePreference(machine: IdWithQuality): Promise<void> {

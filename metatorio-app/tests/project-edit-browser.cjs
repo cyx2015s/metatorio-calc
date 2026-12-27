@@ -23,11 +23,12 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       if (command === 'universe_preview') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
       if (command === 'dispatch') {
         const action = args.message.action.action;
-        for (const [key, field, value] of [
-          ['set-name', 'name', action['set-name']?.name],
-          ['set-time-scale', 'time_scale', action['set-time-scale']?.time_scale],
-          ['set-mining-productivity', 'mining_productivity', action['set-mining-productivity']?.productivity],
-        ]) if (key in action) (field === 'name' ? p : p.settings)[field] = value;
+        if (action['set-name']) p.name = action['set-name'].name;
+        if (action['set-value']) {
+          const { field, value } = action['set-value'];
+          if (!['time_scale', 'mining_productivity'].includes(field)) throw Error(field);
+          p.settings[field] = value;
+        }
         return { revision: ++revision, changed: true, created: {}, commands: [], history: { can_undo: true, can_redo: false } };
       }
       return invoke(command, args);
@@ -49,7 +50,7 @@ withBrowser({ port: 5224 }, async (browser, url) => {
     await runtime.setTimeScale('hours'); await paint();
     const display = { same: mechanics === runtime.selectedFactory.mechanics, flows: flows() - count };
     count = flows();
-    await runtime.setMiningProductivity(0.5); await paint();
+    await runtime.setValue({ field: 'mining_productivity', value: 0.5 }); await paint();
     const numeric = { same: mechanics === runtime.selectedFactory.mechanics, invalidated: runtime.solve === null, flows: flows() - count };
     count = flows();
     runtime.clearMechanicFlowCache(); await paint();

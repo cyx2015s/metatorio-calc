@@ -93,17 +93,17 @@ export const events = {
 /* Constants */
 export const MECHANIC_FLOW_BATCH_LIMIT = 512 as const;
 
-export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","off":{"set-all-accessible":{"enabled":false}},"on":{"set-all-accessible":{"enabled":true}},"title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","off":{"set-ignore-productivity":{"ignore":false}},"on":{"set-ignore-productivity":{"ignore":true}},"title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"","off":{"planning":{"set-preserve-existing-mechanics":{"preserve":false}}},"on":{"planning":{"set-preserve-existing-mechanics":{"preserve":true}}},"title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","off":{"planning":{"set-ignore-surface-conditions":{"ignore":false}}},"on":{"planning":{"set-ignore-surface-conditions":{"ignore":true}}},"title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
+export const SETTINGS_CATALOG = [{"field":"major_quality","group":"品质与求解","impact":"影响求解与自动规划","label":"主品质","planning":false,"toggle":null},{"field":"quality_limit","group":"品质与求解","impact":"影响求解与自动规划","label":"品质上限","planning":false,"toggle":null},{"field":"time_scale","group":"品质与求解","impact":"只影响显示","label":"时间刻度","planning":false,"toggle":null},{"field":"solver","group":"品质与求解","impact":"影响求解与自动规划","label":"线性规划后端","planning":false,"toggle":null},{"field":"all_accessible","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"无视可达性","planning":false,"toggle":{"help":"开启后绕过科技与里程碑限制，并可使用全部品质。已配置的进度会保留。","title":"全部原型可用"}},{"field":"milestones","group":"科技与产能","impact":"影响可达性、求解与自动规划","label":"科技里程碑","planning":false,"toggle":null},{"field":"infinite_levels","group":"科技与产能","impact":"影响求解与自动规划","label":"无限科技等级","planning":false,"toggle":null},{"field":"ignore_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"忽略产能加成","planning":false,"toggle":{"help":"手动设置的配方产能、采矿产能与无限科技研究次数仍然生效。","title":"忽略自动推算的产能加成"}},{"field":"mining_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"采矿产能","planning":false,"toggle":null},{"field":"recipe_productivity","group":"科技与产能","impact":"影响求解与自动规划","label":"配方产能","planning":false,"toggle":null},{"field":"preserve_existing_mechanics","group":"自动规划","impact":"影响自动规划","label":"保留已有机制","planning":true,"toggle":{"help":"","title":"保留已启用的手动机制并追加规划结果"}},{"field":"ignore_surface_conditions","group":"自动规划","impact":"影响可达性、求解与自动规划","label":"忽略表面条件","planning":true,"toggle":{"help":"放宽表面属性、地砖、种植和抽水限制。地砖流体和植物也会参与可达性推算。保留当地矿藏、供暖、日照、科技依赖和机器兼容性。结果可能无法在当地建造。","title":"放宽地表条件和地格限制"}},{"field":"alternative_count","group":"自动规划","impact":"影响自动规划","label":"备选机器数量","planning":true,"toggle":null},{"field":"machine_preferences","group":"自动规划","impact":"影响自动规划","label":"机器偏好","planning":true,"toggle":null},{"field":"enumerate_modules","group":"自动规划","impact":"影响自动规划","label":"枚举插件","planning":true,"toggle":null},{"field":"enumerate_beacons","group":"自动规划","impact":"影响自动规划","label":"枚举插件塔","planning":true,"toggle":null},{"field":"reactor_neighbours","group":"成本估算","impact":"影响求解与自动规划","label":"反应堆邻接数量","planning":false,"toggle":null},{"field":"orbital_transport_costs","group":"成本估算","impact":"影响求解与自动规划","label":"轨道运输与流速成本","planning":false,"toggle":null}] as const;
 
 /* Types */
 /**
  *  可达性对象。原型级：物品/实体不携带品质、流体不携带温度——
  *  可达性是原型属性（品质解锁由 `UnlockQuality` 科技经 [`Accessible::Quality`] 表达）。
- * 
+ *
  *  serde 采用外部标签（默认）：`{"Tech":"automation-science-pack"}`、
  *  单元变体 `"Electricity"`。runtime 文档持久化与前端消息共用此格式。
  */
-export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never } | ({ Recipe: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Space?: never; Tech?: never } | ({ Quality: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Space: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Tech?: never } | ({ Item: string }) & { Entity?: never; Fluid?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Fluid: string }) & { Entity?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Entity: string }) & { Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | 
+export type Accessible = ({ Tech: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never } | ({ Recipe: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Space?: never; Tech?: never } | ({ Quality: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Space: string }) & { Entity?: never; Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Tech?: never } | ({ Item: string }) & { Entity?: never; Fluid?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Fluid: string }) & { Entity?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } | ({ Entity: string }) & { Fluid?: never; Item?: never; Planet?: never; Quality?: never; Recipe?: never; Space?: never; Tech?: never } |
 /**
  *  星球：由 unlock-space-location 效果解锁，不推测科技名称。
  *  未声明解锁效果的 Nauvis 作为默认起点；其他起点可通过里程碑覆盖。
@@ -164,7 +164,7 @@ export type ActivityColumn_Serialize = {
 	terms: ActivityTerm_Serialize[],
 };
 
-export type ActivityCompatibility = 
+export type ActivityCompatibility =
 /**  Identity matched. Recompile with expected_revision before adopting. */
 "matching" | "missing" | "changed" | "unpinned";
 
@@ -329,11 +329,11 @@ export type AnalysisProgressEvent = AnalysisProgress;
 
 export type AnalysisQuery = AnalysisQuery_Serialize | AnalysisQuery_Deserialize;
 
-export type AnalysisQuery_Deserialize = 
+export type AnalysisQuery_Deserialize =
 /**  Prices reflect the current cost objective and all persisted budgets. */
-"recipe-loss" | 
+"recipe-loss" |
 /**  Quote additional reachable recipes with the unmodified factory's prices. */
-"recipe-quotes" | 
+"recipe-quotes" |
 /**  A query replaces existing budgets in the preview only. */
 { frontier: {
 	x: Indicator_Deserialize,
@@ -343,11 +343,11 @@ export type AnalysisQuery_Deserialize =
 	tolerance: number | null,
 } };
 
-export type AnalysisQuery_Serialize = 
+export type AnalysisQuery_Serialize =
 /**  Prices reflect the current cost objective and all persisted budgets. */
-"recipe-loss" | 
+"recipe-loss" |
 /**  Quote additional reachable recipes with the unmodified factory's prices. */
-"recipe-quotes" | 
+"recipe-quotes" |
 /**  A query replaces existing budgets in the preview only. */
 { frontier: {
 	x: Indicator_Serialize,
@@ -433,25 +433,25 @@ export type AppMessage_Deserialize = { scope: "application"; action: Application
 	project: ProjectId,
 	factory: FactoryId,
 	action: FactoryAction_Deserialize,
-} } | 
+} } |
 /**  普通工厂和宇宙工厂共用的局部设置。未覆盖的属性跟随项目。 */
 { scope: "settings"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	action: SettingAction_Deserialize,
-} } | 
+} } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	mechanics: MechanicId[],
-} } | 
+} } |
 /**  宇宙工厂：与普通工厂并列，使用 LocatedMechanic / LocatedDualVar。 */
 { scope: "universe"; action: {
 	project: ProjectId,
 	universe: UniverseId,
 	action: UniverseAction_Deserialize,
-} } | 
+} } |
 /**
  *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
  *  与同一份历史（见 RuntimeState 的 undo/redo）。
@@ -466,25 +466,25 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 	project: ProjectId,
 	factory: FactoryId,
 	action: FactoryAction_Serialize,
-} } | 
+} } |
 /**  普通工厂和宇宙工厂共用的局部设置。未覆盖的属性跟随项目。 */
 { scope: "settings"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	action: SettingAction_Serialize,
-} } | 
+} } |
 /**  只禁用设备检查确认的不兼容行。必须使用检查时的 EditGuard 提交。 */
 { scope: "disable-incompatible"; action: {
 	project: ProjectId,
 	target: AnalysisScope,
 	mechanics: MechanicId[],
-} } | 
+} } |
 /**  宇宙工厂：与普通工厂并列，使用 LocatedMechanic / LocatedDualVar。 */
 { scope: "universe"; action: {
 	project: ProjectId,
 	universe: UniverseId,
 	action: UniverseAction_Serialize,
-} } | 
+} } |
 /**
  *  撤销/重做：与普通编辑走同一条 dispatch 管线，GUI 与 MCP 共享同一入口
  *  与同一份历史（见 RuntimeState 的 undo/redo）。
@@ -495,7 +495,7 @@ export type AppMessage_Serialize = { scope: "application"; action: ApplicationAc
 export type ApplicationAction = ApplicationAction_Serialize | ApplicationAction_Deserialize;
 
 /**  文件、游戏数据上下文、更新与进程级操作。 */
-export type ApplicationAction_Deserialize = 
+export type ApplicationAction_Deserialize =
 /**  新建项目及一个默认空工厂，两个 id 都由 created 回传。 */
 ({ "new-project": {
 	name: string,
@@ -518,26 +518,26 @@ export type ApplicationAction_Deserialize =
 } }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path?: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活任何上下文）。
- * 
+ *
  *  上下文注册表（磁盘缓存清单 + 内存 store）由 app 层持有，reducer 不
  *  接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
  *  负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
  */
 ({ "set-active-context": {
 	context?: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } |
 /**  重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
 /**  删除已注册的上下文：被项目引用时拒绝，否则清缓存并卸载 store。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | 
+} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
 /**
  *  **未实现**（三条更新动作）：reducer 会发出对应的 `RuntimeCommand`，但
  *  app 层没有实现——GUI 的自动更新走前端 `@tauri-apps/plugin-updater`。
@@ -546,7 +546,7 @@ export type ApplicationAction_Deserialize =
 "check-for-update" | "install-update" | "restart-after-update";
 
 /**  文件、游戏数据上下文、更新与进程级操作。 */
-export type ApplicationAction_Serialize = 
+export type ApplicationAction_Serialize =
 /**  新建项目及一个默认空工厂，两个 id 都由 created 回传。 */
 ({ "new-project": {
 	name: string,
@@ -569,26 +569,26 @@ export type ApplicationAction_Serialize =
 } }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活任何上下文）。
- * 
+ *
  *  上下文注册表（磁盘缓存清单 + 内存 store）由 app 层持有，reducer 不
  *  接触它，因此 reducer 只发 [`RuntimeCommand::SetActiveContext`]；app 层
  *  负责校验 id 是否存在、按需从磁盘载入并广播 `contexts-changed`。
  */
 ({ "set-active-context": {
 	context: string | null,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never } |
 /**  重命名已注册的上下文（只改显示名；id 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | 
+} }) & { "close-project"?: never; "delete-context"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
 /**  删除已注册的上下文：被项目引用时拒绝，否则清缓存并卸载 store。 */
 ({ "delete-context": {
 	id: string,
-} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } | 
+} }) & { "close-project"?: never; "delete-project"?: never; "load-game-context"?: never; "new-project"?: never; "open-project"?: never; "rename-context"?: never; "reorder-project"?: never; "save-project"?: never; "save-project-as"?: never; "set-active-context"?: never } |
 /**
  *  **未实现**（三条更新动作）：reducer 会发出对应的 `RuntimeCommand`，但
  *  app 层没有实现——GUI 的自动更新走前端 `@tauri-apps/plugin-updater`。
@@ -690,19 +690,19 @@ export type BeaconConfig_Serialize = {
 };
 
 /**  自动规划插件塔布局策略。 */
-export type BeaconLayoutStrategy = 
+export type BeaconLayoutStrategy =
 /**  手动指定塔数、共享比例与全部塔内插件总数（兼容旧配置）。 */
-"custom" | 
+"custom" |
 /**
  *  沿机器列密排信标，按占格与物流空间选择偏移、机器间距与可用侧数，
  *  自动计算每台机器实际吃到的信标数与每塔覆盖机器数；`modules` 为单塔插件配置。
  */
-"dual-column-sandwich" | 
+"dual-column-sandwich" |
 /**
  *  单侧密铺信标：在机器一侧密铺一列信标，机器纵向步距对齐信标周期，
  *  省去另一侧信标占地与耗电，天然兼容含流体/多料配方；`modules` 为单塔插件配置。
  */
-"single-column-dense" | 
+"single-column-dense" |
 /**
  *  稀疏信标 + 密集建筑：保证每台机器恰好吃到 1 座信标（count = 1），
  *  自动推导每塔覆盖机器数 `share`；`modules` 为单塔插件配置。
@@ -1268,11 +1268,11 @@ export type BoilerMechanicAction_Deserialize = ({ "set-boiler": {
 	fluid: string,
 } }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
 	temperature?: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } |
 /**  `HeatFluidInside` 模式的输出温度（见 `BoilerMechanic::output_temperature`）。 */
 ({ "set-output-temperature": {
 	temperature?: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } |
 /**  Heat-buffer temperature at the boiler. Clear to request full load. */
 ({ "set-heat-temperature": {
 	temperature?: number | null,
@@ -1288,11 +1288,11 @@ export type BoilerMechanicAction_Serialize = ({ "set-boiler": {
 	fluid: string,
 } }) & { "set-boiler"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never; "set-temperature"?: never } | ({ "set-temperature": {
 	temperature: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-output-temperature"?: never } |
 /**  `HeatFluidInside` 模式的输出温度（见 `BoilerMechanic::output_temperature`）。 */
 ({ "set-output-temperature": {
 	temperature: number | null,
-} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } | 
+} }) & { "set-boiler"?: never; "set-fluid"?: never; "set-fuel"?: never; "set-fuel-temperature"?: never; "set-heat-temperature"?: never; "set-temperature"?: never } |
 /**  Heat-buffer temperature at the boiler. Clear to request full load. */
 ({ "set-heat-temperature": {
 	temperature: number | null,
@@ -1310,7 +1310,7 @@ export type BoilerMechanic_Deserialize = {
 	temperature?: number | null,
 	/**
 	 *  `HeatFluidInside` 模式的**输出**温度；None 使用流体最高温度。
-	 * 
+	 *
 	 *  该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
 	 *  所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
 	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
@@ -1333,7 +1333,7 @@ export type BoilerMechanic_Serialize = {
 	temperature: number | null,
 	/**
 	 *  `HeatFluidInside` 模式的**输出**温度；None 使用流体最高温度。
-	 * 
+	 *
 	 *  该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
 	 *  所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
 	 *  `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
@@ -1443,11 +1443,11 @@ export type CatalogIndex_Serialize = {
 	entries: IndexEntry_Serialize[],
 };
 
-export type CleanupAction = 
+export type CleanupAction =
 /**  移除用量**恰为 0** 的机制（后端只给精确顶点解，未用到的就是精确 0）。 */
-"remove-unused" | 
+"remove-unused" |
 /**  历史别名，语义已与 [`Self::RemoveUnused`] 合并（同为"用量恰为 0"）。 */
-"remove-unsolvable" | 
+"remove-unsolvable" |
 /**  按求解用量从大到小重排机制（不动机制集合）。 */
 "sort-by-solution-rate";
 
@@ -1577,7 +1577,7 @@ export type DispatchResult_Deserialize = {
 	commands: RuntimeCommand_Deserialize[],
 	/**
 	 *  本次 dispatch 新建的对象 id（按创建顺序）。
-	 * 
+	 *
 	 *  供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
 	 */
 	created: CreatedIds_Deserialize,
@@ -1594,7 +1594,7 @@ export type DispatchResult_Serialize = {
 	commands: RuntimeCommand_Serialize[],
 	/**
 	 *  本次 dispatch 新建的对象 id（按创建顺序）。
-	 * 
+	 *
 	 *  供调用方（尤其 MCP agent）免去「创建后再读一遍文档」的往返。
 	 */
 	created: CreatedIds_Serialize,
@@ -1676,44 +1676,44 @@ export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Ser
 
 /**
  *  流标识。
- * 
+ *
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
 export type DualVar = DualVar_Serialize | DualVar_Deserialize;
 
 /**
  *  流标识。
- * 
+ *
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
-export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  流体本体；温度区间键由展开层收敛为单点决策。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
-"Heat" | "Electricity" | 
+"Heat" | "Electricity" |
 /**
  *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- * 
+ *
  *  由需要抽象热量的机制显式加入，数值单位为焦耳；
  */
 ({ FluidHeat: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- * 
+ *
  *  由流体燃料机制（燃烧热值流体）显式加入；`filter` 为流体名，
  *  空串表示"任意"。带 filter 的流可经零成本转换流归并为空串流。
  */
 ({ FluidFuel: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
- * 
+ *
  *  `category`：机器接受的燃料类别集合；`has_burnt_result`：机器是否带
  *  燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
  *  `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
@@ -1721,10 +1721,10 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
 ({ ItemFuel: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
- * 
+ *
  *  与需求侧 `ItemFuel` 分列，使"燃料与 BurnerEnergySource 的
  *  fuel_categories 只要有重叠即兼容"能建模为 `ItemFuelSupply →
  *  ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
@@ -1733,57 +1733,57 @@ export type DualVar_Deserialize = "Unknown" | ({ Item: IdWithQuality }) & { Cust
 ({ ItemFuelSupply: {
 	category: string[],
 	has_burnt_result?: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } |
 /**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
-"RocketSlotCapacity" | 
+"RocketSlotCapacity" |
 /**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
 "RocketWeightCapacity" | ({ Pollution: {
 	name: string,
 } }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
 	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } | 
+({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } |
 /**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
 ({ HeatAt: {
 	temperature: HeatTemperature,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
 "HeatSupply";
 
 /**
  *  流标识。
- * 
+ *
  *  `Flow<DualVar>` 中每个键代表一种流，值为流量。
  */
-export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  流体本体；温度区间键由展开层收敛为单点决策。 */
 ({ Fluid: {
 	name: string,
 	temperature: [number, number],
-} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | ({ Entity: IdWithQuality }) & { Custom?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  无最低温度要求的热量（含环境供暖）。外部输入中的 Heat 表示不限温级的外供。 */
-"Heat" | "Electricity" | 
+"Heat" | "Electricity" |
 /**
  *  虚拟流体热量流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- * 
+ *
  *  由需要抽象热量的机制显式加入，数值单位为焦耳；
  */
 ({ FluidHeat: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  虚拟流体燃料流（**数值单位 = 焦耳 J**）：纯筛选，不含温度。
- * 
+ *
  *  由流体燃料机制（燃烧热值流体）显式加入；`filter` 为流体名，
  *  空串表示"任意"。带 filter 的流可经零成本转换流归并为空串流。
  */
 ({ FluidFuel: {
 	filter: string,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  物品燃料需求流（**数值单位 = 焦耳 J**）：BurnerEnergySource / 用户流。
- * 
+ *
  *  `category`：机器接受的燃料类别集合；`has_burnt_result`：机器是否带
  *  燃尽产物物品栏。燃料物品侧的供给见 `ItemFuelSupply`，二者由
  *  `add_conversion_flows` 按"类别集合有重叠"生成零成本转换。
@@ -1791,10 +1791,10 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
 ({ ItemFuel: {
 	category: string[],
 	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**
  *  物品燃料供给流（**数值单位 = 焦耳 J**）：燃料物品侧的燃料类别集合。
- * 
+ *
  *  与需求侧 `ItemFuel` 分列，使"燃料与 BurnerEnergySource 的
  *  fuel_categories 只要有重叠即兼容"能建模为 `ItemFuelSupply →
  *  ItemFuel` 的单向零成本转换：供给侧不会成为中转，避免无关类别集合
@@ -1803,21 +1803,21 @@ export type DualVar_Serialize = "Unknown" | ({ Item: IdWithQuality }) & { Custom
 ({ ItemFuelSupply: {
 	category: string[],
 	has_burnt_result: boolean,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; Pollution?: never; VirtualScience?: never } |
 /**  按堆叠数限制的火箭运力，1 单位 = 1 个槽位 */
-"RocketSlotCapacity" | 
+"RocketSlotCapacity" |
 /**  按重量限制的火箭运力，1 单位 = 1 重量单位 */
 "RocketWeightCapacity" | ({ Pollution: {
 	name: string,
 } }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; VirtualScience?: never } | ({ Custom: {
 	name: string,
-} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  按科研包原型名区分的科研价值，不带品质。 */
-({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } | 
+({ VirtualScience: string }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; HeatAt?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never } |
 /**  热网的温级（°C）。产出取热缓冲器上限，消耗取维持当前负荷所需的温度。 */
 ({ HeatAt: {
 	temperature: HeatTemperature,
-} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } | 
+} }) & { Custom?: never; Entity?: never; Fluid?: never; FluidFuel?: never; FluidHeat?: never; Item?: never; ItemFuel?: never; ItemFuelSupply?: never; Pollution?: never; VirtualScience?: never } |
 /**  仅用于求解的外供热量入口。与普通供暖分开，避免反向升温。 */
 "HeatSupply";
 
@@ -1922,11 +1922,11 @@ export type ExternalInput = ExternalInput_Serialize | ExternalInput_Deserialize;
 
 export type ExternalInputAction = ExternalInputAction_Serialize | ExternalInputAction_Deserialize;
 
-export type ExternalInputAction_Deserialize = 
+export type ExternalInputAction_Deserialize =
 /**  显式设价。更新已有行或新增，整组只写一次历史。 */
 ({ "set-prices": {
 	prices: ExternalPrice<DualVar_Deserialize>[],
-} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } | 
+} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } |
 /**  已有相同资源时保留原价格并返回 existing_external_input。 */
 ({ add: {
 	input: ExternalInput_Deserialize,
@@ -1941,7 +1941,7 @@ export type ExternalInputAction_Deserialize =
 } }) & { "replace-from-location"?: never; "set-flow"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
 	input: ExternalInputId,
 	position: number,
-} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never } | 
+} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never } |
 /**
  *  **未实现**：reducer 会发出 `ReplaceExternalInputs` 命令，app 层没有实现
  *  （GUI 的「隐式来源」走只读的 `implicit_sources` 命令 + `external-input`
@@ -1951,11 +1951,11 @@ export type ExternalInputAction_Deserialize =
 	location: ExternalLocation,
 } }) & { "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never };
 
-export type ExternalInputAction_Serialize = 
+export type ExternalInputAction_Serialize =
 /**  显式设价。更新已有行或新增，整组只写一次历史。 */
 ({ "set-prices": {
 	prices: ExternalPrice<DualVar_Serialize>[],
-} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } | 
+} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; add?: never; remove?: never; reorder?: never } |
 /**  已有相同资源时保留原价格并返回 existing_external_input。 */
 ({ add: {
 	input: ExternalInput_Serialize,
@@ -1970,7 +1970,7 @@ export type ExternalInputAction_Serialize =
 } }) & { "replace-from-location"?: never; "set-flow"?: never; "set-prices"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
 	input: ExternalInputId,
 	position: number,
-} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never } | 
+} }) & { "replace-from-location"?: never; "set-flow"?: never; "set-penalty"?: never; "set-prices"?: never; add?: never; remove?: never } |
 /**
  *  **未实现**：reducer 会发出 `ReplaceExternalInputs` 命令，app 层没有实现
  *  （GUI 的「隐式来源」走只读的 `implicit_sources` 命令 + `external-input`
@@ -2005,7 +2005,7 @@ export type ExternalPrice<F> = {
 export type FactoryAction = FactoryAction_Serialize | FactoryAction_Deserialize;
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Deserialize = 
+export type FactoryAction_Deserialize =
 /**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
 ({ "set-budgets": {
 	budgets: Budget_Deserialize[],
@@ -2023,7 +2023,7 @@ export type FactoryAction_Deserialize =
 } }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; solve?: never; target?: never } | ({ flow: FlowAction_Deserialize }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; mechanic?: never; solve?: never; target?: never } | ({ cleanup: CleanupAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; context?: never; flow?: never; mechanic?: never; solve?: never; target?: never } | ({ solve: SolveAction }) & { "external-input"?: never; "mechanic-list"?: never; "set-budgets"?: never; "set-name"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "target-expression"?: never; cleanup?: never; context?: never; flow?: never; mechanic?: never; target?: never };
 
 /**  对某个工厂文档的改动。 */
-export type FactoryAction_Serialize = 
+export type FactoryAction_Serialize =
 /**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
 ({ "set-budgets": {
 	budgets: Budget_Serialize[],
@@ -2283,7 +2283,7 @@ export type FlowAction_Deserialize = ({ "add-to-target": {
 } }) & { "add-to-external-input"?: never; "request-suggestions"?: never } | ({ "add-to-external-input": {
 	flow: DualVar_Deserialize,
 	penalty: number | null,
-} }) & { "add-to-target"?: never; "request-suggestions"?: never } | 
+} }) & { "add-to-target"?: never; "request-suggestions"?: never } |
 /**
  *  **未实现**：reducer 会发出 `RequestSuggestions` 命令，但 app 层没有实现
  *  （GUI 的「建议」面板走只读的 `suggest` 命令，返回候选后由前端用
@@ -2300,7 +2300,7 @@ export type FlowAction_Serialize = ({ "add-to-target": {
 } }) & { "add-to-external-input"?: never; "request-suggestions"?: never } | ({ "add-to-external-input": {
 	flow: DualVar_Serialize,
 	penalty: number | null,
-} }) & { "add-to-target"?: never; "request-suggestions"?: never } | 
+} }) & { "add-to-target"?: never; "request-suggestions"?: never } |
 /**
  *  **未实现**：reducer 会发出 `RequestSuggestions` 命令，但 app 层没有实现
  *  （GUI 的「建议」面板走只读的 `suggest` 命令，返回候选后由前端用
@@ -2404,7 +2404,7 @@ export type FlowTarget_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = 
  *  流体燃料机制：把热值流体燃烧为"流体燃料"抽象能量流。
  *  复刻原版 FluidFuelMechanic（fluid.rs）——擦除具体流体，减少 LP 空间膨胀；
  *  代价是流体污染倍率等属性无法体现（边缘需求）。
- * 
+ *
  *  **只看热值，与温度无关**：输入是"任意温度的该流体"，用覆盖整个可行温度
  *  区间的变量表达，具体温度交给辅助的温度转换去挑——所以没有温度字段。
  */
@@ -2418,7 +2418,7 @@ export type FluidFuelMechanicAction = { "set-fluid": {
  *  流体燃料机制：把热值流体燃烧为"流体燃料"抽象能量流。
  *  复刻原版 FluidFuelMechanic（fluid.rs）——擦除具体流体，减少 LP 空间膨胀；
  *  代价是流体污染倍率等属性无法体现（边缘需求）。
- * 
+ *
  *  **只看热值，与温度无关**：输入是"任意温度的该流体"，用覆盖整个可行温度
  *  区间的变量表达，具体温度交给辅助的温度转换去挑——所以没有温度字段。
  */
@@ -2430,7 +2430,7 @@ export type FluidFuelMechanic_Deserialize = {
  *  流体燃料机制：把热值流体燃烧为"流体燃料"抽象能量流。
  *  复刻原版 FluidFuelMechanic（fluid.rs）——擦除具体流体，减少 LP 空间膨胀；
  *  代价是流体污染倍率等属性无法体现（边缘需求）。
- * 
+ *
  *  **只看热值，与温度无关**：输入是"任意温度的该流体"，用覆盖整个可行温度
  *  区间的变量表达，具体温度交给辅助的温度转换去挑——所以没有温度字段。
  */
@@ -2498,7 +2498,7 @@ export type FrontierReport_Serialize = {
 
 /**
  *  明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
- * 
+ *
  *  替代旧的 `fuel: Option<String>` + `fuel_temperature: Option<i32>` 二字段——
  *  旧形态把"物品燃料的品质"与"流体燃料的温度"挤在一个 i32 里，靠上下文（仓库
  *  里是流体还是物品）猜测；现在由枚举显式表达，无需猜。
@@ -2507,17 +2507,17 @@ export type Fuel = Fuel_Serialize | Fuel_Deserialize;
 
 /**
  *  明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
- * 
+ *
  *  替代旧的 `fuel: Option<String>` + `fuel_temperature: Option<i32>` 二字段——
  *  旧形态把"物品燃料的品质"与"流体燃料的温度"挤在一个 i32 里，靠上下文（仓库
  *  里是流体还是物品）猜测；现在由枚举显式表达，无需猜。
  */
-export type Fuel_Deserialize = 
+export type Fuel_Deserialize =
 /**  物品燃料（如 burner 煤炭），带品质。 */
-{ kind: "item"; item: IdWithQuality } | 
+{ kind: "item"; item: IdWithQuality } |
 /**
  *  流体燃料（热值流体）；`temperature` 为 None 时用流体默认温度。
- * 
+ *
  *  **烧燃料（burns_fluid）时该温度会被忽略**：燃料只看热值，输入取整个可行
  *  温度区间。它只在"利用流体热"（burns_fluid = false，热量随温度变化）时生效。
  */
@@ -2525,17 +2525,17 @@ export type Fuel_Deserialize =
 
 /**
  *  明确燃料：语义上直接区分**物品燃料**（带品质）与**流体燃料**（名称 + 温度）。
- * 
+ *
  *  替代旧的 `fuel: Option<String>` + `fuel_temperature: Option<i32>` 二字段——
  *  旧形态把"物品燃料的品质"与"流体燃料的温度"挤在一个 i32 里，靠上下文（仓库
  *  里是流体还是物品）猜测；现在由枚举显式表达，无需猜。
  */
-export type Fuel_Serialize = 
+export type Fuel_Serialize =
 /**  物品燃料（如 burner 煤炭），带品质。 */
-{ kind: "item"; item: IdWithQuality } | 
+{ kind: "item"; item: IdWithQuality } |
 /**
  *  流体燃料（热值流体）；`temperature` 为 None 时用流体默认温度。
- * 
+ *
  *  **烧燃料（burns_fluid）时该温度会被忽略**：燃料只看热值，输入取整个可行
  *  温度区间。它只在"利用流体热"（burns_fluid = false，热量随温度变化）时生效。
  */
@@ -2662,7 +2662,7 @@ export type HistoryStatus_Serialize = {
 
 /**
  *  带品质的标识。
- * 
+ *
  *  品质用**字符串名**（如 `"normal"`/`"uncommon"`），而非 u8 索引——
  *  跨模组迁移时自定义品质名无法映射到固定索引，故弃用 `(String, u8)` 形态。
  */
@@ -3043,7 +3043,7 @@ export type LocatedMechanic_Serialize = {
 
 /**
  *  物理规划位置。
- * 
+ *
  *  `Planet(name)` 同时作为行星原型名与地表名（当前游戏数据不支持同星球多地表）；
  *  `Space` 表示轨道/太空平台环境。
  */
@@ -3169,7 +3169,7 @@ export type MechanicSolution = {
 	amount: number | null,
 	/**
 	 *  `amount / scale`：剔除逐变量 Ruiz 缩放后的**可比量**。
-	 * 
+	 *
 	 *  判断「这条机制几乎没被用到」请用它，而不是表观 `amount`——单次产出
 	 *  大的配方表观量小但实际很重要。
 	 */
@@ -3318,7 +3318,7 @@ export type MiningMechanic_Serialize = {
 
 /**
  *  导出时启用的一个 mod（名字 + 版本）。
- * 
+ *
  *  只记「启用了哪些 mod、什么版本」——**不记 mod 目录与可执行文件路径**：那些只在导出那一刻
  *  有意义（导出时就用它们渲染图标），存进上下文只会在换机器/改 mod 目录后变成误导。
  */
@@ -3337,11 +3337,11 @@ export type ModuleAction_Deserialize = ({ "replace-config": {
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | ({ "set-module-slot": {
 	slot: number,
 	module?: IdWithQuality | null,
-} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } | 
+} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } |
 /**  钳制插件数量到机器槽位上限（由外层适配层触发）。 */
 ({ "clamp-modules": {
 	max: number,
-} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | "clear-modules" | 
+} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | "clear-modules" |
 /**
  *  添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有
  *  插件塔重复——"插件塔配置必须绑定一个有效插件塔"。
@@ -3381,11 +3381,11 @@ export type ModuleAction_Serialize = ({ "replace-config": {
 } }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | ({ "set-module-slot": {
 	slot: number,
 	module: IdWithQuality | null,
-} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } | 
+} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "clamp-modules"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never } |
 /**  钳制插件数量到机器槽位上限（由外层适配层触发）。 */
 ({ "clamp-modules": {
 	max: number,
-} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | "clear-modules" | 
+} }) & { "add-beacon"?: never; "add-beacon-module"?: never; "remove-beacon"?: never; "remove-beacon-module"?: never; "replace-config"?: never; "set-beacon"?: never; "set-beacon-count"?: never; "set-beacon-module"?: never; "set-beacon-module-count"?: never; "set-beacon-share"?: never; "set-module-slot"?: never } | "clear-modules" |
 /**
  *  添加一个插件塔配置。必须携带插件塔本体（不允许空 id），且不能与已有
  *  插件塔重复——"插件塔配置必须绑定一个有效插件塔"。
@@ -3445,7 +3445,7 @@ export type ModuleConfig_Serialize = {
 
 /**
  *  行星与太空之间的货运机制。
- * 
+ *
  *  `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
  *  两个方向均保留包含品质在内的完整物品身份。
  */
@@ -3453,7 +3453,7 @@ export type OrbitalCargoMechanic = OrbitalCargoMechanic_Serialize | OrbitalCargo
 
 /**
  *  行星与太空之间的货运机制。
- * 
+ *
  *  `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
  *  两个方向均保留包含品质在内的完整物品身份。
  */
@@ -3464,7 +3464,7 @@ export type OrbitalCargoMechanic_Deserialize = {
 
 /**
  *  行星与太空之间的货运机制。
- * 
+ *
  *  `location` 为所属行星：`RocketExport` 的起点，或 `OrbitalDrop` 的终点；
  *  两个方向均保留包含品质在内的完整物品身份。
  */
@@ -3582,11 +3582,11 @@ export type PlanningAction_Deserialize = ({ "set-ignore-surface-conditions": {
 	module: IdWithQuality,
 } }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } |
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
- * 
+ *
  *  语义要点：
  *  - 这是**项目级**偏好，所以不接收 factory / mechanic——旧版
  *    `UseBestModules { factory, mechanic }` 把 factory/mechanic 塞进一个项目级
@@ -3598,13 +3598,13 @@ export type PlanningAction_Deserialize = ({ "set-ignore-surface-conditions": {
  *    与品质无关的调用方应传 `normal`；
  *  - 候选按**当前可达性**过滤（不可达插件不进枚举列表）；
  *  - 同类别 tier 并列时取名字最小者，保证确定性与幂等。
- * 
+ *
  *  需要原型仓库（reducer 不持有），因此在 [`crate::Runtime::dispatch`] 进入
  *  reducer 之前拦截解析；reducer 分支只兜底报错。
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" |
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
@@ -3639,11 +3639,11 @@ export type PlanningAction_Serialize = ({ "set-ignore-surface-conditions": {
 	module: IdWithQuality,
 } }) & { "add-enumerated-beacon-with-prototype"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | ({ "remove-enumerated-module": {
 	module: IdWithQuality,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never; "use-best-modules"?: never } |
 /**
  *  用「每个插件类别中 tier 最高的插件」整体替换**项目级**枚举插件列表
  *  （`planning.enumerate_modules`，自动规划参与组合的插件集合）。
- * 
+ *
  *  语义要点：
  *  - 这是**项目级**偏好，所以不接收 factory / mechanic——旧版
  *    `UseBestModules { factory, mechanic }` 把 factory/mechanic 塞进一个项目级
@@ -3655,13 +3655,13 @@ export type PlanningAction_Serialize = ({ "set-ignore-surface-conditions": {
  *    与品质无关的调用方应传 `normal`；
  *  - 候选按**当前可达性**过滤（不可达插件不进枚举列表）；
  *  - 同类别 tier 并列时取名字最小者，保证确定性与幂等。
- * 
+ *
  *  需要原型仓库（reducer 不持有），因此在 [`crate::Runtime::dispatch`] 进入
  *  reducer 之前拦截解析；reducer 分支只兜底报错。
  */
 ({ "use-best-modules": {
 	quality: string,
-} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" | 
+} }) & { "add-enumerated-beacon-with-prototype"?: never; "add-enumerated-module"?: never; "add-machine-preference"?: never; "enumerated-beacon-module"?: never; "remove-enumerated-beacon"?: never; "remove-enumerated-module"?: never; "remove-machine-preference"?: never; "reorder-machine-preference"?: never; "set-alternative-count"?: never; "set-enumerated-beacon"?: never; "set-enumerated-beacon-strategy"?: never; "set-ignore-surface-conditions"?: never; "set-preserve-existing-mechanics"?: never } | "add-enumerated-beacon" |
 /**  在单条撤销历史中直接创建带原型与插件配置的插件塔枚举计划（避免产生中间空条目）。 */
 ({ "add-enumerated-beacon-with-prototype": {
 	beacon: IdWithQuality,
@@ -3887,33 +3887,33 @@ export type ProjectAction = ProjectAction_Serialize | ProjectAction_Deserialize;
 /**  项目级的持久改动（原先由 ProjectContext 承担）。 */
 export type ProjectAction_Deserialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "add-factory": {
 	name: string,
 	template: FactoryTemplate,
-} }) & { "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "clone-factory": {
+} }) & { "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "clone-factory": {
 	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-factory": {
 	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "reorder-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "reorder-factory": {
 	factory: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "add-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "add-universe": {
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "clone-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "clone-universe": {
 	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-universe": {
 	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "reorder-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "reorder-universe": {
 	universe: UniverseId,
 	position: number,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "rename-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "rename-universe": {
 	universe: UniverseId,
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-time-scale": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Deserialize } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-time-scale": {
 	time_scale: TimeScale,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; planning?: never } | ({ "set-all-accessible": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-value"?: never; planning?: never } | ({ "set-all-accessible": {
 	enabled: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -3921,81 +3921,81 @@ export type ProjectAction_Deserialize = ({ "set-name": {
 ({ "add-milestone": {
 	node: Accessible,
 	unlocked: boolean,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-milestone-unlocked": {
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-milestone-unlocked": {
 	node: Accessible,
 	unlocked: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-milestone": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-milestone": {
 	node: Accessible,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**
  *  把里程碑整体重置为「默认集合」（实验室消耗的科技瓶物品，全部解锁）。
- * 
+ *
  *  默认集合由原型仓库推导，而 reducer 不持有 store，因此本变体在
  *  [`crate::Runtime::dispatch`] 进入 reducer 之前被拦截解析；reducer 层
  *  的同名分支只兜底报错（见 `RuntimeState::dispatch`）。
  */
 "set-default-milestones" | ({ "set-mining-productivity": {
 	productivity: number | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-ignore-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-ignore-productivity": {
 	ignore: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-recipe-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-recipe-productivity": {
 	productivity: RecipeProductivity_Deserialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-recipe-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-recipe-productivity": {
 	recipe: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-infinite-tech-level": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-infinite-tech-level": {
 	level: InfiniteTechLevel_Deserialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-infinite-tech-level": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-infinite-tech-level": {
 	tech: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-quality-limit": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-quality-limit": {
 	quality?: string | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  主品质。项目默认值可以在单个工厂中单独覆盖。 */
 ({ "set-major-quality": {
 	quality: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  选择该项目使用的 LP 后端。 */
 ({ "set-solver": {
 	solver: LpSolver,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-reactor-neighbours": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-reactor-neighbours": {
 	estimates: { [key in string]: number },
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
 	costs: OrbitalTransportCosts_Deserialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context?: string | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never };
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Deserialize }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never };
 
 /**  项目级的持久改动（原先由 ProjectContext 承担）。 */
 export type ProjectAction_Serialize = ({ "set-name": {
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "add-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "add-factory": {
 	name: string,
 	template: FactoryTemplate,
-} }) & { "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "clone-factory": {
+} }) & { "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "clone-factory": {
 	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-factory": {
 	factory: FactoryId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "reorder-factory": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "reorder-factory": {
 	factory: FactoryId,
 	position: number,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "add-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "add-universe": {
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "clone-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "clone-universe": {
 	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-universe": {
 	universe: UniverseId,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "reorder-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "reorder-universe": {
 	universe: UniverseId,
 	position: number,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "rename-universe": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "rename-universe": {
 	universe: UniverseId,
 	name: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-time-scale": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-value": { field: "major_quality"; value: string } | { field: "quality_limit"; value: string | null } | { field: "time_scale"; value: TimeScale } | { field: "solver"; value: LpSolver } | { field: "all_accessible"; value: boolean } | { field: "ignore_productivity"; value: boolean } | { field: "mining_productivity"; value: number | null } | { field: "preserve_existing_mechanics"; value: boolean } | { field: "ignore_surface_conditions"; value: boolean } | { field: "alternative_count"; value: number } | { field: "reactor_neighbours"; value: { [key in string]: number } } | { field: "orbital_transport_costs"; value: OrbitalTransportCosts_Serialize } }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-time-scale": {
 	time_scale: TimeScale,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; planning?: never } | ({ "set-all-accessible": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-value"?: never; planning?: never } | ({ "set-all-accessible": {
 	enabled: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**
  *  添加里程碑（默认解锁；`unlocked=false` 的节点剪枝——自身不可达并
  *  阻断依赖它的对象，模拟科技树不同分支）。
@@ -4003,50 +4003,50 @@ export type ProjectAction_Serialize = ({ "set-name": {
 ({ "add-milestone": {
 	node: Accessible,
 	unlocked: boolean,
-} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-milestone-unlocked": {
+} }) & { "add-factory"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-milestone-unlocked": {
 	node: Accessible,
 	unlocked: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-milestone": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-milestone": {
 	node: Accessible,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**
  *  把里程碑整体重置为「默认集合」（实验室消耗的科技瓶物品，全部解锁）。
- * 
+ *
  *  默认集合由原型仓库推导，而 reducer 不持有 store，因此本变体在
  *  [`crate::Runtime::dispatch`] 进入 reducer 之前被拦截解析；reducer 层
  *  的同名分支只兜底报错（见 `RuntimeState::dispatch`）。
  */
 "set-default-milestones" | ({ "set-mining-productivity": {
 	productivity: number | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-ignore-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-ignore-productivity": {
 	ignore: boolean,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-recipe-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-recipe-productivity": {
 	productivity: RecipeProductivity_Serialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-recipe-productivity": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-recipe-productivity": {
 	recipe: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-infinite-tech-level": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-infinite-tech-level": {
 	level: InfiniteTechLevel_Serialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "remove-infinite-tech-level": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "remove-infinite-tech-level": {
 	tech: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-quality-limit": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-quality-limit": {
 	quality: string | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  主品质。项目默认值可以在单个工厂中单独覆盖。 */
 ({ "set-major-quality": {
 	quality: string,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  选择该项目使用的 LP 后端。 */
 ({ "set-solver": {
 	solver: LpSolver,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-reactor-neighbours": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-reactor-neighbours": {
 	estimates: { [key in string]: number },
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ "set-orbital-transport-costs": {
 	costs: OrbitalTransportCosts_Serialize,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | 
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } |
 /**  把项目绑定到某个游戏上下文（缓存 id）；`None` 表示用当前激活上下文。 */
 ({ "set-context": {
 	context: string | null,
-} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; planning?: never } | ({ planning: PlanningAction_Serialize }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never };
+} }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never; planning?: never } | ({ planning: PlanningAction_Serialize }) & { "add-factory"?: never; "add-milestone"?: never; "add-universe"?: never; "clone-factory"?: never; "clone-universe"?: never; "remove-factory"?: never; "remove-infinite-tech-level"?: never; "remove-milestone"?: never; "remove-recipe-productivity"?: never; "remove-universe"?: never; "rename-universe"?: never; "reorder-factory"?: never; "reorder-universe"?: never; "set-all-accessible"?: never; "set-context"?: never; "set-ignore-productivity"?: never; "set-infinite-tech-level"?: never; "set-major-quality"?: never; "set-milestone-unlocked"?: never; "set-mining-productivity"?: never; "set-name"?: never; "set-orbital-transport-costs"?: never; "set-quality-limit"?: never; "set-reactor-neighbours"?: never; "set-recipe-productivity"?: never; "set-solver"?: never; "set-time-scale"?: never; "set-value"?: never };
 
 export type ProjectDocument = ProjectDocument_Serialize | ProjectDocument_Deserialize;
 
@@ -4612,20 +4612,20 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
 	project: ProjectId,
 	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } |
 /**  提交前检查机器兼容性，必要时按偏好回退。 */
 ({ "ensure-machine-compat": {
 	project: ProjectId,
 	factory: FactoryId,
 	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  提交前校验项目品质上限是否低于文档中出现的品质
  *  （目标/外部输入/机制），低于则自动提升。
  */
 ({ "ensure-quality-limit": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  提交前按实际机器槽位上限钳制插件数量。 */
 ({ "clamp-modules": {
 	project: ProjectId,
@@ -4637,7 +4637,7 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
 } }) & { "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4650,25 +4650,25 @@ export type RuntimeCommand_Deserialize = ({ "recompute-universe": {
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context?: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  以下三条命令**已在 reducer 中声明但 app 层未实现**（`execute_command`
  *  返回明确的「未实现」错误）：更新三连由前端 updater 插件承担，
@@ -4714,20 +4714,20 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ recompute: {
 	project: ProjectId,
 	factory: FactoryId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never } |
 /**  提交前检查机器兼容性，必要时按偏好回退。 */
 ({ "ensure-machine-compat": {
 	project: ProjectId,
 	factory: FactoryId,
 	mechanic: MechanicId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  提交前校验项目品质上限是否低于文档中出现的品质
  *  （目标/外部输入/机制），低于则自动提升。
  */
 ({ "ensure-quality-limit": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  提交前按实际机器槽位上限钳制插件数量。 */
 ({ "clamp-modules": {
 	project: ProjectId,
@@ -4739,7 +4739,7 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 } }) & { "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ persist: {
 	project: ProjectId,
 	path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; recompute?: never } |
 /**
  *  显式保存到「已记忆的路径」：与自动落盘的 [`Self::Persist`] 不同，这里
  *  没有记忆路径时由 app 层**报错**（而不是静默 no-op），否则 agent 会把
@@ -4752,25 +4752,25 @@ export type RuntimeCommand_Serialize = ({ "recompute-universe": {
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "load-game-context": {
 	executable_path: string,
 	mod_path: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | "load-cached-context" |
 /**
  *  切换当前激活的上下文（`None` = 不激活；项目需自带 `context_id`）。
  *  上下文注册表在 app 层，reducer 只发命令。
  */
 ({ "set-active-context": {
 	context: string | null,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  重命名已注册的上下文（只改显示名；`id` 是内容哈希，不可变）。 */
 ({ "rename-context": {
 	id: string,
 	name: string,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**  删除已注册的上下文；被项目引用时由 app 层拒绝。 */
 ({ "delete-context": {
 	id: string,
 } }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "close-project"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | ({ "close-project": {
 	project: ProjectId,
-} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } | 
+} }) & { "auto-plan"?: never; "auto-plan-universe"?: never; "clamp-modules"?: never; "cleanup-universe"?: never; "delete-context"?: never; "ensure-machine-compat"?: never; "ensure-quality-limit"?: never; "load-game-context"?: never; "load-project"?: never; "recompute-universe"?: never; "rename-context"?: never; "repair-universe-mechanic"?: never; "replace-external-inputs"?: never; "request-suggestions"?: never; "save-project"?: never; "set-active-context"?: never; cleanup?: never; persist?: never; recompute?: never } |
 /**
  *  以下三条命令**已在 reducer 中声明但 app 层未实现**（`execute_command`
  *  返回明确的「未实现」错误）：更新三连由前端 updater 插件承担，
@@ -4872,7 +4872,7 @@ export type ShadowPrice_Serialize = {
 
 /**
  *  太阳能配平信息：界面、LP 出力与设备成本共用同一计算。
- * 
+ *
  *  昼夜结构（[Factorio 官方默认](https://wiki.factorio.com/Game-day)，
  *  与实测 dawn=0.75/dusk=0.25/morning=0.55/evening=0.45 一致）：
  *  白天（满日照）50%、黄昏/黎明各 20%（性能线性渐变）、夜晚 10%。
@@ -4921,17 +4921,17 @@ export type SolarMechanic_Serialize = {
 	accumulator: IdWithQuality,
 };
 
-export type SolveAction = 
+export type SolveAction =
 /**  按工厂**当前的** `strict_source` / `strict_sink` 重新求解（不修改文档设置）。 */
-"recompute" | 
+"recompute" |
 /**
  *  自动规划：按项目的枚举偏好生成候选机制 → LP 选优 → **回写机制列表** → 重解。
- * 
+ *
  *  **总是按严格供给（strict source）求解**，并在回写时把工厂的 `strict_source`
  *  置为 true：规划用严格供给算出 A，而普通重解按工厂设置可能给出 B，同一个工厂
  *  两套结果会让人和 agent 都无法判断哪个算数。因此调用方**不需要**先手动开严格
  *  供给；如果只想按当前设置重解，用 `recompute`。
- * 
+ *
  *  候选空间由 `planning`（替代数量 / 机器偏好 / 枚举插件 / 枚举插件塔）决定。
  */
 "auto-plan";
@@ -5025,7 +5025,7 @@ export type SolveResult_Deserialize = {
 	status: SolveStatus_Deserialize,
 	/**
 	 *  求解/自动规划的诊断记录（剪枝决策、后端退路）。
-	 * 
+	 *
 	 *  动机：求解器与自动规划里有多处**启发式**剪枝（变量剪枝、候选回写
 	 *  阈值）。极端 mod 下如果结果看起来「少了一条关键机制」，必须能判断它是
 	 *  被剪枝丢掉的，还是根本没有候选 / 真的不可解。应用没有安装 logger
@@ -5042,7 +5042,7 @@ export type SolveResult_Serialize = {
 	status: SolveStatus_Serialize,
 	/**
 	 *  求解/自动规划的诊断记录（剪枝决策、后端退路）。
-	 * 
+	 *
 	 *  动机：求解器与自动规划里有多处**启发式**剪枝（变量剪枝、候选回写
 	 *  阈值）。极端 mod 下如果结果看起来「少了一条关键机制」，必须能判断它是
 	 *  被剪枝丢掉的，还是根本没有候选 / 真的不可解。应用没有安装 logger
@@ -5304,7 +5304,7 @@ export type TileCapabilities_Serialize = {
 
 /**
  *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- * 
+ *
  *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
  *  所以地格必须显式指定。任何物品都可以扔进去。
  */
@@ -5319,7 +5319,7 @@ export type TileDisposeMechanicAction = ({ "set-tile": {
 
 /**
  *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- * 
+ *
  *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
  *  所以地格必须显式指定。任何物品都可以扔进去。
  */
@@ -5332,7 +5332,7 @@ export type TileDisposeMechanic_Deserialize = {
 
 /**
  *  地格销毁组件：把物品扔到指定地格上销毁（原版的岩浆）。
- * 
+ *
  *  判据是地格的 `TileComponent.destroys_dropped_items`——不是所有地格都能销毁，
  *  所以地格必须显式指定。任何物品都可以扔进去。
  */
@@ -5345,7 +5345,7 @@ export type TileDisposeMechanic_Serialize = {
 
 /**
  *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- * 
+ *
  *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
  *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
  *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
@@ -5362,7 +5362,7 @@ export type TileExtractMechanicAction = ({ "set-tile": {
 
 /**
  *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- * 
+ *
  *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
  *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
  *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
@@ -5377,7 +5377,7 @@ export type TileExtractMechanic_Deserialize = {
 
 /**
  *  地格抽取组件：在指定地格上放抽取机械，产出**该地格对应的流体**。
- * 
+ *
  *  地格决定产出什么（`TileComponent.fluid`：water / lava / heavy-oil / …），
  *  机械决定产出多少（`OffshorePumpComponent.pumping_speed`）。原版里
  *  offshore-pump 的 `fluid_box` 没有 filter——抽什么由地格决定——所以这两件事
@@ -5396,13 +5396,13 @@ export type TimeScale = "seconds" | "minutes" | "hours";
 export type UniverseAction = UniverseAction_Serialize | UniverseAction_Deserialize;
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Deserialize = 
+export type UniverseAction_Deserialize =
 /**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
 ({ "set-budgets": {
 	budgets: Budget_Deserialize[],
 	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
 	expected?: Budget_Deserialize[] | null,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } |
 /**  一次写入同一宇宙的外供价格。只更新指定资源，包含地点。 */
 ({ "set-external-prices": {
 	prices: ExternalPrice<LocatedDualVar_Deserialize>[],
@@ -5432,17 +5432,17 @@ export type UniverseAction_Deserialize =
 } }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
 	mechanic: MechanicId,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。 */
 ({ "add-local-mechanic": {
 	location: Location,
 	kind: MechanicKind,
-} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  添加一个星球 -> 太空的火箭发运。 */
 ({ "add-rocket-export": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
 ({ "add-orbital-drop": {
 	location: Location,
@@ -5462,12 +5462,12 @@ export type UniverseAction_Deserialize =
 } }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  高级入口：用 JSON 整体替换 Local 承载的原机制（用于尚无专用编辑器的种类）。 */
 ({ "set-local-mechanic": {
 	mechanic: MechanicId,
 	mechanic_json: string,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  修改 Local 承载的原机制；Transfer 不支持这个入口。 */
 ({ mechanic: {
 	mechanic: MechanicId,
@@ -5508,13 +5508,13 @@ export type UniverseAction_Deserialize =
 } }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never };
 
 /**  宇宙工厂的动作。 */
-export type UniverseAction_Serialize = 
+export type UniverseAction_Serialize =
 /**  一次提交一组预算。只有运行时校验过的前沿快照可以携带候选机制。 */
 ({ "set-budgets": {
 	budgets: Budget_Serialize[],
 	/**  草稿开始时的预算。提供时在同一事务内检查，避免覆盖其它客户端的编辑。 */
 	expected?: Budget_Serialize[],
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ solve: SolveAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never } | ({ cleanup: CleanupAction }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; mechanic?: never; solve?: never } |
 /**  一次写入同一宇宙的外供价格。只更新指定资源，包含地点。 */
 ({ "set-external-prices": {
 	prices: ExternalPrice<LocatedDualVar_Serialize>[],
@@ -5544,17 +5544,17 @@ export type UniverseAction_Serialize =
 } }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-transport-item": {
 	mechanic: MechanicId,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  添加一个本地机制；实际机制由 `kind.default_mechanic()` 生成。 */
 ({ "add-local-mechanic": {
 	location: Location,
 	kind: MechanicKind,
-} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  添加一个星球 -> 太空的火箭发运。 */
 ({ "add-rocket-export": {
 	location: Location,
 	item: IdWithQuality,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  太空 -> 星球的显式轨道投送，按物品堆叠计价。 */
 ({ "add-orbital-drop": {
 	location: Location,
@@ -5574,12 +5574,12 @@ export type UniverseAction_Serialize =
 } }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | ({ "set-mechanic-location": {
 	mechanic: MechanicId,
 	location: Location,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-local-mechanic"?: never; "set-mechanic-enabled"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  高级入口：用 JSON 整体替换 Local 承载的原机制（用于尚无专用编辑器的种类）。 */
 ({ "set-local-mechanic": {
 	mechanic: MechanicId,
 	mechanic_json: string,
-} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } | 
+} }) & { "add-external-input"?: never; "add-local-mechanic"?: never; "add-orbital-drop"?: never; "add-rocket-export"?: never; "add-target"?: never; "add-target-expression-term"?: never; "clone-mechanic"?: never; "remove-external-input"?: never; "remove-mechanic"?: never; "remove-target"?: never; "remove-target-expression"?: never; "remove-target-expression-term"?: never; "reorder-external-input"?: never; "reorder-mechanic"?: never; "reorder-target"?: never; "reorder-target-expression"?: never; "reorder-target-expression-term"?: never; "set-budgets"?: never; "set-external-input-flow"?: never; "set-external-input-penalty"?: never; "set-external-prices"?: never; "set-mechanic-enabled"?: never; "set-mechanic-location"?: never; "set-strict-sink"?: never; "set-strict-source"?: never; "set-target-amount"?: never; "set-target-expression-constant"?: never; "set-target-expression-term-coefficient"?: never; "set-target-expression-term-flow"?: never; "set-target-flow"?: never; "set-transport-item"?: never; cleanup?: never; mechanic?: never; solve?: never } |
 /**  修改 Local 承载的原机制；Transfer 不支持这个入口。 */
 ({ mechanic: {
 	mechanic: MechanicId,

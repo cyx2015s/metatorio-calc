@@ -24,8 +24,8 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
       if (command === 'solve_universe') return {project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       if (command === 'dispatch') {
         const a = args.message.action.action;
-        if (a['set-time-scale']) p.settings.time_scale = a['set-time-scale'].time_scale;
-        if (a['set-mining-productivity']) p.settings.mining_productivity = a['set-mining-productivity'].productivity;
+        const edit = a['set-value'];
+        if (edit) p.settings[edit.field] = edit.value;
         if (a['set-name']) p.name = a['set-name'].name;
         return {revision: 1, changed: true, commands: [], created: {}, history: {can_undo: true, can_redo: false}};
       }
@@ -56,7 +56,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
     await runtime.refresh(); await paint();
     const displayReads = window.__sourceReads - before;
     before = window.__sourcePreviews;
-    await runtime.setMiningProductivity(0.5); await paint();
+    await runtime.setValue({ field: 'mining_productivity', value: 0.5 }); await paint();
     const numericRequests = window.__sourcePreviews - before;
     before = window.__sourcePreviews;
     runtime.clearMechanicFlowCache(); await paint();

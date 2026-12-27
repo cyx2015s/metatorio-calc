@@ -246,9 +246,9 @@ fn local_and_project_settings_use_real_prototypes_and_distinct_commands() {
     assert!(matches!(
         submit(&mut ui, &mut runtime),
         AppMessage::Project {
-            action: ProjectAction::SetMajorQuality { .. },
+            action: ProjectAction::SetValue(value),
             ..
-        }
+        } if value.get::<metatorio_runtime::settings::fields::MajorQuality>().map(String::as_str) == Some("uncommon")
     ));
     let p = runtime.state.project(factory.project).unwrap();
     assert_eq!(

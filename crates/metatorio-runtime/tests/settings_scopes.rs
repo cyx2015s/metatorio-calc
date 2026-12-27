@@ -2,6 +2,7 @@
 //! solutions, prepared plans, edit lifetimes and visibility use one fixture.
 use metatorio_core::{Accessible, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde_json::json;
 
@@ -207,9 +208,128 @@ fn local_fields_are_atomic_and_cannot_smuggle_project_commands() {
 }
 
 #[test]
+fn direct_writes_preserve_scope_validation_and_cannot_bypass_list_commands() {
+    // The wire decoder is not an authority: native clients also construct
+    // commands directly, and must not use a lookalike marker to address a slot.
+    struct Impostor;
+    impl settings::SettingField for Impostor {
+        type Value = bool;
+        const DEFINITION: settings::Definition<bool> = fields::AllAccessible::DEFINITION;
+    }
+    let mut r = setup();
+    let before = r.state.clone();
+    for bad in [
+        ProjectAction::replace::<fields::QualityLimit>(Some("unknown".into())),
+        ProjectAction::replace::<fields::MajorQuality>("unknown".into()),
+        ProjectAction::replace::<fields::ReactorNeighbours>([("fast".into(), 1)].into()),
+        ProjectAction::replace::<fields::AlternativeCount>(0),
+        ProjectAction::replace::<fields::MiningProductivity>(f64::NAN),
+        ProjectAction::replace::<fields::MachinePreferences>(vec![IdWithQuality::from("slow")]),
+        ProjectAction::replace::<fields::EnumerateBeacons>(vec![]),
+        ProjectAction::replace::<fields::Milestones>(vec![]),
+        ProjectAction::replace::<Impostor>(true),
+    ] {
+        for msg in [project(bad.clone()), edit(A, bad.clone()), edit(U, bad)] {
+            assert!(r.dispatch(msg).is_err());
+            assert_eq!(r.state, before);
+        }
+    }
+}
+
+#[test]
+fn old_commands_and_field_writes_commit_the_same_state_including_undo_and_accessibility() {
+    let mut old = setup();
+    let mut new = setup();
+    let ore = Accessible::Item("ore".into());
+    for r in [&mut old, &mut new] {
+        r.dispatch(project(ProjectAction::AddMilestone {
+            node: ore.clone(),
+            unlocked: false,
+        }))
+        .unwrap();
+        assert!(!r.project_accessibility(P).unwrap().is_accessible(&ore));
+    }
+    for (target, legacy, change) in [
+        (
+            None,
+            json!({"set-all-accessible":{"enabled":true}}),
+            json!({"field":"all_accessible","value":true}),
+        ),
+        (
+            Some(A),
+            json!({"set-all-accessible":{"enabled":false}}),
+            json!({"field":"all_accessible","value":false}),
+        ),
+        (
+            Some(U),
+            json!({"set-quality-limit":{"quality":null}}),
+            json!({"field":"quality_limit","value":null}),
+        ),
+        (
+            Some(U),
+            json!({"planning":{"set-alternative-count":{"count":8}}}),
+            json!({"field":"alternative_count","value":8}),
+        ),
+        (
+            Some(U),
+            json!({"planning":{"set-ignore-surface-conditions":{"ignore":true}}}),
+            json!({"field":"ignore_surface_conditions","value":true}),
+        ),
+        (
+            None,
+            json!({"set-major-quality":{"quality":"rare"}}),
+            json!({"field":"major_quality","value":"rare"}),
+        ),
+        (
+            None,
+            json!({"set-quality-limit":{"quality":"normal"}}),
+            json!({"field":"quality_limit","value":"normal"}),
+        ),
+    ] {
+        let run = |r: &mut Runtime, wire| {
+            let action = serde_json::from_value(wire).unwrap();
+            let msg = match target {
+                Some(scope) => edit(scope, action),
+                None => project(action),
+            };
+            r.dispatch_checked(&r.edit_guard(P).unwrap(), msg).unwrap()
+        };
+        let expected = run(&mut old, legacy);
+        assert_eq!(run(&mut new, json!({"set-value":change})), expected);
+        assert_eq!(old.state, new.state);
+        assert!(new.project_accessibility(P).unwrap().is_accessible(&ore));
+        if expected.changed {
+            assert_eq!(old.state.undo().unwrap(), new.state.undo().unwrap());
+            assert_eq!(old.state, new.state);
+            assert_eq!(old.state.redo().unwrap(), new.state.redo().unwrap());
+            assert_eq!(old.state, new.state);
+        }
+    }
+    assert!(
+        !effective(&new, A)
+            .resolve_accessibility()
+            .is_accessible(&ore)
+    );
+    assert!(
+        effective(&new, U)
+            .resolve_accessibility()
+            .is_accessible(&ore)
+    );
+    assert_eq!(
+        new.state
+            .project(P)
+            .unwrap()
+            .settings
+            .quality_limit
+            .as_deref(),
+        Some("rare")
+    );
+}
+
+#[test]
 fn only_followers_observe_project_updates_including_history_and_paused_calculations() {
     let mut r = setup();
-    let fields = [SettingKey::InfiniteLevels];
+    let fields = [fields::InfiniteLevels::KEY];
     r.dispatch(localize(A, &fields)).unwrap();
     let a_before = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u_before = r.universe_snapshot_inputs(P, UniverseId(4)).unwrap();
@@ -347,7 +467,7 @@ fn interleaved_catalog_queries_match_a_cold_start_even_for_the_same_project_id()
         effective(&r, A).project_doc.settings.milestones[0].node,
         Accessible::Item("science".into())
     );
-    r.dispatch(inherit(A, &[SettingKey::Milestones])).unwrap();
+    r.dispatch(inherit(A, &[fields::Milestones::KEY])).unwrap();
     assert!(!effective(&r, A).resolve_accessibility().is_accessible(&ore));
     let previous = effective(&r, U);
     r.install_context(
@@ -377,7 +497,7 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
         })
     };
     r.dispatch(project(limit("rare"))).unwrap();
-    r.dispatch(localize(A, &[SettingKey::QualityLimit]))
+    r.dispatch(localize(A, &[fields::QualityLimit::KEY]))
         .unwrap();
     r.dispatch(edit(U, ProjectAction::SetQualityLimit { quality: None }))
         .unwrap();
@@ -408,7 +528,7 @@ fn detached_quality_limits_bound_only_their_own_requirements() {
     );
     r.dispatch(inherit(
         A,
-        &[SettingKey::MajorQuality, SettingKey::QualityLimit],
+        &[fields::MajorQuality::KEY, fields::QualityLimit::KEY],
     ))
     .unwrap();
     assert_eq!(ceiling(&r), [1, 1, 0]);
@@ -482,7 +602,7 @@ fn local_preservation_and_candidate_settings_are_used_by_both_publication_paths(
 fn unmasking_a_field_observes_only_the_default_it_is_about_to_read_even_after_undo() {
     for target in [A, U] {
         let mut r = setup();
-        let fields = [SettingKey::InfiniteLevels, SettingKey::AlternativeCount];
+        let fields = [fields::InfiniteLevels::KEY, fields::AlternativeCount::KEY];
         r.dispatch(localize(target, &fields)).unwrap();
         let before = r.edit_guard(P).unwrap();
         r.dispatch(project(tech(7))).unwrap();

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { settingLabels, toggles } from "$lib/runtime/project-settings";
+  import { settingLabels, toggles, toggleSetting } from "$lib/runtime/project-settings";
   import { effectiveQualityLimit } from "$lib/runtime/client";
   import {
     type LpSolver,
@@ -85,7 +85,7 @@
           onNotice("项目已切换，请重新选择主品质。", "warn");
           return;
         }
-        void runtime.setProjectMajorQuality(name, expected).catch(() => {});
+        void runtime.setValue({ field: "major_quality", value: name }, expected).catch(() => {});
       },
     });
   }
@@ -94,7 +94,7 @@
   async function changeLimit(field: HTMLSelectElement) {
     if (!project || !field.isConnected) return;
     const request = ++qualityRequest, raw = field.value, expected = editGuard(field, project.id);
-    const receipt = await runtime.setQualityLimit(raw || null, expected).catch(() => undefined);
+    const receipt = await runtime.setValue({ field: "quality_limit", value: raw || null }, expected).catch(() => undefined);
     if (request !== qualityRequest || runtime.selectedProjectId !== expected.project) return;
     // The reducer can keep or partially lower the ceiling. A no-op receipt
     // keeps the previous snapshot, so Svelte may not write the value back.
@@ -144,7 +144,7 @@
         value={project.settings.time_scale}
         onfocus={event => beginEdit(event.currentTarget, project!.id)}
         onchange={event => change(event.currentTarget, () => project!.settings.time_scale,
-          { "set-time-scale": { time_scale: event.currentTarget.value as TimeScale } })}
+          { "set-value": { field: "time_scale", value: event.currentTarget.value as TimeScale } })}
       >
         <option value="seconds">秒</option>
         <option value="minutes">分钟</option>
@@ -168,7 +168,7 @@
         value={project.settings.solver}
         onfocus={event => beginEdit(event.currentTarget, project!.id)}
         onchange={event => change(event.currentTarget, () => project!.settings.solver,
-          { "set-solver": { solver: event.currentTarget.value as LpSolver } })}
+          { "set-value": { field: "solver", value: event.currentTarget.value as LpSolver } })}
       >
         <option value="highs">HiGHS（推荐）</option>
         <option value="soplex">SoPlex</option>
@@ -223,7 +223,7 @@
         type="checkbox"
         checked={project.settings.ignore_productivity}
         onchange={e => commitToggle(e.currentTarget, () => project!.settings.ignore_productivity,
-          ignore => runtime.setIgnoreProductivity(ignore))}
+          ignore => runtime.setValue(toggleSetting("ignore_productivity", ignore)))}
       />
       {settingLabels.ignore_productivity}
     </label>
@@ -243,7 +243,7 @@
             value={String(miningPercent)}
             onfocus={event => beginEdit(event.currentTarget, project!.id)}
             onchange={event => change(event.currentTarget, () => String(miningPercent),
-              { "set-mining-productivity": { productivity: event.currentTarget.valueAsNumber / 100 } })}
+              { "set-value": { field: "mining_productivity", value: event.currentTarget.valueAsNumber / 100 } })}
           />
           <span class="muted badge">{project.settings.mining_productivity !== 0 ? "用户" : "推断"}</span>
         </div>

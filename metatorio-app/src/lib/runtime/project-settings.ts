@@ -1,5 +1,5 @@
 import { SETTINGS_CATALOG, type AnalysisScope, type SettingKey } from "./bindings.ts";
-import type { FactoryDocument, OrbitalTransportCosts, PlanningPreferences, ProjectDocument, ProjectSettings } from "./types";
+import type { FactoryDocument, OrbitalTransportCosts, PlanningPreferences, ProjectAction, ProjectDocument, ProjectSettings } from "./types";
 
 export const DEFAULT_ORBITAL_TRANSPORT_COSTS = {
   rocket_export_per_kg: 64 ** 3,
@@ -24,9 +24,12 @@ export const planningToggles = SETTINGS_CATALOG.filter(
   (e): e is Extract<Toggle, { planning: true }> => e.planning && e.toggle !== null,
 );
 
-export function toggleSetting(field: Toggle["field"], enabled: boolean) {
-  const toggle = toggles[field];
-  return enabled ? toggle.on : toggle.off;
+// Only registered whole-value edits are allowed. Keep the field and
+// its value paired, including an explicit null quality limit.
+export type DirectSetting = Extract<ProjectAction, { "set-value": unknown }>["set-value"];
+
+export function toggleSetting(field: Toggle["field"], value: boolean): DirectSetting {
+  return { field, value };
 }
 
 type Overrides = NonNullable<FactoryDocument["overrides"]>;

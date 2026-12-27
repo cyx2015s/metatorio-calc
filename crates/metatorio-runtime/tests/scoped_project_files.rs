@@ -1,4 +1,5 @@
 //! The project version is a property of what is saved, not the whole session.
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{
     AppDocument, ProjectId, ProjectImport, Runtime, SettingKey, write_document_file,
 };
@@ -76,8 +77,8 @@ fn raw_checked_document_keeps_original_ids_and_explicit_empty_or_null_values() {
     let doc = parse(&raw);
     let p = &doc.projects[1];
     let local = &p.factories[0].overrides;
-    assert!(local.contains(SettingKey::QualityLimit));
-    assert!(local.contains(SettingKey::Milestones));
+    assert!(local.contains(fields::QualityLimit::KEY));
+    assert!(local.contains(fields::Milestones::KEY));
     let resolved = local.resolve(p);
     assert!(resolved.settings.quality_limit.is_none());
     assert!(resolved.settings.milestones.is_empty());

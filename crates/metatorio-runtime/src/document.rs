@@ -1,3 +1,4 @@
+use crate::settings::{SettingField as _, fields};
 use metatorio_core::{
     Accessible, DualVar, IdWithQuality, LocatedDualVar, LocatedMechanic, Mechanic, ModuleConfig,
 };
@@ -80,7 +81,7 @@ impl ProjectDocument {
             let quality = std::mem::take(&mut f.settings.legacy_major_quality);
             if !quality.is_empty()
                 && quality != self.settings.major_quality
-                && !f.overrides.contains(crate::SettingKey::MajorQuality)
+                && !f.overrides.contains(fields::MajorQuality::KEY)
             {
                 f.overrides.set(crate::SettingValue::new::<
                     crate::settings::fields::MajorQuality,

@@ -89,8 +89,8 @@ withBrowser({
           callbacks.get(args.handler)({payload:++revision});
         };
       }
-      if (cmd === 'dispatch' && args.message.action.action?.planning?.['set-ignore-surface-conditions']) {
-        project.planning.ignore_surface_conditions = args.message.action.action.planning['set-ignore-surface-conditions'].ignore;
+      if (cmd === 'dispatch' && args.message.action.action?.['set-value']?.field === 'ignore_surface_conditions') {
+        project.planning.ignore_surface_conditions = args.message.action.action['set-value'].value;
         return committed();
       }
       if (cmd === 'dispatch' && args.message.action.action?.['set-budgets']) {

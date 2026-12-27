@@ -30,20 +30,20 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
       if (command === 'sync_document') return {
         ...await invoke(command, args), session: 'browser', revision, context_generations: [[1, generation], [10, generation]],
       };
-      const action = args.message?.action?.action;
+      const edit = args.message?.action?.action?.['set-value'];
       if (command === 'accessibility') return ['normal', 'rare', 'legendary'].map(Quality => ({Quality}));
-      if (command === 'dispatch' && action?.['set-major-quality']) {
+      if (command === 'dispatch' && edit?.field === 'major_quality') {
         window.__majorEdits.push(structuredClone(args));
         const settings = doc.projects.find(p => p.id === args.message.action.project).settings;
-        settings.major_quality = action['set-major-quality'].quality;
+        settings.major_quality = edit.value;
         if (settings.major_quality === 'legendary') settings.quality_limit = 'legendary';
         return {revision: ++revision, changed:true, created:{}, commands:[], history:{can_undo:true,can_redo:false}};
       }
-      if (command === 'dispatch' && action?.['set-quality-limit']) {
+      if (command === 'dispatch' && edit?.field === 'quality_limit') {
         window.__qualityEdits.push(structuredClone(args));
         const settings = doc.projects.find(p => p.id === args.message.action.project).settings;
         const previous = settings.quality_limit;
-        const requested = action['set-quality-limit'].quality;
+        const requested = edit.value;
         if (window.__holdQuality) {
           window.__holdQuality = false;
           await new Promise(resolve => window.__releaseQuality = resolve);
@@ -54,7 +54,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
         if (changed) revision++;
         return {revision, changed, created:{}, commands:[], history:{can_undo:true,can_redo:false}};
       }
-      if (command === 'dispatch' && (action?.['set-reactor-neighbours'] || action?.['set-orbital-transport-costs'])) {
+      if (command === 'dispatch' && (edit?.field === 'reactor_neighbours' || edit?.field === 'orbital_transport_costs')) {
         const guard = args.expected;
         if (guard && (guard.project !== args.message.action.project ||
           guard.revision !== revision || guard.context_generation !== generation)) throw '编辑已过期（测试）';
@@ -62,8 +62,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5221) }, async (browser, 
         if (window.__estimateFail) throw '保存失败（测试）';
         if (window.__estimateDelay) await new Promise(resolve => window.__estimateRelease = resolve);
         const project = doc.projects.find(p => p.id === args.message.action.project);
-        if (action['set-reactor-neighbours']) project.settings.reactor_neighbours = action['set-reactor-neighbours'].estimates;
-        else project.settings.orbital_transport_costs = action['set-orbital-transport-costs'].costs;
+        project.settings[edit.field] = edit.value;
         return { revision: ++revision, changed: true, created: {}, commands: [], history: { can_undo: true, can_redo: false } };
       }
       if (command === 'catalog_index') {

@@ -5,6 +5,7 @@ use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
     ModuleConfig, RecipeMechanic,
 };
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -185,7 +186,7 @@ fn trace() -> Value {
             },
         },
     );
-    let fields = || vec![SettingKey::AlternativeCount];
+    let fields = || vec![fields::AlternativeCount::KEY];
     step(
         "detach",
         settings(
@@ -329,7 +330,7 @@ fn run(rows: usize, edits: usize) -> Value {
             2 => settings(
                 target,
                 SettingAction::Localize {
-                    fields: vec![SettingKey::AlternativeCount],
+                    fields: vec![fields::AlternativeCount::KEY],
                 },
             ),
             3 => AppMessage::Project {
@@ -343,7 +344,7 @@ fn run(rows: usize, edits: usize) -> Value {
             _ => settings(
                 target,
                 SettingAction::Inherit {
-                    fields: vec![SettingKey::AlternativeCount],
+                    fields: vec![fields::AlternativeCount::KEY],
                 },
             ),
         })

@@ -806,7 +806,7 @@ async fn queued_guarded_close_cannot_save_intervening_edits_or_close_the_project
 
 #[tokio::test]
 async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo() {
-    use metatorio_runtime::{SettingAction, SettingKey, analysis::AnalysisScope};
+    use metatorio_runtime::{SettingAction, settings::{SettingField as _,fields},analysis::AnalysisScope};
 
     let (host, file, plain) = fixture();
     let v2 = file.dir.path().join("plain.metatorio");
@@ -843,7 +843,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
             project,
             target: AnalysisScope::Universe(universe),
             action: SettingAction::Inherit {
-                fields: vec![SettingKey::QualityLimit],
+                fields: vec![fields::QualityLimit::KEY],
             },
         })
         .unwrap();
@@ -863,7 +863,7 @@ async fn automatic_saves_use_the_bound_projects_own_settings_version_after_undo(
     let scoped = &restored.projects[0];
     assert_eq!(scoped.settings.quality_limit.as_deref(), Some("rare"));
     let layer = &scoped.universes[0].overrides;
-    assert!(layer.contains(SettingKey::QualityLimit));
+    assert!(layer.contains(fields::QualityLimit::KEY));
     assert_eq!(layer.resolve(scoped).settings.quality_limit, None);
     assert_eq!(on_disk(&v2).schema_version, 2);
 }

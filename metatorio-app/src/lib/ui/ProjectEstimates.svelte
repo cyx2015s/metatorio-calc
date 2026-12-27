@@ -1,10 +1,10 @@
 <script lang="ts">
   import { runtime, type EditGuard } from "$lib/runtime/store.svelte.ts";
-  import type { ProjectDocument, ProjectAction, OrbitalTransportCosts } from "$lib/runtime/types";
+  import type { ProjectDocument, OrbitalTransportCosts } from "$lib/runtime/types";
   import Selector from "./Selector.svelte";
   import RichText from "./RichText.svelte";
   import { diagnosticFrom } from "$lib/diagnostic";
-  import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
+  import { DEFAULT_ORBITAL_TRANSPORT_COSTS, type DirectSetting } from "$lib/runtime/project-settings";
   import { underflowed } from "./input";
   import { beginEdit, continueEdit, editGuard, sameEdit } from "./edit-guard";
 
@@ -20,12 +20,12 @@
     { key: "item_flow_penalty_per_sec", label: "单机物品流速惩罚", unit: "每 物品/秒（输入+输出之和）" },
   ];
 
-  async function save(action: ProjectAction, expected = runtime.captureEdit(project.id)) {
+  async function save(action: DirectSetting, expected = runtime.captureEdit(project.id)) {
     if (pending) return;
     pending = true;
     error = "";
     try {
-      return await runtime.setSetting(action, expected);
+      return await runtime.setValue(action, expected);
     } catch (cause) {
       error = diagnosticFrom(cause).message;
     } finally {
@@ -33,7 +33,7 @@
     }
   }
 
-  async function changeNumber(input: HTMLInputElement, read: () => number | null, action: (n: number) => ProjectAction) {
+  async function changeNumber(input: HTMLInputElement, read: () => number | null, action: (n: number) => DirectSetting) {
     if (!input.isConnected) return;
     const maximum = input.max ? Number(input.max) : Infinity;
     const value = input.valueAsNumber;
@@ -50,11 +50,11 @@
     input.value = String(read() ?? "");
   }
 
-  function neighbours(name: string, value: number | null): ProjectAction {
+  function neighbours(name: string, value: number | null): DirectSetting {
     const current = project.settings.reactor_neighbours;
     const estimates = value === null ? { ...current } : { ...current, [name]: value };
     if (value === null) delete estimates[name];
-    return { "set-reactor-neighbours": { estimates } };
+    return { field: "reactor_neighbours", value: estimates };
   }
 </script>
 
@@ -80,7 +80,7 @@
     <button class="btn block" disabled={!runtime.contexts.some(c => c.id === runtime.effectiveContextId)}
       onclick={() => (picking = runtime.captureEdit(project.id))}>添加反应堆估算…</button>
     {#if Object.keys(project.settings.reactor_neighbours ?? {}).length}
-      <button class="btn block" onclick={() => save({ "set-reactor-neighbours": { estimates: {} } })}>恢复全部默认邻接数量</button>
+      <button class="btn block" onclick={() => save({ field: "reactor_neighbours", value: {} })}>恢复全部默认邻接数量</button>
     {/if}
   </fieldset>
   <fieldset disabled={pending}>
@@ -92,7 +92,7 @@
         <input type="number" min="0" step="any" value={transportCosts[key]} aria-label={label}
           onfocus={event => beginEdit(event.currentTarget, project.id)}
           onchange={event => changeNumber(event.currentTarget, () => transportCosts[key],
-            next => ({ "set-orbital-transport-costs": { costs: { ...transportCosts, [key]: next } } }))} />
+            next => ({ field: "orbital_transport_costs", value: { ...transportCosts, [key]: next } }))} />
         <span class="muted">{unit}</span>
       </label>
     {/each}

@@ -4,7 +4,8 @@
   import { onMount, tick } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import type { ActiveClusterZone } from "$lib/cluster";
-  import { DEFAULT_ORBITAL_TRANSPORT_COSTS } from "$lib/runtime/project-settings";
+  import { commitToggle } from "$lib/ui/edit-guard";
+  import { DEFAULT_ORBITAL_TRANSPORT_COSTS, planningToggles, toggleSetting } from "$lib/runtime/project-settings";
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { suggest } from "$lib/runtime/client";
   import type {
@@ -1712,32 +1713,21 @@
                   >功能分区建议</button>
                 {/if}
                 {#if planning}
-                  <label
-                    class="menu-check"
-                    title={`${runtime.shortcutTarget("ignore_surface_conditions") ? "仅当前工厂" : "项目默认"}。忽略配方和机器的表面条件、地砖限制与种植地点限制。不会改变当地天然资源。`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={planning.ignore_surface_conditions ?? false}
-                      disabled={universeBusy || runtime.autoPlanning || !factory}
-                      onchange={(event) =>
-                        runtime.setIgnoreSurfaceConditions(event.currentTarget.checked).catch(() => {})}
-                    />
-                    忽略表面条件
-                  </label>
-                  <label
-                    class="menu-check"
-                    title={`${runtime.shortcutTarget("preserve_existing_mechanics") ? "仅当前工厂" : "项目默认"}。开启后，已有的已启用机制也参与优化并保留原列表，只追加新机制。`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={planning.preserve_existing_mechanics ?? false}
-                      disabled={universeBusy || runtime.autoPlanning || !factory}
-                      onchange={(event) =>
-                        runtime.setPreserveExistingMechanics(event.currentTarget.checked).catch(() => {})}
-                    />
-                    保留已有机制
-                  </label>
+                  {#each planningToggles as { field, label, toggle } (field)}
+                    <label
+                      class="menu-check"
+                      title={`${runtime.shortcutTarget(field) ? "仅当前工厂" : "项目默认"}。${toggle.help || toggle.title}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={planning[field] ?? false}
+                        disabled={universeBusy || runtime.autoPlanning || !factory}
+                        onchange={event => commitToggle(event.currentTarget, () => planning?.[field] ?? false,
+                          value => runtime.setShortcut(toggleSetting(field, value)))}
+                      />
+                      {label}
+                    </label>
+                  {/each}
                 {/if}
                 <button
                   disabled={!solved}

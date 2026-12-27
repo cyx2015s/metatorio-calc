@@ -4,7 +4,9 @@ use super::{ACCENT, Intent, Scope, View, WARN};
 use egui::{Align, Button, Color32, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
 use metatorio_runtime::{
     AppMessage, Diagnostic, EditGuard, LocalSettings, ProjectAction, ResolvedSettings, Runtime,
-    SettingAction, SettingKey as Key, analysis::AnalysisScope, settings::fields,
+    SettingAction, SettingKey as Key,
+    analysis::AnalysisScope,
+    settings::{SettingField as _, fields},
 };
 
 mod controls;
@@ -34,7 +36,7 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn open(state: &View, scope: Scope) -> Option<Self> {
-        Self::read(state, scope, false, Key::MajorQuality)
+        Self::read(state, scope, false, fields::MajorQuality::KEY)
     }
 
     fn read(state: &View, scope: Scope, defaults: bool, key: Key) -> Option<Self> {
@@ -372,24 +374,26 @@ impl Panel {
             ui.colored_label(WARN, "当前离线，无法从游戏数据中选择原型。");
         }
         if !self.defaults
-            && !self.detached.contains(&Key::QualityLimit)
+            && !self.detached.contains(&fields::QualityLimit::KEY)
             && matches!(
                 self.key,
-                Key::QualityLimit
-                    | Key::MajorQuality
-                    | Key::MachinePreferences
-                    | Key::EnumerateModules
+                fields::QualityLimit::KEY
+                    | fields::MajorQuality::KEY
+                    | fields::MachinePreferences::KEY
+                    | fields::EnumerateModules::KEY
             )
         {
             ui.weak("本厂跟随项目品质上限。使用更高品质可能提升共享上限，如需独立限制，请先复制品质上限。");
         }
         if let Some(action) = self.form.show(ui, self.key, &self.active, store) {
-            if let ProjectAction::SetQualityLimit { quality } = &action {
+            if let ProjectAction::SetValue(value) = &action
+                && let Some(quality) = value.get::<fields::QualityLimit>()
+            {
                 self.requested_limit = Some(quality.clone());
             }
             command = Some(self.edit(action));
         }
-        if self.key == Key::QualityLimit
+        if self.key == fields::QualityLimit::KEY
             && let Some(note) = &self.limit_note
         {
             ui.colored_label(
@@ -402,7 +406,7 @@ impl Panel {
         }
         if matches!(
             self.key,
-            Key::MajorQuality | Key::QualityLimit | Key::AllAccessible
+            fields::MajorQuality::KEY | fields::QualityLimit::KEY | fields::AllAccessible::KEY
         ) {
             self.related(ui);
         }
@@ -423,9 +427,9 @@ impl Panel {
             .inner_margin(12.)
             .show(ui, |ui| {
                 for (key, value) in [
-                    (Key::MajorQuality, settings.major_quality.clone()),
+                    (fields::MajorQuality::KEY, settings.major_quality.clone()),
                     (
-                        Key::QualityLimit,
+                        fields::QualityLimit::KEY,
                         if settings.all_accessible {
                             format!("{limit} · 当前不限制")
                         } else if let Some(note) = &self.limit_note {
@@ -435,7 +439,7 @@ impl Panel {
                         },
                     ),
                     (
-                        Key::AllAccessible,
+                        fields::AllAccessible::KEY,
                         if settings.all_accessible {
                             "已开启"
                         } else {
@@ -444,11 +448,11 @@ impl Panel {
                         .to_owned(),
                     ),
                     (
-                        Key::Milestones,
+                        fields::Milestones::KEY,
                         format!("{} 项 · {locked} 项锁定", settings.milestones.len()),
                     ),
                     (
-                        Key::MachinePreferences,
+                        fields::MachinePreferences::KEY,
                         format!(
                             "{} 项偏好 · 补至 {} 种机型",
                             planning.machine_preferences.len(),
@@ -456,7 +460,7 @@ impl Panel {
                         ),
                     ),
                     (
-                        Key::EnumerateModules,
+                        fields::EnumerateModules::KEY,
                         format!("{} 种插件", planning.enumerate_modules.len()),
                     ),
                 ] {

@@ -2,6 +2,7 @@
 //! an unrelated toggle happens to reconcile the same configuration.
 use metatorio_core::{Accessible, DualVar, IdWithQuality};
 use metatorio_data::store::PrototypeStore;
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_runtime::{analysis::AnalysisScope as Scope, *};
 use serde_json::json;
 
@@ -419,7 +420,7 @@ fn deleting_the_only_implicit_floor_invalidates_inheriting_peers_and_pending_pla
                 project: P,
                 target: Scope::Factory(DETACHED),
                 action: SettingAction::Inherit {
-                    fields: vec![SettingKey::QualityLimit],
+                    fields: vec![fields::QualityLimit::KEY],
                 },
             };
             assert_eq!(
@@ -507,7 +508,7 @@ fn offline_row_history_tracks_only_its_effective_quality_owner() {
                 project: P,
                 target: Scope::Factory(F),
                 action: SettingAction::Localize {
-                    fields: vec![SettingKey::QualityLimit],
+                    fields: vec![fields::QualityLimit::KEY],
                 },
             };
             assert_eq!(r.check_edit(&guard, &localize).is_ok(), local);

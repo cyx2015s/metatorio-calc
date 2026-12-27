@@ -19,7 +19,7 @@ use std::{
 
 pub mod fields;
 mod registry;
-mod wire;
+pub(crate) mod wire;
 pub use registry::{SettingRegistry, builtin_settings};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -33,7 +33,8 @@ pub struct ResolvedSettings {
 }
 
 /// Distinct markers are distinct columns, even for identical payload types.
-pub trait SettingField: Send + Sync + 'static {
+pub trait SettingField: Sized + Send + Sync + 'static {
+    const KEY: SettingKey = SettingKey::of::<Self>();
     type Value: Clone
         + fmt::Debug
         + PartialEq
@@ -259,8 +260,31 @@ impl SettingValue {
             .downcast_ref()
             .expect("the registered component owns its value")
     }
+    /// The registry opts fields in to whole-value replacement. A matching
+    /// name from a different provider must not grant access to a built-in slot.
+    pub(crate) fn direct(&self) -> Result<&'static fields::Direct, RuntimeError> {
+        let direct = fields::CATALOG
+            .iter()
+            .find(|e| e.field == self.key() && e.binding.0.marker() == self.field.0.marker())
+            .and_then(|e| e.direct.as_ref())
+            .ok_or_else(|| {
+                RuntimeError::InvalidValue(format!(
+                    "设置 {} 不支持整体赋值，请使用专用编辑操作",
+                    self.key().name()
+                ))
+            })?;
+        self.field.0.validate(self)?;
+        Ok(direct)
+    }
+
     pub(crate) fn apply(&self, to: &mut ResolvedSettings) {
         self.field.0.apply(self, to);
+    }
+}
+
+impl ProjectAction {
+    pub fn replace<F: SettingField>(value: F::Value) -> Self {
+        Self::SetValue(SettingValue::new::<F>(value))
     }
 }
 

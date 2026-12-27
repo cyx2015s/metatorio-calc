@@ -14,8 +14,8 @@ withBrowser({port:5223},async(browser,url)=>{
     window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
       if(command==='dispatch'){
         const action=args.message.action.action;
-        if(action['set-mining-productivity'])p.settings.mining_productivity=action['set-mining-productivity'].productivity;
-        if(action['set-time-scale'])p.settings.time_scale=action['set-time-scale'].time_scale;
+        const edit=action['set-value'];
+        if(edit)p.settings[edit.field]=edit.value;
         if(action['set-name'])p.name=action['set-name'].name;
         return {revision:++revision,changed:true,created:{},commands:[],history:{can_undo:true,can_redo:false}};
       }
@@ -37,7 +37,7 @@ withBrowser({port:5223},async(browser,url)=>{
           const start=performance.now();
           if(kind==='name')await runtime.setProjectName(`name${factory}-${i}`);
           if(kind==='time')await runtime.setTimeScale(i%2?'hours':'seconds');
-          if(kind==='numeric')await runtime.setMiningProductivity(i%2?0.5:0.25);
+          if(kind==='numeric')await runtime.setValue({field:'mining_productivity',value:i%2?0.5:0.25});
           await paint();
           samples.push({ms:performance.now()-start,retained:old===runtime.selectedFactory.mechanics,
             flows:window.__layoutCalls.slice(calls).filter(c=>c.command==='mechanic_flow').length});

@@ -1,6 +1,7 @@
 //! Dependent edits are part of the initiating transaction. A host must
 //! never repair a newer document by executing an older command receipt.
 use super::*;
+use crate::settings::{SettingField as _, fields};
 use crate::prototype::effective_module_slots;
 use metatorio_core::{DualVar, IdWithQuality};
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord};
@@ -272,12 +273,12 @@ impl ProjectDocument {
         };
         if shared > 0 {
             for f in &self.factories {
-                if !f.overrides.contains(crate::SettingKey::QualityLimit) {
+                if !f.overrides.contains(fields::QualityLimit::KEY) {
                     out.factories.insert(f.id, shared);
                 }
             }
             for u in &self.universes {
-                if !u.overrides.contains(crate::SettingKey::QualityLimit) {
+                if !u.overrides.contains(fields::QualityLimit::KEY) {
                     out.universes.insert(u.id, shared);
                 }
             }
@@ -313,7 +314,6 @@ impl ProjectDocument {
         factory: Option<&FactoryDocument>,
         universe: Option<&crate::UniverseDocument>,
     ) -> Increases {
-        use crate::SettingKey;
         let qualities = store.quality_order();
         let mut out = Increases::default();
         if qualities.len() < 2 {
@@ -335,7 +335,7 @@ impl ProjectDocument {
             out.shared = defaults;
         }
         let mut collect = |scope, local: &crate::LocalSettings, rows: &dyn Fn() -> usize| {
-            let own = local.contains(SettingKey::QualityLimit);
+            let own = local.contains(fields::QualityLimit::KEY);
             if !own && (shared == last || out.shared == last) {
                 return;
             }
@@ -495,7 +495,7 @@ impl ProjectDocument {
         required.apply(
             store,
             scope,
-            overrides.contains(crate::SettingKey::QualityLimit),
+            overrides.contains(fields::QualityLimit::KEY),
             overrides.resolve(self),
         )
     }
@@ -529,7 +529,7 @@ impl ProjectDocument {
     // Persist it in the same transaction as the edit that removed the last
     // high-quality row. Explicit changes of owner or limit take precedence.
     pub(super) fn reconcile_quality(&mut self, old: Option<&Self>, store: &PrototypeStore) -> bool {
-        use crate::{SettingKey, SettingValue};
+        use crate::SettingValue;
         let mut required = self.increases(store);
         if let Some(old) = old.filter(|p| p.context_id == self.context_id) {
             let prior = old.increases(store);
@@ -538,11 +538,11 @@ impl ProjectDocument {
             }
             for (scope, above) in prior.local {
                 if self.overrides(scope).is_ok_and(|o| {
-                    o.get(SettingKey::QualityLimit)
+                    o.get(fields::QualityLimit::KEY)
                         == old
                             .overrides(scope)
                             .ok()
-                            .and_then(|v| v.get(SettingKey::QualityLimit))
+                            .and_then(|v| v.get(fields::QualityLimit::KEY))
                 }) {
                     if let Some((_, target)) = required.local.iter_mut().find(|e| e.0 == scope) {
                         *target = (*target).max(above);

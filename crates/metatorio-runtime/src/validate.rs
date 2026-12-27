@@ -344,8 +344,10 @@ pub(crate) fn burner_choice(
 }
 
 fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<(), RuntimeError> {
-    match action {
-        ProjectAction::SetReactorNeighbours { estimates } => {
+    if let Some(value) = action.replacement() {
+        use crate::settings::fields;
+        value.direct()?;
+        if let Some(estimates) = value.get::<fields::ReactorNeighbours>() {
             for name in estimates.keys() {
                 require(store, PrototypeGroup::Entity, "反应堆", name)?;
                 let entity = store.entity(name).unwrap();
@@ -353,20 +355,17 @@ fn validate_project(store: &PrototypeStore, action: &ProjectAction) -> Result<()
                     return Err(RuntimeError::InvalidValue(format!("{name} 不是反应堆")));
                 }
             }
-            Ok(())
         }
-        ProjectAction::SetQualityLimit {
-            quality: Some(quality),
-        } => require_quality(store, quality),
-        ProjectAction::SetMajorQuality { quality } => require_quality(store, quality),
-        ProjectAction::SetSolver { solver } => {
-            if solver.is_available() {
-                Ok(())
-            } else {
-                Err(RuntimeError::InvalidValue(solver.unavailable_reason()))
-            }
+        if let Some(quality) = value.get::<fields::MajorQuality>()
+            .or_else(|| value.get::<fields::QualityLimit>()?.as_ref()) {
+            require_quality(store, quality)?;
         }
-
+        if let Some(solver) = value.get::<fields::Solver>() && !solver.is_available() {
+            return Err(RuntimeError::InvalidValue(solver.unavailable_reason()));
+        }
+        return Ok(());
+    }
+    match action {
         ProjectAction::AddMilestone { node, .. }
         | ProjectAction::SetMilestoneUnlocked { node, .. } => profile::check_milestone(store, node),
         ProjectAction::SetRecipeProductivity { productivity } => {

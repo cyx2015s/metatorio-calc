@@ -111,16 +111,7 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/runtime/bindings.ts")
     }
 
-    #[test]
-    #[ignore = "explicitly regenerate checked-in frontend bindings"]
-    fn export_frontend_bindings() {
-        super::builder()
-            .export(specta_typescript::Typescript::default(), bindings_path())
-            .expect("export IPC bindings");
-    }
-
-    #[test]
-    fn bindings_are_current() {
+    fn render_bindings() -> String {
         let path =
             std::env::temp_dir().join(format!("metatorio-bindings-{}.ts", std::process::id()));
         super::builder()
@@ -128,11 +119,29 @@ mod tests {
             .expect("render IPC bindings");
         let generated = std::fs::read_to_string(&path).expect("read generated bindings");
         std::fs::remove_file(path).expect("remove temporary bindings");
+        // Specta separates union variants with " | ", even when the
+        // next variant starts with a newline and documentation.
+        let mut output = String::with_capacity(generated.len());
+        for line in generated.lines() {
+            output.push_str(line.trim_end());
+            output.push('\n');
+        }
+        output
+    }
+
+    #[test]
+    #[ignore = "explicitly regenerate checked-in frontend bindings"]
+    fn export_frontend_bindings() {
+        std::fs::write(bindings_path(), render_bindings()).expect("export IPC bindings");
+    }
+
+    #[test]
+    fn bindings_are_current() {
         let checked_in =
             std::fs::read_to_string(bindings_path()).expect("read checked-in bindings");
         assert_eq!(
             checked_in.replace("\r\n", "\n"),
-            generated.replace("\r\n", "\n"),
+            render_bindings(),
             "IPC bindings changed; run pnpm bindings in metatorio-app and commit the result"
         );
     }

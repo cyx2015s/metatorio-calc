@@ -10,6 +10,7 @@ use metatorio_data::{
     store::{PrototypeGroup as Group, PrototypeId, PrototypeRecord, PrototypeStore},
 };
 use metatorio_runtime::PlanningAction as Plan;
+use metatorio_runtime::settings::{SettingField as _, fields};
 use metatorio_shell::app::{technology_base_level, technology_max_level_value};
 
 pub(super) struct Picker {
@@ -24,10 +25,10 @@ pub(super) struct Picker {
 impl Picker {
     pub(super) fn new(key: Key) -> Self {
         let group = match key {
-            Key::InfiniteLevels => Group::Technology,
-            Key::MachinePreferences | Key::ReactorNeighbours => Group::Entity,
-            Key::RecipeProductivity => Group::Recipe,
-            Key::EnumerateModules | Key::Milestones => Group::Item,
+            fields::InfiniteLevels::KEY => Group::Technology,
+            fields::MachinePreferences::KEY | fields::ReactorNeighbours::KEY => Group::Entity,
+            fields::RecipeProductivity::KEY => Group::Recipe,
+            fields::EnumerateModules::KEY | fields::Milestones::KEY => Group::Item,
             _ => unreachable!(),
         };
         Self {
@@ -42,19 +43,21 @@ impl Picker {
 
     fn include(&self, record: PrototypeRecord<'_>) -> bool {
         match self.key {
-            Key::InfiniteLevels => record
-                .component::<TechnologyComponent>()
-                .is_some_and(|tech| {
-                    technology_max_level_value(tech, &record.name)
-                        .is_none_or(|max| max > technology_base_level(&record.name))
-                }),
-            Key::MachinePreferences => {
+            fields::InfiniteLevels::KEY => {
+                record
+                    .component::<TechnologyComponent>()
+                    .is_some_and(|tech| {
+                        technology_max_level_value(tech, &record.name)
+                            .is_none_or(|max| max > technology_base_level(&record.name))
+                    })
+            }
+            fields::MachinePreferences::KEY => {
                 record.has("CraftingMachineComponent")
                     || record.has("MiningDrillComponent")
                     || record.has("OffshorePumpComponent")
             }
-            Key::EnumerateModules => record.has("ModuleComponent"),
-            Key::ReactorNeighbours => {
+            fields::EnumerateModules::KEY => record.has("ModuleComponent"),
+            fields::ReactorNeighbours::KEY => {
                 record.has("ReactorComponent") || record.has("FusionReactorComponent")
             }
             _ => true,
@@ -102,7 +105,7 @@ impl Picker {
         };
         let s = &active.settings;
         let p = &active.planning;
-        if self.key == Key::Milestones {
+        if self.key == fields::Milestones::KEY {
             ui.horizontal(|ui| {
                 for (group, label) in [
                     (Group::Item, "物品"),
@@ -117,7 +120,10 @@ impl Picker {
             ui.weak("新里程碑默认解锁，添加后可以切换。");
         }
         self.bind(store);
-        if matches!(self.key, Key::MachinePreferences | Key::EnumerateModules) {
+        if matches!(
+            self.key,
+            fields::MachinePreferences::KEY | fields::EnumerateModules::KEY
+        ) {
             let q = self.quality.get_or_insert_with(|| s.major_quality.clone());
             ui.horizontal_wrapped(|ui| {
                 ui.label("品质");
@@ -174,7 +180,7 @@ impl Picker {
                 ui.horizontal(|ui| {
                     title(ui, name.clone(), 82.);
                     match self.key {
-                        Key::Milestones => {
+                        fields::Milestones::KEY => {
                             let node = match self.group {
                                 Group::Item => Accessible::Item(name.clone()),
                                 Group::Technology => Accessible::Tech(name.clone()),
@@ -188,9 +194,9 @@ impl Picker {
                                 });
                             }
                         }
-                        Key::MachinePreferences | Key::EnumerateModules => {
+                        fields::MachinePreferences::KEY | fields::EnumerateModules::KEY => {
                             let id = IdWithQuality::new(name, self.quality.as_ref().unwrap());
-                            if self.key == Key::MachinePreferences {
+                            if self.key == fields::MachinePreferences::KEY {
                                 if pick(ui, p.machine_preferences.contains(&id)) {
                                     action = Some(Edit::Planning(Plan::AddMachinePreference {
                                         machine: id,
@@ -201,17 +207,17 @@ impl Picker {
                                     Some(Edit::Planning(Plan::AddEnumeratedModule { module: id }));
                             }
                         }
-                        Key::InfiniteLevels => {
+                        fields::InfiniteLevels::KEY => {
                             if pick(ui, s.infinite_levels.iter().any(|t| t.tech == *name)) {
                                 *number = Some(Number::new(Amount::Research(name.clone()), 1));
                             }
                         }
-                        Key::RecipeProductivity => {
+                        fields::RecipeProductivity::KEY => {
                             if pick(ui, s.recipe_productivity.iter().any(|r| r.recipe == *name)) {
                                 *number = Some(Number::new(Amount::Recipe(name.clone()), 0));
                             }
                         }
-                        Key::ReactorNeighbours => {
+                        fields::ReactorNeighbours::KEY => {
                             if pick(ui, s.reactor_neighbours.contains_key(name)) {
                                 *number = Some(Number::new(Amount::Neighbours(name.clone()), 3));
                             }
@@ -234,7 +240,7 @@ mod tests {
     fn switching_data_invalidates_even_an_empty_search_and_identical_names() {
         let first = PrototypeStore::load(&json!({"recipe":{"same":{}}})).unwrap();
         let second = PrototypeStore::load(&json!({"recipe":{"same":{},"added":{}}})).unwrap();
-        let mut picker = Picker::new(Key::RecipeProductivity);
+        let mut picker = Picker::new(fields::RecipeProductivity::KEY);
         picker.search = "added".into();
         picker.bind(&first);
         assert!(picker.refresh(&first));

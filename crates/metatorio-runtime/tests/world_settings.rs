@@ -54,6 +54,10 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
             continue;
         };
         let wire = json!(field);
+        assert_eq!(
+            wire["toggle"],
+            json!({"title": toggle.title,"help": toggle.help})
+        );
         let mut r = Runtime::from_document(
             serde_json::from_value(json!({
                 "projects":[{"id":1,"factories":[{"id":2}]}]
@@ -61,11 +65,11 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
             .unwrap(),
         );
         for on in [true, false] {
-            let action: ProjectAction =
-                serde_json::from_value(wire["toggle"][if on { "on" } else { "off" }].clone())
-                    .unwrap();
+            let action: ProjectAction = serde_json::from_value(json!({
+                "set-value":{"field":name,"value":on}
+            }))
+            .unwrap();
             assert_eq!(action, (toggle.edit)(on));
-            assert_eq!(field.planning, matches!(action, ProjectAction::Planning(_)));
             r.dispatch(AppMessage::Settings {
                 project: p,
                 target,
@@ -80,6 +84,55 @@ fn native_and_generated_controls_use_the_same_actions_and_backend_fields() {
             );
             assert_eq!((toggle.read)(&layer.resolve(project)), on);
         }
+    }
+}
+
+#[test]
+fn direct_edit_schema_and_decoder_accept_the_same_fields_and_demand_named_values() {
+    use metatorio_runtime::ProjectAction;
+    let schema = json!(schemars::schema_for!(ProjectAction));
+    let alternatives = schema["oneOf"].as_array().unwrap();
+    let offered = alternatives
+        .iter()
+        .find_map(|a| a["properties"]["set-value"]["oneOf"].as_array())
+        .unwrap();
+    let names: BTreeSet<_> = offered
+        .iter()
+        .map(|v| v["properties"]["field"]["const"].as_str().unwrap())
+        .collect();
+    let doc = project();
+    let settings = json!(doc.settings);
+    let planning = json!(doc.planning);
+    for entry in fields::CATALOG {
+        let field = entry.field.name();
+        let value = planning.get(field).or_else(|| settings.get(field)).unwrap();
+        let wire = json!({"set-value":{"field":field,"value":value}});
+        let action = serde_json::from_value::<ProjectAction>(wire.clone());
+        assert_eq!(action.is_ok(), names.contains(field), "{field}");
+        if let Ok(action) = action {
+            assert!(
+                !value.is_array(),
+                "a list would bypass item checks: {field}"
+            );
+            assert_eq!(json!(action), wire);
+        }
+    }
+    for payload in [
+        json!(["all_accessible", true]),
+        json!({"field":"quality_limit"}),
+        json!({"field":"quality_limit","value":null,"typo":1}),
+        json!({"field":"alternative_count","value":0}),
+        json!({"field":"mining_productivity","value":-0.5}),
+        json!({"field":"all_accessible","value":1}),
+        json!({"field":"orbital_transport_costs","value":[]}),
+        json!({"field":"orbital_transport_costs","value":{"rocket_expor_per_kg":2}}),
+        json!({"field":"machine_preferences","value":[]}),
+        json!({"field":"unsupported","value":1}),
+    ] {
+        assert!(
+            serde_json::from_value::<ProjectAction>(json!({"set-value":payload})).is_err(),
+            "{payload}"
+        );
     }
 }
 
@@ -181,9 +234,9 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
             .unwrap()
             .is_empty()
     );
-    assert!(!next.contains(SettingKey::EnumerateModules));
+    assert!(!next.contains(fields::EnumerateModules::KEY));
     assert_eq!(
-        next.get(SettingKey::AllAccessible)
+        next.get(fields::AllAccessible::KEY)
             .unwrap()
             .get::<fields::IgnoreProductivity>(),
         None
@@ -225,12 +278,12 @@ fn compare_the_effective_fields_separately_from_ownership() {
     assert!(diffs.iter().all(|c| c.ownership_changed));
     let major = diffs
         .iter()
-        .find(|c| c.key == SettingKey::MajorQuality)
+        .find(|c| c.key == fields::MajorQuality::KEY)
         .unwrap();
     assert!(!major.value_changed);
     let time = diffs
         .iter()
-        .find(|c| c.key == SettingKey::TimeScale)
+        .find(|c| c.key == fields::TimeScale::KEY)
         .unwrap();
     assert!(time.value_changed && !time.impact.planning() && !time.impact.solve());
     let mut changed = doc.clone();
@@ -238,7 +291,7 @@ fn compare_the_effective_fields_separately_from_ownership() {
     changed.planning.alternative_count += 1;
     let diffs = r.changes(&doc, Some(&local), &changed, Some(&local));
     assert_eq!(diffs.len(), 1);
-    assert!(matches!(diffs[0].key, SettingKey::AlternativeCount));
+    assert!(matches!(diffs[0].key, fields::AlternativeCount::KEY));
     assert!(diffs[0].impact.planning() && !diffs[0].impact.solve());
     let mut access = changed.clone();
     access.planning.ignore_surface_conditions = false;
@@ -431,6 +484,6 @@ fn a_wider_registry_cannot_mask_tracked_settings() {
     let doc = project();
     let changes = builtin_settings().changes(&doc, None, &doc, Some(&layer));
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].key, SettingKey::MajorQuality);
+    assert_eq!(changes[0].key, fields::MajorQuality::KEY);
     assert!(changes[0].value_changed);
 }
