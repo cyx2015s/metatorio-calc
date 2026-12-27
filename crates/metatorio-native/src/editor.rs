@@ -450,7 +450,11 @@ impl Editor {
         }
         let selected = self.selection.as_mut().and_then(|s| s.locate(rows));
         if !blocked {
-            if let Some(index) = selected {
+            // Public edits use the first occurrence of a stable ID. A host
+            // can mount a legacy document directly, bypassing file rekeying.
+            if let Some(index) =
+                selected.filter(|&i| rows.index(rows.row_id(i).unwrap()) == Some(i))
+            {
                 if self.draft.as_ref().is_none_or(|d| !d.current(state, index)) {
                     self.draft = Some(Draft::read(
                         scope,
@@ -511,7 +515,11 @@ impl Editor {
                 }
                 let Some(draft) = &mut self.draft else {
                     if let Some(s) = self.selection {
-                        ui.weak(format!("机制 #{} 已移除，请重新选择。", s.id.0));
+                        if s.index.is_some() {
+                            ui.colored_label(WARN, "机制编号重复，此行只读。");
+                        } else {
+                            ui.weak(format!("机制 #{} 已移除，请重新选择。", s.id.0));
+                        }
                     } else {
                         ui.weak("此工厂还没有机制。");
                     }
@@ -637,7 +645,8 @@ impl Editor {
                 for n in range {
                     let index = if filtered { self.matches[n] } else { n };
                     let row = rows.row(index);
-                    ui.push_id(row.id.0, |ui| {
+                    let duplicate = rows.index(row.id) != Some(index);
+                    ui.push_id((row.id.0, duplicate.then_some(index)), |ui| {
                         let selected = selected == Some(index);
                         let width = ui.available_width();
                         ui.allocate_ui_with_layout(
@@ -647,7 +656,7 @@ impl Editor {
                                 let mut enabled = row.enabled;
                                 if ui
                                     .add_enabled(
-                                        editable,
+                                        editable && !duplicate,
                                         egui::Checkbox::without_text(&mut enabled),
                                     )
                                     .on_hover_text("按当前配置启用或停用")
@@ -663,16 +672,16 @@ impl Editor {
                                 );
                                 if response.clicked() && editable {
                                     self.selection = Some(Selection::at(rows, index));
-                                    self.draft = Some(Draft::read(
-                                        scope,
-                                        row,
-                                        state.guard(scope.project).unwrap().clone(),
-                                        state.context_store(scope.project),
-                                    ));
+                                    // Build the draft at the start of the next
+                                    // frame using the same address check as refresh.
+                                    self.draft = None;
+                                    ui.ctx().request_repaint();
                                     self.show_flows = false;
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if !row.enabled {
+                                    if duplicate {
+                                        ui.colored_label(WARN, "编号重复");
+                                    } else if !row.enabled {
                                         ui.weak("已停用");
                                     } else if let Some(loads) = loads {
                                         let amount =

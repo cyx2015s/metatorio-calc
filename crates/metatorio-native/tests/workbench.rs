@@ -369,6 +369,30 @@ fn loaded() -> Runtime {
 }
 
 #[test]
+fn a_repeated_row_in_a_directly_mounted_world_cannot_edit_the_first_row_by_id() {
+    // Ordinary file import already rekeys duplicates. A host may also
+    // construct a Runtime directly, preserving the damaged document.
+    let mut document = scenario::demo();
+    let rows = &mut document.projects[0].factories[0].mechanics;
+    rows[2].id = rows[1].id;
+    rows[2].enabled = false;
+    let mut runtime = Runtime::from_document(document).unwrap();
+    let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data-raw-dump.json");
+    runtime.install_context("game".into(), app::load_store_from_dump(&asset).unwrap());
+    runtime.set_active_context(Some("game".into()));
+    let mut frame = Frame::new(&runtime);
+    frame.click("copper-plate");
+    let shown = frame.events(Vec::new());
+    assert!(text(&shown, "机制编号重复，此行只读。").is_some());
+    assert!(text(&shown, "应用插件").is_none());
+    assert!(frame.action.is_none());
+    frame.click("iron-plate");
+    let first = frame.events(Vec::new());
+    assert!(text(&first, "机制编号重复，此行只读。").is_none());
+    assert!(text(&first, "应用插件").is_some());
+}
+
+#[test]
 fn changing_a_slot_requires_applying_or_discarding_the_first_slot() {
     let mut runtime = loaded();
     let install = scenario::cycle(7, 0)[2].1.clone();
