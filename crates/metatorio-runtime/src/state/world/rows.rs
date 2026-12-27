@@ -170,7 +170,8 @@ impl<
             targets: &[],
             target_expressions: &[],
         });
-        let rows_changed = reconcile(w, id, old.mechanics, self.mechanics, rev);
+        let rows_changed = !std::ptr::eq(old.mechanics, self.mechanics)
+            && reconcile(w, id, old.mechanics, self.mechanics, rev);
         let prices_changed = reconcile(w, id, old.external_inputs, self.external_inputs, rev);
         reconcile(w, id, old.targets, self.targets, rev);
         reconcile(w, id, old.target_expressions, self.target_expressions, rev);
@@ -261,7 +262,7 @@ impl Node for FactoryDocument {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
             settings: part::<crate::document::FactorySettings>(w, id).clone(),
-            mechanics: materialize(w, id),
+            mechanics: materialize::<MechanicEntry>(w, id).into(),
             external_inputs: materialize(w, id),
             targets: materialize(w, id),
             target_expressions: materialize(w, id),
@@ -301,7 +302,7 @@ impl Node for UniverseDocument {
         Self {
             id: *part(w, id),
             name: part::<Title>(w, id).0.clone(),
-            mechanics: materialize(w, id),
+            mechanics: materialize::<UniverseMechanicEntry>(w, id).into(),
             external_inputs: materialize(w, id),
             targets: materialize(w, id),
             target_expressions: materialize(w, id),

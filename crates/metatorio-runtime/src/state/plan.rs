@@ -106,18 +106,20 @@ impl Edit<'_> {
     }
 }
 
-fn merge_plan<T: Configuration + Clone, E>(
-    original: Vec<E>,
+fn merge_plan<T: Configuration + Clone, E: Clone>(
+    original: crate::MechanicRows<E>,
     plan: Vec<T>,
     preserve: bool,
     enabled: impl Fn(&E) -> Option<&T>,
     mut create: impl FnMut(T) -> E,
-) -> (Vec<E>, bool) {
+) -> (crate::MechanicRows<E>, bool) {
     if preserve {
         let extra = additions(&plan, original.iter().filter_map(enabled));
         let changed = !extra.is_empty();
         let mut rows = original;
-        rows.extend(extra.into_iter().cloned().map(create));
+        if changed {
+            rows.extend(extra.into_iter().cloned().map(create));
+        }
         return (rows, changed);
     }
     let assigned = assignments(original.iter().map(enabled), &plan);

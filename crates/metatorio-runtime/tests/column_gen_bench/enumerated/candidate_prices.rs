@@ -76,7 +76,8 @@ fn a_tight_budget_prices_all_aliases_but_never_duplicates_the_primal() {
         // has no activity and therefore no row in the eager price report.
         saved(75, true, "", 0),
         reversed,
-    ];
+    ]
+    .into();
     f.budgets = vec![Budget {
         metric: Indicator::Machines,
         min: None,
@@ -197,7 +198,8 @@ fn deep_mining_and_orbital_gaps_do_not_renumber_manual_recipes() {
         mine(23, false, 2),
         mine(24, false, 3),
         manual,
-    ];
+    ]
+    .into();
     with_cap_and_universe(&mut d, 10.);
     let p = &mut d.projects[0];
     p.universes[0].mechanics = p.factories[0]

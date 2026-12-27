@@ -34,9 +34,9 @@ pub use diagnostic::Diagnostic;
 pub use document::{
     AppDocument, AutoBeaconPlan, BeaconLayoutStrategy, DOCUMENT_SCHEMA_VERSION, ExternalInput,
     FactoryDocument, FactorySettings, FlowTarget, InfiniteTechLevel, LocatedExternalInput,
-    LocatedTarget, MechanicEntry, MechanicKind, Milestone, PlanningPreferences, ProjectDocument,
-    ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale, UniverseDocument,
-    UniverseMechanicEntry,
+    LocatedTarget, MechanicEntry, MechanicKind, MechanicRows, Milestone, PlanningPreferences,
+    ProjectDocument, ProjectSettings, RecipeProductivity, TargetExpression, TargetTerm, TimeScale,
+    UniverseDocument, UniverseMechanicEntry,
 };
 pub use id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,

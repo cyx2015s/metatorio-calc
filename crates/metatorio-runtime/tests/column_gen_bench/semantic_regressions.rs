@@ -746,7 +746,8 @@ fn preserving_disabled_mechanic_excludes_it_from_pricing() {
             module_config: config,
             fuel: None,
         }),
-    }];
+    }]
+    .into();
     for expected in [1., 0.5] {
         let run = || {
             let mut rt = Runtime::from_document(doc.clone()).unwrap();

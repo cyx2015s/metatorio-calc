@@ -1,6 +1,7 @@
 //! Compare public document edits offline or with a multi-quality dump.
 //! cargo run --release -p metatorio-runtime --example document_bench -- 10000 64
 //! Add an optional third argument (e.g. assets/data-raw-dump.json) for online dispatch.
+//! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
 use metatorio_core::{
     GeneratorMechanic, IdWithQuality, LocalLocatedMechanic, LocatedMechanic, Location, Mechanic,
@@ -426,6 +427,44 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
+// Exercise structural snapshots that don't touch a single production row.
+// Include both scope kinds and keep an older view pinned until the end.
+fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
+    let mut state = RuntimeState::new(fixture(rows))?;
+    let original = state.document_snapshot();
+    let row = MechanicId(99 + rows as u64);
+    let mut sig = json!({"rows":rows,"edits":edits,"initial":checksum(&*original)});
+    let mut ns = json!({});
+    let mut measure = |name: &str, n: usize, message: &dyn Fn(usize) -> AppMessage| {
+        let mut log = Vec::with_capacity(n);
+        let start = Instant::now();
+        for i in 0..n {
+            log.push(state.dispatch(message(i)).unwrap());
+        }
+        ns[name] = json!(start.elapsed().as_nanos() / n as u128);
+        assert!(log.iter().all(|r| r.changed), "{name}");
+        sig[name] = json!({
+            "receipts":checksum(&log), "view":checksum(state.document()),
+            "stamps":stamps(&state,row), "history":state.history_status()
+        });
+    };
+    measure("set", edits, &|i| {
+        let action = planning(5 + i);
+        match i % 3 {
+            0 => AppMessage::Project { project: P, action },
+            1 => settings(Scope::Factory(F), SettingAction::Set(Box::new(action))),
+            _ => settings(Scope::Universe(U), SettingAction::Set(Box::new(action))),
+        }
+    });
+    // The log includes the current document in its 128 slots.
+    let steps = edits.min(127);
+    measure("undo", steps, &|_| AppMessage::History(HistoryAction::Undo));
+    measure("redo", steps, &|_| AppMessage::History(HistoryAction::Redo));
+    assert_eq!(sig["initial"], checksum(&*original));
+    assert_eq!(sig["set"]["view"], sig["redo"]["view"]);
+    Ok(json!({"signature":sig, "ns":ns}))
+}
+
 fn main() -> Result<(), RuntimeError> {
     let mut args = std::env::args().skip(1);
     let rows = args
@@ -436,6 +475,7 @@ fn main() -> Result<(), RuntimeError> {
     let dump = args.next();
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
     let result = match dump {
+        Some(mode) if mode == "--settings" => settings_history(rows, edits)?,
         Some(path) => online(rows, edits, path)?,
         None => run(rows, edits)?,
     };

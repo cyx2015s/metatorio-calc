@@ -22,7 +22,7 @@ specta = { workspace = true, optional = true }
 metatorio-data = { path = "../metatorio-data" }
 metatorio-core = { path = "../metatorio-core" }
 metatorio-solver = { path = "../metatorio-solver", default-features = false }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 # 为 AppMessage 派生 JsonSchema（供 MCP dispatch 工具生成 inputSchema）。
 schemars = { version = "1", features = ["chrono04"] }

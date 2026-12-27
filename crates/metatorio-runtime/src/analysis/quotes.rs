@@ -209,7 +209,7 @@ impl RecipeQuotes {
                         enabled: true,
                     },
                     |rows| {
-                        doc.mechanics = rows;
+                        doc.mechanics = rows.into();
                         let targets = solve::inputs::targets(&doc.targets);
                         let (problem, _) = solve::build_factory_problem(
                             &s.store,
@@ -246,7 +246,7 @@ impl RecipeQuotes {
                         }),
                     },
                     |rows| {
-                        doc.mechanics = rows;
+                        doc.mechanics = rows.into();
                         let (problem, ids, _) = crate::universe::build_universe_problem(
                             &s.store,
                             &s.project_doc,

@@ -1215,17 +1215,9 @@ pub fn solve_universe_autoplan_column_gen(
     let enumerate_ms = t_enum.elapsed().as_secs_f64() * 1000.0;
 
     let temp = UniverseDocument {
-        id: universe_doc.id,
-        name: universe_doc.name.clone(),
-        overrides: universe_doc.overrides.clone(),
-        inspection_settings: universe_doc.inspection_settings.clone(),
-        external_inputs: universe_doc.external_inputs.clone(),
-        mechanics: entries,
-        targets: universe_doc.targets.clone(),
-        target_expressions: universe_doc.target_expressions.clone(),
+        mechanics: entries.into(),
         strict_source: true,
-        strict_sink: universe_doc.strict_sink,
-        budgets: universe_doc.budgets.clone(),
+        ..universe_doc.clone()
     };
 
     let (mut seed_problem, mut var_to_mechanic, mut next_var_id) =

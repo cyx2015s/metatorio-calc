@@ -81,7 +81,10 @@ fn universe_external_inputs_override_only_the_same_location_and_survive_history_
     let cloned = &runtime.state.document().projects[0].universes[1];
     assert_ne!(cloned.external_inputs[0].id, id);
     let mut imported = Runtime::new();
-    imported.state.import_projects(runtime.state.document()).unwrap();
+    imported
+        .state
+        .import_projects(runtime.state.document())
+        .unwrap();
     let imported_id = imported.state.document().projects[0].universes[0].external_inputs[0].id;
     let wire = serde_json::to_value(imported.state.document()).unwrap();
     assert!(wire["projects"][0]["universes"][0]["external_inputs"].is_array());
@@ -273,7 +276,8 @@ fn universe_preview_preserves_locations_disabled_entries_and_individual_errors()
                     item: IdWithQuality::new("coal", "normal"),
                 }),
             },
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let preview = metatorio_runtime::universe::preview_universe(

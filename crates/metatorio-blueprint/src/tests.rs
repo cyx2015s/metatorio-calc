@@ -426,7 +426,7 @@ fn stress_matrix_belts_stacks_and_sandbox_io() {
             .collect(),
     };
     let blue_doc = FactoryDocument {
-        mechanics: entries,
+        mechanics: entries.into(),
         ..Default::default()
     };
 
@@ -600,7 +600,7 @@ fn minimal_single_mechanic_suite() {
             }],
         };
         let doc = FactoryDocument {
-            mechanics: vec![entry],
+            mechanics: vec![entry].into(),
             ..Default::default()
         };
         let (mut opts, _) = LayoutOptions::from_catalog(&catalog, Some(c.belt), c.stack, None);

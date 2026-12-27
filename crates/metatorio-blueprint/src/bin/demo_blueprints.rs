@@ -143,7 +143,7 @@ fn build_doc(cfg: &StageConfig) -> AppDocument {
         targets,
         target_expressions: Vec::new(),
         external_inputs,
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
     };
 
     AppDocument {

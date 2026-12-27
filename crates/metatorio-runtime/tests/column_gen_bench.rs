@@ -150,7 +150,7 @@ fn make_nauvis_project(
                 penalty: 1e-6,
             },
         ],
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
     };
 
     AppDocument {
@@ -366,7 +366,7 @@ fn make_universe_project(
         inspection_settings: Default::default(),
         name: format!("universe-{item_id}-{target_quality}"),
         external_inputs,
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
         targets: vec![LocatedTarget {
             id: TargetId(1),
             flow: LocatedDualVar::new(

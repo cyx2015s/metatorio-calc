@@ -839,7 +839,8 @@ mod tests {
                         item: item("iron-ore"),
                     }),
                 },
-            ],
+            ]
+            .into(),
             targets: vec![LocatedTarget {
                 id: crate::id::TargetId(4),
                 flow: LocatedDualVar::new(
@@ -976,7 +977,8 @@ mod tests {
                         item: item("iron-ore"),
                     }),
                 },
-            ],
+            ]
+            .into(),
             targets: vec![LocatedTarget {
                 id: crate::id::TargetId(5),
                 flow: LocatedDualVar::new(Location::Space, DualVar::Item(item("iron-ore"))),
@@ -1042,7 +1044,7 @@ mod tests {
             inspection_settings: Default::default(),
             id: UniverseId(3),
             name: "source".into(),
-            mechanics: Vec::new(),
+            mechanics: Default::default(),
             targets: vec![LocatedTarget {
                 id: crate::id::TargetId(5),
                 flow: LocatedDualVar::new(

@@ -160,7 +160,7 @@ fn build_nauvis_doc(name: &str, targets: Vec<(DualVar, f64)>) -> AppDocument {
         targets: flow_targets,
         target_expressions: Vec::new(),
         external_inputs,
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
     };
 
     AppDocument {

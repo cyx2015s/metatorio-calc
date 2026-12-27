@@ -51,6 +51,60 @@ fn local(action: SettingAction) -> AppMessage {
 }
 
 #[test]
+fn setting_checkpoints_share_tables_but_a_real_edit_detaches_only_the_changed_scope() {
+    let mut s = session();
+    let pinned = s.document_snapshot();
+    let tables = |d: &AppDocument| {
+        (
+            d.projects[0].factories[0].mechanics.as_ptr(),
+            d.projects[0].universes[0].mechanics.as_ptr(),
+        )
+    };
+    let original = tables(&pinned);
+    let action = |n| ProjectAction::Planning(PlanningAction::SetAlternativeCount { count: n });
+    for i in 0..128 {
+        let n = i + 5;
+        let change = match i % 3 {
+            0 => AppMessage::Project {
+                project: P,
+                action: action(n),
+            },
+            1 => local(SettingAction::Set(Box::new(action(n)))),
+            _ => AppMessage::Settings {
+                project: P,
+                target: THERE,
+                action: SettingAction::Set(Box::new(action(n))),
+            },
+        };
+        assert!(s.dispatch(change).unwrap().changed);
+        assert_eq!(tables(s.document()), original);
+    }
+    let settings = s.document_snapshot();
+    assert!(s.dispatch(toggle(false)).unwrap().changed);
+    let edited = s.document_snapshot();
+    assert_ne!(tables(&edited).0, original.0);
+    assert_eq!(tables(&edited).1, original.1);
+    assert!(settings.projects[0].factories[0].mechanics[0].enabled);
+    assert!(!edited.projects[0].factories[0].mechanics[0].enabled);
+    s.undo().unwrap();
+    assert_eq!(s.document(), settings.as_ref());
+    for _ in 0..126 {
+        assert!(s.undo().unwrap().changed);
+        assert_eq!(tables(s.document()), original);
+    }
+    assert!(!s.history_status().can_undo);
+    for _ in 0..127 {
+        assert!(s.redo().unwrap().changed);
+    }
+    assert_eq!(s.document(), edited.as_ref());
+    assert_eq!(
+        serde_json::from_str::<AppDocument>(&serde_json::to_string(s.document()).unwrap()).unwrap(),
+        *edited
+    );
+    assert_eq!(session().document(), pinned.as_ref());
+}
+
+#[test]
 fn handles_follow_stable_keys_but_do_not_resurrect() {
     let mut state = session();
     let scope = state.scope_entity(P, HERE).unwrap();

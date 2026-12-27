@@ -126,7 +126,7 @@ fn exact_aliases_survive_disabled_rows_budgets_and_frontier_witnesses() {
     p.planning.enumerate_modules = vec!["a".into(), "b".into()];
     p.planning.preserve_existing_mechanics = true;
     p.factories[0].external_inputs.clear();
-    p.factories[0].mechanics = vec![saved(79, false, "stamp", S)];
+    p.factories[0].mechanics = vec![saved(79, false, "stamp", S)].into();
     with_cap_and_universe(&mut d, 1.01);
     let factory = || {
         let mut rt = Runtime::from_document(d.clone()).unwrap();
@@ -197,7 +197,8 @@ fn lazy_ranges_keep_the_interior_optimum_and_manual_ids() {
         saved(62, true, "stamp", 100),
         saved(63, false, "stamp", 511),
         saved(64, false, "stamp", 513),
-    ];
+    ]
+    .into();
     with_cap_and_universe(&mut d, 1.01);
     let mut rt = Runtime::from_document(d).unwrap();
     rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
@@ -263,7 +264,8 @@ fn zero_load_temperature_witness_has_the_actual_modules_after_apply() {
                 temperature: Some(165),
             }),
         },
-    ];
+    ]
+    .into();
     with_cap_and_universe(&mut d, 1.01);
     let store = PrototypeStore::load(&data).unwrap();
     for apply in [false, true] {
@@ -348,7 +350,7 @@ fn more_than_usize_loads_can_still_have_a_small_exact_solution() {
     p.factories[0].external_inputs.clear();
     let mut disabled = saved(70, false, "stamp", 200);
     disabled.mechanic.components_mut().modules.unwrap().modules = vec!["m19".into(); 200];
-    p.factories[0].mechanics = vec![disabled];
+    p.factories[0].mechanics = vec![disabled].into();
     with_cap_and_universe(&mut d, 1.01);
     with_full_enumeration(|| {
         let mut rt = Runtime::from_document(d.clone()).unwrap();
@@ -434,7 +436,7 @@ fn a_cold_mine_cannot_exhaust_the_thermal_recipe_quote_index() {
     p.planning.enumerate_modules = names.into_iter().map(IdWithQuality::from).collect();
     let f = &mut p.factories[0];
     f.external_inputs.clear();
-    f.mechanics = vec![saved(71, true, "stamp", 0)];
+    f.mechanics = vec![saved(71, true, "stamp", 0)].into();
     let mut rt = Runtime::from_document(d).unwrap();
     rt.install_context("bench".into(), PrototypeStore::load(&data).unwrap());
     // Confirm that the huge mining family really is available.
@@ -478,7 +480,7 @@ fn quote_index_can_jump_to_the_last_physical_fill_without_pricing_the_prefix() {
     p.planning.preserve_existing_mechanics = true;
     let f = &mut p.factories[0];
     f.external_inputs.clear();
-    f.mechanics = vec![saved(71, true, "stamp", 0), saved(73, false, "stamp", 2)];
+    f.mechanics = vec![saved(71, true, "stamp", 0), saved(73, false, "stamp", 2)].into();
     let mut rt = Runtime::from_document(d).unwrap();
     rt.install_context("bench".into(), store);
     let book = rt
@@ -646,7 +648,8 @@ fn mixed_front_and_tail_match_unpaged_quotes() {
             heated,
             first,
             unsorted,
-        ];
+        ]
+        .into();
         let mut rows = f.mechanics.clone();
         with_cap_and_universe(&mut d, 1000.);
         let p = &mut d.projects[0];

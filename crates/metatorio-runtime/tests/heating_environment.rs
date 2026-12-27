@@ -379,7 +379,8 @@ fn runtime_solver_balances_heating_against_net_reactor_output() {
                         enabled: true,
                         mechanic: cases_reactor(),
                     },
-                ],
+                ]
+                .into(),
                 ..Default::default()
             }],
             ..Default::default()

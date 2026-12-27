@@ -797,7 +797,7 @@ impl Edit<'_> {
             })
             .collect();
         let created: Vec<MechanicId> = entries.iter().map(|entry| entry.id).collect();
-        self.factory_mut(project, factory)?.mechanics = entries;
+        self.factory_mut(project, factory)?.mechanics = entries.into();
         let mut outcome = Outcome::solve_factory(project, factory);
         outcome.created.mechanics.extend(created);
         Ok(outcome)

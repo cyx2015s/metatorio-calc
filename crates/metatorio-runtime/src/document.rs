@@ -6,6 +6,9 @@ use metatorio_solver::LpSolver;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod rows;
+pub use rows::MechanicRows;
+
 use crate::id::{
     ExternalInputId, FactoryId, MechanicId, ProjectId, TargetExpressionId, TargetId, TargetTermId,
     UniverseId,
@@ -293,7 +296,8 @@ pub struct FactoryDocument {
     pub targets: Vec<FlowTarget>,
     pub target_expressions: Vec<TargetExpression>,
     pub external_inputs: Vec<ExternalInput>,
-    pub mechanics: Vec<MechanicEntry>,
+    #[cfg_attr(feature = "specta", specta(type = Vec<MechanicEntry>))]
+    pub mechanics: MechanicRows<MechanicEntry>,
     pub strict_source: bool,
     pub strict_sink: bool,
     /// 用户预算和已确认的前沿边界。空列表沿用旧工程的默认模型。
@@ -320,7 +324,7 @@ impl Default for FactoryDocument {
             targets: Vec::new(),
             target_expressions: Vec::new(),
             external_inputs: Vec::new(),
-            mechanics: Vec::new(),
+            mechanics: MechanicRows::default(),
             strict_source: false,
             strict_sink: false,
             budgets: Vec::new(),
@@ -370,7 +374,8 @@ pub struct LocatedExternalInput {
 pub struct UniverseDocument {
     pub id: UniverseId,
     pub name: String,
-    pub mechanics: Vec<UniverseMechanicEntry>,
+    #[cfg_attr(feature = "specta", specta(type = Vec<UniverseMechanicEntry>))]
+    pub mechanics: MechanicRows<UniverseMechanicEntry>,
     pub targets: Vec<LocatedTarget>,
     pub target_expressions: Vec<LocatedTargetExpression>,
     pub external_inputs: Vec<LocatedExternalInput>,
@@ -396,7 +401,7 @@ impl Default for UniverseDocument {
             overrides: Default::default(),
             inspection_settings: Default::default(),
             name: "Unnamed universe".to_string(),
-            mechanics: Vec::new(),
+            mechanics: MechanicRows::default(),
             targets: Vec::new(),
             target_expressions: Vec::new(),
             external_inputs: Vec::new(),
@@ -708,7 +713,8 @@ mod tests {
         let project = ProjectDocument {
             factories: vec![FactoryDocument {
                 id: FactoryId(9),
-                mechanics: vec![MechanicEntry::new(MechanicId(12), MechanicKind::Mining).unwrap()],
+                mechanics: vec![MechanicEntry::new(MechanicId(12), MechanicKind::Mining).unwrap()]
+                    .into(),
                 ..FactoryDocument::default()
             }],
             ..project

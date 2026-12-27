@@ -128,7 +128,7 @@ fn fixture_with_budgets(items: serde_json::Value, budgets: Vec<Budget>) -> Runti
         budgets,
         id: FACTORY,
         strict_source: true,
-        mechanics,
+        mechanics: mechanics.into(),
         external_inputs: inputs,
         targets: vec![FlowTarget {
             id: TargetId(30),

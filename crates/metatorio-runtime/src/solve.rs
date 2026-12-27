@@ -1300,16 +1300,9 @@ pub(crate) fn universe_candidates(
 
     let temp = UniverseDocument {
         id: universe_id,
-        name: universe_doc.name.clone(),
-        overrides: universe_doc.overrides.clone(),
-        inspection_settings: universe_doc.inspection_settings.clone(),
-        external_inputs: universe_doc.external_inputs.clone(),
-        mechanics: entries,
-        targets: universe_doc.targets.clone(),
-        target_expressions: universe_doc.target_expressions.clone(),
+        mechanics: entries.into(),
         strict_source: true,
-        strict_sink: universe_doc.strict_sink,
-        budgets: universe_doc.budgets.clone(),
+        ..universe_doc.clone()
     };
     Ok((temp, machine_search.notices()))
 }
@@ -3374,7 +3367,8 @@ mod tests {
                     enabled: false,
                     mechanic: disabled.clone(),
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         let mut candidates = vec![generated.clone(), disabled.clone()];

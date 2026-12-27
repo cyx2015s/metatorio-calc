@@ -74,7 +74,8 @@ impl Line {
                     fuel,
                     ..Default::default()
                 }),
-            }],
+            }]
+            .into(),
             targets: vec![FlowTarget {
                 id: TargetId(n + 2),
                 flow: item(self.product.0),

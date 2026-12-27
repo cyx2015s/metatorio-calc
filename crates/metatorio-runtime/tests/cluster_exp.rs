@@ -120,7 +120,7 @@ fn build_nauvis_doc(
                 penalty: 1e-6,
             },
         ],
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
     };
 
     AppDocument {
@@ -187,7 +187,7 @@ fn build_fulgora_doc(name: &str, amount: f64) -> AppDocument {
                 penalty: 1e-6,
             },
         ],
-        mechanics: Vec::new(),
+        mechanics: Default::default(),
     };
 
     AppDocument {

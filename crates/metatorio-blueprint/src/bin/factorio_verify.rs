@@ -1241,8 +1241,9 @@ fn build_doc(cfg: &ScenarioConfig) -> AppDocument {
     };
 
     if let Some(fuel) = cfg.fuel {
+        let id = MechanicId(factory.mechanics.len() as u64 + 1);
         factory.mechanics.push(MechanicEntry {
-            id: MechanicId(factory.mechanics.len() as u64 + 1),
+            id,
             enabled: true,
             mechanic: Mechanic::ItemFuel(metatorio_core::mechanic::ItemFuelMechanic {
                 item: IdWithQuality::new(fuel, "normal"),
