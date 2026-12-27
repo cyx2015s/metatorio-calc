@@ -349,7 +349,9 @@ mod tests {
     use metatorio_runtime::message::{
         AppMessage, ApplicationAction, FactoryAction, FactoryTemplate, ProjectAction,
     };
-    use metatorio_runtime::{ProjectId, Runtime, SolveResult, SolveStatus};
+    use metatorio_runtime::{
+        ProjectId, Runtime, SolveResult, SolveStatus, analysis::AnalysisScope,
+    };
 
     /// 造一个带项目/工厂的最小 runtime（内置示例 dump）。
     fn demo_runtime() -> (StdMutex<Runtime>, ProjectId, FactoryId) {
@@ -366,7 +368,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document().projects[0].id;
+        let project = runtime.state.project_rows().next().unwrap().id();
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -376,7 +378,13 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let (factory, _) = runtime
+            .state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
         (StdMutex::new(runtime), project, factory)
     }
 
@@ -551,7 +559,7 @@ mod tests {
         // Keep the same Arc<PrototypeStore>, scope IDs and zero generations.
         let replace = |runtime: &StdMutex<Runtime>, strict| {
             let mut r = runtime.lock().unwrap();
-            let mut doc = r.state.document().clone();
+            let mut doc = r.state.read_snapshot().export_document();
             doc.projects[0].factories[0].strict_source = strict;
             r.state = metatorio_runtime::RuntimeState::new(doc).unwrap();
         };
@@ -643,7 +651,11 @@ mod tests {
         let id = {
             let mut r = runtime.lock().unwrap();
             r.dispatch(price(5.0)).unwrap();
-            r.state.factory(project, factory).unwrap().external_inputs[1].id
+            r.state
+                .read_scope(project, AnalysisScope::Factory(factory))
+                .unwrap()
+                .external_input_id(1)
+                .unwrap()
         };
         let frozen = snapshot_fn(&runtime, project, factory)().unwrap();
         let run = || {
@@ -728,8 +740,9 @@ mod tests {
             .unwrap();
         let mut r = runtime.lock().unwrap();
         assert_eq!(snapshot.revision + 2, r.state.revision);
+        let restored = r.state.export_project(project).unwrap();
         assert_eq!(
-            r.state.factory(project, factory).unwrap(),
+            restored.factories.iter().find(|f| f.id == factory).unwrap(),
             &snapshot.factory_doc
         );
         let before = r.state.clone();
@@ -858,7 +871,14 @@ mod tests {
                     },
                 })
                 .unwrap();
-            runtime.state.project(project).unwrap().factories[1].id
+            runtime
+                .state
+                .read_project(project)
+                .unwrap()
+                .factories()
+                .nth(1)
+                .unwrap()
+                .0
         };
         let runtime = Arc::new(runtime);
         let jobs = Arc::new(SolveJobs::<SolveResult>::default());

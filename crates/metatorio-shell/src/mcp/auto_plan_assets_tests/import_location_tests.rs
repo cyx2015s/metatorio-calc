@@ -187,28 +187,25 @@ async fn run_case(
         let runtime = mcp.host.state().runtime.lock().unwrap();
         let project = runtime
             .state
-            .project(ProjectId(ids["project"].as_u64().unwrap()))
+            .read_project(ProjectId(ids["project"].as_u64().unwrap()))
             .unwrap();
-        let factory = &project.factories[0];
+        let (_, factory) = project.factories().next().unwrap();
         assert_eq!(
-            factory.settings.planet.as_deref(),
+            factory.factory_settings().unwrap().planet.as_deref(),
             Some(item.planet.as_str())
         );
-        assert_eq!(project.settings.major_quality, config.major);
         assert_eq!(
-            factory.targets[0].flow,
-            DualVar::Item(IdWithQuality::new(&item.item, config.target))
+            project.setting::<fields::MajorQuality>().unwrap(),
+            config.major
         );
         assert_eq!(
-            project.planning.enumerate_beacons.len(),
-            args["beacons"].as_array().unwrap().len()
+            factory.target(0).1,
+            &DualVar::Item(IdWithQuality::new(&item.item, config.target))
         );
-        for (plan, requested) in project
-            .planning
-            .enumerate_beacons
-            .iter()
-            .zip(args["beacons"].as_array().unwrap())
-        {
+        let plans = project.setting::<fields::EnumerateBeacons>().unwrap();
+        let requested = args["beacons"].as_array().unwrap();
+        assert_eq!(plans.len(), requested.len());
+        for (plan, requested) in plans.iter().zip(requested) {
             let beacon = &plan.module_config.beacons[0];
             assert_eq!(beacon.count, requested["count"].as_u64().unwrap() as usize);
             assert_eq!(beacon.share, requested["share"].as_f64().unwrap());
@@ -219,7 +216,13 @@ async fn run_case(
                 requested["modules"][0]["module"]["quality"]
             );
         }
-        assert_eq!(!project.planning.enumerate_modules.is_empty(), config.best);
+        assert_eq!(
+            !project
+                .setting::<fields::EnumerateModules>()
+                .unwrap()
+                .is_empty(),
+            config.best
+        );
         CaseOutcome {
             cost: Some(cost),
             internal_error: false,

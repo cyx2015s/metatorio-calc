@@ -1,7 +1,7 @@
 //! Real-context tests of the actual MCP handlers, including asynchronous writeback.
 //! No GUI, running game, network listener or user application directory is needed.
 use super::*;
-use metatorio_runtime::SolveStatus;
+use metatorio_runtime::{SolveStatus, analysis::AnalysisScope, settings::fields};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -109,6 +109,12 @@ async fn finish(mcp: &MetatorioMcp, ids: &Value) -> Value {
     }
 }
 
+// Full wire-document comparisons must cover untouched tables too.
+fn export_for_comparison(state: &AppState) -> metatorio_runtime::AppDocument {
+    let frame = state.runtime.lock().unwrap().state.read_snapshot();
+    frame.export_document()
+}
+
 fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     assert_eq!(state["auto_plan"]["status"], "done", "{state}");
     let result: metatorio_runtime::SolveResult =
@@ -125,33 +131,34 @@ fn assert_solved(mcp: &MetatorioMcp, ids: &Value, state: &Value) -> f64 {
     let mut runtime = mcp.host.state().runtime.lock().unwrap();
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
-    let doc = runtime.state.factory(project, factory).unwrap();
-    assert!(doc.strict_source, "auto_plan must enforce strict supply");
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    assert!(
+        scope.strict_source(),
+        "auto_plan must enforce strict supply"
+    );
     for mechanic in mechanics {
         assert!(mechanic.amount.is_finite() && mechanic.amount >= -1e-9);
         assert!(mechanic.rate.is_finite() && mechanic.scale.is_finite());
         if !mechanic.is_virtual {
-            assert!(
-                doc.mechanics
-                    .iter()
-                    .any(|entry| entry.id == mechanic.mechanic)
-            );
+            assert!(scope.index(mechanic.mechanic).is_some());
         }
     }
     for flow in flows {
         assert!(flow.amount.is_finite() && flow.rate.is_finite());
     }
-    for target in &doc.targets {
+    for index in 0..scope.target_count() {
+        let (_, flow, amount) = scope.target(index);
         let supplied: f64 = flows
             .iter()
-            .filter(|f| f.flow == target.flow)
+            .filter(|f| &f.flow == flow)
             .map(|f| f.amount)
             .sum();
         assert!(
-            supplied + target.amount.abs().max(1e-9) * 1e-5 >= target.amount,
-            "target {:?}: wanted {}, got {supplied}",
-            target.flow,
-            target.amount
+            supplied + amount.abs().max(1e-9) * 1e-5 >= amount,
+            "target {flow:?}: wanted {amount}, got {supplied}"
         );
     }
     // Independently solve the persisted factory rather than trusting the report flag.
@@ -176,37 +183,41 @@ async fn success(asset: &str, args: Value) {
     let state = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.document().projects.len(), 1);
-    assert_eq!(runtime.state.document().projects[0].factories.len(), 1);
-    let project = &runtime.state.document().projects[0];
-    let factory = &project.factories[0];
+    assert_eq!(runtime.state.project_rows().len(), 1);
+    let project = runtime.state.project_rows().next().unwrap();
+    assert_eq!(project.factories().len(), 1);
+    let (_, factory) = project.factories().next().unwrap();
     if let Some(name) = args["project_name"].as_str() {
-        assert_eq!(project.name, name);
+        assert_eq!(project.name(), name);
     }
     if let Some(name) = args["factory_name"].as_str() {
-        assert_eq!(factory.name, name);
+        assert_eq!(factory.name(), name);
     }
     if let Some(context) = args["context_id"].as_str() {
-        assert_eq!(project.context_id.as_deref(), Some(context));
+        assert_eq!(project.context_id(), Some(context));
     }
     if let Some(inputs) = args["external_inputs"].as_array() {
-        assert_eq!(factory.external_inputs.len(), inputs.len());
+        assert_eq!(factory.external_input_count(), inputs.len());
         assert_eq!(
             ids["created"]["external_inputs"].as_array().unwrap().len(),
             inputs.len()
         );
     }
     if let Some(excluded) = args["modules"]["exclude"].as_array() {
+        let modules = project.setting::<fields::EnumerateModules>().unwrap();
         for entry in excluded {
             let module: IdWithQuality = serde_json::from_value(entry.clone()).unwrap();
             assert!(
-                !project.planning.enumerate_modules.contains(&module),
+                !modules.contains(&module),
                 "excluded module still enumerated: {module:?}"
             );
         }
     }
     if let Some(beacons) = args["beacons"].as_array() {
-        assert_eq!(project.planning.enumerate_beacons.len(), beacons.len());
+        assert_eq!(
+            project.setting::<fields::EnumerateBeacons>().unwrap().len(),
+            beacons.len()
+        );
     }
 }
 
@@ -323,8 +334,7 @@ async fn simultaneous_same_request_id_creates_only_one_project() {
             .lock()
             .unwrap()
             .state
-            .document()
-            .projects
+            .project_rows()
             .len(),
         1
     );
@@ -349,10 +359,11 @@ async fn concurrent_distinct_requests_do_not_overwrite_each_other() {
     assert_solved(&mcp, &a, &a_state);
     assert_solved(&mcp, &b, &b_state);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.document().projects.len(), 2);
-    for project in &runtime.state.document().projects {
-        assert_eq!(project.factories.len(), 1);
-        assert_eq!(project.factories[0].targets.len(), 1);
+    assert_eq!(runtime.state.project_rows().len(), 2);
+    for project in runtime.state.project_rows() {
+        assert_eq!(project.factories().len(), 1);
+        let (_, factory) = project.factories().next().unwrap();
+        assert_eq!(factory.target_count(), 1);
     }
 }
 
@@ -388,8 +399,7 @@ async fn concurrent_same_request_id_applies_dispatch_once() {
         .lock()
         .unwrap()
         .state
-        .document()
-        .projects
+        .project_rows()
         .len();
     assert_eq!(projects, 1, "并发同 request_id 只应建一个项目");
 }
@@ -417,18 +427,19 @@ async fn dispatch_new_project_returns_its_empty_factory_and_replays_ids() {
     assert_eq!(a["created"], b["created"]);
     assert_eq!(b["idempotent_replay"], true);
     let runtime = mcp.host.state().runtime.lock().unwrap();
-    let projects = &runtime.state.document().projects;
+    let mut projects = runtime.state.project_rows();
     assert_eq!(projects.len(), 1);
+    let project = projects.next().unwrap();
     assert_eq!(
-        projects[0].id.0,
+        project.id().0,
         a["created"]["projects"][0].as_u64().unwrap()
     );
-    assert_eq!(projects[0].factories.len(), 1);
-    let factory = &projects[0].factories[0];
-    assert_eq!(factory.id.0, a["created"]["factories"][0].as_u64().unwrap());
-    assert!(factory.mechanics.is_empty());
-    assert!(factory.targets.is_empty());
-    assert!(factory.external_inputs.is_empty());
+    assert_eq!(project.factories().len(), 1);
+    let (id, factory) = project.factories().next().unwrap();
+    assert_eq!(id.0, a["created"]["factories"][0].as_u64().unwrap());
+    assert!(factory.is_empty());
+    assert_eq!(factory.target_count(), 0);
+    assert_eq!(factory.external_input_count(), 0);
 }
 
 #[tokio::test]
@@ -529,7 +540,7 @@ async fn temperature_edit_crosses_mcp_desktop_and_persistence_once() {
     assert_eq!(read(), doc);
     let replay = payload(mcp.dispatch(args(500.01)).await.unwrap());
     assert_eq!(replay["idempotent_replay"], true);
-    assert_eq!(state.runtime.lock().unwrap().state.document(), &doc);
+    assert_eq!(export_for_comparison(state), doc);
     crate::app::dispatch(&mcp.host, AppMessage::History(HistoryAction::Redo))
         .await
         .unwrap();
@@ -605,7 +616,7 @@ async fn scripted_area_crosses_real_mcp_preview_commit_and_desktop_undo() {
     );
     assert_eq!(point["inspections"].as_array().unwrap().len(), 1);
     assert!(!path.exists());
-    assert_eq!(state.runtime.lock().unwrap().state.document(), &doc);
+    assert_eq!(export_for_comparison(state), doc);
     let choice = || {
         Parameters(FrontierSelection {
             run_id: "layout".into(),
@@ -644,18 +655,26 @@ async fn repeated_planning_keeps_equivalent_document_revision() {
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
     let project = ProjectId(ids["project"].as_u64().unwrap());
     let factory = FactoryId(ids["factory"].as_u64().unwrap());
-    let (revision, before) = {
-        let runtime = mcp.host.state().runtime.lock().unwrap();
-        (
-            runtime.state.revision,
-            runtime.state.factory(project, factory).unwrap().clone(),
-        )
+    // This is a full persisted-factory equality check, including settings
+    // not involved in the successful solve. Pin first, then export off-lock.
+    let capture = || {
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state
+            .read_snapshot()
     };
+    let before = capture();
     spawn_auto_plan(mcp.host.clone(), project, factory, None);
     assert_solved(&mcp, &ids, &finish(&mcp, &ids).await);
-    let runtime = mcp.host.state().runtime.lock().unwrap();
-    assert_eq!(runtime.state.factory(project, factory).unwrap(), &before);
-    assert_eq!(runtime.state.revision, revision);
+    let after = capture();
+    assert_eq!(
+        after.export_project(project).unwrap(),
+        before.export_project(project).unwrap()
+    );
+    assert_eq!(after.revision(), before.revision());
 }
 
 #[tokio::test]
@@ -697,9 +716,9 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
                 .lock()
                 .unwrap()
                 .state
-                .document()
-                .projects
-                .is_empty()
+                .project_rows()
+                .next()
+                .is_none()
         );
     }
 }
@@ -721,9 +740,9 @@ async fn missing_active_context_rejects_without_creating_documents() {
             .lock()
             .unwrap()
             .state
-            .document()
-            .projects
-            .is_empty()
+            .project_rows()
+            .next()
+            .is_none()
     );
 }
 
@@ -871,7 +890,7 @@ async fn request_id_replay_before_and_after_completion() {
     assert_eq!(start(&mcp, args).await, expected);
     let runtime = mcp.host.state().runtime.lock().unwrap();
     assert_eq!(runtime.state.revision, revision);
-    assert_eq!(runtime.state.document().projects.len(), 1);
+    assert_eq!(runtime.state.project_rows().len(), 1);
 }
 
 #[tokio::test]
@@ -925,9 +944,9 @@ async fn invalid_configuration_is_atomic_and_retryable() {
                 .lock()
                 .unwrap()
                 .state
-                .document()
-                .projects
-                .is_empty(),
+                .project_rows()
+                .next()
+                .is_none(),
             "invalid call left a partial project: {args}"
         );
     }

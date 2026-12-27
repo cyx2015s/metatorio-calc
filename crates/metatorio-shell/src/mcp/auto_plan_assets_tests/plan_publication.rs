@@ -55,8 +55,12 @@ async fn run_with_edit(edit: AppMessage, direct: bool) -> (Value, metatorio_runt
         loop {
             {
                 let mut runtime = queued.state().runtime.lock().unwrap();
-                if runtime.state.factory(P, F).unwrap().strict_source {
-                    assert!(!runtime.state.factory(P, F).unwrap().mechanics.is_empty());
+                let factory = runtime
+                    .state
+                    .read_scope(P, AnalysisScope::Factory(F))
+                    .unwrap();
+                if factory.strict_source() {
+                    assert!(!factory.is_empty());
                     let receipt = runtime.dispatch(edit).unwrap();
                     assert!(receipt.changed);
                     return Ok(receipt.revision);

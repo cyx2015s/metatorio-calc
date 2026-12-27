@@ -4642,17 +4642,16 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
 
 #[cfg(test)]
 mod tests {
-    use metatorio_runtime::SolveStatus;
     use metatorio_runtime::message::{
         ApplicationAction, FactoryAction, FactoryTemplate, MechanicAction, MechanicListAction,
         ProjectAction, RecipeMechanicAction,
     };
+    use metatorio_runtime::{SolveStatus, analysis::AnalysisScope};
 
     use super::*;
 
     #[test]
     fn planning_report_can_cross_metadata_but_not_another_context_or_preference_aba() {
-        use metatorio_runtime::analysis::AnalysisScope;
         use metatorio_runtime::{
             FactoryDocument, PlanningAction, ProjectDocument, UniverseDocument, UniverseId,
         };
@@ -4707,15 +4706,15 @@ mod tests {
         });
         assert!(renamed.changed);
         accepts(renamed.revision, 7, true);
-        let count = state
+        let count = *state
             .runtime
             .lock()
             .unwrap()
             .state
-            .project(project)
+            .read_project(project)
             .unwrap()
-            .planning
-            .alternative_count;
+            .setting::<metatorio_runtime::settings::fields::AlternativeCount>()
+            .unwrap();
         let changed = edit(ProjectAction::Planning(
             PlanningAction::SetAlternativeCount {
                 count: if count == 1 { 2 } else { 1 },
@@ -5149,8 +5148,8 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
-            let imported = runtime.state.document().projects.last().unwrap();
-            (imported.id, imported.factories[0].id)
+            let imported = runtime.state.project_rows().last().unwrap();
+            (imported.id(), imported.factories().next().unwrap().0)
         };
         let catalog = get_blueprint_logistics_catalog(&host, project, factory, Some(false))
             .await
@@ -5276,7 +5275,7 @@ mod tests {
                     },
                 ))
                 .unwrap();
-            let project = runtime.state.document().projects[0].id;
+            let project = runtime.state.project_rows().next().unwrap().id();
             (project, runtime.project_snapshot(project).unwrap())
         };
         let current = || {
@@ -5457,7 +5456,7 @@ mod tests {
         {
             let mut runtime = host.state.runtime.lock().unwrap();
             let project = result.projects[0];
-            let snapshot = runtime.state.document_snapshot();
+            let snapshot = runtime.state.read_snapshot();
             let guard = runtime.edit_guard(project).unwrap();
             let rename = |name: &str| AppMessage::Project {
                 project,
@@ -5471,7 +5470,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(stale.code, "stale-edit");
             assert_eq!(
-                snapshot.projects.last().unwrap().name,
+                snapshot.project_rows().last().unwrap().name(),
                 document.projects[0].name
             );
             assert!(runtime.state.dirty_projects.contains(&project));
@@ -5488,9 +5487,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .state
-                .project(result.projects[0])
+                .read_project(result.projects[0])
                 .unwrap()
-                .name,
+                .name(),
             "unsaved edit"
         );
         std::fs::remove_dir_all(&host.dir).unwrap();
@@ -5547,9 +5546,9 @@ mod tests {
                     .lock()
                     .unwrap()
                     .state
-                    .document()
-                    .projects
-                    .is_empty()
+                    .project_rows()
+                    .next()
+                    .is_none()
             );
         }
         let error = open_project_file(
@@ -5605,7 +5604,13 @@ mod tests {
                     .unwrap()
                     .created
                     .projects[0];
-                let factory = runtime.state.project(project).unwrap().factories[0].id;
+                let (factory, _) = runtime
+                    .state
+                    .read_project(project)
+                    .unwrap()
+                    .factories()
+                    .next()
+                    .unwrap();
                 runtime
                     .dispatch(AppMessage::Project {
                         project,
@@ -5640,25 +5645,23 @@ mod tests {
                     .await
                     .unwrap();
                 let runtime = concrete.state.runtime.lock().unwrap();
-                let selected = if universe_mode {
-                    let metatorio_core::LocatedMechanic::Local(local) =
-                        &runtime.state.document().projects[0].universes[0].mechanics[0].mechanic
-                    else {
-                        panic!("local expected")
-                    };
-                    let Mechanic::Recipe(recipe) = &local.mechanic else {
-                        panic!("recipe expected")
-                    };
-                    recipe
+                let target = if universe_mode {
+                    AnalysisScope::Universe(universe)
                 } else {
-                    let Mechanic::Recipe(recipe) =
-                        &runtime.state.document().projects[0].factories[0].mechanics[0].mechanic
-                    else {
-                        panic!("recipe expected")
-                    };
-                    recipe
+                    AnalysisScope::Factory(factory)
                 };
-                assert_eq!(selected.machine.id, "blast-furnace");
+                let scope = runtime.state.read_scope(project, target).unwrap();
+                let row = scope.row(0);
+                assert_eq!(row.id, mechanic);
+                let metatorio_runtime::state::read::ReadContent::Local(selected) = row.content
+                else {
+                    panic!("local expected")
+                };
+                assert_eq!(
+                    selected.kind,
+                    metatorio_runtime::document::MechanicKind::Recipe
+                );
+                assert_eq!(selected.machine.unwrap().id, "blast-furnace");
             }
             std::fs::remove_dir_all(&concrete.dir).unwrap();
         }
@@ -5723,7 +5726,7 @@ mod tests {
                 name: "p".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document().projects[0].id;
+        let project = runtime.state.project_rows().next().unwrap().id();
         runtime
             .dispatch(AppMessage::Project {
                 project,
@@ -5733,7 +5736,13 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let (factory, _) = runtime
+            .state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
         runtime
             .dispatch(AppMessage::Factory {
                 project,
@@ -5743,7 +5752,12 @@ mod tests {
                 }),
             })
             .unwrap();
-        let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+        let mechanic = runtime
+            .state
+            .read_scope(project, AnalysisScope::Factory(factory))
+            .unwrap()
+            .row_id(0)
+            .unwrap();
         for action in [
             MechanicAction::Recipe(RecipeMechanicAction::SetRecipe {
                 recipe: IdWithQuality::new("iron-gear-wheel", "normal"),
@@ -6626,8 +6640,9 @@ mod tests {
                     name: "p".into(),
                 }))
                 .unwrap();
-            let project = runtime.state.document().projects[0].id;
-            let factory = runtime.state.document().projects[0].factories[0].id;
+            let owner = runtime.state.project_rows().next().unwrap();
+            let project = owner.id();
+            let (factory, _) = owner.factories().next().unwrap();
             runtime
                 .dispatch(AppMessage::Project {
                     project,
@@ -6941,7 +6956,7 @@ mod tests {
                 name: "test".to_string(),
             }))
             .unwrap();
-        let project = runtime.state.document().projects[0].id;
+        let project = runtime.state.project_rows().next().unwrap().id();
         // 2. 新建工厂。
         runtime
             .dispatch(AppMessage::Project {
@@ -6952,7 +6967,13 @@ mod tests {
                 },
             })
             .unwrap();
-        let factory = runtime.state.project(project).unwrap().factories[0].id;
+        let (factory, _) = runtime
+            .state
+            .read_project(project)
+            .unwrap()
+            .factories()
+            .next()
+            .unwrap();
 
         // 4. 星球 fulgora + 主品质 legendary。
         runtime
@@ -7017,22 +7038,17 @@ mod tests {
         fn set_target(runtime: &mut Runtime, project: ProjectId, factory: FactoryId, amount: f64) {
             // 复刻 UI 修改目标金额（SetAmount，目标 id 不变——与删除重建
             // 不同，后者会改变目标列表顺序影响 LP 目标表达式结构）。
-            let targets = runtime
+            let scope = runtime
                 .state
-                .factory(project, factory)
-                .unwrap()
-                .targets
-                .clone();
-            if let Some(target) = targets.first() {
+                .read_scope(project, AnalysisScope::Factory(factory))
+                .unwrap();
+            if let Some(target) = scope.target_id(0) {
                 runtime
                     .dispatch(AppMessage::Factory {
                         project,
                         factory,
                         action: FactoryAction::Target(
-                            metatorio_runtime::message::TargetAction::SetAmount {
-                                target: target.id,
-                                amount,
-                            },
+                            metatorio_runtime::message::TargetAction::SetAmount { target, amount },
                         ),
                     })
                     .unwrap();
@@ -7066,14 +7082,13 @@ mod tests {
                     },
                 })
                 .unwrap();
-            let factory = runtime
+            let (factory, _) = runtime
                 .state
-                .project(project)
+                .read_project(project)
                 .unwrap()
-                .factories
+                .factories()
                 .last()
-                .unwrap()
-                .id;
+                .unwrap();
             runtime
                 .dispatch(AppMessage::Factory {
                     project,

@@ -153,16 +153,23 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
             metatorio_runtime::universe::UniverseSolveStatus::Solved { .. }
         ));
         let runtime = concrete.state.runtime.lock().unwrap();
-        let metatorio_core::LocatedMechanic::Local(local) =
-            &runtime.state.document().projects[0].universes[0].mechanics[0].mechanic
+        let factory = runtime
+            .state
+            .read_scope(
+                ProjectId(1),
+                metatorio_runtime::analysis::AnalysisScope::Universe(UniverseId(3)),
+            )
+            .unwrap();
+        let metatorio_runtime::state::read::ReadContent::Local(recipe) = factory.row(0).content
         else {
-            panic!()
+            panic!("expected a local mechanic")
         };
-        let metatorio_core::Mechanic::Recipe(recipe) = &local.mechanic else {
-            panic!()
-        };
-        assert_eq!(recipe.machine.id, expected_machine);
-        assert_eq!(recipe.module_config.modules.len(), slots);
+        assert_eq!(
+            recipe.kind,
+            metatorio_runtime::document::MechanicKind::Recipe
+        );
+        assert_eq!(recipe.machine.unwrap().id, expected_machine);
+        assert_eq!(recipe.modules.unwrap().modules.len(), slots);
     }
 }
 #[tokio::test]
@@ -205,9 +212,12 @@ fn quality_limit_covers_ordinary_expressions_and_universe_sources() {
             })
             .unwrap();
         assert_eq!(
-            runtime.state.document().projects[0]
-                .settings
-                .quality_limit
+            runtime
+                .state
+                .read_project(ProjectId(1))
+                .unwrap()
+                .setting::<metatorio_runtime::settings::fields::QualityLimit>()
+                .unwrap()
                 .as_deref(),
             Some("rare")
         );

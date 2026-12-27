@@ -77,7 +77,7 @@ async fn desktop_and_mcp_agree_on_actual_deliveries_and_leave_the_project_untouc
     );
     let cached = app::inspect_frontier(state, "mcp-summary", 0).unwrap();
     assert_eq!(serde_json::to_value(cached).unwrap(), *point);
-    assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
+    assert_eq!(export_for_comparison(state), before);
 }
 
 #[tokio::test]
@@ -128,7 +128,7 @@ async fn broken_external_loader_cannot_disable_factorio_inspectors() {
             frontier.points[0].inspections[0].id,
             "se:script-delivery-breakdown"
         );
-        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
+        assert_eq!(export_for_comparison(state), before);
     }
 }
 
@@ -195,7 +195,7 @@ async fn a_slow_inspector_holds_no_host_lock_and_cannot_publish_stale_or_cancell
             .await
             .unwrap();
         assert!(app::inspect_frontier(state, "slow", 0).is_ok());
-        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
+        assert_eq!(export_for_comparison(state), before);
     }
 }
 
@@ -224,20 +224,20 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         rt.install_context(id.clone(), PrototypeStore::load(&dump).unwrap());
         rt.load_document_file(out.join("script-inputs.metatorio"))
             .unwrap();
-        rt.state.document_snapshot()
+        rt.state.read_snapshot()
     };
-    let project = &original.projects[0];
-    assert_eq!(project.context_id.as_ref(), Some(&id));
-    let factory = &project.factories[0];
-    assert_eq!(factory.targets.len(), 28);
+    let project = original.project_rows().next().unwrap();
+    assert_eq!(project.context_id(), Some(id.as_str()));
+    let (factory_id, factory) = project.factories().next().unwrap();
+    assert_eq!(factory.target_count(), 28);
     let request = AnalysisRequest {
-        project: project.id,
-        scope: AnalysisScope::Factory(factory.id),
+        project: project.id(),
+        scope: AnalysisScope::Factory(factory_id),
         candidates: false,
         query: AnalysisQuery::Frontier {
             x: Indicator::Cost,
-            y: factory.budgets[0].metric.clone(),
-            budgets: factory.budgets.clone(),
+            y: factory.budgets()[0].metric.clone(),
+            budgets: factory.budgets().to_vec(),
             budget: 32,
             tolerance: 1e-6,
         },
@@ -301,13 +301,13 @@ async fn installed_se_script_deliveries_match_budgets_and_paginated_mcp() {
         serde_json::to_value(&point.inspections).unwrap()
     );
     assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state.document(),
-        original.as_ref()
+        export_for_comparison(mcp.host.state()),
+        original.export_document()
     );
     let mut published = desktop.clone();
     Extensions::inspectors([se_exposure()])
         .unwrap()
-        .inspect(AnalysisScope::Factory(factory.id), false, &mut published)
+        .inspect(AnalysisScope::Factory(factory_id), false, &mut published)
         .unwrap();
     let AnalysisResult::Frontier(scripted) = &published.result else {
         unreachable!()
@@ -374,10 +374,7 @@ async fn a_script_can_inspect_only_the_actual_purchases_even_with_a_broken_loade
     assert_eq!(script["facts"][2]["value"], 1.);
     assert_eq!(script["facts"][3]["value"], 100.);
     assert!(script["notes"][0].as_str().unwrap().contains("本厂"));
-    assert_eq!(
-        mcp.host.state().runtime.lock().unwrap().state.document(),
-        &before
-    );
+    assert_eq!(export_for_comparison(mcp.host.state()), before);
 
     // A different snapshot has the same purchase across two sites plus
     // a much larger non-matching quality. Never infer that a shared item
@@ -502,7 +499,7 @@ async fn broken_or_duplicate_statistics_never_replace_the_solution_or_the_produc
                 .any(|i| i.id == "se:supply-exposure"),
             id == "stats"
         );
-        assert_eq!(state.runtime.lock().unwrap().state.document(), &before);
+        assert_eq!(export_for_comparison(state), before);
     }
 }
 

@@ -42,7 +42,7 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
     let state = mcp.host.state();
     let (before, guard) = {
         let r = state.runtime.lock().unwrap();
-        (r.state.document_snapshot(), r.edit_guard(PROJECT).unwrap())
+        (r.state.read_snapshot(), r.edit_guard(PROJECT).unwrap())
     };
     let preview = app::evaluate_activity_catalog(
         state,
@@ -122,7 +122,10 @@ async fn port_paging_keeps_units_and_costs_and_freezing_removes_the_script_depen
         );
     }
     let r = state.runtime.lock().unwrap();
-    assert_eq!(r.state.document(), before.as_ref());
+    assert_eq!(
+        r.state.read_snapshot().export_document(),
+        before.export_document()
+    );
     assert_eq!(r.edit_guard(PROJECT).unwrap(), guard);
 }
 
@@ -242,7 +245,7 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         .unwrap();
     {
         let mut runtime = host.state().runtime.lock().unwrap();
-        let before = runtime.state.document_snapshot();
+        let before = runtime.state.read_snapshot();
         runtime
             .dispatch(AppMessage::Factory {
                 project: PROJECT,
@@ -253,7 +256,10 @@ async fn edited_then_restored_data_cannot_publish_a_late_joint_report() {
         runtime
             .dispatch(AppMessage::History(metatorio_runtime::HistoryAction::Undo))
             .unwrap();
-        assert_eq!(runtime.state.document(), before.as_ref());
+        assert_eq!(
+            runtime.state.read_snapshot().export_document(),
+            before.export_document()
+        );
     }
     continue_tx.send(()).unwrap();
     assert!(task.await.unwrap().unwrap_err().contains("过期"));

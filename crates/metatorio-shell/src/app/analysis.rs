@@ -503,10 +503,7 @@ mod tests {
     async fn external_models_replay_the_cli_report_without_a_project_or_shared_history() {
         use crate::activities::{Mode, evaluate};
         let state = AppState::default();
-        let before = {
-            let runtime = state.runtime.lock().unwrap();
-            (runtime.state.document_snapshot(), runtime.state.revision)
-        };
+        let before = state.runtime.lock().unwrap().state.read_snapshot();
         let raw = include_str!("../../../../example/extensions/ore-washing/washing.json");
         let run = |action| {
             evaluate_activity_catalog(
@@ -560,8 +557,11 @@ mod tests {
         assert!(error.contains("approximation-not-authorized"), "{error}");
         assert!(state.analyses.lock().unwrap().active.is_empty());
         let runtime = state.runtime.lock().unwrap();
-        assert_eq!(runtime.state.document(), before.0.as_ref());
-        assert_eq!(runtime.state.revision, before.1);
+        assert_eq!(
+            runtime.state.read_snapshot().export_document(),
+            before.export_document()
+        );
+        assert_eq!(runtime.state.revision, before.revision());
     }
 
     #[test]
@@ -583,7 +583,7 @@ mod tests {
     async fn standalone_parameter_changes_are_a_preview_only_and_require_fresh_consent() {
         use crate::activities::editor::Change;
         let state = AppState::default();
-        let before = state.runtime.lock().unwrap().state.document_snapshot();
+        let before = state.runtime.lock().unwrap().state.read_snapshot();
         let source = include_str!("../../../metatorio-foundry/fixtures/brass.json");
         let change = |amount: &str| Change {
             id: "capacity/mill".into(),
@@ -632,7 +632,10 @@ mod tests {
         assert_eq!(exported["cost"], solved["cost"]);
         assert_eq!(exported["stress"][0]["network"]["capacity"], 750.);
         let runtime = state.runtime.lock().unwrap();
-        assert_eq!(before.as_ref(), runtime.state.document());
+        assert_eq!(
+            before.export_document(),
+            runtime.state.read_snapshot().export_document()
+        );
         assert!(!runtime.state.history_status().can_undo);
     }
 }

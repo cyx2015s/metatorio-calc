@@ -178,9 +178,10 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
         .unwrap();
     assert!(matches!(replay.status, SolveStatus::Solved { cost, .. } if (cost-0.1).abs()<1e-9));
     assert_eq!(
-        state().document().projects[0].factories[0]
-            .external_inputs
-            .len(),
+        state()
+            .read_scope(project, AnalysisScope::Factory(factory))
+            .unwrap()
+            .external_input_count(),
         1
     );
 }
@@ -214,16 +215,16 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
     let done = finish(&mcp, &ids).await;
     assert_solved(&mcp, &ids, &done);
     let mut r = host.state().runtime.lock().unwrap();
-    let complete = r.state.document_snapshot();
-    let want = |doc: &metatorio_runtime::AppDocument| {
-        let p = &doc.projects[0];
-        assert_eq!(p.id.0, ids["project"]);
-        assert_eq!(p.factories.len(), 1);
-        let f = &p.factories[0];
-        assert_eq!(f.id.0, ids["factory"]);
-        assert_eq!(f.targets[0].id.0, ids["created"]["targets"][0]);
+    let complete = r.state.read_snapshot();
+    let want = |snapshot: &metatorio_runtime::state::read::ReadSnapshot| {
+        let p = snapshot.project_rows().next().unwrap();
+        assert_eq!(p.id().0, ids["project"]);
+        assert_eq!(p.factories().len(), 1);
+        let (id, f) = p.factories().next().unwrap();
+        assert_eq!(id.0, ids["factory"]);
+        assert_eq!(f.target_id(0).unwrap().0, ids["created"]["targets"][0]);
         assert_eq!(
-            f.external_inputs[0].id.0,
+            f.external_input_id(0).unwrap().0,
             ids["created"]["external_inputs"][0]
         );
     };
@@ -233,14 +234,17 @@ async fn undo_configuration_never_resurrects_an_intermediate_form() {
         "one configuration and one solver write-back"
     );
     r.state.undo().unwrap();
-    want(r.state.document());
+    want(&r.state.read_snapshot());
     r.state.undo().unwrap();
-    assert!(r.state.document().projects.is_empty());
+    assert_eq!(r.state.project_rows().len(), 0);
     assert!(!r.state.history_status().can_undo);
     r.state.redo().unwrap();
-    want(r.state.document());
+    want(&r.state.read_snapshot());
     r.state.redo().unwrap();
-    assert_eq!(r.state.document(), complete.as_ref());
+    assert_eq!(
+        r.state.read_snapshot().export_document(),
+        complete.export_document()
+    );
 }
 
 #[tokio::test]
@@ -376,19 +380,11 @@ async fn machine_review_can_page_and_repair_unsolvable_projects_without_trusting
         .await
         .unwrap();
     let rt = mcp.host.state().runtime.lock().unwrap();
-    assert!(
-        rt.state
-            .universe(ProjectId(1), metatorio_runtime::UniverseId(6))
-            .unwrap()
-            .mechanics[0]
-            .enabled
-    );
-    assert!(
-        rt.state
-            .factory(ProjectId(1), FactoryId(2))
-            .unwrap()
-            .mechanics
-            .iter()
-            .all(|m| !m.enabled)
-    );
+    let project = rt.state.read_project(ProjectId(1)).unwrap();
+    let universe = project
+        .scope(AnalysisScope::Universe(metatorio_runtime::UniverseId(6)))
+        .unwrap();
+    assert!(universe.row(0).enabled);
+    let factory = project.scope(AnalysisScope::Factory(FactoryId(2))).unwrap();
+    assert!((0..factory.len()).all(|i| !factory.row(i).enabled));
 }
