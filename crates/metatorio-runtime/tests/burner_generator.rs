@@ -13,8 +13,8 @@ fn data() -> Value {
     json!({
         "quality":{"normal":{"level":0}}, "planet":{"nauvis":{}},
         "item":{
-            "charged":{"fuel_value":"800MJ","fuel_categories":["other","cell"],"burnt_result":"spent"},
-            "spent":{}
+            "charged":{"stack_size":10,"weight":1000,"fuel_value":"800MJ","fuel_categories":["other","cell"],"burnt_result":"spent"},
+            "spent":{"stack_size":10,"weight":1000}
         },
         "burner-generator":{"wheel":{
             "max_power_output":"111MW", "collision_box":[[0,0],[1,1]],
@@ -118,6 +118,64 @@ fn both_scopes_dispatch_by_prototype_and_pay_for_the_fuel() {
         };
         check_cost(cost, expected_cost);
     }
+}
+
+fn spent_target(data: &Value) -> Runtime {
+    let mut rt = runtime(data, 1.);
+    let p = &mut rt.state.document.projects[0];
+    let spent = DualVar::Item("spent".into());
+    p.factories[0].targets[0].flow = spent.clone();
+    p.universes[0].targets[0].flow.flow = spent;
+    rt
+}
+
+#[test]
+fn spent_fuel_requires_a_sink_on_both_sides_of_the_compatibility_link() {
+    // One spent cell/s needs 800 MJ/s at the burner. Its output electricity
+    // can be a surplus. Neither end of the accounting link can be discarded.
+    let mut rt = spent_target(&data());
+    let expected = 800. + 1_600. / 111.;
+    let f = rt.auto_plan(P, F).unwrap();
+    let SolveStatus::Solved { cost, .. } = f.status else {
+        panic!("{f:?}")
+    };
+    check_cost(cost, expected);
+    let u = rt.auto_plan_universe(P, U).unwrap();
+    let UniverseSolveStatus::Solved { cost, .. } = u.status else {
+        panic!("{u:?}")
+    };
+    check_cost(cost, expected);
+    let SolveStatus::Solved { cost, .. } = rt.solve_factory(P, F).unwrap().status else {
+        panic!()
+    };
+    check_cost(cost, expected);
+    let UniverseSolveStatus::Solved { cost, .. } = rt.solve_universe(P, U).unwrap().status else {
+        panic!()
+    };
+    check_cost(cost, expected);
+    // With a real generator still present, an exact 111 MW target cannot
+    // coexist with the full 1/s of spent fuel.
+    let p = &mut rt.state.document.projects[0];
+    let f = &mut p.factories[0];
+    let mut power = f.targets[0].clone();
+    power.flow = DualVar::Electricity;
+    power.id = TargetId(100);
+    power.amount = 111_000_000.;
+    f.targets.push(power);
+    assert!(matches!(
+        rt.solve_factory(P, F).unwrap().status,
+        SolveStatus::NotSolved { .. }
+    ));
+    assert!(rt.auto_plan(P, F).is_err());
+}
+
+#[test]
+fn conversion_alone_cannot_produce_spent_fuel() {
+    let mut d = data();
+    d.as_object_mut().unwrap().remove("burner-generator");
+    let mut rt = spent_target(&d);
+    assert!(rt.auto_plan(P, F).is_err());
+    assert!(rt.auto_plan_universe(P, U).is_err());
 }
 
 #[test]

@@ -121,6 +121,7 @@ where
     compact_phase_one: bool,
     repair_ids: Vec<F>,
     unconstrained: AIndexSet<I>,
+    exact_balance: AIndexSet<I>,
     /// 当 `!strict_sink` 时，若给定精确后向依赖锥 `useful_rows`，任何不在其中的物品
     /// 都不会在任何可行列中作为消耗项出现，其正系数盈余项可安全省略以消除退化死行。
     useful_rows: Option<AIndexSet<I>>,
@@ -182,8 +183,10 @@ where
         let mut unconstrained = data.unconstrained.clone();
         unconstrained.retain(|item| !targets_by_item.contains_key(item));
 
-        let keep_positive_item =
-            |item: &I| -> bool { useful_rows.as_ref().is_none_or(|u| u.contains(item)) };
+        let keep_positive_item = |item: &I| {
+            useful_rows.as_ref().is_none_or(|u| u.contains(item))
+                || data.exact_balance.contains(item)
+        };
 
         let mut balance_items: AIndexSet<I> = AIndexSet::default();
         for spec in data.flows.values() {
@@ -217,7 +220,7 @@ where
         // 1) 添加非目标物品平衡行
         let mut item_to_row: AIndexMap<I, (Row, usize)> = AIndexMap::default();
         for item in &balance_items {
-            let row = if data.strict_sink {
+            let row = if data.strict_sink || data.exact_balance.contains(item) {
                 pb.add_row(0.0..=0.0)
             } else {
                 pb.add_row(0.0..)
@@ -384,6 +387,7 @@ where
                 .values()
                 .any(|spec| spec.fixed.is_some_and(|x| x > 0.0)),
             unconstrained,
+            exact_balance: data.exact_balance.clone(),
             useful_rows,
             targets_by_item,
             problem: pb,
@@ -493,10 +497,15 @@ where
                 } else if coef > 0.0
                     && !self.strict_sink
                     && self.useful_rows.as_ref().is_some_and(|u| !u.contains(item))
+                    && !self.exact_balance.contains(item)
                 {
                     continue;
                 } else {
-                    let upper = if self.strict_sink { 0.0 } else { f64::INFINITY };
+                    let upper = if self.strict_sink || self.exact_balance.contains(item) {
+                        0.0
+                    } else {
+                        f64::INFINITY
+                    };
                     let idx = self.problem.num_rows();
                     let new_row = self.problem.add_row(0.0..=upper);
                     if let Some(model) = &mut self.model {
@@ -1062,6 +1071,36 @@ mod tests {
         };
         assert_eq!(cost, 6.);
         assert_eq!(side_duals, [-3.]);
+    }
+
+    #[test]
+    fn an_exact_coproduct_needs_its_consumer_even_when_both_columns_arrive_late() {
+        let outputs = Flow::from_iter([("product", 1.), ("link", 2.), ("surplus", 3.)]);
+        let use_link = Flow::from_iter([("link", -1.)]);
+        let mut data =
+            SolverData::new_simple(Flow::from_iter([("product", 1.)]), AIndexMap::default())
+                .with_strict_source(true);
+        data.exact_balance.extend(["link", "product"]);
+        // Even a caller-supplied free-surplus filter cannot drop an exact row.
+        let mut master = HighsColumnGenMaster::from_seed_with_useful_rows(
+            &data,
+            Some(AIndexSet::from_iter(["product"])),
+        )
+        .unwrap();
+        assert!(matches!(
+            master.solve_phase2().unwrap(),
+            MasterSolveState::Infeasible
+        ));
+        master.add_flow(1, outputs, 5.).unwrap();
+        assert!(matches!(
+            master.solve_phase2().unwrap(),
+            MasterSolveState::Infeasible
+        ));
+        master.add_flow(2, use_link, 3.).unwrap();
+        let MasterSolveState::Optimal { cost, .. } = master.solve_phase2().unwrap() else {
+            panic!("a consumer is now available");
+        };
+        assert_eq!(cost, 11.);
     }
 
     #[test]

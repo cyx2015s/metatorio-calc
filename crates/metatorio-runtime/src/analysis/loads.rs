@@ -205,7 +205,8 @@ impl<'a> SolvedLoads<'a> {
             } else {
                 (target - net.get(&flow).copied().unwrap_or_default()).max(0.)
             };
-            let slack = fixed.is_none() && (!f.strict_sink || unconstrained);
+            let slack = fixed.is_none()
+                && ((!f.strict_sink && !flow.requires_energy_use()) || unconstrained);
             let ambiguous = fixed.is_none() && expressions.contains(&flow)
                 || matches!(&flow, DualVar::Fluid { name, .. } if temperatures[name] > 1);
             imports.push(Import {

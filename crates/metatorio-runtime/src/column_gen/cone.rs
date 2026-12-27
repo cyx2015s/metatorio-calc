@@ -2,6 +2,9 @@
 //! Keep *either* direction of a target term. A negative demand, negative
 //! coefficient, or a binding equality on a co-product may require a consumer.
 //! For ordinary rows with free surplus, only retained inputs need providers.
+//! A retained exact co-product also needs its consuming columns. Only follow
+//! that edge once its producing column is needed, so unrelated components
+//! with internal balances do not become roots of the search.
 
 use std::collections::VecDeque;
 
@@ -141,24 +144,32 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
             if rate == 0.0 || problem.unconstrained.contains(key) {
                 continue;
             }
-            if rate < 0.0 {
+            let exact = problem.exact_balance.contains(key);
+            if rate < 0.0 || exact {
                 consumed.push(key.clone());
             }
-            if rate > 0.0 || targets.contains(key) {
+            if rate > 0.0 || exact || targets.contains(key) {
                 producers.entry(key.clone()).or_default().push(inputs.len());
             }
         }
         inputs.push(consumed);
     }
-    for (consumed, produced) in groups {
+    for (mut consumed, produced) in groups {
         if inputs.len() % 1024 == 0 && metatorio_solver::control::check_cancelled().is_err() {
             return None;
+        }
+        for key in &consumed {
+            if targets.contains(key) || problem.exact_balance.contains(key) {
+                producers.entry(key.clone()).or_default().push(inputs.len());
+            }
         }
         for key in produced
             .into_iter()
             .filter(|k| !problem.unconstrained.contains(k))
-            .chain(consumed.iter().filter(|k| targets.contains(*k)).cloned())
         {
+            if problem.exact_balance.contains(&key) {
+                consumed.push(key.clone());
+            }
             producers.entry(key).or_default().push(inputs.len());
         }
         inputs.push(consumed);
@@ -189,6 +200,8 @@ fn prune<I: ItemIdent, R: ItemIdent, O: IntoIterator<Item = I>>(
     let mut keep = keep.into_iter();
     problem.flows.retain(|_, _| keep.next().unwrap());
     problem.sources.retain(|k, _| useful.contains(k));
-    problem.sinks.retain(|k, _| targets.contains(k));
+    problem.sinks.retain(|k, _| {
+        targets.contains(k) || (useful.contains(k) && problem.exact_balance.contains(k))
+    });
     Some((useful, keep))
 }

@@ -246,6 +246,7 @@ fn factory(snapshot: &SolveSnapshot) -> Result<Problem, RuntimeError> {
         strict_sink: base.strict_sink,
         pruned_missing: base.pruned_missing,
         unconstrained: base.unconstrained,
+        exact_balance: base.exact_balance,
         solver: base.solver,
     })
 }

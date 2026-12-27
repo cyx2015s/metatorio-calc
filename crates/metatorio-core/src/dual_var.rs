@@ -108,6 +108,22 @@ pub enum DualVar {
 }
 
 impl DualVar {
+    /// The item conversion emits its spent item up front. A free surplus on
+    /// either side of the compatibility link would manufacture it without
+    /// any compatible burner consuming the corresponding energy.
+    pub fn requires_energy_use(&self) -> bool {
+        matches!(
+            self,
+            Self::ItemFuelSupply {
+                has_burnt_result: true,
+                ..
+            } | Self::ItemFuel {
+                has_burnt_result: true,
+                ..
+            }
+        )
+    }
+
     pub fn heat_at(temperature: f64) -> Self {
         if temperature.is_finite() && temperature > 15.0 {
             Self::HeatAt {

@@ -135,6 +135,10 @@ where
     /// 由**调用方按类型语义**填（`DualVar::Pollution`），求解器不猜：`I` 是泛型，
     /// 内核不认识具体变体。这是「平衡规则来自语义、不来自系数符号」的第一步。
     pub unconstrained: AIndexSet<I>,
+    /// Rows which cannot discard surplus even when ordinary co-products can.
+    /// Explicit targets still own their rows. This does not invent providers
+    /// or alter the loose-source policy for inputs with no producer.
+    pub exact_balance: AIndexSet<I>,
     /// 项目级 LP 后端；默认优先选用 HiGHS（随编译启用的 feature 回退）。
     pub solver: crate::lp_solver::LpSolver,
 }
@@ -308,6 +312,7 @@ where
             strict_sink: false,
             pruned_missing: Vec::new(),
             unconstrained: AIndexSet::default(),
+            exact_balance: AIndexSet::default(),
             solver: crate::lp_solver::LpSolver::default(),
         }
     }
@@ -516,24 +521,12 @@ where
             // 真正跑通过（这是它一直坏着的根因，也是 `force_zero_items` 当初被加进来的
             // 原因：它在局部模拟「不允许剩余」，因为全局的严格产出是坏的）。
             if !targets_by_item.contains_key(&item_id) {
-                // 严格模式下，不能凭空输入。非严格模式下，有来源的物品不能有凭空输入。
-                // 非目标物品，不能为负
-                if self.strict_source {
-                    // 不能从外部借用
-                    if self.strict_sink {
-                        // 必须配平
-                        add_constraint(&item_id, expr.eq(0.0));
-                    } else {
-                        // 不用配平
-                        add_constraint(&item_id, expr.geq(0.0));
-                    }
-                } else if no_providers.contains(&item_id) {
-                    // 需要借用，不用限制
-                } else if self.strict_sink {
-                    // 必须配平
+                if !self.strict_source && no_providers.contains(&item_id) {
+                    continue;
+                }
+                if self.strict_sink || self.exact_balance.contains(&item_id) {
                     add_constraint(&item_id, expr.eq(0.0));
                 } else {
-                    // 不用配平
                     add_constraint(&item_id, expr.geq(0.0));
                 }
             }
@@ -1422,6 +1415,7 @@ mod tests {
             strict_sink: true,
             pruned_missing: Vec::new(),
             unconstrained: AIndexSet::default(),
+            exact_balance: AIndexSet::default(),
             solver: crate::lp_solver::LpSolver::default(),
         };
 
@@ -1458,6 +1452,7 @@ mod tests {
             strict_sink: true,
             pruned_missing: Vec::new(),
             unconstrained: AIndexSet::default(),
+            exact_balance: AIndexSet::default(),
             solver: crate::lp_solver::LpSolver::default(),
         };
         assert!(matches!(data.solve(), SolverSolution::NotSolved { .. }));

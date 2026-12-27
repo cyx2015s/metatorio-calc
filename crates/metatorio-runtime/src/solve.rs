@@ -22,7 +22,7 @@ use metatorio_core::{
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::{FluidComponent, LabComponent, PrototypeBaseComponent};
-use metatorio_solver::{AIndexMap, AIndexSet, SolverData, SolverSolution};
+use metatorio_solver::{AIndexMap, ItemIdent, SolverData, SolverSolution};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{
@@ -2088,17 +2088,26 @@ fn plan_factory(
     ))
 }
 
-/// 用给定机制集合构建自动规划的 LP（目标 / 外部输入 / 严格供给口径与
-/// `plan_auto_plan` 完全一致）。
-/// 不受配平约束的坐标（污染这类「指标」而不是「物质」）。
-/// 见 `SolverData::unconstrained`——没有污染时，吸收污染的建筑照样正常工作。
-fn unconstrained_items(flows: &AIndexMap<ExpandedVarId, (Flow, f64)>) -> AIndexSet<DualVar> {
-    flows
+/// Both factory scopes share the same physical policy. Classify before
+/// building the pricing cone, and preserve the location of every balance.
+pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
+    problem: &mut SolverData<I, R>,
+    key: impl Fn(&I) -> &DualVar,
+) {
+    for item in problem
+        .flows
         .values()
-        .flat_map(|(flow, _)| flow.keys())
-        .filter(|key| matches!(key, DualVar::Pollution { .. }))
-        .cloned()
-        .collect()
+        .flat_map(|s| s.coefficients.keys())
+        .chain(problem.sources.keys())
+        .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
+    {
+        let flow = key(item);
+        if matches!(flow, DualVar::Pollution { .. }) {
+            problem.unconstrained.insert(item.clone());
+        } else if flow.requires_energy_use() {
+            problem.exact_balance.insert(item.clone());
+        }
+    }
 }
 
 /// 显式保留模式：将已启用的手动机制与自动生成候选一并纳入；追加写回时保持停用条目原状态不变。
@@ -2239,9 +2248,7 @@ fn build_autoplan_problem(
             .flat_map(|e| e.terms.iter().map(|t| t.flow.clone())),
     );
     add_conversion_flows(&mut flows, store, &conversion_target, all_sources);
-    let unconstrained = unconstrained_items(&flows);
     let mut problem = SolverData::new_simple(target.clone(), flows);
-    problem.unconstrained = unconstrained;
     problem.sources = all_sources.clone();
     // 自动规划默认严格供给。
     problem.strict_source = true;
@@ -2252,6 +2259,7 @@ fn build_autoplan_problem(
             .iter()
             .map(inputs::expression),
     );
+    classify_balances(&mut problem, |i| i);
     problem
 }
 
@@ -2472,9 +2480,7 @@ pub(crate) fn build_factory_problem(
             .flat_map(|e| e.terms.iter().map(|t| t.flow.clone())),
     );
     add_conversion_flows(&mut flows, prototype, &conversion_target, &all_sources);
-    let unconstrained = unconstrained_items(&flows);
     let mut problem = SolverData::new_simple(target, flows);
-    problem.unconstrained = unconstrained;
     problem.sources = all_sources;
     problem.strict_source = factory.strict_source;
     problem.strict_sink = factory.strict_sink;
@@ -2482,6 +2488,7 @@ pub(crate) fn build_factory_problem(
     problem
         .target
         .extend(factory.target_expressions.iter().map(inputs::expression));
+    classify_balances(&mut problem, |i| i);
 
     Ok((problem, variable_costs))
 }

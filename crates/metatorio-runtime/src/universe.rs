@@ -543,20 +543,6 @@ fn build_in_locations(
         &mut next_id,
     );
 
-    let mut unconstrained: metatorio_solver::AIndexSet<LocatedDualVar> =
-        metatorio_solver::AIndexSet::default();
-    for located in flows
-        .values()
-        .flat_map(|(flow, _)| flow.keys())
-        .chain(sources.keys())
-        .chain(target.keys())
-        .chain(expression_flows.keys())
-    {
-        if matches!(located.flow, DualVar::Pollution { .. }) {
-            unconstrained.insert(located.clone());
-        }
-    }
-
     let mut problem = SolverData::new_simple(target, flows);
     problem.target.extend(
         universe
@@ -567,7 +553,7 @@ fn build_in_locations(
     problem.sources = sources;
     problem.strict_source = universe.strict_source;
     problem.strict_sink = universe.strict_sink;
-    problem.unconstrained = unconstrained;
+    crate::solve::classify_balances(&mut problem, |i| &i.flow);
     problem.solver = project.settings.solver;
     Ok((problem, var_to_mechanic, next_id))
 }
