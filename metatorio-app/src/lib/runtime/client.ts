@@ -5,7 +5,7 @@ import type {
   UniverseSolveErrorEvent_Serialize, UniverseSolveResultEvent_Serialize,
 } from "./bindings";
 import type { ContextList, DualVar, RuntimeDiagnostic } from "./types";
-export type { UniversePreview_Serialize as UniversePreview, ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
+export type { ProjectFileOpen, ExportInfo as NetworkPngExport } from "./bindings.ts";
 
 const commands = new Proxy(generatedCommands, {
   get(target, key, receiver) {
@@ -22,7 +22,8 @@ const commands = new Proxy(generatedCommands, {
 
 export const dispatch = commands.dispatch;
 export const syncDocument = commands.syncDocument;
-export const universePreview = commands.universePreview;
+export const universePreviewBatch = commands.universePreviewBatch;
+export const universeSources = commands.universeSources;
 export const machineReview = commands.machineReview;
 export const effectiveQualityLimit = commands.effectiveQualityLimit;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;

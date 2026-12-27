@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 mod environment;
+mod located;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);

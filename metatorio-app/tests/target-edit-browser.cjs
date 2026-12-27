@@ -49,7 +49,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5396) }, async (browser, 
         offline_generations: [],
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
       if (cmd === 'solve_universe') return { project: 1, universe: 9, revision: probe.rev,
         report: { context_generation: 5 }, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
       if (cmd !== 'dispatch') return base(cmd, args);

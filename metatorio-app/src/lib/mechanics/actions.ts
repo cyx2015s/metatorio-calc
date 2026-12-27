@@ -1,7 +1,7 @@
 import { allowedModules } from '../runtime/client';
 import { diagnosticFrom } from '../diagnostic';
 import { itemOf } from '../runtime/types';
-import type { CatalogKind, DualVar, Mechanic, MechanicId, PrototypeDetail } from '../runtime/types';
+import type { CatalogKind, DualVar, Mechanic, MechanicEntry, MechanicId, PrototypeDetail } from '../runtime/types';
 import type { MechanicScope } from '../runtime/mechanic-commands';
 import type { runtime as Runtime } from '../runtime/store.svelte';
 
@@ -533,12 +533,8 @@ export function createMechanicActions(runtime: typeof Runtime, scope: MechanicSc
     });
   }
 
-  async function loadFlow(id: number, mechanic: import('../runtime/types').Mechanic) {
-    if (scope.kind !== 'universe') return runtime.loadMechanicFlow(scope.project, scope.factory, id, mechanic);
-    const preview = await runtime.loadUniversePreview(scope.project, scope.factory);
-    const entry = preview.mechanics.find(e => e.id === id);
-    if (entry?.error) throw new Error(entry.error);
-    return (entry?.flows ?? []).map(f => ({flow: f.flow.flow, location: f.flow.location, amount: f.amount ?? NaN}));
+  async function loadFlow(entry: MechanicEntry) {
+    return (await runtime.loadMechanicPreview(scope, entry)).flows;
   }
   const setLocation = (id: number, location: import('../runtime/types').Location) => runtime.dispatchUniverse(scope.project, scope.factory, {'set-mechanic-location': {mechanic: id, location}});
   return {commands, pick, pickTransport, pickFuel, addBeacon, loadFlow, setLocation, cancelPending};

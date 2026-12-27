@@ -555,109 +555,108 @@ pub async fn get_blueprint_logistics_catalog(
     manual: Option<bool>,
 ) -> Result<BlueprintLogisticsCatalog, String> {
     let state = host.state();
-    let task = super::flow::factory_flow_task(state, project, factory, None).await?;
+    let task = super::flow::flow_task(state, project, factory, None).await?;
     let worker = host.clone();
-    let menu = move |settings: FactorySettings,
-                     snapshot: &ProjectSnapshot,
-                     access: &Accessibility| {
-        let (fluid_ports, catalog) = load_blueprint_logistics_context(
-            snapshot,
-            &settings,
-            access,
-            worker.state(),
-            manual.unwrap_or_default(),
-        )?;
-        let max_stack = catalog.max_achievable_belt_stack_size();
-        let (default_opts, _) =
-            metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
-        let default_output_inserter_name = if max_stack > 1 {
-            catalog
-                .pick_inserter(1, 10.0, max_stack, None)
-                .map(|ins| ins.name.clone())
-        } else {
-            None
-        };
+    let menu =
+        move |settings: FactorySettings, snapshot: &ProjectSnapshot, access: &Accessibility| {
+            let (fluid_ports, catalog) = load_blueprint_logistics_context(
+                snapshot,
+                &settings,
+                access,
+                worker.state(),
+                manual.unwrap_or_default(),
+            )?;
+            let max_stack = catalog.max_achievable_belt_stack_size();
+            let (default_opts, _) =
+                metatorio_blueprint::LayoutOptions::from_catalog(&catalog, None, 1, None);
+            let default_output_inserter_name = if max_stack > 1 {
+                catalog
+                    .pick_inserter(1, 10.0, max_stack, None)
+                    .map(|ins| ins.name.clone())
+            } else {
+                None
+            };
 
-        Ok(BlueprintLogisticsCatalog {
-            output_container: fluid_ports.output_container().map(str::to_owned),
-            roboports: catalog.roboports.clone(),
-            qualities: catalog
-                .qualities
-                .iter()
-                .map(|q| BlueprintLogisticsQuality {
-                    name: q.name.clone(),
-                    inserter_speed_multiplier: q.inserter_speed_multiplier,
-                    supply_distance_bonus: q.supply_distance_bonus,
-                    wire_reach_bonus: q.wire_reach_bonus,
-                    inserter_rates: catalog
-                        .inserters
-                        .iter()
-                        .map(|arm| (arm.name.clone(), arm.estimated_rate_at(q)))
-                        .collect(),
-                })
-                .collect(),
-            belts: catalog
-                .belts
-                .iter()
-                .map(|b| BlueprintBeltOption {
-                    belt_name: b.belt_name.clone(),
-                    underground_name: b.underground_name.clone(),
-                    splitter_name: b.splitter_name.clone(),
-                    base_items_per_sec: b.transport_items_per_sec,
-                    max_underground_gap: b.max_underground_gap,
-                })
-                .collect(),
-            undergrounds: catalog
-                .undergrounds
-                .iter()
-                .map(|p| BlueprintUndergroundOption {
-                    name: p.name.clone(),
-                    base_items_per_sec: p.base_items_per_sec,
-                    max_underground_gap: p.max_underground_gap,
-                })
-                .collect(),
-            splitters: catalog
-                .splitters
-                .iter()
-                .map(|p| BlueprintSplitterOption {
-                    name: p.name.clone(),
-                    base_items_per_sec: p.base_items_per_sec,
-                })
-                .collect(),
-            poles: catalog
-                .poles
-                .iter()
-                .map(|p| BlueprintPoleOption {
-                    name: p.name.clone(),
-                    footprint_w: p.footprint.0,
-                    footprint_h: p.footprint.1,
-                    wire_reach: p.wire_reach,
-                    supply_radius: p.supply_radius,
-                })
-                .collect(),
-            inserters: catalog
-                .inserters
-                .iter()
-                .map(|i| BlueprintInserterOption {
-                    name: i.name.clone(),
-                    reach: i.reach,
-                    bulk: i.bulk,
-                    max_belt_stack_size: i.max_belt_stack_size,
-                    hand_capacity: i.hand_capacity,
-                    estimated_items_per_sec: i.estimated_items_per_sec,
-                })
-                .collect(),
-            max_achievable_belt_stack_size: max_stack,
-            tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
-            default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
-            default_pole_name: default_opts.pole_name,
-            default_inserter_name: default_opts.inserter_name,
-            default_long_inserter_name: default_opts.long_inserter_name,
-            default_output_inserter_name,
-            default_placement_trials: default_opts.search.placement_trials,
-            default_layout_seed: default_opts.search.seed,
-        })
-    };
+            Ok(BlueprintLogisticsCatalog {
+                output_container: fluid_ports.output_container().map(str::to_owned),
+                roboports: catalog.roboports.clone(),
+                qualities: catalog
+                    .qualities
+                    .iter()
+                    .map(|q| BlueprintLogisticsQuality {
+                        name: q.name.clone(),
+                        inserter_speed_multiplier: q.inserter_speed_multiplier,
+                        supply_distance_bonus: q.supply_distance_bonus,
+                        wire_reach_bonus: q.wire_reach_bonus,
+                        inserter_rates: catalog
+                            .inserters
+                            .iter()
+                            .map(|arm| (arm.name.clone(), arm.estimated_rate_at(q)))
+                            .collect(),
+                    })
+                    .collect(),
+                belts: catalog
+                    .belts
+                    .iter()
+                    .map(|b| BlueprintBeltOption {
+                        belt_name: b.belt_name.clone(),
+                        underground_name: b.underground_name.clone(),
+                        splitter_name: b.splitter_name.clone(),
+                        base_items_per_sec: b.transport_items_per_sec,
+                        max_underground_gap: b.max_underground_gap,
+                    })
+                    .collect(),
+                undergrounds: catalog
+                    .undergrounds
+                    .iter()
+                    .map(|p| BlueprintUndergroundOption {
+                        name: p.name.clone(),
+                        base_items_per_sec: p.base_items_per_sec,
+                        max_underground_gap: p.max_underground_gap,
+                    })
+                    .collect(),
+                splitters: catalog
+                    .splitters
+                    .iter()
+                    .map(|p| BlueprintSplitterOption {
+                        name: p.name.clone(),
+                        base_items_per_sec: p.base_items_per_sec,
+                    })
+                    .collect(),
+                poles: catalog
+                    .poles
+                    .iter()
+                    .map(|p| BlueprintPoleOption {
+                        name: p.name.clone(),
+                        footprint_w: p.footprint.0,
+                        footprint_h: p.footprint.1,
+                        wire_reach: p.wire_reach,
+                        supply_radius: p.supply_radius,
+                    })
+                    .collect(),
+                inserters: catalog
+                    .inserters
+                    .iter()
+                    .map(|i| BlueprintInserterOption {
+                        name: i.name.clone(),
+                        reach: i.reach,
+                        bulk: i.bulk,
+                        max_belt_stack_size: i.max_belt_stack_size,
+                        hand_capacity: i.hand_capacity,
+                        estimated_items_per_sec: i.estimated_items_per_sec,
+                    })
+                    .collect(),
+                max_achievable_belt_stack_size: max_stack,
+                tech_max_belt_stack_size: catalog.tech_bonuses.max_belt_stack_size(),
+                default_belt_name: catalog.best_belt().map(|b| b.belt_name.clone()),
+                default_pole_name: default_opts.pole_name,
+                default_inserter_name: default_opts.inserter_name,
+                default_long_inserter_name: default_opts.long_inserter_name,
+                default_output_inserter_name,
+                default_placement_trials: default_opts.search.placement_trials,
+                default_layout_seed: default_opts.search.seed,
+            })
+        };
     super::flow::preview(
         state,
         task,

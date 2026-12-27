@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   flowObjectKey, matchesFlow, matchesMechanic, MechanicFlowCache, MechanicFlowPages, FLOW_PAGE_SIZE,
+  checkedSources, localPreview, locatedPreview,
 } from '../src/lib/mechanic-filter.ts';
 
 const item = (id, quality = 'normal') => ({Item: {id, quality}});
@@ -87,7 +88,7 @@ test('flow pages coalesce misses, keep caller order and scope and bound concurre
     requests.push({project, factory, revision, rows});
     if (requests.length === 1) await first.promise;
     return rows.map(([index, id]) => [['Heat', index + id]]);
-  });
+  }, localPreview);
   const all = Array.from({length:FLOW_PAGE_SIZE + 2}, (_,i) => pages.get(2, 3, 9, i, 1000+i));
   const other = [pages.get(2, 3, 10, 0, 5), pages.get(2, 4, 9, 0, 5), pages.get(1, 3, 9, 0, 5)];
   await Promise.all(other);
@@ -96,7 +97,7 @@ test('flow pages coalesce misses, keep caller order and scope and bound concurre
   ]);
   first.resolve();
   const answers = await Promise.all(all);
-  assert.deepEqual(answers.map(row => row[0].amount), all.map((_, i) => 1000 + 2*i));
+  assert.deepEqual(answers.map(row => row.flows[0].amount), all.map((_, i) => 1000 + 2*i));
   assert.equal(requests.at(-1).rows.length, 2);
 });
 
@@ -108,8 +109,8 @@ test('a missing row, empty expansion and failed page have distinct retry behavio
     if (calls.length === 2) throw Error('transport');
     if (calls.length === 3) return [];
     return [[['Heat', 12]]];
-  });
-  const read = id => cache.get(String(id),'cfg', () => pages.get(2,3,9,id-1,id), 9);
+  }, localPreview);
+  const read = id => cache.get(String(id),'cfg', async () => (await pages.get(2,3,9,id-1,id)).flows, 9);
   const [empty, missing] = await Promise.allSettled([read(1), read(2)]);
   assert.deepEqual(empty, {status:'fulfilled',value:[]});
   assert.equal(missing.status, 'rejected');
@@ -128,4 +129,34 @@ test('an obsolete in-flight page cannot poison a newer revision with the same in
   old.reject(Error('stale revision'));
   await assert.rejects(stale);
   assert.equal(await cache.get('id','config', () => {throw Error('must reuse')}, 4), fresh);
+});
+
+test('located pages keep solar and locations; a bad or missing row fails independently and retries', async () => {
+  const planet = {kind:'planet', name:'vulcanus'}, space = {kind:'space'};
+  const solar = {average_power:24000};
+  const transfer = [{location:planet,flow:item('ore','rare')}, {location:space,flow:item('ore','rare')}];
+  assert.equal(checkedSources(transfer), transfer);
+  assert.throws(() => checkedSources([{flow:'Heat'}]));
+  const flows = transfer.map((flow,i) => ({flow,amount:i ? 1 : -1}));
+  const good = id => ({id,flows,solar_balance:solar,error:null});
+  const calls = [];
+  const pages = new MechanicFlowPages(async (_p, _u, _rev, rows) => {
+    calls.push(rows);
+    return calls.length === 1 ? [
+      good(8), null, good(44), {...good(11),error:'禁用设备'},
+      {...good(12),flows:[{flow:{flow:'Heat'},amount:2}]},
+      {id:13,flows:[],solar_balance:null,error:null},
+    ] : rows.map(([,id]) => good(id));
+  }, locatedPreview);
+  const cache = new MechanicFlowCache();
+  const read = id => cache.get(String(id),'v1', () => pages.get(1,2,3,id-8,id), 3);
+  const [ok,missing,wrong,refused,malformed,empty] = await Promise.allSettled([8,9,10,11,12,13].map(read));
+  assert.deepEqual(ok.value, {flows:[{...transfer[0],amount:-1},{...transfer[1],amount:1}],solar});
+  assert.deepEqual(empty.value, {flows:[],solar:null});
+  assert.match(missing.reason.message, /机制不存在/);
+  assert.match(wrong.reason.message, /不匹配/);
+  assert.match(refused.reason.message, /禁用设备/);
+  assert.match(malformed.reason.message, /地点/);
+  await Promise.all([8,9,10,11,12,13].map(read));
+  assert.deepEqual(calls[1], [[1,9],[2,10],[3,11],[4,12]]);
 });

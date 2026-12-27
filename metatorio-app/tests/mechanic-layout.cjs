@@ -94,6 +94,13 @@ async function seed(page, count, withHeat = false) {
     }
     if(command==='allowed_modules') return ['speed-module-3','quality-module-3'];
     if(command==='solar_balance') return doc.projects[0]?.factories[0]?.settings.surface ? {continuous_daylight:true,peak_power:180000,average_power:180000,surplus_per_cycle:0,cycle_seconds:0,recommended_accumulators:0,accumulator_capacity:0} : {continuous_daylight:false,peak_power:60000,average_power:42000,surplus_per_cycle:100,cycle_seconds:420,recommended_accumulators:0.84,accumulator_capacity:5000000};
+    if(command==='universe_sources')return [];
+    if(command==='universe_preview_batch') {
+     const universe=doc.projects.find(p=>p.id===args.project)?.universes?.find(u=>u.id===args.universe);
+     if(args.rows.length>512) throw Error('unbounded universe preview');
+     return args.rows.map(([index,id])=>universe?.mechanics[index]?.id===id
+       ? {id,flows:[],error:null,solar_balance:null}:null);
+    }
     if(command==='mechanic_flow_batch') {
      // One IPC call. Forward each logical expansion to the existing
      // per-row fixture so individual descriptions and failures still apply.

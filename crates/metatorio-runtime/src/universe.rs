@@ -6,7 +6,9 @@
 
 pub(crate) mod cargo;
 mod inputs;
+mod sites;
 pub(crate) use inputs::UniverseInputs;
+pub use sites::SourceSites;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -135,47 +137,6 @@ pub(crate) fn space_source_flows(store: &PrototypeStore) -> Flow {
 
 pub(crate) fn planet_source_flows(store: &PrototypeStore, planet: &str) -> Flow {
     crate::planet::implicit_source_flows(store, planet, None)
-}
-
-/// 保留预算/分析轴所引用的可达自然来源，不能依赖某个零用量机制恰好位于该星球。
-fn used_locations<'a>(
-    store: &PrototypeStore,
-    universe: &UniverseDocument,
-    accessibility: &metatorio_core::Accessibility,
-    metrics: impl IntoIterator<Item = &'a crate::analysis::Indicator>,
-) -> BTreeSet<Location> {
-    let mut locations = BTreeSet::new();
-    // 太空始终纳入：星块是全局隐式来源，即使没有显式太空机制也能直接供给星球目标。
-    locations.insert(Location::Space);
-    for entry in &universe.mechanics {
-        locations.insert(entry.mechanic.location().clone());
-    }
-    for input in &universe.external_inputs {
-        locations.insert(input.flow.location.clone());
-    }
-    for target in &universe.targets {
-        locations.insert(target.flow.location.clone());
-    }
-    for expression in &universe.target_expressions {
-        for term in &expression.terms {
-            locations.insert(term.flow.location.clone());
-        }
-    }
-    // Never synthesize a source from a metric. As in auto-planning, a
-    // metric-only planet must be unlocked and have actual map resources.
-    for location in metrics
-        .into_iter()
-        .flat_map(|metric| metric.supply_locations())
-    {
-        if let Location::Planet(name) = location
-            && !locations.contains(location)
-            && store.get(PrototypeGroup::Planet, name).is_some()
-            && accessibility.is_accessible(&metatorio_core::Accessible::Planet(name.clone()))
-        {
-            locations.insert(location.clone());
-        }
-    }
-    locations
 }
 
 fn add_located_conversion_flows(
@@ -399,6 +360,41 @@ fn expand_entry_at(
     expand_prepared(store, game, &entry.mechanic, costs)
 }
 
+/// A page and a full preview share the same expansion, including the
+/// environment of each local row. A transport always uses the base game.
+pub struct PreviewRows<'a> {
+    store: &'a PrototypeStore,
+    base: &'a metatorio_core::GameState,
+    costs: &'a crate::document::OrbitalTransportCosts,
+    games: HashMap<&'a Location, metatorio_core::GameState>,
+}
+
+impl<'a> PreviewRows<'a> {
+    pub fn new(
+        store: &'a PrototypeStore,
+        base: &'a metatorio_core::GameState,
+        costs: &'a crate::document::OrbitalTransportCosts,
+    ) -> Self {
+        Self {
+            store,
+            base,
+            costs,
+            games: HashMap::new(),
+        }
+    }
+
+    pub fn row(&mut self, entry: &'a crate::UniverseMechanicEntry) -> UniversePreviewEntry {
+        let game = match &entry.mechanic {
+            LocatedMechanic::Local(local) => self
+                .games
+                .entry(&local.location)
+                .or_insert_with(|| inputs::game_at(self.store, self.base, &local.location)),
+            _ => self.base,
+        };
+        preview_entry_at(self.store, game, entry, self.costs)
+    }
+}
+
 /// The same per-row coefficients and diagnostics as [`preview_universe`].
 /// Callers selecting one row need neither the other rows nor a source scan.
 pub fn preview_universe_entry(
@@ -461,38 +457,18 @@ pub fn preview_universe(
 
 fn preview_selected(inputs: &UniverseInputs<'_>) -> UniversePreview {
     let (store, project, universe, accessibility) = inputs.parts();
-    let mut games = HashMap::new();
+    let mut page = PreviewRows::new(
+        store,
+        inputs.base(),
+        &project.settings.orbital_transport_costs,
+    );
     let mechanics = universe
         .mechanics
         .iter()
-        .map(|entry| {
-            let game = match &entry.mechanic {
-                LocatedMechanic::Local(local) => inputs.cached(&mut games, &local.location),
-                _ => inputs.base(),
-            };
-            preview_entry_at(
-                store,
-                game,
-                entry,
-                &project.settings.orbital_transport_costs,
-            )
-        })
+        .map(|entry| page.row(entry))
         .collect();
-    let sources = used_locations(
-        store,
-        universe,
-        accessibility,
-        universe.budgets.iter().map(|b| &b.metric),
-    )
-    .iter()
-    .flat_map(|location| {
-        let flow = match location {
-            Location::Planet(name) => planet_source_flows(store, name),
-            Location::Space => space_source_flows(store),
-        };
-        locate_flow(location, flow).into_keys()
-    })
-    .collect();
+    let sources = SourceSites::document(universe, universe.budgets.iter().map(|b| &b.metric))
+        .sources(store, accessibility);
     UniversePreview { mechanics, sources }
 }
 
@@ -554,7 +530,7 @@ pub(crate) fn build_universe_problem<'a>(
 ) -> Result<UniverseProblem, String> {
     let (store, project, source, accessibility) = inputs.parts();
     debug_assert_eq!(source.id, universe.id);
-    let mut locations = used_locations(store, universe, accessibility, metrics);
+    let mut locations = SourceSites::document(universe, metrics).locations(store, accessibility);
     locations.extend(deferred_planets.iter().cloned());
     crate::validate::universe_profile(store, universe, false, &[]).map_err(|e| e.to_string())?;
     let mut flows: metatorio_core::AIndexMap<UniverseVarId, (SolverFlow<LocatedDualVar>, f64)> =

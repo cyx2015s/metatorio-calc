@@ -11,7 +11,6 @@ withBrowser({ port: 5224 }, async (browser, url) => {
    doc.projects[0].universes=[];
    doc.projects[0].settings.time_scale='seconds';
    window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
-    if(command==='universe_preview')return {mechanics:[],sources:[]};
     if(command==='solve_universe')return {project:args.project,universe:args.universe,revision,status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{}};
     if(command==='dispatch'&&args.message.action?.action){
      const {project:p,factory:f,action:a}=args.message.action,project=doc.projects.find(pj=>pj.id===p),factory=project?.factories.find(fa=>fa.id===f);

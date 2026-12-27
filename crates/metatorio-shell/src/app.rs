@@ -1881,8 +1881,9 @@ use metatorio_runtime::suggestion::suggest_for_flow;
 mod flow;
 use flow::mechanic_flow_for;
 pub use flow::{
-    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicFlowBatch, mechanic_columns,
-    mechanic_flow_batch, mechanic_flow_from_snapshot,
+    MECHANIC_FLOW_BATCH_LIMIT, MechanicColumn, MechanicFlowBatch, UniversePreviewBatch,
+    mechanic_columns, mechanic_flow_batch, mechanic_flow_from_snapshot, universe_preview_batch,
+    universe_sources,
 };
 pub(crate) use flow::{factory_row_preview, universe_row_preview};
 
@@ -2538,34 +2539,6 @@ async fn solve_factory_tracked(
     solution.revision = revision;
     let read = SolveOrigin::validated(*origin, revision, solution.report.context_generation)?;
     Ok((solution, read))
-}
-
-pub async fn universe_preview_offlock(
-    host: &Arc<dyn Host>,
-    project: ProjectId,
-    universe: metatorio_runtime::UniverseId,
-) -> Result<metatorio_runtime::universe::UniversePreview, String> {
-    ensure_context_for_project_offlock(host.state(), project).await?;
-    let task = with_runtime(host.state(), |r| {
-        r.universe_task(project, universe)
-            .map_err(|e| e.to_string())
-    })?;
-    let (preview, cold) = tokio::task::spawn_blocking(move || {
-        let snapshot = task.resolve().map_err(|e| e.to_string())?.into_inner();
-        let accessibility = snapshot.resolve_accessibility();
-        let preview = snapshot.preview_with(&accessibility);
-        let cold = (!snapshot.has_cached_accessibility())
-            .then_some((snapshot.into_inputs(), accessibility));
-        Ok::<_, String>((preview, cold))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    // The worker drops the universe rows. A caller that abandoned the
-    // request must not publish its calculation after the detached job ends.
-    if let Some((inputs, accessibility)) = cold {
-        cache_snapshot_accessibility(host.as_ref(), &inputs, accessibility);
-    }
-    Ok(preview)
 }
 
 /// 锁外求解一个宇宙工厂：锁内只取快照，重型 LP 在阻塞线程池执行。
@@ -4720,7 +4693,7 @@ mod tests {
             .await
             .unwrap();
         // The menu warms the same scoped research cache used by generation.
-        let task = flow::factory_flow_task(host.state(), project, factory, None)
+        let task = flow::flow_task(host.state(), project, factory, None)
             .await
             .unwrap();
         assert!(task.resolve().unwrap().has_cached_accessibility());
@@ -4869,10 +4842,24 @@ mod tests {
                 .unwrap();
             task.resolve().unwrap()
         };
-        let preview = || universe_preview_offlock(&host, project, universe);
+        let preview = || {
+            let revision = host.state().runtime.lock().unwrap().state().revision;
+            universe_preview_batch(
+                &host,
+                project,
+                universe,
+                revision,
+                vec![(0, metatorio_runtime::MechanicId(3))],
+            )
+        };
         let reference = capture().preview();
         assert_eq!(reference.mechanics.len(), 1);
         assert!(!reference.mechanics[0].flows.is_empty());
+        let reference = reference
+            .mechanics
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>();
         assert!(!capture().has_cached_accessibility());
 
         // Occupy the only worker so the request is pinned before either the

@@ -20,10 +20,11 @@ withBrowser({ port: 5224 }, async (browser, url) => {
         const publication = { ...await invoke(command, args), revision,
           solve_generations: window.__scopeVersions(doc, generation) };
         if (!window.__delayDocument) return publication;
-        window.__delayDocument = false;
-        return new Promise(resolve => window.__releaseDocument = () => resolve(publication));
+        const signal = window.__delayDocument;
+        window.__delayDocument = null;
+        return new Promise(resolve => signal(() => resolve(publication)));
       }
-      if (command === 'universe_preview') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
+      if (command === 'universe_sources') return new Promise((resolve, reject) => window.__previewRequests.push({ resolve, reject }));
       if (command === 'dispatch') {
         const action = args.message.action.action;
         if (action['set-name']) p.name = action['set-name'].name;
@@ -69,13 +70,23 @@ withBrowser({ port: 5224 }, async (browser, url) => {
       entry: previous[0] !== runtime.selectedFactory.mechanics[0], sibling: previous[1] === runtime.selectedFactory.mechanics[1],
       factory: factories[1] === runtime.selectedProject.factories[1] };
     // A superseded refresh cannot publish its older snapshot.
-    window.__delayDocument = true;
+    const hold = () => new Promise(resolve => { window.__delayDocument = resolve; });
+    const original = runtime.selectedProject.name;
+    const paused = hold();
+    window.__layoutDocument.projects[0].name = 'superseded';
+    window.__externalEdit();
     const first = runtime.refresh();
+    const release = await paused;
+    const queued = hold();
     window.__layoutDocument.projects[0].name = 'latest';
+    window.__externalEdit();
     const second = runtime.refresh();
-    window.__releaseDocument();
+    release();
+    const finish = await queued;
+    const skipped = runtime.selectedProject.name === original;
+    finish();
     await Promise.all([first, second]);
-    return { name, display, numeric, reload, oldValue, changed, latest: runtime.selectedProject.name };
+    return { name, display, numeric, reload, oldValue, changed, skipped, latest: runtime.selectedProject.name };
   });
   assert.deepEqual(result.name, { same: true, solve: true, flows: 0 });
   assert.deepEqual(result.display, { same: true, flows: 0 });
@@ -85,19 +96,20 @@ withBrowser({ port: 5224 }, async (browser, url) => {
   assert.ok(result.reload > 0, 'context cache invalidation still reloads visible coefficients');
   assert.equal(result.oldValue, 0, 'published snapshots are not mutated');
   assert.deepEqual(result.changed, { array: true, entry: true, sibling: true, factory: true });
+  assert.ok(result.skipped, 'the first response was never visible');
   assert.equal(result.latest, 'latest');
   const cache = await page.evaluate(async () => {
     const { runtime } = await import('/src/lib/runtime/store.svelte.ts');
-    const old = runtime.loadUniversePreview(1, 9).catch(() => 'old failure');
+    const old = runtime.loadUniverseSources(1, 9).catch(() => 'old failure');
     window.__layoutDocument.projects[0].settings.mining_productivity = 1;
     window.__externalEdit();
     await runtime.refresh();
-    const current = runtime.loadUniversePreview(1, 9);
-    const reused = runtime.loadUniversePreview(1, 9) === current;
+    const current = runtime.loadUniverseSources(1, 9);
+    const reused = runtime.loadUniverseSources(1, 9) === current;
     window.__previewRequests[0].reject('old failure');
     await old;
-    const afterFailure = runtime.loadUniversePreview(1, 9) === current;
-    window.__previewRequests[1].resolve({ mechanics: [], implicit_sources: [] });
+    const afterFailure = runtime.loadUniverseSources(1, 9) === current;
+    window.__previewRequests[1].resolve([]);
     await current;
     return { reused, afterFailure, requests: window.__previewRequests.length };
   });

@@ -23,7 +23,7 @@
   const inputKeys=$derived(new Set(inputs.map(input=>key(input.flow))));
   const projectId=$derived(project);
   const universeId=$derived(universe.id);
-  const environmentKey=$derived(runtime.mechanicEnvironmentKey({project:projectId,factory:universeId,kind:'universe'}));
+  const environmentKey=$derived(runtime.universeSourceKey(projectId,universeId));
   let dragInputs=$state<typeof universe.external_inputs>([]);
   $effect(()=>{dragInputs=inputs;});
   const implicit=$derived(sources.filter(flow=>!inputKeys.has(key(flow))));
@@ -31,7 +31,7 @@
     const p=projectId,u=universeId;
     void environmentKey; void runtime.flowRevision;
     let alive=true;loading=true;error='';sources=[];
-    untrack(()=>runtime.loadUniversePreview(p,u)).then(preview=>{if(alive)sources=preview.sources;}).catch(e=>{if(alive)error=String(e);}).finally(()=>{if(alive)loading=false;});
+    untrack(()=>runtime.loadUniverseSources(p,u)).then(values=>{if(alive)sources=values;}).catch(e=>{if(alive)error=String(e);}).finally(()=>{if(alive)loading=false;});
     return ()=>{alive=false;};
   });
   const drag = dragOrigin(() => planningInputs.startInputDrag());

@@ -4,7 +4,7 @@
   import { diagnosticFrom } from "../../diagnostic";
   import { universeView } from "../../mechanics/located";
   import { richTextPlain } from "../../rich-text";
-  import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow, universePreview } from "../../runtime/client";
+  import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
   import { scopeMessage, scopeTarget, type MechanicScope } from "../../runtime/mechanic-commands";
   import { inspectionValue } from "../../runtime/project-settings";
@@ -265,14 +265,17 @@
     // Success closes the dialog. On failure, save() refreshes the document
     // and handles all pending changes before displaying the original error.
     untrack(() => { if (!saving) syncInputs(current); });
-    if (universe) {
-      let valid = true;
-      sources = [];
-      void universePreview(project.id, universe.id)
-        .then(p => { if (valid) sources = p.sources; })
-        .catch(() => { if (valid) sources = []; });
-      return () => { valid = false; };
-    }
+  });
+
+  const sourceKey = $derived(universe ? runtime.universeSourceKey(project.id, universe.id) : "");
+  $effect(() => {
+    sources = [];
+    if (!sourceKey) return;
+    let valid = true;
+    untrack(() => runtime.loadUniverseSources(project.id, universe!.id))
+      .then(values => { if (valid) sources = values; })
+      .catch(() => { if (valid) sources = []; });
+    return () => { valid = false; };
   });
 
   async function analyze() {

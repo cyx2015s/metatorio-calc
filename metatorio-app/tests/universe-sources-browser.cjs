@@ -20,7 +20,7 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
       return stringify.call(this, value, ...rest);
     };
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
-      if (command === 'universe_preview') {window.__sourcePreviews++; return {mechanics: [], sources};}
+      if (command === 'universe_sources') {window.__sourcePreviews++; return sources;}
       if (command === 'solve_universe') return {project: 1, universe: 9, status: {status: 'solved', cost: 0, mechanics: [], flows: []}};
       if (command === 'dispatch') {
         const a = args.message.action.action;
@@ -36,9 +36,9 @@ withBrowser({port: Number(process.env.UI_TEST_PORT || 5228)}, async (browser, ur
   await page.getByRole('button', {name: '列表', exact: true}).click();
   await page.evaluate(async () => {
     const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
-    const load = runtime.loadUniversePreview.bind(runtime);
+    const load = runtime.loadUniverseSources.bind(runtime);
     window.__sourceReads = 0;
-    runtime.loadUniversePreview = (...args) => {window.__sourceReads++; return load(...args);};
+    runtime.loadUniverseSources = (...args) => {window.__sourceReads++; return load(...args);};
     window.__sourceKeys = 0;
     await runtime.selectUniverse(9);
   });

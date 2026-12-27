@@ -124,7 +124,7 @@
       environmentKey,
       localize: (kind, name) => runtime.localizedName(kind, name),
     };
-  }, (project, factory, id, mechanic) => actions!.loadFlow(id, mechanic));
+  }, entry => actions!.loadFlow(entry));
   let prevWorkspaceScope = untrack(() => scope);
   let lastTraceSeq = 0;
   let lastFocusSeq = 0;

@@ -1,0 +1,189 @@
+const {withBrowser, waitFor} = require('./browser-harness.cjs');
+const {seed} = require('./mechanic-layout.cjs');
+const assert = require('node:assert/strict');
+
+withBrowser({port: Number(process.env.UI_TEST_PORT || 5367)}, async (browser, url) => {
+  const page = await browser.newPage({viewport:{width:1600,height:1000}}), errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await seed(page, 1);
+  await page.addInitScript(() => {
+    const p = window.__layoutDocument.projects[0], factory = p.factories[0];
+    const at = name => ({kind:'planet', name}), item = id => ({id,quality:'normal'});
+    // Same scope and row numbers on purpose. The two cargo directions
+    // project to the same item-launch control and must not share coefficients.
+    const mechanics = Array.from({length:1027}, (_,i) => ({
+      id:i+1, enabled:i!==444, mechanic:{type:'local', location:at('nauvis'),
+        mechanic:structuredClone(factory.mechanics[0].mechanic)},
+    }));
+    mechanics[1].mechanic.mechanic = {type:'solar', solar_panel:item('solar-panel'), accumulator:item('accumulator')};
+    mechanics[2].mechanic = {type:'rocket-export', location:at('nauvis'), item:item('iron-plate')};
+    const located = {location:at('vulcanus'), flow:{Item:item('iron-plate')}};
+    const u = {id:2,name:'分页验证',mechanics,strict_source:true,strict_sink:false,
+      external_inputs:[{id:8,flow:located,penalty:1}],targets:[{id:9,flow:located,amount:1}],target_expressions:[]};
+    p.universes = [u];
+    const s = window.__pages = {p,u,revision:0,session:'browser',game:1,level:0,calls:[],sources:0,invalid:0,
+      hold(cmd) {
+        let signal, release;
+        const started = new Promise(r => signal = r), gate = new Promise(r => release = r);
+        this.block = {cmd, signal, gate};
+        return {started, release};
+      }};
+    let fail = true;
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
+      if (cmd === 'sync_document') {
+        const sync = await original(cmd,args);
+        return {...sync,session:s.session,revision:s.revision,context_generations:[[1,s.game]],
+          implicit_universe_quality:s.level ? [[1,u.id,s.level]] : [],
+          solve_generations:window.__scopeVersions(sync.update.document,s.revision)};
+      }
+      if (cmd === 'solve_universe') return {project:p.id,universe:u.id,revision:s.revision,
+        status:{status:'solved',cost:0,mechanics:[],flows:[]},report:{context_generation:s.game}};
+      if (cmd !== 'universe_sources' && cmd !== 'universe_preview_batch') return original(cmd,args);
+      if (args.project !== p.id || args.universe !== u.id || args.revision !== s.revision ||
+          (args.rows && (args.rows.length>512 || args.rows.some(([i,id]) => mechanics[i]?.id!==id)))) {
+        s.invalid++;
+        throw Error('wrong revision, page or address');
+      }
+      const stamp = (s.session==='browser' ? s.game : 20) + s.level;
+      let reply;
+      if (cmd === 'universe_sources') {
+        s.sources++;
+        reply = [{...located,flow:{Custom:{name:'source-'+stamp}}}];
+      } else {
+        s.calls.push(args.rows);
+        reply = args.rows.map(([i,id]) => {
+          if (id===999 && fail) { fail=false; return {id:-1,flows:[],error:null,solar_balance:null}; }
+          const m = mechanics[i].mechanic;
+          const amount = m.type==='rocket-export' ? -stamp : stamp;
+          return {id,error:null,flows:[{flow:{location:m.location,flow:'Electricity'},amount,rate:amount,scale:1}],
+            solar_balance:id===2 ? {continuous_daylight:false,average_power:42,peak_power:60,
+              cycle_seconds:420,surplus_per_cycle:100,accumulator_capacity:500,recommended_accumulators:0.2} : null};
+        });
+      }
+      if (s.block?.cmd===cmd) {
+        const hold=s.block;
+        s.block=null;
+        hold.signal();
+        await hold.gate;
+      }
+      return reply;
+    };
+  });
+
+  await page.goto(url);
+  await page.locator('.mech-card .flow-chip').first().waitFor();
+  await page.evaluate(async () => {
+    const {runtime} = await import('/src/lib/runtime/store.svelte.ts');
+    window.__pages.runtime=runtime;
+    await runtime.selectUniverse(2);
+  });
+  await waitFor(() => page.evaluate(() => window.__pages.calls.length && window.__pages.sources));
+  await page.locator('.mech-card .flow-chip').first().waitFor();
+  assert.ok(await page.evaluate(() => window.__pages.calls.flat().length < 1027),
+    'visible cards and the supply panel do not read all rows');
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const panel=page.getByRole('region',{name:'机制流筛选'});
+  await panel.getByText('1 个机制读取失败，尚未判定').waitFor();
+  await panel.getByRole('button',{name:'重试',exact:true}).click();
+  await waitFor(async () => !/正在读取|读取失败/.test(await panel.textContent()));
+  const batches=await page.evaluate(() => window.__pages.calls);
+  assert.ok(batches.some(rows => rows.length>1));
+  assert.equal(new Set(batches.flat().map(([,id]) => id)).size,1027);
+  assert.deepEqual(batches.at(-1),[[998,999]], 'a failed row alone is retried');
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  await page.evaluate(() => window.__pages.runtime.selectFactory(2));
+  await page.locator('.mech-card .flow-chip').first().waitFor();
+
+  const result = await page.evaluate(async () => {
+    const s=window.__pages, r=s.runtime;
+    const {mechanicView} = await import('/src/lib/mechanics/located.ts');
+    const local = {project:1,factory:2}, scope = {...local,kind:'universe'};
+    const row = i => mechanicView(r.document.projects[0].universes[0].mechanics[i]);
+    const read = i => r.loadMechanicPreview(scope,row(i));
+    const first = async i => (await read(i)).flows[0];
+    const failed = promise => promise.then(()=>false,()=>true);
+    const calls = () => s.calls.splice(0).flat();
+    const refresh = () => { s.revision++; return r.refresh(); };
+    r.clearMechanicFlowCache();
+    calls();
+    const [ordinary, located, solar] = await Promise.all([
+      r.loadMechanicPreview(local, r.selectedFactory.mechanics[0]),
+      Promise.all([0,1,2].map(first)), r.loadSolarBalance(scope,row(1)),
+    ]);
+    const mixed = [ordinary.flows[0].location ?? null, located[0].location.name,
+      located[2].amount, solar.average_power, calls()];
+    s.u.targets[0].amount++;
+    s.u.external_inputs[0].penalty++;
+    s.u.mechanics[1].enabled=false;
+    await refresh();
+    await Promise.all([0,1,2].map(read));
+    const unchanged=calls();
+    s.p.settings.orbital_transport_costs={rocket_export_per_kg:7};
+    await refresh();
+    await Promise.all([0,1,2].map(read));
+    const prices=calls();
+    const before=row(2);
+    s.u.mechanics[2].mechanic.type='orbital-drop';
+    await refresh();
+    const direction=[await failed(r.loadMechanicPreview(scope,before)),(await first(2)).amount,calls()];
+
+    const old=row(0);
+    s.u.mechanics[0].mechanic.location.name='gleba';
+    await refresh();
+    const gate=s.hold('universe_preview_batch'), pending=failed(read(0));
+    await gate.started;
+    const moved=s.u.mechanics.shift();
+    moved.mechanic.location.name='fulgora';
+    s.u.mechanics.splice(4,0,moved);
+    await refresh();
+    const current=await first(4);
+    gate.release();
+    const movement = [await pending, await failed(r.loadMechanicPreview(scope,old)),
+      current.location.name, (await first(4)).location.name, calls()];
+
+    s.u.overrides=[{field:'mining_productivity',value:0.7}];
+    await refresh();
+    await read(4);
+    const localSetting=calls();
+    s.p.settings.mining_productivity=0.3;
+    await refresh();
+    await read(4);
+    const masked=calls();
+    s.u.overrides=[];
+    await refresh();
+    await read(4);
+    const inherited=calls();
+    s.level=2;
+    await refresh();
+    const grade=(await first(4)).amount;
+    s.game=2;
+    await r.refresh();
+    const replaced=(await first(4)).amount;
+
+    // Same IDs, revision, document, settings and catalog stamp in another
+    // workspace. Never let either reply revive the old workspace's results.
+    r.clearMechanicFlowCache();
+    calls();
+    const pageGate=s.hold('universe_preview_batch'), oldPage=failed(read(4));
+    await pageGate.started;
+    const sourceGate=s.hold('universe_sources'), oldSources=failed(r.loadUniverseSources(1,2));
+    await sourceGate.started;
+    s.session='next';
+    await r.refresh();
+    const newPage=await first(4), fresh=await r.loadUniverseSources(1,2);
+    pageGate.release();
+    sourceGate.release();
+    const late=[await oldPage,await oldSources,newPage.amount,(await first(4)).amount,
+      fresh[0].flow.Custom.name,fresh===await r.loadUniverseSources(1,2),calls()];
+    return {mixed,unchanged,prices,direction,movement,localSetting,masked,inherited,grade,replaced,late,invalid:s.invalid};
+  });
+  assert.deepEqual(result,{
+    mixed:[null,'nauvis',-1,42,[[0,1],[1,2],[2,3]]], unchanged:[], prices:[[2,3]],
+    direction:[true,1,[[2,3]]], movement:[true,true,'fulgora','fulgora',[[0,1],[4,1]]],
+    localSetting:[[4,1]], masked:[], inherited:[[4,1]], grade:3,replaced:4,
+    late:[true,true,22,22,'source-22',true,[[4,1],[4,1]]], invalid:0,
+  });
+  assert.deepEqual(errors, []);
+  console.log('Universe previews passed: sparse pages, source isolation, moved contents, shared ceilings and late sessions.');
+}).catch(error => {console.error(error); process.exitCode=1;});

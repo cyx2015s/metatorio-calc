@@ -23,7 +23,6 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5252)}, async (browser, url
         solve_generations:{factories:[[1,2,state.generation],[1,3,state.rev]],
           universes:(project.universes ?? []).map(u => [project.id, u.id, state.generation])},
       };
-      if (cmd === 'universe_preview') return {mechanics:[], sources:[]};
       if (cmd === 'solve_universe') return {project:1, universe:7, revision:state.rev, report:{context_generation:state.game},
         status:{status:'solved', cost:0, mechanics:[], flows:[]}};
       if (cmd === 'cancel_analysis') { state.cancelled.push(args.runId); return; }

@@ -787,12 +787,26 @@ fn flow_cache_sees_the_effective_ceiling_of_its_pinned_publication() {
     let field = |sync: DocumentSync| {
         serde_json::to_value(sync).unwrap()["implicit_factory_quality"].clone()
     };
-    assert_eq!(field(before()), json!([[1, 2, 1]]));
-    assert_eq!(field(after()), serde_json::Value::Null);
+    let before = before();
+    let after = after();
+    let mut universes = before.implicit_universe_quality.clone();
+    universes.sort_unstable();
+    assert_eq!(json!(universes), json!([[1, 3, 1], [1, 5, 1]]));
+    assert_eq!(
+        serde_json::to_value(&after).unwrap()["implicit_universe_quality"],
+        serde_json::Value::Null
+    );
+    let mut revived = restored.implicit_universe_quality.clone();
+    revived.sort_unstable();
+    assert_eq!(universes, revived);
+    assert_eq!(field(before), json!([[1, 2, 1]]));
+    assert_eq!(field(after), serde_json::Value::Null);
     assert_eq!(field(restored), json!([[1, 2, 1]]));
     assert_eq!(field(r.sync_document(None)), serde_json::Value::Null);
     let mut local = quality_pair(true);
     local.install_context("game".into(), game());
     ore_grade(&local, "normal");
-    assert_eq!(field(local.sync_document(None)), serde_json::Value::Null);
+    let sync = local.sync_document(None);
+    assert_eq!(json!(sync.implicit_universe_quality), json!([[1, 5, 1]]));
+    assert_eq!(field(sync), serde_json::Value::Null);
 }

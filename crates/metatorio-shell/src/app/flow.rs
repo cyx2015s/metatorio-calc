@@ -4,7 +4,7 @@ use super::{AppState, ensure_context_for_project_offlock, with_runtime};
 use crate::host::Host;
 use metatorio_core::{Accessibility, Context, DualVar, Location};
 use metatorio_runtime::{
-    FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, SolveSnapshot,
+    FactoryId, MechanicEntry, MechanicId, ProjectId, ProjectSnapshot, SolveSnapshot, UniverseId,
     UniverseMechanicEntry, document::FactorySettings, solve::SnapshotTask, state::read::ReadScope,
     universe,
 };
@@ -20,6 +20,9 @@ pub const MECHANIC_FLOW_BATCH_LIMIT: usize = 512;
 /// Positional results. A missing, moved or incompatible row is unavailable
 /// (None). Other rows remain usable. Some(empty) is a valid expansion.
 pub type MechanicFlowBatch = Vec<Option<Vec<(DualVar, f64)>>>;
+/// Same positional contract. A valid located row may itself report a
+/// diagnostic and/or solar balance, just as in the full universe preview.
+pub type UniversePreviewBatch = Vec<Option<universe::UniversePreviewEntry>>;
 type RowPreview = Result<Vec<(DualVar, f64)>, String>;
 
 /// The caller supplies positions from one document and checks that the
@@ -31,19 +34,13 @@ pub async fn mechanic_flow_batch(
     revision: u64,
     rows: Vec<(usize, MechanicId)>,
 ) -> Result<MechanicFlowBatch, String> {
-    if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
-        return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
-    }
-    let task = factory_flow_task(host.state(), project, factory, Some(revision)).await?;
+    let task = page_task(host.state(), project, factory.into(), revision, &rows).await?;
     let results = preview(
         host.state(),
         task,
         move |scope| {
             let settings = scope.factory_settings().ok_or("工厂不存在")?.clone();
-            let entries = rows
-                .into_iter()
-                .map(|(index, id)| scope.factory_entry(index).filter(|entry| entry.id == id))
-                .collect::<Vec<_>>();
+            let entries = select_page(scope, rows, |i| scope.factory_entry(i));
             Ok((settings, entries))
         },
         |(settings, entries), inputs, accessibility| {
@@ -59,10 +56,89 @@ pub async fn mechanic_flow_batch(
     Ok(results.into_iter().map(Result::ok).collect())
 }
 
-pub(super) async fn factory_flow_task(
+pub async fn universe_preview_batch(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    universe: UniverseId,
+    revision: u64,
+    rows: Vec<(usize, MechanicId)>,
+) -> Result<UniversePreviewBatch, String> {
+    let task = page_task(host.state(), project, universe.into(), revision, &rows).await?;
+    preview(
+        host.state(),
+        task,
+        move |scope| Ok(select_page(scope, rows, |i| scope.universe_entry(i))),
+        |entries, inputs, accessibility| {
+            let base = inputs.base_game_state(accessibility);
+            let mut page = universe::PreviewRows::new(
+                &inputs.store,
+                &base,
+                &inputs.selected.settings.orbital_transport_costs,
+            );
+            entries
+                .iter()
+                .map(|e| e.as_ref().map(|entry| page.row(entry)))
+                .collect()
+        },
+    )
+    .await
+}
+
+/// A source picker needs the referenced sites, not a simulation of every
+/// machine. Release the World before resolving which sites are accessible.
+pub async fn universe_sources(
+    host: &Arc<dyn Host>,
+    project: ProjectId,
+    universe: UniverseId,
+    revision: u64,
+) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
+    let task = flow_task(host.state(), project, universe, Some(revision)).await?;
+    preview(
+        host.state(),
+        task,
+        |scope| {
+            scope
+                .universe_sites()
+                .ok_or_else(|| "宇宙工厂不存在".into())
+        },
+        |sites, inputs, accessibility| sites.sources(&inputs.store, accessibility),
+    )
+    .await
+}
+
+fn select_page<R>(
+    scope: ReadScope<'_>,
+    rows: Vec<(usize, MechanicId)>,
+    read: impl Fn(usize) -> Option<R>,
+) -> Vec<Option<R>> {
+    rows.into_iter()
+        .map(|(index, id)| {
+            if scope.row_id(index) == Some(id) {
+                read(index)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+async fn page_task(
     state: &AppState,
     project: ProjectId,
-    factory: FactoryId,
+    scope: AnalysisScope,
+    revision: u64,
+    rows: &[(usize, MechanicId)],
+) -> Result<SnapshotTask<ProjectSnapshot>, String> {
+    if rows.len() > MECHANIC_FLOW_BATCH_LIMIT {
+        return Err(format!("单次机制流预览最多 {MECHANIC_FLOW_BATCH_LIMIT} 行"));
+    }
+    flow_task(state, project, scope, Some(revision)).await
+}
+
+pub(super) async fn flow_task(
+    state: &AppState,
+    project: ProjectId,
+    scope: impl Into<AnalysisScope>,
     revision: Option<u64>,
 ) -> Result<SnapshotTask<ProjectSnapshot>, String> {
     ensure_context_for_project_offlock(state, project).await?;
@@ -71,7 +147,7 @@ pub(super) async fn factory_flow_task(
             return Err("机制流预览的工程版本已过期".into());
         }
         runtime
-            .settings_task(project, Some(AnalysisScope::Factory(factory)))
+            .settings_task(project, Some(scope.into()))
             .map_err(|e| e.to_string())
     })
 }
@@ -91,7 +167,7 @@ pub(super) async fn read_factory_environment<T: Send + 'static>(
     + Send
     + 'static,
 ) -> Result<T, String> {
-    let task = factory_flow_task(state, project, factory, None).await?;
+    let task = flow_task(state, project, factory, None).await?;
     tokio::task::spawn_blocking(move || {
         let scope = task.scope().ok_or("工厂不存在")?;
         let settings = scope.factory_settings().ok_or("工厂不存在")?;
@@ -107,7 +183,7 @@ pub(super) async fn mechanic_flow_for(
     factory: FactoryId,
     mechanic: MechanicId,
 ) -> Result<Vec<(DualVar, f64)>, String> {
-    let task = factory_flow_task(state, project, factory, None).await?;
+    let task = flow_task(state, project, factory, None).await?;
     let index = task
         .scope()
         .and_then(|scope| scope.index(mechanic))

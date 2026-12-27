@@ -44,7 +44,8 @@ export const commands = {
 	getBlueprintLogisticsCatalog: (project: ProjectId, factory: FactoryId, manual: boolean | null) => __TAURI_INVOKE<BlueprintLogisticsCatalog_Serialize>("get_blueprint_logistics_catalog", { project, factory, manual }),
 	generateFactoryBlueprint: (project: ProjectId, factory: FactoryId, options: BlueprintGenerateOptions_Deserialize | null) => __TAURI_INVOKE<BlueprintExportResult_Serialize>("generate_factory_blueprint", { project, factory, options }),
 	analyzeFactoryClusters: (project: ProjectId, factory: FactoryId) => __TAURI_INVOKE<FactoryClusterReport>("analyze_factory_clusters", { project, factory }),
-	universePreview: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniversePreview_Serialize>("universe_preview", { project, universe }),
+	universePreviewBatch: (project: ProjectId, universe: UniverseId, revision: number, rows: ([number, MechanicId])[]) => __TAURI_INVOKE<(UniversePreviewEntry_Serialize | null)[]>("universe_preview_batch", { project, universe, revision, rows }),
+	universeSources: (project: ProjectId, universe: UniverseId, revision: number) => __TAURI_INVOKE<LocatedDualVar_Serialize[]>("universe_sources", { project, universe, revision }),
 	syncDocument: (base: number | null) => __TAURI_INVOKE<DocumentSync_Serialize>("sync_document", { base }),
 	accessibility: (project: ProjectId, target: AnalysisScope | null) => __TAURI_INVOKE<Accessible[]>("accessibility", { project, target }),
 	machineReview: (project: ProjectId, target: AnalysisScope) => __TAURI_INVOKE<MachineReview_Serialize>("machine_review", { project, target }),
@@ -1644,6 +1645,8 @@ export type DocumentSync_Deserialize = {
 	 *  A sibling can change this grade without editing the factory's file.
 	 */
 	implicit_factory_quality: ([ProjectId, FactoryId, number])[],
+	/**  The corresponding per-universe floors. Keep the two ID namespaces separate. */
+	implicit_universe_quality: ([ProjectId, UniverseId, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
 	solve_generations: SolveGenerations,
 	update: DocumentUpdate_Deserialize,
@@ -1673,6 +1676,8 @@ export type DocumentSync_Serialize = {
 	 *  A sibling can change this grade without editing the factory's file.
 	 */
 	implicit_factory_quality?: ([ProjectId, FactoryId, number])[],
+	/**  The corresponding per-universe floors. Keep the two ID namespaces separate. */
+	implicit_universe_quality?: ([ProjectId, UniverseId, number])[],
 	/**  Complete numerical input versions pinned with the published World. */
 	solve_generations: SolveGenerations,
 	update: DocumentUpdate_Serialize,
@@ -3374,6 +3379,12 @@ export type NewMechanic_Serialize = {
 	initial?: MechanicAction_Serialize,
 };
 
+/**  A fresh target. Explicit ID reservations remain single-row edits. */
+export type NewTarget<F = DualVar_Serialize | DualVar_Deserialize> = {
+	flow: F,
+	amount: number | null,
+};
+
 /**
  *  行星与太空之间的货运机制。
  *
@@ -4944,38 +4955,46 @@ export type TableAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> =
 
 export type TargetAction<F = DualVar_Serialize | DualVar_Deserialize> = TargetAction_Serialize<F> | TargetAction_Deserialize<F>;
 
-export type TargetAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ add: {
+export type TargetAction_Deserialize<F = DualVar_Serialize | DualVar_Deserialize> =
+/**  按输入顺序追加。相同资源仍各占一行，整批只记一次历史。 */
+({ "add-many": {
+	targets: NewTarget<F>[],
+} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ add: {
 	id?: TargetId,
 	flow: F,
 	amount: number | null,
-} }) & { "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	target: TargetId,
-} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	target: TargetId,
 	flow: F,
-} }) & { "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
+} }) & { "add-many"?: never; "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
 	target: TargetId,
 	amount: number | null,
-} }) & { "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
+} }) & { "add-many"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
 	target: TargetId,
 	position: number,
-} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
 
-export type TargetAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> = ({ add: {
+export type TargetAction_Serialize<F = DualVar_Serialize | DualVar_Deserialize> =
+/**  按输入顺序追加。相同资源仍各占一行，整批只记一次历史。 */
+({ "add-many": {
+	targets: NewTarget<F>[],
+} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ add: {
 	flow: F,
 	amount: number | null,
-} }) & { "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; remove?: never; reorder?: never } | ({ remove: {
 	target: TargetId,
-} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; reorder?: never } | ({ "set-flow": {
 	target: TargetId,
 	flow: F,
-} }) & { "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
+} }) & { "add-many"?: never; "set-amount"?: never; add?: never; remove?: never; reorder?: never } | ({ "set-amount": {
 	target: TargetId,
 	amount: number | null,
-} }) & { "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
+} }) & { "add-many"?: never; "set-flow"?: never; add?: never; remove?: never; reorder?: never } | ({ reorder: {
 	target: TargetId,
 	position: number,
-} }) & { "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
+} }) & { "add-many"?: never; "set-amount"?: never; "set-flow"?: never; add?: never; remove?: never };
 
 export type TargetExpression<F = DualVar_Serialize | DualVar_Deserialize> = TargetExpression_Serialize<F> | TargetExpression_Deserialize<F>;
 
@@ -5308,8 +5327,6 @@ export type UniverseMechanicEntry_Serialize = {
 	mechanic: LocatedMechanic_Serialize,
 };
 
-export type UniversePreview = UniversePreview_Serialize | UniversePreview_Deserialize;
-
 export type UniversePreviewEntry = UniversePreviewEntry_Serialize | UniversePreviewEntry_Deserialize;
 
 export type UniversePreviewEntry_Deserialize = {
@@ -5324,16 +5341,6 @@ export type UniversePreviewEntry_Serialize = {
 	flows: LocatedFlow_Serialize[],
 	error: string | null,
 	solar_balance: SolarBalance | null,
-};
-
-export type UniversePreview_Deserialize = {
-	mechanics: UniversePreviewEntry_Deserialize[],
-	sources: LocatedDualVar_Deserialize[],
-};
-
-export type UniversePreview_Serialize = {
-	mechanics: UniversePreviewEntry_Serialize[],
-	sources: LocatedDualVar_Serialize[],
 };
 
 export type UniverseSolveError = UniverseSolveError_Serialize | UniverseSolveError_Deserialize;

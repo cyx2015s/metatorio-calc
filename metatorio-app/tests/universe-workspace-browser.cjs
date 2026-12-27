@@ -50,7 +50,18 @@ withBrowser({ port: 5214 }, async (browser, url) => {
      return plan ? {revision, changed:false, created:{}, commands:[], universe_solve:result,
        history:{can_undo:true,can_redo:false}} : result;
     }
-    if(command==='universe_preview')return {mechanics:u.mechanics.map(e=>({id:e.id,error:null,flows:e.mechanic.type==='rocket-export'?[{flow:{location:e.mechanic.location,flow},amount:-1,rate:-1},{flow:{location:{kind:'space'},flow},amount:1,rate:1}]:e.mechanic.type==='orbital-drop'?[{flow:{location:{kind:'space'},flow},amount:-1,rate:-1},{flow:{location:e.mechanic.location,flow},amount:1,rate:1}]:[{flow:{location:e.mechanic.location,flow},amount:e.id===102?-1:1,rate:1}]})),sources:[{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}]};
+    if(command==='universe_sources')return [{location:planet('nauvis'),flow},{location:planet('fulgora'),flow},{location:{kind:'space'},flow}];
+    if(command==='universe_preview_batch')return args.rows.map(([index,id])=>{
+     const row=u.mechanics[index];
+     if (row?.id!==id) return null;
+     const {type,location}=row.mechanic;
+     const at=(location,amount)=>({flow:{location,flow},amount,rate:amount,scale:1});
+     const space={kind:'space'};
+     const flows=type==='rocket-export'?[at(location,-1),at(space,1)]
+       :type==='orbital-drop'?[at(space,-1),at(location,1)]
+       :[at(location,id===102?-1:1)];
+     return {id,flows,error:null,solar_balance:null};
+    });
     if(command==='dispatch'&&(args.message.scope==='universe'
        || (args.message.scope==='edit' && args.message.action.target.universe != null))){
      const owner=args.message.scope==='edit'?args.message.action.target.universe:args.message.action.universe;

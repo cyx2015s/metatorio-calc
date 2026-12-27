@@ -94,11 +94,14 @@
   const factoryDocument = $derived(actions.commands.scope.kind === "universe" ? null : document?.factories.find(f => f.id === factory));
   const universeDocument = $derived(actions.commands.scope.kind === 'universe' ? document?.universes?.find(u => u.id === factory) : null);
   let locatedSources = $state<import('$lib/runtime/types').LocatedDualVar[]>([]);
+  const sourceKey = $derived(universeDocument ? runtime.universeSourceKey(project, factory) : '');
   $effect(() => {
-    void universeDocument; void document?.settings;
-    if (!universeDocument) { locatedSources = []; return; }
+    locatedSources = [];
+    if (!sourceKey) return;
     let alive = true;
-    runtime.loadUniversePreview(project, factory).then(p => {if (alive) locatedSources = p.sources;}).catch(() => {if (alive) locatedSources = [];});
+    untrack(() => runtime.loadUniverseSources(project, factory))
+      .then(values => { if (alive) locatedSources = values; })
+      .catch(() => { if (alive) locatedSources = []; });
     return () => {alive = false;};
   });
   const timeScale = $derived(document?.settings.time_scale ?? 'seconds');

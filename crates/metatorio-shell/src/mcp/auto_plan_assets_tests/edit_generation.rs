@@ -99,9 +99,37 @@ async fn universe_mechanic_reads_match_full_preview_and_reject_late_catalog_chan
         .unwrap()
         .replace_workspace(replacement)
         .unwrap();
-    let full = universe_preview_offlock(&mcp.host, project, universe)
-        .await
+    let task = state
+        .runtime
+        .lock()
+        .unwrap()
+        .universe_task(project, universe)
         .unwrap();
+    let full = task.resolve().unwrap().preview();
+    let revision = state.runtime.lock().unwrap().state().revision;
+    let page = universe_preview_batch(
+        &mcp.host,
+        project,
+        universe,
+        revision,
+        full.mechanics
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, e.id))
+            .collect(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page.iter().map(Option::as_ref).collect::<Vec<_>>(),
+        full.mechanics.iter().map(Some).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        universe_sources(&mcp.host, project, universe, revision)
+            .await
+            .unwrap(),
+        full.sources
+    );
     let guard = state.runtime.lock().unwrap().edit_guard(project).unwrap();
     assert_eq!(full.mechanics.len(), 4);
     assert!(full.mechanics[0].solar_balance.is_some());

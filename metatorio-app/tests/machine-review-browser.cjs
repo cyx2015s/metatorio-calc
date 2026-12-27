@@ -36,7 +36,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5391) }, async (browser, 
         solve_generations: window.__scopeVersions(doc, probe.revision),
         update: { kind: 'full', document: structuredClone(doc) },
       };
-      if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
       if (cmd === 'solve_universe') return {
         project: 1, universe: 9, revision: probe.revision, report: { context_generation: probe.game },
         status: { status: 'solved', cost: 0, mechanics: [], flows: [] },

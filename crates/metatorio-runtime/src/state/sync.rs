@@ -30,6 +30,9 @@ pub struct DocumentSync {
     /// A sibling can change this grade without editing the factory's file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implicit_factory_quality: Vec<(ProjectId, FactoryId, usize)>,
+    /// The corresponding per-universe floors. Keep the two ID namespaces separate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub implicit_universe_quality: Vec<(ProjectId, UniverseId, usize)>,
     /// Complete numerical input versions pinned with the published World.
     pub solve_generations: super::SolveGenerations,
     pub update: DocumentUpdate,
@@ -129,8 +132,15 @@ impl RuntimeState {
             // Reuse the planning rule and the World's per-scope quality
             // counts. No row scan, including on a full history replay.
             let mut implicit_factory_quality = Vec::new();
+            let mut implicit_universe_quality = Vec::new();
             for (project, store) in qualities {
                 let floors = world.implicit_quality(project, &store);
+                implicit_universe_quality.extend(
+                    floors
+                        .universes
+                        .into_iter()
+                        .map(|(universe, level)| (project, universe, level)),
+                );
                 implicit_factory_quality.extend(
                     floors
                         .factories
@@ -140,6 +150,7 @@ impl RuntimeState {
             }
             DocumentSync {
                 implicit_factory_quality,
+                implicit_universe_quality,
                 session: String::new(),
                 offline_generations: Vec::new(),
                 inspection_catalog: world.inspectors().controls().to_vec(),

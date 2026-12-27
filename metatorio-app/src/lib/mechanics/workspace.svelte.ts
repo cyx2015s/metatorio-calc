@@ -76,7 +76,7 @@ export class MechanicWorkspaceState {
   completed = $state(0);
   retry = $state(0);
   private source: () => MechanicWorkspaceSource;
-  private loadFlow: (project: number, factory: number, id: number, mechanic: MechanicEntry['mechanic']) => Promise<ExpandedFlow[]>;
+  private loadFlow: (entry: MechanicEntry) => Promise<ExpandedFlow[]>;
   private previousScope = '';
 
   get input() { return this.filters.input; }
@@ -85,7 +85,7 @@ export class MechanicWorkspaceState {
   set output(value: FlowFilter | null) { this.filters.output = value; }
 
   constructor(source: () => MechanicWorkspaceSource,
-    load: (project: number, factory: number, id: number, mechanic: MechanicEntry['mechanic']) => Promise<ExpandedFlow[]>) {
+    load: (entry: MechanicEntry) => Promise<ExpandedFlow[]>) {
     this.source = source;
     this.loadFlow = load;
   }
@@ -114,7 +114,7 @@ export class MechanicWorkspaceState {
     void (async () => {
       for (let offset = 0; offset < entries.length && alive; offset += FLOW_PAGE_SIZE) {
         const batch = await Promise.allSettled(entries.slice(offset, offset + FLOW_PAGE_SIZE).map(
-          entry => untrack(() => this.loadFlow(project, factory, entry.id, entry.mechanic)),
+          entry => untrack(() => this.loadFlow(entry)),
         ));
         if (!alive) return;
         batch.forEach((result, i) => {

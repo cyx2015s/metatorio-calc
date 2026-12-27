@@ -405,12 +405,26 @@ async fn solve_universe(
 
 #[tauri::command]
 #[specta::specta]
-async fn universe_preview(
+async fn universe_preview_batch(
     host: HostState<'_>,
     project: ProjectId,
     universe: UniverseId,
-) -> Result<metatorio_runtime::universe::UniversePreview, String> {
-    metatorio_shell::app::universe_preview_offlock(&host_of(&host), project, universe).await
+    revision: u64,
+    rows: Vec<(usize, MechanicId)>,
+) -> Result<metatorio_shell::app::UniversePreviewBatch, String> {
+    metatorio_shell::app::universe_preview_batch(&host_of(&host), project, universe, revision, rows)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn universe_sources(
+    host: HostState<'_>,
+    project: ProjectId,
+    universe: UniverseId,
+    revision: u64,
+) -> Result<Vec<metatorio_core::LocatedDualVar>, String> {
+    metatorio_shell::app::universe_sources(&host_of(&host), project, universe, revision).await
 }
 
 #[tauri::command]

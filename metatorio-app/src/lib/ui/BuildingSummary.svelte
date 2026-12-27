@@ -292,7 +292,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte";
-  import { solarBalance } from "$lib/runtime/client";
   import { compactNumber } from "$lib/format";
   import { networkRate } from "$lib/mechanics/network";
   import { isHeatFlow } from "$lib/dual-var";
@@ -364,68 +363,31 @@
     }
 
     let alive = true;
-    if (isUni) {
-      untrack(() => runtime.loadUniversePreview(pid, fid))
-        .then((preview) => {
-          if (!alive) return;
-          const nextSolar: Record<number, SolarBalance | null> = {};
-          const nextElec: Record<number, number> = {};
-          for (const item of preview.mechanics) {
-            if (item.solar_balance) nextSolar[item.id] = item.solar_balance;
-            let elec = 0;
-            for (const f of item.flows) {
-              if (f.flow.flow === "Electricity" && Number.isFinite(f.amount ?? NaN)) {
-                elec += f.amount ?? 0;
-              }
-            }
-            if (Math.abs(elec) > 1e-9) nextElec[item.id] = elec;
-          }
-          solarBalances = nextSolar;
-          unitElectricity = nextElec;
-        })
-        .catch(() => {
-          if (alive) {
-            solarBalances = {};
-            unitElectricity = {};
-          }
-        });
-    } else {
-      const solarEntries = entries.filter((e) => e.mechanic.type === "solar");
-      Promise.all([
-        Promise.all(
-          solarEntries.map(async (entry) => {
-            const info = await solarBalance(pid, fid, entry.id).catch(() => null);
-            return [entry.id, info] as const;
-          }),
-        ),
-        Promise.all(
-          entries.map(async (entry) => {
-            const list = await untrack(() =>
-              runtime.getMechanicFlow(pid, fid, entry.id, entry.mechanic),
-            ).catch(() => null);
-            let elec = 0;
-            if (list) {
-              for (const f of list) {
-                if (f.flow === "Electricity" && Number.isFinite(f.amount)) elec += f.amount;
-              }
-            }
-            return [entry.id, elec] as const;
-          }),
-        ),
-      ]).then(([solarPairs, elecPairs]) => {
-        if (!alive) return;
-        const nextSolar: Record<number, SolarBalance | null> = {};
-        for (const [id, info] of solarPairs) {
-          if (info) nextSolar[id] = info;
-        }
-        const nextElec: Record<number, number> = {};
-        for (const [id, elec] of elecPairs) {
-          if (Math.abs(elec) > 1e-9) nextElec[id] = elec;
-        }
-        solarBalances = nextSolar;
-        unitElectricity = nextElec;
-      });
-    }
+    const scope = { project: pid, factory: fid, kind: isUni ? "universe" : undefined } as const;
+    const nextSolar: Record<number, SolarBalance | null> = {};
+    const nextElec: Record<number, number> = {};
+    solarBalances = {};
+    unitElectricity = {};
+    // Only solved, positive rows contribute to this bill. A malformed row
+    // does not prevent its neighbours from contributing their power totals.
+    untrack(() => Promise.all(entries.map(async entry => {
+      const [preview, localSolar] = await Promise.all([
+        runtime.loadMechanicPreview(scope, entry).catch(() => null),
+        !isUni && entry.mechanic.type === "solar"
+          ? runtime.loadSolarBalance(scope, entry).catch(() => null) : null,
+      ]);
+      const solar = preview?.solar ?? localSolar;
+      if (solar) nextSolar[entry.id] = solar;
+      let elec = 0;
+      for (const f of preview?.flows ?? []) {
+        if (f.flow === "Electricity" && Number.isFinite(f.amount)) elec += f.amount;
+      }
+      if (Math.abs(elec) > 1e-9) nextElec[entry.id] = elec;
+    }))).then(() => {
+      if (!alive) return;
+      solarBalances = nextSolar;
+      unitElectricity = nextElec;
+    });
 
     return () => {
       alive = false;

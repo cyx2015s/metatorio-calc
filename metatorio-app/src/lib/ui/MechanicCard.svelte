@@ -30,14 +30,14 @@
   type KeyedFlow = import("$lib/mechanic-filter").ExpandedFlow & { key: string };
   let loadingFlows = $state(true);
   let mechanicFlows = $state<KeyedFlow[]>([]);
-  const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope));
+  const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
-    const mechanic = entry.mechanic;
-    void entry.location;
+    const row = entry;
     void environmentKey; void runtime.flowRevision;
     loadingFlows = true;
+    mechanicFlows = [];
     let alive = true;
-    untrack(() => actions.loadFlow(entry.id, mechanic))
+    untrack(() => actions.loadFlow(row))
       .then((flows) => {
         if (!alive) return;
         mechanicFlows = flows.map(item => ({

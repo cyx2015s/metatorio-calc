@@ -5,7 +5,6 @@
   // 跨普通/宇宙工作区共享的机制配置与编辑动作；不负责流展开或流量区渲染。
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { untrack } from 'svelte';
-  import { solarBalance } from "$lib/runtime/client";
   import HoverIcon from "./HoverIcon.svelte";
   import Icon from "./Icon.svelte";
   import SecondaryMenu from "./SecondaryMenu.svelte";
@@ -77,7 +76,7 @@
 
   // 太阳能配平信息（平均出力 / 周期溢出总电量 / 蓄电器配比）
   let solarBalanceInfo = $state<import("$lib/runtime/types").SolarBalance | null>(null);
-  const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope));
+  const environmentKey = $derived(runtime.mechanicEnvironmentKey(actions.commands.scope, entry));
   $effect(() => {
     if (entry.mechanic.type !== "solar") {
       solarBalanceInfo = null;
@@ -88,9 +87,7 @@
     void entry.location; void entry.mechanic.solar_panel; void entry.mechanic.accumulator;
     let alive = true;
     solarBalanceInfo = null;
-    const request = untrack(() => actions.commands.scope.kind === "universe"
-      ? runtime.loadUniversePreview(project, factory).then(preview => preview.mechanics.find(m=>m.id===entry.id)?.solar_balance ?? null)
-      : solarBalance(project, factory, entry.id));
+    const request = untrack(() => runtime.loadSolarBalance(actions.commands.scope, entry));
     request.then((info) => {
         if (alive) solarBalanceInfo = info;
       })
@@ -105,7 +102,7 @@
   let kind = $derived(entry.mechanic.type);
   let solarOrbit = $derived(
     kind === "solar" &&
-      (entry.location?.kind === "space" ||
+      (entry.location ? entry.location.kind === "space" :
         runtime.document?.projects.find(p => p.id === project)?.factories.find(f => f.id === factory)?.settings.surface != null),
   );
   let solarContinuous = $derived(solarOrbit || !!solarBalanceInfo?.continuous_daylight);

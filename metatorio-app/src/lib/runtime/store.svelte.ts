@@ -6,8 +6,7 @@ import {solveVersions, type ScopeVersions} from './solve-versions';
 import { mergeDocument } from './snapshot';
 import { mechanicFlowSettings } from './flow-settings';
 import { effectiveProject, scopeDocument, type DirectSetting } from './project-settings';
-import { universeView } from "$lib/mechanics/located";
-import { universePreview, type UniversePreview } from "./client";
+import { locationKey, mechanicView, universeView } from "$lib/mechanics/located";
 import { MechanicCommands, scopeMessage, scopeTarget, type MechanicScope } from "./mechanic-commands";
 import { tableMessage } from "./table-message";
 import { IconCache } from "./icon-cache";
@@ -21,7 +20,9 @@ import {
   applyFontsToDocument,
   persistFontPreference,
 } from "./theme-fonts.ts";
-import { MechanicFlowCache, MechanicFlowPages } from "$lib/mechanic-filter";
+import {
+  MechanicFlowCache, MechanicFlowPages, checkedSources, localPreview, locatedPreview, type RowPreview,
+} from "$lib/mechanic-filter";
 import { diagnosticFrom } from "$lib/diagnostic";
 import type { AnalysisScope, Budget_Deserialize, InspectionControl, SettingKey } from "./bindings";
 // 基于 Svelte 5 runes 的状态存储，连接前端界面与 Tauri 运行时。
@@ -60,6 +61,9 @@ import {
   productivity,
   implicitSources,
   mechanicFlowBatch,
+  universePreviewBatch,
+  universeSources,
+  solarBalance,
   solveUniverse,
   getBlueprintLogisticsCatalog,
   generateFactoryBlueprint,
@@ -89,6 +93,9 @@ import type {
   IdWithQuality,
   InfiniteTechLevel,
   MechanicId,
+  MechanicEntry,
+  LocatedDualVar,
+  SolarBalance,
   Milestone,
   PlanningAction,
   ProductivityView,
@@ -294,15 +301,17 @@ class RuntimeStore {
   private detailCache = new Map<string, PrototypeDetail>();
   private detailRequests = new Map<string, Promise<PrototypeDetail | null>>();
   private detailGeneration = $state(0);
-  /** 机制展开流缓存：上下文/项目/工厂/机制身份 + 配置/项目设置/环境签名。
-   *  每次 dispatch 后 refresh() 会用全新对象引用刷新机制列表，导致每个
-   *  MechanicCard 都重新拉取展开流。按机制**内容哈希**缓存，内容不变时不重发
-   *  IPC；卡片和筛选共享已完成及进行中的请求，失败可重试。 */
-  private mechanicFlowCache = new MechanicFlowCache();
-  private flowPages = new MechanicFlowPages(mechanicFlowBatch);
-  private flowPositions = new WeakMap<FactoryDocument['mechanics'], Map<number, number>>();
-  private flowSettings = new WeakMap<ProjectDocument, Map<FactoryId, string>>();
+  // One cache per kind of result. Pages collect only misses and never mix
+  // factory and universe positions, even when the saved IDs are identical.
+  private rowPreviews = new MechanicFlowCache<RowPreview>();
+  private solarPreviews = new MechanicFlowCache<SolarBalance | null>();
+  private sourceLists = new MechanicFlowCache<LocatedDualVar[]>(8);
+  private factoryPages = new MechanicFlowPages(mechanicFlowBatch, localPreview);
+  private universePages = new MechanicFlowPages(universePreviewBatch, locatedPreview);
+  private flowPositions = new WeakMap<FactoryDocument['mechanics'] | UniverseDocument['mechanics'], Map<number, number>>();
+  private flowSettings = new WeakMap<ProjectDocument, Map<string, { stamp: string; value: string }>>();
   private implicitFactoryQuality = $state.raw<ReadonlyMap<string, number>>();
+  private implicitUniverseQuality = $state.raw<ReadonlyMap<string, number>>();
   flowRevision = $state(0);
 
   /** 当前上下文的全量目录索引（前端本地筛选）。 */
@@ -494,6 +503,9 @@ class RuntimeStore {
     this.inspectionCatalog = reply.inspection_catalog ?? [];
     this.implicitFactoryQuality = reply.implicit_factory_quality?.length
       ? new Map(reply.implicit_factory_quality.map(([p, f, level]) => [`${p}:${f}`, level]))
+      : undefined;
+    this.implicitUniverseQuality = reply.implicit_universe_quality?.length
+      ? new Map(reply.implicit_universe_quality.map(([p, u, level]) => [p + ':' + u, level]))
       : undefined;
     this.offlineGenerations = offline;
     // The active game can be replaced without a document edit, including
@@ -1128,80 +1140,113 @@ class RuntimeStore {
     return request;
   }
 
-  /**
-   * 单个机制的展开流，带内容哈希缓存。`mechanic` 为机制配置对象（按当前
-   * 内容判断是否需要重拉）。上下文/项目/工厂/机制 id 与配置、项目设置、环境都参与
-   * 缓存键：配置不变（仅引用刷新）时直接复用，避免每次 dispatch 后所有
-   * MechanicCard 重发 `mechanicFlow` IPC。
-   */
-  async getMechanicFlow(
-    project: number,
-    factory: number,
-    mechanicId: number,
-    mechanic: unknown,
-  ): Promise<{ flow: import("./types").DualVar; amount: number }[]> {
-    try {
-      return await this.loadMechanicFlow(project, factory, mechanicId, mechanic);
-    } catch {
-      return [];
-    }
-  }
-
-  // Keep a single settings signature per factory in a published project.
-  // Large milestone lists should not be serialized and retained once per row.
-  private flowEnvironment(project?: ProjectDocument, factory?: FactoryDocument) {
+  /** Only cargo expansion reads orbital costs. Neither solution amounts
+   * nor external supply prices change any row's physical coefficients. */
+  mechanicEnvironmentKey(scope: MechanicScope, entry?: MechanicEntry): string {
+    const {project: pid, factory: id, kind} = scope;
+    const project = this.document?.projects.find(p => p.id === pid);
+    const universe = kind === 'universe';
+    const factory = universe ? project?.universes?.find(f => f.id === id) : project?.factories.find(f => f.id === id);
     if (!project || !factory) return '';
+    const cargo = universe && (!entry || !!entry.transport);
+    const key = (universe ? cargo ? 'cargo:' : 'local:' : 'factory:') + id;
     let settings = this.flowSettings.get(project);
     if (!settings) {
       settings = new Map();
       this.flowSettings.set(project, settings);
     }
-    let value = settings.get(factory.id);
-    if (value === undefined) {
-      const actual = effectiveProject(project, factory.overrides);
-      value = JSON.stringify([mechanicFlowSettings(actual.settings),
-        actual.planning?.ignore_surface_conditions ?? false, factory.settings]);
-      settings.set(factory.id, value);
+    // A legacy save can inherit a higher ceiling from equipment in a sibling.
+    const grade = (universe ? this.implicitUniverseQuality : this.implicitFactoryQuality)?.get(pid + ':' + id);
+    const game = project.context_id ?? this.activeContext?.id;
+    const stamp = JSON.stringify([this.workspace, this.flowRevision, this.contextGenerations.get(pid), game, grade]);
+    const cached = settings.get(key);
+    if (cached?.stamp === stamp) return cached.value;
+    // Serialize and retain a large milestone list once per scope and environment.
+    const actual = effectiveProject(project, factory.overrides);
+    const value = JSON.stringify([stamp, mechanicFlowSettings(actual.settings),
+      actual.planning?.ignore_surface_conditions ?? false,
+      'settings' in factory ? factory.settings : null,
+      cargo ? actual.settings.orbital_transport_costs : null]);
+    settings.set(key, {stamp, value});
+    return value;
+  }
+
+  private positionedRow(scope: MechanicScope, id: MechanicId) {
+    const rows = this.mechanicDestination(scope)?.document.mechanics;
+    if (!rows) return;
+    let positions = this.flowPositions.get(rows);
+    if (!positions) {
+      positions = new Map();
+      for (const [i, row] of rows.entries()) positions.set(row.id, i);
+      this.flowPositions.set(rows, positions);
     }
-    // Old saves can inherit a higher ceiling from a sibling's equipment.
-    // This part of the environment is not keyed by the saved settings.
-    const grade = this.implicitFactoryQuality?.get(`${project.id}:${factory.id}`);
-    return grade === undefined ? value : `${grade}:${value}`;
+    const index = positions.get(id);
+    if (index != null) return {index, row: rows[index]};
   }
 
-  /** Same cache as mechanism cards, but preserve failures for filter progress/retry. */
-  loadMechanicFlow(project: number, factory: number, mechanicId: number, mechanic: unknown) {
-    const document = this.document?.projects.find(entry => entry.id === project);
-    const source = document?.factories.find(entry => entry.id === factory);
+  private previewRow<T>(scope: MechanicScope, entry: MechanicEntry, cache: MechanicFlowCache<T>,
+                        read: (index: number, revision: number) => Promise<T>): Promise<T> {
+    const current = this.positionedRow(scope, entry.id);
+    if (!current) return Promise.reject(Error('机制不存在'));
+    const {index, row} = current;
+    // The view projects both directions of cargo to item-launch. Hash the
+    // saved row and reject callbacks from a former location or direction.
+    const visible = scope.kind === 'universe' ? mechanicView(row) : row as MechanicEntry;
+    if (visible.transport !== entry.transport || locationKey(visible.location) !== locationKey(entry.location)
+        || (visible.mechanic !== entry.mechanic && JSON.stringify(visible.mechanic) !== JSON.stringify(entry.mechanic))) {
+      return Promise.reject(Error('机制配置已改变'));
+    }
+    const key = JSON.stringify([scope.kind, scope.project, scope.factory, entry.id]);
+    const hash = JSON.stringify(row.mechanic);
+    const environment = this.mechanicEnvironmentKey(scope, entry);
     const revision = this.publishedRevision;
-    const pages = this.flowPages;
-    const key = JSON.stringify([document?.context_id ?? this.effectiveContextId, project, factory, mechanicId]);
-    const hash = JSON.stringify(mechanic);
-    return this.mechanicFlowCache.get(key, hash, () => {
-      if (!source) throw Error('工厂不存在');
-      // Card, index and summary callers need no knowledge of ordering.
-      // Snapshots are immutable; a reorder always produces a new array.
-      let positions = this.flowPositions.get(source.mechanics);
-      if (!positions) {
-        positions = new Map();
-        for (const [i, row] of source.mechanics.entries()) positions.set(row.id, i);
-        this.flowPositions.set(source.mechanics, positions);
-      }
-      const index = positions.get(mechanicId);
-      if (index == null) throw Error('机制不存在');
-      const current = source.mechanics[index].mechanic;
-      if (current !== mechanic && JSON.stringify(current) !== hash) throw Error('机制配置已改变');
-      return pages.get(project, factory, revision, index, mechanicId);
-    }, revision, this.flowEnvironment(document, source));
+    return cache.get(key, hash, async () => {
+      const value = await read(index, revision);
+      if (this.mechanicEnvironmentKey(scope, entry) !== environment) throw Error('机制环境已改变');
+      const now = this.positionedRow(scope, entry.id)?.row;
+      if (now !== row && (!now || JSON.stringify(now.mechanic) !== hash)) throw Error('机制配置已改变');
+      return value;
+    }, revision, environment);
   }
 
-  /** 换上下文/项目后清空机制流缓存（同一 id 在不同上下文含义可能不同）。
-   *  具体缓存按 (项目, 工厂, id) 隔离，故仅在幂等上有益。 */
+  loadMechanicPreview(scope: MechanicScope, entry: MechanicEntry) {
+    const pages = scope.kind === 'universe' ? this.universePages : this.factoryPages;
+    return this.previewRow(scope, entry, this.rowPreviews,
+      (index, revision) => pages.get(scope.project, scope.factory, revision, index, entry.id));
+  }
+
+  loadSolarBalance(scope: MechanicScope, entry: MechanicEntry) {
+    if (scope.kind === 'universe') {
+      return this.loadMechanicPreview(scope, entry).then(preview => preview.solar);
+    }
+    return this.previewRow(scope, entry, this.solarPreviews,
+      () => solarBalance(scope.project, scope.factory, entry.id));
+  }
+
+  // Sources also depend on locations of targets, expressions, external inputs,
+  // budget metrics and disabled rows. Let Rust resolve the complete set.
+  universeSourceKey(project: number, universe: number) {
+    const scope = {project, factory: universe, kind: 'universe'} as const;
+    return JSON.stringify([project, universe, this.analysisVersion(scope)?.key]) + this.mechanicEnvironmentKey(scope);
+  }
+
+  loadUniverseSources(project: number, universe: number) {
+    const signature = this.universeSourceKey(project, universe);
+    const revision = this.publishedRevision;
+    return this.sourceLists.get(JSON.stringify([project, universe]), signature, async () => {
+      const values = await universeSources(project, universe, revision);
+      if (this.universeSourceKey(project, universe) !== signature) throw Error('宇宙来源已改变');
+      return checkedSources(values);
+    }, revision);
+  }
+
   clearMechanicFlowCache(): void {
     this.flowRevision++;
-    this.universePreviewCache.clear();
-    this.flowPages = new MechanicFlowPages(mechanicFlowBatch);
-    this.mechanicFlowCache.clear();
+    this.factoryPages = new MechanicFlowPages(mechanicFlowBatch, localPreview);
+    this.universePages = new MechanicFlowPages(universePreviewBatch, locatedPreview);
+    this.rowPreviews.clear();
+    this.solarPreviews.clear();
+    this.sourceLists.clear();
   }
 
   /** 本地化显示名（无翻译/未加载索引时回退内部 id）。O(1) Map 查找与纯文本记忆化，
@@ -1715,28 +1760,6 @@ class RuntimeStore {
   private universeOperationVersion = 0;
 
   universeAddLocation = $state<Location>({kind: 'planet', name: 'nauvis'});
-  /** Stable physical identity for cards and filters; numerical changes remain observable. */
-  mechanicEnvironmentKey(scope: MechanicScope): string {
-    if (scope.kind === 'universe') return this.universeSignatures.get(`${scope.project}:${scope.factory}`)?.key ?? '';
-    const project = this.document?.projects.find(p => p.id === scope.project);
-    return JSON.stringify([project?.context_id ?? this.effectiveContextId,
-      this.flowEnvironment(project, project?.factories.find(f => f.id === scope.factory))]);
-  }
-
-  private universePreviewCache = new Map<string, { signature: string | undefined; promise: Promise<UniversePreview> }>();
-  loadUniversePreview(project: number, universe: number): Promise<UniversePreview> {
-    const key = JSON.stringify([project, universe, this.effectiveContextId]);
-    const signature = this.universeSignatures.get(`${project}:${universe}`)?.key;
-    const cached = this.universePreviewCache.get(key);
-    if (cached && cached.signature === signature) return cached.promise;
-    if (this.universePreviewCache.size > 8) this.universePreviewCache.clear();
-    const entry = { signature, promise: universePreview(project, universe).catch(error => {
-      if (this.universePreviewCache.get(key) === entry) this.universePreviewCache.delete(key);
-      throw error;
-    }) };
-    this.universePreviewCache.set(key, entry);
-    return entry.promise;
-  }
   private mechanicDestination({project, factory, kind}: MechanicScope) {
     const p = this.document?.projects.find(p => p.id === project);
     if (kind === 'universe') {

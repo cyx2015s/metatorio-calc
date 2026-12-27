@@ -68,7 +68,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
         if (probe.hold === id) await new Promise(resolve => probe.delayed.push(resolve));
         return result;
       }
-      if (cmd === 'universe_preview') return { mechanics: [], sources: [] };
       if (cmd === 'solve_universe') return {
         project: 1, universe: 9, revision: probe.revision, report: { context_generation: 5 },
         status: { solved: { cost: 0, mechanics: [], flows: [] } },
@@ -127,7 +126,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
     const r = window.probe.runtime;
     const scopes = [{ project: 1, factory: 2 }, { project: 1, factory: 3 }, { project: 1, factory: 9, kind: 'universe' }];
     const row = r.selectedScope.mechanics[0];
-    await r.loadMechanicFlow(1, 2, row.id, row.mechanic);
+    await r.loadMechanicPreview(scopes[0], row);
     return {
       keys: scopes.map(s => [r.mechanicEnvironmentKey(s), r.analysisVersion(s)?.key]),
       values: scopes.map(s => r.projectFor(s).settings.mining_productivity),

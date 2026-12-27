@@ -55,7 +55,12 @@ const root=path.resolve(__dirname,'..'),port=5218,url=`http://127.0.0.1:${port}`
       const original=await raw(command,args),id=doc.projects[0].context_id||'test';
       return {active:id,contexts:[{...original.contexts[0],id,name:id}]};
      }
-     if(command==='universe_preview')return entry.preview;
+     if(command==='universe_sources')return entry.preview.sources;
+     if(command==='universe_preview_batch')return args.rows.map(([index,id])=>{
+      const row=entry.preview.mechanics[index];
+      if(row?.id!==id) throw Error('saved universe row address mismatch');
+      return row;
+     });
      if(command==='solve_universe')return entry.solved;
      if(command==='icon') {
       const canvas=document.createElement('canvas');canvas.width=canvas.height=32;

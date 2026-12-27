@@ -37,7 +37,6 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5383) }, async (browser, 
         }
         return detail;
       }
-      if (command === 'universe_preview') return { mechanics: [{ id: 101, flows: [] }], sources: [] };
       if (command === 'solve_universe') return { project: 1, universe: 7, status: { status: 'solved', cost: 0, mechanics: [], flows: [] } };
       const mutation = args?.message?.action?.action?.mechanic;
       if (command !== 'dispatch' || !mutation) return invoke(command, args);
