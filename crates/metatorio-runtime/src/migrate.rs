@@ -233,7 +233,6 @@ fn planning_of(
             let value = if name == "alternative_count" {
                 raw.clone()
             } else {
-                // Array types have already been checked by legacy::mechanism.
                 let convert = if name == "enumerate_beacons" {
                     auto_beacon_of
                 } else {
@@ -402,7 +401,7 @@ fn map_mechanic_type(old: &str) -> Option<&'static str> {
 }
 
 fn mechanic_of(new_type: &str, inst: &Value, q: &[String], fuel: Value) -> Result<Value, String> {
-    let id = |key: &str| id_of(&inst[key], q).map_err(|e| format!("{key}.{e}"));
+    let id = |key: &str| draft_id(&inst[key], q).map_err(|e| format!("{key}.{e}"));
     Ok(match new_type {
         "recipe" => json!({
             "type": "recipe",
@@ -463,10 +462,8 @@ fn converted_list(
     key: &str,
     mut convert: impl FnMut(&Value) -> Result<Value, String>,
 ) -> Result<Vec<Value>, String> {
-    owner[key]
-        .as_array()
-        .into_iter()
-        .flatten()
+    legacy::list(owner, key)?
+        .iter()
         .enumerate()
         .map(|(i, value)| convert(value).map_err(|e| format!("{key}.{i}.{e}")))
         .collect()
@@ -475,18 +472,25 @@ fn converted_list(
 fn module_config_of(owner: &Value, q: &[String]) -> Result<Value, String> {
     let config = &owner["module_config"];
     let error = |e| format!("module_config.{e}");
+    if !config.is_null() {
+        legacy::fields(config, &["modules", "beacons"]).map_err(error)?;
+    }
     let modules = converted_list(config, "modules", |m| id_of(m, q)).map_err(error)?;
     let beacons = converted_list(config, "beacons", |b| beacon_of(b, q)).map_err(error)?;
     Ok(json!({ "modules": modules, "beacons": beacons }))
 }
 
 fn beacon_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    legacy::fields(v, &["modules", "beacon", "count", "share"])?;
     let modules = converted_list(v, "modules", |m| {
+        if !matches!(m.as_array().map(Vec::as_slice), Some([_] | [_, _])) {
+            return Err("应为 [插件, 数量]".into());
+        }
         let id = id_of(&m[0], q).map_err(|e| format!("0.{e}"))?;
         let count = m.get(1).cloned().unwrap_or(json!(1));
         Ok(json!([id, count]))
     })?;
-    let beacon = id_of(&v["beacon"], q).map_err(|e| format!("beacon.{e}"))?;
+    let beacon = draft_id(&v["beacon"], q).map_err(|e| format!("beacon.{e}"))?;
     Ok(json!({
         "modules": modules,
         "beacon": beacon,
@@ -496,6 +500,7 @@ fn beacon_of(v: &Value, q: &[String]) -> Result<Value, String> {
 }
 
 fn auto_beacon_of(v: &Value, q: &[String]) -> Result<Value, String> {
+    legacy::fields(v, &["module_config"])?;
     Ok(json!({ "module_config": module_config_of(v, q)? }))
 }
 
@@ -559,7 +564,17 @@ fn quality_name(q: &[String], index: i64) -> Result<&str, String> {
         })
 }
 
-/// Already named qualities need no positional conversion.
+/// A partially configured instance may omit an ID or leave it null.
+/// Flow payloads and list entries, in contrast, always supply a reference.
+fn draft_id(v: &Value, q: &[String]) -> Result<Value, String> {
+    if v.is_null() {
+        return Ok(json!(metatorio_core::IdWithQuality::default()));
+    }
+    id_of(v, q)
+}
+
+/// egui serialized IdWithQuality as a pair. Also keep named qualities
+/// verbatim, but never turn a malformed reference into an empty draft.
 fn id_of(v: &Value, q: &[String]) -> Result<Value, String> {
     match v {
         Value::Array(arr) => {
@@ -570,8 +585,11 @@ fn id_of(v: &Value, q: &[String]) -> Result<Value, String> {
             let quality = quality_name(q, index).map_err(|e| format!("1 {e}"))?;
             Ok(json!({ "id": name, "quality": quality }))
         }
-        Value::Object(_) => Ok(v.clone()),
-        _ => Ok(json!({ "id": "", "quality": "normal" })),
+        Value::Object(_) => {
+            legacy::fields(v, &["id", "quality"])?;
+            Ok(v.clone())
+        }
+        _ => Err("应为 [名称, 品质下标] 或含有 id 和 quality 的对象".into()),
     }
 }
 

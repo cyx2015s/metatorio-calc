@@ -11,7 +11,7 @@ use metatorio_data::{
 };
 use serde_json::{Value, json};
 
-fn fields(v: &Value, allowed: &[&str]) -> Result<(), String> {
+pub(super) fn fields(v: &Value, allowed: &[&str]) -> Result<(), String> {
     let obj = v.as_object().ok_or("应为对象")?;
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -21,7 +21,7 @@ fn fields(v: &Value, allowed: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn list<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
+pub(super) fn list<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
     match v.get(key) {
         None => Ok(&[]),
         Some(Value::Array(values)) => Ok(values),
@@ -154,7 +154,6 @@ pub(super) fn flows(
                         &["category"]
                     }
                     "Pollution" | "Custom" => &["name"],
-                    "Item" | "Entity" if data.is_object() => &["id", "quality"],
                     _ => &[],
                 };
                 if !allowed.is_empty() {
@@ -190,12 +189,9 @@ pub(super) fn mechanism(m: &Value) -> Result<(), String> {
             "enumerate_modules",
             "enumerate_beacons",
         ]);
-        list(m, "enumerate_modules")?;
-        list(m, "enumerate_beacons")?;
     }
     if kind == Some("factorio:recipe") {
         allowed.push("machine_preferences");
-        list(m, "machine_preferences")?;
     }
     fields(m, &allowed)
 }

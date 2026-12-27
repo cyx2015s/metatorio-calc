@@ -68,6 +68,127 @@ fn unknown_or_malformed_legacy_constraints_never_commit_a_partial_project() {
 }
 
 #[test]
+fn legacy_references_cannot_discard_a_supplied_name_or_quality() {
+    let mut rt = Runtime::new();
+    read(
+        &mut rt,
+        &json!({"proj":{}, "factories":[{
+            "external":[[{"Entity":["furnace",0]},7]],
+            "target_group":[{"coefficients":[[{"Item":{"id":"ore","quality":"rare"}},2]]}],
+            "mechanics":[{"type":"factorio:recipe","instances":[{},{"machine":null}]}]
+        }]}),
+    )
+    .unwrap();
+    let (_, factory) = rt
+        .state()
+        .project_rows()
+        .next()
+        .unwrap()
+        .factories()
+        .next()
+        .unwrap();
+    assert_eq!(
+        factory.external_input(0),
+        (None, &DualVar::Entity("furnace".into()), 7.)
+    );
+    assert_eq!(
+        factory.terms(0).next(),
+        Some((None, &DualVar::Item(IdWithQuality::new("ore", "rare")), 2.))
+    );
+    for i in 0..2 {
+        assert_eq!(
+            factory.row(i).local().unwrap().machine,
+            Some(&IdWithQuality::default())
+        );
+    }
+
+    let before = rt.state().clone();
+    for (factory, path) in [
+        (json!({"target":[[{"Item":null},1]]}), "target.0.0.Item"),
+        (
+            json!({"external":[[{"Entity":"furnace"},7]]}),
+            "external.0.0.Entity",
+        ),
+        (
+            json!({"target_group":[{"coefficients":[[{"Item":"ore"},2]]}]}),
+            "target_group.0.coefficients.0.0.Item",
+        ),
+        (
+            json!({"mechanics":[{"type":"factorio:recipe","instances":[{"machine":"m"}]}]}),
+            "instances.0.machine",
+        ),
+        (
+            json!({"mechanics":[{"type":"factorio:recipe","instances":[],"machine_preferences":["m"]}]}),
+            "machine_preferences.0",
+        ),
+        (
+            json!({"mechanics":[{"type":"factorio:mining","instances":[
+                {"module_config":{"modules":[{"id":"speed","quality":"rare","tier":1}]}}
+            ]}]}),
+            "module_config.modules.0.tier",
+        ),
+    ] {
+        let err = read(&mut rt, &json!({"proj":{}, "factories":[{}, factory]}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("factories.1.") && err.contains(path), "{err}");
+        assert_eq!(*rt.state(), before);
+    }
+}
+
+#[test]
+fn old_module_lists_preserve_tower_defaults_and_reject_dropped_entries() {
+    let mut rt = Runtime::new();
+    let draft = |config: Value| {
+        json!({"mechanics":[{"type":"factorio:recipe",
+        "instances":[{"module_config":config}]}]})
+    };
+    // Early egui archives stored beacon module totals without a share field.
+    let good = draft(json!({"beacons":[{"beacon":["tower",0],"count":2,
+        "modules":[[["speed",0],3]]}]}));
+    read(&mut rt, &json!({"proj":{}, "factories":[good]})).unwrap();
+    let (_, factory) = rt
+        .state()
+        .project_rows()
+        .next()
+        .unwrap()
+        .factories()
+        .next()
+        .unwrap();
+    let tower = &factory.row(0).local().unwrap().modules.unwrap().beacons[0];
+    assert_eq!(tower.beacon, IdWithQuality::from("tower"));
+    assert_eq!((tower.count, tower.share), (2, 1.));
+    assert_eq!(tower.modules, vec![(IdWithQuality::from("speed"), 3)]);
+
+    let before = rt.state().clone();
+    for (factory, path) in [
+        (
+            draft(json!({"modules":{"speed":2}})),
+            "module_config.modules",
+        ),
+        (
+            draft(json!({"beacons":["tower"]})),
+            "module_config.beacons.0",
+        ),
+        (
+            draft(json!({"beacons":[{"modules":[[["speed",0],3,1]]}]})),
+            "beacons.0.modules.0",
+        ),
+        (
+            json!({"mechanics":[{"type":"factorio:recipe","instances":[],
+                "enumerate_beacons":[{"beacon":["tower",0]}]}]}),
+            "enumerate_beacons.0.beacon",
+        ),
+    ] {
+        let err = read(&mut rt, &json!({"proj":{}, "factories":[factory]}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(path), "{path} absent from {err}");
+        assert_eq!(*rt.state(), before);
+    }
+}
+
+#[test]
 fn legacy_sort_indices_and_both_expression_formats_are_accepted() {
     let mut rt = Runtime::new();
     read(
