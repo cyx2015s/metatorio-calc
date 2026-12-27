@@ -37,6 +37,8 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
       if (command === 'sync_document') {
         const reply = await invoke(command, args);
         return { ...reply, revision: g.revision, context_generations: [[1, 19]],
+          // Ensure history and direct save are actionable behind the confirmation.
+          history: {can_undo:true, can_redo:true}, project_paths:[[1,'fixture.metatorio']],
           solve_generations: window.__scopeVersions(reply.update.document, g.revision) };
       }
       if (command === 'catalog_index') {
@@ -124,6 +126,32 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   assert.deepEqual((await read()).writes, []);
   assert.equal((await read()).ordinary.module_config.modules.length, 4);
 
+  // The search box disappeared after Enter. No click or focus() should
+  // be needed to keep keyboard navigation inside the newly opened review.
+  await machine();
+  await removed.waitFor();
+  const cancel = page.getByRole('button', {name:'取消', exact:true}).last();
+  await page.waitForFunction(button => document.activeElement === button, await cancel.elementHandle());
+  for (const [key, destination] of [
+    ['Tab', apply], ['Tab', cancel], ['Shift+Tab', apply], ['Shift+Tab', cancel],
+  ]) {
+    await page.keyboard.press(key);
+    assert.ok(await destination.evaluate(button => document.activeElement === button), key);
+  }
+  for (const key of ['Control+z', 'Control+y', 'Control+s', 'Control+k']) {
+    await page.keyboard.press(key);
+    assert.ok(await cancel.evaluate(button => document.activeElement === button), key);
+  }
+  assert.equal(await page.getByRole('dialog', {name:'命令面板'}).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.__layoutCalls
+    .filter(({command}) => command === 'dispatch')
+    .map(({args}) => args.message)
+    .filter(m => m.scope === 'history' || m.action?.['save-project'])), []);
+  await page.keyboard.press('Escape');
+  await apply.waitFor({state:'hidden'});
+  assert.deepEqual((await read()).writes, []);
+  assert.equal((await read()).ordinary.module_config.modules.length, 4);
+
   // A failed trial must not fall through to the old direct write path.
   await page.evaluate(() => { window.probe.stale = true; });
   await machine('组装机 2 型');
@@ -151,7 +179,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   await select(1, 'transport-belt');
   await page.getByText(/传送带配方不支持保留的产能插件/).first().waitFor();
   const recipe = expected(3, {universe:2}, 1, {'set-recipe':{id:'transport-belt', quality:'normal'}});
-  assert.deepEqual((await read()).trials, [swap, swap, swap, recipe]);
+  assert.deepEqual((await read()).trials, [swap, swap, swap, swap, recipe]);
   assert.deepEqual((await read()).writes, []);
   assert.equal(await removed.count(), 0);
   await apply.click();
@@ -188,7 +216,7 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5379) }, async (browser, 
   const miningEdit = expected(6, {factory:2}, 3, {'set-resource':'coal'});
   const done = await read();
   assert.equal(await apply.count(), 0);
-  assert.deepEqual(done.trials.slice(4), [machineEdit, generatorEdit, miningEdit]);
+  assert.deepEqual(done.trials.slice(5), [machineEdit, generatorEdit, miningEdit]);
   assert.deepEqual(done.writes, [recipe, machineEdit, generatorEdit, miningEdit]);
   await page.getByText('燃料 · chemical').waitFor();
   assert.equal(done.generator.fluid, '');

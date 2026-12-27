@@ -33,7 +33,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { runtime } from "$lib/runtime/store.svelte.ts";
-  import { createBackdropClose } from "$lib/ui/modal-backdrop";
+  import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
 
   let {
     newProjectOpen = $bindable(false),
@@ -187,9 +187,10 @@
 {#if confirmState}
   {@const confirm = confirmState}
   <div class="backdrop" role="button" tabindex="0" {...confirmBackdrop}>
-    <div class="mini-modal">
+    <div class="mini-modal" role="dialog" aria-modal="true"
+      aria-label={confirm.title ?? "确认"} aria-describedby="workspace-confirm-text" use:focusDialog>
       <div class="mini-title">{confirm.title ?? "确认"}</div>
-      <div class="confirm-text">{confirm.message}</div>
+      <div id="workspace-confirm-text" class="confirm-text">{confirm.message}</div>
       <div class="mini-actions">
         <button class="btn ghost" onclick={() => (confirmState = null)}>取消</button>
         <button

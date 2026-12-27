@@ -23,7 +23,7 @@
   import FlowRef from "$lib/ui/FlowRef.svelte";
   import HoverIcon from "$lib/ui/HoverIcon.svelte";
   import LocationIcon from "./LocationIcon.svelte";
-  import { createBackdropClose } from "$lib/ui/modal-backdrop";
+  import { createBackdropClose, focusDialog } from "$lib/ui/modal-backdrop";
 
   let {
     suggestions = $bindable<SuggestionsState | null>(null),
@@ -44,25 +44,6 @@
     return items.filter(({kind, name}) =>
       name.toLowerCase().includes(text) || suggestionName(kind, name).toLowerCase().includes(text));
   });
-
-  function focusDialog(node: HTMLElement) {
-    const previous = document.activeElement;
-    node.querySelector("button")?.focus({preventScroll: true});
-    function wrapTab(event: KeyboardEvent) {
-      if (event.key !== "Tab") return;
-      const controls = node.querySelectorAll<HTMLElement>('button:enabled, input:enabled, [tabindex="0"]');
-      const first = controls[0], last = controls[controls.length - 1];
-      if (document.activeElement === (event.shiftKey ? first : last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first)?.focus();
-      }
-    }
-    node.addEventListener("keydown", wrapTab);
-    return { destroy() {
-      node.removeEventListener("keydown", wrapTab);
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll: true});
-    }};
-  }
 
   let addedKeys = $state<Set<string>>(new Set());
   let pendingKey = $state<string | null>(null);

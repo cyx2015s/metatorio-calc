@@ -36,3 +36,23 @@ export function createBackdropClose(onClose: () => void): BackdropCloseHandlers 
     },
   };
 }
+
+/** Focus the first (safe) button, trap Tab, and restore a still-mounted opener. */
+export function focusDialog(node: HTMLElement) {
+  const previous = document.activeElement;
+  node.querySelector("button")?.focus({preventScroll: true});
+  function wrapTab(event: KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const controls = node.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled, textarea:enabled, [tabindex="0"]');
+    const first = controls[0], last = controls[controls.length - 1];
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
+  node.addEventListener("keydown", wrapTab);
+  return { destroy() {
+    node.removeEventListener("keydown", wrapTab);
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll: true});
+  }};
+}

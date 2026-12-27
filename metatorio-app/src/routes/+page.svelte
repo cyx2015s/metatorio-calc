@@ -1130,8 +1130,9 @@
     const key = event.key.toLowerCase();
 
     // Never send project shortcuts behind an independent file or a pending review.
-    if (activityCatalogOpen || reviewOwner) {
-      if (mod && (key === "s" || key === "k" || (reviewOwner && (key === "y" || key === "z")))) event.preventDefault();
+    if (activityCatalogOpen || reviewOwner || confirmState) {
+      const history = (reviewOwner || confirmState) && (key === "y" || key === "z");
+      if (mod && (key === "s" || key === "k" || history)) event.preventDefault();
       return;
     }
 
