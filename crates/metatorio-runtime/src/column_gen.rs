@@ -1035,7 +1035,7 @@ fn defer_universe_back_edges(
 // Rebuilding the sparse support with presolve can expose a flow that the
 // larger master balanced only within its feasibility tolerance. Re-optimize
 // over nearly zero reduced-cost alternatives, then verify the compact result.
-fn verify_strict_support(
+fn verify_universe_support(
     inputs: &crate::universe::UniverseInputs<'_>,
     active: &[crate::document::UniverseMechanicEntry],
     mut selected: HashSet<MechanicId>,
@@ -1045,8 +1045,8 @@ fn verify_strict_support(
     use crate::universe::UniverseSolveStatus;
     let (_, _, universe, _) = inputs.parts();
     let mut probe = crate::document::UniverseDocument {
+        // Preserve the actual surplus policy, including strict budgets.
         strict_source: true,
-        strict_sink: true,
         mechanics: Default::default(),
         ..universe.clone()
     };
@@ -1087,6 +1087,8 @@ fn verify_strict_support(
             solve_subset(&selected)?
         }
     };
+    // A tiny master value can be real upstream production. Only remove
+    // an exact zero in the replay and verify the smaller model again.
     let compact: HashSet<_> = solution
         .into_iter()
         .filter(|m| m.amount != 0.0)
@@ -1094,6 +1096,7 @@ fn verify_strict_support(
         .collect();
     if compact.len() < selected.len() {
         if let Err(error) = solve_subset(&compact) {
+            crate::solve::check_solve_cancelled().map_err(|e| (e.to_string(), Vec::new()))?;
             if repaired {
                 return Err(error);
             }
@@ -1693,7 +1696,13 @@ pub(crate) fn plan_universe_selected(
                         .active(&primal_flows)
                         .map(|id| var_to_mechanic[id])
                         .collect::<Vec<_>>();
-                    if !witnesses.is_empty() || !universe_doc.strict_sink {
+                    // Retained rows and conversion witnesses can be
+                    // structurally necessary even with an exact zero load.
+                    if !witnesses.is_empty()
+                        || (!universe_doc.strict_sink
+                            && effective.planning.preserve_existing_mechanics
+                            && universe_doc.mechanics.iter().any(|row| row.enabled))
+                    {
                         let mut used = active_entries
                             .iter()
                             .filter(|e| selected.contains(&e.id))
@@ -1727,32 +1736,24 @@ pub(crate) fn plan_universe_selected(
                                 .map_err(|e| (e.to_string(), Vec::new()))?,
                         }
                     }
-                    let used = if universe_doc.strict_sink {
-                        let alternatives = master
-                            .zero_reduced_cost_flows()
-                            .iter()
-                            .filter_map(|id| var_to_mechanic.get(id).copied());
-                        match verify_strict_support(
-                            inputs,
-                            &active_entries,
-                            selected,
-                            alternatives,
-                            |probe| crate::solve::support::check_cost(probe, cost).is_ok(),
-                        ) {
-                            Ok(used) => used,
-                            Err(_) if master.refine_bound_scale() => {
-                                prev_cost = None;
-                                stagnant_rounds = 0;
-                                continue;
-                            }
-                            Err(error) => return Err(error),
+                    let alternatives = master
+                        .zero_reduced_cost_flows()
+                        .iter()
+                        .filter_map(|id| var_to_mechanic.get(id).copied());
+                    let used = match verify_universe_support(
+                        inputs,
+                        &active_entries,
+                        selected,
+                        alternatives,
+                        |probe| crate::solve::support::check_cost(probe, cost).is_ok(),
+                    ) {
+                        Ok(used) => used,
+                        Err(_) if master.refine_bound_scale() => {
+                            prev_cost = None;
+                            stagnant_rounds = 0;
+                            continue;
                         }
-                    } else {
-                        active_entries
-                            .into_iter()
-                            .filter(|entry| selected.contains(&entry.id))
-                            .map(|entry| entry.mechanic)
-                            .collect()
+                        Err(error) => return Err(error),
                     };
                     return Ok(Some((used, cost, stats)));
                 }
@@ -1873,7 +1874,7 @@ mod tests {
                 &universe,
                 &Default::default(),
                 |inputs| {
-                    verify_strict_support(
+                    verify_universe_support(
                         inputs,
                         &active,
                         HashSet::new(),

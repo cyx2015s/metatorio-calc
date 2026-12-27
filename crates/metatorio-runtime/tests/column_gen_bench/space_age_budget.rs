@@ -158,7 +158,14 @@ fn verify(rt: &Runtime, result: &UniverseSolveResult, n_caps: usize) -> f64 {
     near(-net(orbit()), from_space);
     near(2.5 - net(nauvis()), local_buy);
 
-    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.len(),
+        3,
+        "caps={n_caps}; rows={:?}; solution={mechanics:?}",
+        (0..rows.len())
+            .map(|i| rows.universe_entry(i).unwrap())
+            .collect::<Vec<_>>()
+    );
     assert_eq!(mechanics.len(), 3);
     let mut seen = [false; 3];
     for i in 0..rows.len() {
@@ -311,6 +318,14 @@ fn compare_plans() {
             );
         }
     }
+    // The flag alone cannot make a zero-load recycling plant necessary.
+    // No active hand-built configuration is present in this empty table.
+    let mut preserve = document(0);
+    preserve.projects[0].planning.preserve_existing_mechanics = true;
+    let mut rt = installed(&store, preserve);
+    let plan = with_default_planner(|| rt.auto_plan_universe(P, U)).unwrap();
+    verify(&rt, &plan, 0);
+    assert_eq!(plan.report.candidates_used, 3);
     let (full, full_cols) = with_full_enumeration(|| timed(&store, true));
     let (cg, cg_cols) = with_default_planner(|| timed(&store, false));
     near(full, cg);
