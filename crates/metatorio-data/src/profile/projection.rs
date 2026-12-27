@@ -1,6 +1,8 @@
 //! Projection is performed once, before any catalog, reachability graph,
 //! picker or port metadata can be built. Archive script-only prototypes
 //! separately so reopening a dump needs neither the base file nor a VM.
+mod materials;
+
 use super::*;
 use crate::generated_components::{COMPONENT_LIST, prototype_groups::prototype_group_from_type};
 use crate::store::PrototypeGroup;
@@ -209,22 +211,7 @@ impl<'a> Index<'a> {
             }
         }
         if !limits.reserved_modules.is_empty() {
-            // A module may be hidden in the picker and still be an ordinary
-            // ingredient or product. Removing it in that case would leave
-            // dangling material balances in the retained recipe catalog.
-            for (name, recipe) in dump["recipe"].as_object().into_iter().flatten() {
-                let items = ["ingredients", "results"]
-                    .into_iter()
-                    .flat_map(|field| recipe[field].as_array().into_iter().flatten())
-                    .filter(|entry| entry["type"] != "fluid")
-                    .filter_map(|entry| entry["name"].as_str().or_else(|| entry[0].as_str()))
-                    .chain(recipe["result"].as_str());
-                for item in items {
-                    if limits.reserved_modules.contains(item) {
-                        return Err(format!("配方 {name} 仍在使用脚本专用插件 {item}"));
-                    }
-                }
-            }
+            materials::check(dump, &limits.reserved_modules)?;
         }
         let mut count = 0;
         for (kind, entries) in archive.as_object().ok_or("缺少脚本原型归档")? {

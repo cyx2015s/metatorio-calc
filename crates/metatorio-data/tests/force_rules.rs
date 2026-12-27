@@ -50,6 +50,100 @@ fn effective_non_receivers_follow_the_force_through_reload() {
 }
 
 #[test]
+fn reserved_modules_cannot_be_supplied_by_other_production_mechanisms() {
+    let mut fixture = base();
+    fixture["item"]["seed"] = json!({"plant_result":"orchard"});
+    let raw = serde_json::to_vec(&fixture).unwrap();
+    let projected: Value =
+        serde_json::from_slice(&materialize(&raw, &rules(&raw).to_string()).unwrap()).unwrap();
+
+    for (kind, name, producer) in [
+        (
+            "capsule",
+            "pellet",
+            json!({
+                "fuel_categories":["chemical"],"fuel_value":"1MJ","burnt_result":"virtual"
+            }),
+        ),
+        (
+            "item",
+            "perishable",
+            json!({"spoil_ticks":60,"spoil_result":"virtual"}),
+        ),
+        (
+            "item",
+            "cargo",
+            json!({"stack_size":1,"rocket_launch_products":[
+                {"name":"virtual","amount_min":0,"amount_max":1,"independent_probability":0.1}
+            ]}),
+        ),
+        (
+            "resource",
+            "ore",
+            json!({"minable":{"mining_time":1,"result":"virtual"}}),
+        ),
+        (
+            "resource",
+            "vein",
+            json!({"minable":{"mining_time":1,"results":[
+                {"type":"item","name":"virtual","amount":0,"extra_count_fraction":0.01}
+            ]}}),
+        ),
+        (
+            "plant",
+            "orchard",
+            json!({"growth_ticks":60,"minable":{"results":[
+                {"type":"item","name":"virtual","amount":1}
+            ]}}),
+        ),
+    ] {
+        let mut source = fixture.clone();
+        source[kind][name] = producer.clone();
+        let raw = serde_json::to_vec(&source).unwrap();
+        let issue = materialize(&raw, &rules(&raw).to_string()).unwrap_err();
+        assert!(issue.contains("virtual") && issue.contains(name), "{issue}");
+        // A frozen projection can also enter through a direct blueprint reader.
+        let mut edited = projected.clone();
+        edited[kind][name] = producer;
+        assert!(read_projection(&edited).is_err(), "{kind}/{name}");
+        assert!(PrototypeStore::load(&edited).is_err(), "{kind}/{name}");
+    }
+}
+
+#[test]
+fn reserved_modules_do_not_forbid_inactive_outputs_or_fluid_namesakes() {
+    let mut data = base();
+    data["item"]["inert"] = json!({
+        "spoil_ticks":0, "spoil_result":"virtual",
+        "fuel_value":"0J", "fuel_categories":["chemical"], "burnt_result":"virtual",
+        "rocket_launch_products":[{"name":"virtual","amount":2,"independent_probability":0}]
+    });
+    data["item"]["unclassified"] = json!({"fuel_value":"1MJ","burnt_result":"virtual"});
+    data["resource"]["unused"] = json!({"minable":{"mining_time":0,"result":"virtual"}});
+    data["resource"]["empty"] = json!({"minable":{"mining_time":1,"result":"virtual","count":0}});
+    data["resource"]["vein"] = json!({"minable":{"mining_time":1,"result":"virtual","results":[
+        {"type":"fluid","name":"virtual","amount":1},
+        {"type":"item","name":"virtual","amount":1,"shared_probability":{"min":0.5,"max":0.5}}
+    ]}});
+    // Picking up a structure is not a mining or harvesting production row.
+    data["assembling-machine"]["changed"]["minable"] = json!({"mining_time":1,"result":"virtual"});
+    data["plant"]["wild"] = json!({"growth_ticks":60,"minable":{"result":"virtual"}});
+    data["item"]["seed"] = json!({"plant_result":"dormant"});
+    data["plant"]["dormant"] = json!({"growth_ticks":0,"minable":{"result":"virtual"}});
+    data["recipe"]["alt"]["results"] = json!([{"type":"item","name":"virtual","amount":2}]);
+    data["recipe"]["basic"]["results"] = json!([
+        {"type":"item","name":"virtual","amount":1,"probability":0}
+    ]);
+    let raw = serde_json::to_vec(&data).unwrap();
+    let prepared = prepare(&raw, &rules(&raw).to_string()).unwrap();
+    assert!(prepared.store.item("virtual").is_none());
+    assert_eq!(prepared.store.recipe_replacement("alt"), Some("basic"));
+    let dump = serde_json::from_slice(&prepared.raw).unwrap();
+    assert!(read_projection(&dump).unwrap().is_some());
+    PrototypeStore::load(&dump).unwrap();
+}
+
+#[test]
 fn reserved_items_cannot_leak_into_active_flows_and_private_transmitters_must_fit() {
     let test = |data: Value| {
         let raw = serde_json::to_vec(&data).unwrap();
