@@ -110,3 +110,170 @@ fn scripted_beacon_changes_the_machine_shortlist_without_using_a_slot() {
         }
     });
 }
+
+fn tower_plan(module: &str) -> AutoBeaconPlan {
+    AutoBeaconPlan {
+        module_config: ModuleConfig {
+            modules: vec![],
+            beacons: vec![BeaconConfig {
+                beacon: "tower".into(),
+                count: 1,
+                share: 4.0,
+                modules: vec![(module.into(), 1)],
+            }],
+        },
+        ..Default::default()
+    }
+}
+
+// The snapshot can predate a force selection or a change of mod pack.
+// No installed machine contains any of the problem modules.
+fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
+    use metatorio_core::{LocatedDualVar, Location};
+    use metatorio_runtime::{UniverseDocument, UniverseId, document::LocatedTarget};
+
+    let raw = serde_json::to_vec(&json!({
+        "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
+        "item":{"part":{"stack_size":50}},
+        "assembling-machine":{"press":{
+            "crafting_categories":["crafting"],"crafting_speed":1,"allowed_effects":["speed"],
+            "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]
+        }},
+        "module":{
+            "ordinary":{"category":"speed","effect":{"speed":1.0},"stack_size":50},
+            "bonus":{"category":"speed","effect":{"speed":0.5},"hidden":true,"stack_size":50}
+        },
+        "beacon":{
+            "script-tower":{"hidden":true},
+            "tower":{"module_slots":2,"distribution_effectivity":1,"allowed_effects":["speed"],
+                "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]}
+        },
+        "recipe":{"part":{"enabled":true,"energy_required":1,
+            "results":[{"type":"item","name":"part","amount":1}]}}
+    }))
+    .unwrap();
+    let rules = json!({
+        "version":2,"base_context":profile::context_id(&raw),"save":"test",
+        "force":"one","revision":"1",
+        "selections":[{"source":"test","choice":"reserve",
+            "reserved_modules":["bonus"],"reserved_beacons":["script-tower"]}]
+    });
+    let store = profile::prepare(&raw, &rules.to_string()).unwrap().store;
+    let mut doc = make_nauvis_project("part", "normal", "normal", 1., plans);
+    let p = &mut doc.projects[0];
+    p.planning.enumerate_modules.clear();
+    p.factories[0].external_inputs.clear();
+    p.universes.push(UniverseDocument {
+        id: UniverseId(3),
+        targets: vec![LocatedTarget {
+            id: TargetId(40),
+            flow: LocatedDualVar::new(Location::planet("nauvis"), DualVar::Item("part".into())),
+            amount: 1.,
+        }],
+        strict_source: true,
+        ..Default::default()
+    });
+    let mut rt = Runtime::from_document(doc).unwrap();
+    rt.install_context("bench".into(), store);
+    rt
+}
+
+#[test]
+fn script_only_module_inside_a_buildable_tower_cannot_poison_the_full_model() {
+    use metatorio_runtime::{UniverseId, UniverseSolveStatus};
+    column_generation_session(|| {
+        for valid_alternative in [false, true] {
+            let mut plans = vec![tower_plan("bonus")];
+            if valid_alternative {
+                plans.push(tower_plan("ordinary"));
+            }
+            let run = || {
+                let mut rt = stored_plans(plans.clone());
+                let factory = rt.auto_plan(ProjectId(1), FactoryId(2)).unwrap();
+                let universe = rt.auto_plan_universe(ProjectId(1), UniverseId(3)).unwrap();
+                let SolveStatus::Solved { cost, .. } = factory.status else {
+                    panic!()
+                };
+                let UniverseSolveStatus::Solved { cost: joint, .. } = universe.status else {
+                    panic!()
+                };
+                // Bare press: 1. A valid shared tower doubles the rate and
+                // adds 1/4 of a tile of cost: (1 + 1/4) / 2 = 5/8.
+                let expected = if valid_alternative { 0.625 } else { 1.0 };
+                for answer in [cost, joint] {
+                    assert!((answer - expected).abs() < 1e-9, "{answer} != {expected}");
+                }
+                for report in [factory.report, universe.report] {
+                    let notes = report.planning_notices;
+                    assert_eq!(notes.len(), 1, "{notes:?}");
+                    assert!(notes[0].contains("插件塔方案 1 未参与规划"));
+                    assert!(notes[0].contains("bonus") && notes[0].contains("脚本"));
+                }
+                let saved = rt.document_for_save(ProjectId(1)).unwrap();
+                assert_eq!(saved.projects[0].planning.enumerate_beacons, plans);
+            };
+            with_full_enumeration(run);
+            run();
+        }
+    });
+}
+
+#[test]
+fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
+    column_generation_session(|| {
+        let mut missing = tower_plan("ordinary");
+        missing.module_config.beacons[0]
+            .modules
+            .push(("other-mod".into(), 1));
+        let mut wrong_slot = tower_plan("ordinary");
+        wrong_slot.module_config.modules.push("ordinary".into());
+        let mut unknown_grade = tower_plan("ordinary");
+        unknown_grade.module_config.beacons[0].modules[0].0.quality = "absent-grade".into();
+
+        let run = || {
+            let mut rt = stored_plans(vec![
+                missing.clone(),
+                wrong_slot.clone(),
+                unknown_grade.clone(),
+            ]);
+            let p = ProjectId(1);
+            let f = FactoryId(2);
+            let planned = rt.auto_plan(p, f).unwrap();
+            let SolveStatus::Solved { cost, .. } = planned.status else {
+                panic!()
+            };
+            assert!(
+                (cost - 1.).abs() < 1e-9,
+                "invalid partial tower at cost {cost}"
+            );
+            let candidates = factory_candidates(&rt.solve_snapshot_inputs(p, f).unwrap()).unwrap();
+            assert!(candidates.iter().any(|m| matches!(m, Mechanic::Recipe(_))));
+            assert!(
+                candidates
+                    .iter()
+                    .filter_map(|m| m.references().modules)
+                    .all(|cfg| cfg.beacons.is_empty())
+            );
+            let expected = planned.report.planning_notices;
+            assert_eq!(expected.len(), 3, "{expected:?}");
+            for (i, name) in ["other-mod", "机器插件槽", "absent-grade"]
+                .iter()
+                .enumerate()
+            {
+                assert!(expected[i].contains(&format!("插件塔方案 {} 未参与规划", i + 1)));
+                assert!(expected[i].contains(*name), "{expected:?}");
+            }
+            let snapshot = || rt.analysis_snapshot(p, AnalysisScope::Factory(f)).unwrap();
+            let candidates = snapshot().candidate_recipe_prices(|_, _| {}).unwrap();
+            let quotes = snapshot().recipe_quotes(|_, _| {}).unwrap();
+            for list in [
+                candidates.page(0, 1, None).unwrap(),
+                quotes.page(0, 1, None).unwrap(),
+            ] {
+                assert_eq!(list.planning_notices, expected);
+            }
+        };
+        with_full_enumeration(run);
+        run();
+    });
+}

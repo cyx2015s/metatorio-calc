@@ -621,7 +621,11 @@ pub(crate) fn check_beacon_plan(
             _ => Err("自动布局只支持一行单塔配置".into()),
         }
     }
-    .map_err(crate::RuntimeError::InvalidValue)
+    .map_err(crate::RuntimeError::InvalidValue)?;
+    // Saved preferences may predate a mod or force switch. Installed rows
+    // tolerate absent prototypes for repair, but a new candidate must be
+    // buildable as a whole. Do not price a partially populated tower.
+    crate::validate::validate_beacon_plan(store, plan)
 }
 
 /// 当前表面可用的枚举插件塔方案：方案里**每个**插件塔实体都要能在此建造。

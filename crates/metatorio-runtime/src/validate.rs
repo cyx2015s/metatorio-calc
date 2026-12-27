@@ -437,9 +437,19 @@ fn validate_planning(store: &PrototypeStore, action: &PlanningAction) -> Result<
     }
 }
 
-fn validate_beacon_plan(store: &PrototypeStore, plan: &AutoBeaconPlan) -> Result<(), RuntimeError> {
+/// Template references must exist before the geometry picks a tower count.
+/// Count and share can still be placeholders in saved automatic layouts.
+pub(crate) fn validate_beacon_plan(
+    store: &PrototypeStore,
+    plan: &AutoBeaconPlan,
+) -> Result<(), RuntimeError> {
     if let Some(issue) = profile::retired_config(store, &plan.module_config) {
         return Err(RuntimeError::InvalidValue(issue));
+    }
+    if !plan.module_config.modules.is_empty() {
+        return Err(RuntimeError::InvalidOperation(
+            "插件塔规划模板没有机器插件槽",
+        ));
     }
     for beacon in &plan.module_config.beacons {
         require_id(store, PrototypeGroup::Entity, "插件塔", &beacon.beacon)?;
