@@ -1,5 +1,7 @@
 # 给一个存档创建独立的 Factorio 规则副本
 
+本文介绍静态规则接口。要在计算器中改选、预览或重新发布，请读[可编辑势力扩展](factorio-profile-extensions.md)。使用 Py 请看[安装与试算步骤](../example/extensions/py-turd/README.md)。
+
 适用于已经知道最终选择、配方替换关系、制造设备基础速度或能耗的情形。游戏内的伴随 Mod 或外部工具负责解析选择。计算器把这些值应用到一份独立的原型副本，随后使用原有 Factorio 计算、规划和蓝图逻辑。没有执行存档中的脚本。
 
 [炼油规则](../example/extensions/oil-profile.json)是一个便于核算的假设场景。原始数据来自仓库的 [Factorio dump](../assets/data-raw-dump.json)。示例指定 player 势力改用高等原油处理，炼油厂基础速度加成 25%，基础能耗加成 30%。这些选择由示例作者给定，并非 Py 的真实效果。

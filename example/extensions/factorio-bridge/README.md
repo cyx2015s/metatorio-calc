@@ -1,5 +1,7 @@
 # Factorio 势力规则导出桥
 
+可编辑扩展用 `/metatorio-capture` 保存游戏事实，交给计算器端本地脚本编译。见[开发指南](../../../docs/factorio-profile-extensions.md)、[最小示例](../recipe-permit)和 [Py TURD 的使用说明](../py-turd/README.md)。下文的静态接口仍可单独使用。
+
 这是一个可单独安装的 Factorio 2.1 伴随 Mod。计算器沿用[规则副本](../../../docs/factorio-profiles.md)的 JSON 和导入入口。增加一个提供者只需在游戏侧注册，不必为它增加 Rust 命令。桥本身没有假设玩家使用了某个 Mod，也没有实现 Py 或 SE 的全套逻辑。
 
 ## 使用

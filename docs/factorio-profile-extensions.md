@@ -1,0 +1,95 @@
+# 为一个 Factorio Mod 写可编辑的势力扩展
+
+从[最小的齿轮生产许可](../example/extensions/recipe-permit)开始。它只读取当前势力一条配方的许可。玩家可以保留采集值，也可以改选并另存计算副本。这个例子和 [Py 的 60 组升级](../example/extensions/py-turd)走同一个入口。示例均不要求重新编译 Rust 或在前端登记选项。
+
+如果已经知道最终规则并且无需编辑，也可沿用[旧版静态接口](factorio-profiles.md)。若目标是另一个游戏的原生生产模型，参见[架构实施报告](Metatorio-2.0-Implementation.md)的加载器和生产活动部分。本页专门处理有现成 Factorio 原型的势力差异。
+
+## 1. 在游戏里保留事实
+
+安装[导出桥](../example/extensions/factorio-bridge)，在自己的伴随 Mod 中声明依赖并注册一个接口。接口后缀、Mod 名、计算器清单的 `id` 必须相同。游戏和计算器两侧的脚本在不同进程运行。
+
+```lua
+remote.add_interface("metatorio-capture:" .. script.mod_name, {
+    capture_v1 = function(request)
+        local force = assert(game.forces[request.force])
+        local recipe = assert(force.recipes["iron-gear-wheel"])
+        return {recipe=recipe.name, enabled=recipe.enabled}
+    end
+})
+```
+
+请求中有 `force`、`tick`、`save` 和 `base_context`。返回一个非空 JSON 对象。请保留尚未研究、已研究未选、已选但基础配方仍锁定等区别，必要时把选择定义和势力的实际结果都带回。不能无损编码或不支持的状态应报错。不要返回函数、游戏对象或文件路径作为代码。
+
+在游戏控制台执行 `/metatorio-capture 原始数据ID 存档标签 metatorio-permit`。也可在「游戏数据」的原始数据下生成命令。列出此游戏内所有采集提供者，名称间用空格分隔。漏装、漏列、重复都会使本次采集失败。桥会在同一 tick 调用各提供者并排序。程序调用使用 `remote.call("metatorio-export", "collect_capture_v1", base, save, force, ids)`，读取返回值的 `json` 或 `error`，不会写文件。
+
+如需翻译，另提供 `translations_v1(payload)`，返回从稳定键到 Factorio 本地化字符串的映射。仅玩家命令尝试异步翻译。失败、超限或超时可回落到 ID，玩家离线则取消。相同的键只需在当前提供者内唯一。翻译不应用作计算分支、资源 ID 或取值。采集文件含势力、标签、Mod 数据等明文，分享前先审阅。
+
+## 2. 在计算器里安装可信的代码
+
+[清单](../example/extensions/recipe-permit/profile.json)与 Lua 文件放在同一个目录。使用版本 1、种类 `factorio-profile`。计算器在启动时读取本地清单，采集文件不能自行安装脚本。Windows 可用以下命令，多个绝对路径用平台路径分隔符连接。
+
+```powershell
+$dir = Resolve-Path example/extensions/recipe-permit
+$env:METATORIO_LUA_PROFILES = (Join-Path $dir 'profile.json')
+.\target\release\metatorio-app.exe
+```
+
+首个实例需要以该配置启动。修改脚本后退出再开。命令行可以为单次操作重复指定 `--compiler 路径`，它会代替环境变量中的清单集合。原生编辑器使用 `metatorio-native --dump 原型文件 --capture 采集文件`。
+
+### 返回表单与编译函数
+
+见[可运行的示例](../example/extensions/recipe-permit/profile.lua)。`local input, api = ...` 取得自己的输入和容器工具。输入含 `version`（伴随 Mod 版本）、`payload`、可选 `labels`、`force`、`save`、`revision` 和 `base_context`。不提供其他扩展的数据或游戏进程句柄。
+
+- 返回两个值。第一个是字段数组，第二个是接收完整选择对象的函数。声明表单时只依赖原始输入。一次改选只改变选择，不增删字段。
+- 每个字段给出 `id`、`label`、`value`、`options`，可有 `help`。每个选项给出字符串 `value`、`label`，可有 `detail`。字段默认值必须是其中一个选项。当前通用规则编辑器支持离散单选和说明。表格、画布、脚本自定义组件不在此版本的契约内。
+- 选择对象按脚本内的字段 ID 索引。对外字段 ID 为 `提供者/字段`。重复修改和未声明字段均拒绝。把冲突处理、替换顺序和近似同意显式建成字段，避免依赖列表顺序。
+- 函数返回一个对象。必有 `selections` 数组，每项有 `source`、`choice` 和下表的规则。宿主会给 `source` 加上提供者前缀。`notes` 可记录需要随副本保存的假设。`blocked` 非空时只给预览，不允许生成副本。不可修复的输入错误直接 `error(...)`。
+- 数组用 `api.array()` 或 `api.array{...}`。普通表是字符串键对象。用 `ipairs(api.keys(map))` 按键排序遍历，数组用 `ipairs`。用 `api.null` 表示 JSON 空值，`api.kind(v)` 区分数组、对象和空值。带洞的数组、未知契约字段、不可表示的数字会失败。业务自定义的 `payload` 仍由作者检查。
+
+## 3. 输出已有原型上的操作
+
+| 第 2 版选择字段 | 语义与边界 |
+| --- | --- |
+| `recipe_substitutions` | 一组 `{from,to}`。退役原配方并记录修复目标。单独指定替换不会打开目标的科技锁。多个来源可以指向同一终点，链和环须在脚本中先消解。 |
+| `enabled_recipes` / `disabled_recipes` | 名称数组。前者授予许可，后者从本次生产目录退役。仍需考虑使用者的里程碑、科技、地点和规划偏好。锁住的一组可以全部退役，不要为方便预览杜撰替换目标。 |
+| `machine_replacements` | 一组 `{from,to}`。支持已校验的组装机、炉、火箭井和燃烧发电机等现有类别。原建造物品仍是原物品，放置结果改为生效设备。保留现有工程里过期的行并给出修复提示。 |
+| `machine_base_effects` | 制造机的 `machine`、最终基础 `speed` 或 `consumption`。不能用来冒充会受接收器、配方和上限影响的插件塔。 |
+| `reserved_modules` / `reserved_beacons` | 脚本专用原型名称数组。即使本次未选对应升级，也应阻止玩家或规划器将它们当普通设备使用。 |
+| `scripted_beacons` | 每台设备至多一个私有塔，含 `machine`、`module`、`beacon` 和可选的实测 `observed`。真实效果从原型解析。要求实现能证明覆盖、无外部供能和效果等假设。多接收者、随位置变化的塔不能冒充私有塔。 |
+| `beacon_channels` | `channels` 把塔名映到互斥频道数组。`exempt` 是豁免设备名数组。不同策略的同名频道彼此独立。数量按实际覆盖该机的塔计算，包含空塔。 |
+| `disable_beacons` | 本次实际不接收塔效果的设备名。零插件槽与不能接收塔是两个条件。 |
+
+`recipe_replacements` 是第 1 版耦合替换和解锁的字段。第 2 版不允许使用它。提供者之间没有默认先后顺序。互相修改同一目标时，先在组合适配器里解决冲突，再输出一份一致的最终规则。
+
+## 4. 验证、发布和重放
+
+```powershell
+$cli = '.\target\release\metatorio-headless.exe'
+& $cli profile $base --capture $capture
+& $cli profile $base --capture $capture --set metatorio-permit/permission=no --output .\denied.json
+& $cli profile .\denied.json
+```
+
+`$base` 与 `$capture` 分别指向原始数据和游戏采集文件。`--capture -` 可从标准输入读取。只需冻结规则用 `--rules-only`，再用 `profile 原始数据 --rules 冻结规则 --output 新文件` 离线生成。只有真正生成副本时才全面检查引用和原型。预览成功不保证可发布。
+
+MCP 用 `list_contexts` 看原始数据、已安装的 `profile_compilers` 和副本。调用 `preview_profile` 时给出以下参数。原始采集需以 UTF-8 字符串传入。重新编辑时改用 `source_context` 指定已登记的副本 ID，二者互斥。
+
+```json
+{
+  "input": {
+    "base_context": "0123456789abcdef",
+    "source_context": "abcdef0123456789",
+    "changes": [{"id":"metatorio-permit/permission", "value":"no"}]
+  },
+  "query": "gear",
+  "limit": 10
+}
+```
+
+预览返回 `fields`、`blocked`、`notes` 和 `rules_revision`。无阻止原因时，把相同的 `input` 以及 `expected_revision` 传给 `publish_profile`，后者必须等于本次预览的 `rules_revision`。搜索或分页不会改变整个方案。发布只登记新上下文，项目绑定仍经已有的版本保护和撤销历史。
+
+重新编辑需要原始数据和完全相同的清单与脚本字节。宿主先复算旧版本并比较所有选择，再应用新值。已生成的数据副本可以在没有 Lua 的环境中使用。内容指纹防止配错文件和意外改动，不能证明来源可信。
+
+## 开发边界
+
+只有显式信任的本地代码才应安装。每次调用有独立 Lua 状态，内存上限 64 MiB，每 4,096 条指令检查取消和预算，约 6,700 万条 Lua 指令。宿主限制清单与脚本各 1 MiB，采集或重放输入 16 MiB。这些限制不保证原生库调用的墙钟时间。没有文件、网络、随机数、动态加载、游戏对象或求解器回调。新机制若超出现有规则，请返回具体阻止原因，并附能复现的新语义和实测对照。不要悄悄把它写成近似的基础速度。
