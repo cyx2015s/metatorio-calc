@@ -92,6 +92,41 @@ fn typed_pass_is_atomic_and_identity_is_local() {
 }
 
 #[test]
+fn annotations_feed_later_passes_and_share_their_values_with_point_reads() {
+    struct WaterCost(u64);
+    impl Annotation for WaterCost {}
+
+    let dump = json!({"recipe":{"wash":{}, "dry":{}}, "item":{"wash":{}}});
+    let store = PrototypeStore::load_with(&dump, |pass| {
+        let wash = pass.catalog().get(G::Recipe, "wash").unwrap().id();
+        pass.attach(wash, WaterUse(3))?;
+
+        // A second extension knows the component type but no prototype names.
+        let costs: Vec<_> = pass
+            .catalog()
+            .query::<WaterUse>()
+            .map(|(recipe, usage)| {
+                assert!(std::ptr::eq(usage, recipe.component_required::<WaterUse>()));
+                (recipe.id(), WaterCost(usage.0 * 5))
+            })
+            .collect();
+        for (id, cost) in costs {
+            pass.attach(id, cost)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let wash = store.get(G::Recipe, "wash").unwrap();
+    let mut costs = store.query::<WaterCost>();
+    let (row, cost) = costs.next().unwrap();
+    assert_eq!(row.id(), wash.id());
+    assert_eq!(cost.0, 15);
+    assert!(std::ptr::eq(cost, wash.component_required::<WaterCost>()));
+    assert!(costs.next().is_none());
+    assert_eq!(store.query::<RecipeComponent>().count(), 2);
+}
+
+#[test]
 fn derivations_attach_to_the_right_namespace_and_keep_partial_evidence() {
     let store=PrototypeStore::load(&json!({
         "lab":{"lab":{"inputs":["science","absent"]}},

@@ -348,13 +348,19 @@ impl PrototypeCatalog {
             (count != 0).then_some((g, count))
         })
     }
-    /// Sparse iteration in column order. Use group() for stable UI order.
+    /// Sparse iteration over built-in components or extension annotations,
+    /// as returned by `PrototypeRecord::component`. Use group() for stable UI order.
     pub fn query<T: Send + Sync + 'static>(
         &self,
     ) -> impl Iterator<Item = (PrototypeRecord<'_>, &T)> {
         let retired = self.world.reader::<Retired>();
         self.world
             .iter::<T>()
+            .chain(
+                self.world
+                    .iter::<Attached<T>>()
+                    .map(|(id, value)| (id, value.0.as_ref())),
+            )
             .filter(move |(id, _)| retired(*id).is_none())
             .map(|(id, v)| (self.borrow(id), v))
     }
