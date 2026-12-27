@@ -9,6 +9,7 @@ use metatorio_data::types::FluidEnergySource;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod boilers;
 mod grades;
 mod inlet_limits;
 mod inlets;
@@ -22,6 +23,9 @@ type Grades = BTreeMap<String, BTreeSet<i32>>;
 #[derive(Default)]
 pub(crate) struct LocalInputs<'a> {
     grades: Grades,
+    // A range names useful endpoints for controllable devices but cannot
+    // itself attest that either endpoint is supplied.
+    requested: Grades,
     pub(super) heat_temperatures: Vec<f64>,
     abstract_balance: Vec<&'a DualVar>,
     retained: Vec<&'a Mechanic>,
@@ -50,6 +54,16 @@ impl<'a> LocalInputs<'a> {
                 DualVar::HeatAt { temperature } => result.heat_temperatures.push(temperature.0),
                 DualVar::FluidHeat { .. } | DualVar::FluidFuel { .. } => {
                     result.abstract_balance.push(key)
+                }
+                DualVar::Fluid {
+                    name,
+                    temperature: [lo, hi],
+                } if lo < hi => {
+                    result
+                        .requested
+                        .entry(name.to_owned())
+                        .or_default()
+                        .extend([lo, hi]);
                 }
                 _ => include_grade(&mut result.grades, key),
             }
@@ -102,7 +116,7 @@ impl<'a> LocalInputs<'a> {
 
     /// A local supply or signed target can be hotter or colder than any catalog
     /// outlet. Add only its exact grade, within the same physical bounds.
-    /// Do not change the shared temperature table or split boiler steps.
+    /// The shared temperature table is never modified by a local choice.
     pub(super) fn generator_points(
         &self,
         name: &str,
@@ -117,12 +131,21 @@ impl<'a> LocalInputs<'a> {
             // Preserve the existing rated fallback, even with a local supply.
             points.extend(fallback.filter(usable));
         }
-        if let Some(local) = self.grades.get(name) {
-            points.extend(local.iter().copied().filter(usable));
+        if self.grades.contains_key(name) || self.requested.contains_key(name) {
+            points.extend(self.local_points(name).filter(usable));
             points.sort_unstable();
             points.dedup();
         }
         points
+    }
+
+    fn local_points(&self, name: &str) -> impl Iterator<Item = i32> + '_ {
+        self.grades
+            .get(name)
+            .into_iter()
+            .chain(self.requested.get(name))
+            .flatten()
+            .copied()
     }
 
     fn has_abstract_balance(&self, source: &FluidEnergySource) -> bool {

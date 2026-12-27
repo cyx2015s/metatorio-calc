@@ -966,60 +966,13 @@ pub(crate) fn enumerate_energy(
             }));
         }
         if let Some(boiler) = record.component::<BoilerComponent>() {
-            match boiler.mode() {
-                metatorio_data::types::BoilerMode::OutputToSeparatePipe => {
-                    // 换流体的锅炉（水→蒸汽）：输出温度由原型的
-                    // `target_temperature` 决定，枚举一个候选即可。
-                    let Some(fluid) = boiler.fluid_box.filter.clone() else {
-                        continue;
-                    };
-                    out.push(Mechanic::Boiler(metatorio_core::BoilerMechanic {
-                        boiler: IdWithQuality::new(record.name.clone(), major_quality.clone()),
-                        fluid,
-                        temperature: None,
-                        output_temperature: None,
-                        heat_temperature: None,
-                        fuel: None,
-                    }));
-                }
-                metatorio_data::types::BoilerMode::HeatFluidInside => {
-                    // 连续加热（同一流体升温），输出温度可以任选：按流体温度表
-                    // 枚举**相邻档** T_i → T_{i+1}（T1→T2、T2→T3、T3→T4…）。
-                    // 原型有 filter 就只枚举那个流体；没有 filter 的通用加热器
-                    // （如 fluid-heater）枚举表里所有可升温的流体，让求解器挑。
-                    let fluids: Vec<String> = match boiler.fluid_box.filter.clone() {
-                        Some(filter) => vec![filter],
-                        None => fluid_temperatures
-                            .iter()
-                            .filter(|(_, temperatures)| temperatures.len() >= 2)
-                            .map(|(name, _)| name.clone())
-                            .collect(),
-                    };
-                    for fluid_name in fluids {
-                        let temperatures = fluid_temperatures
-                            .get(&fluid_name)
-                            .cloned()
-                            .unwrap_or_default();
-                        for pair in temperatures.windows(2) {
-                            let (lower, upper) = (pair[0], pair[1]);
-                            if upper <= lower {
-                                continue;
-                            }
-                            out.push(Mechanic::Boiler(metatorio_core::BoilerMechanic {
-                                boiler: IdWithQuality::new(
-                                    record.name.clone(),
-                                    major_quality.clone(),
-                                ),
-                                fluid: fluid_name.clone(),
-                                temperature: Some(lower),
-                                output_temperature: Some(upper),
-                                heat_temperature: None,
-                                fuel: None,
-                            }));
-                        }
-                    }
-                }
-            }
+            inputs.boilers(
+                ctx,
+                IdWithQuality::new(&record.name, &major_quality),
+                boiler,
+                &fluid_temperatures,
+                out,
+            );
         }
         if record.has("FusionReactorComponent") {
             out.push(Mechanic::FusionReactor(
@@ -2016,10 +1969,10 @@ mod tests {
             pairs.contains(&(Some(100), Some(200))),
             "应枚举 100→200：{pairs:?}"
         );
-        // output-to-separate-pipe 的锅炉仍然只出一个候选，输出温度交给原型。
+        // 分管锅炉的默认输入仍用 None 表示，输出温度交给原型。
         assert!(
             pairs.contains(&(None, None)),
-            "OTSP 锅炉应保持单候选（输出温度由原型决定）：{pairs:?}"
+            "OTSP 锅炉应保留默认入口（输出温度由原型决定）：{pairs:?}"
         );
     }
 

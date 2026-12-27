@@ -1,0 +1,286 @@
+use super::*;
+use metatorio_core::BoilerMechanic;
+
+fn boiler(id: &str, name: &str, input: Option<i32>, output: Option<i32>) -> Mechanic {
+    Mechanic::Boiler(BoilerMechanic {
+        boiler: id.into(),
+        fluid: name.into(),
+        temperature: input,
+        output_temperature: output,
+        ..Default::default()
+    })
+}
+
+fn fixture() -> Value {
+    json!({
+        "quality":{"normal":{"level":0}},"planet":{"nauvis":{}},
+        "fluid":{"water":{"default_temperature":15,"max_temperature":200,"heat_capacity":"1J"},
+            "steam":{"default_temperature":15,"max_temperature":500,"heat_capacity":"1J"}},
+        "boiler":{"unit":{
+            "mode":"output-to-separate-pipe","target_temperature":250,
+            "fluid_box":{"filter":"water"},"output_fluid_box":{"filter":"steam"},
+            "energy_consumption":"100W","energy_source":{"type":"void"},
+            "collision_box":[[0,0],[1,1]]
+        }}
+    })
+}
+
+#[test]
+fn separate_outlet_keeps_its_product_and_prices_the_actual_inlet() {
+    for (filter, product, outlet, rate) in [
+        (true, "steam", 250, 1.),
+        (false, "steam", 250, 1.),
+        (false, "water", 200, 2.),
+    ] {
+        let mut d = fixture();
+        let unit = &mut d["boiler"]["unit"];
+        if !filter {
+            unit["fluid_box"] = json!({});
+        }
+        if product == "water" {
+            unit["output_fluid_box"] = json!({});
+        }
+        unit["minimum_input_temperature"] = json!(130);
+        unit["maximum_input_temperature"] = json!(175);
+        check_column(
+            &d,
+            energy_project(fluid("water", 150), &[(fluid(product, outlet), rate)]),
+            boiler("unit", "water", Some(150), None),
+            1.,
+        );
+    }
+}
+
+#[test]
+fn inside_heaters_use_local_points_and_respect_the_working_window() {
+    let mut d = fixture();
+    let unit = &mut d["boiler"]["unit"];
+    unit["mode"] = json!("heat-fluid-inside");
+    unit["output_fluid_box"] = json!({});
+    unit["minimum_input_temperature"] = json!(15.1);
+    unit["maximum_input_temperature"] = json!(170.9);
+    // A rated temperature above the fluid's own limit can be present in the
+    // catalogue. Neither that point nor the 200°C fluid maximum is reachable.
+    d["generator"]["turbine"] = json!({"fluid_box":{"filter":"water"},
+         "maximum_temperature":225,"fluid_usage_per_tick":1});
+    let p = signed_project(fluid("water", 50), 1., (fluid("water", 150), 1.));
+    let rt = install(&d, p.clone());
+    let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert!(cs.contains(&boiler("unit", "water", Some(16), Some(170))));
+    assert!(cs.iter().all(|m| match m {
+        Mechanic::Boiler(b) =>
+            b.temperature.is_some_and(|lo| lo >= 16)
+                && b.output_temperature.is_some_and(|hi| hi <= 170),
+        _ => true,
+    }));
+    check_column(&d, p, boiler("unit", "water", Some(50), Some(150)), 1.);
+}
+
+#[test]
+fn a_direct_heating_step_is_not_a_sequence_when_the_intermediate_flow_is_budgeted() {
+    use metatorio_runtime::analysis::{Budget, Indicator, LinearIndicator, LinearTerm, Measure};
+    let mut d = fixture();
+    d["boiler"]["unit"]["mode"] = json!("heat-fluid-inside");
+    d["boiler"]["unit"]["output_fluid_box"] = json!({});
+    d["boiler"]["unit"]["energy_consumption"] = json!("185W");
+    d["recipe"]["observe"] = json!({"ingredients":[{"type":"fluid","name":"water","temperature":100,"amount":1}],"results":[]});
+    let mut p = energy_project(fluid("water", 15), &[(fluid("water", 200), 1.)]);
+    let budget = |location| Budget {
+        metric: Indicator::Linear(Box::new(LinearIndicator {
+            version: 1,
+            id: "test:loop".into(),
+            label: "Intermediate flow".into(),
+            unit: "/s".into(),
+            assumptions: vec![],
+            terms: vec![LinearTerm {
+                location,
+                measure: Measure::NetInput(fluid("water", 100)),
+                factor: 1.,
+            }],
+        })),
+        min: None,
+        max: Some(0.),
+        penalty: None,
+    };
+    p.factories[0].budgets.push(budget(None));
+    p.universes[0]
+        .budgets
+        .push(budget(Some(Location::planet("nauvis"))));
+    let rt = install(&d, p.clone());
+    assert!(
+        rt.solve_snapshot_inputs(P, F)
+            .unwrap()
+            .store
+            .temperatures("water")
+            .unwrap()
+            .contains(&100)
+    );
+    check_column(&d, p, boiler("unit", "water", Some(15), Some(200)), 1.);
+}
+
+#[test]
+fn inside_heaters_can_serve_an_interval_at_its_economical_endpoint() {
+    let mut d = fixture();
+    d["boiler"]["unit"]["mode"] = json!("heat-fluid-inside");
+    d["boiler"]["unit"]["output_fluid_box"] = json!({});
+    let interval = |lo, hi| DualVar::Fluid {
+        name: "water".into(),
+        temperature: [lo, hi],
+    };
+    check_column(
+        &d,
+        energy_project(fluid("water", 15), &[(interval(115, 160), 1.)]),
+        boiler("unit", "water", Some(15), Some(115)),
+        1.,
+    );
+    // A range on the supply side is no guarantee of reaching either
+    // endpoint. Even an otherwise available 115→200 step cannot spend it.
+    let mut rt = make_runtime(&d, interval(15, 115), &[(fluid("water", 200), 1.)]);
+    assert!(rt.auto_plan(P, F).is_err());
+    assert!(rt.auto_plan_universe(P, U).is_err());
+}
+
+#[test]
+fn boiler_notices_distinguish_a_missing_inlet_a_single_grade_and_a_fractional_outlet() {
+    for (mode, lo, hi, target, expected) in [
+        ("output-to-separate-pipe", 15.5, 15.9, 250., "入口温区"),
+        ("heat-fluid-inside", 15.4, 16.9, 250., "两个"),
+        ("output-to-separate-pipe", 15., 200., 250.5, "出口温度"),
+    ] {
+        let mut d = fixture();
+        let unit = &mut d["boiler"]["unit"];
+        unit["mode"] = json!(mode);
+        if mode == "heat-fluid-inside" {
+            unit["output_fluid_box"] = json!({});
+        }
+        unit["minimum_input_temperature"] = json!(lo);
+        unit["maximum_input_temperature"] = json!(hi);
+        unit["target_temperature"] = json!(target);
+        let rt = make_runtime(&d, fluid("water", 15), &[(fluid("water", 15), 1.)]);
+        for scope in [AnalysisScope::Factory(F), AnalysisScope::Universe(U)] {
+            let notes = rt
+                .analysis_snapshot(P, scope)
+                .unwrap()
+                .candidate_recipe_prices(|_, _| {})
+                .unwrap()
+                .page(0, 1, None)
+                .unwrap()
+                .planning_notices;
+            assert!(
+                notes
+                    .iter()
+                    .any(|s| s.contains("unit") && s.contains(expected) && s.contains("整数温度")),
+                "{expected}: {notes:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_default_separate_inlet_has_one_identity_even_if_it_is_also_a_balance() {
+    let rt = make_runtime(&fixture(), fluid("water", 15), &[]);
+    let cs = factory_candidates(&rt.solve_snapshot_inputs(P, F).unwrap()).unwrap();
+    assert_eq!(
+        cs.iter()
+            .filter(|m| **m == boiler("unit", "water", None, None))
+            .count(),
+        1
+    );
+    assert!(!cs.contains(&boiler("unit", "water", Some(15), None)));
+}
+
+#[test]
+#[ignore = "set METATORIO_TURD_BASE to the unmodified Py data-raw dump"]
+fn real_py_hot_water_and_custom_salt_grade_reach_the_same_cost_after_writeback() {
+    let path = std::env::var_os("METATORIO_TURD_BASE").unwrap();
+    let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let cases = [
+        (
+            "stirling-concentrator",
+            "molten-salt",
+            1000,
+            "molten-salt",
+            3000,
+            0.8,
+            25.,
+        ),
+        (
+            "boiler",
+            "water",
+            200,
+            "steam",
+            250,
+            35.25,
+            6. + 3.70125 / 4.,
+        ),
+    ];
+    for (id, input, lo, output, hi, rate, cost) in cases {
+        let mut d = json!({
+            "planet":{"nauvis":{"map_gen_settings":{"autoplace_settings":{"tile":{"settings":{"grass-1":{}}}}}}},
+            "tile":{"grass-1":raw["tile"]["grass-1"]},
+            "quality":{"normal":raw["quality"]["normal"]},
+            "boiler":{(id):raw["boiler"][id]},
+            "fluid":{(input):raw["fluid"][input]},
+        });
+        d["fluid"][output] = raw["fluid"][output].clone();
+        let mut p = energy_project(fluid(input, lo), &[(fluid(output, hi), rate)]);
+        if id == "boiler" {
+            assert!(
+                raw["recipe"]["cooling-water-2"]["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["name"] == "water" && v["temperature"] == lo)
+            );
+            // Py gives this burner a spent-item slot. Use the unmodified
+            // fuel and require the actual ash byproduct in the same plan.
+            d["item"] = json!({"coal":raw["item"]["coal"],"ash":raw["item"]["ash"]});
+            let fuel = DualVar::Item("coal".into());
+            let ash = DualVar::Item("ash".into());
+            let here = Location::planet("nauvis");
+            let converter = Mechanic::ItemFuel(metatorio_core::ItemFuelMechanic {
+                item: "coal".into(),
+            });
+            p.factories[0].mechanics.push(MechanicEntry {
+                id: MechanicId(50),
+                mechanic: converter.clone(),
+                ..Default::default()
+            });
+            p.universes[0].mechanics.push(UniverseMechanicEntry {
+                id: MechanicId(51),
+                mechanic: LocatedMechanic::Local(metatorio_core::LocalLocatedMechanic {
+                    location: here.clone(),
+                    mechanic: converter,
+                }),
+                ..Default::default()
+            });
+            p.factories[0].external_inputs.push(ExternalInput {
+                id: ExternalInputId(31),
+                flow: fuel.clone(),
+                penalty: 1.,
+            });
+            p.universes[0].external_inputs.push(LocatedExternalInput {
+                id: ExternalInputId(41),
+                flow: LocatedDualVar::new(here.clone(), fuel),
+                penalty: 1.,
+            });
+            let amount = 3.70125 / 4.;
+            p.factories[0].targets.push(FlowTarget {
+                id: TargetId(11),
+                flow: ash.clone(),
+                amount,
+            });
+            p.universes[0].targets.push(LocatedTarget {
+                id: TargetId(21),
+                flow: LocatedDualVar::new(here, ash),
+                amount,
+            });
+        }
+        check_column(
+            &d,
+            p,
+            boiler(id, input, Some(lo), (input == output).then_some(hi)),
+            cost,
+        );
+    }
+}

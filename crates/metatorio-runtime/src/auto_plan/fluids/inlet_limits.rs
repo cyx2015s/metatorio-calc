@@ -28,6 +28,11 @@ fn inspect(
         }
         return;
     }
+    if let Some(b) = record.component::<BoilerComponent>()
+        && let Some(reason) = boilers::working_limit(store, b, selected)
+    {
+        report(format!("锅炉 {} 的工质受限。{reason}。", record.name));
+    }
     let mut check = |name: &str, [lo, hi]: [f64; 2]| {
         if lo.is_finite()
             && hi.is_finite()
