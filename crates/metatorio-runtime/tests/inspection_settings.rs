@@ -62,7 +62,7 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     let a = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
     assert_eq!(values(&r), [5, 5, 5]);
-    let base = r.state.document_snapshot();
+    let base = r.state.read_snapshot();
     r.dispatch(set(None, 12)).unwrap();
     assert_eq!(values(&r), [12; 3]);
     let receipt = r.dispatch(message(Some(F), Action::Localize)).unwrap();
@@ -78,13 +78,19 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         r.dispatch_checked(&captured, message(Some(F), Action::Reset))
             .is_err()
     );
-    assert_eq!(base.schema_version, 2);
-    assert_eq!(r.state.document().schema_version, 4);
+    assert_eq!(base.schema_version(), 2);
+    assert_eq!(base.project(P).unwrap().setting::<Top>().unwrap(), &5);
+    assert_eq!(r.state.read_snapshot().schema_version(), 4);
     assert!(r.document_matches(&a));
     assert!(r.universe_document_matches(&u));
     for s in [F, U] {
-        assert_eq!(r.state.generations().solve(P, s), Some(0));
-        assert_eq!(r.state.generations().planning(P, s), Some(0));
+        let scope = r.state.read_scope(P, s).unwrap();
+        assert_eq!(scope.solve_version(), 0);
+        assert_eq!(scope.planning_version(), 0);
+        assert_eq!(
+            scope.inspection_settings().get::<Top>(),
+            (s == F).then_some(&12)
+        );
         let snap = r.settings_snapshot(P, Some(s)).unwrap();
         assert_eq!(
             snap.project_doc.inspection_settings.get::<Top>(),
@@ -100,10 +106,16 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
         wire["projects"][0]["inspection_settings"][KEY],
         BIG.to_string()
     );
-    let saved = r.state.document_snapshot();
+    let saved = r.state.read_snapshot();
     let mut offline = Runtime::new();
     offline.load_document_file(&path).unwrap();
-    assert_eq!(offline.state.document(), &*saved);
+    assert_eq!(
+        offline.state.read_snapshot().export_document(),
+        saved.export_document()
+    );
+    let unbound = offline.state.read_project(P).unwrap().inspection_settings();
+    assert_eq!(unbound.raw(KEY), Some("9007199254740993"));
+    assert_eq!(unbound.get::<Top>(), None);
     let before = offline.state.clone();
     assert!(offline.dispatch(set(None, 4)).is_err());
     assert_eq!(before, offline.state);
@@ -122,12 +134,15 @@ fn inspection_defaults_bind_to_real_projects_and_survive_history_and_file_transf
     again.dispatch(message(Some(F), Action::Reset)).unwrap();
     again.dispatch(message(None, Action::Reset)).unwrap();
     assert_eq!(values(&again), [5; 3]);
-    assert_eq!(again.state.document().schema_version, 2);
+    assert_eq!(again.state.read_snapshot().schema_version(), 2);
     again.state.undo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
     again.state.undo().unwrap();
     assert_eq!(values(&again), [BIG, 12, BIG]);
-    assert_eq!(again.state.export_project(P).unwrap(), saved.projects[0]);
+    assert_eq!(
+        again.state.export_project(P).unwrap(),
+        saved.export_project(P).unwrap()
+    );
     again.state.redo().unwrap();
     assert_eq!(values(&again), [BIG; 3]);
 }
@@ -150,7 +165,7 @@ fn malformed_or_uninstalled_options_never_partially_publish() {
     }
     assert_eq!(r.state, old);
     assert_eq!(r.state.scope_entity(P, F), entity);
-    assert_eq!(r.state.document(), &doc());
+    assert_eq!(r.state.read_snapshot().export_document(), doc());
     for x in [
         r#"{"example.top@1":"1","example.top@1":"2"}"#,
         r#"{"example.top@1":"[1,]"}"#,
@@ -207,7 +222,7 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
             enabled,
         }),
     };
-    let pinned = r.state.document_snapshot();
+    let pinned = r.state.read_snapshot();
     let first = r.state.revision;
     r.state.dispatch(toggle(false)).unwrap();
     let guard = r.edit_guard(P).unwrap();
@@ -224,7 +239,7 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
         );
     }
     assert_eq!(
-        pinned.projects[0].inspection_settings.raw(KEY),
+        pinned.project(P).unwrap().inspection_settings().raw(KEY),
         Some(" 19 ")
     );
     let current = r.edit_guard(P).unwrap();
@@ -237,10 +252,10 @@ fn binding_a_prepared_runtime_invalidates_old_guards_and_normalized_row_bases() 
     ));
     assert_eq!(r.state.setting::<Top>(P, Some(U)).unwrap(), &19);
     r.state.redo().unwrap();
-    assert_eq!(
-        r.state.export_project(P).unwrap(),
-        r.state.document().projects[0]
-    );
+    let DocumentUpdate::Full { document, .. } = r.sync_document(None).update else {
+        panic!("initial sync requires a full document");
+    };
+    assert_eq!(r.state.export_project(P).unwrap(), document.projects[0]);
 }
 
 #[test]
@@ -273,19 +288,17 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     let mut state = RuntimeState::new(original).unwrap();
     let live = state.project_entity(P).unwrap();
     assert_ne!(owner, live);
-    let held = state.document_snapshot();
+    let held = state.read_snapshot();
     state.import_projects(&doc()).unwrap();
     state.undo().unwrap();
     state.attach_inspectors(&registered()).unwrap();
     assert_eq!(state.project_entity(P), Some(live));
     assert_eq!(state.setting::<Top>(P, Some(F)).unwrap(), &19);
-    assert_eq!(held.projects[0].inspection_settings.get::<Top>(), None);
-    assert_eq!(
-        state.document().projects[0]
-            .inspection_settings
-            .get::<Top>(),
-        Some(&19)
-    );
+    let prior = held.project(P).unwrap().inspection_settings();
+    assert_eq!(prior.raw(KEY), Some("19"));
+    assert_eq!(prior.get::<Top>(), None);
+    let rebound = state.read_project(P).unwrap().inspection_settings();
+    assert_eq!(rebound.get::<Top>(), Some(&19));
     assert!(
         state
             .attach_inspectors(&InspectionRegistry::default())
@@ -295,11 +308,11 @@ fn embedded_history_rebinds_opaque_values_once_and_rejects_invalid_redo() {
     state.redo().unwrap();
     state.undo().unwrap();
     assert_eq!(state.setting::<Top>(P, Some(F)).unwrap(), &19);
-    assert_eq!(
-        state.export_project(P).unwrap(),
-        state.document().projects[0]
-    );
     let sync = state.sync_document(None);
+    let DocumentUpdate::Full { document, .. } = &sync.update else {
+        panic!("initial sync requires a full document");
+    };
+    assert_eq!(state.export_project(P).unwrap(), document.projects[0]);
     let control = sync.inspection_catalog.first().unwrap();
     assert_eq!(control.field, KEY);
     assert_eq!(control.default_json, "5");
@@ -354,7 +367,7 @@ fn equal_typed_values_can_have_distinct_inspection_payloads() {
     assert_eq!([label(F), label(U)], ["b", "a"]);
     assert!(r.dispatch(put(Some(U))).unwrap().changed);
     let saved = r.document_for_save(P).unwrap();
-    assert_eq!(&saved, r.state.document());
+    assert_eq!(saved, r.state.read_snapshot().export_document());
     r.state.undo().unwrap();
     assert_eq!(r.state.setting::<Display>(P, Some(U)).unwrap().1, "a");
     r.state.redo().unwrap();

@@ -1,5 +1,8 @@
 //! Boundaries shared by desktop and headless file operations.
-use metatorio_runtime::{AppDocument, ProjectDocument, ProjectId, Runtime, write_document_file};
+use metatorio_runtime::{
+    AppDocument, ProjectDocument, ProjectId, Runtime, RuntimeState, analysis::AnalysisScope,
+    settings::fields, write_document_file,
+};
 use std::fs;
 
 #[test]
@@ -16,14 +19,17 @@ fn bom_legacy_and_typed_documents_append_without_changing_existing_projects() {
     let modern = ProjectImport::parse(&format!("\u{feff}{json}")).unwrap();
     assert!(!modern.is_legacy());
     runtime.import_project_file(modern).unwrap();
-    let projects = &runtime.state.document().projects;
+    let projects: Vec<_> = runtime.state.project_rows().collect();
     assert_eq!(projects.len(), 3);
-    assert_eq!(projects[0], sample().projects[0]);
-    assert_eq!(projects[1].name, "legacy");
-    assert_eq!(projects[2].name, "typed");
-    assert_ne!(projects[0].id, projects[1].id);
-    assert_ne!(projects[0].id, projects[2].id);
-    assert_ne!(projects[1].id, projects[2].id);
+    assert_eq!(
+        runtime.state.export_project(projects[0].id()).unwrap(),
+        sample().projects[0]
+    );
+    assert_eq!(projects[1].name(), "legacy");
+    assert_eq!(projects[2].name(), "typed");
+    assert_ne!(projects[0].id(), projects[1].id());
+    assert_ne!(projects[0].id(), projects[2].id());
+    assert_ne!(projects[1].id(), projects[2].id());
 }
 
 fn sample() -> AppDocument {
@@ -87,7 +93,7 @@ fn ambiguous_or_newer_documents_do_not_commit_a_partial_import() {
             runtime.load_document_file(&path).is_err(),
             "accepted {text}"
         );
-        assert_eq!(runtime.state.document(), &sample());
+        assert_eq!(runtime.state.read_snapshot().export_document(), sample());
         assert_eq!(runtime.state.revision, first);
         assert!(!runtime.state.history_status().can_undo);
     }
@@ -157,18 +163,19 @@ fn escaped_and_late_keys_are_compared_per_object_and_after_decoding() {
     runtime
         .import_project_file(ProjectImport::parse(&file(r#""n\u00330x":3"#)).unwrap())
         .unwrap();
-    assert_eq!(
-        runtime.state.document().projects[0]
-            .settings
-            .reactor_neighbours["n30x"],
-        3
-    );
-    assert_eq!(
-        runtime.state.document().projects[1]
-            .settings
-            .reactor_neighbours["n0"],
-        2
-    );
+    let mut projects = runtime.state.project_rows();
+    let first = projects
+        .next()
+        .unwrap()
+        .setting::<fields::ReactorNeighbours>()
+        .unwrap();
+    let second = projects
+        .next()
+        .unwrap()
+        .setting::<fields::ReactorNeighbours>()
+        .unwrap();
+    assert_eq!(first["n30x"], 3);
+    assert_eq!(second["n0"], 2);
     reject_duplicates(&[&file(r#""n\u00330":3"#)]);
 }
 
@@ -341,20 +348,18 @@ fn known_old_fields_and_empty_legacy_templates_stay_readable() {
     }]}]}"#;
     rt.import_project_file(ProjectImport::parse(text).unwrap())
         .unwrap();
-    assert_eq!(
-        rt.state.document().projects[0].settings.major_quality,
-        "rare"
-    );
+    let first = rt.state.project_rows().next().unwrap();
+    assert_eq!(first.setting::<fields::MajorQuality>().unwrap(), "rare");
     let old = r#"{"proj":{},"factories":[{"mechanics":[
         {"type":"third:machine","instances":[]},
         {"type":"factorio:recipe","instances":[{"machine":["old",0]}]}
     ]}]}"#;
     rt.import_project_file(ProjectImport::parse(old).unwrap())
         .unwrap();
-    assert_eq!(
-        rt.state.document().projects[1].factories[0].mechanics.len(),
-        1
-    );
+    let legacy = rt.state.project_rows().nth(1).unwrap();
+    let (_, factory) = legacy.factories().next().unwrap();
+    assert_eq!(factory.len(), 1);
+    assert_eq!(factory.row(0).local().unwrap().machine.unwrap().id, "old");
 }
 
 #[test]
@@ -414,7 +419,8 @@ const JS_MAX: u64 = (1 << 53) - 1;
 
 /// Inspect the persisted document independently of the allocation traversal.
 /// String IDs (prototypes, indicators etc.) are not document addresses.
-fn stable_ids(doc: &AppDocument) -> std::collections::HashSet<u64> {
+fn stable_ids(state: &RuntimeState) -> std::collections::HashSet<u64> {
+    use metatorio_runtime::id::*;
     fn collect(value: &serde_json::Value, ids: &mut std::collections::HashSet<u64>) {
         match value {
             serde_json::Value::Object(map) => {
@@ -435,7 +441,35 @@ fn stable_ids(doc: &AppDocument) -> std::collections::HashSet<u64> {
         }
     }
     let mut ids = std::collections::HashSet::new();
-    collect(&serde_json::to_value(doc).unwrap(), &mut ids);
+    let wire = serde_json::to_value(state.read_snapshot().export_document()).unwrap();
+    collect(&wire, &mut ids);
+    // A detached or duplicated live component can be invisible in the file.
+    // Match the actual columns bijectively against the public numeric IDs.
+    fn take<T: Copy + Into<u64> + Send + Sync + 'static>(
+        state: &RuntimeState,
+        remaining: &mut std::collections::HashSet<u64>,
+    ) {
+        for (_, id) in state.world().iter::<T>() {
+            let id = (*id).into();
+            assert!(
+                remaining.remove(&id),
+                "unpublished or duplicate entity ID {id}"
+            );
+        }
+    }
+    let mut remaining = ids.clone();
+    take::<ProjectId>(state, &mut remaining);
+    take::<FactoryId>(state, &mut remaining);
+    take::<UniverseId>(state, &mut remaining);
+    take::<MechanicId>(state, &mut remaining);
+    take::<TargetId>(state, &mut remaining);
+    take::<TargetExpressionId>(state, &mut remaining);
+    take::<TargetTermId>(state, &mut remaining);
+    take::<ExternalInputId>(state, &mut remaining);
+    assert!(
+        remaining.is_empty(),
+        "file IDs without live entities: {remaining:?}"
+    );
     ids
 }
 
@@ -459,29 +493,36 @@ fn import_resolves_sibling_and_nested_collisions_before_recording_history() {
     runtime
         .import_project_file(ProjectImport::parse(input).unwrap())
         .unwrap();
-    let repaired = runtime.state.document().clone();
-    let ids = stable_ids(&repaired);
+    let ids = stable_ids(&runtime.state);
     assert_eq!(ids.len(), 26);
-    let p = &repaired.projects[1];
-    assert_eq!(p.id.0, 10);
-    assert_eq!(p.factories[0].id.0, 11);
-    assert_eq!(p.factories[0].mechanics[0].id.0, 16);
-    assert_eq!(p.factories[1].name, "second");
-    assert_eq!(p.universes[0].id.0, 17);
-    assert_eq!(p.universes[0].targets[1].id.0, 18);
-    assert_eq!(repaired.projects[2].id.0, 19);
-    assert_eq!(repaired.projects[2].factories[0].id.0, 20);
+    let snapshot = runtime.state.read_snapshot();
+    let mut projects = snapshot.project_rows().skip(1);
+    let p = projects.next().unwrap();
+    assert_eq!(p.id().0, 10);
+    let mut factories = p.factories();
+    let (factory_id, factory) = factories.next().unwrap();
+    assert_eq!(factory_id.0, 11);
+    assert_eq!(factory.row_id(0).unwrap().0, 16);
+    assert_eq!(factories.next().unwrap().1.name(), "second");
+    let (universe_id, universe) = p.universes().next().unwrap();
+    assert_eq!(universe_id.0, 17);
+    assert_eq!(universe.target_id(1).unwrap().0, 18);
+    let next = projects.next().unwrap();
+    assert_eq!(next.id().0, 19);
+    let (extra, _) = next.factories().next().unwrap();
+    assert_eq!(extra.0, 20);
+    let repaired = snapshot.export_document();
     runtime.state.undo().unwrap();
-    assert_eq!(runtime.state.document(), &sample());
+    assert_eq!(runtime.state.read_snapshot().export_document(), sample());
     runtime.state.redo().unwrap();
-    assert_eq!(runtime.state.document(), &repaired);
+    assert_eq!(runtime.state.read_snapshot().export_document(), repaired);
     let mut fresh = Runtime::new();
     fresh
         .import_project_file(
             ProjectImport::parse(&serde_json::to_string(&repaired).unwrap()).unwrap(),
         )
         .unwrap();
-    assert_eq!(fresh.state.document(), &repaired);
+    assert_eq!(fresh.state.read_snapshot().export_document(), repaired);
 }
 
 #[test]
@@ -499,12 +540,16 @@ fn high_ids_cannot_exhaust_the_allocator_or_alias_javascript_keys() {
     let mut runtime = Runtime::from_document(sample()).unwrap();
     let issued = runtime.state.allocate_id::<u64>();
     runtime.load_document_file(path).unwrap();
-    let mut ids = stable_ids(runtime.state.document());
-    let project = &runtime.state.document().projects[1];
-    assert_eq!(project.id.0, JS_MAX);
-    assert_eq!(project.factories[0].id.0, JS_MAX - 1);
-    assert_eq!(project.factories[4].id.0, 8);
-    assert_eq!(runtime.state.document().projects[2].id.0, 10);
+    let mut ids = stable_ids(&runtime.state);
+    {
+        let mut imported = runtime.state.project_rows().skip(1);
+        let project = imported.next().unwrap();
+        assert_eq!(project.id().0, JS_MAX);
+        let factories: Vec<_> = project.factories().map(|(id, _)| id.0).collect();
+        assert_eq!(factories[0], JS_MAX - 1);
+        assert_eq!(factories[4], 8);
+        assert_eq!(imported.next().unwrap().id().0, 10);
+    }
     assert!(ids.insert(issued));
     for _ in 0..12 {
         let id = runtime.state.allocate_id::<u64>();
@@ -530,22 +575,22 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
     runtime.load_document_file(&a_path).unwrap();
     runtime.state.close_project(ProjectId(JS_MAX)).unwrap();
     runtime.load_document_file(&b_path).unwrap();
-    let b = runtime.state.document().projects[0].id;
+    let b = runtime.state.project_rows().next().unwrap().id();
     assert_ne!(b.0, JS_MAX);
     runtime.state.undo().unwrap();
     runtime.state.undo().unwrap();
-    assert_eq!(runtime.state.document().projects[0].id.0, JS_MAX);
+    assert_eq!(runtime.state.project_rows().next().unwrap().id().0, JS_MAX);
     runtime
         .save_document_file(ProjectId(JS_MAX), &a_path)
         .unwrap();
     runtime.state.redo().unwrap();
     runtime.state.redo().unwrap();
-    assert_eq!(runtime.state.document().projects[0].id, b);
+    assert_eq!(runtime.state.project_rows().next().unwrap().id(), b);
     runtime.save_document_file(b, &b_path).unwrap();
     runtime.state.undo().unwrap();
     let c_path = path("c", b.0);
     runtime.load_document_file(&c_path).unwrap();
-    let c = runtime.state.document().projects[0].id;
+    let c = runtime.state.project_rows().next().unwrap().id();
     assert_ne!(c, b);
     assert_ne!(c.0, JS_MAX);
     assert!(!runtime.state.history_status().can_redo);
@@ -557,9 +602,9 @@ fn high_project_ids_remain_distinct_across_close_undo_redo_and_reimport() {
         (c_path, c, "c"),
     ] {
         fresh.load_document_file(file).unwrap();
-        assert_eq!(fresh.state.project(id).unwrap().name, name);
+        assert_eq!(fresh.state.read_project(id).unwrap().name(), name);
     }
-    stable_ids(fresh.state.document());
+    stable_ids(&fresh.state);
 }
 
 #[test]
@@ -583,17 +628,22 @@ fn automatic_terms_and_subsequent_edits_share_the_same_safe_id_space() {
             term: TargetTerm::default(),
         }),
     };
-    runtime.state.dispatch(action()).unwrap();
-    let first = runtime.state.document().projects[0].factories[0].target_expressions[0].terms[0].id;
-    let ids = stable_ids(runtime.state.document());
+    let first_term = |state: &RuntimeState| {
+        state
+            .read_scope(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap()
+            .term_id(0, 0)
+            .unwrap()
+    };
+    let created = runtime.state.dispatch(action()).unwrap().created;
+    let first = first_term(&runtime.state);
+    assert_eq!(created.target_terms, [first]);
+    let ids = stable_ids(&runtime.state);
     assert!(!ids.contains(&runtime.state.allocate_id::<u64>()));
     runtime.state.undo().unwrap();
     runtime.state.dispatch(action()).unwrap();
-    assert_ne!(
-        first,
-        runtime.state.document().projects[0].factories[0].target_expressions[0].terms[0].id
-    );
-    stable_ids(runtime.state.document());
+    assert_ne!(first, first_term(&runtime.state));
+    stable_ids(&runtime.state);
 }
 
 #[test]
@@ -610,11 +660,16 @@ fn allocations_skip_reserved_ids_even_when_the_cursor_reaches_the_sparse_range()
     runtime
         .import_project_file(ProjectImport::parse(&input.to_string()).unwrap())
         .unwrap();
-    let mut ids = stable_ids(runtime.state.document());
-    let project = &runtime.state.document().projects[0];
-    assert_eq!(project.factories[2].id.0, pivot + 3);
-    assert_eq!(project.universes[0].id.0, pivot + 4);
-    assert_eq!(runtime.state.document().projects[1].id.0, pivot + 5);
+    let mut ids = stable_ids(&runtime.state);
+    {
+        let mut projects = runtime.state.project_rows();
+        let project = projects.next().unwrap();
+        let (factory, _) = project.factories().nth(2).unwrap();
+        let (universe, _) = project.universes().next().unwrap();
+        assert_eq!(factory.0, pivot + 3);
+        assert_eq!(universe.0, pivot + 4);
+        assert_eq!(projects.next().unwrap().id().0, pivot + 5);
+    }
     let issued = runtime.state.allocate_id::<u64>();
     assert!(ids.insert(issued));
     runtime.state.undo().unwrap();
@@ -657,7 +712,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
     assert_eq!(created.target_expressions, [TargetExpressionId(3)]);
     assert_eq!(created.target_terms[1].0, 4);
     assert_eq!(created.target_terms[4].0, JS_MAX);
-    let mut ids = stable_ids(runtime.state.document());
+    let mut ids = stable_ids(&runtime.state);
     let add_term = |id| {
         edit(FactoryAction::TargetExpression(
             TargetExpressionAction::AddTerm {
@@ -702,7 +757,7 @@ fn explicit_edit_ids_cannot_steal_later_ids_or_bypass_the_allocator() {
         },
     }));
     runtime.state.dispatch(input).unwrap();
-    let ids = stable_ids(runtime.state.document());
+    let ids = stable_ids(&runtime.state);
     assert!(!ids.contains(&runtime.state.allocate_id::<u64>()));
 }
 
@@ -713,6 +768,17 @@ fn trusted_in_memory_documents_keep_internal_ids_outside_the_file_contract() {
     ]}))
     .unwrap();
     let mut runtime = Runtime::from_document(doc.clone()).unwrap();
-    assert_eq!(runtime.state.document(), &doc);
+    let factory = runtime
+        .state
+        .read_scope(
+            ProjectId(1),
+            AnalysisScope::Factory(metatorio_runtime::FactoryId(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        factory.row_id(0),
+        Some(metatorio_runtime::MechanicId(u64::MAX))
+    );
+    assert_eq!(runtime.state.read_snapshot().export_document(), doc);
     assert_eq!(runtime.state.allocate_id::<u64>(), 3);
 }

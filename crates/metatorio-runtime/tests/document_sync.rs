@@ -1,5 +1,5 @@
 //! The cold document is the oracle for every incremental publication.
-use metatorio_runtime::*;
+use metatorio_runtime::{state::read::ReadSnapshot, *};
 use serde_json::{Value, json};
 
 fn state(n: u64) -> RuntimeState {
@@ -100,7 +100,7 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     .unwrap();
     let store = || metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
     let base = runtime.state.revision;
-    let saved = serde_json::to_value(runtime.state.document()).unwrap();
+    let saved = serde_json::to_value(runtime.state.read_snapshot().export_document()).unwrap();
     let stamps = |runtime: &Runtime| {
         let sync = runtime.sync_document(Some(base));
         assert_eq!(sync.revision, base);
@@ -146,27 +146,38 @@ fn context_stamps_are_scoped_captured_before_solve_and_never_saved() {
     runtime.remove_context("a");
     assert_eq!(stamps(&runtime).len(), 1);
     assert_eq!(
-        serde_json::to_value(runtime.state.document()).unwrap(),
+        serde_json::to_value(runtime.state.read_snapshot().export_document()).unwrap(),
         saved
     );
 }
 
-fn verify(state: &RuntimeState, old: &RuntimeState, kind: &str) {
-    let sync = state.sync_document(Some(old.revision));
+fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
+    let sync = state.sync_document(Some(old.revision()));
     assert_eq!(sync.revision, state.revision);
     assert_eq!(sync.history, state.history_status());
+    let stamps = sync.solve_generations.as_ref().unwrap();
+    let factories = state.project_rows().flat_map(|p| {
+        p.factories()
+            .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
+    });
+    let universes = state.project_rows().flat_map(|p| {
+        p.universes()
+            .map(move |(id, scope)| (p.id(), id, scope.solve_version()))
+    });
+    assert!(factories.eq(stamps.factories.iter().copied()));
+    assert!(universes.eq(stamps.universes.iter().copied()));
     let update = serde_json::to_value(&sync.update).unwrap();
     assert_eq!(update["kind"], kind);
-    let mut actual = serde_json::to_value(old.document()).unwrap();
+    let mut actual = serde_json::to_value(old.export_document()).unwrap();
     if kind != "full" {
-        assert_eq!(update["base"], old.revision);
+        assert_eq!(update["base"], old.revision());
     }
     match kind {
         "full" => {
             assert_eq!(update["tracked"], true);
             actual = update["document"].clone();
         }
-        "current" => assert_eq!(sync.revision, old.revision),
+        "current" => assert_eq!(sync.revision, old.revision()),
         _ => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
@@ -189,27 +200,30 @@ fn verify(state: &RuntimeState, old: &RuntimeState, kind: &str) {
     let cold = state.sync_document(None);
     let wire: Value = serde_json::to_value(cold).unwrap();
     assert_eq!(actual, wire["update"]["document"]);
-    assert_eq!(actual, serde_json::to_value(state.document()).unwrap());
+    assert_eq!(
+        actual,
+        serde_json::to_value(state.read_snapshot().export_document()).unwrap()
+    );
 }
 
 #[test]
 fn either_scope_and_history_navigation_match_fresh_snapshots() {
     let mut s = state(3);
-    let start = s.clone();
+    let start = s.read_snapshot();
     verify(&s, &start, "current");
     s.dispatch(enabled(12, false)).unwrap();
     verify(&s, &start, "factory-row");
-    let edited = s.clone();
+    let edited = s.read_snapshot();
     s.dispatch(enabled(12, false)).unwrap();
     verify(&s, &edited, "current");
     s.undo().unwrap();
     verify(&s, &edited, "factory-row");
-    let undone = s.clone();
+    let undone = s.read_snapshot();
     s.redo().unwrap();
     verify(&s, &undone, "factory-row");
     // Revisiting a history slot retires the revision that used to occupy it.
     verify(&s, &start, "full");
-    let redone = s.clone();
+    let redone = s.read_snapshot();
     s.dispatch(AppMessage::Universe {
         project: ProjectId(1),
         universe: UniverseId(3),
@@ -220,7 +234,7 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
     })
     .unwrap();
     verify(&s, &redone, "universe-row");
-    let old_branch = s.clone();
+    let old_branch = s.read_snapshot();
     s.undo().unwrap();
     verify(&s, &old_branch, "universe-row");
     s.dispatch(enabled(10, false)).unwrap();
@@ -232,7 +246,7 @@ fn either_scope_and_history_navigation_match_fresh_snapshots() {
 fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
     use metatorio_core::IdWithQuality;
     let mut s = state(3);
-    let original = s.clone();
+    let original = s.read_snapshot();
     let slot = |slot| AppMessage::Factory {
         project: ProjectId(1),
         factory: FactoryId(2),
@@ -258,29 +272,46 @@ fn filling_empty_module_slots_is_one_edit_and_can_be_replayed() {
             .iter()
             .any(|c| matches!(c, RuntimeCommand::Recompute { .. }))
     );
-    assert_eq!(
-        s.document().projects[0].factories[0].mechanics[1]
-            .mechanic
-            .references()
+    let target = analysis::AnalysisScope::Factory(FactoryId(2));
+    let current = s.read_scope(ProjectId(1), target).unwrap();
+    let previous = original.scope(ProjectId(1), target).unwrap();
+    assert_eq!(current.row_id(1), Some(MechanicId(11)));
+    assert_eq!(current.row_entity(1), previous.row_entity(1));
+    assert!(
+        previous
+            .row(1)
+            .local()
+            .unwrap()
             .modules
             .unwrap()
-            .modules,
+            .modules
+            .is_empty()
+    );
+    assert_eq!(
+        current.row(1).local().unwrap().modules.unwrap().modules,
         vec![IdWithQuality::new("speed-module", "normal"); 2]
     );
     verify(&s, &original, "factory-row");
-    let edited = s.clone();
+    let edited = s.read_snapshot();
     assert!(!s.dispatch(slot(0)).unwrap().changed);
     verify(&s, &edited, "current");
     s.undo().unwrap();
-    assert_eq!(s.document(), original.document());
+    assert_eq!(
+        s.read_snapshot().export_document(),
+        original.export_document()
+    );
     verify(&s, &edited, "factory-row");
     s.redo().unwrap();
-    assert_eq!(s.document(), edited.document());
+    assert_eq!(
+        s.read_snapshot().export_document(),
+        edited.export_document()
+    );
 }
 
 #[test]
 fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
-    let start = state(3);
+    let seed = state(3);
+    let start = seed.read_snapshot();
     for message in [
         rename("settings"),
         factory(MechanicListAction::Reorder {
@@ -300,16 +331,16 @@ fn structural_changes_and_simultaneous_edits_cannot_be_lost() {
             },
         },
     ] {
-        let mut s = start.clone();
+        let mut s = seed.clone();
         s.dispatch(enabled(11, false)).unwrap();
         s.dispatch(message).unwrap();
         verify(&s, &start, "full");
     }
-    let mut s = start.clone();
-    s.import_projects(start.document()).unwrap();
-    assert_eq!(s.revision, start.revision + 1);
+    let mut s = seed.clone();
+    s.import_projects(&start.export_document()).unwrap();
+    assert_eq!(s.revision, start.revision() + 1);
     verify(&s, &start, "full");
-    let imported = s.clone();
+    let imported = s.read_snapshot();
     s.undo().unwrap();
     verify(&s, &imported, "full");
     for i in 0..140 {
@@ -362,7 +393,8 @@ fn immutable_views_share_the_commit_and_survive_history_eviction() {
 #[test]
 fn a_detached_write_cannot_change_a_patch_base() {
     let mut s = state(1);
-    let base = s.clone();
+    let original = s.clone();
+    let base = s.read_snapshot();
     let DocumentUpdate::Full {
         mut document,
         tracked: true,
@@ -371,8 +403,8 @@ fn a_detached_write_cannot_change_a_patch_base() {
         panic!("expected a committed document")
     };
     document.projects[0].factories[0].mechanics[0].enabled = false;
-    assert_ne!(s.document(), &document);
-    assert_eq!(s, base);
+    assert_ne!(s.read_snapshot().export_document(), document);
+    assert_eq!(s, original);
     verify(&s, &base, "current");
     for revision in [None, Some(u64::MAX)] {
         let DocumentUpdate::Full {
@@ -382,13 +414,13 @@ fn a_detached_write_cannot_change_a_patch_base() {
         else {
             panic!("an unknown revision cannot be a patch base")
         };
-        assert_eq!(&published, base.document());
+        assert_eq!(published, base.export_document());
     }
     s.dispatch(enabled(10, false)).unwrap();
-    assert_eq!(s.document(), &document);
+    assert_eq!(s.read_snapshot().export_document(), document);
     verify(&s, &base, "factory-row");
     s.undo().unwrap();
-    assert_eq!(s.document(), base.document());
+    assert_eq!(s.read_snapshot().export_document(), base.export_document());
 }
 
 #[test]
@@ -535,24 +567,27 @@ fn reversible_rows_match_full_checkpoints_across_eviction_and_branches() {
 #[test]
 fn consecutive_changes_to_one_row_can_collapse_but_not_cross_checkpoints() {
     let mut s = state(2);
-    let original = s.clone();
+    let original = s.read_snapshot();
     for toggle in [false, true, false] {
         s.dispatch(enabled(10, toggle)).unwrap();
     }
     verify(&s, &original, "factory-row");
-    let latest = s.clone();
+    let latest = s.read_snapshot();
     for _ in 0..3 {
         s.undo().unwrap();
     }
     verify(&s, &latest, "factory-row");
     s.redo().unwrap();
-    let unmodified = s.document().clone();
+    let unmodified = s.read_snapshot();
     s.redo().unwrap();
     let mut detached = s.read_snapshot().export_document();
     detached.projects.clear();
-    assert!(!s.document().projects.is_empty());
+    assert_ne!(s.project_rows().len(), 0);
     s.undo().unwrap();
-    assert_eq!(s.document(), &unmodified);
+    assert_eq!(
+        s.read_snapshot().export_document(),
+        unmodified.export_document()
+    );
     s.dispatch(rename("checkpoint")).unwrap();
     s.dispatch(enabled(10, true)).unwrap();
     verify(&s, &latest, "full");

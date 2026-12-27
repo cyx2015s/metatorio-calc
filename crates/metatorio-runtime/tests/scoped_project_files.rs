@@ -283,15 +283,24 @@ fn old_factory_quality_differences_migrate_once_and_never_shadow_a_v3_setting() 
     raw.state
         .import_projects(&serde_json::from_value(explicit).unwrap())
         .unwrap();
-    let p = &raw.state.document().projects[0];
-    assert_eq!(p.settings.major_quality, "legendary");
+    let view = raw.state.read_snapshot();
+    let p = view.project(ProjectId(11)).unwrap();
+    assert_eq!(p.setting::<fields::MajorQuality>().unwrap(), "legendary");
+    let fields: Vec<_> = p
+        .factories()
+        .map(|(_, scope)| {
+            let own = scope
+                .local_fields()
+                .any(|k| k == SettingKey::of::<fields::MajorQuality>());
+            (
+                scope.setting::<fields::MajorQuality>().unwrap().as_str(),
+                own,
+            )
+        })
+        .collect();
     assert_eq!(
-        p.factories[0].overrides.resolve(p).settings.major_quality,
-        "rare"
+        fields,
+        [("rare", true), ("epic", true), ("legendary", false)]
     );
-    assert_eq!(
-        p.factories[1].overrides.resolve(p).settings.major_quality,
-        "epic"
-    );
-    assert_eq!(raw.state.document().schema_version, 3);
+    assert_eq!(view.schema_version(), 3);
 }

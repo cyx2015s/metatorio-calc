@@ -4,12 +4,16 @@
 
 use metatorio_runtime::message::{AppMessage, RuntimeCommand};
 use metatorio_runtime::solve::{Runtime, SolveStatus};
+use metatorio_runtime::{analysis::AnalysisScope, settings::fields};
 use serde_json::json;
 
 const DEMO_DUMP: &str = include_str!("../../../metatorio-app/src-tauri/dumps/demo_dump.json");
 
 fn load_demo_runtime() -> Runtime {
-    let dump: serde_json::Value = serde_json::from_str(DEMO_DUMP).unwrap();
+    load_runtime(serde_json::from_str(DEMO_DUMP).unwrap())
+}
+
+fn load_runtime(dump: serde_json::Value) -> Runtime {
     let prototype = metatorio_data::store::PrototypeStore::load(&dump).unwrap();
     let mut runtime = Runtime::new();
     runtime.install_context("demo-context".to_string(), prototype);
@@ -31,8 +35,9 @@ fn frontend_json_new_project_selects_the_project() {
     let result = runtime.dispatch(message).unwrap();
     assert!(result.changed);
     assert_eq!(result.revision, 1);
-    let project = runtime.state.document().projects[0].id;
-    assert_eq!(runtime.state.project(project).unwrap().name, "Demo project");
+    let project = runtime.state.project_rows().next().unwrap();
+    assert_eq!(result.created.projects, [project.id()]);
+    assert_eq!(project.name(), "Demo project");
 }
 
 fn dispatch(
@@ -57,13 +62,12 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     );
     let project = r.created.projects[0];
     let default_factory = r.created.factories[0];
-    assert_eq!(runtime.state.project(project).unwrap().factories.len(), 1);
+    let owner = runtime.state.read_project(project).unwrap();
+    assert_eq!(owner.factories().len(), 1);
     assert!(
-        runtime
-            .state
-            .factory(project, default_factory)
+        owner
+            .scope(AnalysisScope::Factory(default_factory))
             .unwrap()
-            .mechanics
             .is_empty()
     );
 
@@ -86,7 +90,7 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
     );
 
     // 3. Add recipe mechanic.
-    dispatch(
+    let added = dispatch(
         &mut runtime,
         json!({
             "scope": "factory",
@@ -97,7 +101,12 @@ fn frontend_json_one_click_demo_runs_end_to_end() {
             }
         }),
     );
-    let mechanic = runtime.state.factory(project, factory).unwrap().mechanics[0].id;
+    let mechanic = added.created.mechanics[0];
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    assert_eq!(scope.row_id(0), Some(mechanic));
 
     // 4. Set recipe + machine (exact TS shape; actions are kind-tagged).
     dispatch(
@@ -270,11 +279,11 @@ fn frontend_json_context_actions_become_commands() {
 #[test]
 fn frontend_json_persistence_actions_become_commands() {
     let mut runtime = load_demo_runtime();
-    dispatch(
+    let added = dispatch(
         &mut runtime,
         json!({ "scope": "application", "action": { "new-project": { "name": "save me" } } }),
     );
-    let project = runtime.state.document().projects[0].id;
+    let project = added.created.projects[0];
 
     let opened = dispatch(
         &mut runtime,
@@ -349,11 +358,11 @@ fn unimplemented_variants_are_documented_in_the_schema() {
 #[test]
 fn frontend_json_use_best_modules_shape() {
     let mut runtime = load_demo_runtime();
-    dispatch(
+    let added = dispatch(
         &mut runtime,
         json!({ "scope": "application", "action": { "new-project": { "name": "best modules" } } }),
     );
-    let project = runtime.state.document().projects[0].id;
+    let project = added.created.projects[0];
 
     let result = dispatch(
         &mut runtime,
@@ -369,10 +378,8 @@ fn frontend_json_use_best_modules_shape() {
     assert!(
         runtime
             .state
-            .project(project)
+            .setting::<fields::EnumerateModules>(project, None)
             .unwrap()
-            .planning
-            .enumerate_modules
             .is_empty()
     );
 
@@ -391,19 +398,15 @@ fn frontend_json_use_best_modules_shape() {
 fn frontend_json_supports_all_dual_var_flow_kinds() {
     let mut runtime = load_demo_runtime();
 
-    let dispatch = |runtime: &mut Runtime, json: serde_json::Value| {
-        let message: AppMessage = serde_json::from_value(json).unwrap();
-        runtime.dispatch(message).unwrap()
-    };
-
-    dispatch(
+    let added = dispatch(
         &mut runtime,
         json!({
             "scope": "application",
             "action": { "new-project": { "name": "flows" } }
         }),
     );
-    let project = runtime.state.document().projects[0].id;
+    let project = added.created.projects[0];
+    let factory = added.created.factories[0];
     dispatch(
         &mut runtime,
         json!({
@@ -411,7 +414,6 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
             "action": { "project": project, "action": { "add-factory": { "name": "f", "template": "empty" } } }
         }),
     );
-    let factory = runtime.state.project(project).unwrap().factories[0].id;
 
     // 流体目标（单点温度）
     dispatch(
@@ -468,32 +470,44 @@ fn frontend_json_supports_all_dual_var_flow_kinds() {
         }),
     );
 
-    let factory = runtime.state.factory(project, factory).unwrap();
+    use metatorio_core::DualVar;
+    let scope = runtime
+        .state
+        .read_scope(project, AnalysisScope::Factory(factory))
+        .unwrap();
+    assert_eq!(scope.target_count(), 2);
     assert_eq!(
-        factory.targets[0].flow,
-        metatorio_core::DualVar::Fluid {
-            name: "water".to_string(),
-            temperature: [15, 15]
-        }
+        scope.target(0),
+        (
+            None,
+            &DualVar::Fluid {
+                name: "water".into(),
+                temperature: [15, 15]
+            },
+            100.
+        )
     );
-    assert_eq!(
-        factory.targets[1].flow,
-        metatorio_core::DualVar::RocketWeightCapacity
-    );
-    assert_eq!(
-        factory.external_inputs[0].flow,
-        metatorio_core::DualVar::Electricity
-    );
+    assert_eq!(scope.target(1), (None, &DualVar::RocketWeightCapacity, 10.));
+    assert_eq!(scope.external_input_count(), 1);
+    assert_eq!(scope.external_input(0), (None, &DualVar::Electricity, 1.));
 }
 
 #[test]
 fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
-    let mut runtime = load_demo_runtime();
-    dispatch(
+    let dump = json!({
+        "quality": {
+            "normal":{"level":0, "next":"rare"},
+            "rare":{"level":2, "next":"legendary"},
+            "legendary":{"level":5}
+        },
+        "beacon":{"beacon":{"module_slots":2, "distribution_effectivity":0.5}}
+    });
+    let mut runtime = load_runtime(dump.clone());
+    let added = dispatch(
         &mut runtime,
         json!({"scope":"application","action":{"new-project":{"name":"beacon plans"}}}),
     );
-    let project = runtime.state.document().projects[0].id;
+    let project = added.created.projects[0];
     let before = runtime.state.clone();
     let message = |beacon: serde_json::Value| {
         serde_json::from_value::<AppMessage>(json!({
@@ -512,12 +526,19 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
         runtime.state, before,
         "invalid input must not leave an empty plan or history entry"
     );
+    let error = runtime
+        .dispatch(message(json!({"id":"absent","quality":"rare"})))
+        .unwrap_err();
+    assert!(error.to_string().contains("absent"), "{error}");
+    assert_eq!(runtime.state, before);
     let beacon = json!({"id":"beacon","quality":"rare"});
     let added = runtime.dispatch(message(beacon.clone())).unwrap();
     assert!(added.changed);
     assert_eq!(added.revision, before.revision + 1);
-    let populated = runtime.state.document().clone();
-    let mut legacy = before.clone();
+    let populated = runtime.state.read_snapshot();
+    // The host applies catalog-based quality limits on both paths.
+    let mut legacy = load_runtime(dump);
+    legacy.state = before.clone();
     for planning in [
         json!("add-enumerated-beacon"),
         json!({
@@ -534,31 +555,111 @@ fn frontend_json_add_beacon_plan_is_atomic_and_matches_legacy_defaults() {
             .unwrap();
     }
     assert_eq!(
-        &populated,
-        legacy.document(),
+        populated.export_document(),
+        legacy.state.read_snapshot().export_document(),
         "retain existing count/share/quality defaults"
+    );
+    assert_eq!(
+        populated
+            .project(project)
+            .unwrap()
+            .setting::<fields::QualityLimit>()
+            .unwrap()
+            .as_deref(),
+        Some("rare")
     );
     runtime.state.undo().unwrap();
     assert_eq!(
-        runtime.state.document(),
-        before.document(),
+        runtime.state.read_snapshot().export_document(),
+        before.read_snapshot().export_document(),
         "one undo removes the complete plan"
     );
     runtime.state.redo().unwrap();
-    assert_eq!(runtime.state.document(), &populated);
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        populated.export_document()
+    );
     runtime
         .dispatch(message(json!({"id":"beacon","quality":"legendary"})))
         .unwrap();
-    let plans = &runtime
+    let plans = runtime
         .state
-        .project(project)
-        .unwrap()
-        .planning
-        .enumerate_beacons;
+        .setting::<fields::EnumerateBeacons>(project, None)
+        .unwrap();
     assert_eq!(plans.len(), 2);
     assert_eq!(plans[0].module_config.beacons[0].beacon.quality, "rare");
     assert_eq!(
         plans[1].module_config.beacons[0].beacon.quality,
         "legendary"
+    );
+}
+
+#[test]
+fn frontend_settings_keep_explicit_null_distinct_from_following_the_project() {
+    use metatorio_runtime::{FactoryId, ProjectId, UniverseId, settings::fields::QualityLimit};
+    let document = json!({"projects":[{"id":1, "factories":[{"id":2}], "universes":[{"id":3}]}]});
+    let mut runtime = Runtime::from_document(serde_json::from_value(document).unwrap()).unwrap();
+    let project = ProjectId(1);
+    let factory = AnalysisScope::Factory(FactoryId(2));
+    let universe = AnalysisScope::Universe(UniverseId(3));
+    let setting = |target, action: serde_json::Value| {
+        json!({
+            "scope":"settings","action":{"project":1,"target":target,"action":action}
+        })
+    };
+    let project_value = json!({"field":"quality_limit","value":"normal"});
+    let explicit_null = json!({"field":"quality_limit","value":null});
+    let set = json!({"scope":"project","action":{
+        "project":1, "action":{"set-value":project_value}
+    }});
+    dispatch(&mut runtime, set);
+    let local = setting(
+        json!({"factory":2}),
+        json!({"set":{"set-value":explicit_null}}),
+    );
+    dispatch(&mut runtime, local);
+    let copy = setting(
+        json!({"universe":3}),
+        json!({"localize":{"fields":["quality_limit"]}}),
+    );
+    dispatch(&mut runtime, copy);
+    let pinned = runtime.state.read_snapshot();
+    let owner = pinned.project(project).unwrap();
+    let ordinary = owner.scope(factory).unwrap();
+    let located = owner.scope(universe).unwrap();
+    assert_eq!(
+        owner.setting::<QualityLimit>().unwrap().as_deref(),
+        Some("normal")
+    );
+    assert_eq!(ordinary.setting::<QualityLimit>().unwrap(), &None);
+    assert_eq!(
+        located.setting::<QualityLimit>().unwrap().as_deref(),
+        Some("normal")
+    );
+    let sync = serde_json::to_value(runtime.sync_document(None)).unwrap();
+    let wire = &sync["update"]["document"]["projects"][0];
+    assert_eq!(wire["factories"][0]["overrides"], json!([explicit_null]));
+    assert_eq!(wire["universes"][0]["overrides"], json!([project_value]));
+    // A missing payload must never become a request to clear this field.
+    let absent = setting(
+        json!({"factory":2}),
+        json!({"set":{"set-value":{"field":"quality_limit"}}}),
+    );
+    assert!(serde_json::from_value::<AppMessage>(absent).is_err());
+    let reset = setting(
+        json!({"factory":2}),
+        json!({"inherit":{"fields":["quality_limit"]}}),
+    );
+    dispatch(&mut runtime, reset);
+    let inherited = runtime.state.read_scope(project, factory).unwrap();
+    assert_eq!(
+        inherited.setting::<QualityLimit>().unwrap(),
+        owner.setting::<QualityLimit>().unwrap()
+    );
+    assert_eq!(inherited.local_fields().count(), 0);
+    runtime.state.undo().unwrap();
+    assert_eq!(
+        runtime.state.read_snapshot().export_document(),
+        pinned.export_document()
     );
 }
