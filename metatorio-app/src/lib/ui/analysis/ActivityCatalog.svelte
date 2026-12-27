@@ -10,6 +10,7 @@
   } from "../../runtime/bindings";
   import { createBackdropClose } from "../modal-backdrop";
   import { decodeExtension } from "../input";
+  import { downloadFile } from "../download";
   import ActivityParameters, { ParameterDraft } from "./ActivityParameters.svelte";
   import ActivityExchange from "./ActivityExchange.svelte";
   import ActivityProjectReview from "./ActivityProjectReview.svelte";
@@ -208,15 +209,8 @@
   function download(data: string | ArrayBuffer, kind: "model" | "plan" | "catalog" | "original" | "project") {
     const plain = (kind === "model" || kind === "original") && typeof data === "string" && !jsonText(data);
     const type = kind === "project" ? "application/octet-stream" : plain ? "text/plain;charset=utf-8" : "application/json";
-    const url = URL.createObjectURL(new Blob([data], { type }));
-    try {
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = kind === "project" ? "metatorio-project.mactivity" : `metatorio-${kind}.${plain ? "txt" : "json"}`;
-      link.click();
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    }
+    const filename = kind === "project" ? "metatorio-project.mactivity" : `metatorio-${kind}.${plain ? "txt" : "json"}`;
+    downloadFile(data, filename, type);
   }
 
   async function perform(stage: Phase, task: (id: string) => Promise<void>) {

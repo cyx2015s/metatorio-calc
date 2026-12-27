@@ -136,6 +136,7 @@ withBrowser({port:Number(process.env.UI_TEST_PORT || 5268)}, async (browser, url
   await dialog.getByRole('status').filter({hasText:/规则副本已就绪/}).waitFor();
   assert.equal(await dialog.getByRole('alert').count(), 0);
   assert.equal(await button(copy, '导入规则…').count(), 0);
+  assert.equal(await button(copy, '下载规则 JSON').count(), 0, 'legacy profiles have no replay data');
   assert.equal(await copy.locator('input[type=file]').count(), 0);
   await copy.getByText(/1 条配方替换.*1 项设备效果/).click();
   const details = await copy.innerText();

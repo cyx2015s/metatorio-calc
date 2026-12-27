@@ -12,6 +12,8 @@ const root = path.resolve(__dirname, '../..');
 const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
   process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
 const read = file => fs.readFileSync(file, 'utf8');
+// Distinct formatting makes an accidental JS parse/stringify cycle observable.
+const savedRules = rules => JSON.stringify(rules, null, 2) + '\r\n';
 function profile(dump, args = [], input) {
   const run = spawnSync(cli, ['profile', dump, ...args], {
     input, encoding:'utf8', maxBuffer:32 * 1024 * 1024, windowsHide:true,
@@ -39,7 +41,7 @@ async function editor(browser, url, work, dump, base, plugin) {
       reopens.push(args.context);
       const saved = profile(copies.get(args.context));
       assert.equal(saved.context_id, args.context);
-      return JSON.stringify(saved.profile);
+      return savedRules(saved.profile);
     }
     assert.equal(args.base, base);
     if (command === 'preview_profile') {
@@ -80,7 +82,8 @@ async function editor(browser, url, work, dump, base, plugin) {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
       if (command === 'list_contexts') return {active:base, contexts:structuredClone(contexts),
-        profile_compilers:[[id, title], ['test-extra','附加扩展']]};
+        profile_compilers:state.offline ? [] : [[id, title], ['test-extra','附加扩展']]};
+      if (state.offline && command === 'preview_profile') throw Error('未安装规则扩展');
       if (command === 'catalog_index') return {...await invoke(command, args), context_id:base};
       if (command === 'dispatch') {
         state.writes.push(args);
@@ -259,6 +262,8 @@ async function permit(browser, url, work) {
   assert.equal(previews.at(-1).view.fields[0].captured, 'yes');
   await restore.click();
   await selected('允许生产');
+  // The context refresh after installation no longer offers any compiler.
+  await page.evaluate(() => window.profileEditor.offline = true);
   await publish.click();
   await ready();
   await unchanged();
@@ -267,6 +272,46 @@ async function permit(browser, url, work) {
   assert.equal(JSON.parse(read([...copies.values()][1])).recipe.gear.enabled, true);
   assert.equal(read(file), original);
   assert.equal(read(dump), raw);
+  assert.equal(await dialog.getByText('生成游戏采集命令').count(), 0);
+  const download = button('下载规则 JSON', copy);
+  const downloads = [];
+  page.on('download', event => downloads.push(event));
+  const previousCount = previews.length;
+
+  await page.evaluate(() => window.profileEditor.failNext = 'profile_rules');
+  await download.click();
+  await dialog.getByRole('alert').filter({hasText:'模拟通信中断'}).waitFor();
+  await hold('profile_rules');
+  await download.click();
+  await waiting();
+  assert.ok(await download.isDisabled());
+  await close.click();
+  await open.click();
+  await release();
+  await dialog.getByRole('status').filter({hasText:'正在读取已保存的规则'}).waitFor({state:'hidden'});
+
+  const [exported] = await Promise.all([page.waitForEvent('download'), download.click()]);
+  assert.equal(exported.suggestedFilename(), 'metatorio-rules-' + first + '.json');
+  const saved = await exported.path();
+  assert.equal(read(saved), savedRules(profile(file).profile), 'exact UTF-8 host reply');
+  assert.equal(downloads.length, 1, 'a failed or closed request must not download');
+  assert.equal(previews.length, previousCount, 'export never recompiles the capture');
+  const restored = path.join(work, 'restored.json');
+  assert.equal(profile(dump, ['--rules', saved, '--output', restored]).context_id, first);
+  assert.equal(read(restored), original);
+
+  const warning = page.locator('.mini-modal').filter({has:page.locator('.confirm-text')});
+  for (const [target, name, text] of [
+    [copy, '删除规则副本', '建议先下载规则 JSON'],
+    [row('原始数据'), '删除上下文缓存', '已有规则副本仍可使用'],
+  ]) {
+    await button(name, target).click();
+    await warning.getByText(text, {exact:false}).waitFor();
+    assert.match(await warning.innerText(), /撤销记录只保存上下文 ID/);
+    await button('取消', warning).click();
+    await warning.waitFor({state:'detached'});
+  }
+  await unchanged();
   await page.close();
 }
 

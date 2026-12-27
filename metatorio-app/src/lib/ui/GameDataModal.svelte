@@ -22,6 +22,7 @@
   import type { ProjectDocument } from "$lib/runtime/types";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
   import { decodeExtension } from "$lib/ui/input";
+  import { downloadFile } from "$lib/ui/download";
   import type { ConfirmState } from "$lib/ui/WorkspaceDialogs.svelte";
 
   let {
@@ -45,7 +46,7 @@
   let loadGameError = $state<string | null>(null);
   let pickingExe = $state(false);
   let pickingMod = $state(false);
-  let importing = $state<"picking" | "dump" | "rules" | "preview">();
+  let importing = $state<"picking" | "dump" | "rules" | "preview" | "export">();
   const importBusy = $derived(!!importing || runtime.contextBusy);
   const rulePickers: Record<string, HTMLInputElement> = Object.create(null);
   const capturePickers: Record<string, HTMLInputElement> = Object.create(null);
@@ -59,6 +60,34 @@
   });
   let importError = $state("");
   let importNotice = $state("");
+
+  function deletionMessage(context: ContextInfo) {
+    const profile = context.profile;
+    const history = "工程和撤销记录只保存上下文 ID。";
+    if (!profile) {
+      return `删除原始上下文「${context.name}」的缓存？${history}已有规则副本仍可使用。改选后生成新副本或重新导入规则时，需要同一份原始数据。`;
+    }
+    const backup = profile.replayable
+      ? "本地的采集记录和改选方案也会被删除。建议先下载规则 JSON"
+      : "请确认已保存原规则文件";
+    return `删除规则副本「${context.name}」？${history}${backup}，并保留原始上下文 ${profile.base_context}。`;
+  }
+
+  async function downloadRules(id: string) {
+    if (importBusy) return;
+    const request = ++generation;
+    importing = "export";
+    importNotice = importError = "";
+    try {
+      // The host verifies the saved context. Neither a compiler nor a JSON round trip is required.
+      const rules = await profileRules(id);
+      if (request === generation && dataOpen) downloadFile(rules, `metatorio-rules-${id}.json`);
+    } catch (error) {
+      if (request === generation && dataOpen) importError = String(error);
+    } finally {
+      importing = undefined;
+    }
+  }
 
   async function openProfile(base: string, source: HTMLInputElement | string) {
     if (importBusy) return;
@@ -242,6 +271,8 @@
         <div class="muted" role="status">正在载入原型数据和本地资源…</div>
       {:else if importing === "rules"}
         <div class="muted" role="status">正在校验规则和生成独立副本…</div>
+      {:else if importing === "export"}
+        <div class="muted" role="status">正在读取已保存的规则…</div>
       {:else if importing === "preview"}
         <div class="muted" role="status">正在读取势力与可选规则…</div>
       {:else if importError}
@@ -322,6 +353,9 @@
                   <button class="btn" disabled={importBusy}
                     title="从同一份原始采集重新编辑，已生成的副本保持不变"
                     onclick={() => openProfile(base, context.id)}>改选…</button>
+                  <button class="btn" disabled={importBusy}
+                    title={`含规则、原始采集和选择，无需安装扩展即可下载。恢复时在原始上下文 ${base} 上选择「导入规则」。`}
+                    onclick={() => downloadRules(context.id)}>下载规则 JSON</button>
                 {/if}
                 <button
                   class="btn"
@@ -348,11 +382,11 @@
                 <button
                   class="icon-btn danger"
                   disabled={importBusy}
-                  title="删除该上下文的缓存"
-                  aria-label="删除上下文缓存"
+                  title={context.profile ? "删除规则副本" : "删除该上下文的缓存"}
+                  aria-label={context.profile ? "删除规则副本" : "删除上下文缓存"}
                   onclick={() =>
                     onRequestConfirm({
-                      message: `删除上下文「${context.name}」的缓存？`,
+                      message: deletionMessage(context),
                       confirmLabel: "删除",
                       danger: true,
                       action: () => runtime.deleteContext(context.id).catch(() => {}),
