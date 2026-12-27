@@ -21,10 +21,10 @@ use std::collections::{HashMap, VecDeque};
 use metatorio_data::store::{PrototypeGroup, PrototypeStore};
 use metatorio_data::types::{BoilerMode, Ingredient, Modifier, Product, TriggerEffect};
 use metatorio_data::{
-    AssemblingMachineComponent, AsteroidChunkComponent, BoilerComponent, EnemySpawnerComponent,
-    EntityComponent, EntityWithHealthComponent, ItemComponent, PlantComponent,
-    PrototypeBaseComponent, RecipeComponent, SpaceConnectionComponent, SpaceLocationComponent,
-    TechnologyComponent, TileComponent,
+    AsteroidChunkComponent, BoilerComponent, EnemySpawnerComponent, EntityComponent,
+    EntityWithHealthComponent, ItemComponent, PlantComponent, PrototypeBaseComponent,
+    RecipeComponent, SpaceConnectionComponent, SpaceLocationComponent, TechnologyComponent,
+    TileComponent,
 };
 
 use crate::dual_var::DualVar;
@@ -204,7 +204,7 @@ pub struct GraphData {
     items_by_place_result: HashMap<String, Vec<String>>,
     /// 科技名 → 科技依赖的物品。
     tech_units: HashMap<String, Vec<String>>,
-    /// 带类别的配方/品质/地点节点 → 解锁科技；不同原型类别允许同名。
+    /// 带类别的品质/地点节点 → 解锁科技；不同原型类别允许同名。
     techs_by_unlock: HashMap<Accessible, Vec<String>>,
     /// 资源实体/物品名 → 生成它的星球列表（autoplace +
     /// seed_available_on_planet）。星球经解锁效果可达（或为默认起点）后，
@@ -226,10 +226,6 @@ pub struct GraphData {
     /// 该流体可达 ⟸ 锅炉实体可达 + 输入流体（若限定）可达。复刻
     /// `expand_boiler` 的 `OutputToSeparatePipe` 分支。
     boiler_outputs: HashMap<String, Vec<(String, String)>>,
-    /// 配方名 → 以它为 `fixed_recipe` 的建筑实体名列表。**解锁该建筑**
-    /// （实体可达）即视为解锁此配方——建筑本身运行固定配方，不依赖
-    /// `enabled`/解锁科技（py 的 bioport→guano 属此类，hidden+enabled=false）。
-    fixed_recipes: HashMap<String, Vec<String>>,
 }
 
 /// 资源实体/物品名 → 生成它的星球列表。
@@ -350,7 +346,6 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
     let mut tech_units: HashMap<String, Vec<String>> = HashMap::new();
     let mut launch_sources: HashMap<String, Vec<String>> = HashMap::new();
     let mut boiler_outputs: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    let mut fixed_recipes: HashMap<String, Vec<String>> = HashMap::new();
 
     for record in store.group(PrototypeGroup::Item) {
         if let Some(item) = record.component::<ItemComponent>() {
@@ -487,10 +482,6 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
         };
         for effect in &tech.effects {
             match effect {
-                Modifier::UnlockRecipe(unlock) => techs_by_unlock
-                    .entry(Accessible::Recipe(unlock.recipe.clone()))
-                    .or_default()
-                    .push(record.name.clone()),
                 Modifier::UnlockQuality(unlock) => techs_by_unlock
                     .entry(Accessible::Quality(unlock.quality.clone()))
                     .or_default()
@@ -620,21 +611,6 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
             .push((record.name.clone(), input));
     }
 
-    // 固定配方建筑(AssemblingMachineComponent.fixed_recipe):解锁该建筑即视为
-    // 解锁此配方——建筑运行固定配方,不依赖 enabled/解锁科技(py 的 bioport).
-    for record in store.group(PrototypeGroup::Entity) {
-        let Some(machine) = record.component::<AssemblingMachineComponent>() else {
-            continue;
-        };
-        if machine.fixed_recipe.is_empty() {
-            continue;
-        }
-        fixed_recipes
-            .entry(machine.fixed_recipe.clone())
-            .or_default()
-            .push(record.name.clone());
-    }
-
     GraphData {
         recipes_by_product,
         resources_by_product,
@@ -650,7 +626,6 @@ pub fn build_graph(store: &PrototypeStore) -> GraphData {
         asteroid_connections,
         launch_sources,
         boiler_outputs,
-        fixed_recipes,
     }
 }
 
@@ -838,36 +813,27 @@ fn requirements(store: &PrototypeStore, graph: &GraphData, node: &Accessible) ->
             }
         }
         Accessible::Recipe(name) => {
-            let recipe = store
-                .get(PrototypeGroup::Recipe, name)
-                .and_then(|record| record.component::<RecipeComponent>());
-            match recipe {
-                Some(recipe) if !recipe.enabled => {
-                    // 配方可达 = 至少一个解锁科技可达，**或** 某个以它为
-                    // fixed_recipe 的建筑可达（解锁建筑即解锁固定配方）。
-                    // 原料不再是配方自身的依赖——"能制造某物品"的原料需求移到
-                    // 物品可达性：物品 C 需（配方 R 可用 + 全部原料可用）才可制造
-                    // （并非解锁就能制造）。hidden 且 enabled 的配方视为可达。
-                    let mut any: Vec<Requirement> = graph
-                        .techs_by_unlock
-                        .get(node)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|tech| Requirement::Node(Accessible::Tech(tech)))
-                        .collect();
-                    if let Some(entities) = graph.fixed_recipes.get(name) {
-                        any.extend(
-                            entities.iter().map(|entity| {
-                                Requirement::Node(Accessible::Entity(entity.clone()))
-                            }),
-                        );
-                    }
-                    Requirement::Any(any)
-                }
-                // enabled 配方（含 hidden 但 enabled）：始终可达（根）。
-                _ => Requirement::All(Vec::new()),
-            }
+            let Some(recipe) = store.get(PrototypeGroup::Recipe, name).filter(|row| {
+                row.component::<RecipeComponent>()
+                    .is_some_and(|r| !r.enabled)
+            }) else {
+                // 原料限制物品生产，不限制配方解锁。已启用的配方（包括隐藏配方）是根。
+                return Requirement::All(Vec::new());
+            };
+            // 科技或固定配方建筑均能解锁配方。Py 的 bioport 可解锁 guano。
+            Requirement::Any(
+                recipe
+                    .recipe_unlocks()
+                    .map(|record| {
+                        let name = record.name.clone();
+                        Requirement::Node(if record.group == PrototypeGroup::Technology {
+                            Accessible::Tech(name)
+                        } else {
+                            Accessible::Entity(name)
+                        })
+                    })
+                    .collect(),
+            )
         }
         Accessible::Item(name) => {
             let mut any: Vec<Requirement> = Vec::new();

@@ -19,6 +19,8 @@ use std::{
 };
 
 mod force;
+mod unlocks;
+pub use unlocks::RecipeUnlocks;
 mod pollutants;
 pub use force::{ForceRules, Retired, ScriptedBeacon};
 
@@ -547,6 +549,7 @@ impl PrototypeCatalog {
         }
         result.referenced_pollutants = pollutants::references(&result);
         result.derive_science();
+        result.derive_recipe_unlocks();
         for (name, weight) in crate::item_weight::calculate(&result) {
             if let Some(id) = result.find(PrototypeGroup::Item, &name) {
                 result.world.insert(id, weight);

@@ -209,3 +209,60 @@ fn catalog_resources_are_separate_from_sparse_rows_even_without_prototypes() {
         );
     }
 }
+
+#[test]
+fn unlocks_belong_to_the_actual_recipe_and_live_granting_entities() {
+    use metatorio_data::{profile, store::RecipeUnlocks};
+    let data = json!({
+        "recipe": {"alpha":{"enabled":false},"beta":{"enabled":false}},
+        "item": {"alpha":{}},
+        "technology": {
+            "alpha":{"effects":[{"type":"unlock-recipe","recipe":"alpha"}]},
+            "later":{"effects":[{"type":"unlock-recipe","recipe":"removed"},
+                                {"type":"unlock-recipe","recipe":"beta"}]}
+        },
+        "assembling-machine": {"alpha":{"fixed_recipe":"alpha"}, "other":{}}
+    });
+    let count = |catalog: &metatorio_data::store::PrototypeCatalog| {
+        assert!(catalog.get(G::Recipe, "removed").is_none());
+        assert!(
+            catalog
+                .item("alpha")
+                .unwrap()
+                .recipe_unlocks()
+                .next()
+                .is_none()
+        );
+        catalog.query::<RecipeUnlocks>().count()
+    };
+    let original = PrototypeStore::load_with(&data, |build| {
+        assert_eq!(count(build.catalog()), 2);
+        Ok(())
+    })
+    .unwrap();
+    let alpha = original.get(G::Recipe, "alpha").unwrap();
+    let sources: Vec<_> = alpha.recipe_unlocks().map(|r| r.id()).collect();
+    assert_eq!(
+        sources,
+        [
+            original.get(G::Technology, "alpha").unwrap().id(),
+            original.entity("alpha").unwrap().id()
+        ]
+    );
+
+    let raw = serde_json::to_vec(&data).unwrap();
+    let rules = json!({"version":2,"base_context":profile::context_id(&raw),"save":"test","force":"a","revision":"1",
+        "selections":[{"source":"sample","choice":"compact",
+            "machine_replacements":[{"from":"alpha","to":"other"}],
+            "recipe_substitutions":[{"from":"beta","to":"alpha"}]}]});
+    let projected = profile::prepare(&raw, &rules.to_string()).unwrap().store;
+    assert_eq!(count(&projected), 1);
+    let alpha = projected.get(G::Recipe, "alpha").unwrap();
+    let mut live = alpha.recipe_unlocks();
+    assert_eq!(live.len(), 1);
+    assert_eq!(
+        live.next().unwrap().id(),
+        projected.get(G::Technology, "alpha").unwrap().id()
+    );
+    assert!(projected.record(sources[0]).is_none());
+}
