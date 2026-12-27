@@ -383,11 +383,47 @@ fn two_hundred_physical_slots_allow_a_mix_after_disabling_the_fastest_fill() {
         let Mechanic::Recipe(m) = &recipe.mechanic else {
             unreachable!()
         };
-        let mut expected = vec![IdWithQuality::from("kmauts-mk04"); 200];
+        let fastest = vec![IdWithQuality::from("kmauts-mk04"); 200];
+        let mut expected = fastest.clone();
         if disabled {
             expected[0] = "kmauts-mk03".into();
         }
         assert_eq!(m.module_config.modules, expected);
+
+        // The LP may merge identical effects. A physical quote must still
+        // distinguish all C(204,4) configurations except the claimed ones.
+        use metatorio_runtime::analysis::{AnalysisResult, AnalysisScope};
+        let now = Instant::now();
+        let book = runtime
+            .analysis_snapshot(ProjectId(1), AnalysisScope::Factory(FactoryId(2)))
+            .unwrap()
+            .recipe_quotes(|_, _| {})
+            .unwrap();
+        let total = 70_058_751 - 1 - usize::from(disabled);
+        for offset in [0, 199, 398, total - 1] {
+            let page = book.page(offset, 3, Some("kmauts-1")).unwrap();
+            let AnalysisResult::RecipeLoss(prices) = page.result else {
+                panic!()
+            };
+            assert_eq!(prices.quote_window.unwrap().total, total);
+            assert_eq!(prices.recipes.len(), (total - offset).min(3));
+            for quote in prices.recipes {
+                assert_eq!(quote.machine.id, HOST);
+                assert_eq!(quote.recipe.id, "kmauts-1");
+                assert_ne!(quote.modules.modules, expected);
+                assert_ne!(quote.modules.modules, fastest);
+                if offset == total - 1 {
+                    assert_eq!(
+                        quote.modules.modules,
+                        vec![IdWithQuality::from("kmauts"); 200]
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "kmauts-1 disabled={disabled} indexed {total} additional fills and priced four windows in {:?}",
+            now.elapsed()
+        );
     }
 }
 
