@@ -19,7 +19,7 @@ use std::sync::Arc;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use metatorio_shell::app::AppState;
 use metatorio_shell::host::Host;
-use metatorio_shell::mcp::{self, ServerConfig};
+use metatorio_shell::mcp::ServerConfig;
 
 /// 与 Tauri 侧一致的 bundle identifier（决定 AppData 目录，保证与 GUI 共用上下文）。
 const IDENTIFIER: &str = "com.mirac.metatorio-app";
@@ -236,8 +236,7 @@ fn main() {
         metatorio_shell::MCP_PATH
     );
 
-    mcp::spawn_server(host.clone(), config);
-    metatorio_shell::app::restore_contexts(&host);
+    metatorio_shell::app::start_host(&host, Some(config));
 
     loop {
         std::thread::park();

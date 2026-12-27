@@ -116,6 +116,9 @@ def run(cli, output, compiler, home):
         registry = call("list_contexts")
         assert [r[0] for r in registry["profile_compilers"]] == [PROVIDER]
         assert [c["id"] for c in registry["contexts"]] == [base]
+        # The endpoint can handshake while a large catalog is warming up,
+        # but no tool may observe a half-restored default or race activation.
+        assert registry["active"] == base and registry["contexts"][0]["loaded"], registry
         request = {"base_context": base, "capture": capture}
         first = call("preview_profile", input=request, query="MANURE-BACTERIA-FISH")
         assert any(o["field"]["id"] == field for o in first["fields"])

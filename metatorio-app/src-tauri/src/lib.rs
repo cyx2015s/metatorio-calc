@@ -749,13 +749,8 @@ pub fn run_with_project_files(options: Options, files: Vec<PathBuf>) {
                 Arc::new(TauriHost::new(app.handle().clone(), state.clone()));
             app.manage(host.clone());
             let shell_host: Arc<dyn Host> = host.clone();
-            // 先把 MCP 端点起起来：恢复缓存上下文可能要读几十 MB 的 dump（真机上
-            // 数秒），而 MCP 客户端往往启动后立刻连接。
-            #[cfg(not(mobile))]
-            if mcp_enabled {
-                metatorio_shell::mcp::spawn_server(shell_host.clone(), mcp_config.clone());
-            }
-            metatorio_shell::app::restore_contexts(&shell_host);
+            let server = (cfg!(not(mobile)) && mcp_enabled).then(|| mcp_config.clone());
+            metatorio_shell::app::start_host(&shell_host, server);
             Ok(())
         })
         .invoke_handler(ipc.invoke_handler())

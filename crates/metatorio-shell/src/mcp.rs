@@ -1082,7 +1082,7 @@ static ENABLED_TOOLS: std::sync::OnceLock<Option<std::collections::HashSet<Strin
     std::sync::OnceLock::new();
 
 /// 过滤后的工具路由：进程内只建一次，未启用的工具用 rmcp 内置的 `disabled` 集合关掉
-/// （`tools/list` 不列出、调用被拒），因此不需要手写 `ServerHandler`。
+/// （`tools/list` 不列出、调用被拒）。处理启动时序时也必须使用该路由。
 fn tool_router() -> ToolRouter<MetatorioMcp> {
     static ROUTER: std::sync::OnceLock<ToolRouter<MetatorioMcp>> = std::sync::OnceLock::new();
     ROUTER
@@ -1150,9 +1150,19 @@ pub fn resolve_tools(requested: &[String]) -> Result<Vec<String>, String> {
     Ok(wanted)
 }
 
-/// 用宏生成的 `list_tools` / `call_tool` / `get_tool`，路由换成上面那个过滤过的。
+/// 列表和工具查询沿用宏生成的实现。调用在目录就绪后走同一个过滤路由。
 #[tool_handler(router = tool_router())]
-impl ServerHandler for MetatorioMcp {}
+impl ServerHandler for MetatorioMcp {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, McpError> {
+        self.host.state().wait_for_startup().await;
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        tool_router().call(call).await
+    }
+}
 
 /// `dispatch` 工具的实际逻辑：与具体 Tauri runtime 解耦，便于用 mock host 测试。
 ///
@@ -2122,6 +2132,7 @@ fn guess_lan_ip() -> Option<IpAddr> {
 
 /// 在独立的 tokio runtime 线程上启动 MCP 服务（发后不理：进程退出时线程随之结束）。
 ///
+/// 首次从磁盘恢复目录的宿主使用 [`crate::app::start_host`]，以免工具提前执行。
 /// 监听地址 / 端口 / token / Host 白名单都由启动选项（CLI 或环境变量）解析后传入——
 /// 这里不再自己读环境变量，避免出现「CLI 指定了但服务仍按 env 起」的双份真相。
 pub fn spawn_server(host: Arc<dyn Host>, config: ServerConfig) {

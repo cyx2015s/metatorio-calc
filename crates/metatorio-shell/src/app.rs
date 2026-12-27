@@ -62,6 +62,8 @@ pub struct AppState {
     compilers: Result<crate::profiles::Compilers, String>,
     analyses: Mutex<analysis::AnalysisJobs>,
     pub(crate) runtime: Mutex<Runtime>,
+    // No tool may read or write between registry scan and activation.
+    restoring: tokio::sync::RwLock<()>,
     /// 求解调度器：长求解在锁外跑，按 (project, factory) 单飞 + latest-wins。
     pub(crate) solve_jobs: solve_jobs::SolveJobs<
         metatorio_runtime::SolveResult,
@@ -122,6 +124,11 @@ impl AppState {
             .as_ref()
             .map(|s| s.catalog_passes().clone())
             .map_err(Clone::clone)
+    }
+
+    pub(crate) async fn wait_for_startup(&self) {
+        // Wait without holding any business lock or a permit during the call.
+        drop(self.restoring.read().await);
     }
 
     pub fn profile_compilers(&self) -> Result<&crate::profiles::Compilers, String> {
@@ -243,6 +250,7 @@ impl AppState {
             compilers: Ok(Default::default()),
             analyses: Mutex::default(),
             runtime: Mutex::new(runtime),
+            restoring: Default::default(),
             solve_jobs: solve_jobs::SolveJobs::default(),
             universe_jobs: solve_jobs::SolveJobs::default(),
             autoplan_jobs: solve_jobs::SolveJobs::for_auto_plan(),
@@ -3883,6 +3891,21 @@ pub async fn productivity(
     read_project_accessibility(host, project, target, metatorio_runtime::productivity_view).await
 }
 
+/// Start a fresh desktop or headless host. Restore the default catalog
+/// before admitting tool calls. The handshake and tool list stay available
+/// while the disk read and catalog passes run off the runtime lock.
+pub fn start_host(host: &Arc<dyn Host>, server: Option<crate::mcp::ServerConfig>) {
+    let _startup = host
+        .state()
+        .restoring
+        .try_write()
+        .expect("启动前尚未发布宿主");
+    if let Some(config) = server {
+        crate::mcp::spawn_server(host.clone(), config);
+    }
+    restore_contexts(host);
+}
+
 /// 启动时恢复上下文注册表并激活最近使用的上下文（Tauri setup 与 headless 共用）。
 pub fn restore_contexts(host: &Arc<dyn Host>) {
     let state = host.state();
@@ -3902,8 +3925,6 @@ pub fn restore_contexts(host: &Arc<dyn Host>) {
         }
     }
 }
-
-// [moved to src-tauri: run()]
 
 #[cfg(test)]
 mod tests {
