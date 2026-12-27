@@ -4,7 +4,7 @@
   import { diagnosticFrom } from "../../diagnostic";
   import { universeView } from "../../mechanics/located";
   import { richTextPlain } from "../../rich-text";
-  import { analyzeFactory, cancelAnalysis, onAnalysisProgress, universePreview } from "../../runtime/client";
+  import { analyzeFactory, cancelAnalysis, onAnalysisProgress, recipeQuoteWindow, universePreview } from "../../runtime/client";
   import { runtime } from "../../runtime/store.svelte";
   import { inspectionValue } from "../../runtime/project-settings";
   import type {
@@ -19,6 +19,7 @@
   import LinearIndicators from "./LinearIndicators.svelte";
   import PlanningNotices from "../PlanningNotices.svelte";
   import RecipeLoss from "./RecipeLoss.svelte";
+  import QuoteWindow from "./QuoteWindow.svelte";
 
   type Mode = "frontier" | "recipe-loss";
   let { mode = $bindable(), close, onRevealMechanic }: {
@@ -82,6 +83,7 @@
   const locked = $derived(saving || reading);
   let progress = $state.raw<AnalysisProgress>();
   let report = $state.raw<Report>();
+  let quoteRecipe = $state<string | null>(null);
   let error = $state("");
   let hint = $state("");
   let runId = "";
@@ -207,10 +209,15 @@
     if (runId) void cancelAnalysis(runId).catch(() => {});
     runId = "";
     report = undefined;
+    quoteRecipe = null;
     running = false;
     progress = undefined;
     error = "";
     hint = "";
+  }
+  function cancel() {
+    clear();
+    hint = "已取消，未更改工厂。";
   }
   $effect(() => {
     const current = activeQuery;
@@ -268,8 +275,6 @@
   async function analyze() {
     if (running || locked || problem || disposed || previousInputs !== inputs || (review && mode === "frontier")) return;
     clear();
-    const origin = inputs, query = activeQuery;
-    previousQuery = query;
     const id = crypto.randomUUID();
     const request: Request = {
       project: project.id,
@@ -278,18 +283,47 @@
       query: mode === "frontier" ? { frontier: { x, y, budgets, budget, tolerance } } : quotes ? "recipe-quotes" : "recipe-loss",
     };
     runId = id;
+    await readReport(() => analyzeFactory(id, $state.snapshot(request)), null);
+  }
+
+  async function readWindow(offset: number, limit: number | null, recipe: string | null) {
+    if (!quotes || running || locked || disposed || previousInputs !== inputs || !runId
+      || !report?.result["recipe-loss"]?.quote_window) return;
+    const id = runId;
+    await readReport(() => recipeQuoteWindow(id, offset, limit, recipe), recipe, offset);
+  }
+
+  // All windows belong to one frozen analysis. Keep the last accepted
+  // window on a read failure, never across a cancel, edit or new run.
+  async function readReport(load: () => Promise<Report>, recipe: string | null, offset = 0) {
+    const id = runId, origin = inputs, query = activeQuery, revision = report?.revision;
+    previousQuery = query;
+    error = "";
     running = true;
     try {
-      const result = await analyzeFactory(id, $state.snapshot(request));
+      const result = await load();
       if (id !== runId || disposed) {
         void cancelAnalysis(id).catch(() => {});
         return;
       }
-      if (origin !== inputs || !sameKeys(query, activeQuery) || result.revision < (origin.version?.since ?? 0)) {
+      const prices = result.result["recipe-loss"], cursor = prices?.quote_window;
+      if (origin !== inputs || !sameKeys(query, activeQuery) || result.revision < (origin.version?.since ?? 0)
+        || (revision != null && (revision !== result.revision || !cursor))) {
         clear();
         hint = "分析结果已过期，请重新分析。";
         return;
       }
+      if (prices && cursor) {
+        const { total, limit } = cursor, count = prices.recipes.length;
+        const complete = offset === 0 && count === total;
+        if (!Number.isSafeInteger(total) || !Number.isSafeInteger(limit) || limit <= 0 || cursor.offset !== offset
+          || (!complete && count !== Math.min(limit, total - offset))) {
+          clear();
+          error = "报价窗口范围无效，请重新分析。";
+          return;
+        }
+      }
+      quoteRecipe = recipe;
       report = result;
     } catch (e) {
       if (id === runId) error = diagnosticFrom(e).message;
@@ -405,7 +439,7 @@
             <label>纵轴 {@render indicator("纵轴指标", y, m => y = m)}</label>
           {/if}
           {#if running}
-            <button class="btn" onclick={() => { clear(); hint = "已取消，未更改工厂。"; }}>取消计算</button>
+            <button class="btn" onclick={cancel}>取消计算</button>
           {:else}
             <button class="btn primary" disabled={!!problem || (review && mode === "frontier")} onclick={analyze}>{report ? "重新计算" : "开始分析"}</button>
           {/if}
@@ -476,12 +510,21 @@
         {#if report.result.frontier}
           <Frontier result={report.result.frontier} {x} {y} {budgets} {name} {candidates} {saving} {reading} preserve={project.planning.preserve_existing_mechanics} apply={save} />
         {:else if report.result["recipe-loss"]}
-          <RecipeLoss result={report.result["recipe-loss"]} {name}
-            reveal={scope === "current" && onRevealMechanic ? (id: number) => {
-              if (previousInputs !== inputs || disposed) return;
-              close();
-              onRevealMechanic?.(id);
-            } : undefined} />
+          {@const prices = report.result["recipe-loss"]}
+          {@const cursor = prices.quote_window}
+          {@const partial = !!cursor && prices.recipes.length < cursor.total}
+          {#if cursor}
+            <QuoteWindow {cursor} {partial} count={prices.recipes.length} applied={quoteRecipe}
+              {running} {cancel} load={readWindow} />
+          {/if}
+          {#key quoteRecipe}
+            <RecipeLoss result={prices} {name} {partial}
+              reveal={scope === "current" && onRevealMechanic ? (id: number) => {
+                if (previousInputs !== inputs || disposed) return;
+                close();
+                onRevealMechanic?.(id);
+              } : undefined} />
+          {/key}
         {/if}
       {:else if running}
         <div class="empty" role="status">

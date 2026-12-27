@@ -210,6 +210,7 @@ withBrowser({
     await button('开始分析').click();
     await dialog.getByRole('button',{name:/^缺少影子价/}).waitFor();
     if (!process.env.ANALYSIS_REPORTS) {
+      assert.equal(await dialog.getByRole('region',{name:'新增候选报价窗口'}).count(),0, 'small quotes keep their original controls');
       assert.match(await dialog.locator('.planning-notice').innerText(), /机型候选已截断.*iron-gear-wheel.*1\/4.*assembler-2/);
     }
     assert.equal(await button('定位机制').count(),0);

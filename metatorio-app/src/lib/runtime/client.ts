@@ -24,6 +24,7 @@ export const machineReview = commands.machineReview;
 export const effectiveQualityLimit = commands.effectiveQualityLimit;
 export const getBlueprintLogisticsCatalog = commands.getBlueprintLogisticsCatalog;
 export const analyzeFactory = commands.analyzeFactory;
+export const recipeQuoteWindow = commands.recipeQuoteWindow;
 export const activityLoaders = commands.activityLoaders;
 export const configureActivity = commands.configureActivity;
 export const evaluateActivityCatalog = commands.evaluateActivityCatalog;

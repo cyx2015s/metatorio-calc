@@ -37,6 +37,7 @@ export const commands = {
 	parseExchangePorts: (text: string) => __TAURI_INVOKE<ExchangePort_Serialize[]>("parse_exchange_ports", { text }),
 	analyzeExchange: (runId: string, project: ProjectId, factory: FactoryId, input: FactoryExchangeInput_Deserialize, expected: EditGuard) => __TAURI_INVOKE<FactoryExchangeOutput_Serialize>("analyze_exchange", { runId, project, factory, input, expected }),
 	analyzeFactory: (runId: string, request: AnalysisRequest_Deserialize) => __TAURI_INVOKE<AnalysisReport_Serialize>("analyze_factory", { runId, request }),
+	recipeQuoteWindow: (runId: string, offset: number, limit: number | null, recipe: string | null) => __TAURI_INVOKE<AnalysisReport_Serialize>("recipe_quote_window", { runId, offset, limit, recipe }),
 	cancelAnalysis: (runId: string) => __TAURI_INVOKE<null>("cancel_analysis", { runId }),
 	applyFrontier: (runId: string, index: number, expected: Budget_Deserialize[] | null) => __TAURI_INVOKE<DispatchResult_Serialize>("apply_frontier", { runId, index, expected }),
 	solveUniverse: (project: ProjectId, universe: UniverseId) => __TAURI_INVOKE<UniverseSolveResult_Serialize>("solve_universe", { project, universe }),
@@ -3792,6 +3793,7 @@ export type PriceReport = PriceReport_Serialize | PriceReport_Deserialize;
 export type PriceReport_Deserialize = {
 	/**  True when only additional columns are priced, keeping the original LP fixed. */
 	quotes: boolean,
+	quote_window?: QuoteWindow | null,
 	cost: number | null,
 	dual_cost: number | null,
 	target_prices: TargetPrice_Deserialize[],
@@ -3805,6 +3807,7 @@ export type PriceReport_Deserialize = {
 export type PriceReport_Serialize = {
 	/**  True when only additional columns are priced, keeping the original LP fixed. */
 	quotes: boolean,
+	quote_window?: QuoteWindow,
 	cost: number | null,
 	dual_cost: number | null,
 	target_prices: TargetPrice_Serialize[],
@@ -4413,6 +4416,12 @@ export type PrototypeDetail_Serialize = {
 export type QualityCalculation = {
 	quality: string,
 	stats: CalculationStat[],
+};
+
+export type QuoteWindow = {
+	offset: number,
+	limit: number,
+	total: number,
 };
 
 /**  反应堆组件。 */

@@ -73,6 +73,7 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 parse_exchange_ports,
                 analyze_exchange,
                 analyze_factory,
+                recipe_quote_window,
                 cancel_analysis,
                 apply_frontier,
                 solve_universe,

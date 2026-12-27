@@ -6,8 +6,8 @@
   import Icon from "../Icon.svelte";
   import { bestRows, budgetText, explanation, fmt, modulesLabel, percent, place, qualityName, recipeGroup, resourceLabel, signed, states } from "./analysis";
 
-  let { result, name, reveal }: {
-    result: Report; name: Localize; reveal?: (id: number) => void;
+  let { result, name, partial = false, reveal }: {
+    result: Report; name: Localize; partial?: boolean; reveal?: (id: number) => void;
   } = $props();
 
   const pageSize = 50;
@@ -18,7 +18,7 @@
   let search = $state("");
   let page = $state(0);
   let activeId = $state<number>();
-  let list: HTMLDivElement;
+  let list = $state<HTMLDivElement>();
   const priceView = $derived(view === "prices");
   const best = $derived(bestRows(result.recipes));
   let group = $state<string>();
@@ -61,6 +61,13 @@
   const visible = $derived(recipes.slice(start,start+pageSize));
   const active = $derived(visible.find(r => r.row.id === activeId) ?? visible[0]);
   function reset() { page = 0; activeId = undefined; }
+  $effect.pre(() => {
+    // Keep the chosen local search, sort and status on the next window.
+    // A group or page number from the old set may no longer exist.
+    if (!result.quote_window) return;
+    group = undefined;
+    reset();
+  });
   function filter(s: RecipeStatus | "") { status = s; reset(); }
   function selectView(next: typeof view) {
     if (view === next && !group) return;
@@ -89,11 +96,12 @@
 
 <section class="toolbar">
   <nav aria-label="定价范围">
-    <button aria-pressed={view === "best"} onclick={() => selectView("best")}>每配方最优 {best.length}</button>
-    <button aria-pressed={view === "all"} onclick={() => selectView("all")}>全部配置 {result.recipes.length}</button>
+    <button aria-pressed={view === "best"} onclick={() => selectView("best")}>{partial ? "本窗代表" : "每配方最优"} {best.length}</button>
+    <button aria-pressed={view === "all"} onclick={() => selectView("all")}>{partial ? "本窗配置" : "全部配置"} {result.recipes.length}</button>
     <button aria-pressed={priceView} onclick={() => selectView("prices")}>影子价格 {result.prices.length}</button>
   </nav>
-  <input type="search" placeholder={priceView ? "流名称或 ID" : "配方、机器或 ID"} aria-label="搜索定价结果" bind:value={search} oninput={reset} />
+  <input type="search" placeholder={priceView ? "流名称或 ID" : partial ? "本窗配方、机器或 ID" : "配方、机器或 ID"}
+    aria-label={partial && !priceView ? "搜索本窗定价结果" : "搜索定价结果"} bind:value={search} oninput={reset} />
   {#if !priceView}
     <select aria-label="配方排序" bind:value={sort} onchange={reset}>
       <option value="loss">亏模度 ↓</option>
@@ -111,13 +119,13 @@
 {#if !priceView}
   <div class="filters">
     {#if group}
-      <button class="scope" title="返回所有配方" onclick={() => selectView("all")}>
+      <button class="scope" title={partial ? "返回本窗配方" : "返回所有配方"} onclick={() => selectView("all")}>
         {rows[0]?.recipe.id} ×
       </button>
     {/if}
     <button aria-pressed={!status} onclick={() => filter("")}>全部 {rows.length}</button>
     {#each statuses as s}
-      {#if counts[s] || s === "loss" || s === "unpriced" || s === "marginal" || (s === "used" && !result.quotes)}
+      {#if counts[s] || status === s || s === "loss" || s === "unpriced" || s === "marginal" || (s === "used" && !result.quotes)}
         <button aria-pressed={status === s} onclick={() => filter(status === s ? "" : s)}>
           {states[s]} <b>{counts[s]}</b>
         </button>
@@ -126,6 +134,9 @@
   </div>
 {/if}
 
+<!-- A new window starts with a new active row. Reset both scroll panes
+     without destroying the local filter and sort controls. -->
+{#key result}
 <div class="layout">
   <div class="data">
     <div class="scroll" bind:this={list}>
@@ -156,7 +167,7 @@
         {/each}
       {/if}
       {#if !total}
-        <p>{!priceView && result.recipes.length === 0 ? result.quotes ? "没有尚未启用的可达配方配置。" : "模型中没有配方配置。请检查已启用的机制或尝试枚举候选。" : "没有匹配的结果。"}</p>
+        <p>{!priceView && !result.quote_window && result.recipes.length === 0 ? result.quotes ? "没有尚未启用的可达配方配置。" : "模型中没有配方配置。请检查已启用的机制或尝试枚举候选。" : "没有匹配的结果。"}</p>
       {/if}
     </div>
     <div class="pager">
@@ -214,7 +225,7 @@
         {#if row.fuel} · 燃料 {row.fuel.kind === "item" ? qualityName("item", row.fuel.item, name) : name("fluid", row.fuel.fluid)}{/if}
       </p>
       {#if !group && variants > 1}
-        <button class="btn" onclick={() => compare(row)}>比较同配方的 {variants} 项配置</button>
+        <button class="btn" onclick={() => compare(row)}>{partial ? "比较本窗同配方的" : "比较同配方的"} {variants} 项配置</button>
       {/if}
       <div class="value">
         <div><small>亏模度 · {states[row.status]}</small><strong class:loss={row.status === "loss"}>{percent(row.loss)}</strong></div>
@@ -242,11 +253,12 @@
     </article>
   {/if}
 </div>
+{/key}
 
 <details class="notes">
   <summary>计算口径与数值检查 · 总成本 {fmt(result.cost)} · 对偶目标 {fmt(result.dual_cost)}</summary>
   <p>检验数 = 直接成本 + 投入价值 − 产出价值 + 预算影响。亏模度 = 检验数 ÷ 计价负担。负担只累加成本项，含消纳负价副产物的代价。用掉负价流会产生收益。缺少定价行的流以横线显示。</p>
-  <p>“每配方最优”按地点、配方和品质分组，优先展示采用量最大的已用配置，其余取最低可比亏模度。零或近零收益的未用配置单列。检验数按一单位活动计，不同机器的处理速度可能不同。</p>
+  <p>{partial ? "“本窗代表”只在当前窗口内" : "“每配方最优”"}按地点、配方和品质分组，优先展示采用量最大的已用配置，其余取最低可比亏模度。零或近零收益的未用配置单列。检验数按一单位活动计，不同机器的处理速度可能不同。</p>
   <p>价格取自本次最优解，退化时可能不唯一。亏模度不代表可直接节省的成本比例。最大检验数负偏差 {fmt(result.max_dual_violation)}，最大互补误差 {fmt(result.max_complementarity)}。</p>
 </details>
 

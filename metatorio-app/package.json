@@ -8,6 +8,7 @@
     "test:factory-analysis": "node --test tests/factory-analysis.test.mjs",
     "test:factory-analysis-browser": "node tests/factory-analysis-browser.cjs",
     "test:recipe-comparison-browser": "node tests/recipe-comparison-browser.cjs",
+    "test:quote-window-browser": "node tests/quote-window-browser.cjs",
     "test:analysis-generation-browser": "node tests/analysis-generation-browser.cjs",
     "test:project-estimates-browser": "node tests/project-estimates-browser.cjs",
     "test:settings-scope-browser": "node tests/settings-scope-browser.cjs",

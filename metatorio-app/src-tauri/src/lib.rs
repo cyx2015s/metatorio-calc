@@ -365,6 +365,18 @@ async fn analyze_factory(
 
 #[tauri::command]
 #[specta::specta]
+async fn recipe_quote_window(
+    host: HostState<'_>,
+    run_id: String,
+    offset: usize,
+    limit: Option<usize>,
+    recipe: Option<String>,
+) -> Result<metatorio_runtime::analysis::AnalysisReport, String> {
+    metatorio_shell::app::recipe_quote_window(&host_of(&host), run_id, offset, limit, recipe).await
+}
+
+#[tauri::command]
+#[specta::specta]
 fn cancel_analysis(host: HostState<'_>, run_id: String) -> Result<(), String> {
     metatorio_shell::app::cancel_analysis(host.state(), &run_id)
 }
