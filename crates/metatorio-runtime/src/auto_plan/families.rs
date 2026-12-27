@@ -247,7 +247,7 @@ pub(crate) fn visit_families(
         if machines.is_empty() {
             continue;
         }
-        if accessibility.is_some_and(|a| !recipe_unlocked(store, a, &record.name)) {
+        if accessibility.is_some_and(|a| !recipe_available(a, record, recipe)) {
             skipped += 1;
             continue;
         }

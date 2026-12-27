@@ -9,13 +9,12 @@ use metatorio_core::{
     energy::{integer_temperature_range, pump_load},
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
-use metatorio_data::types::{EnergySource, Modifier};
+use metatorio_data::types::EnergySource;
 use metatorio_data::{
-    AccumulatorComponent, AssemblingMachineComponent, BoilerComponent, BurnerGeneratorComponent,
-    CraftingMachineComponent, EntityComponent, FluidComponent, GeneratorComponent, ItemComponent,
-    MiningDrillComponent, ModuleComponent, OffshorePumpComponent, ReactorComponent,
-    RecipeComponent, ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent,
-    TechnologyComponent, TileComponent,
+    AccumulatorComponent, BoilerComponent, BurnerGeneratorComponent, CraftingMachineComponent,
+    EntityComponent, FluidComponent, GeneratorComponent, ItemComponent, MiningDrillComponent,
+    ModuleComponent, OffshorePumpComponent, ReactorComponent, RecipeComponent,
+    ResourceEntityComponent, RocketSiloComponent, SolarPanelComponent, TileComponent,
 };
 
 thread_local! {
@@ -1218,39 +1217,20 @@ pub fn recipe_unlocked(store: &PrototypeStore, accessible: &Accessibility, name:
     let Some(recipe) = record.component::<RecipeComponent>() else {
         return true;
     };
-    // 里程碑（unlocked = false）可以把任何对象**强制**标成不可达，优先级高于
-    // 依赖传播：这时连 `enabled` 配方也不能豁免。
-    //
-    // 少了这一句，`enabled` 配方会在此直接短路返回 true，用户"禁用某配方"的
-    // 里程碑形同虚设——实测：把基础传送带配方标记成不可达后，自动规划仍然
-    // 把它造了出来（enabled 的配方在可达性图里是根，但 forced_inaccessible
-    // 会把它剪掉，这里必须查图而不是只看 enabled）。
-    if !accessible.is_accessible(&Accessible::Recipe(name.to_string())) {
-        return false;
-    }
-    if recipe.enabled {
-        return true;
-    }
-    // 固定配方建筑：解锁该建筑视为解锁此配方。
-    if store.group(PrototypeGroup::Entity).any(|entity| {
-        entity
-            .component::<AssemblingMachineComponent>()
-            .is_some_and(|machine| machine.fixed_recipe == name)
-            && accessible.is_accessible(&Accessible::Entity(entity.name.clone()))
-    }) {
-        return true;
-    }
-    store.group(PrototypeGroup::Technology).any(|tech_record| {
-        let Some(tech) = tech_record.component::<TechnologyComponent>() else {
-            return false;
-        };
-        if !accessible.is_accessible(&Accessible::Tech(tech_record.name.clone())) {
-            return false;
-        }
-        tech.effects
-            .iter()
-            .any(|effect| matches!(effect, Modifier::UnlockRecipe(unlock) if unlock.recipe == name))
-    })
+    recipe_available(accessible, record, recipe)
+}
+
+fn recipe_available(
+    access: &Accessibility,
+    record: PrototypeRecord<'_>,
+    recipe: &RecipeComponent,
+) -> bool {
+    // A milestone can prohibit even an enabled recipe. Conversely, a
+    // forced or unrestricted graph node alone must not unlock a disabled
+    // recipe without a live grant. Use the very same edges as the graph.
+    access.is_accessible(&Accessible::Recipe(record.name.clone()))
+        && (recipe.enabled
+            || Accessible::recipe_grants(record).any(|source| access.is_accessible(&source)))
 }
 
 #[cfg(all(test, feature = "highs"))]
@@ -1663,6 +1643,55 @@ mod tests {
         let filtered = used_candidates(&candidates, prim);
         assert_eq!(filtered.used, vec!["kept", "tiny", "tail"]);
         assert_eq!(filtered.considered, 4);
+    }
+
+    #[test]
+    fn recipe_grants_keep_their_group_and_require_a_live_source() {
+        use metatorio_core::{AccessibilityOptions, build_graph};
+        let store = PrototypeStore::load(&serde_json::json!({
+            "recipe": {
+                "studied": {"enabled":false}, "fixed": {"enabled":false},
+                "either": {"enabled":false}, "orphan": {"enabled":false}
+            },
+            "technology": {
+                "plant": {"effects":[
+                    {"type":"unlock-recipe","recipe":"studied"},
+                    {"type":"unlock-recipe","recipe":"either"}
+                ]}
+            },
+            "assembling-machine": {
+                "plant": {"fixed_recipe":"fixed"},
+                "second": {"fixed_recipe":"either"}
+            }
+        }))
+        .unwrap();
+        let graph = build_graph(&store);
+        let recipes = ["studied", "fixed", "either", "orphan"];
+        for research in [false, true] {
+            for machines in [false, true] {
+                let mut options = AccessibilityOptions::default();
+                // Deliberately expose every recipe node, independent of grants.
+                options
+                    .forced_accessible
+                    .extend(recipes.map(|name| Accessible::Recipe(name.into())));
+                for (node, allowed) in [
+                    (Accessible::Tech("plant".into()), research),
+                    (Accessible::Entity("plant".into()), machines),
+                    (Accessible::Entity("second".into()), machines),
+                ] {
+                    if allowed {
+                        options.forced_accessible.insert(node);
+                    } else {
+                        options.forced_inaccessible.insert(node);
+                    }
+                }
+                let access = graph.compute(&options);
+                assert_eq!(
+                    recipes.map(|name| recipe_unlocked(&store, &access, name)),
+                    [research, machines, research || machines, false],
+                );
+            }
+        }
     }
 
     #[test]

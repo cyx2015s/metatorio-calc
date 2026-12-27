@@ -21,7 +21,7 @@ mod compiled;
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
-use metatorio_data::store::{PrototypeGroup, PrototypeStore};
+use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::{BoilerMode, Ingredient, Modifier, Product, TriggerEffect};
 use metatorio_data::{
     AsteroidChunkComponent, BoilerComponent, EnemySpawnerComponent, EntityComponent,
@@ -61,6 +61,19 @@ pub enum Accessible {
 }
 
 impl Accessible {
+    /// Possible grants for a disabled recipe, in dependency propagation order.
+    /// Keep the prototype group: a machine and a technology may share a name.
+    pub fn recipe_grants(recipe: PrototypeRecord<'_>) -> impl ExactSizeIterator<Item = Self> {
+        recipe.recipe_unlocks().map(|source| {
+            let name = source.name.clone();
+            if source.group == PrototypeGroup::Technology {
+                Self::Tech(name)
+            } else {
+                Self::Entity(name)
+            }
+        })
+    }
+
     /// 从流标识提取可达性对象（虚拟流如燃料/污染/火箭容量不参与可达性）。
     pub fn from_flow(flow: &DualVar) -> Option<Accessible> {
         match flow {
@@ -872,16 +885,8 @@ fn requirements(store: &PrototypeStore, graph: &Sources, node: &Accessible) -> R
             };
             // 科技或固定配方建筑均能解锁配方。Py 的 bioport 可解锁 guano。
             Requirement::Any(
-                recipe
-                    .recipe_unlocks()
-                    .map(|record| {
-                        let name = record.name.clone();
-                        Requirement::Node(if record.group == PrototypeGroup::Technology {
-                            Accessible::Tech(name)
-                        } else {
-                            Accessible::Entity(name)
-                        })
-                    })
+                Accessible::recipe_grants(recipe)
+                    .map(Requirement::Node)
                     .collect(),
             )
         }
