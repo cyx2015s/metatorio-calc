@@ -40,7 +40,7 @@ impl crate::solve::UniverseSnapshot {
 }
 
 impl<'a> UniverseInputs<'a> {
-    pub(super) fn selected(
+    pub(crate) fn selected(
         store: &'a PrototypeStore,
         project_id: ProjectId,
         project: &'a crate::ResolvedSettings,
@@ -71,6 +71,14 @@ impl<'a> UniverseInputs<'a> {
     pub(crate) fn base(&self) -> &GameState {
         self.base
             .get_or_init(|| self.project.game_state(self.store, self.accessibility))
+    }
+
+    /// Transfer the cold solve's production basis to a numeric template.
+    /// A universe with only transfers or prices may not have needed it yet.
+    pub(crate) fn into_game(self) -> GameState {
+        self.base
+            .into_inner()
+            .unwrap_or_else(|| self.project.game_state(self.store, self.accessibility))
     }
 
     pub(crate) fn qualities(&self) -> &[String] {

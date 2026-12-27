@@ -632,7 +632,8 @@ fn captured_solutions(session: &Session) -> (InputVersion, SolveResult, Universe
             (
                 r.input_version(),
                 r.factory_calculation(ProjectId(1), FactoryId(2)).unwrap(),
-                r.universe_task(ProjectId(1), UniverseId(21)).unwrap(),
+                r.universe_calculation(ProjectId(1), UniverseId(21))
+                    .unwrap(),
             )
         })
         .unwrap()

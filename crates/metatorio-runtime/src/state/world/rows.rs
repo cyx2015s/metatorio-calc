@@ -555,7 +555,9 @@ impl<'a> TableRead<'a> {
             strict_source: c.strict_source,
             strict_sink: c.strict_sink,
             budgets: c.budgets.clone(),
-            ..Default::default()
+            name: String::new(),
+            overrides: Default::default(),
+            inspection_settings: Default::default(),
         }
     }
 }

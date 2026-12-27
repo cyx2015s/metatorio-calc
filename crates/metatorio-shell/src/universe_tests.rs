@@ -4,7 +4,7 @@ use crate::{
     solve_jobs::SolveJobs,
 };
 use metatorio_runtime::{
-    FactoryId, ProjectId, Runtime, UniverseId, document::AppDocument, solve::UniverseSnapshot,
+    FactoryId, ProjectId, Runtime, UniverseId, document::AppDocument, solve::UniverseCalculation,
 };
 use serde_json::{Value, json};
 use std::{
@@ -184,8 +184,15 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
     // Keep coverage of revision-based jobs and also drive the scheduling
     // path used by a live universe solve.
     for numerical in [false, true] {
-        let concrete = host(scenario());
-        let jobs = SolveJobs::<f64, String, UniverseSnapshot, UniverseId>::default();
+        // Price one unit of ore explicitly so the numeric answer
+        // proves which frozen RHS the worker read. No access to a DTO.
+        let mut doc = scenario();
+        let table = &mut doc.projects[0].universes[0];
+        table.strict_source = true;
+        table.external_inputs[0].penalty = 1.;
+        table.targets[0].flow = table.external_inputs[0].flow.clone();
+        let concrete = host(doc);
+        let jobs = SolveJobs::<f64, String, UniverseCalculation, UniverseId>::default();
         let calls = Arc::new(AtomicUsize::new(0));
         for _ in 0..2 {
             let take = || {
@@ -194,12 +201,12 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     .runtime
                     .lock()
                     .unwrap()
-                    .universe_task(project, universe)
+                    .universe_calculation(project, universe)
                     .map_err(|e| e.to_string())
             };
             let compute = concrete.clone();
             let calls = calls.clone();
-            let calculate = move |snapshot: &UniverseSnapshot| {
+            let calculate = move |snapshot: &UniverseCalculation| {
                 let count = calls.fetch_add(1, Ordering::SeqCst);
                 let mut runtime = compute
                     .state
@@ -226,7 +233,13 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     .unwrap();
                 assert_eq!(live.target_id(0), Some(TargetId(10)));
                 assert_eq!(live.target(0).2, 2.);
-                let amount = snapshot.universe_doc.targets[0].amount;
+                drop(runtime);
+                let result = snapshot.solve_with(&snapshot.resolve_accessibility())?;
+                let metatorio_runtime::UniverseSolveStatus::Solved { cost: amount, .. } =
+                    result.status
+                else {
+                    panic!("expected a priced unit of ore")
+                };
                 assert_eq!(amount, if count == 0 { 1. } else { 2. });
                 Ok(amount)
             };

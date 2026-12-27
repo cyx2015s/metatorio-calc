@@ -176,3 +176,174 @@ fn dual_site_targets_bind_by_location_with_a_separate_expression() {
     assert_eq!(base.world_values(live), None);
     compare(&rt, &rt.solve_universe(P, U).unwrap(), 66.);
 }
+
+fn job(rt: &Runtime) -> UniverseCalculation {
+    rt.universe_calculation(P, U)
+        .unwrap()
+        .resolve()
+        .unwrap()
+        .into_inner()
+}
+fn slot(rt: &Runtime) -> Arc<UniverseTemplate> {
+    rt.edit_sessions
+        .universe_prepared
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap()
+}
+
+#[test]
+fn a_bound_job_owns_the_matching_matrix_and_never_consults_a_replaced_slot() {
+    let mut rt = runtime();
+    assert!(matches!(job(&rt).table, Input::Full(_)));
+    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    let original = slot(&rt);
+    change(&mut rt);
+    let saved = job(&rt);
+    let Input::Targets { base, values } = &saved.table else {
+        panic!("universe did not reuse its LP")
+    };
+    assert!(Arc::ptr_eq(&original, base));
+    assert_eq!(values, &[4., 1., -1., 4.]);
+    assert_eq!(&*base.rhs(values), &[3., 1., 4.]);
+    let access = saved.resolve_accessibility();
+    let answer = saved.solve_with(&access).unwrap();
+    compare(&rt, &answer, 44.);
+    assert!(Arc::ptr_eq(&slot(&rt), base));
+    let token = metatorio_solver::control::CancellationToken::default();
+    token.cancel();
+    token.scope(|| assert!(saved.solve_with(&access).unwrap_err().contains("取消")));
+    // Historical names or identical documents cannot substitute a new
+    // catalog under the same string ID. A pinned worker finishes on its own.
+    rt.install_context("main".into(), catalog());
+    assert!(matches!(job(&rt).table, Input::Full(_)));
+    edit(
+        &mut rt,
+        TableAction::Target(TargetAction::SetAmount {
+            target: TargetId(4),
+            amount: 2.,
+        }),
+    );
+    compare(&rt, &rt.solve_universe(P, U).unwrap(), 51.);
+    let next = slot(&rt);
+    assert!(!Arc::ptr_eq(base, &next));
+    let held = saved.solve_with(&access).unwrap();
+    assert_eq!(held.status, answer.status);
+    assert_eq!(held.revision, answer.revision);
+    assert_eq!(
+        held.report.context_generation,
+        answer.report.context_generation
+    );
+    assert!(Arc::ptr_eq(&slot(&rt), &next));
+    // Neither the template nor the session should keep each other or
+    // an obsolete catalog alive after the last in-flight reader finishes.
+    let retired = Arc::downgrade(&saved.store);
+    let shared = Arc::downgrade(&rt.edit_sessions);
+    drop(saved);
+    assert!(retired.upgrade().is_none());
+    drop(rt);
+    assert!(shared.upgrade().is_none());
+}
+
+#[test]
+fn same_revision_drafts_cannot_borrow_a_changed_constraint_or_environment() {
+    let rt = runtime();
+    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    let snapshot = rt.universe_snapshot_inputs(P, U).unwrap();
+    let access = snapshot.resolve_accessibility();
+    let check = |draft: &UniverseSnapshot| {
+        assert_eq!(draft.revision, snapshot.revision);
+        let result = draft.solve_with(&access).unwrap();
+        assert_eq!(result.status, cold(draft));
+        result
+    };
+    let first = slot(&rt);
+    let mut rhs = snapshot.clone();
+    rhs.universe_doc.targets[0].amount = 8.;
+    rhs.universe_doc.target_expressions[0].constant = 8.;
+    assert!(
+        matches!(check(&rhs).status,UniverseSolveStatus::Solved{cost,..} if (cost-113.).abs()<1e-8)
+    );
+    assert!(Arc::ptr_eq(&slot(&rt), &first));
+    // A price or a transport cost may leave the same physical matrix but
+    // changes the objective. Production settings are checked after access.
+    let mut price = rhs.clone();
+    price.universe_doc.external_inputs[1].penalty = 1.;
+    assert!(
+        matches!(check(&price).status,UniverseSolveStatus::Solved{cost,..} if (cost-101.).abs()<1e-8)
+    );
+    let second = slot(&rt);
+    assert!(!Arc::ptr_eq(&second, &first));
+    price
+        .inputs
+        .selected
+        .settings
+        .orbital_transport_costs
+        .rocket_export_per_kg += 1.;
+    check(&price);
+    let third = slot(&rt);
+    assert!(!Arc::ptr_eq(&third, &second));
+    price
+        .inputs
+        .selected
+        .settings
+        .reactor_neighbours
+        .insert("reactor".into(), 3);
+    check(&price);
+    assert!(!Arc::ptr_eq(&third, &slot(&rt)));
+    // Same coefficient and same site as the ore expression, but this
+    // now also constrains the direct electrical balance to a different RHS.
+    let flow = price.universe_doc.targets[0].flow.clone();
+    price.universe_doc.target_expressions[0].terms[0].flow = flow;
+    assert!(matches!(
+        check(&price).status,
+        UniverseSolveStatus::NotSolved { .. }
+    ));
+}
+
+#[test]
+fn budget_or_missing_supply_cannot_turn_into_a_partial_numeric_answer() {
+    let mut rt = runtime();
+    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    let first = slot(&rt);
+    rt.dispatch(AppMessage::edit(
+        P,
+        U,
+        serde_json::from_value(json!({
+            "set-budgets":{"budgets":[{"metric":"cost","max":1.}]}
+        }))
+        .unwrap(),
+    ))
+    .unwrap();
+    assert!(matches!(job(&rt).table, Input::Full(_)));
+    assert!(matches!(
+        rt.solve_universe(P, U).unwrap().status,
+        UniverseSolveStatus::NotSolved { .. }
+    ));
+    assert!(Arc::ptr_eq(&first, &slot(&rt)));
+    rt.dispatch(AppMessage::History(crate::HistoryAction::Undo))
+        .unwrap();
+    compare(&rt, &rt.solve_universe(P, U).unwrap(), 67.);
+    let mut draft = rt.universe_snapshot_inputs(P, U).unwrap();
+    let heat = located(Location::Space, DualVar::Heat);
+    draft.universe_doc.targets.push(LocatedTarget {
+        id: TargetId(12),
+        flow: heat.clone(),
+        amount: 0.,
+    });
+    let access = draft.resolve_accessibility();
+    assert!(matches!(
+        draft.solve_with(&access).unwrap().status,
+        UniverseSolveStatus::Solved { .. }
+    ));
+    let cached = slot(&rt);
+    draft.universe_doc.targets[3].amount = 2.;
+    assert!(cached.table.draft_values(&draft.universe_doc).is_some());
+    let missing = draft.solve_with(&access).unwrap();
+    assert_eq!(missing.status, cold(&draft));
+    assert!(
+        matches!(missing.status,UniverseSolveStatus::NotSolved{no_provider,..} if no_provider.contains(&heat))
+    );
+    assert!(Arc::ptr_eq(&cached, &slot(&rt)));
+}

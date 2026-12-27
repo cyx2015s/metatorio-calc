@@ -6,8 +6,8 @@ mod access;
 mod calculation;
 pub(crate) mod combustion;
 use crate::ResolvedSettings;
-pub use calculation::FactoryCalculation;
 use calculation::solve_document;
+pub use calculation::{FactoryCalculation, UniverseCalculation};
 mod cleanup;
 mod modules;
 pub use modules::{BestModulesTask, PreparedBestModules};
@@ -714,7 +714,10 @@ impl Runtime {
         project: ProjectId,
         universe: crate::id::UniverseId,
     ) -> Result<crate::universe::UniverseSolveResult, RuntimeError> {
-        let snapshot = self.universe_snapshot_inputs(project, universe)?;
+        let snapshot = self
+            .universe_calculation(project, universe)?
+            .resolve()?
+            .into_inner();
         let accessibility = snapshot.resolve_accessibility();
         self.cache_accessibility_if_current(&snapshot, accessibility.clone());
         snapshot
@@ -1021,17 +1024,7 @@ impl UniverseSnapshot {
         &self,
         accessibility: &Accessibility,
     ) -> Result<crate::universe::UniverseSolveResult, String> {
-        let mut result = crate::universe::solve_universe_inner(
-            &self.universe_inputs(accessibility),
-            &self.universe_doc,
-            Some(&self.edit_sessions.universe),
-            None,
-            |_| {},
-        )?;
-        result.revision = self.revision;
-        result.report.accessibility_epoch = self.accessibility_epoch;
-        result.report.context_generation = Some(self.context_generation);
-        Ok(result)
+        calculation::solve_universe_document(self, accessibility)
     }
 }
 
@@ -1481,7 +1474,8 @@ pub struct ProjectSnapshot {
 #[derive(Default, Debug)]
 struct EditSessions {
     factory: metatorio_solver::EditSession,
-    prepared: Mutex<Option<Arc<FactoryTemplate>>>,
+    prepared: calculation::FactorySlot,
+    universe_prepared: calculation::UniverseSlot,
     universe: metatorio_solver::EditSession,
 }
 
@@ -2376,22 +2370,6 @@ fn message_affects_accessibility(message: &AppMessage) -> bool {
     }
 }
 
-// One immutable template per runtime. An in-flight snapshot can retain
-// its own Arc without holding the slot lock during a native solve.
-#[derive(Debug)]
-struct FactoryTemplate {
-    store: std::sync::Weak<PrototypeStore>,
-    game: GameState,
-    factory: FactoryDocument,
-    /// For repeated direct demands, preserve the solver's first-seen
-    /// order and the exact order of floating-point additions.
-    merged: Option<(usize, Vec<usize>)>,
-    costs: crate::document::OrbitalTransportCosts,
-    solver: metatorio_solver::LpSolver,
-    lp: metatorio_solver::PreparedTargets<DualVar, ExpandedVarId>,
-    variable_costs: HashMap<ExpandedVarId, f64>,
-}
-
 /// Natural sources are free even under strict supply. Explicit prices take
 /// precedence and use the same energy keys in solves, planning and audits.
 fn factory_source_parts(
@@ -2518,118 +2496,6 @@ pub(crate) fn build_enumerated_factory_problem(
     classify_balances(&mut problem, |i| i);
 
     Ok((problem, variable_costs, routing))
-}
-
-fn solve_cold(
-    snapshot: &ProjectSnapshot,
-    (factory_id, factory): (FactoryId, &FactoryDocument),
-    game: std::borrow::Cow<'_, GameState>,
-    session: Option<&metatorio_solver::EditSession>,
-    templates: Option<&Mutex<Option<Arc<FactoryTemplate>>>>,
-    witnesses: Option<&mut Vec<MechanicId>>,
-) -> Result<SolveResult, RuntimeError> {
-    check_solve_cancelled()?;
-    let prototype = &snapshot.store;
-    let project = &snapshot.selected;
-    // Planning checks the eligible prototypes as a set, including candidates
-    // that could not be enumerated. A failed replay only checks active rows.
-    let replay = witnesses.is_none();
-    let finish = |solution, costs: &HashMap<_, _>, receipts| {
-        let mut result = factory_result(
-            solution,
-            costs,
-            snapshot.project,
-            factory_id,
-            project.settings.solver,
-            receipts,
-        );
-        if replay && let SolveStatus::NotSolved { description, .. } = &mut result.status {
-            crate::auto_plan::fluids::explain_inlets(
-                description,
-                prototype,
-                factory
-                    .mechanics
-                    .iter()
-                    .filter(|e| e.enabled)
-                    .map(|e| &e.mechanic),
-            );
-        }
-        result
-    };
-    crate::validate::indicators(prototype, factory.budgets.iter().map(|b| &b.metric), false)?;
-    let target = inputs::targets(&factory.targets);
-    let merged = (templates.is_some()
-        && factory.budgets.is_empty()
-        && target.len() != factory.targets.len())
-    .then(|| {
-        (
-            target.len(),
-            factory
-                .targets
-                .iter()
-                .map(|row| target.get_index_of(&row.flow).expect("collected target"))
-                .collect(),
-        )
-    });
-    let (problem, variable_costs, routing) =
-        build_factory_problem(prototype, project, factory, &game, target)?;
-    let conversions = witnesses
-        .as_ref()
-        .map(|_| {
-            support::ConversionSupport::collect(&problem, &routing, |id| id.mechanic().is_some())
-        })
-        .transpose()?;
-    check_solve_cancelled()?;
-    let mut prepared = None;
-    // Explicit energy outlets have RHS-dependent direction and capacity.
-    let templates = templates.filter(|_| !routing.active());
-    let (mut solution, budgets) = if factory.budgets.is_empty() && !routing.ambiguous() {
-        (
-            problem.solve_and_prepare(session, |_| {}, templates.map(|_| &mut prepared)),
-            vec![],
-        )
-    } else {
-        crate::analysis::solve_factory_budgets(problem, factory, &routing.exclusive, session)?
-    };
-    check_solve_cancelled()?;
-    if let (Some(conversions), Some(witnesses), SolverSolution::Solved { prim, .. }) =
-        (conversions, witnesses, &solution)
-    {
-        witnesses.extend(conversions.active(prim).filter_map(|id| id.mechanic()));
-    }
-    let receipts = routing.decode(&mut solution, |id| {
-        id.mechanic().expect("physical fuel row")
-    })?;
-    let mut result = finish(solution, &variable_costs, receipts);
-    result.report.budgets = budgets;
-    if let (Some(slot), Some(lp)) = (templates, prepared) {
-        let next = Arc::new(FactoryTemplate {
-            store: Arc::downgrade(prototype),
-            game: game.into_owned(),
-            factory: FactoryDocument {
-                id: factory.id,
-                name: String::new(),
-                settings: factory.settings.clone(),
-                targets: factory.targets.clone(),
-                target_expressions: factory.target_expressions.clone(),
-                external_inputs: factory.external_inputs.clone(),
-                mechanics: factory.mechanics.clone(),
-                strict_source: factory.strict_source,
-                strict_sink: factory.strict_sink,
-                budgets: Vec::new(),
-                overrides: Default::default(),
-                inspection_settings: Default::default(),
-            },
-            merged,
-            costs: project.settings.orbital_transport_costs,
-            solver: project.settings.solver,
-            lp,
-            variable_costs,
-        });
-        // A retired matrix can be large. Release it after unlocking the slot.
-        let _retired = slot.lock().ok().and_then(|mut guard| guard.replace(next));
-    }
-    Ok(result)
 }
 
 fn factory_result(

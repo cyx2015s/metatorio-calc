@@ -386,7 +386,7 @@ fn assert_peers(r: &Runtime, result: &DispatchResult, expected: Option<&str>, ad
         assert_eq!(table.planning_version(), version);
         let cache_key = match scope {
             Scope::Factory(f) => r.factory_calculation(P, f).unwrap().numerical_key(),
-            Scope::Universe(u) => r.universe_task(P, u).unwrap().numerical_key(),
+            Scope::Universe(u) => r.universe_calculation(P, u).unwrap().numerical_key(),
         }
         .unwrap();
         assert_eq!(cache_key.1, version);

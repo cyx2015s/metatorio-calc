@@ -198,7 +198,12 @@ fn the_shared_quality_dependency_is_published_or_replaced_with_the_catalog() {
             .numerical_key()
             .unwrap()
     };
-    let independent = |r: &Runtime| r.universe_task(P, U).unwrap().numerical_key().unwrap();
+    let independent = |r: &Runtime| {
+        r.universe_calculation(P, U)
+            .unwrap()
+            .numerical_key()
+            .unwrap()
+    };
     let peer = crate::RuntimeCommand::Recompute {
         project: P,
         target: F.into(),

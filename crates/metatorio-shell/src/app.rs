@@ -79,7 +79,7 @@ pub struct AppState {
     pub(crate) universe_jobs: solve_jobs::SolveJobs<
         metatorio_runtime::universe::UniverseSolveResult,
         String,
-        metatorio_runtime::solve::UniverseSnapshot,
+        metatorio_runtime::solve::UniverseCalculation,
         metatorio_runtime::UniverseId,
     >,
     /// 上下文载入的按键串行锁（同一上下文只读盘解析一次）。
@@ -2578,7 +2578,7 @@ pub(crate) async fn solve_universe_tracked(
                         project,
                         metatorio_runtime::analysis::AnalysisScope::Universe(universe),
                     ));
-                    r.universe_task(project, universe)
+                    r.universe_calculation(project, universe)
                         .map_err(|e| e.to_string())
                 })
             },

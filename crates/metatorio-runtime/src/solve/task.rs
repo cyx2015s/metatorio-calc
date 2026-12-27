@@ -281,6 +281,22 @@ impl Runtime {
         )
     }
 
+    /// A numeric reader pins the resolved inputs and just the matching
+    /// matrix plus new right-hand side when the structure is unchanged.
+    pub fn universe_calculation(
+        &self,
+        project: ProjectId,
+        universe: UniverseId,
+    ) -> Result<SnapshotTask<UniverseCalculation>, RuntimeError> {
+        let target = AnalysisScope::Universe(universe);
+        self.capture(project, Some(target), move |view, inputs| {
+            let scope = view
+                .scope(project, target)
+                .ok_or(RuntimeError::UniverseNotFound { project, universe })?;
+            Ok(UniverseCalculation::read(scope, inputs, universe))
+        })
+    }
+
     pub fn universe_task(
         &self,
         project: ProjectId,

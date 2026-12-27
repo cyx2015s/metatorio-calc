@@ -86,7 +86,7 @@ pub struct UniverseSolveResult {
 }
 
 #[derive(Debug, Clone)]
-struct VarOrigin {
+pub(crate) struct VarOrigin {
     mechanic: MechanicId,
     location: Location,
     cost: f64,
@@ -657,6 +657,42 @@ pub(crate) fn solve_universe_inner(
     support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
     progress: impl FnMut(metatorio_solver::ProblemSize),
 ) -> Result<UniverseSolveResult, String> {
+    solve_model(inputs, universe, session, support, progress, None)
+}
+
+pub(crate) struct PreparedUniverse {
+    pub direct: usize,
+    pub origins: HashMap<UniverseVarId, VarOrigin>,
+    pub lp: metatorio_solver::PreparedTargets<LocatedDualVar, UniverseVarId>,
+}
+
+/// Only a fixed, manual solve may publish a reusable numeric template.
+/// Cleanup also has a session, but tests a series of temporary row sets.
+pub(crate) fn solve_for_calculation(
+    inputs: &UniverseInputs<'_>,
+    session: &metatorio_solver::EditSession,
+) -> Result<(UniverseSolveResult, Option<PreparedUniverse>), String> {
+    let mut model = None;
+    let universe = inputs.parts().2;
+    let result = solve_model(
+        inputs,
+        universe,
+        Some(session),
+        None,
+        |_| {},
+        Some(&mut model),
+    )?;
+    Ok((result, model))
+}
+
+fn solve_model(
+    inputs: &UniverseInputs<'_>,
+    universe: &UniverseDocument,
+    session: Option<&metatorio_solver::EditSession>,
+    support: Option<(&crate::auto_plan::Enumeration, &mut Vec<MechanicId>)>,
+    progress: impl FnMut(metatorio_solver::ProblemSize),
+    output: Option<&mut Option<PreparedUniverse>>,
+) -> Result<UniverseSolveResult, String> {
     let (store, project, _, _) = inputs.parts();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
     crate::validate::indicators(store, universe.budgets.iter().map(|b| &b.metric), true)
@@ -701,8 +737,16 @@ pub(crate) fn solve_universe_inner(
         })
         .collect();
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
+    // Explicit fuel outlets can change sign with the target. Keep the
+    // entire physical expansion and routing step for those rows.
+    let output = output.filter(|_| witnesses.is_none() && !routing.active());
+    let mut prepared = None;
+    let direct = problem.target.len() - universe.target_expressions.len();
     let (mut solution, budgets) = if universe.budgets.is_empty() && !routing.ambiguous() {
-        (problem.solve_for_edit(session, progress), vec![])
+        (
+            problem.solve_and_prepare(session, progress, output.as_ref().map(|_| &mut prepared)),
+            vec![],
+        )
     } else {
         crate::analysis::solve_universe_budgets(
             problem,
@@ -717,9 +761,55 @@ pub(crate) fn solve_universe_inner(
     };
     crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
 
-    let mut receipts = routing
+    let receipts = routing
         .decode(&mut solution, |id| mapping[&id])
         .map_err(|e| e.to_string())?;
+    if witnesses.is_none()
+        && let SolverSolution::NotSolved { description, .. } = &mut solution
+    {
+        crate::auto_plan::fluids::explain_inlets(
+            description,
+            store,
+            universe.mechanics.iter().filter_map(|e| match &e.mechanic {
+                LocatedMechanic::Local(local) if e.enabled => Some(&local.mechanic),
+                _ => None,
+            }),
+        );
+    }
+    if let (Some(conversions), Some(witnesses), SolverSolution::Solved { prim, .. }) =
+        (conversions, witnesses, &solution)
+    {
+        witnesses.extend(conversions.active(prim).map(|id| mapping[id]));
+    }
+    let mut result = universe_result(
+        solution,
+        &origins,
+        inputs.project_id,
+        universe.id,
+        project.settings.solver,
+        receipts,
+    );
+    if matches!(result.status, UniverseSolveStatus::Solved { .. }) {
+        result.report.budgets = budgets;
+    }
+    if let (Some(output), Some(lp)) = (output, prepared) {
+        *output = Some(PreparedUniverse {
+            direct,
+            origins,
+            lp,
+        });
+    }
+    Ok(result)
+}
+
+pub(crate) fn universe_result(
+    solution: SolverSolution<LocatedDualVar, UniverseVarId>,
+    origins: &HashMap<UniverseVarId, VarOrigin>,
+    project: ProjectId,
+    universe: UniverseId,
+    solver: metatorio_solver::LpSolver,
+    mut receipts: HashMap<MechanicId, Vec<crate::solve::FuelDraw>>,
+) -> UniverseSolveResult {
     let (prim, prim_scale, dual_scale, flow_totals, report, cost) = match solution {
         SolverSolution::Solved {
             prim,
@@ -733,38 +823,25 @@ pub(crate) fn solve_universe_inner(
         SolverSolution::NotSolved {
             no_provider,
             no_consumer,
-            mut description,
+            description,
         } => {
-            if witnesses.is_none() {
-                crate::auto_plan::fluids::explain_inlets(
-                    &mut description,
-                    store,
-                    universe.mechanics.iter().filter_map(|e| match &e.mechanic {
-                        LocatedMechanic::Local(local) if e.enabled => Some(&local.mechanic),
-                        _ => None,
-                    }),
-                );
-            }
-            return Ok(UniverseSolveResult {
+            return UniverseSolveResult {
                 revision: 0,
-                project: inputs.project_id,
-                universe: universe.id,
+                project,
+                universe,
                 status: UniverseSolveStatus::NotSolved {
                     description,
                     no_provider,
                     no_consumer,
                 },
                 report: SolveDiagnostics {
-                    solver: project.settings.solver,
+                    solver,
                     ..SolveDiagnostics::default()
                 },
-            });
+            };
         }
     };
 
-    if let (Some(conversions), Some(witnesses)) = (conversions, witnesses) {
-        witnesses.extend(conversions.active(&prim).map(|id| mapping[id]));
-    }
     // Preserve first occurrence in the solver's ordered columns. Iterating
     // a HashMap here reshuffled deliveries on each read of one snapshot.
     let mut mechanic_amounts: metatorio_core::AIndexMap<MechanicId, (Location, f64, f64, f64)> =
@@ -779,13 +856,10 @@ pub(crate) fn solve_universe_inner(
         }
     }
 
-    let mut diagnostics = SolveDiagnostics::from_solver(report);
-    diagnostics.budgets = budgets;
-
-    Ok(UniverseSolveResult {
+    UniverseSolveResult {
         revision: 0,
-        project: inputs.project_id,
-        universe: universe.id,
+        project,
+        universe,
         status: UniverseSolveStatus::Solved {
             cost,
             flows: flow_totals
@@ -815,8 +889,8 @@ pub(crate) fn solve_universe_inner(
                 )
                 .collect(),
         },
-        report: diagnostics,
-    })
+        report: SolveDiagnostics::from_solver(report),
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -934,6 +1008,18 @@ mod tests {
         #[cfg(feature = "highs")]
         {
             let session = metatorio_solver::EditSession::default();
+            let mut r = crate::Runtime::from_document(crate::AppDocument {
+                schema_version: crate::DOCUMENT_SCHEMA_VERSION,
+                projects: vec![ProjectDocument {
+                    context_id: Some("drop".into()),
+                    universes: vec![universe.clone()],
+                    ..project.clone()
+                }],
+            })
+            .unwrap();
+            r.install_context("drop".into(), store.clone());
+            let mut draft = r.universe_snapshot_inputs(project.id, universe.id).unwrap();
+            let access = draft.resolve_accessibility();
             let mut edited = universe;
             for amount in [1.0, 4.0, 0.25, 1.0] {
                 edited.targets[0].amount = amount;
@@ -944,6 +1030,12 @@ mod tests {
                     })
                     .unwrap();
                 let cold = solve_universe(&store, &project, &edited, &Default::default()).unwrap();
+                draft.universe_doc.targets[0].amount = amount;
+                draft.universe_doc.target_expressions[0].constant = 2.0 * amount;
+                let prepared = draft.solve_with(&access).unwrap();
+                // Compare the full ordered mapping, including the space
+                // producer and the drop amount, site, physical rate and cost.
+                assert_eq!(prepared.status, cold.status);
                 let UniverseSolveStatus::Solved { cost, flows, .. } = warm.status else {
                     panic!("expected feasible edit");
                 };

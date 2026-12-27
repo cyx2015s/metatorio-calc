@@ -603,6 +603,15 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
         .unwrap()
         .resolve()
         .unwrap();
+    let located = r
+        .universe_calculation(P, UniverseId(3))
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert!(std::ptr::eq(
+        located.selected.extensions.value::<Counter>().unwrap(),
+        r.state().setting::<Counter>(P, None).unwrap()
+    ));
     let analysis = r.analysis_task(P, U).unwrap().resolve().unwrap();
     assert_eq!(CLONED.load(Relaxed), 0);
     assert!(std::ptr::eq(
