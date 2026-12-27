@@ -10,8 +10,8 @@ use std::time::Duration;
 #[cfg(feature = "highs")]
 use std::time::Instant;
 
-// Keep protocol and preflight tests available on every backend. Cases
-// that actually plan use the production HiGHS entry even in mixed builds.
+// Keep protocol and standalone validation tests on every backend.
+// Calls through auto_plan, including rejected requests, require HiGHS in tests.
 mod edit_generation;
 mod import_location_tests;
 mod inspection_tests;
@@ -720,6 +720,7 @@ async fn target_order_and_duplicate_targets_preserve_cost() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn nonfinite_target_rates_are_rejected_before_mutation() {
     let _permit = GATE.acquire().await.unwrap();
@@ -745,6 +746,7 @@ async fn nonfinite_target_rates_are_rejected_before_mutation() {
     }
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test]
 async fn missing_active_context_rejects_without_creating_documents() {
     let mcp = MetatorioMcp {

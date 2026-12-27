@@ -119,7 +119,7 @@ impl Drop for PlanningProgress {
 mod tests {
     use super::*;
     use crate::app::AppState;
-    use metatorio_runtime::{message::RuntimeCommand, solve::AutoPlanStage};
+    use metatorio_runtime::solve::AutoPlanStage;
     use std::path::PathBuf;
 
     #[derive(Default)]
@@ -163,6 +163,7 @@ mod tests {
         assert_eq!(events[0]["run_id"], events[2]["run_id"]);
     }
 
+    #[cfg(feature = "highs")]
     #[tokio::test]
     async fn auto_plan_failure_before_model_construction_closes_progress() {
         let concrete = Arc::new(EventHost::default());
@@ -170,7 +171,7 @@ mod tests {
         crate::app::execute_command(
             &host,
             host.state(),
-            &RuntimeCommand::AutoPlan {
+            &metatorio_runtime::message::RuntimeCommand::AutoPlan {
                 project: ProjectId(999),
                 factory: FactoryId(999),
             },

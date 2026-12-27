@@ -356,6 +356,7 @@ async fn price_conflict_precedes_all_writes_and_equal_quotes_coalesce() {
     );
 }
 
+#[cfg(feature = "highs")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_configuration_failure_leaves_no_revision_or_undoable_ghost() {
     let _permit = GATE.acquire().await.unwrap();
