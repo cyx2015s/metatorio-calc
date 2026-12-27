@@ -4,19 +4,7 @@
 use super::*;
 use metatorio_data::store::AIndexMap;
 
-type Inlet<'a> = (&'a str, &'a FluidComponent);
 type Bounded<'a> = (&'a str, &'a FluidComponent, [f64; 2]);
-pub(in crate::auto_plan) fn matching<'a>(
-    store: &'a PrototypeStore,
-    name: Option<&str>,
-) -> impl Iterator<Item = Inlet<'a>> + use<'a> {
-    let fixed = name.and_then(|id| store.get(PrototypeGroup::Fluid, id));
-    let all = name.is_none().then(|| store.group(PrototypeGroup::Fluid));
-    fixed
-        .into_iter()
-        .chain(all.into_iter().flatten())
-        .filter_map(|r| Some((r.identity().name.as_str(), r.component()?)))
-}
 
 pub(super) fn energy<'a>(
     store: &'a PrototypeStore,
@@ -24,7 +12,8 @@ pub(super) fn energy<'a>(
     selected: Option<&str>,
 ) -> impl Iterator<Item = Bounded<'a>> + use<'a> {
     let filter = selected.or_else(|| s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()));
-    matching(store, filter)
+    store
+        .matching_fluids(filter)
         .filter_map(move |(name, f)| Some((name, f, fluid_energy_bounds(s, name, f)?)))
 }
 
@@ -39,7 +28,7 @@ pub(super) fn generator<'a>(
     if filter.is_none() && g.max_power_output.is_none() {
         return Err("没有指定流体过滤器或额定功率 max_power_output");
     }
-    Ok(matching(store, filter).filter_map(move |(name, f)| {
+    Ok(store.matching_fluids(filter).filter_map(move |(name, f)| {
         let [lo, hi] = f.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
         let inert = g.burns_fluid && f.fuel_value().amount <= 0.;
         let can_generate = !inert

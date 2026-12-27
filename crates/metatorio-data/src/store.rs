@@ -362,6 +362,19 @@ impl PrototypeCatalog {
     pub fn item(&self, name: &str) -> Option<PrototypeRecord<'_>> {
         self.get(PrototypeGroup::Item, name)
     }
+    /// A fixed inlet is a direct lookup. For an open inlet use the same
+    /// visible records and catalogue order as the loader and planners.
+    pub fn matching_fluids<'a>(
+        &'a self,
+        filter: Option<&str>,
+    ) -> impl Iterator<Item = (&'a str, &'a FluidComponent)> + use<'a> {
+        let fixed = filter.and_then(|id| self.get(PrototypeGroup::Fluid, id));
+        let all = filter.is_none().then(|| self.group(PrototypeGroup::Fluid));
+        fixed
+            .into_iter()
+            .chain(all.into_iter().flatten())
+            .filter_map(|r| Some((r.identity().name.as_str(), r.component()?)))
+    }
     pub fn group(&self, group: PrototypeGroup) -> impl Iterator<Item = PrototypeRecord<'_>> {
         let retired = self.world.reader::<Retired>();
         let ns = self.index.get(&group);
@@ -841,17 +854,10 @@ impl PrototypeCatalog {
         effective: impl Fn(&'a FluidComponent) -> Option<&'a SpentFluidSpecification>,
         mut include: impl FnMut(&str, f64),
     ) {
-        let mut visit = |record: PrototypeRecord<'a>| {
-            if let Some(spent) = record.component::<FluidComponent>().and_then(&effective) {
+        for (_, fluid) in self.matching_fluids(filter) {
+            if let Some(spent) = effective(fluid) {
                 include(&spent.name, self.spent_fluid_temperature(spent));
             }
-        };
-        if let Some(name) = filter {
-            if let Some(record) = self.get(PrototypeGroup::Fluid, name) {
-                visit(record);
-            }
-        } else {
-            self.group(PrototypeGroup::Fluid).for_each(visit);
         }
     }
 
@@ -881,14 +887,19 @@ impl PrototypeCatalog {
                           box_: &crate::generated_components::FluidBox,
                           minimum: Option<f64>,
                           maximum: Option<f64>| {
-            let Some(filter) = &box_.filter else {
+            if minimum.is_none() && maximum.is_none() {
                 return;
-            };
-            if let Some(t) = minimum {
-                add(out, filter, t);
             }
-            if let Some(t) = maximum {
-                add(out, filter, t);
+            for (name, fluid) in self.matching_fluids(box_.filter.as_deref()) {
+                let [lo, hi] = fluid.input_bounds(minimum, maximum);
+                if lo.ceil() <= hi.floor() {
+                    if minimum.is_some() {
+                        add(out, name, lo.ceil());
+                    }
+                    if maximum.is_some() {
+                        add(out, name, hi.floor());
+                    }
+                }
             }
         };
         // 收集点 1：配方的流体温度——输入区间上下界（ingredient）+ 产物温度（result）
@@ -925,10 +936,17 @@ impl PrototypeCatalog {
                     b.minimum_input_temperature,
                     b.maximum_input_temperature,
                 );
-                if let Some(t) = b.target_temperature
-                    && let Some(filter) = &b.output_fluid_box.filter
-                {
-                    add(&mut out, filter, t);
+                if let Some(t) = b.target_temperature {
+                    if let Some(filter) = b.output_fluid_box.filter.as_deref() {
+                        // Keep the declared point for partial, older dumps.
+                        add(&mut out, filter, t);
+                    } else if b.mode() == crate::types::BoilerMode::OutputToSeparatePipe {
+                        for (name, fluid) in self.matching_fluids(b.fluid_box.filter.as_deref()) {
+                            if let Some(t) = b.separate_target(fluid) {
+                                add(&mut out, name, t);
+                            }
+                        }
+                    }
                 }
             }
             if let Some(g) = record.component::<GeneratorComponent>() {
@@ -940,6 +958,14 @@ impl PrototypeCatalog {
                 );
                 if let Some(filter) = &g.fluid_box.filter {
                     add(&mut out, filter, g.maximum_temperature);
+                } else if !g.burns_fluid && g.max_power_output.is_some() {
+                    for (name, f) in self.matching_fluids(None) {
+                        if (f.default_temperature..=f.max_temperature())
+                            .contains(&g.maximum_temperature)
+                        {
+                            add(&mut out, name, g.maximum_temperature);
+                        }
+                    }
                 }
                 if g.output_fluid_box.is_some() {
                     self.visit_spent_temperatures(
@@ -1216,6 +1242,27 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(temps.contains(&415), "缺锅炉 target_temperature：{temps:?}");
+    }
+
+    #[test]
+    fn dynamic_boiler_outlets_and_open_machine_windows_use_the_physical_fluid() {
+        let store=PrototypeStore::load(&serde_json::json!({
+            "fluid":{
+                "oil":{"default_temperature":15,"max_temperature":500},
+                "water":{"default_temperature":15,"max_temperature":100}
+            },
+            "boiler":{
+                "fixed":{"mode":"output-to-separate-pipe","target_temperature":190,"fluid_box":{"filter":"oil"}},
+                "open":{"mode":"output-to-separate-pipe","target_temperature":250,"fluid_box":{}}
+            },
+            "generator":{"open":{"fluid_box":{},"minimum_input_temperature":20.75,
+                "maximum_input_temperature":150.5,"maximum_temperature":120,"max_power_output":"1MW"}}
+        })).unwrap();
+        assert_eq!(
+            store.temperatures("oil").unwrap(),
+            [15, 21, 120, 150, 190, 250, 500]
+        );
+        assert_eq!(store.temperatures("water").unwrap(), [15, 21, 100]);
     }
 
     /// 配方**输入**流体的温度区间上下界必须进表。

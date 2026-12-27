@@ -12,7 +12,6 @@ use std::sync::Arc;
 mod grades;
 mod inlet_limits;
 mod inlets;
-pub(super) use inlets::matching;
 mod notices;
 use grades::is_producer;
 pub(crate) use inlet_limits::explain_inlets;
@@ -190,10 +189,9 @@ fn lossless(store: &PrototypeStore, s: &FluidEnergySource) -> bool {
         return false;
     }
     let mut compatible = false;
-    for (name, fluid) in matching(
-        store,
-        s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()),
-    ) {
+    for (name, fluid) in
+        store.matching_fluids(s.fluid_box.filter.as_deref().filter(|v| !v.is_empty()))
+    {
         // Compare with what independent FluidFuel/FluidHeat conversions
         // can put on the shared row, even an entirely excluded inlet range.
         if !metatorio_core::energy::fluid_energy_carrier(s, name, fluid) {
