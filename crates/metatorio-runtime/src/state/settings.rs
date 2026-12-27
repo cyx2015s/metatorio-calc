@@ -141,7 +141,7 @@ impl Edit<'_> {
             return Ok(false);
         }
         self.ecs_mut()
-            .insert_linked(owner, Setting::<F>::Own(value));
+            .insert_linked(owner, Setting::<F>::own(value));
         self.settings_changed = Some(p);
         Ok(true)
     }
@@ -268,11 +268,11 @@ impl Site<'_> {
                 {
                     crate::settings::validate_field::<F>(&value)?;
                 }
-                if matches!(w.get::<Setting<F>>(id), Some(Setting::Own(previous)) if *previous == value)
+                if matches!(w.get::<Setting<F>>(id), Some(Setting::Own(previous)) if **previous == value)
                 {
                     false
                 } else {
-                    w.insert_linked(id, Setting::<F>::Own(value));
+                    w.insert_linked(id, Setting::<F>::own(value));
                     true
                 }
             }

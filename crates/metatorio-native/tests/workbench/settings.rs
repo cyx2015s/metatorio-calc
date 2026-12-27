@@ -102,7 +102,7 @@ fn saved_limits_and_computed_limits_follow_the_selected_owner_without_writing() 
         before
             .world()
             .get::<Setting<fields::QualityLimit>>(local.entity()),
-        Some(Setting::Own(None))
+        Some(Setting::Own(value)) if value.is_none()
     ));
 }
 
@@ -683,7 +683,7 @@ fn inspector_fields_use_the_same_guarded_editor_even_offline() {
         assert!(!local.setting::<Toggle>().unwrap());
         assert!(matches!(
             r.state().world().get::<Setting<Toggle>>(local.entity()),
-            Some(Setting::Own(false))
+            Some(Setting::Own(value)) if !**value
         ));
         ui.click("当前工厂");
         ui.click("恢复跟随");

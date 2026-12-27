@@ -273,7 +273,9 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
     let key = SettingKey::of::<QualityLimit>();
     s.dispatch(local(SettingAction::Localize { fields: vec![key] }))
         .unwrap();
-    assert!(matches!(s.world().get::<Limit>(a),Some(Setting::Own(Some(q))) if q=="rare"));
+    assert!(
+        matches!(s.world().get::<Limit>(a),Some(Setting::Own(v)) if v.as_deref()==Some("rare"))
+    );
     assert_eq!(s.read_scope(P, HERE).map(|r| r.solve_version()), Some(0));
     s.dispatch(AppMessage::Project {
         project: P,

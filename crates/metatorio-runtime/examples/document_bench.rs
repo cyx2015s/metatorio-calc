@@ -1,6 +1,7 @@
 //! Compare public document edits offline or with a multi-quality dump.
 //! cargo run --release -p metatorio-runtime --example document_bench -- 10000 64
 //! Add an optional third argument (e.g. assets/data-raw-dump.json) for online dispatch.
+//! Use 10000 128 --inspection to resolve a page with a small or a 1 MiB inspector field.
 //! Use 10000 128 --settings to fill the undo log while editing defaults and overrides.
 //! Use 10000 127 --world to measure pinned native edits and history after deleting a subtree.
 //! The only output is JSON. Compare "signature" exactly, "ns" per operation.
@@ -464,6 +465,58 @@ fn online(rows: usize, edits: usize, path: String) -> Result<Value, RuntimeError
     Ok(json!({"signature":sig, "ns":ns}))
 }
 
+// A preview requests effective settings once per page. A diagnostic field
+// may be expensive to copy even when the numerical model is unchanged.
+fn inspection_pages(rows: usize, pages: usize) -> Result<Value, RuntimeError> {
+    use metatorio_runtime::settings::{
+        Definition, InspectionRegistry, SettingField, SettingImpact,
+    };
+    struct Notes;
+    impl SettingField for Notes {
+        type Value = String;
+        const DEFINITION: Definition<String> =
+            Definition::new("test.notes@1", "Notes", SettingImpact::Display, String::new);
+    }
+    let mut registry = InspectionRegistry::default();
+    registry.register::<Notes>()?;
+    let mut r = Runtime::with_document_and_inspectors(fixture(rows), registry)?;
+    let store = metatorio_data::store::PrototypeStore::load(&json!({})).unwrap();
+    r.install_context("test".into(), store);
+    r.set_active_context(Some("test".into()));
+    let mut ns = json!({});
+    let mut sig = json!({"rows":rows,"pages":pages});
+    for (name, len) in [("empty", 0), ("large", 1024 * 1024)] {
+        if len > 0 {
+            r.dispatch(AppMessage::Inspection {
+                project: P,
+                target: None,
+                field: Notes::KEY.name().to_owned(),
+                action: metatorio_runtime::message::InspectionAction::Set {
+                    json: json!("w".repeat(len)).to_string(),
+                },
+            })?;
+        }
+        let page = || {
+            let snapshot = r.settings_task(P, Some(Scope::Factory(F)))?.resolve()?;
+            Ok::<_, RuntimeError>(snapshot)
+        };
+        let initial = page()?;
+        let actual = initial.selected.extensions.value::<Notes>().unwrap();
+        assert_eq!(actual.len(), len);
+        sig[name] = json!(checksum(actual));
+        let mut bytes = 0;
+        let start = Instant::now();
+        for _ in 0..pages {
+            let frame = page()?;
+            bytes += black_box(frame.selected.extensions.value::<Notes>().unwrap()).len();
+        }
+        ns[name] = json!(start.elapsed().as_nanos() / pages as u128);
+        assert_eq!(bytes, len * pages);
+        assert_eq!(actual, &"w".repeat(len));
+    }
+    Ok(json!({"signature":sig, "ns":ns}))
+}
+
 // Exercise structural snapshots that don't touch a single production row.
 // Include both scope kinds and keep an older view pinned until the end.
 fn settings_history(rows: usize, edits: usize) -> Result<Value, RuntimeError> {
@@ -600,6 +653,7 @@ fn main() -> Result<(), RuntimeError> {
     let dump = args.next();
     assert!(rows >= 8 && (2..=512).contains(&edits) && args.next().is_none());
     let result = match dump {
+        Some(mode) if mode == "--inspection" => inspection_pages(rows, edits)?,
         Some(mode) if mode == "--settings" => settings_history(rows, edits)?,
         Some(mode) if mode == "--world" => world_history(rows, edits)?,
         Some(path) => online(rows, edits, path)?,

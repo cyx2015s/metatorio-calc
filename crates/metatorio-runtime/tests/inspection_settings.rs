@@ -539,8 +539,15 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     static ENCODED: AtomicUsize = AtomicUsize::new(0);
-    #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+    static CLONED: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Debug, PartialEq, serde::Deserialize)]
     struct Counter(u64);
+    impl Clone for Counter {
+        fn clone(&self) -> Self {
+            CLONED.fetch_add(1, Relaxed);
+            Self(self.0)
+        }
+    }
     impl serde::Serialize for Counter {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             ENCODED.fetch_add(1, Relaxed);
@@ -570,6 +577,7 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     r.dispatch(set(None, 19)).unwrap();
 
     ENCODED.store(0, Relaxed);
+    CLONED.store(0, Relaxed);
     let f = r.solve_snapshot_inputs(P, FactoryId(2)).unwrap();
     let u = r.universe_snapshot_inputs(P, UniverseId(3)).unwrap();
     assert!(r.document_matches(&f) && r.universe_document_matches(&u));
@@ -581,6 +589,30 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
         Some(&Counter(BIG))
     );
     assert_eq!(u.selected.extensions.value::<Counter>(), Some(&Counter(19)));
+    // Twenty 512-row preview windows over the same scope. Materializing
+    // either numerical route or a full analysis must not copy a payload.
+    for _ in 0..20 {
+        let page = r.settings_task(P, Some(F)).unwrap().resolve().unwrap();
+        assert_eq!(
+            page.selected.extensions.value::<Counter>(),
+            Some(&Counter(BIG))
+        );
+    }
+    let job = r
+        .factory_calculation(P, FactoryId(2))
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let analysis = r.analysis_task(P, U).unwrap().resolve().unwrap();
+    assert_eq!(CLONED.load(Relaxed), 0);
+    assert!(std::ptr::eq(
+        job.selected.extensions.value::<Counter>().unwrap(),
+        local.get::<Counter>().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        analysis.inspection_settings().value::<Counter>().unwrap(),
+        r.state().setting::<Counter>(P, None).unwrap()
+    ));
     assert_eq!(ENCODED.load(Relaxed), 0);
 
     assert_eq!(serde_json::to_value(local).unwrap(), data);
@@ -607,4 +639,26 @@ fn numerical_snapshots_do_not_encode_inspectors_until_wire_access() {
     assert_eq!(layer.get::<Top>(), Some(&BIG));
     assert_eq!(layer.get::<Counter>(), None);
     assert_eq!(serde_json::to_value(layer).unwrap(), data);
+
+    // A replacement gets a new value. Holding a job across the edit and
+    // history navigation cannot change what that worker observes.
+    let frozen = job.selected.extensions.value::<Counter>().unwrap();
+    r.dispatch(set(Some(F), 23)).unwrap();
+    assert_eq!(
+        r.state().setting::<Counter>(P, Some(F)).unwrap(),
+        &Counter(23)
+    );
+    assert_eq!(frozen, &Counter(BIG));
+    r.undo().unwrap();
+    assert!(std::ptr::eq(
+        r.state().setting::<Counter>(P, Some(F)).unwrap(),
+        frozen
+    ));
+    r.redo().unwrap();
+    assert_eq!(
+        r.state().setting::<Counter>(P, Some(F)).unwrap(),
+        &Counter(23)
+    );
+    assert_eq!(frozen, &Counter(BIG));
+    assert_eq!(CLONED.load(Relaxed), 0);
 }

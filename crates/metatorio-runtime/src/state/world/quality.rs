@@ -268,7 +268,7 @@ impl Edit<'_> {
             let owner = self.world.owner(p, Some(scope))?;
             self.ecs_mut().insert_linked(
                 owner,
-                Setting::<QualityLimit>::Own(Some(order[above].clone())),
+                Setting::<QualityLimit>::own(Some(order[above].clone())),
             );
         }
         self.settings_changed = Some(p);

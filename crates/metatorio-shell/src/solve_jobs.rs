@@ -621,14 +621,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_worker_materializes_settings_even_on_a_cache_hit_or_recheck() {
+    async fn worker_and_cache_hits_share_effective_settings_without_copying_payloads() {
         use metatorio_runtime::settings::{
             Definition, InspectionRegistry, SettingField, SettingImpact,
         };
         use std::thread::{ThreadId, current};
 
-        // A plugin observes when its effective value is copied into the
-        // solver's settings. No timing, sleeps or assumptions on worker count.
+        // Detect any deep copy, including on publication, version recheck
+        // and cache hit. Also verify the worker runs off-thread and unlocked.
         static READS: StdMutex<Vec<ThreadId>> = StdMutex::new(Vec::new());
         #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         struct Probe(u64);
@@ -662,21 +662,24 @@ mod tests {
         let key = (ProjectId(1), FactoryId(2));
         let take = task_fn(&runtime, key.0, key.1);
         let worker = runtime.clone();
+        let caller = current().id();
         READS.lock().unwrap().clear();
         let result = jobs
             .run_numeric(key, &take, move |s| {
-                assert!(worker.try_lock().is_ok());
+                assert_ne!(current().id(), caller);
+                let source = worker
+                    .try_lock()
+                    .expect("resolution must run outside the runtime lock");
+                assert!(std::ptr::eq(
+                    s.selected.extensions.value::<Probe>().unwrap(),
+                    source.state().setting::<Probe>(key.0, None).unwrap()
+                ));
                 Ok(s.selected.extensions.value::<Probe>().unwrap().0)
             })
             .await
             .unwrap();
         assert_eq!(result, (7, 0));
-        let reads = std::mem::take(&mut *READS.lock().unwrap());
-        assert!(!reads.is_empty());
-        assert!(
-            !reads.contains(&current().id()),
-            "materialized on the caller: {reads:?}"
-        );
+        assert!(READS.lock().unwrap().is_empty());
         assert_eq!(
             jobs.run_numeric(key, &take, |_| panic!("cache miss"))
                 .await

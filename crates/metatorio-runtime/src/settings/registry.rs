@@ -186,7 +186,11 @@ impl SettingRegistry {
         if world.get::<Setting<F>>(entity).is_none() {
             return Err(missing::<F>());
         }
-        Ok(own::<F>(world, entity, &value))
+        if owns_value::<F>(world, entity, &value) {
+            return Ok(false);
+        }
+        world.insert_linked(entity, Setting::<F>::own(value));
+        Ok(true)
     }
 
     pub fn project(&self, world: &World, entity: Entity) -> Result<ResolvedSettings, RuntimeError> {
@@ -358,12 +362,8 @@ pub(crate) fn validate<F: SettingField>(value: &F::Value) -> Result<(), RuntimeE
         F::DEFINITION.name
     )))
 }
-fn own<F: SettingField>(world: &mut World, entity: Entity, value: &F::Value) -> bool {
-    if matches!(world.get::<Setting<F>>(entity),Some(Setting::Own(v)) if v==value) {
-        return false;
-    }
-    world.insert_linked(entity, Setting::<F>::Own(value.clone()));
-    true
+fn owns_value<F: SettingField>(world: &World, entity: Entity, value: &F::Value) -> bool {
+    matches!(world.get::<Setting<F>>(entity),Some(Setting::Own(v)) if v.as_ref()==value)
 }
 
 // This is the sole dynamic boundary. A field can only decode, compare,
@@ -415,12 +415,16 @@ pub(super) trait Column: Sync + Send {
 pub(super) struct Typed<F>(pub(super) PhantomData<F>);
 
 impl<F: SettingField> Typed<F> {
-    fn project(value: &F::Value, out: &mut ResolvedSettings) {
+    fn project(
+        value: &F::Value,
+        extension: impl FnOnce() -> SettingValue,
+        out: &mut ResolvedSettings,
+    ) {
         match F::DEFINITION.origin {
             Origin::Builtin { write, .. } => {
                 write(&mut out.settings, &mut out.planning).clone_from(value)
             }
-            Origin::Extension(_) => out.extensions.set(SettingValue::new::<F>(value.clone())),
+            Origin::Extension(_) => out.extensions.set(extension()),
         }
     }
 }
@@ -467,7 +471,9 @@ impl<F: SettingField> Column for Typed<F> {
         a.typed::<F>() == b.typed::<F>()
     }
     fn matches_owned(&self, world: &World, entity: Entity, value: &SettingValue) -> bool {
-        matches!(world.get::<Setting<F>>(entity), Some(Setting::Own(live)) if value.get::<F>() == Some(live))
+        value
+            .get::<F>()
+            .is_some_and(|v| owns_value::<F>(world, entity, v))
     }
     fn same_resolved(&self, a: &ResolvedSettings, b: &ResolvedSettings) -> bool {
         match F::DEFINITION.origin {
@@ -484,13 +490,20 @@ impl<F: SettingField> Column for Typed<F> {
         let value = match F::DEFINITION.origin {
             Origin::Builtin { read, .. } => read(&v.settings, &v.planning).clone(),
             Origin::Extension(default) => {
-                v.extensions.value::<F>().cloned().unwrap_or_else(default)
+                if let Some(value) = v
+                    .extensions
+                    .get(SettingKey::of::<F>())
+                    .filter(|v| v.get::<F>().is_some())
+                {
+                    return value.clone();
+                }
+                default()
             }
         };
         SettingValue::new::<F>(value)
     }
     fn apply(&self, v: &SettingValue, out: &mut ResolvedSettings) {
-        Self::project(v.typed::<F>(), out)
+        Self::project(v.typed::<F>(), || v.clone(), out)
     }
     fn owns(&self, world: &World, entity: Entity) -> bool {
         matches!(world.get::<Setting<F>>(entity), Some(Setting::Own(_)))
@@ -504,10 +517,13 @@ impl<F: SettingField> Column for Typed<F> {
     ) {
         match F::DEFINITION.origin {
             Origin::Builtin { read, .. } => {
-                own::<F>(world, entity, read(settings, planning));
+                let value = read(settings, planning);
+                if !owns_value::<F>(world, entity, value) {
+                    world.insert_linked(entity, Setting::<F>::own(value.clone()));
+                }
             }
             Origin::Extension(default) if !self.owns(world, entity) => {
-                world.insert_linked(entity, Setting::<F>::Own(default()));
+                world.insert_linked(entity, Setting::<F>::own(default()));
             }
             _ => {}
         }
@@ -520,13 +536,12 @@ impl<F: SettingField> Column for Typed<F> {
         value: Option<&SettingValue>,
     ) {
         if let Some(value) = value {
-            let value = value.typed::<F>();
-            if matches!(F::DEFINITION.origin, Origin::Extension(_)) {
-                // Inspection edits compare canonical JSON. An extension's
-                // PartialEq may ignore a label, or equate -0.0 with 0.0.
-                world.insert_linked(entity, Setting::<F>::Own(value.clone()));
-            } else {
-                own::<F>(world, entity, value);
+            // Inspection edits compare canonical JSON. An extension's
+            // PartialEq may ignore a label, or equate -0.0 with 0.0.
+            if matches!(F::DEFINITION.origin, Origin::Extension(_))
+                || !self.matches_owned(world, entity, value)
+            {
+                world.insert_linked(entity, Setting::<F>::Own(value.shared::<F>()));
             }
         } else if !matches!(world.get::<Setting<F>>(entity), Some(Setting::Inherit(p)) if *p==parent)
         {
@@ -539,15 +554,16 @@ impl<F: SettingField> Column for Typed<F> {
         entity: Entity,
         out: &mut ResolvedSettings,
     ) -> Result<(), RuntimeError> {
-        Self::project(Setting::<F>::resolve(world, entity)?, out);
+        let value = Setting::<F>::shared(world, entity)?;
+        Self::project(value, || SettingValue::from_shared::<F>(value.clone()), out);
         Ok(())
     }
     fn check_link(&self, world: &World, entity: Entity) -> Result<(), RuntimeError> {
         Setting::<F>::resolve(world, entity).map(|_| ())
     }
     fn snapshot(&self, world: &World, entity: Entity) -> Result<SettingValue, RuntimeError> {
-        Ok(SettingValue::new::<F>(
-            Setting::<F>::resolve(world, entity)?.clone(),
+        Ok(SettingValue::from_shared::<F>(
+            Setting::<F>::shared(world, entity)?.clone(),
         ))
     }
     #[cfg(feature = "specta")]

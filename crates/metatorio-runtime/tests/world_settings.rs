@@ -227,7 +227,7 @@ fn a_real_link_follows_only_its_parent_and_preserves_local_null_false_and_empty(
     );
     assert!(matches!(
         world.get::<Setting<fields::QualityLimit>>(f),
-        Some(Setting::Own(None))
+        Some(Setting::Own(value)) if value.is_none()
     ));
     assert_eq!(r.resolve(&world, f).unwrap(), local.resolve(&doc));
     let next = r.overrides(&world, f).unwrap();

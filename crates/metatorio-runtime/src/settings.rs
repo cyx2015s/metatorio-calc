@@ -51,7 +51,9 @@ pub trait SettingField: Sized + Send + Sync + 'static {
 
 #[derive(Debug)]
 pub enum Setting<F: SettingField> {
-    Own(F::Value),
+    /// Published values are immutable. A history page, an inherited effective
+    /// value and a detached calculation can point at the same payload.
+    Own(Arc<F::Value>),
     Inherit(Entity),
 }
 impl<F: SettingField> Clone for Setting<F> {
@@ -64,9 +66,17 @@ impl<F: SettingField> Clone for Setting<F> {
 }
 
 impl<F: SettingField> Setting<F> {
+    pub fn own(value: F::Value) -> Self {
+        Self::Own(Arc::new(value))
+    }
+
     /// The only valid parent is an owner. This makes malformed links, cycles
     /// and attempts to follow a deleted entity explicit errors.
     pub fn resolve(world: &World, entity: Entity) -> Result<&F::Value, RuntimeError> {
+        Self::shared(world, entity).map(Arc::as_ref)
+    }
+
+    fn shared(world: &World, entity: Entity) -> Result<&Arc<F::Value>, RuntimeError> {
         match world.get::<Self>(entity) {
             Some(Self::Own(v)) => Ok(v),
             Some(Self::Inherit(parent))
@@ -244,10 +254,20 @@ pub struct SettingValue {
 
 impl SettingValue {
     pub fn new<F: SettingField>(value: F::Value) -> Self {
+        Self::from_shared::<F>(Arc::new(value))
+    }
+    fn from_shared<F: SettingField>(value: Arc<F::Value>) -> Self {
         Self {
             field: Binding::of::<F>(),
-            value: Arc::new(value),
+            value,
         }
+    }
+    fn shared<F: SettingField>(&self) -> Arc<F::Value> {
+        debug_assert_eq!(self.field.0.marker(), TypeId::of::<F>());
+        self.value
+            .clone()
+            .downcast()
+            .expect("the registered component owns its value")
     }
     pub fn key(&self) -> SettingKey {
         self.field.1
