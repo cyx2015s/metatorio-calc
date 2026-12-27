@@ -21,6 +21,8 @@ mod preserved_universe;
 mod scripted_beacons;
 #[path = "column_gen_bench/semantic_regressions.rs"]
 mod semantic_regressions;
+#[path = "column_gen_bench/space_age_budget.rs"]
+mod space_age_budget;
 #[path = "column_gen_bench/universe_hard_budget.rs"]
 mod universe_hard_budget;
 
