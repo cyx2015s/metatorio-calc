@@ -1,7 +1,7 @@
 //! Local drafts survive redraws and failed validations. No view can hold
 //! a mutable reference into the document or apply a stale draft.
 use super::{ACCENT, WARN};
-use crate::project::{Content, Row, RowText, Scope};
+use crate::project::{Content, Row, RowText, Rows, Scope};
 use egui::{ComboBox, RichText, TextEdit, Ui};
 use metatorio_core::{IdWithQuality, mechanic::MechanicComponents};
 use metatorio_data::store::PrototypeStore;
@@ -11,6 +11,7 @@ use metatorio_runtime::{
 };
 
 mod fuel;
+mod production;
 use fuel::FuelDraft;
 
 struct Temperature {
@@ -198,6 +199,7 @@ pub(super) struct Draft {
     heat_min: Option<f64>,
     slots: Option<Slots>,
     fuel: Option<FuelDraft>,
+    picker: Option<production::Picker>,
     title: String,
     detail: String,
 }
@@ -242,6 +244,7 @@ impl Draft {
             id: row.id,
             base,
             fields,
+            picker: None,
             slots,
             fuel,
             heat_min,
@@ -251,16 +254,37 @@ impl Draft {
     }
 
     pub fn dirty(&self) -> bool {
-        self.fields.iter().any(|f| f.original != f.text)
+        self.picker.is_some()
+            || self.fields.iter().any(|f| f.original != f.text)
             || self.slots.as_ref().is_some_and(Slots::changed)
             || self.fuel.as_ref().is_some_and(FuelDraft::changed)
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<AppMessage> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        source: Option<(&PrototypeStore, Rows<'_>, MechanicComponents<'_>)>,
+    ) -> Option<AppMessage> {
         let mut action = None;
         ui.colored_label(ACCENT, RichText::new(&self.title).strong().size(17.));
         ui.weak(&self.detail);
-        if self.fields.is_empty() && self.slots.is_none() && self.fuel.is_none() {
+        if let Some(picker) = &mut self.picker {
+            let (store, rows, row) = source?;
+            return picker
+                .show(ui, store, rows, self.id, row)
+                .map(|edit| self.scope.edit(self.id, edit));
+        }
+        if let Some((store, _, row)) =
+            source.filter(|(_, _, m)| m.recipe.is_some() || m.resource.is_some())
+        {
+            self.picker = ui
+                .add_enabled_ui(!self.dirty(), |ui| production::Picker::open(ui, store, row))
+                .inner;
+            if self.picker.is_some() {
+                ui.ctx().request_repaint();
+                return None;
+            }
+        } else if self.fields.is_empty() && self.slots.is_none() && self.fuel.is_none() {
             ui.label("此行没有可用的温度、燃料或插件设置。");
         }
         if !self.fields.is_empty() {

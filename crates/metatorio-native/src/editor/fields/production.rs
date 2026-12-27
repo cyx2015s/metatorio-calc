@@ -1,0 +1,222 @@
+//! A production picker lives only while its row draft is open. The catalog
+//! and the row are borrowed together from the currently validated frame.
+use super::{
+    IdWithQuality, MechanicAction as Edit, MechanicComponents, PrototypeStore, Ui, WARN,
+    editor_qualities,
+};
+use crate::{editor::catalog::Search, project::Rows};
+use metatorio_data::{
+    ResourceEntityComponent,
+    store::{PrototypeGroup as Group, PrototypeRecord},
+};
+use metatorio_runtime::MechanicId;
+use metatorio_runtime::validate::{MechanicOptions as Choices, MechanicPicker as Pick};
+
+enum Field {
+    Recipe(String),
+    Resource,
+    Machine(String),
+}
+
+impl Field {
+    fn edit(&self, name: &str) -> Edit {
+        match self {
+            Self::Recipe(q) => Edit::SetRecipe(IdWithQuality::new(name, q)),
+            Self::Resource => Edit::SetResource(name.to_owned()),
+            Self::Machine(q) => Edit::SetMachine(IdWithQuality::new(name, q)),
+        }
+    }
+}
+
+struct Preview {
+    machine: Option<String>,
+    removed: usize,
+}
+
+pub(super) struct Picker {
+    field: Field,
+    results: Search,
+    allowed: Result<Option<Vec<String>>, String>,
+    name: String,
+    qualities: Vec<String>,
+    preview: Option<Result<Preview, String>>,
+}
+
+impl Picker {
+    pub(super) fn open(
+        ui: &mut Ui,
+        store: &PrototypeStore,
+        row: MechanicComponents<'_>,
+    ) -> Option<Self> {
+        let machine = row.machine?;
+        let (field, name, group, pick) = ui
+            .horizontal_wrapped(|ui| {
+                if let Some(recipe) = row.recipe
+                    && ui.button("更换配方").clicked()
+                {
+                    return Some((
+                        Field::Recipe(recipe.quality.clone()),
+                        &recipe.id,
+                        Group::Recipe,
+                        None,
+                    ));
+                }
+                if let Some(resource) = row.resource
+                    && ui.button("更换资源").clicked()
+                {
+                    return Some((
+                        Field::Resource,
+                        resource,
+                        Group::Entity,
+                        Some(Pick::Resource),
+                    ));
+                }
+                ui.button("更换机器").clicked().then(|| {
+                    (
+                        Field::Machine(machine.quality.clone()),
+                        &machine.id,
+                        Group::Entity,
+                        Some(Pick::Machine),
+                    )
+                })
+            })
+            .inner?;
+        let allowed = pick.map_or(Ok(None), |p| match p.options(store, row) {
+            Err(e) => Err(e.to_string()),
+            Ok(Some(
+                Choices::Machine { names }
+                | Choices::MiningMachine { names }
+                | Choices::Resource { names },
+            )) => Ok(Some(names)),
+            Ok(None) if matches!(field, Field::Resource) => Ok(None),
+            _ => Err("设备选项与当前操作不一致".to_owned()),
+        });
+        let mut results = Search::new(group);
+        results.bind(store);
+        Some(Self {
+            qualities: if matches!(field, Field::Resource) {
+                vec![]
+            } else {
+                editor_qualities(Some(store))
+            },
+            field,
+            results,
+            allowed,
+            name: name.clone(),
+            preview: None,
+        })
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        store: &PrototypeStore,
+        rows: Rows<'_>,
+        id: MechanicId,
+        row: MechanicComponents<'_>,
+    ) -> Option<Edit> {
+        let allowed = match &self.allowed {
+            Ok(names) => names,
+            Err(e) => {
+                ui.colored_label(WARN, e);
+                return None;
+            }
+        };
+        // An unfinished mining row can be unfiltered, but a building
+        // with a pickup result must never be offered as a resource.
+        let resource = matches!(self.field, Field::Resource);
+        let include = |record: PrototypeRecord<'_>| {
+            if let Some(names) = allowed {
+                return names.binary_search(&record.name).is_ok();
+            }
+            !resource || record.component::<ResourceEntityComponent>().is_some()
+        };
+        let known = store
+            .get(self.results.group, &self.name)
+            .is_some_and(include);
+        let mut valid = known;
+        ui.separator();
+        ui.strong(if self.name.is_empty() {
+            "尚未选择"
+        } else {
+            self.name.as_str()
+        });
+        if !known && !self.name.is_empty() {
+            ui.colored_label(WARN, "当前原型不可用，请重选。");
+        }
+        if let Field::Recipe(q) | Field::Machine(q) = &mut self.field {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("品质");
+                for name in &self.qualities {
+                    if ui.selectable_label(q == name, name).clicked() {
+                        q.clone_from(name);
+                        self.preview = None;
+                    }
+                }
+            });
+            if !self.qualities.contains(q) {
+                valid = false;
+                ui.colored_label(WARN, format!("品质 {q} 不可用，请重选。"));
+            }
+        }
+        let changed = |current: &IdWithQuality, grade: &str| {
+            current.id != self.name || current.quality != grade
+        };
+        let (label, changed) = match &self.field {
+            Field::Resource => ("应用资源", row.resource? != &self.name),
+            Field::Recipe(q) => ("应用配方", changed(row.recipe?, q)),
+            Field::Machine(q) => ("应用机器", changed(row.machine?, q)),
+        };
+        let action = || self.field.edit(&self.name);
+        valid &= changed;
+        if valid {
+            // The row guard covers the catalog and inherited preferences.
+            // A repaint with the same selection never runs another trial.
+            let preview = self.preview.get_or_insert_with(|| {
+                rows.preview_local_edit(store, id, action(), |next| {
+                    let used = |m: MechanicComponents<'_>| m.modules.map_or(0, |c| c.modules.len());
+                    Preview {
+                        machine: next
+                            .machine
+                            .filter(|&m| Some(m) != row.machine)
+                            .map(|m| format!("换用 {} · {}", m.id, m.quality)),
+                        removed: used(row).saturating_sub(used(next)),
+                    }
+                })
+                .map_err(|e| e.to_string())
+            });
+            match preview {
+                Err(error) => {
+                    valid = false;
+                    ui.colored_label(WARN, error.as_str());
+                }
+                Ok(changes) => {
+                    if let Some(machine) = &changes.machine {
+                        ui.label(machine);
+                    }
+                    if changes.removed > 0 {
+                        ui.colored_label(WARN, format!("将移除末尾 {} 个插件", changes.removed));
+                    }
+                }
+            }
+        }
+        if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
+            return Some(action());
+        }
+        self.results.input(ui);
+        self.results.show(ui, store, include, |ui, r| {
+            let button = egui::Button::new(&r.name)
+                .selected(self.name == r.name)
+                .truncate();
+            if ui
+                .add_sized([ui.available_width(), 25.], button)
+                .on_hover_text(&r.name)
+                .clicked()
+            {
+                self.name.clone_from(&r.name);
+                self.preview = None;
+            }
+        });
+        None
+    }
+}

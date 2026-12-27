@@ -20,6 +20,8 @@ use std::{
 mod exchange;
 #[path = "workbench/fuel.rs"]
 mod fuel;
+#[path = "workbench/production.rs"]
+mod production;
 #[path = "workbench/review.rs"]
 mod review;
 #[path = "workbench/settings.rs"]

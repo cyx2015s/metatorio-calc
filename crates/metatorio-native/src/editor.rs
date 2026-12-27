@@ -545,7 +545,11 @@ impl Editor {
                         }
                         ui.push_id(key, |ui| {
                             let editable = !stale && !self.submitting && self.panel.is_none();
-                            let response = ui.add_enabled_ui(editable, |ui| draft.show(ui));
+                            let source = selected
+                                .filter(|_| !stale)
+                                .and_then(|i| rows.row(i).local())
+                                .and_then(|m| Some((state.context_store(scope.project)?, rows, m)));
+                            let response = ui.add_enabled_ui(editable, |ui| draft.show(ui, source));
                             if editable && let Some(message) = response.inner {
                                 intent = Some(Intent::Apply {
                                     message,
