@@ -129,13 +129,11 @@ impl CandidateSites<'_> {
         let (planet, surface) = environment_for(location);
         self.options.planet = planet.map(str::to_owned);
         self.options.surface = surface.map(str::to_owned);
-        self.options.heat_temperatures.clear();
-        self.options.heat_temperatures.extend(
-            universe
-                .external_inputs
-                .iter()
-                .filter(|v| &v.flow.location == location)
-                .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow.flow)),
+        self.options.set_heat_inputs(
+            universe.external_inputs.iter().map(|v| &v.flow),
+            &universe.targets,
+            &universe.target_expressions,
+            |v| (&v.location == location).then_some(&v.flow),
         );
         let local = LocalInputs::universe(
             universe,

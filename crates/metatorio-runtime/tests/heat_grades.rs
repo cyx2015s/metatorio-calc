@@ -273,7 +273,7 @@ fn exchanger_matches_engine_at_zero_partial_and_rated_heat() {
         // throughput at every grade instead of relying on the document size.
         let mut used = 0.;
         let mut equipment = 0.;
-        let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+        let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
         for entry in factory.rows() {
             let b = entry.local().unwrap();
             assert_eq!(b.kind, MechanicKind::Boiler);
@@ -327,7 +327,7 @@ fn a_limited_warm_source_and_a_hot_source_can_split_the_same_exchanger_duty() {
     else {
         panic!()
     };
-    let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
     assert_eq!(factory.len(), 2);
     let mut equipment = 0.;
     for entry in factory.rows() {
@@ -360,11 +360,14 @@ fn automatic_plan_replays_the_required_heat_source_despite_cheap_low_grade_impor
                 && matches!(m.machine.unwrap().id.as_str(), "equal" | "antimatter")
         })
     };
-    let factory = rt.state.read_scope(P, AnalysisScope::Factory(F)).unwrap();
+    let factory = rt.state().read_scope(P, AnalysisScope::Factory(F)).unwrap();
     assert!(factory.rows().any(hot));
     let result = rt.auto_plan_universe(P, U).unwrap();
     assert!(matches!(result.status, UniverseSolveStatus::Solved { .. }));
-    let universe = rt.state.read_scope(P, AnalysisScope::Universe(U)).unwrap();
+    let universe = rt
+        .state()
+        .read_scope(P, AnalysisScope::Universe(U))
+        .unwrap();
     assert!(
         universe
             .rows()
@@ -536,3 +539,6 @@ fn neither_graded_nor_legacy_heat_can_cross_locations() {
         ));
     }
 }
+
+#[path = "heat_grades/target_sources.rs"]
+mod target_sources;

@@ -1688,11 +1688,12 @@ pub(crate) fn factory_options(
     let mut options = planning_options(game, effective, accessibility);
     options.planet = factory_doc.settings.planet.clone();
     options.surface = factory_doc.settings.surface.clone();
-    options.heat_temperatures = factory_doc
-        .external_inputs
-        .iter()
-        .filter_map(|v| crate::auto_plan::heat_temperature(&v.flow))
-        .collect();
+    options.set_heat_inputs(
+        factory_doc.external_inputs.iter().map(|v| &v.flow),
+        &factory_doc.targets,
+        &factory_doc.target_expressions,
+        Some,
+    );
     options
 }
 
@@ -2605,7 +2606,10 @@ fn factory_result(
                             mechanic: id.mechanic().unwrap_or(MechanicId(u64::MAX)),
                             amount,
                             rate: amount / scale.max(1e-12),
-                            cost: variable_costs.get(&id).copied().unwrap_or(1.0),
+                            cost: match id {
+                                ExpandedVarId::Mechanic(_) => variable_costs[&id],
+                                ExpandedVarId::Conversion(_) => 0.0,
+                            },
                             scale,
                             is_virtual: id.mechanic().is_none(),
                         }
@@ -2696,9 +2700,12 @@ pub fn add_conversion_flows(
         aux += 1;
     };
 
-    // Each W traverses a chain of grades, never two parallel copies of a
-    // balance. Only start at an actual source: in non-strict mode a missing
-    // high-temperature consumer must not become a free provider downstream.
+    // Only a physical source or a target-owned balance may start the
+    // downgrade chain. A target can specify net consumption, including
+    // through a signed expression. Membership, not today's RHS, matters:
+    // a prepared matrix can be reused after an edit changes the sign.
+    // In non-strict mode an unpriced, untargeted missing input would
+    // otherwise become a free provider to every lower grade.
     let mut grades: Vec<_> = seen
         .keys()
         .filter_map(|key| match key {
@@ -2717,7 +2724,8 @@ pub fn add_conversion_flows(
                 .into_iter()
                 .collect();
             add_aux(flows, step);
-        } else if !sources.contains_key(grade)
+        } else if !target.contains_key(grade)
+            && !sources.contains_key(grade)
             && !flows
                 .values()
                 .any(|(flow, _)| flow.get(grade).is_some_and(|q| *q > 0.))
