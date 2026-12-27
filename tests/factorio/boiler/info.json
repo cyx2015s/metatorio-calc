@@ -1,0 +1,10 @@
+{
+  "name": "boilerlab",
+  "title": "Boiler Tests",
+  "version": "0.1.0",
+  "factorio_version": "2.1",
+  "author": "Lab",
+  "dependencies": [
+    "base >= 2.1.28"
+  ]
+}

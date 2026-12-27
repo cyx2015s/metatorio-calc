@@ -79,21 +79,6 @@ pub fn fluid_energy_carrier(
     }
 }
 
-/// Physical inlet limits apply both to burning and to heat recovery.
-/// An output's maximum_temperature is not an input limit.
-pub fn fluid_input_bounds(
-    fluid: &FluidComponent,
-    minimum: Option<f64>,
-    maximum: Option<f64>,
-) -> [f64; 2] {
-    let default = fluid.default_temperature;
-    let max = fluid.max_temperature();
-    [
-        minimum.unwrap_or(default).max(default),
-        maximum.unwrap_or(max).min(max),
-    ]
-}
-
 /// Intersect an inclusive prototype interval with the temperature domain of
 /// DualVar::Fluid. Truncating either endpoint may admit an out-of-range input,
 /// including at negative temperatures. A singleton remains a singleton.
@@ -117,8 +102,7 @@ pub fn fluid_energy_bounds(
     if !fluid_energy_carrier(source, name, fluid) {
         return None;
     }
-    let [lower, upper] = fluid_input_bounds(
-        fluid,
+    let [lower, upper] = fluid.input_bounds(
         source.minimum_input_temperature,
         source.maximum_input_temperature,
     );

@@ -83,11 +83,7 @@ fn inspect(
     {
         check(
             name,
-            fluid_input_bounds(
-                fluid,
-                g.minimum_input_temperature,
-                g.maximum_input_temperature,
-            ),
+            fluid.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature),
         );
     }
 }

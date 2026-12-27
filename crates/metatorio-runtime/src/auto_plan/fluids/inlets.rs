@@ -40,8 +40,7 @@ pub(super) fn generator<'a>(
         return Err("没有指定流体过滤器或额定功率 max_power_output");
     }
     Ok(matching(store, filter).filter_map(move |(name, f)| {
-        let [lo, hi] =
-            fluid_input_bounds(f, g.minimum_input_temperature, g.maximum_input_temperature);
+        let [lo, hi] = f.input_bounds(g.minimum_input_temperature, g.maximum_input_temperature);
         let inert = g.burns_fluid && f.fuel_value().amount <= 0.;
         let can_generate = !inert
             && (g.burns_fluid || hi > f.default_temperature)

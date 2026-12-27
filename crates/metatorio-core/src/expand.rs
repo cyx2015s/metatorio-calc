@@ -9,8 +9,7 @@ use crate::NORMAL_QUALITY;
 use crate::context::Context;
 use crate::dual_var::DualVar;
 use crate::energy::{
-    FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, fluid_input_bounds,
-    integer_temperature_range,
+    FluidFuelSpec, FuelSpec, ItemFuelSpec, checked_energy_flow, integer_temperature_range,
 };
 use crate::id::IdWithQuality;
 use crate::mechanic::{
@@ -880,7 +879,7 @@ fn generator_inlet(
     burns_fluid: bool,
     selected: Option<i32>,
 ) -> Option<[i32; 2]> {
-    let [lo, hi] = integer_temperature_range(fluid_input_bounds(fluid, minimum, maximum))?;
+    let [lo, hi] = integer_temperature_range(fluid.input_bounds(minimum, maximum))?;
     let point = match selected {
         Some(t) => t,
         None if burns_fluid => return Some([lo, hi]),
@@ -975,15 +974,8 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
         .temperature
         .map(f64::from)
         .unwrap_or(input_fluid.default_temperature);
-    if boiler
-        .minimum_input_temperature
-        .is_some_and(|min| input_temperature < min)
-        || boiler
-            .maximum_input_temperature
-            .is_some_and(|max| input_temperature > max)
-    {
-        return None;
-    }
+    // Point-valued flows cannot truthfully represent a fractional default.
+    integer_temperature_range([input_temperature; 2])?;
     let fuel = explicit_fuel(ctx, mechanic.fuel.as_ref());
     let mut fulfillment = 1.0;
     let mut temp = TempFlow::new();
@@ -1018,15 +1010,17 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
 
     match boiler.mode() {
         BoilerMode::HeatFluidInside => {
-            // 连续加热：**同一个流体**从输入温度升到输出温度（原型不换流体，
-            // 也不声明 target_temperature）。输出温度可以任选——升得越高，
-            // 同样的功率能推动的流量越小：流量 = 功率 / (比热容 × 温差)。
-            // 未指定时用流体的最高温度（原版语义：fluid in the fluid box is
-            // continuously heated up to its max_temperature）。
-            let output_temperature = mechanic
-                .output_temperature
-                .map(f64::from)
-                .unwrap_or_else(|| input_fluid.max_temperature());
+            // The same fluid box receives and heats the fluid. Heating
+            // stops at its working ceiling, even if the fluid can be hotter.
+            let [lo, hi] = input_fluid.input_bounds(
+                boiler.minimum_input_temperature,
+                boiler.maximum_input_temperature,
+            );
+            let output_temperature = mechanic.output_temperature.map(f64::from).unwrap_or(hi);
+            if input_temperature < lo || output_temperature > hi {
+                return None;
+            }
+            integer_temperature_range([output_temperature; 2])?;
             let temperature_difference = output_temperature - input_temperature;
             let capacity = input_fluid.heat_capacity().amount;
             if temperature_difference <= 0.0 || capacity <= 0.0 {
@@ -1058,6 +1052,7 @@ fn expand_boiler(mechanic: &BoilerMechanic, ctx: &Context) -> Option<Flow> {
                 .unwrap_or(input_name);
             let output_fluid = fluid_record(ctx, output_name)?;
             let output = boiler.heating_output(input_fluid, output_fluid, input_temperature)?;
+            integer_temperature_range([output.output_temperature; 2])?;
             add_fluid_interval(
                 &mut temp,
                 input_name,

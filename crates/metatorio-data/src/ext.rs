@@ -320,6 +320,17 @@ impl FluidComponent {
     pub fn max_temperature(&self) -> f64 {
         self.max_temperature.unwrap_or(self.default_temperature)
     }
+
+    /// Intersect a consumer's inlet with the fluid's inclusive physical
+    /// range. The machine's *rated* temperature is not an inlet constraint.
+    pub fn input_bounds(&self, minimum: Option<f64>, maximum: Option<f64>) -> [f64; 2] {
+        let default = self.default_temperature;
+        let max = self.max_temperature();
+        [
+            minimum.unwrap_or(default).max(default),
+            maximum.unwrap_or(max).min(max),
+        ]
+    }
 }
 
 impl crate::types::FluidEnergySource {
@@ -716,17 +727,16 @@ impl GeneratorComponent {
         fluid: &FluidComponent,
         temperature: f64,
     ) -> GeneratorOutput {
+        let [lo, hi] = fluid.input_bounds(
+            self.minimum_input_temperature,
+            self.maximum_input_temperature,
+        );
         if self
             .fluid_box
             .filter
             .as_deref()
             .is_some_and(|name| name != fluid_name)
-            || self
-                .minimum_input_temperature
-                .is_some_and(|min| temperature < min)
-            || self
-                .maximum_input_temperature
-                .is_some_and(|max| temperature > max)
+            || !(lo..=hi).contains(&temperature)
         {
             return GeneratorOutput::default();
         }
@@ -809,6 +819,23 @@ impl BoilerComponent {
         self.mode.unwrap_or_default()
     }
 
+    /// Factorio 2.1 validates a fixed product at prototype load. Only a
+    /// completely open box that heats the selected medium in a second pipe
+    /// clamps the target to the chosen fluid at run time.
+    pub fn separate_target(&self, output: &FluidComponent) -> Option<f64> {
+        let target = self.target_temperature?;
+        if self.fluid_box.filter.is_none() && self.output_fluid_box.filter.is_none() {
+            return Some(target.min(output.max_temperature()));
+        }
+        // Some archived, partial dumps omit the product's maximum entirely.
+        if target < output.default_temperature
+            || output.max_temperature.is_some_and(|hi| target > hi)
+        {
+            return None;
+        }
+        Some(target)
+    }
+
     /// `output-to-separate-pipe` 模式：每秒加热的流体量。
     ///
     /// 输入/输出流体名与 `output_fluid_box.filter` 逻辑由调用方决定（数据层只做计算）。
@@ -821,22 +848,23 @@ impl BoilerComponent {
         output_fluid: &FluidComponent,
         input_temperature: f64,
     ) -> Option<FluidHeatingOutput> {
-        if self
-            .minimum_input_temperature
-            .is_some_and(|min| input_temperature < min)
-            || self
-                .maximum_input_temperature
-                .is_some_and(|max| input_temperature > max)
-        {
+        let [lo, hi] = input_fluid.input_bounds(
+            self.minimum_input_temperature,
+            self.maximum_input_temperature,
+        );
+        if !(lo..=hi).contains(&input_temperature) {
             return None;
         }
-        let target_temperature = self.target_temperature?;
+        let target_temperature = self.separate_target(output_fluid)?;
         let temperature_difference = target_temperature - input_temperature;
         if temperature_difference <= 0.0 {
             return None;
         }
         let source_capacity = input_fluid.heat_capacity().amount;
         let target_capacity = output_fluid.heat_capacity().amount;
+        if source_capacity <= 0. || target_capacity <= 0. {
+            return None;
+        }
         let amount = self.energy_consumption.amount * 60.0 // 功率
             / source_capacity // 输入流体的比热容
             / temperature_difference; // 温度差

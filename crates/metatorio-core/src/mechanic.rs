@@ -506,11 +506,11 @@ pub struct BoilerMechanic {
     pub fluid: String,
     /// 输入流体温度；None 使用流体默认温度。
     pub temperature: Option<i32>,
-    /// `HeatFluidInside` 模式的**输出**温度；None 使用流体最高温度。
+    /// `HeatFluidInside` 模式的输出温度。None 升至流体与设备共同允许的最高温度。
     ///
     /// 该模式连续加热同一流体（原型不换流体、也没有 `target_temperature`），
-    /// 所以输出温度可以任选：升得越高，同样的功率能推动的流量越小。
-    /// `OutputToSeparatePipe` 模式忽略它（输出温度由原型 `target_temperature` 决定）。
+    /// 在工作温区内升得越高，同样的功率能推动的流量越小。
+    /// `OutputToSeparatePipe` 模式忽略它，由原型目标温度和实际出口流体决定。
     pub output_temperature: Option<i32>,
     /// 热源到达换热器时可维持的温度上限。None 按额定负荷运行。
     /// 仅影响热网设备，与进、出流体温度独立。

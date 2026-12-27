@@ -36,7 +36,10 @@ class Game:
         self.config = self.work / "config.ini"
         self.output.parent.mkdir()
         self.mods.mkdir()
-        self.config.write_text(f"[path]\nread-data={data}\nwrite-data={self.output.parent}\n", encoding="utf-8")
+        self.config.write_text(
+            f"[path]\nread-data={data}\nwrite-data={self.output.parent}\n[other]\ncheck-updates=false\n",
+            encoding="utf-8",
+        )
         quality = quality or space_age
         states = {"base": True, "space-age": space_age, "elevated-rails": space_age,
                   "quality": quality, "recycler": quality}

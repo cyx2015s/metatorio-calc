@@ -6,7 +6,7 @@
 use crate::solve::ExpandedVarId;
 use metatorio_core::{
     Accessibility, Accessible, Context, IdWithQuality, Mechanic, ModuleConfig, NORMAL_QUALITY,
-    energy::{fluid_input_bounds, integer_temperature_range, pump_load},
+    energy::{integer_temperature_range, pump_load},
 };
 use metatorio_data::store::{PrototypeGroup, PrototypeRecord, PrototypeStore};
 use metatorio_data::types::{EnergySource, Modifier};
@@ -1033,8 +1033,7 @@ pub(crate) fn enumerate_energy(
         if let Some(generator) = record.component::<metatorio_data::FusionGeneratorComponent>()
             && let Some(name) = generator.input_fluid_box.filter.as_deref()
             && let Some(fluid) = fluid_record(ctx, name)
-            && let Some([lo, hi]) = integer_temperature_range(fluid_input_bounds(
-                fluid,
+            && let Some([lo, hi]) = integer_temperature_range(fluid.input_bounds(
                 generator.minimum_input_temperature,
                 generator.maximum_input_temperature,
             ))
