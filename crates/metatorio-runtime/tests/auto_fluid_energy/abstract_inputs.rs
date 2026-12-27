@@ -41,6 +41,68 @@ fn abstract_supply_cannot_bypass_a_flow_cap_and_the_mismatch_is_explained() {
 }
 
 #[test]
+fn scoped_candidate_notices_match_planning_without_blaming_the_current_solution() {
+    use metatorio_runtime::analysis::{AnalysisQuery, Indicator};
+
+    // Old projects could save a multi-row automatic layout. Keep it available
+    // to edit but do not silently lose it when previewing candidate prices.
+    let local = |slot| {
+        let mut plans = vec![AutoBeaconPlan::default(); slot];
+        let stale = plans.last_mut().unwrap();
+        stale.strategy = BeaconLayoutStrategy::SingleColumnDense;
+        stale.module_config.beacons = vec![
+            metatorio_core::BeaconConfig {
+                beacon: IdWithQuality::new("old-tower", "normal"),
+                ..Default::default()
+            };
+            2
+        ];
+        serde_json::from_value(json!([{"field": "enumerate_beacons", "value": plans}])).unwrap()
+    };
+    let mut project = energy_project(abstract_oil(), &[(product(), 1.)]);
+    project.factories[0].overrides = local(1);
+    project.universes[0].overrides = local(2);
+    let mut rt = install(&data(), project);
+    another_source(&mut rt, fluid("oil", 15));
+    let f = rt.auto_plan(P, F).unwrap().report.planning_notices;
+    let u = rt.auto_plan_universe(P, U).unwrap().report.planning_notices;
+    let frontier = AnalysisQuery::Frontier {
+        x: Indicator::Machines,
+        y: Indicator::Cost,
+        budgets: vec![],
+        budget: 8,
+        tolerance: 1e-6,
+    };
+    for (scope, slot, expected) in [
+        (AnalysisScope::Factory(F), 1, f),
+        (AnalysisScope::Universe(U), 2, u),
+    ] {
+        assert_eq!(expected.len(), 2, "{expected:?}");
+        assert!(expected[0].contains("抽象外供"));
+        assert!(expected[1].contains(&format!("插件塔方案 {slot} 未参与规划")));
+        let snapshot = || rt.analysis_snapshot(P, scope).unwrap();
+        for query in [&frontier, &AnalysisQuery::RecipeLoss] {
+            let analyze = |candidates| snapshot().analyze(candidates, query, |_, _| {}).unwrap();
+            assert!(analyze(false).planning_notices.is_empty());
+            assert_eq!(analyze(true).planning_notices, expected);
+        }
+        let book = snapshot().candidate_recipe_prices(|_, _| {}).unwrap();
+        assert_eq!(book.page(0, 1, None).unwrap().planning_notices, expected);
+
+        // Additional recipe quotes do not enumerate a new energy supply chain.
+        let eager = snapshot()
+            .analyze(false, &AnalysisQuery::RecipeQuotes, |_, _| {})
+            .unwrap();
+        let quotes = snapshot().recipe_quotes(|_, _| {}).unwrap();
+        assert_eq!(eager.planning_notices, expected[1..]);
+        assert_eq!(
+            quotes.page(0, 1, None).unwrap().planning_notices,
+            expected[1..]
+        );
+    }
+}
+
+#[test]
 fn only_restrictive_input_bounds_invalidate_an_abstract_source() {
     for upper in [14, 99, 100] {
         let mut d = data();

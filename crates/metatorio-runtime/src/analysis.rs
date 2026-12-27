@@ -338,6 +338,11 @@ impl AnalysisSnapshot {
                         |_, _| {},
                     )?;
                     search.planning_notices = all.machine_search.notices();
+                    search.planning_notices.extend(if candidates {
+                        snapshot.planning_notices(&access, &[])
+                    } else {
+                        snapshot.beacon_notices()
+                    });
                     factory.mechanics = all
                         .mechanics
                         .into_iter()
@@ -399,6 +404,11 @@ impl AnalysisSnapshot {
                         enumeration,
                     )?;
                     search.planning_notices = notices;
+                    search.planning_notices.extend(if candidates {
+                        snapshot.planning_notices(&access, &[])
+                    } else {
+                        snapshot.beacon_notices()
+                    });
                     Some(document)
                 } else {
                     None

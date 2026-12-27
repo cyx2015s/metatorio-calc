@@ -113,6 +113,7 @@ impl AnalysisSnapshot {
                     |_, _| {},
                 )?;
                 report.planning_notices = set.machine_search.notices();
+                report.planning_notices.extend(s.beacon_notices());
                 access
             }
             Self::Universe(s) => {
@@ -125,6 +126,7 @@ impl AnalysisSnapshot {
                     &mut enumeration,
                 )?;
                 report.planning_notices = notices;
+                report.planning_notices.extend(s.beacon_notices());
                 access
             }
         };

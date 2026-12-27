@@ -1213,31 +1213,40 @@ pub(crate) fn universe_candidates(
     Ok((temp, machine_search.notices()))
 }
 
-fn with_planning_notices<T>(
-    mut result: Result<(T, AutoPlanReport), RuntimeError>,
-    store: &PrototypeStore,
-    project: &ProjectDocument,
-    notices: impl FnOnce(Option<&T>) -> Vec<String>,
-) -> Result<(T, AutoPlanReport), RuntimeError> {
-    check_solve_cancelled()?;
-    let notices = |selected| {
-        let mut messages = notices(selected);
-        for (index, plan) in project.planning.enumerate_beacons.iter().enumerate() {
-            if let Err(error) = crate::auto_plan::check_beacon_plan(store, plan) {
-                messages.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
+impl ProjectSnapshot {
+    // Both full candidate search and quotes of additional recipes discard
+    // invalid saved tower templates before enumerating machine families.
+    pub(crate) fn beacon_notices(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (index, plan) in self
+            .project_doc
+            .planning
+            .enumerate_beacons
+            .iter()
+            .enumerate()
+        {
+            if let Err(error) = crate::auto_plan::check_beacon_plan(&self.store, plan) {
+                notes.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
             }
         }
-        messages
-    };
+        notes
+    }
+}
+
+fn with_planning_notices<T>(
+    mut result: Result<(Vec<T>, AutoPlanReport), RuntimeError>,
+    notices: impl FnOnce(&[T]) -> Vec<String>,
+) -> Result<(Vec<T>, AutoPlanReport), RuntimeError> {
+    check_solve_cancelled()?;
     match &mut result {
-        Ok((selected, report)) => report.planning_notices.extend(notices(Some(selected))),
+        Ok((selected, report)) => report.planning_notices.extend(notices(selected)),
         Err(err) => {
             let message = match err {
                 RuntimeError::Diagnostic(diagnostic) => &mut diagnostic.message,
                 RuntimeError::InvalidValue(message) => message,
                 _ => return result,
             };
-            for notice in notices(None) {
+            for notice in notices(&[]) {
                 message.push('\n');
                 message.push_str(&notice);
             }
@@ -1247,6 +1256,31 @@ fn with_planning_notices<T>(
     result
 }
 
+impl UniverseSnapshot {
+    pub(crate) fn planning_notices(
+        &self,
+        access: &Accessibility,
+        selected: &[metatorio_core::LocatedMechanic],
+    ) -> Vec<String> {
+        let mut notes = crate::auto_plan::fluids::planning_notices(
+            &self.store,
+            access,
+            self.project_doc.planning.ignore_surface_conditions,
+            None,
+            self.universe_doc
+                .external_inputs
+                .iter()
+                .map(|e| (Some(&e.flow.location), &e.flow.flow)),
+            selected.iter().filter_map(|m| match m {
+                metatorio_core::LocatedMechanic::Local(local) => Some(&local.mechanic),
+                _ => None,
+            }),
+        );
+        notes.extend(self.beacon_notices());
+        notes
+    }
+}
+
 pub fn plan_universe_with_progress(
     snapshot: &UniverseSnapshot,
     accessibility: &Accessibility,
@@ -1254,25 +1288,7 @@ pub fn plan_universe_with_progress(
 ) -> Result<(Vec<metatorio_core::LocatedMechanic>, AutoPlanReport), RuntimeError> {
     with_planning_notices(
         plan_universe(snapshot, accessibility, progress),
-        &snapshot.store,
-        &snapshot.project_doc,
-        |selected| {
-            crate::auto_plan::fluids::planning_notices(
-                &snapshot.store,
-                accessibility,
-                snapshot.project_doc.planning.ignore_surface_conditions,
-                None,
-                snapshot
-                    .universe_doc
-                    .external_inputs
-                    .iter()
-                    .map(|e| (Some(&e.flow.location), &e.flow.flow)),
-                selected.into_iter().flatten().filter_map(|m| match m {
-                    metatorio_core::LocatedMechanic::Local(local) => Some(&local.mechanic),
-                    _ => None,
-                }),
-            )
-        },
+        |selected| snapshot.planning_notices(accessibility, selected),
     )
 }
 
@@ -1794,6 +1810,28 @@ pub fn factory_candidates_with_coverage(
     )
 }
 
+impl SolveSnapshot {
+    pub(crate) fn planning_notices(
+        &self,
+        access: &Accessibility,
+        selected: &[Mechanic],
+    ) -> Vec<String> {
+        let mut notes = crate::auto_plan::fluids::planning_notices(
+            &self.store,
+            access,
+            self.project_doc.planning.ignore_surface_conditions,
+            Some(&self.factory_doc),
+            self.factory_doc
+                .external_inputs
+                .iter()
+                .map(|e| (None, &e.flow)),
+            selected.iter(),
+        );
+        notes.extend(self.beacon_notices());
+        notes
+    }
+}
+
 pub fn plan_auto_plan_with_progress(
     snapshot: &SolveSnapshot,
     accessibility: &Accessibility,
@@ -1801,22 +1839,7 @@ pub fn plan_auto_plan_with_progress(
 ) -> Result<(Vec<Mechanic>, AutoPlanReport), RuntimeError> {
     with_planning_notices(
         plan_factory(snapshot, accessibility, progress),
-        &snapshot.store,
-        &snapshot.project_doc,
-        |selected| {
-            crate::auto_plan::fluids::planning_notices(
-                &snapshot.store,
-                accessibility,
-                snapshot.project_doc.planning.ignore_surface_conditions,
-                Some(&snapshot.factory_doc),
-                snapshot
-                    .factory_doc
-                    .external_inputs
-                    .iter()
-                    .map(|e| (None, &e.flow)),
-                selected.into_iter().flatten(),
-            )
-        },
+        |selected| snapshot.planning_notices(accessibility, selected),
     )
 }
 
