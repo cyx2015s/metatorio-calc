@@ -1045,11 +1045,25 @@ pub(crate) fn universe_candidates(
     inputs: &crate::universe::UniverseInputs<'_>,
     enumeration: &mut Enumeration,
 ) -> Result<(crate::UniverseDocument, Vec<String>), RuntimeError> {
+    let (entries, notices) = enumerate_universe_rows(inputs, enumeration)?;
+    let (_, _, universe, _) = inputs.parts();
+    let document = crate::UniverseDocument {
+        mechanics: entries.into(),
+        strict_source: true,
+        ..universe.clone()
+    };
+    Ok((document, notices))
+}
+
+// Index-only searches need the same ordering and checks, but no LP document.
+pub(crate) fn enumerate_universe_rows(
+    inputs: &crate::universe::UniverseInputs<'_>,
+    enumeration: &mut Enumeration,
+) -> Result<(Vec<crate::UniverseMechanicEntry>, Vec<String>), RuntimeError> {
     let (store, effective, universe_doc, accessibility) = inputs.parts();
     let recipes_only = enumeration.recipes_only();
-    use crate::document::{UniverseDocument, UniverseMechanicEntry};
+    use crate::document::UniverseMechanicEntry;
     use metatorio_core::{LocatedMechanic, Location, OrbitalCargoMechanic};
-    let universe_id = universe_doc.id;
     crate::validate::universe_profile(
         store,
         universe_doc,
@@ -1155,14 +1169,7 @@ pub(crate) fn universe_candidates(
             "没有可枚举的宇宙工厂机制候选".to_string(),
         ));
     }
-
-    let temp = UniverseDocument {
-        id: universe_id,
-        mechanics: entries.into(),
-        strict_source: true,
-        ..universe_doc.clone()
-    };
-    Ok((temp, machine_search.notices()))
+    Ok((entries, machine_search.notices()))
 }
 
 impl ProjectSnapshot {
@@ -2106,6 +2113,11 @@ fn plan_factory(
     ))
 }
 
+/// A missing shadow price is expected for unregulated indicators. The
+/// balance builder and the quote reader must use the same classification.
+pub(crate) fn unconstrained_flow(flow: &DualVar) -> bool {
+    matches!(flow, DualVar::Pollution { .. })
+}
 /// Both factory scopes share the same physical policy. Classify before
 /// building the pricing cone, and preserve the location of every balance.
 pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
@@ -2120,7 +2132,7 @@ pub(crate) fn classify_balances<I: ItemIdent, R: ItemIdent>(
         .chain(problem.target.iter().flat_map(|t| t.coefficients.keys()))
     {
         let flow = key(item);
-        if matches!(flow, DualVar::Pollution { .. }) {
+        if unconstrained_flow(flow) {
             problem.unconstrained.insert(item.clone());
         } else if flow.requires_energy_use() {
             problem.exact_balance.insert(item.clone());
@@ -2393,6 +2405,35 @@ pub(crate) fn build_factory_problem(
     )
 }
 
+/// The same physical rows back a complete LP and an isolated quote window.
+/// Source/target validation belongs to the owning problem. Per-row checks
+/// still run on every expansion, including a restored compressed loadout.
+pub(crate) fn visit_factory_columns(
+    ctx: &Context<'_>,
+    costs: &crate::document::OrbitalTransportCosts,
+    rows: &[crate::MechanicEntry],
+    enumeration: &Enumeration,
+    mut emit: impl FnMut(MechanicId, &Mechanic, Flow, f64) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    let by_id = inputs::factory_by_id(rows)?;
+    let expansion = enumeration.expand(
+        rows.iter()
+            .filter(|row| row.enabled)
+            .map(|row| (row.id, &row.mechanic)),
+        ctx,
+        true,
+    )?;
+    for variable in expansion.variables {
+        let &row = by_id
+            .get(&variable.config)
+            .ok_or(RuntimeError::InvalidOperation("展开结果找不到对应的机制"))?;
+        // Expansion includes site-dependent costs (e.g. solar buffers).
+        let cost = variable.cost + recipe_item_flow_penalty(row, &variable.flow, costs);
+        emit(variable.config, row, variable.flow, cost)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build_enumerated_factory_problem(
     prototype: &PrototypeStore,
     project: &ResolvedSettings,
@@ -2403,31 +2444,20 @@ pub(crate) fn build_enumerated_factory_problem(
 ) -> Result<FactoryProblem, RuntimeError> {
     crate::validate::factory_profile(prototype, factory, false, &[])?;
     let all_sources = factory_source_prices(prototype, factory)?;
-    let context = Context::new(prototype, game);
-    let mech_by_id = factory.enabled_by_id()?;
-    let expansion = enumeration.expand(
-        factory
-            .mechanics
-            .iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| (entry.id, &entry.mechanic)),
-        &context,
-        true,
-    )?;
-
-    // 每台实例成本由展开阶段写入每个变量（ExpandedVariable.cost），
-    // 太阳能会随表面倍率叠加蓄电器面积——作为 LP 目标系数。
     let mut flows = AIndexMap::default();
     let mut variable_costs = HashMap::new();
-    for variable in expansion.variables {
-        let flow_id = ExpandedVarId::Mechanic(variable.config);
-        let penalty = mech_by_id.get(&variable.config).map_or(0.0, |m| {
-            recipe_item_flow_penalty(m, &variable.flow, &project.settings.orbital_transport_costs)
-        });
-        let cost = variable.cost + penalty;
-        variable_costs.insert(flow_id, cost);
-        flows.insert(flow_id, (variable.flow, cost));
-    }
+    visit_factory_columns(
+        &Context::new(prototype, game),
+        &project.settings.orbital_transport_costs,
+        &factory.mechanics,
+        enumeration,
+        |id, _, flow, cost| {
+            let flow_id = ExpandedVarId::Mechanic(id);
+            variable_costs.insert(flow_id, cost);
+            flows.insert(flow_id, (flow, cost));
+            Ok(())
+        },
+    )?;
 
     // 零成本转换流（子类型关系，复刻原版 planner.rs:264-316 并扩展）：
     // 温度区间放宽、燃料子类型提升、filter 归并、定点温度互转（FluidHeat 平衡）。

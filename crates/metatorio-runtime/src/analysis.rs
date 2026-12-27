@@ -316,7 +316,7 @@ impl AnalysisSnapshot {
             Self::Factory(snapshot) => {
                 let store = &snapshot.store;
                 let project = &snapshot.selected;
-                let mut factory = snapshot.factory_doc.clone();
+                let mut factory = std::borrow::Cow::Borrowed(&snapshot.factory_doc);
                 let game = snapshot.game_state(&access);
                 if candidates || quote {
                     let options = crate::solve::factory_options(&game, project, &factory, &access);
@@ -335,6 +335,7 @@ impl AnalysisSnapshot {
                     } else {
                         snapshot.module_notices(&access)
                     });
+                    let factory = factory.to_mut();
                     factory.mechanics = all
                         .mechanics
                         .into_iter()
@@ -349,19 +350,18 @@ impl AnalysisSnapshot {
                     factory.strict_source = true;
                 }
                 check_solve_cancelled()?;
-                let targets = crate::solve::inputs::targets(&factory.targets);
                 let base = if candidates {
-                    &factory
+                    factory.as_ref()
                 } else {
                     &snapshot.factory_doc
                 };
-                let build = |doc| {
+                let build = |doc: &crate::FactoryDocument| {
                     crate::solve::build_enumerated_factory_problem(
                         store,
                         project,
                         doc,
                         &game,
-                        targets.clone(),
+                        crate::solve::inputs::targets(&doc.targets),
                         enumeration,
                     )
                     .map(|(problem, _)| problem)

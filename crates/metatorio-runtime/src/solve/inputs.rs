@@ -65,11 +65,7 @@ impl FactoryDocument {
     }
 
     pub(crate) fn enabled_by_id(&self) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
-        enabled_by_id(
-            self.mechanics
-                .iter()
-                .map(|r| (r.id, r.enabled, &r.mechanic)),
-        )
+        factory_by_id(&self.mechanics)
     }
 }
 
@@ -77,12 +73,20 @@ impl UniverseDocument {
     pub(crate) fn enabled_by_id(
         &self,
     ) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
-        enabled_by_id(
-            self.mechanics
-                .iter()
-                .map(|r| (r.id, r.enabled, &r.mechanic)),
-        )
+        universe_by_id(&self.mechanics)
     }
+}
+
+pub(crate) fn factory_by_id(
+    rows: &[crate::MechanicEntry],
+) -> Result<HashMap<MechanicId, &Mechanic>, RuntimeError> {
+    enabled_by_id(rows.iter().map(|r| (r.id, r.enabled, &r.mechanic)))
+}
+
+pub(crate) fn universe_by_id(
+    rows: &[crate::UniverseMechanicEntry],
+) -> Result<HashMap<MechanicId, &LocatedMechanic>, RuntimeError> {
+    enabled_by_id(rows.iter().map(|r| (r.id, r.enabled, &r.mechanic)))
 }
 
 /// Keep the document order of additions. Floating point addition of

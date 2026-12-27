@@ -322,39 +322,15 @@ pub(super) fn quote_additional<K: Key, R: ItemIdent>(
     };
     prices.quotes = true;
     let current = std::mem::take(&mut prices.recipes);
-    append_quotes(prices, &current, candidates, columns, None)
-}
-
-/// The paged reader has excluded installed rows by their exact physical
-/// ranks. It can append several batches without rebuilding the current LP.
-pub(super) fn append_quotes<K: Key, R: ItemIdent>(
-    prices: &mut PriceReport,
-    current: &[RecipePrice],
-    candidates: &metatorio_solver::SolverData<K, R>,
-    columns: &Columns<R>,
-    index: Option<&RecipeIndex>,
-) -> Result<(), RuntimeError> {
     let mut existing = HashMap::<_, Vec<_>>::new();
-    for r in current {
+    for r in &current {
         existing
             .entry((r.location.as_ref(), &r.recipe, &r.machine))
             .or_default()
             .push(r);
     }
-    let lookup: HashMap<_, _> = prices
-        .prices
-        .iter()
-        .map(|p| (&p.resource, p.price))
-        .collect();
-    let budgets: Vec<_> = prices
-        .budgets
-        .iter()
-        .filter(|_| prices.quotes)
-        .map(|b| {
-            let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
-            (price, Evaluator::new(&b.budget.metric))
-        })
-        .collect();
+    let values = QuoteValues::new(prices, None);
+    let mut quoted = Vec::new();
     for (var, spec) in &candidates.flows {
         check_solve_cancelled()?;
         let Some(&(id, origin)) = columns.0.get(var) else {
@@ -372,55 +348,110 @@ pub(super) fn append_quotes<K: Key, R: ItemIdent>(
         {
             continue;
         }
-        if !prices.quotes {
-            // These are actual activities in the optimized LP. Keep the
-            // solver's reduced cost (including all target and budget rows),
-            // rather than approximating it from aggregated balance prices.
-            let (amount, rc) = index
-                .ok_or(RuntimeError::InvalidOperation("缺少候选定价索引"))?
-                .value(id)?;
-            if let Some(row) = value_recipe(
-                id,
-                origin,
-                spec,
-                |flow| (lookup.get(&flow.resource()).copied(), false),
-                Valuation::Current {
-                    amount,
-                    rc,
-                    constrained: !prices.budgets.is_empty(),
-                },
-            ) {
-                prices.recipes.push(row);
+        quoted.extend(values.price(id, origin, spec)?);
+    }
+    prices.recipes = quoted;
+    Ok(())
+}
+
+/// Frozen resource prices and budget weights. Build once per request,
+/// not once per expansion batch. A candidate book additionally owns the
+/// LP's actual activity amounts and reduced costs for every physical rank.
+pub(super) struct QuoteValues<'a> {
+    lookup: HashMap<&'a Resource, f64>,
+    budgets: Vec<(f64, Evaluator<'a>)>,
+    current: Option<(&'a RecipeIndex, bool)>,
+}
+
+impl<'a> QuoteValues<'a> {
+    fn new(prices: &'a PriceReport, current: Option<&'a RecipeIndex>) -> Self {
+        let lookup = prices
+            .prices
+            .iter()
+            .map(|p| (&p.resource, p.price))
+            .collect();
+        let budgets = prices
+            .budgets
+            .iter()
+            .filter(|_| current.is_none())
+            .map(|b| {
+                let price = b.min_price.unwrap_or_default() + b.max_price.unwrap_or_default();
+                (price, Evaluator::new(&b.budget.metric))
+            })
+            .collect();
+        Self {
+            lookup,
+            budgets,
+            current: current.map(|i| (i, !prices.budgets.is_empty())),
+        }
+    }
+
+    pub(super) fn page(prices: &'a PriceReport, index: &'a RecipeIndex) -> Self {
+        Self::new(prices, (!prices.quotes).then_some(index))
+    }
+
+    /// A single variable has exactly the coefficients and cost assigned
+    /// by SolverData::new_simple. A page adds no balance or conversion rows.
+    pub(super) fn append<K: Key>(
+        &self,
+        out: &mut Vec<RecipePrice>,
+        id: MechanicId,
+        origin: Origin<'_>,
+        coefficients: metatorio_solver::Flow<K>,
+        cost: f64,
+    ) -> Result<(), RuntimeError> {
+        check_solve_cancelled()?;
+        let spec = metatorio_solver::FlowSpec {
+            coefficients,
+            cost,
+            fixed: None,
+        };
+        out.extend(self.price(id, origin, &spec)?);
+        Ok(())
+    }
+
+    fn price<K: Key>(
+        &self,
+        id: MechanicId,
+        origin: Origin<'_>,
+        spec: &metatorio_solver::FlowSpec<K>,
+    ) -> Result<Option<RecipePrice>, RuntimeError> {
+        let valuation = if let Some((index, constrained)) = self.current {
+            // Preserve every LP row's contribution, including nonseparable
+            // target expressions and the shadow prices of binding budgets.
+            let (amount, rc) = index.value(id)?;
+            Valuation::Current {
+                amount,
+                rc,
+                constrained,
             }
-            continue;
-        }
-        // Bounds on external supply are already reflected in balance prices.
-        // Only the new activity's direct coefficients enter the budget term.
-        let mut sum = CompensatedSum::default();
-        for (price, evaluator) in &budgets {
-            sum.add(-price * evaluator.coefficient(origin, spec)?);
-        }
-        let budget_cost = sum.value();
-        if !budget_cost.is_finite() {
-            return Err(RuntimeError::InvalidValue(
-                "预算定价溢出，请调整单位".into(),
-            ));
-        }
-        if let Some(row) = value_recipe(
+        } else {
+            // Supply limits are already reflected in balance prices. Only
+            // the activity's direct coefficient enters the budget term.
+            let mut sum = CompensatedSum::default();
+            for (price, evaluator) in &self.budgets {
+                sum.add(-price * evaluator.coefficient(origin, spec)?);
+            }
+            let budget_cost = sum.value();
+            if !budget_cost.is_finite() {
+                return Err(RuntimeError::InvalidValue(
+                    "预算定价溢出，请调整单位".into(),
+                ));
+            }
+            Valuation::Additional { budget_cost }
+        };
+        Ok(value_recipe(
             id,
             origin,
             spec,
             |flow| {
-                let price = lookup.get(&flow.resource()).copied();
-                (
-                    price,
-                    price.is_none() && !candidates.unconstrained.contains(flow),
-                )
+                let price = self.lookup.get(&flow.resource()).copied();
+                let missing = self.current.is_none()
+                    && price.is_none()
+                    && !crate::solve::unconstrained_flow(flow.flow());
+                (price, missing)
             },
-            Valuation::Additional { budget_cost },
-        ) {
-            prices.recipes.push(row);
-        }
+            valuation,
+        ))
     }
-    Ok(())
 }

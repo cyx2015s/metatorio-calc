@@ -13,13 +13,13 @@ use serde_json::json;
 
 #[path = "factory_analysis/linear.rs"]
 mod linear;
+#[cfg(feature = "highs")]
+#[path = "factory_analysis/quote_rows.rs"]
+mod quote_rows;
 #[path = "factory_analysis/references.rs"]
 mod references;
 #[path = "factory_analysis/support.rs"]
 mod support;
-#[cfg(feature = "highs")]
-#[path = "factory_analysis/quote_rows.rs"]
-mod quote_rows;
 
 const PROJECT: ProjectId = ProjectId(1);
 const FACTORY: FactoryId = FactoryId(2);

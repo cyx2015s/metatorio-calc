@@ -502,6 +502,46 @@ type UniverseProblem = (
     u64,
 );
 
+/// Expand only the supplied rows, reusing each site's environment. Both
+/// complete problems and physical quote windows retain the original IDs.
+pub(crate) fn visit_universe_columns(
+    inputs: &UniverseInputs<'_>,
+    rows: &[crate::UniverseMechanicEntry],
+    enumeration: &crate::auto_plan::Enumeration,
+    mut emit: impl FnMut(
+        MechanicId,
+        &LocatedMechanic,
+        SolverFlow<LocatedDualVar>,
+        f64,
+    ) -> Result<(), crate::RuntimeError>,
+) -> Result<(), crate::RuntimeError> {
+    let (store, project, _, _) = inputs.parts();
+    let costs = &project.settings.orbital_transport_costs;
+    costs
+        .validate()
+        .map_err(crate::RuntimeError::InvalidValue)?;
+    let mut env_games = HashMap::new();
+    for entry in rows.iter().filter(|row| row.enabled) {
+        let expanded = match &entry.mechanic {
+            LocatedMechanic::Local(local) => {
+                if entry.id.0 % 256 == 0 {
+                    crate::solve::check_solve_cancelled()?;
+                }
+                let actual = enumeration.physical(entry.id, &local.mechanic);
+                crate::validate::configured_machine(store, entry.id, &actual)?;
+                let game = inputs.cached(&mut env_games, &local.location);
+                expand_local(store, game, &local.location, &actual, costs)
+            }
+            _ => expand_prepared(store, inputs.base(), &entry.mechanic, costs)
+                .map_err(crate::RuntimeError::InvalidValue)?,
+        };
+        for (flow, cost) in expanded {
+            emit(entry.id, &entry.mechanic, flow, cost)?;
+        }
+    }
+    Ok(())
+}
+
 /// Analysis can temporarily replace saved budgets and introduce new axes.
 /// A restricted master can defer all cargo columns but the corresponding
 /// planets still contribute their implicit sources, just as in the full LP.
@@ -522,45 +562,19 @@ pub(crate) fn build_universe_problem<'a>(
     let mut var_to_mechanic: HashMap<UniverseVarId, MechanicId> = HashMap::new();
     let mut next_id = 0u64;
 
-    // 按地点缓存 GameState，避免为每条本地机制重复克隆与计算环境参数。
-    let mut env_games = HashMap::new();
-    project.settings.orbital_transport_costs.validate()?;
-
-    for entry in &universe.mechanics {
-        if !entry.enabled {
-            continue;
-        }
-        let expanded = match &entry.mechanic {
-            LocatedMechanic::Local(local) => {
-                if entry.id.0 % 256 == 0 {
-                    crate::solve::check_solve_cancelled().map_err(|e| e.to_string())?;
-                }
-                let actual = enumeration.physical(entry.id, &local.mechanic);
-                crate::validate::configured_machine(store, entry.id, &actual)
-                    .map_err(|e| e.to_string())?;
-                let game = inputs.cached(&mut env_games, &local.location);
-                expand_local(
-                    store,
-                    game,
-                    &local.location,
-                    &actual,
-                    &project.settings.orbital_transport_costs,
-                )
-            }
-            _ => expand_prepared(
-                store,
-                inputs.base(),
-                &entry.mechanic,
-                &project.settings.orbital_transport_costs,
-            )?,
-        };
-        for (flow, cost) in expanded {
+    visit_universe_columns(
+        inputs,
+        &universe.mechanics,
+        enumeration,
+        |mechanic, _, flow, cost| {
             let id = UniverseVarId(next_id);
             next_id += 1;
             flows.insert(id, (flow, cost));
-            var_to_mechanic.insert(id, entry.id);
-        }
-    }
+            var_to_mechanic.insert(id, mechanic);
+            Ok(())
+        },
+    )
+    .map_err(|e| e.to_string())?;
 
     let mut sources: SolverFlow<LocatedDualVar> = SolverFlow::default();
     for location in &locations {

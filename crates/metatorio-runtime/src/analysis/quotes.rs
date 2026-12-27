@@ -1,6 +1,8 @@
 //! Freeze the base optimum and the physical candidate order together. Asking
 //! for another window must never run a solver or select different duals.
-use super::{AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, Columns, pricing};
+use super::{
+    AnalysisQuery, AnalysisReport, AnalysisResult, AnalysisSnapshot, metrics::Origin, pricing,
+};
 use crate::{
     MechanicEntry, MechanicId, Runtime, RuntimeError, UniverseMechanicEntry,
     auto_plan::{Enumeration, RecipeIndex, RecipeValues},
@@ -75,7 +77,13 @@ impl AnalysisSnapshot {
         self,
         mut progress: impl FnMut(usize, usize),
     ) -> Result<RecipeQuotes, RuntimeError> {
-        let mut report = self.analyze(false, &AnalysisQuery::RecipeLoss, |i, _| progress(i, 2))?;
+        let (mut report, access) = self.analyze_with(
+            false,
+            &AnalysisQuery::RecipeLoss,
+            |i, _| progress(i, 2),
+            &mut Enumeration::Physical,
+            None,
+        )?;
         check_solve_cancelled()?;
         progress(2, 2);
         let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
@@ -97,9 +105,8 @@ impl AnalysisSnapshot {
         }
         self.exclude_disabled(&mut rows);
         let mut enumeration = Enumeration::Index(Box::new(rows));
-        let access = match &self {
+        match &self {
             Self::Factory(s) => {
-                let access = s.resolve_accessibility();
                 let game = s.game_state(&access);
                 let ctx = Context::new(&s.store, &game);
                 let options = solve::factory_options(&game, &s.selected, &s.factory_doc, &access);
@@ -113,17 +120,14 @@ impl AnalysisSnapshot {
                 )?;
                 report.planning_notices = set.machine_search.notices();
                 report.planning_notices.extend(s.module_notices(&access));
-                access
             }
             Self::Universe(s) => {
-                let access = s.resolve_accessibility();
                 let (_, notices) =
-                    solve::universe_candidates(&s.universe_inputs(&access), &mut enumeration)?;
+                    solve::enumerate_universe_rows(&s.universe_inputs(&access), &mut enumeration)?;
                 report.planning_notices = notices;
                 report.planning_notices.extend(s.module_notices(&access));
-                access
             }
-        };
+        }
         check_solve_cancelled()?;
         let Enumeration::Index(index) = enumeration else {
             unreachable!()
@@ -176,6 +180,10 @@ impl RecipeQuotes {
         mut admit: impl FnMut(&[super::RecipePrice]) -> Result<(), RuntimeError>,
     ) -> Result<AnalysisReport, RuntimeError> {
         check_solve_cancelled()?;
+        let AnalysisResult::RecipeLoss(base) = &self.report.result else {
+            unreachable!()
+        };
+        let values = pricing::QuoteValues::page(base, &self.index);
         let mut report = self.report.clone();
         let AnalysisResult::RecipeLoss(prices) = &mut report.result else {
             unreachable!()
@@ -186,12 +194,13 @@ impl RecipeQuotes {
             checked = prices.recipes.len();
             Ok(())
         };
+        // The immutable book has already validated targets, budgets and
+        // sources when solving the base LP. Validate each new configuration
+        // with the very same expansion as a solve, using its physical rank.
         let total = match &self.snapshot {
             AnalysisSnapshot::Factory(s) => {
                 let game = s.game_state(&self.access);
-                let mut doc = s.factory_doc.clone();
-                doc.mechanics.clear();
-                doc.strict_source = true;
+                let ctx = Context::new(&s.store, &game);
                 self.batches(
                     recipe,
                     offset,
@@ -202,21 +211,20 @@ impl RecipeQuotes {
                         enabled: true,
                     },
                     |rows| {
-                        doc.mechanics = rows.into();
-                        let targets = solve::inputs::targets(&doc.targets);
-                        let (problem, _) = solve::build_factory_problem(
-                            &s.store,
-                            &s.selected,
-                            &doc,
-                            &game,
-                            targets,
-                        )?;
-                        pricing::append_quotes(
-                            prices,
-                            &[],
-                            &problem,
-                            &Columns::factory(&doc),
-                            Some(&self.index),
+                        solve::visit_factory_columns(
+                            &ctx,
+                            &s.selected.settings.orbital_transport_costs,
+                            &rows,
+                            &Enumeration::Physical,
+                            |id, row, flow, cost| {
+                                values.append(
+                                    &mut prices.recipes,
+                                    id,
+                                    Origin::Factory(row),
+                                    flow,
+                                    cost,
+                                )
+                            },
                         )?;
                         validate(prices)
                     },
@@ -224,9 +232,6 @@ impl RecipeQuotes {
             }
             AnalysisSnapshot::Universe(s) => {
                 let inputs = s.universe_inputs(&self.access);
-                let mut doc = s.universe_doc.clone();
-                doc.mechanics.clear();
-                doc.strict_source = true;
                 self.batches(
                     recipe,
                     offset,
@@ -240,21 +245,22 @@ impl RecipeQuotes {
                         }),
                     },
                     |rows| {
-                        doc.mechanics = rows.into();
-                        let (problem, ids, _) = crate::universe::build_universe_problem(
+                        // Preserve the duplicate-ID check that normally
+                        // accompanies the universe's LP-to-origin mapping.
+                        solve::inputs::universe_by_id(&rows)?;
+                        crate::universe::visit_universe_columns(
                             &inputs,
-                            &doc,
-                            doc.budgets.iter().map(|b| &b.metric),
+                            &rows,
                             &Enumeration::Physical,
-                            &[],
-                        )
-                        .map_err(RuntimeError::InvalidValue)?;
-                        pricing::append_quotes(
-                            prices,
-                            &[],
-                            &problem,
-                            &Columns::universe(&doc.enabled_by_id()?, &ids),
-                            Some(&self.index),
+                            |id, row, flow, cost| {
+                                values.append(
+                                    &mut prices.recipes,
+                                    id,
+                                    Origin::Universe(row),
+                                    flow,
+                                    cost,
+                                )
+                            },
                         )?;
                         validate(prices)
                     },
