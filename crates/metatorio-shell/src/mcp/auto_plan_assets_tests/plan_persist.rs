@@ -221,3 +221,96 @@ async fn background_poll_keeps_its_committed_solution_and_reports_a_save_conflic
             .contains(&P)
     );
 }
+
+fn demand() -> Parameters<DispatchParams> {
+    let add = metatorio_runtime::TargetAction::add(DualVar::Electricity, 1.);
+    let message = AppMessage::Factory {
+        project: P,
+        factory: F,
+        action: FactoryAction::Table(TableAction::Target(add)),
+    };
+    Parameters(
+        serde_json::from_value(json!({"message":message, "request_id":"load-power"})).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn losing_the_dispatch_waiter_after_commit_does_not_repeat_the_demand() {
+    let mcp = fixture(true);
+    let state = mcp.host.state();
+    let before = state.runtime.lock().unwrap().state().revision;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let block = state.solve_jobs.run_once((P, F), move || {
+        started.send(()).unwrap();
+        wait.blocking_recv().map_err(|e| e.to_string())
+    });
+    // Occupy the numerical queue so the World has changed but the
+    // requester cannot possibly have received the completed answer yet.
+    let interrupted = async {
+        ready.await.unwrap();
+        let mut request = Box::pin(mcp.dispatch(demand()));
+        let published = async {
+            while state.runtime.lock().unwrap().state().revision == before {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut request => panic!("unexpected reply before verification: {result:?}"),
+            () = published => (),
+        }
+        drop(request);
+        release.send(()).unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (result, ()) = tokio::join!(block, interrupted);
+        result.unwrap();
+        let replay = payload(mcp.dispatch(demand()).await.unwrap());
+        assert_eq!(state.runtime.lock().unwrap().state().revision, before + 1);
+        assert_eq!(replay["revision"], before + 1);
+        assert_eq!(replay["idempotent_replay"], true);
+        assert_eq!(replay["created"]["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(replay["solve"]["revision"], before + 1);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_dispatch_key_never_claims_a_different_tools_result_or_launches_a_second_write() {
+    let mcp = fixture(true);
+    let first = payload(mcp.dispatch(demand()).await.unwrap());
+    let other = mcp.auto_plan(Parameters(serde_json::from_value(json!({"targets":[{"item":"iron-gear-wheel","amount":1.0}],"request_id":"load-power"})).unwrap())).await.unwrap_err();
+    assert_eq!(other.data.unwrap()["code"], "request-id-conflict");
+    let replay = payload(mcp.dispatch(demand()).await.unwrap());
+    assert_eq!(replay["created"], first["created"]);
+    assert_eq!(replay["idempotent_replay"], true);
+    assert_eq!(
+        mcp.host
+            .state()
+            .runtime
+            .lock()
+            .unwrap()
+            .state()
+            .project_rows()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_request_from_an_identically_numbered_replacement_cannot_reuse_a_completed_key() {
+    let mcp = fixture(true);
+    let first = payload(mcp.dispatch(demand()).await.unwrap());
+    {
+        let mut r = mcp.host.state().runtime.lock().unwrap();
+        let replacement = r.state().clone();
+        r.replace_workspace(replacement).unwrap();
+    }
+    let stale = mcp.dispatch(demand()).await.unwrap_err();
+    assert_eq!(stale.data.unwrap()["code"], "request-id-conflict");
+    assert_eq!(
+        mcp.host.state().runtime.lock().unwrap().state().revision,
+        first["revision"].as_u64().unwrap()
+    );
+}

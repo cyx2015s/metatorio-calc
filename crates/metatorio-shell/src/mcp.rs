@@ -61,8 +61,10 @@ pub use crate::{DEFAULT_MCP_BIND, DEFAULT_MCP_PORT, MCP_PATH};
 mod activities;
 mod planning;
 mod profiles;
+mod writes;
 use metatorio_runtime::analysis::AnalysisScope;
 use planning::PlanningRead;
+use writes::{Admission, Write};
 
 // dispatch 的 inputSchema **保持完整**：rmcp 会把整个 AppMessage 协议图
 // （46 个 $defs、89 个 $ref）内联进 tools/list，实测 44 KB、占工具面 77%。
@@ -632,27 +634,11 @@ impl MetatorioMcp {
                 None,
             ));
         }
-        // 幂等：必须在任何 await **之前**占位。旧写法只在入口「读」缓存、到配置完成
-        // 才「写」，中间隔着异步读目录，于是并发重试都能查空、各建一个项目
-        // （见 mcp::auto_plan_assets_tests::simultaneous_same_request_id_*）。
-        let mut claim: Option<RequestClaim> = None;
-        if let Some(request_id) = &params.request_id {
-            match claim_request_id(&host, request_id).await {
-                Claimed::Replay(mut payload, _is_error) => {
-                    if let serde_json::Value::Object(object) = &mut payload {
-                        object.insert("idempotent_replay".into(), serde_json::Value::Bool(true));
-                    }
-                    return Ok(CallToolResult::structured(payload));
-                }
-                Claimed::Busy => {
-                    return Err(McpError::internal_error(
-                        format!("同一 request_id（{request_id}）的请求仍在处理中，请稍后重试"),
-                        None,
-                    ));
-                }
-                Claimed::Own(owned) => claim = Some(owned),
-            }
-        }
+        let request =
+            match Write::begin(&host, RequestKind::AutoPlan, params.request_id.as_deref()).await? {
+                Admission::Replay(result) => return Ok(result),
+                Admission::Start(request) => request,
+            };
         // 1) 目标名 → 流：用当前/指定的上下文目录索引解析（只接受精确命中的**物品或
         //    流体**原型）。流体目标的温度区间默认取原型的 [default, max]，所以这里
         //    还要拿到原型库。
@@ -699,6 +685,7 @@ impl MetatorioMcp {
         // No suspension point between publication, scheduling and completion
         // of the idempotency claim. No public rollback edits.
         let (published, guard) = with_runtime(state, |runtime| {
+            writes::require_workspace(request.workspace, runtime).map_err(|e| e.to_string())?;
             let receipt = prepared.publish(runtime).map_err(|e| e.to_string())?;
             let guard = runtime
                 .edit_guard(receipt.created.projects[0])
@@ -765,10 +752,7 @@ impl MetatorioMcp {
             "auto_plan": { "status": status },
             "poll": poll,
         });
-        if let Some(claim) = claim.as_mut() {
-            claim.finish(payload.clone(), false);
-        }
-        Ok(CallToolResult::structured(payload))
+        Ok(request.finish(payload, true, false))
     }
 
     #[tool(
@@ -1227,40 +1211,37 @@ async fn dispatch_message(
     request_id: Option<String>,
     page: Page,
 ) -> Result<CallToolResult, McpError> {
-    // 0) 幂等：同一临界区里占位后再往下——并发同 id 也不能重复应用消息。
-    let mut claim: Option<RequestClaim> = None;
-    if let Some(request_id) = &request_id {
-        match claim_request_id(host, request_id).await {
-            Claimed::Replay(mut payload, is_error) => {
-                if let serde_json::Value::Object(object) = &mut payload {
-                    object.insert(
-                        "idempotent_replay".to_string(),
-                        serde_json::Value::Bool(true),
-                    );
-                }
-                let mut result = CallToolResult::structured(payload);
-                if is_error {
-                    result.is_error = Some(true);
-                }
-                return Ok(result);
-            }
-            Claimed::Busy => {
-                return Err(McpError::internal_error(
-                    format!("同一 request_id（{request_id}）的请求仍在处理中，请稍后重试"),
-                    None,
-                ));
-            }
-            Claimed::Own(owned) => claim = Some(owned),
-        }
-    }
-
-    // 1) reducer：短临界区（放进阻塞线程池，避免占用 tokio worker）。
+    let request = match Write::begin(host, RequestKind::Dispatch, request_id.as_deref()).await? {
+        Admission::Replay(result) => return Ok(result),
+        Admission::Start(request) => request,
+    };
     prepare_edit_context(host.state(), &message)
         .await
         .map_err(|error| {
             McpError::invalid_params(error.to_string(), serde_json::to_value(error).ok())
         })?;
+    let keyed = request.keyed();
+    let task = execute_dispatch(host.clone(), message, expected, request, page);
+    if !keyed {
+        return task.await;
+    }
+    // Once submitted to the reducer, a keyed write is owned by the host.
+    // Losing the caller while a blocking commit or its effects are in flight
+    // must never free its request_id for a second execution.
+    tokio::spawn(task)
+        .await
+        .map_err(|e| McpError::internal_error(format!("dispatch 任务异常 {e}"), None))?
+}
+
+async fn execute_dispatch(
+    host: Arc<dyn Host>,
+    message: AppMessage,
+    expected: Option<metatorio_runtime::EditGuard>,
+    request: Write,
+    page: Page,
+) -> Result<CallToolResult, McpError> {
     let reduce_app = host.clone();
+    let workspace = request.workspace;
     let guard = expected.clone();
     let edit_error = |error: metatorio_runtime::Diagnostic| {
         McpError::invalid_params(
@@ -1274,6 +1255,7 @@ async fn dispatch_message(
             .runtime
             .lock()
             .map_err(|_| "runtime 锁已损坏（poisoned）".to_string())?;
+        writes::require_workspace(workspace, &runtime)?;
         crate::app::commit_edit(&mut runtime, guard.as_ref(), message)
     })
     .await
@@ -1286,7 +1268,7 @@ async fn dispatch_message(
         errors,
         diagnostics,
         ..
-    } = run_dispatch_commands(host, &mut outcome, expected.as_ref())
+    } = run_dispatch_commands(&host, &mut outcome, expected.as_ref())
         .await
         .map_err(edit_error)?;
     let solve = solve.and_then(|result| serde_json::to_value(&result).ok());
@@ -1313,21 +1295,7 @@ async fn dispatch_message(
         "errors": errors, "diagnostics": diagnostics,
         "page": report.value(page),
     });
-    // 有失败时把结果标记为错误：agent 必须能区分「命令跑了但失败了」
-    // 与「命令跑了且成功但恰好没有求解产出」。
-    let is_error = !errors.is_empty();
-    // Retry a rejected request, but replay any committed edit. A failed
-    // autosave must not execute a second edit after an undo or a lost reply.
-    if (!is_error || outcome.changed)
-        && let Some(claim) = claim.as_mut()
-    {
-        claim.finish(payload.clone(), is_error);
-    }
-    let mut result = CallToolResult::structured(payload);
-    if is_error {
-        result.is_error = Some(true);
-    }
-    Ok(result)
+    Ok(request.finish(payload, outcome.changed, !errors.is_empty()))
 }
 
 // Do not publish a read guard for a mixture of two different snapshots.

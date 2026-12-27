@@ -1,7 +1,7 @@
 //! Idempotency shared by MCP dispatch and background plan submission.
 //! A request waiting on a particular attempt must learn how *that* attempt
 //! ended, even if another caller reused the key before the waiter resumed.
-use crate::host::Host;
+use crate::host::{Host, WorkspaceId};
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,10 +17,29 @@ use tokio::{
 // waiters, copying the wire value only after releasing the cache mutex.
 type Receipt = Arc<(Value, bool)>;
 
+/// Keys are shared across tools. A stale retry must not perform an edit
+/// on a new document, nor can one tool return another tool's wire reply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestKind {
+    Dispatch,
+    AutoPlan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestSource {
+    pub workspace: WorkspaceId,
+    pub kind: RequestKind,
+}
+
+struct Entry<T> {
+    source: RequestSource,
+    value: T,
+}
+
 #[derive(Default)]
 struct Entries {
-    pending: HashMap<String, watch::Sender<Option<Receipt>>>,
-    ready: HashMap<String, Receipt>,
+    pending: HashMap<String, Entry<watch::Sender<Option<Receipt>>>>,
+    ready: HashMap<String, Entry<Receipt>>,
     completed: VecDeque<String>,
 }
 
@@ -31,25 +50,36 @@ enum Reservation {
     Ready(Receipt),
     Wait(watch::Receiver<Option<Receipt>>),
     Proceed,
+    Conflict,
+    Unavailable,
 }
 
 impl DispatchCache {
     const CAPACITY: usize = 256;
 
-    fn reserve(&self, key: &str) -> Reservation {
+    fn reserve_for(&self, key: &str, source: RequestSource) -> Reservation {
         let Ok(mut cache) = self.0.lock() else {
-            // Keep the host's fallback if the cache lock is poisoned.
-            return Reservation::Proceed;
+            return Reservation::Unavailable;
         };
         if let Some(reply) = cache.ready.get(key) {
-            return Reservation::Ready(reply.clone());
+            return if reply.source == source {
+                Reservation::Ready(reply.value.clone())
+            } else {
+                Reservation::Conflict
+            };
         }
         if let Some(attempt) = cache.pending.get(key) {
-            // Subscribe while we still know which attempt owns the key.
-            return Reservation::Wait(attempt.subscribe());
+            return if attempt.source == source {
+                // Subscribe while we still know which attempt owns the key.
+                Reservation::Wait(attempt.value.subscribe())
+            } else {
+                Reservation::Conflict
+            };
         }
-        let (attempt, _) = watch::channel(None);
-        cache.pending.insert(key.to_owned(), attempt);
+        let (value, _) = watch::channel(None);
+        cache
+            .pending
+            .insert(key.to_owned(), Entry { source, value });
         Reservation::Proceed
     }
 
@@ -60,7 +90,13 @@ impl DispatchCache {
             let Some((key, attempt)) = cache.pending.remove_entry(key) else {
                 return;
             };
-            cache.ready.insert(key.clone(), reply.clone());
+            cache.ready.insert(
+                key.clone(),
+                Entry {
+                    source: attempt.source,
+                    value: reply.clone(),
+                },
+            );
             cache.completed.push_back(key);
             // Only completed requests count towards the bound. A long-running
             // operation gets the same replay window as a fast one.
@@ -70,7 +106,7 @@ impl DispatchCache {
             } else {
                 None
             };
-            (attempt, evicted)
+            (attempt.value, evicted)
         };
         // No wakeups or potentially expensive payload drops under the lock.
         let _ = attempt.send(Some(reply));
@@ -92,6 +128,8 @@ pub(crate) enum Claimed {
     Replay(Value, bool),
     Own(RequestClaim),
     Busy,
+    Conflict,
+    Unavailable,
 }
 
 /// Only the owner may settle an attempt. The caller decides whether an error
@@ -127,10 +165,16 @@ async fn settled(mut attempt: watch::Receiver<Option<Receipt>>) -> Option<Receip
     attempt.borrow().clone()
 }
 
-pub(crate) async fn claim_request_id(host: &Arc<dyn Host>, request_id: &str) -> Claimed {
+pub(crate) async fn claim_request_id(
+    host: &Arc<dyn Host>,
+    request_id: &str,
+    source: RequestSource,
+) -> Claimed {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
-        let reply = match host.state().dispatch_cache.reserve(request_id) {
+        let reply = match host.state().dispatch_cache.reserve_for(request_id, source) {
+            Reservation::Conflict => return Claimed::Conflict,
+            Reservation::Unavailable => return Claimed::Unavailable,
             Reservation::Ready(reply) => reply,
             Reservation::Proceed => {
                 return Claimed::Own(RequestClaim {
@@ -161,8 +205,17 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     impl DispatchCache {
+        fn reserve(&self, key: &str) -> Reservation {
+            static SOURCE: std::sync::LazyLock<RequestSource> =
+                std::sync::LazyLock::new(|| RequestSource {
+                    workspace: metatorio_runtime::Runtime::new().workspace_id(),
+                    kind: RequestKind::Dispatch,
+                });
+            self.reserve_for(key, *SOURCE)
+        }
+
         fn get(&self, key: &str) -> Option<(Value, bool)> {
-            let reply = self.0.lock().unwrap().ready.get(key)?.clone();
+            let reply = self.0.lock().unwrap().ready.get(key)?.value.clone();
             Some(Arc::unwrap_or_clone(reply))
         }
 
@@ -208,6 +261,44 @@ mod tests {
             cache.complete(&key, serde_json::json!({}), false);
         }
         assert!(cache.get("a").is_none(), "最早的条目应被淘汰");
+    }
+
+    #[test]
+    fn a_different_caller_never_subscribes_to_a_matching_number() {
+        let cache = DispatchCache::default();
+        let source = RequestSource {
+            workspace: metatorio_runtime::Runtime::new().workspace_id(),
+            kind: RequestKind::Dispatch,
+        };
+        let tool = RequestSource {
+            kind: RequestKind::AutoPlan,
+            ..source
+        };
+        let replacement = RequestSource {
+            workspace: metatorio_runtime::Runtime::new().workspace_id(),
+            ..source
+        };
+        assert!(matches!(
+            cache.reserve_for("x", source),
+            Reservation::Proceed
+        ));
+        for other in [tool, replacement] {
+            assert!(matches!(
+                cache.reserve_for("x", other),
+                Reservation::Conflict
+            ));
+        }
+        cache.complete("x", Value::Null, false);
+        for other in [tool, replacement] {
+            assert!(matches!(
+                cache.reserve_for("x", other),
+                Reservation::Conflict
+            ));
+        }
+        assert!(matches!(
+            cache.reserve_for("x", source),
+            Reservation::Ready(_)
+        ));
     }
 
     #[test]
