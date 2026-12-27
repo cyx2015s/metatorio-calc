@@ -204,12 +204,17 @@ withBrowser({ port: Number(process.env.UI_TEST_PORT || 5388) }, async (browser, 
   await write({ reject: '拒绝保存该工厂的偏好' }, () => preserve.click(),
     factory({ set: { planning: { 'set-preserve-existing-mechanics': { preserve: true } } } }));
   assert.equal(await preserve.isChecked(), false);
-  const prefsLocal = [...marks, { field: 'alternative_count', value: 2 }];
-  await write({ local: prefsLocal }, async () => {
-    const count = prefs.locator('#alt-count');
-    await count.fill('2');
-    await count.blur();
-  }, factory({ set: { planning: { 'set-alternative-count': { count: 2 } } } }));
+  const setCount = async value => {
+    const local = [...marks, { field: 'alternative_count', value }];
+    await write({ local }, async () => {
+      const count = prefs.locator('#alt-count');
+      await count.fill(String(value));
+      await count.blur();
+    }, factory({ set: { planning: { 'set-alternative-count': { count: value } } } }));
+    return local;
+  };
+  await setCount(2);
+  const prefsLocal = await setCount(4);
   await button('完成', prefs).click();
   await button('项目默认').click();
   assert.equal(await scale.inputValue(), 'seconds');

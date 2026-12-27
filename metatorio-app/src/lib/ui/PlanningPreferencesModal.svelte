@@ -150,14 +150,13 @@
         </div>
       {/each}
       <div class="field">
-        <label for="alt-count">替代数量（自动规划时每个配方枚举几个备选机器）</label>
+        <label for="alt-count">替代数量（每项操作自动补选至几种机型）</label>
         <input
           id="alt-count"
           type="number"
           min="1"
-          max="3"
           value={String(planning.alternative_count)}
-          title="替代数量必须是 1 到 3 的整数"
+          title="替代数量必须是正整数。符合条件的机器偏好全部保留，并计入该数量。"
           onfocus={event => begin(event.currentTarget)}
           onchange={event => numberChanged(event.currentTarget, () => planning.alternative_count,
             count => ({ "set-alternative-count": { count } }))}

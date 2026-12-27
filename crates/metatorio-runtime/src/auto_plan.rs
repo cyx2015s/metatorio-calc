@@ -193,7 +193,7 @@ impl MachineSearch {
             .collect::<Vec<_>>()
             .join("；");
         vec![format!(
-            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中调整替代数量（1 至 3），或将需要的制造机、采矿机或泵加入机器偏好。"
+            "机型候选已截断，可能遗漏可行或更优方案。例如 {examples}。可在规划偏好中增大替代数量，或将需要的制造机、采矿机或泵加入机器偏好。"
         )]
     }
 }
@@ -571,8 +571,8 @@ fn fluid_record<'a>(ctx: &'a Context, name: &str) -> Option<&'a FluidComponent> 
 
 pub use metatorio_core::modules::module_allowed;
 
-/// 选取至多 alternative_count 台不同机器：项目偏好优先（**保留用户指定
-/// 的品质**），其次分数（复刻原版 measure_crafter：速度/碰撞箱面积 ×
+/// 保留兼容的显式偏好，再按分数补足到 alternative_count 种机型。
+/// 分数复刻原版 measure_crafter（速度/碰撞箱面积 ×
 /// (1+基础效果速度) × (1+基础效果产能×2) × 电动机器×8 × (1+插件槽)）。
 /// 自动枚举出的机器品质 = 主品质；与用户偏好重复时优先用户的品质。
 fn pick_machines<'a, F, S>(
@@ -593,17 +593,14 @@ where
         .collect();
     let mut out: Vec<IdWithQuality> = Vec::new();
     let available = candidates.len();
-    let contains_name = |out: &[IdWithQuality], name: &str| out.iter().any(|m| m.id == name);
-    // 用户偏好优先（带品质）；同一台机器只保留一次
+    // 候选来自按名称唯一的实体表，选中的项已从自动补选列表中移除。
     for pref in prefs {
         if let Some(index) = candidates
             .iter()
             .position(|(record, _)| record.name == pref.id)
         {
-            let record = candidates.remove(index).0;
-            if !contains_name(&out, &record.name) {
-                out.push(pref.clone());
-            }
+            candidates.remove(index);
+            out.push(pref.clone());
         }
     }
     candidates.sort_by(|a, b| {
@@ -612,7 +609,7 @@ where
             .then_with(|| a.0.name.cmp(&b.0.name))
     });
     for (record, _) in candidates {
-        if out.len() >= alternative_count.clamp(1, 3) {
+        if out.len() >= alternative_count.max(1) {
             let omitted = OmittedMachine {
                 first: &record.identity().name,
                 selected: out.len(),
@@ -620,12 +617,10 @@ where
             };
             return (out, Some(omitted));
         }
-        if !contains_name(&out, &record.name) {
-            out.push(IdWithQuality::new(
-                record.name.clone(),
-                major_quality.to_string(),
-            ));
-        }
+        out.push(IdWithQuality::new(
+            record.name.clone(),
+            major_quality.to_string(),
+        ));
     }
     (out, None)
 }

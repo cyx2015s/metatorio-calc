@@ -795,3 +795,88 @@ fn relaxed_tiles_reach_dependent_machines_without_unlocking_explicit_milestones(
     assert!(!locked.is_accessible(&fluid));
     assert!(!locked.is_accessible(&machine));
 }
+
+#[test]
+fn machine_shortlist_counts_available_types_even_with_an_unbounded_request() {
+    let mut dump = fixture();
+    for id in ["third", "fourth"] {
+        dump["assembling-machine"][id] = dump["assembling-machine"]["fast"].clone();
+        dump["mining-drill"][id] = dump["mining-drill"]["fast-drill"].clone();
+    }
+    for id in ["second", "third", "fourth"] {
+        dump["offshore-pump"][id] = dump["offshore-pump"]["pump"].clone();
+    }
+    let store = PrototypeStore::load(&dump).unwrap();
+    let mut opts = options(Some("nauvis"), None);
+    for count in [1, 3, 4, u32::MAX as usize, usize::MAX] {
+        opts.alternative_count = count;
+        let rows = enumerate(&store, &opts);
+        let mut machines = [0; 3];
+        for row in rows {
+            match row {
+                Mechanic::Recipe(_) => machines[0] += 1,
+                Mechanic::Mining(_) => machines[1] += 1,
+                Mechanic::TileExtract(_) => machines[2] += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(machines, [count.min(4); 3], "requested {count}");
+    }
+}
+
+#[test]
+fn fourth_machine_restores_feasibility_without_an_electricity_source() {
+    let electric = json!({"crafting_speed":2, "crafting_categories":["crafting"],
+        "energy_usage":"1MW", "energy_source":{"type":"electric"}});
+    let store = PrototypeStore::load(&json!({
+        "item":{"sample":{}},
+        "recipe":{"make":{"enabled":true, "energy_required":1, "ingredients":[],
+            "results":[{"type":"item","name":"sample","amount":1}]}},
+        "assembling-machine":{
+            "a":electric, "b":electric, "c":electric,
+            "manual":{"crafting_speed":1, "crafting_categories":["crafting"],
+                "energy_usage":"0W", "energy_source":{"type":"void"}}
+        }
+    }))
+    .unwrap();
+    let doc = serde_json::from_value(json!({"projects":[{
+        "id":1, "context_id":"test", "settings":{"all_accessible":true},
+        "factories":[{"id":2, "strict_source":true,
+            "targets":[{"id":3,"flow":{"Item":{"id":"sample","quality":"normal"}},"amount":1}]}]
+    }]}))
+    .unwrap();
+    let mut runtime = Runtime::from_document(doc);
+    runtime.install_context("test".into(), store);
+    let project = ProjectId(1);
+    let factory = FactoryId(2);
+    let error = runtime.auto_plan(project, factory).unwrap_err().to_string();
+    assert!(error.contains("3/4") && error.contains("manual"), "{error}");
+    assert!(!error.contains("1 至 3"), "{error}");
+    let action = serde_json::from_value(json!({"set-alternative-count":{"count":4}})).unwrap();
+    runtime
+        .dispatch(AppMessage::Project {
+            project,
+            action: ProjectAction::Planning(action),
+        })
+        .unwrap();
+    let solved = runtime.auto_plan(project, factory).unwrap();
+    assert!(matches!(solved.status, SolveStatus::Solved { .. }));
+    assert!(solved.report.planning_notices.is_empty());
+    assert!(matches!(
+        &runtime.state.project(project).unwrap().factories[0].mechanics[0].mechanic,
+        Mechanic::Recipe(r) if r.machine.id == "manual"
+    ));
+}
+
+#[test]
+fn planning_wire_schema_advertises_a_positive_count_without_a_three_machine_cap() {
+    let schema = serde_json::to_value(schemars::schema_for!(PlanningAction)).unwrap();
+    let count = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|v| v.pointer("/properties/set-alternative-count/properties/count"))
+        .unwrap();
+    assert_eq!(count["minimum"].as_f64(), Some(1.0), "{count}");
+    assert!(count["maximum"].as_u64().is_none_or(|n| n > 3), "{count}");
+}
