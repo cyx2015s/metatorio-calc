@@ -310,17 +310,8 @@ pub(crate) fn enumerate_with_inputs(
     let (environment, fixed, mut local) =
         prepare_candidates(store, ctx, options, accessibility, enumeration, inputs);
     let mut set = CandidateSet::default();
-    families::visit_families(
-        store,
-        ctx,
-        options,
-        &environment,
-        |name| {
-            let unlocked = accessibility.is_none_or(|access| recipe_unlocked(store, access, name));
-            set.skipped_locked_recipes += usize::from(!unlocked);
-            unlocked
-        },
-        |family| {
+    set.skipped_locked_recipes =
+        families::visit_families(store, ctx, options, &environment, accessibility, |family| {
             if !recipes_only || matches!(family.operation, families::Operation::Recipe { .. }) {
                 family.record_machines(&mut set.machine_search);
                 if let Enumeration::Index(index) = enumeration {
@@ -332,8 +323,7 @@ pub(crate) fn enumerate_with_inputs(
                     family.enumerate(ctx, &mut set.mechanics);
                 }
             }
-        },
-    );
+        });
     set.machine_search.merge(environment.fixed_search);
     set.mechanics.extend(fixed);
     if !recipes_only {
@@ -608,6 +598,7 @@ pub(crate) fn entity_available(
 pub(crate) fn check_beacon_plan(
     store: &PrototypeStore,
     plan: &crate::document::AutoBeaconPlan,
+    access: Option<&Accessibility>,
 ) -> Result<(), crate::RuntimeError> {
     let rows = &plan.module_config.beacons;
     if plan.strategy == crate::BeaconLayoutStrategy::Custom {
@@ -625,7 +616,20 @@ pub(crate) fn check_beacon_plan(
     // Saved preferences may predate a mod or force switch. Installed rows
     // tolerate absent prototypes for repair, but a new candidate must be
     // buildable as a whole. Do not price a partially populated tower.
-    crate::validate::validate_beacon_plan(store, plan)
+    crate::validate::validate_beacon_plan(store, plan)?;
+    if let Some(access) = access
+        && let Some((module, _)) = rows
+            .iter()
+            .filter(|b| b.count > 0 || plan.strategy != crate::BeaconLayoutStrategy::Custom)
+            .flat_map(|b| &b.modules)
+            .find(|(id, count)| *count > 0 && access.module_locked(&id.id))
+    {
+        return Err(crate::RuntimeError::InvalidValue(format!(
+            "里程碑已锁定插件 {}",
+            module.id
+        )));
+    }
+    Ok(())
 }
 
 /// 当前表面可用的枚举插件塔方案：方案里**每个**插件塔实体都要能在此建造。
@@ -633,11 +637,12 @@ pub(crate) fn buildable_beacon_plans<'a>(
     store: &PrototypeStore,
     options: &'a EnumerateOptions,
     environment: &SurfaceEnvironment,
+    access: Option<&Accessibility>,
 ) -> Vec<&'a crate::document::AutoBeaconPlan> {
     options
         .enumerate_beacons
         .iter()
-        .filter(|plan| check_beacon_plan(store, plan).is_ok())
+        .filter(|plan| check_beacon_plan(store, plan, access).is_ok())
         .filter(|plan| {
             plan.module_config.beacons.iter().all(|bc| {
                 store

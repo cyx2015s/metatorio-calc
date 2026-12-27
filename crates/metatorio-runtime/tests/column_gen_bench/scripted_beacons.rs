@@ -136,11 +136,12 @@ fn stored_plans(plans: Vec<AutoBeaconPlan>) -> Runtime {
         "planet":{"nauvis":{}}, "quality":{"normal":{"level":0}},
         "item":{"part":{"stack_size":50}},
         "assembling-machine":{"press":{
-            "crafting_categories":["crafting"],"crafting_speed":1,"allowed_effects":["speed"],
+            "crafting_categories":["crafting"],"crafting_speed":1,"allowed_effects":["speed"],"module_slots":1,
             "energy_source":{"type":"void"},"collision_box":[[-0.5,-0.5],[0.5,0.5]]
         }},
         "module":{
             "ordinary":{"category":"speed","effect":{"speed":1.0},"stack_size":50},
+            "spare":{"category":"speed","effect":{"speed":0.5},"stack_size":50},
             "bonus":{"category":"speed","effect":{"speed":0.5},"hidden":true,"stack_size":50}
         },
         "beacon":{
@@ -271,6 +272,109 @@ fn incomplete_tower_presets_never_turn_into_partial_or_downgraded_candidates() {
                 quotes.page(0, 1, None).unwrap(),
             ] {
                 assert_eq!(list.planning_notices, expected);
+            }
+        };
+        with_full_enumeration(run);
+        run();
+    });
+}
+
+#[test]
+fn explicit_module_locks_apply_to_new_slots_and_complete_towers_only() {
+    use metatorio_core::Accessible;
+    use metatorio_runtime::{Milestone, UniverseId, UniverseSolveStatus, analysis::AnalysisResult};
+
+    column_generation_session(|| {
+        let (p, f, u) = (ProjectId(1), FactoryId(2), UniverseId(3));
+        let mut spare = tower_plan("spare");
+        // A zero quantity is an empty socket, not a request for a locked item.
+        spare.module_config.beacons[0]
+            .modules
+            .push(("ordinary".into(), 0));
+        let initial = stored_plans(vec![tower_plan("ordinary"), spare]);
+        let store = initial.context_store(p).unwrap();
+        let mut doc = initial.document_for_save(p).unwrap();
+        let project = &mut doc.projects[0];
+        project.planning.enumerate_modules = vec!["ordinary".into(), "spare".into()];
+        project.settings.all_accessible = false;
+        for node in [
+            Accessible::Entity("press".into()),
+            Accessible::Entity("tower".into()),
+            Accessible::Recipe("part".into()),
+        ] {
+            project.settings.milestones.push(Milestone {
+                node,
+                unlocked: true,
+            });
+        }
+
+        // Neither module has a producer in this isolated line. As with Py
+        // stock, explicit equipment is still usable until the item is locked.
+        let run = || {
+            for (lock, bypass, expected, count) in [
+                (false, false, 1.25 / 3., 9),
+                (true, false, 1.25 / 2., 4),
+                (true, true, 1.25 / 3., 9),
+            ] {
+                let mut input = doc.clone();
+                let project = &mut input.projects[0];
+                project.settings.all_accessible = bypass;
+                if lock {
+                    project.settings.milestones.push(Milestone {
+                        node: Accessible::Item("ordinary".into()),
+                        unlocked: false,
+                    });
+                }
+                let mut rt = Runtime::from_document(input).unwrap();
+                rt.install_context("bench".into(), store.clone());
+                let snap = rt.solve_snapshot_inputs(p, f).unwrap();
+                assert_eq!(
+                    snap.resolve_accessibility().is_item_accessible("ordinary"),
+                    bypass
+                );
+                let recipes = factory_candidates(&snap)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|m| matches!(m, Mechanic::Recipe(_)))
+                    .count();
+                assert_eq!(recipes, count, "lock={lock}, bypass={bypass}");
+                let reply = rt.auto_plan(p, f).unwrap();
+                let joint = rt.auto_plan_universe(p, u).unwrap();
+                let SolveStatus::Solved { cost, .. } = reply.status else {
+                    panic!()
+                };
+                let UniverseSolveStatus::Solved { cost: total, .. } = joint.status else {
+                    panic!()
+                };
+                assert!((cost - expected).abs() < 1e-9, "{cost}");
+                assert!((total - expected).abs() < 1e-9, "{total}");
+                let notes = reply.report.planning_notices;
+                assert_eq!(notes, joint.report.planning_notices);
+                assert_eq!(
+                    notes.len(),
+                    if lock && !bypass { 2 } else { 0 },
+                    "{notes:?}"
+                );
+                assert!(
+                    notes
+                        .iter()
+                        .all(|s| s.contains("里程碑") && s.contains("ordinary"))
+                );
+                let snapshot = || rt.analysis_snapshot(p, AnalysisScope::Factory(f)).unwrap();
+                for (book, rows) in [
+                    (
+                        snapshot().candidate_recipe_prices(|_, _| {}).unwrap(),
+                        count,
+                    ),
+                    (snapshot().recipe_quotes(|_, _| {}).unwrap(), count - 1),
+                ] {
+                    let page = book.page(0, 16, None).unwrap();
+                    assert_eq!(page.planning_notices, notes);
+                    let AnalysisResult::RecipeLoss(prices) = page.result else {
+                        panic!()
+                    };
+                    assert_eq!(prices.recipes.len(), rows);
+                }
             }
         };
         with_full_enumeration(run);

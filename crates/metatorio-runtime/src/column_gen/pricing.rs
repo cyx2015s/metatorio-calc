@@ -23,9 +23,7 @@ use metatorio_solver::{AIndexMap, AIndexSet, control};
 mod loadouts;
 use crate::auto_plan::families::effects::exclusions;
 use crate::auto_plan::families::{Activity, Load, Operation, Slots, Unranked, visit_families};
-use crate::auto_plan::{
-    EnumerateOptions, fluids::LocalInputs, prepare_candidates, quality_name, recipe_unlocked,
-};
+use crate::auto_plan::{EnumerateOptions, fluids::LocalInputs, prepare_candidates, quality_name};
 pub(super) use loadouts::EffectCache;
 use loadouts::Replay;
 
@@ -390,7 +388,7 @@ pub(super) fn enumerate_cached(
         ctx,
         options,
         &environment,
-        |name| recipe_unlocked(store, accessibility, name),
+        Some(accessibility),
         |family| {
             if unavailable.is_some() {
                 return;

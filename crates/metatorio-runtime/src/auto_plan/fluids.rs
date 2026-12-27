@@ -342,14 +342,9 @@ pub(super) fn bind(
         let mut producers: Vec<_> = basis.iter().filter(|m| is_producer(m)).cloned().collect();
         environment.fuels.bind_fixed(&mut producers);
         inputs.observe_fixed(ctx, &producers);
-        families::visit_families(
-            store,
-            ctx,
-            options,
-            environment,
-            |name| access.is_none_or(|a| recipe_unlocked(store, a, name)),
-            |family| enumeration.probe_grades(ctx, &family, inputs),
-        );
+        families::visit_families(store, ctx, options, environment, access, |family| {
+            enumeration.probe_grades(ctx, &family, inputs)
+        });
         grew = false;
         for &(id, s) in &thermal {
             let count = environment.fuels.choices(id).len();

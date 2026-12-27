@@ -1153,10 +1153,24 @@ pub(crate) fn universe_candidates(
 }
 
 impl ProjectSnapshot {
-    // Both full candidate search and quotes of additional recipes discard
-    // invalid saved tower templates before enumerating machine families.
-    pub(crate) fn beacon_notices(&self) -> Vec<String> {
+    // Explain the same exclusions for full search and quotes of additional rows.
+    pub(crate) fn module_notices(&self, access: &Accessibility) -> Vec<String> {
         let mut notes = Vec::new();
+        for (index, module) in self
+            .project_doc
+            .planning
+            .enumerate_modules
+            .iter()
+            .enumerate()
+        {
+            if access.module_locked(&module.id) {
+                notes.push(format!(
+                    "枚举插件 {} 未参与规划，里程碑已锁定插件 {}",
+                    index + 1,
+                    module.id
+                ));
+            }
+        }
         for (index, plan) in self
             .project_doc
             .planning
@@ -1164,7 +1178,8 @@ impl ProjectSnapshot {
             .iter()
             .enumerate()
         {
-            if let Err(error) = crate::auto_plan::check_beacon_plan(&self.store, plan) {
+            if let Err(error) = crate::auto_plan::check_beacon_plan(&self.store, plan, Some(access))
+            {
                 notes.push(format!("插件塔方案 {} 未参与规划，{error}", index + 1));
             }
         }
@@ -1215,7 +1230,7 @@ impl UniverseSnapshot {
                 _ => None,
             }),
         );
-        notes.extend(self.beacon_notices());
+        notes.extend(self.module_notices(access));
         notes
     }
 }
@@ -1763,7 +1778,7 @@ impl SolveSnapshot {
                 .map(|e| (None, &e.flow)),
             selected.iter(),
         );
-        notes.extend(self.beacon_notices());
+        notes.extend(self.module_notices(access));
         notes
     }
 }

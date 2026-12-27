@@ -341,7 +341,7 @@ impl AnalysisSnapshot {
                     search.planning_notices.extend(if candidates {
                         snapshot.planning_notices(&access, &[])
                     } else {
-                        snapshot.beacon_notices()
+                        snapshot.module_notices(&access)
                     });
                     factory.mechanics = all
                         .mechanics
@@ -403,7 +403,7 @@ impl AnalysisSnapshot {
                     search.planning_notices.extend(if candidates {
                         snapshot.planning_notices(&access, &[])
                     } else {
-                        snapshot.beacon_notices()
+                        snapshot.module_notices(&access)
                     });
                     Some(document)
                 } else {

@@ -128,11 +128,21 @@ pub(crate) fn visit_families(
     ctx: &Context,
     options: &EnumerateOptions,
     environment: &SurfaceEnvironment,
-    mut include_recipe: impl FnMut(&str) -> bool,
+    accessibility: Option<&Accessibility>,
     mut visit: impl FnMut(Family<'_>),
-) {
+) -> usize {
+    let mut skipped = 0;
     let major_quality = quality_name(ctx, options.major_quality);
-    let plans = buildable_beacon_plans(store, options, environment);
+    // Equipment has its own optional access input on raw enumerators. Low-level
+    // pricing can also supply only the graph used for checking recipe unlocks.
+    let equipment = options.accessibility.as_ref().or(accessibility);
+    let plans = buildable_beacon_plans(store, options, environment, equipment);
+    let modules: Vec<_> = options
+        .enumerate_modules
+        .iter()
+        .filter(|id| equipment.is_none_or(|a| !a.module_locked(&id.id)))
+        .filter_map(|id| Some((id, store.item(&id.id)?.component::<ModuleComponent>()?)))
+        .collect();
     let mut emit = |name: &str,
                     machine: IdWithQuality,
                     operation: Operation<'_>,
@@ -148,12 +158,8 @@ pub(crate) fn visit_families(
         let receiver = host.receiver();
         let mut allowed_modules = Vec::new();
         if receiver.is_none_or(|r| r.uses_module_effects) {
-            for id in &options.enumerate_modules {
-                if let Some(module) = store
-                    .item(&id.id)
-                    .and_then(|r| r.component::<ModuleComponent>())
-                    && host.accepts(module)
-                {
+            for &(id, module) in &modules {
+                if host.accepts(module) {
                     allowed_modules.push(id.clone());
                 }
             }
@@ -189,7 +195,7 @@ pub(crate) fn visit_families(
         .collect();
     for record in store.group(PrototypeGroup::Recipe) {
         if metatorio_solver::control::check_cancelled().is_err() {
-            return;
+            return skipped;
         }
         let Some(recipe) = record.component::<RecipeComponent>() else {
             continue;
@@ -238,7 +244,11 @@ pub(crate) fn visit_families(
                     .unwrap_or(0.)
             },
         );
-        if machines.is_empty() || !include_recipe(&record.name) {
+        if machines.is_empty() {
+            continue;
+        }
+        if accessibility.is_some_and(|a| !recipe_unlocked(store, a, &record.name)) {
+            skipped += 1;
             continue;
         }
         for id in machines {
@@ -259,11 +269,11 @@ pub(crate) fn visit_families(
 
     // Asteroids are space inputs, not ground resources.
     if !environment.allows_ground() {
-        return;
+        return skipped;
     }
     for record in store.group(PrototypeGroup::Entity) {
         if metatorio_solver::control::check_cancelled().is_err() {
-            return;
+            return skipped;
         }
         if record.type_ != "resource" || !buildable_on_surface(store, record, environment) {
             continue;
@@ -311,4 +321,5 @@ pub(crate) fn visit_families(
             }
         }
     }
+    skipped
 }

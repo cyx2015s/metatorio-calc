@@ -142,6 +142,9 @@ pub struct Accessibility {
     // Only an explicit machine selection may use this fallback. Keep
     // automatic discovery (including blueprint equipment) conservative.
     ungated_grades: std::sync::Arc<[String]>,
+    // Keep only direct module bans. A graph can omit all equipment supply
+    // recipes while a planner still has modules in stock.
+    locked_modules: std::sync::Arc<[String]>,
 }
 
 impl Accessibility {
@@ -154,6 +157,14 @@ impl Accessibility {
     pub fn allows_preferred_quality(&self, name: &str) -> bool {
         self.is_accessible(&Accessible::Quality(name.to_owned()))
             || self.ungated_grades.iter().any(|q| q == name)
+    }
+
+    /// The player explicitly disabled this module item. An unavailable
+    /// source alone does not forbid using previously selected equipment.
+    pub fn module_locked(&self, name: &str) -> bool {
+        self.locked_modules
+            .binary_search_by(|n| n.as_str().cmp(name))
+            .is_ok()
     }
 
     pub fn accessible(&self) -> &AIndexSet<Accessible> {
@@ -1291,9 +1302,21 @@ pub fn compute_accessibility_with_graph(
         })
         .cloned()
         .collect();
+    let mut locked_modules = Vec::new();
+    for node in &options.forced_inaccessible {
+        if let Accessible::Item(name) = node
+            && store
+                .item(name)
+                .is_some_and(|r| r.component::<metatorio_data::ModuleComponent>().is_some())
+        {
+            locked_modules.push(name.clone());
+        }
+    }
+    locked_modules.sort_unstable();
     Accessibility {
         accessible: accessible.into(),
         ungated_grades,
+        locked_modules: locked_modules.into(),
     }
 }
 
