@@ -1681,28 +1681,46 @@ export type DocumentSync_Serialize = {
 };
 
 /**
- *  A replacement carries the committed entry or scalar, never an operation
- *  to replay on the client. Structural changes always return a full document.
+ *  One complete ordered list, with the same wire key and rows as in the file.
+ *  An expression owns its terms. Their order and duplicate file IDs survive.
+ */
+export type DocumentTable<F, I> = DocumentTable_Serialize<F, I> | DocumentTable_Deserialize<F, I>;
+
+/**
+ *  One complete ordered list, with the same wire key and rows as in the file.
+ *  An expression owns its terms. Their order and duplicate file IDs survive.
+ */
+export type DocumentTable_Deserialize<F, I> = ({ targets: FlowTarget_Deserialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Deserialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: I[] }) & { target_expressions?: never; targets?: never };
+
+/**
+ *  One complete ordered list, with the same wire key and rows as in the file.
+ *  An expression owns its terms. Their order and duplicate file IDs survive.
+ */
+export type DocumentTable_Serialize<F, I> = ({ targets: FlowTarget_Serialize<F>[] }) & { external_inputs?: never; target_expressions?: never } | ({ target_expressions: TargetExpression_Serialize<F>[] }) & { external_inputs?: never; targets?: never } | ({ external_inputs: I[] }) & { target_expressions?: never; targets?: never };
+
+/**
+ *  Replacements carry committed data, never operations to replay.
+ *  Mixed tables and unclassified edits use the full document.
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
 export type DocumentUpdate = DocumentUpdate_Serialize | DocumentUpdate_Deserialize;
 
 /**
- *  A replacement carries the committed entry or scalar, never an operation
- *  to replay on the client. Structural changes always return a full document.
+ *  Replacements carry committed data, never operations to replay.
+ *  Mixed tables and unclassified edits use the full document.
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
+export type DocumentUpdate_Deserialize = { kind: "full"; document: AppDocument_Deserialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Deserialize<DualVar_Deserialize, ExternalInput_Deserialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Deserialize<LocatedDualVar_Deserialize, LocatedExternalInput_Deserialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Deserialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Deserialize };
 
 /**
- *  A replacement carries the committed entry or scalar, never an operation
- *  to replay on the client. Structural changes always return a full document.
+ *  Replacements carry committed data, never operations to replay.
+ *  Mixed tables and unclassified edits use the full document.
  *  RevisionOnly carries a new history revision without file changes. Keep
  *  the document only when the receiver accepted the exact base revision.
  */
-export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
+export type DocumentUpdate_Serialize = { kind: "full"; document: AppDocument_Serialize } | { kind: "current"; base: number } | { kind: "revision-only"; base: number } | { kind: "scalar"; base: number; project: ProjectId; scope: AnalysisScope; cell: DocumentCell; value: number | null } | { kind: "factory-table"; base: number; project: ProjectId; factory: FactoryId; table: DocumentTable_Serialize<DualVar_Serialize, ExternalInput_Serialize> } | { kind: "universe-table"; base: number; project: ProjectId; universe: UniverseId; table: DocumentTable_Serialize<LocatedDualVar_Serialize, LocatedExternalInput_Serialize> } | { kind: "factory-row"; base: number; project: ProjectId; factory: FactoryId; index: number; entry: MechanicEntry_Serialize } | { kind: "universe-row"; base: number; project: ProjectId; universe: UniverseId; index: number; entry: UniverseMechanicEntry_Serialize };
 
 /**
  *  流标识。

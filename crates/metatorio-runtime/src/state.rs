@@ -34,7 +34,7 @@ pub use review::{MachineIssue, MachineReview, MachineReviewSnapshot};
 mod settings;
 use history::History;
 mod sync;
-pub use sync::{DocumentCell, DocumentSync, DocumentUpdate};
+pub use sync::{DocumentCell, DocumentSync, DocumentTable, DocumentUpdate};
 pub use world::{Changed, ChildOf, Enabled, SolveGenerations, read};
 
 use schemars::JsonSchema;

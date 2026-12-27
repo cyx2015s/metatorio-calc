@@ -11,6 +11,26 @@ use std::collections::HashSet;
 
 type Applied = Result<Outcome, RuntimeError>;
 
+impl read::ReadScope<'_> {
+    pub(in crate::state) fn flow_table<I: Entry + Node>(
+        self,
+        table: row::Table,
+    ) -> DocumentTable<I::Flow, I>
+    where
+        I::Flow: Send + Sync + 'static,
+    {
+        match table {
+            row::Table::Targets => DocumentTable::Targets(materialize(self.w, self.id)),
+            row::Table::TargetExpressions => {
+                DocumentTable::TargetExpressions(materialize(self.w, self.id))
+            }
+            row::Table::ExternalInputs => {
+                DocumentTable::ExternalInputs(materialize(self.w, self.id))
+            }
+        }
+    }
+}
+
 pub(in crate::state) struct Tables<'a, 'tx, I: Entry> {
     edit: &'a mut Edit<'tx>,
     project: ProjectId,
@@ -67,11 +87,18 @@ where
     I::Flow: ItemIdent,
 {
     pub(in crate::state) fn apply(mut self, action: TableAction<I::Flow>) -> Applied {
-        match action {
-            TableAction::Target(edit) => self.edit_target(edit),
-            TableAction::TargetExpression(edit) => self.edit_expression(edit),
-            TableAction::ExternalInput(edit) => self.edit_input(edit),
-        }
+        let (table, outcome) = match action {
+            TableAction::Target(edit) => (row::Table::Targets, self.edit_target(edit)),
+            TableAction::TargetExpression(edit) => {
+                (row::Table::TargetExpressions, self.edit_expression(edit))
+            }
+            TableAction::ExternalInput(edit) => (row::Table::ExternalInputs, self.edit_input(edit)),
+        };
+        // Prefer an exact scalar address when the edit supplied one.
+        self.edit
+            .row
+            .get_or_insert((self.project, self.scope, row::Row::Table(table)));
+        outcome
     }
 
     fn edit_target(&mut self, action: TargetAction<I::Flow>) -> Applied {
@@ -190,8 +217,7 @@ where
         Outcome::solve(self.project, self.scope)
     }
 
-    // Only for a single scalar write. Schema and quality changes clear the
-    // hint at commit. Batched prices and structural edits never set one.
+    // Schema and quality changes clear both scalar and table hints at commit.
     fn scalar(&mut self, cell: DocumentCell) {
         self.edit.row = Some((self.project, self.scope, row::Row::Scalar(cell)));
     }

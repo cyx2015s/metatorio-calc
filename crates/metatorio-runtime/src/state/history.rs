@@ -83,11 +83,24 @@ impl History {
             .map(|s| s.delta)
             .filter(|d| *d != Delta::Session);
         let first = edits.next().unwrap_or(Delta::Session);
-        if edits.all(|d| d == first) {
-            first
-        } else {
-            Delta::Full
-        }
+        // A reorder or insertion can change the meaning of a position.
+        // On mixed addresses only the whole shared table is safe to replace.
+        edits
+            .try_fold(first, |previous, next| {
+                if previous == next {
+                    return Some(previous);
+                }
+                let (Delta::Row((p, s, a)), Delta::Row((q, t, b))) = (previous, next) else {
+                    return None;
+                };
+                let table = a.table()?;
+                (p == q && s == t && Some(table) == b.table()).then_some(Delta::Row((
+                    p,
+                    s,
+                    row::Row::Table(table),
+                )))
+            })
+            .unwrap_or(Delta::Full)
     }
 
     pub(super) fn record(

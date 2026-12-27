@@ -48,5 +48,14 @@ export function solveVersions(document: AppDocument, reply: DocumentSync,
       : f.get(`${project}:${scope.factory}`);
     if (!stamp || stamp.since <= base) return;
   }
+  // Reordering independent rows may keep an existing solution. Edits
+  // that change prices, flow identities or sums must advance its stamp.
+  const update = reply.update;
+  if (update?.kind === 'factory-table' || update?.kind === 'universe-table') {
+    const local = update.kind === 'factory-table';
+    const key = `${update.project}:${local ? update.factory : update.universe}`;
+    const stamp = (local ? f : u).get(key);
+    if (!stamp || (stamp.since <= update.base && stamp !== (local ? factories : universes).get(key))) return;
+  }
   return { factories: f, universes: u };
 }

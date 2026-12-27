@@ -185,6 +185,26 @@ fn verify(state: &RuntimeState, old: &ReadSnapshot, kind: &str) {
                 json!({"kind":"revision-only","base":old.revision()})
             );
         }
+        "factory-table" | "universe-table" => {
+            let project = &mut actual["projects"][0];
+            assert_eq!(update["project"], project["id"]);
+            let (group, owner) = if kind == "factory-table" {
+                ("factories", "factory")
+            } else {
+                ("universes", "universe")
+            };
+            let scope = &mut project[group][0];
+            assert_eq!(update[owner], scope["id"]);
+            let table = update["table"].as_object().unwrap();
+            assert_eq!(table.len(), 1);
+            let (key, rows) = table.iter().next().unwrap();
+            assert!(matches!(
+                key.as_str(),
+                "targets" | "target_expressions" | "external_inputs"
+            ));
+            assert!(rows.is_array());
+            scope[key.as_str()] = rows.clone();
+        }
         "scalar" => {
             let project = &mut actual["projects"][0];
             assert_eq!(update["project"], project["id"]);
@@ -414,8 +434,224 @@ fn pinned_scalar_combines_only_the_same_address_across_missed_commits() {
         })),
     })
     .unwrap();
+    verify(r.state(), &fresh, "universe-table");
+    let pinned = r.sync_task(Some(fresh.revision()));
     r.dispatch(price(4.0)).unwrap();
-    verify(r.state(), &fresh, "full");
+    verify(r.state(), &fresh, "universe-table");
+    let pinned = pinned();
+    assert!(pinned.solve_generations.universes[0].2 <= fresh.revision());
+    let reordered = serde_json::to_value(pinned.update).unwrap();
+    assert_eq!(reordered["table"]["external_inputs"][0]["penalty"], 11.0);
+    let repriced = r.sync_document(Some(fresh.revision()));
+    assert!(repriced.solve_generations.universes[0].2 > fresh.revision());
+}
+
+#[test]
+fn structural_flow_edits_replay_only_their_table_in_both_namespaces() {
+    use metatorio_core::{DualVar, IdWithQuality, LocatedDualVar, Location};
+    fn exercise<F: Clone>(
+        kind: &str,
+        at: impl Fn(TableAction<F>) -> AppMessage,
+        item: F,
+        power: F,
+    ) {
+        let mut s = scalar_state();
+        for edit in [
+            TableAction::Target(TargetAction::AddMany {
+                targets: [1.0, 2.0]
+                    .map(|amount| NewTarget {
+                        flow: item.clone(),
+                        amount,
+                    })
+                    .into(),
+            }),
+            // Removing the first of two duplicate IDs exposes a different sibling.
+            TableAction::Target(TargetAction::Remove {
+                target: TargetId(8),
+            }),
+            TableAction::Target(TargetAction::SetFlow {
+                target: TargetId(8),
+                flow: item.clone(),
+            }),
+            TableAction::TargetExpression(TargetExpressionAction::SetTermFlow {
+                expression: TargetExpressionId(12),
+                term: TargetTermId(14),
+                flow: item.clone(),
+            }),
+            TableAction::TargetExpression(TargetExpressionAction::RemoveTerm {
+                expression: TargetExpressionId(12),
+                term: TargetTermId(14),
+            }),
+            TableAction::ExternalInput(ExternalInputAction::SetPrices {
+                prices: vec![
+                    ExternalPrice {
+                        flow: power,
+                        penalty: 0.5,
+                    },
+                    ExternalPrice {
+                        flow: item,
+                        penalty: 2.0,
+                    },
+                ],
+            }),
+        ] {
+            let before = s.read_snapshot();
+            assert!(s.dispatch(at(edit)).unwrap().changed);
+            verify(&s, &before, kind);
+            let stamps = s.sync_document(Some(before.revision())).solve_generations;
+            let local = kind == "factory-table";
+            assert_eq!(stamps.factories[0].2 > before.revision(), local);
+            assert_eq!(stamps.universes[0].2 > before.revision(), !local);
+            let after = s.read_snapshot();
+            s.undo().unwrap();
+            verify(&s, &after, kind);
+            let undone = s.read_snapshot();
+            s.redo().unwrap();
+            verify(&s, &undone, kind);
+            verify(&s, &before, "full"); // obsolete publication of this checkpoint
+        }
+    }
+    let project = ProjectId(1);
+    let ore = DualVar::Item(IdWithQuality::new("ore", "normal"));
+    exercise(
+        "factory-table",
+        |action| AppMessage::Factory {
+            project,
+            factory: FactoryId(2),
+            action: FactoryAction::Table(action),
+        },
+        ore.clone(),
+        DualVar::Electricity,
+    );
+    exercise(
+        "universe-table",
+        |action| AppMessage::Universe {
+            project,
+            universe: UniverseId(3),
+            action: UniverseAction::Table(action),
+        },
+        LocatedDualVar::new(Location::Planet("nauvis".into()), ore),
+        LocatedDualVar::new(Location::Space, DualVar::Electricity),
+    );
+}
+
+#[test]
+fn missed_table_edits_coalesce_only_within_one_scope_and_list() {
+    use metatorio_core::{DualVar, LocatedDualVar, Location};
+    let here = |action| AppMessage::Factory {
+        project: ProjectId(1),
+        factory: FactoryId(2),
+        action: FactoryAction::Table(action),
+    };
+    let mut s = scalar_state();
+    let aba = s.read_snapshot();
+    for flow in [DualVar::Heat, DualVar::Electricity] {
+        s.dispatch(here(TableAction::Target(TargetAction::SetFlow {
+            target: TargetId(8),
+            flow,
+        })))
+        .unwrap();
+    }
+    verify(&s, &aba, "factory-table");
+    assert_eq!(s.read_snapshot().export_document(), aba.export_document());
+    let sync = s.sync_document(Some(aba.revision()));
+    assert!(sync.solve_generations.factories[0].2 > aba.revision());
+    let start = s.read_snapshot();
+    // Two physical rows have the same ID. Only positions in the final
+    // table can describe the earlier scalar and the newly selected sibling.
+    for action in [
+        TargetAction::SetAmount {
+            target: TargetId(8),
+            amount: 4.0,
+        },
+        TargetAction::Remove {
+            target: TargetId(8),
+        },
+        TargetAction::SetAmount {
+            target: TargetId(8),
+            amount: 9.0,
+        },
+        TargetAction::add(DualVar::Heat, 2.0),
+    ] {
+        assert!(
+            s.dispatch(here(TableAction::Target(action)))
+                .unwrap()
+                .changed
+        );
+    }
+    verify(&s, &start, "factory-table");
+    let end = s.read_snapshot();
+    for _ in 0..4 {
+        s.undo().unwrap();
+    }
+    verify(&s, &end, "factory-table");
+    let branch = s.read_snapshot();
+    s.dispatch(here(TableAction::Target(TargetAction::add(
+        DualVar::Heat,
+        5.0,
+    ))))
+    .unwrap();
+    verify(&s, &end, "full"); // abandoned redo
+    s.dispatch(here(TableAction::ExternalInput(
+        ExternalInputAction::Remove {
+            input: ExternalInputId(5),
+        },
+    )))
+    .unwrap();
+    verify(&s, &branch, "full"); // same scope, different lists
+    let both = s.read_snapshot();
+    s.dispatch(here(TableAction::Target(TargetAction::Remove {
+        target: TargetId(7),
+    })))
+    .unwrap();
+    s.dispatch(AppMessage::Universe {
+        project: ProjectId(1),
+        universe: UniverseId(3),
+        action: UniverseAction::Table(TableAction::Target(TargetAction::add(
+            LocatedDualVar::new(Location::Space, DualVar::Heat),
+            2.0,
+        ))),
+    })
+    .unwrap();
+    verify(&s, &both, "full"); // same list, different scopes
+}
+
+#[test]
+fn raising_the_shared_quality_ceiling_cannot_be_reported_as_a_table_only_edit() {
+    use metatorio_core::{DualVar, IdWithQuality};
+    let mut runtime = Runtime::from_document(
+        serde_json::from_value(json!({
+            "projects":[{"id":1, "context_id":"game", "settings":{"quality_limit":"normal"},
+                "factories":[{"id":2}], "universes":[{"id":3}]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    runtime.install_context(
+        "game".into(),
+        metatorio_data::store::PrototypeStore::load(&json!({
+            "quality":{"normal":{"level":0,"next":"rare"},"rare":{"level":1}}, "item":{"ore":{}}
+        }))
+        .unwrap(),
+    );
+    let before = runtime.state().read_snapshot();
+    runtime
+        .dispatch(AppMessage::Factory {
+            project: ProjectId(1),
+            factory: FactoryId(2),
+            action: FactoryAction::Table(TableAction::Target(TargetAction::add(
+                DualVar::Item(IdWithQuality::new("ore", "rare")),
+                1.0,
+            ))),
+        })
+        .unwrap();
+    verify(runtime.state(), &before, "full");
+    let sync = runtime.sync_document(Some(before.revision()));
+    assert!(sync.solve_generations.universes[0].2 > before.revision());
+    assert_eq!(
+        serde_json::to_value(sync.update).unwrap()["document"]["projects"][0]["settings"]["quality_limit"],
+        "rare"
+    );
 }
 
 #[test]

@@ -9,6 +9,28 @@ pub(super) type Key = (ProjectId, AnalysisScope, MechanicId);
 pub(super) enum Row {
     Mechanic(usize),
     Scalar(DocumentCell),
+    Table(Table),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Table {
+    Targets,
+    TargetExpressions,
+    ExternalInputs,
+}
+
+impl Row {
+    pub(super) fn table(self) -> Option<Table> {
+        Some(match self {
+            Self::Mechanic(_) => return None,
+            Self::Table(table) => table,
+            Self::Scalar(DocumentCell::Amount { .. }) => Table::Targets,
+            Self::Scalar(DocumentCell::Penalty { .. }) => Table::ExternalInputs,
+            Self::Scalar(DocumentCell::Constant { .. } | DocumentCell::Coefficient { .. }) => {
+                Table::TargetExpressions
+            }
+        })
+    }
 }
 
 pub(super) fn update(
@@ -31,6 +53,20 @@ pub(super) fn update(
                 universe,
                 index,
                 entry: rows.universe_entry(index)?,
+            },
+        },
+        Row::Table(table) => match scope {
+            AnalysisScope::Factory(factory) => DocumentUpdate::FactoryTable {
+                base,
+                project,
+                factory,
+                table: rows.flow_table(table),
+            },
+            AnalysisScope::Universe(universe) => DocumentUpdate::UniverseTable {
+                base,
+                project,
+                universe,
+                table: rows.flow_table(table),
             },
         },
         Row::Scalar(cell) => {

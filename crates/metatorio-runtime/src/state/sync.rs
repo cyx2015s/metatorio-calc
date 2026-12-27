@@ -1,11 +1,13 @@
 //! IPC updates come from the committed frame. Ignore session-only edits
-//! when testing whether all file changes affect the same live row.
+//! when deciding whether a row or one ordered flow table is sufficient.
 use super::{HistoryStatus, RuntimeState, history::Delta};
 use crate::{
-    AppDocument, FactoryId, MechanicEntry, ProjectId, UniverseId, UniverseMechanicEntry,
+    AppDocument, ExternalInput, FactoryId, FlowTarget, LocatedExternalInput, MechanicEntry,
+    ProjectId, TargetExpression, UniverseId, UniverseMechanicEntry,
     analysis::AnalysisScope,
     id::{ExternalInputId, TargetExpressionId, TargetId, TargetTermId},
 };
+use metatorio_core::{DualVar, LocatedDualVar};
 use metatorio_data::store::PrototypeStore;
 use serde::Serialize;
 use std::sync::Arc;
@@ -64,8 +66,19 @@ pub enum DocumentCell {
     },
 }
 
-/// A replacement carries the committed entry or scalar, never an operation
-/// to replay on the client. Structural changes always return a full document.
+/// One complete ordered list, with the same wire key and rows as in the file.
+/// An expression owns its terms. Their order and duplicate file IDs survive.
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentTable<F, I> {
+    Targets(Vec<FlowTarget<F>>),
+    TargetExpressions(Vec<TargetExpression<F>>),
+    ExternalInputs(Vec<I>),
+}
+
+/// Replacements carry committed data, never operations to replay.
+/// Mixed tables and unclassified edits use the full document.
 /// RevisionOnly carries a new history revision without file changes. Keep
 /// the document only when the receiver accepted the exact base revision.
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -87,6 +100,18 @@ pub enum DocumentUpdate {
         scope: AnalysisScope,
         cell: DocumentCell,
         value: f64,
+    },
+    FactoryTable {
+        base: u64,
+        project: ProjectId,
+        factory: FactoryId,
+        table: DocumentTable<DualVar, ExternalInput>,
+    },
+    UniverseTable {
+        base: u64,
+        project: ProjectId,
+        universe: UniverseId,
+        table: DocumentTable<LocatedDualVar, LocatedExternalInput>,
     },
     FactoryRow {
         base: u64,
