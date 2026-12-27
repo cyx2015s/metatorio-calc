@@ -44,6 +44,8 @@ pub(super) fn builder() -> Builder<tauri::Wry> {
                 load_game_context,
                 load_dump,
                 install_profile,
+                preview_profile,
+                profile_rules,
                 list_contexts,
                 pick_game_executable,
                 pick_dump_file,

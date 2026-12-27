@@ -2,6 +2,7 @@
 
 pub mod editor;
 pub mod process;
+pub mod profiles;
 pub mod project;
 pub mod scenario;
 pub mod session;

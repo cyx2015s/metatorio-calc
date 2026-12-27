@@ -2,6 +2,7 @@ use clap::Parser;
 use metatorio_native::{
     configure,
     process::ProcessPanel,
+    profiles::ProfilePanel,
     project::Scope,
     scenario,
     session::{Dialog, Session},
@@ -22,6 +23,9 @@ struct Options {
     /// Factorio data-raw-dump.json (defaults to the repository fixture)
     #[arg(long)]
     dump: Option<PathBuf>,
+    /// Review a force capture or replayable rules against the original --dump
+    #[arg(long, requires = "dump", conflicts_with_all = ["context_id", "project", "processes", "rows"])]
+    capture: Option<PathBuf>,
     /// Check the dump's content ID, or use an explicit legacy alias
     #[arg(long, requires = "dump")]
     context_id: Option<String>,
@@ -36,6 +40,7 @@ struct Options {
 enum Workspace {
     Projects(Box<Session>),
     Processes(Box<ProcessPanel>),
+    Profiles(Box<ProfilePanel>),
 }
 
 struct Desktop {
@@ -47,6 +52,10 @@ struct Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let (unsaved, pending) = match &mut self.workspace {
+            Workspace::Profiles(panel) => {
+                egui::CentralPanel::default().show(ctx, |ui| panel.show(ui, choose_profile_path));
+                (panel.unsaved(), panel.pending())
+            }
             Workspace::Processes(panel) => {
                 egui::CentralPanel::default().show(ctx, |ui| panel.show(ui));
                 (panel.unsaved(), panel.writing())
@@ -107,6 +116,23 @@ impl eframe::App for Desktop {
     }
 }
 
+// Invoked on the profile worker, never in an egui frame.
+fn choose_profile_path() -> Result<Option<PathBuf>, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(rt.block_on(async {
+        rfd::AsyncFileDialog::new()
+            .set_title("另存规则副本 · 请选择新文件名")
+            .add_filter("Factorio 原型数据", &["json"])
+            .set_file_name("profile-dump.json")
+            .save_file()
+            .await
+            .map(|file| file.path().to_owned())
+    }))
+}
+
 fn load_project(options: Options) -> Result<Runtime, Box<dyn Error>> {
     if options.rows.is_some_and(|n| n < 3) {
         return Err("--rows 至少为 3".into());
@@ -138,7 +164,8 @@ fn load_project(options: Options) -> Result<Runtime, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::parse();
-    let projects = if options.processes {
+    let profile = options.dump.clone().zip(options.capture.clone());
+    let projects = if options.processes || profile.is_some() {
         None
     } else {
         Some(load_project(options)?)
@@ -165,7 +192,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         config,
         Box::new(move |cc| {
             configure(&cc.egui_ctx);
-            let workspace = if let Some((runtime, handle)) = project_host {
+            let workspace = if let Some((dump, capture)) = profile {
+                Workspace::Profiles(Box::new(ProfilePanel::open(dump, capture)))
+            } else if let Some((runtime, handle)) = project_host {
                 let first = runtime
                     .state
                     .document

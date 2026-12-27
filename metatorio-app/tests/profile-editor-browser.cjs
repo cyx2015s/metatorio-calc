@@ -1,0 +1,318 @@
+// Build metatorio-headless first or set METATORIO_HEADLESS. Optionally point
+// METATORIO_TURD_OUTPUT at a matching Factorio script-output/ directory.
+const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {withBrowser} = require('./browser-harness.cjs');
+const {seed} = require('./mechanic-layout.cjs');
+
+const root = path.resolve(__dirname, '../..');
+const cli = process.env.METATORIO_HEADLESS || path.join(root, 'target/debug',
+  process.platform === 'win32' ? 'metatorio-headless.exe' : 'metatorio-headless');
+const read = file => fs.readFileSync(file, 'utf8');
+function profile(dump, args = [], input) {
+  const run = spawnSync(cli, ['profile', dump, ...args], {
+    input, encoding:'utf8', maxBuffer:32 * 1024 * 1024, windowsHide:true,
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0) {
+    const error = JSON.parse(run.stderr.trim().split('\n').at(-1));
+    throw Error(error.message);
+  }
+  return JSON.parse(run.stdout);
+}
+
+async function editor(browser, url, work, dump, base, plugin) {
+  const compiler = path.join(root, 'example/extensions', plugin, 'profile.json');
+  const page = await browser.newPage({viewport:{width:1350, height:900}});
+  page.setDefaultTimeout(30000);
+  const errors = [], previews = [], installs = [], reopens = [];
+  const copies = new Map();
+  page.on('pageerror', error => errors.push(error.message));
+
+  // Only the context list and transport are simulated. Use the actual
+  // compiler on every edit, including the replay of a newly written file.
+  await page.exposeFunction('profileCommand', (command, args) => {
+    if (command === 'profile_rules') {
+      reopens.push(args.context);
+      const saved = profile(copies.get(args.context));
+      assert.equal(saved.context_id, args.context);
+      return JSON.stringify(saved.profile);
+    }
+    assert.equal(args.base, base);
+    if (command === 'preview_profile') {
+      const edits = args.changes.flatMap(({id, value}) => ['--set', id + '=' + value]);
+      const view = profile(dump, ['--compiler', compiler, '--capture', '-', ...edits], args.input);
+      previews.push({args, view});
+      return view;
+    }
+    assert.equal(command, 'install_profile');
+    assert.equal(plugin, 'recipe-permit', 'the optional game capture is preview-only');
+    assert.equal(args.rules, previews.at(-1).view.rules, 'install exactly the successful preview');
+    installs.push(args.rules);
+    const file = path.join(work, 'rules-' + installs.length + '.json');
+    const output = path.join(work, 'copy-' + installs.length + '.json');
+    fs.writeFileSync(file, args.rules, {flag:'wx'});
+    const {context_id:id, profile:p} = profile(dump, ['--rules', file, '--output', output]);
+    copies.set(id, output);
+    const [choice] = p.selections;
+    return {id, name:'许可副本 ' + id, profile:{
+      base_context:p.base_context, save:p.save, force:p.force, revision:p.revision,
+      replacements:0, machine_effects:0, machine_replacements:0,
+      choices:[[choice.source, choice.choice]], replayable:!!p.authoring, notes:p.authoring.notes,
+      enabled_recipes:choice.enabled_recipes?.length ?? 0, disabled_recipes:choice.disabled_recipes?.length ?? 0,
+    }};
+  });
+  await seed(page, 1);
+  await page.addInitScript(({base, id, title}) => {
+    window.__layoutDocument.projects[0].context_id = base;
+    const source = {
+      id:base, name:'原始数据', active:true, loaded:true, created_at:0,
+      game_version:'2.1', mods:[], groups:[], icon_root:null,
+    };
+    const contexts = [source];
+    const state = window.profileEditor = {writes:[], hold:null, release:null};
+    Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+      async writeText(text) { state.copied = text; },
+    }});
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command === 'list_contexts') return {active:base, contexts:structuredClone(contexts),
+        profile_compilers:[[id, title], ['test-extra','附加扩展']]};
+      if (command === 'catalog_index') return {...await invoke(command, args), context_id:base};
+      if (command === 'dispatch') {
+        state.writes.push(args);
+        throw Error('unexpected project edit');
+      }
+      if (!['preview_profile','profile_rules','install_profile'].includes(command)) return invoke(command, args);
+      if (state.failNext === command) {
+        state.failNext = null;
+        throw Error('模拟通信中断');
+      }
+      const result = await window.profileCommand(command, args);
+      if (state.hold === command) {
+        state.hold = null;
+        await new Promise(resolve => state.release = resolve);
+        state.release = null;
+      }
+      if (command !== 'install_profile') return result;
+      const copy = {...source, ...result, active:false};
+      contexts.push(copy);
+      return structuredClone(copy);
+    };
+  }, {base, ...JSON.parse(read(compiler))});
+  await page.goto(url, {timeout:60000});
+  const open = page.locator('[data-guide="data"]');
+  const dialog = page.getByRole('dialog', {name:'游戏数据与上下文'});
+  const button = (name, parent = dialog) => parent.getByRole('button', {name, exact:true});
+  const row = text => dialog.locator('.ctx-row').filter({hasText:text});
+  const original = row('原始数据');
+  const picker = button('读取采集…', original);
+  const upload = async text => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), picker.click()]);
+    await chooser.setFiles({name:'capture.json', mimeType:'application/json', buffer:Buffer.from(text)});
+  };
+  const hold = command => page.evaluate(command => { window.profileEditor.hold = command; }, command);
+  const waiting = () => page.waitForFunction(() => !!window.profileEditor.release);
+  const release = async () => {
+    await page.evaluate(() => window.profileEditor.release());
+    await page.waitForFunction(() => !window.profileEditor.release);
+  };
+  const unchanged = async () => {
+    await original.getByText('项目使用中').waitFor();
+    await original.getByText('全局激活').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.profileEditor.writes), []);
+    assert.equal(await page.evaluate(() => window.__layoutDocument.projects[0].context_id), base);
+    assert.deepEqual(errors, []);
+  };
+  await open.click({timeout:60000});
+  await picker.waitFor();
+  return {page, dialog, button, row, open, picker, previews, installs, copies, reopens,
+    hold, waiting, release, upload, unchanged,
+    publish:button('生成规则副本'), restore:button('恢复全部采集值'),
+    choice:text => dialog.locator('.choice').getByRole('button').filter({hasText:text}),
+    selected:text => dialog.locator('.choice button[aria-pressed=true]').filter({hasText:text}).waitFor(),
+  };
+}
+
+async function permit(browser, url, work) {
+  const dump = path.join(work, 'base.json');
+  const raw = '{"recipe":{"gear":{"enabled":true},"wire":{"enabled":true}}}';
+  fs.writeFileSync(dump, raw);
+  const base = profile(dump).context_id;
+  const capture = JSON.stringify({
+    version:1, base_context:base, save:'测试存档', force:'工程队', revision:'42',
+    providers:[{id:'metatorio-permit', version:'0.1.0', payload:{recipe:'gear', enabled:true}}],
+  }, null, 2) + '\r\n';
+  const {page, dialog, button, row, open, picker, hold, waiting, release, upload, unchanged,
+    choice, selected, publish, restore, previews, copies, reopens} =
+    await editor(browser, url, work, dump, base, 'recipe-permit');
+  const close = button('关闭游戏数据');
+  const counter = n => dialog.getByText('已改选 ' + n + ' / 1', {exact:true}).waitFor();
+  const ready = () => dialog.getByRole('status').filter({hasText:'规则副本已就绪'}).waitFor();
+
+  await dialog.getByText('生成游戏采集命令').click();
+  const tag = dialog.getByLabel('存档标签');
+  await tag.fill('invalid tag');
+  assert.equal(await button('复制采集命令').count(), 0);
+  await tag.fill('测试存档');
+  await dialog.getByRole('checkbox', {name:/附加扩展/}).uncheck();
+  await button('复制采集命令').click();
+  await dialog.getByRole('status').filter({hasText:'已复制'}).waitFor();
+  assert.equal(await page.evaluate(() => window.profileEditor.copied),
+    '/metatorio-capture ' + base + ' 测试存档 metatorio-permit');
+  await dialog.getByText('生成游戏采集命令').click();
+
+  // A late successful first read must not open an editor in a new session.
+  await hold('preview_profile');
+  await upload(capture);
+  await waiting();
+  assert.ok(await picker.isDisabled());
+  await close.click();
+  await open.click();
+  await release();
+  await dialog.getByRole('status').filter({hasText:'正在读取势力'}).waitFor({state:'hidden'});
+  assert.ok(await picker.isEnabled());
+  assert.equal(await publish.count(), 0);
+  assert.equal(previews[0].args.input, capture, 'preserve the original UTF-8 text through IPC');
+
+  await upload(capture.replace(base, '0000000000000000'));
+  await dialog.getByRole('alert').filter({hasText:'0000000000000000'}).waitFor();
+  assert.equal(await publish.count(), 0);
+  // The form is valid, but the final projection must still check the dump.
+  await upload(capture.replace('gear', 'missing-gear'));
+  await selected('允许生产');
+  await publish.click();
+  await dialog.getByRole('alert').filter({hasText:'missing-gear'}).waitFor();
+  assert.ok(await publish.isEnabled(), 'projection errors permit retry');
+  assert.equal(copies.size, 0);
+  await button('返回').click();
+  await unchanged();
+
+  // The user can close from the title bar while a field is compiling.
+  // A successful result for gear must not replace a new wire editor.
+  await upload(capture);
+  await selected('允许生产');
+  await hold('preview_profile');
+  await choice('禁止生产').click();
+  await waiting();
+  await close.click();
+  await open.click();
+  await upload(capture.replace('gear', 'wire'));
+  await selected('允许生产');
+  await release();
+  await dialog.locator('.options strong').filter({hasText:'wire'}).waitFor();
+  await counter(0);
+  await button('返回').click();
+
+  await upload(capture);
+  await selected('允许生产');
+  await dialog.getByText('测试存档 / 工程队 · 42').waitFor();
+  await counter(0);
+  assert.ok(await restore.isDisabled());
+  await page.evaluate(() => window.profileEditor.failNext = 'preview_profile');
+  await choice('禁止生产').click();
+  await dialog.getByRole('alert').filter({hasText:'模拟通信中断'}).waitFor();
+  await selected('允许生产');
+  assert.ok(await publish.isDisabled(), 'do not publish a stale successful preview');
+  await button('保留上次预览').click();
+  assert.ok(await publish.isEnabled());
+  await hold('preview_profile');
+  await choice('禁止生产').click();
+  await waiting();
+  assert.ok(await publish.isDisabled() && await button('返回').isDisabled());
+  await release();
+  await selected('禁止生产');
+  await counter(1);
+  assert.deepEqual(previews.at(-1).args.changes, [{id:'metatorio-permit/permission', value:'no'}]);
+  await page.evaluate(() => window.profileEditor.failNext = 'preview_profile');
+  await restore.click();
+  await dialog.getByRole('alert').filter({hasText:'模拟通信中断'}).waitFor();
+  assert.ok(await publish.isDisabled());
+  await restore.click();
+  await selected('允许生产');
+  assert.ok(await publish.isEnabled());
+  await counter(0);
+  await choice('禁止生产').click();
+  await selected('禁止生产');
+  assert.equal(copies.size, 0);
+  await hold('install_profile');
+  await publish.click();
+  await waiting();
+  assert.ok(await publish.isDisabled() && await restore.isDisabled() && await choice('允许生产').isDisabled());
+  await release();
+  await ready();
+  await unchanged();
+  assert.equal(copies.size, 1);
+  const [[first, file]] = copies;
+  const original = read(file);
+  assert.equal(JSON.parse(original).recipe.gear, undefined);
+  const copy = row('许可副本 ' + first);
+  await copy.locator('summary').click();
+  await copy.getByText('启用 0 · 禁用 1 · 替换设备 0').waitFor();
+  await button('改选…', copy).click();
+  await selected('禁止生产');
+  await counter(1);
+  assert.deepEqual(reopens, [first]);
+  assert.equal(previews.at(-1).view.fields[0].captured, 'yes');
+  await restore.click();
+  await selected('允许生产');
+  await publish.click();
+  await ready();
+  await unchanged();
+  assert.equal(copies.size, 2);
+  assert.equal(await row('许可副本').count(), 2);
+  assert.equal(JSON.parse(read([...copies.values()][1])).recipe.gear.enabled, true);
+  assert.equal(read(file), original);
+  assert.equal(read(dump), raw);
+  await page.close();
+}
+
+async function turd(browser, url, work, output) {
+  const capture = read(path.join(output, 'turd/unselected.json'));
+  const base = JSON.parse(capture).base_context;
+  const {page, dialog, button, choice, selected, publish, restore, upload, unchanged, previews, installs} =
+    await editor(browser, url, work, path.join(output, 'data-raw-dump.json'), base, 'py-turd');
+  await upload(capture);
+  const search = dialog.getByRole('searchbox', {name:'搜索规则'});
+  await search.fill('extra-drones');
+  await dialog.locator('.list button').filter({hasText:'bhoddos-upgrade'}).click();
+  await selected('未选择');
+  await choice('extra-drones').click();
+  await dialog.getByRole('alert').filter({hasText:/extra-drones.*近似/}).waitFor();
+  assert.ok(await publish.isDisabled());
+  assert.equal(previews.at(-1).view.rules, null);
+  await search.fill('脚本事件');
+  await choice('仅估算存活设备').click();
+  await selected('仅估算存活设备');
+  await dialog.locator('.feedback').getByText(/近似.*extra-drones/).waitFor();
+  assert.ok(await publish.isEnabled());
+  const saved = JSON.parse(previews.at(-1).view.rules).authoring.values;
+  assert.equal(saved['metatorio-py-turd/bhoddos-upgrade'], 'extra-drones');
+  assert.equal(saved['metatorio-py-turd/@risk'], 'survival');
+  await search.clear();
+  const filter = dialog.getByRole('checkbox', {name:'仅看改选'});
+  await filter.check();
+  assert.equal(await dialog.locator('.list button').count(), 2);
+  await restore.click();
+  await dialog.getByText(/^已改选 0 \//).waitFor();
+  assert.ok(!await filter.isChecked() && await publish.isEnabled());
+  await button('返回').click();
+  await unchanged();
+  assert.deepEqual(installs, []);
+  await page.close();
+}
+
+withBrowser({port:Number(process.env.UI_TEST_PORT || 5274)}, async (browser, url) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'metatorio-profile-ui-'));
+  try {
+    await permit(browser, url, work);
+    const output = process.env.METATORIO_TURD_OUTPUT;
+    if (output) await turd(browser, url, work, output);
+    console.log('Profile editor browser passed' + (output ? ' with Py TURD.' : ' (permit only).'));
+  } finally {
+    fs.rmSync(work, {recursive:true, force:true});
+  }
+}).catch(error => { console.error(error); process.exitCode = 1; });

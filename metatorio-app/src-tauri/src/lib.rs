@@ -103,6 +103,33 @@ async fn install_profile(
 
 #[tauri::command]
 #[specta::specta]
+async fn preview_profile(
+    host: HostState<'_>,
+    base: String,
+    input: String,
+    changes: Vec<metatorio_shell::activities::editor::Change>,
+) -> Result<metatorio_shell::profiles::ProfilePreview, String> {
+    let host = host_of(&host);
+    tokio::task::spawn_blocking(move || {
+        host.state()
+            .profile_compilers()?
+            .preview(&base, &input, changes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn profile_rules(host: HostState<'_>, context: String) -> Result<String, String> {
+    let host = host_of(&host);
+    tokio::task::spawn_blocking(move || metatorio_shell::app::profile_rules(host.state(), &context))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
 fn list_contexts(host: HostState<'_>) -> ContextList {
     let host = host_of(&host);
     metatorio_shell::app::list_contexts(host.state())

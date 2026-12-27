@@ -9,6 +9,8 @@ export const commands = {
 	loadGameContext: (executablePath: string, modDir: string | null) => __TAURI_INVOKE<ContextInfo_Serialize>("load_game_context", { executablePath, modDir }),
 	loadDump: (path: string) => __TAURI_INVOKE<ContextInfo_Serialize>("load_dump", { path }),
 	installProfile: (base: string, rules: string) => __TAURI_INVOKE<ContextInfo_Serialize>("install_profile", { base, rules }),
+	previewProfile: (base: string, input: string, changes: ActivityChange[]) => __TAURI_INVOKE<ProfilePreview_Serialize>("preview_profile", { base, input, changes }),
+	profileRules: (context: string) => __TAURI_INVOKE<string>("profile_rules", { context }),
 	listContexts: () => __TAURI_INVOKE<ContextList_Serialize>("list_contexts"),
 	/**  打开系统文件对话框，选择 Factorio 可执行文件（用于导出游戏上下文）。 */
 	pickGameExecutable: () => __TAURI_INVOKE<string | null>("pick_game_executable"),
@@ -1463,7 +1465,7 @@ export type ContextInfo = ContextInfo_Serialize | ContextInfo_Deserialize;
 
 export type ContextInfo_Deserialize = {
 	id: string,
-	profile?: ProfileSummary | null,
+	profile?: ProfileSummary_Deserialize | null,
 	name: string,
 	created_at: number,
 	/**  导出时的游戏版本（拿不到 → `null`）。 */
@@ -1478,7 +1480,7 @@ export type ContextInfo_Deserialize = {
 
 export type ContextInfo_Serialize = {
 	id: string,
-	profile?: ProfileSummary,
+	profile?: ProfileSummary_Serialize,
 	name: string,
 	created_at: number,
 	/**  导出时的游戏版本（拿不到 → `null`）。 */
@@ -1496,11 +1498,15 @@ export type ContextList = ContextList_Serialize | ContextList_Deserialize;
 export type ContextList_Deserialize = {
 	active?: string | null,
 	contexts: ContextInfo_Deserialize[],
+	/**  (provider mod ID, title) in stable order. None denotes an invalid installation. */
+	profile_compilers?: ([string, string])[] | null,
 };
 
 export type ContextList_Serialize = {
 	active: string | null,
 	contexts: ContextInfo_Serialize[],
+	/**  (provider mod ID, title) in stable order. None denotes an invalid installation. */
+	profile_compilers: ([string, string])[] | null,
 };
 
 export type ContextsChangedEvent = ContextsChangedEvent_Serialize | ContextsChangedEvent_Deserialize;
@@ -3826,7 +3832,50 @@ export type ProductivityView_Serialize = {
 	ignore: boolean,
 };
 
-export type ProfileSummary = {
+export type ProfileOption = {
+	field: ActivityField,
+	captured: string,
+	help: string,
+	details: { [key in string]: string },
+};
+
+export type ProfilePreview = ProfilePreview_Serialize | ProfilePreview_Deserialize;
+
+export type ProfilePreview_Deserialize = {
+	base_context: string,
+	save: string,
+	force: string,
+	revision: string,
+	providers: { [key in string]: string },
+	fields: ProfileOption[],
+	notes: string[],
+	blocked: string[],
+	/**
+	 *  Only a fully composed, structurally checked snapshot can be installed.
+	 *  Installing also checks it against the complete base prototypes.
+	 */
+	rules?: string | null,
+};
+
+export type ProfilePreview_Serialize = {
+	base_context: string,
+	save: string,
+	force: string,
+	revision: string,
+	providers: { [key in string]: string },
+	fields: ProfileOption[],
+	notes: string[],
+	blocked: string[],
+	/**
+	 *  Only a fully composed, structurally checked snapshot can be installed.
+	 *  Installing also checks it against the complete base prototypes.
+	 */
+	rules: string | null,
+};
+
+export type ProfileSummary = ProfileSummary_Serialize | ProfileSummary_Deserialize;
+
+export type ProfileSummary_Deserialize = {
 	base_context: string,
 	save: string,
 	force: string,
@@ -3834,6 +3883,26 @@ export type ProfileSummary = {
 	choices: ([string, string])[],
 	replacements: number,
 	machine_effects: number,
+	machine_replacements?: number,
+	enabled_recipes?: number,
+	disabled_recipes?: number,
+	replayable?: boolean,
+	notes?: string[],
+};
+
+export type ProfileSummary_Serialize = {
+	base_context: string,
+	save: string,
+	force: string,
+	revision: string,
+	choices: ([string, string])[],
+	replacements: number,
+	machine_effects: number,
+	machine_replacements: number,
+	enabled_recipes: number,
+	disabled_recipes: number,
+	replayable: boolean,
+	notes: string[],
 };
 
 /**  项目级的持久改动（原先由 ProjectContext 承担）。 */

@@ -15,6 +15,10 @@
 <script lang="ts">
   import { runtime } from "$lib/runtime/store.svelte.ts";
   import { pickDumpFile, pickGameExecutable, pickModDir } from "$lib/runtime/client";
+  import { previewProfile, profileRules } from "$lib/runtime/client";
+  import CaptureCommand from "./CaptureCommand.svelte";
+  import type { ProfilePreview } from "$lib/runtime/bindings";
+  import ProfileEditor from "./ProfileEditor.svelte";
   import type { ProjectDocument } from "$lib/runtime/types";
   import { createBackdropClose } from "$lib/ui/modal-backdrop";
   import { decodeExtension } from "$lib/ui/input";
@@ -41,11 +45,44 @@
   let loadGameError = $state<string | null>(null);
   let pickingExe = $state(false);
   let pickingMod = $state(false);
-  let importing = $state<"picking" | "dump" | "rules">();
+  let importing = $state<"picking" | "dump" | "rules" | "preview">();
   const importBusy = $derived(!!importing || runtime.contextBusy);
   const rulePickers: Record<string, HTMLInputElement> = Object.create(null);
+  const capturePickers: Record<string, HTMLInputElement> = Object.create(null);
+  let editor = $state.raw<{ input: string; preview: ProfilePreview }>();
+  let generation = 0;
+  $effect(() => {
+    if (!dataOpen) {
+      generation++;
+      editor = undefined;
+    }
+  });
   let importError = $state("");
   let importNotice = $state("");
+
+  async function openProfile(base: string, source: HTMLInputElement | string) {
+    if (importBusy) return;
+    const file = typeof source === "string" ? undefined : source.files?.[0];
+    if (typeof source !== "string") {
+      source.value = "";
+      if (!file) return;
+    }
+    const request = ++generation;
+    importing = "preview";
+    importNotice = importError = "";
+    try {
+      if (file && file.size > 16 * 1024 * 1024) throw new Error("采集文件超过 16 MiB");
+      const input = typeof source === "string"
+        ? await profileRules(source)
+        : decodeExtension(await file!.arrayBuffer());
+      const preview = await previewProfile(base, input, []);
+      if (request === generation && dataOpen) editor = { input, preview };
+    } catch (e) {
+      if (request === generation) importError = String(e);
+    } finally {
+      importing = undefined;
+    }
+  }
 
   async function importDump() {
     if (importBusy) return;
@@ -175,17 +212,28 @@
       <header class="modal-head">
         <div class="modal-heading">
           <span class="eyebrow">游戏数据</span>
-          <strong>上下文与缓存</strong>
+          <strong>{editor ? "势力与规则选择" : "上下文与缓存"}</strong>
         </div>
         <button class="icon-btn" title="关闭游戏数据" aria-label="关闭游戏数据" onclick={() => (dataOpen = false)}>×</button>
       </header>
 
+      {#if editor}
+        {@const session = editor}
+        <ProfileEditor input={session.input} initial={session.preview} close={(published) => {
+          if (editor !== session) return;
+          editor = undefined;
+          if (published) importNotice = "规则副本已就绪。选择「应用」才会切换上下文。";
+        }} />
+      {:else}
       <div class="data-actions">
         <button data-guide="load" class="btn primary" disabled={importBusy}
           onclick={() => { dataOpen = false; openLoadGame(); }}>加载游戏数据…</button>
         <button class="btn" disabled={importBusy} aria-describedby="dump-hint"
           onclick={importDump}>导入原型 JSON…</button>
         <span id="dump-hint" class="muted">选择 dump.json 或 data-raw-dump.json。普通数据将全局激活，已绑定项目不受影响。规则副本需手动应用。</span>
+        {#if runtime.profileCompilers === null}
+          <span role="alert">规则扩展加载失败，请检查 METATORIO_LUA_PROFILES 中的清单并重启。已生成的副本仍可使用。</span>
+        {/if}
       </div>
 
       {#if importing === "picking"}
@@ -194,6 +242,8 @@
         <div class="muted" role="status">正在载入原型数据和本地资源…</div>
       {:else if importing === "rules"}
         <div class="muted" role="status">正在校验规则和生成独立副本…</div>
+      {:else if importing === "preview"}
+        <div class="muted" role="status">正在读取势力与可选规则…</div>
       {:else if importError}
         <div class="warn-strip" role="alert">{importError}</div>
       {:else if importNotice}
@@ -232,11 +282,20 @@
                   {@const profile = context.profile}
                   <details class="profile">
                     <summary>规则副本 · {profile.replacements} 条配方替换 · {profile.machine_effects} 项设备效果</summary>
-                    <div>来源 {profile.base_context} · 存档 {profile.save}</div>
+                    <div>来源 {profile.base_context} · 存档 {profile.save} · 势力 {profile.force}</div>
+                    {#if profile.replayable}
+                      <div>{profile.revision}</div>
+                      <div>启用 {profile.enabled_recipes} · 禁用 {profile.disabled_recipes} · 替换设备 {profile.machine_replacements}</div>
+                    {/if}
+                    {#each profile.notes ?? [] as note}
+                      <div>{note}</div>
+                    {/each}
                     {#each profile.choices as [source, choice]}
                       <div>{source} → {choice}</div>
                     {/each}
                   </details>
+                {:else if runtime.profileCompilers?.length && /^[0-9a-f]{16}$/i.test(context.id)}
+                  <CaptureCommand base={context.id} compilers={runtime.profileCompilers} />
                 {/if}
                 {#if context.mods.length > 0}
                   <div class="ctx-mods" title={contextTitle(context)}>
@@ -246,12 +305,23 @@
               </div>
               <div class="ctx-actions">
                 {#if !context.profile}
+                  <input type="file" hidden accept=".json,application/json" bind:this={capturePickers[context.id]}
+                    aria-label={`为 ${context.name} 读取势力采集`}
+                    onchange={(e) => openProfile(context.id, e.currentTarget)} />
+                  <button class="btn" disabled={importBusy}
+                    title="用已安装的规则扩展读取游戏采集文件，预览并改选。"
+                    onclick={() => capturePickers[context.id].click()}>读取采集…</button>
                   <input type="file" hidden accept=".json,application/json" bind:this={rulePickers[context.id]}
                     aria-label={`为 ${context.name} 导入规则`}
                     onchange={(e) => addRules(context.id, e.currentTarget)} />
                   <button class="btn" disabled={importBusy}
                     title="读取与此上下文匹配的 JSON 规则，生成独立副本。保留原文件和项目绑定。"
                     onclick={() => rulePickers[context.id].click()}>导入规则…</button>
+                {:else if context.profile.replayable}
+                  {@const base = context.profile.base_context}
+                  <button class="btn" disabled={importBusy}
+                    title="从同一份原始采集重新编辑，已生成的副本保持不变"
+                    onclick={() => openProfile(base, context.id)}>改选…</button>
                 {/if}
                 <button
                   class="btn"
@@ -304,6 +374,7 @@
         <span class="muted">规则副本保留原始数据。更换上下文后请重新检查设备与求解结果。</span>
         <button class="btn ghost" onclick={() => (dataOpen = false)}>关闭</button>
       </footer>
+      {/if}
     </div>
   </div>
 {/if}

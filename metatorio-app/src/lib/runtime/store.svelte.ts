@@ -75,6 +75,7 @@ import type {
   AppMessage,
   CatalogIndex,
   ContextInfo,
+  ContextList,
   DispatchResult,
   FactoryDocument,
   FactoryId,
@@ -263,6 +264,7 @@ class RuntimeStore {
   }
 
   contexts = $state<ContextInfo[]>([]);
+  profileCompilers = $state<ContextList["profile_compilers"]>([]);
   activeContext = $state<ContextInfo | null>(null);
   contextBusy = $state(false);
   contextError = $state<string | null>(null);
@@ -742,6 +744,7 @@ class RuntimeStore {
     if (request !== this.contextListRequest) return;
     const previous = this.catalogContextId;
     this.contexts = list.contexts;
+    this.profileCompilers = list.profile_compilers;
     this.activeContext = list.contexts.find((entry) => entry.id === list.active) ?? null;
     if (previous !== this.catalogContextId) {
       this.clearIconCache();
