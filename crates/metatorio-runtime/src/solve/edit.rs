@@ -1,6 +1,6 @@
 //! Optimistic edits using a session, published revision and game generation.
 //! These are concurrency checks, not authentication or permissions.
-use super::Runtime;
+use super::{Runtime, WorkspaceId};
 use crate::{AppMessage, Diagnostic, DispatchResult, ProjectId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -42,13 +42,16 @@ pub struct EditGuard {
 impl Runtime {
     // The public state can be replaced without changing the host or its
     // installed stores. Both lifetimes must match for an asynchronous edit.
-    pub(super) fn session_key(&self) -> [u64; 2] {
-        [self.session.0, self.state.document_instance()]
+    pub(super) fn session_key(&self) -> WorkspaceId {
+        WorkspaceId {
+            host: self.session.0,
+            world: self.state.document_instance(),
+        }
     }
 
     pub(super) fn wire_session(&self) -> String {
         static PROCESS: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0u8));
-        let [host, world] = self.session_key();
+        let WorkspaceId { host, world } = self.session_key();
         format!("{:016x}-{host}-{world}", *PROCESS)
     }
 

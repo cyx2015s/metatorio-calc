@@ -89,7 +89,7 @@ function installServer({fixture, games}) {
     mechanics:[], targets:[], target_expressions:[],
   }));
   const listeners = new Map();
-  const session = fixture?.session ?? 'sync-browser';
+  let session = fixture?.session ?? 'sync-browser';
   let versions = fixture?.context_generations ?? [[project.id, 1]];
   let inputs = fixture?.solve_generations;
   let revision = fixture?.revision ?? 0;
@@ -145,6 +145,12 @@ function installServer({fixture, games}) {
       previous.push([index, entry]);
       future.length = 0;
       apply(index, {...entry, mechanic: {...entry.mechanic, ...diff}});
+    },
+    restart(reset, touch = true) {
+      session += '-new';
+      if (touch) rows[0] = {...rows[0], enabled: !rows[0].enabled};
+      if (reset) revision = 0;
+      patch = undefined;
     },
     force: kind => forced = kind,
     get revision() { return revision; },
@@ -393,6 +399,21 @@ async function regressions(browser, url) {
   const dom = await rows.evaluateAll(nodes => nodes.map(n => Number(n.dataset.mechanicRow)));
   assert.deepEqual(dom, await page.evaluate(() => window.__server.rows.map(r => r.id)));
   assert.equal(new Set(dom).size, 96);
+  const restarted = await page.evaluate(async () => {
+    const r = window.__syncProbe.runtime, s = window.__server;
+    const old = r.captureEdit(1), before = r.selectedFactory.mechanics[0].enabled;
+    const count = s.stats.length;
+    s.restart(false);
+    await r.refresh();
+    const changed = r.selectedFactory.mechanics[0].enabled !== before;
+    const fresh = r.captureEdit(1);
+    const replies = s.stats.slice(count).map(m => m.kind);
+    s.restart(true);
+    await r.refresh();
+    return {replies, changed, session: old.session !== fresh.session, sameRevision: old.revision === fresh.revision,
+      reset: r.revision === 0 && r.selectedFactory.mechanics[0].enabled === before};
+  });
+  assert.deepEqual(restarted, {replies:['current','full'], changed:true, session:true, sameRevision:true, reset:true});
   await close();
   console.log(mode, 'document sync, races, history, identity, filtering and drag passed');
 }
@@ -468,6 +489,28 @@ async function gameRaces(browser, url) {
   });
   assert.deepEqual(state, {initial:11, cleared:true, fresh:[13,null,true], automatic:37,
     latest:[23,null], removed:true, loaded:[4,37], offline:[44,89], idle:true, unchanged:true});
+  const swapped = await page.evaluate(async () => {
+    const {runtime:r} = window.__syncProbe, s = window.__server;
+    const owner = r.settingsOwner, prototype = r.prototypeKey, node = r.flowRevision;
+    await r.ensureAccessibility();
+    const previous = r.accessibility;
+    const version = r.analysisVersion({project:1, factory:7, kind:'universe'});
+    const slow = s.delay('sync_document');
+    const result = s.emit('universe-solve-result', {revision:s.revision, project:1, universe:7,
+      report:{context_generation:4}, status:{status:'solved', cost:999, mechanics:[], flows:[]}});
+    await slow.started;
+    // Keep every visible input and ID equal. The only change is the world.
+    s.restart(false, false);
+    const current = r.refresh();
+    slow.release();
+    await Promise.all([current, result]);
+    await r.ensureAccessibility();
+    const access = r.accessibility;
+    return [r.universeSolve === null, !r.universeSolving, owner !== r.settingsOwner,
+      prototype !== r.prototypeKey, node !== r.flowRevision, previous != null && access != null && previous !== access,
+      version !== r.analysisVersion({project:1, factory:7, kind:'universe'})];
+  });
+  assert.deepEqual(swapped, [true,true,true,true,true,true,true]);
   await close();
   console.log(mode, 'late solve, error, cache, reinstall and removal at one revision passed');
 }

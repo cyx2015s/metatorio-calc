@@ -121,6 +121,8 @@ class RuntimeStore {
   // acknowledgement can be newer than the document actually on screen.
   private publishedRevision = 0;
   private session = "";
+  // Editing owners are stable across commits, never across workspaces.
+  private workspace = $state(0);
   private offlineGenerations = new Map<ProjectId, number>();
   // Opt in to published guard changes without making captureEdit reactive.
   // Even an identical document can be published under a new revision.
@@ -142,6 +144,7 @@ class RuntimeStore {
   // Only selection and editing mode change this identity. An async picker
   // keeps the address it opened with, even across an A → B → A round trip.
   readonly settingsOwner = $derived({
+    workspace: this.workspace,
     project: this.selectedProjectId,
     selection: this.selectedTarget,
     target: this.editLocally ? this.selectedTarget : null,
@@ -318,11 +321,11 @@ class RuntimeStore {
     onUniverseSolveResult(async result => {
       if (!this.currentUniverseRevision(result)) return;
       this.revision = Math.max(this.revision, result.revision ?? 0);
-      await this.refresh();
+      if (!await this.refreshForSolveEvent()) return;
       this.publishUniverseSolve(result);
     });
     onUniverseSolveError(async error => {
-      await this.refresh();
+      if (!await this.refreshForSolveEvent()) return;
       if ((error.context_generation ?? undefined) !== this.contextGenerations.get(error.project)) return;
       if (this.selectedProjectId !== error.project || this.selectedUniverseId !== error.universe) return;
       if (!this.currentUniverseRevision(error)) return;
@@ -333,7 +336,7 @@ class RuntimeStore {
     onSolveResult(async (result) => {
       const key = `${result.project}:${result.factory}`;
       if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
-      await this.refresh();
+      if (!await this.refreshForSolveEvent()) return;
       if (result.revision != null && result.revision < (this.factorySignatures.get(key)?.since ?? 0)) return;
       if (!this.currentGame(result)) return;
       this.solveCache.set(key, result);
@@ -346,7 +349,7 @@ class RuntimeStore {
     });
     onSolveError(async (message) => {
       if (typeof message === 'object' && message !== null && 'project' in message) {
-        await this.refresh();
+        if (!await this.refreshForSolveEvent()) return;
         if ((message.context_generation ?? undefined) !== this.contextGenerations.get(message.project)) return;
         if (message.project !== this.selectedProjectId || message.factory !== this.selectedFactoryId || this.selectedUniverseId != null) return;
         if (message.revision < (this.factorySignatures.get(`${message.project}:${message.factory}`)?.since ?? 0)) return;
@@ -429,18 +432,31 @@ class RuntimeStore {
     return this.refreshTask;
   }
 
+  // The event and the reply to its refresh can straddle a replacement
+  // even when the new store, revision and scope numbers happen to match.
+  private async refreshForSolveEvent(): Promise<boolean> {
+    const workspace = this.workspace;
+    await this.refresh();
+    return this.workspace === workspace;
+  }
+
   private async refreshSnapshot(generation: number): Promise<void> {
     const base = this.documentRevision;
     let reply = await syncDocument(base);
     if (generation !== this.refreshGeneration) return;
-    let shared = mergeDocument(this.document, base, reply);
+    // Equal revisions in different sessions have unrelated document cursors.
+    // A full copy may restart at a lower revision. An old untracked reply
+    // carries no session identity and must still respect the existing base.
+    const replaced = () => !!this.session && !!reply.session && this.session !== reply.session;
+    const merge = () => replaced() ? mergeDocument(null, null, reply) : mergeDocument(this.document, base, reply);
+    let shared = merge();
     if (!shared) {
       // Unknown cursor, malformed address, or delayed data. Retry once
       // without a base and never patch a different committed document.
       reply = await syncDocument(null);
       if (generation !== this.refreshGeneration) return;
       if (reply.update.kind !== 'full') throw new Error('未收到完整的工程快照');
-      shared = mergeDocument(this.document, base, reply);
+      shared = merge();
       if (!shared) throw new Error('工程快照版本过旧，请重新加载');
     }
     this.documentRevision = reply.update.kind === 'full' && !reply.update.tracked
@@ -451,13 +467,14 @@ class RuntimeStore {
         || reply.offline_generations?.some(([key, version]) => this.offlineGenerations.get(key) !== version)) {
       this.publication++;
     }
+    const newSession = replaced();
     this.publishedRevision = reply.revision;
     this.session = reply.session;
     this.offlineGenerations = offline;
     // The active game can be replaced without a document edit, including
     // while a solve event is queued. Always process a 'current' receipt too.
-    this.updateGameVersions(new Map(reply.context_generations));
-    if (reply.revision >= this.revision) {
+    this.updateGameVersions(new Map(reply.context_generations), newSession);
+    if (newSession || reply.revision >= this.revision) {
       this.revision = reply.revision;
       this.history = reply.history;
     }
@@ -560,16 +577,23 @@ class RuntimeStore {
     this.busy = true;
     this.lastError = null;
     this.lastDiagnostic = null;
+    const workspace = this.workspace;
+    const checkWorkspace = () => {
+      if (workspace !== this.workspace) throw Error("工程会话已更换，已忽略上一会话的操作回执。");
+    };
     let result: DispatchResult;
     try {
       result = await operation();
+      checkWorkspace();
       if (result.revision >= this.revision) {
         this.history = result.history;
       }
       this.revision = Math.max(this.revision,result.revision);
       await this.refresh();
+      checkWorkspace();
       if (result.universe_solve) this.publishUniverseSolve(result.universe_solve, result.revision);
     } catch (error) {
+      if (workspace !== this.workspace) throw error;
       // recompute / autoPlan 已按工厂展示失败原因，避免切换工厂后全局错误条仍显示上一次求解失败。
       if (reportError) this.setOperationError(error);
       if (diagnosticFrom(error).code === "stale-edit") await this.refresh().catch(() => {});
@@ -689,11 +713,26 @@ class RuntimeStore {
     return (result.report?.context_generation ?? undefined) === this.contextGenerations.get(result.project);
   }
 
-  private updateGameVersions(next: Map<ProjectId, number>): void {
+  private updateGameVersions(next: Map<ProjectId, number>, newSession: boolean): void {
     const old = this.contextGenerations;
     this.contextGenerations = next;
-    for (const project of new Set([...old.keys(), ...next.keys()])) {
-      if (next.get(project) === old.get(project)) continue;
+    const projects = new Set([...old.keys(), ...next.keys()]);
+    if (newSession) {
+      this.workspace++;
+      this.solving = null;
+      this.selectedMechanic = null;
+      this.solveCache.clear();
+      this.universeSolveCache.clear();
+      this.autoPlanningLocally = false;
+      this.autoPlanProgressByFactory = {};
+      this.latestAutoPlanRuns.clear();
+      this.projectPaths = new Map();
+      this.refreshContexts().catch(() => {});
+      // Also retire an offline editor with no installed game on either side.
+      if (this.selectedProjectId != null) projects.add(this.selectedProjectId);
+    }
+    for (const project of projects) {
+      if (!newSession && next.get(project) === old.get(project)) continue;
       for (const [key, result] of this.solveCache) if (result.project === project) this.solveCache.delete(key);
       for (const [key, result] of this.universeSolveCache) if (result.project === project) this.universeSolveCache.delete(key);
       if (old.has(project) && this.solving?.project === project) this.solving = null;
@@ -705,7 +744,7 @@ class RuntimeStore {
       // The solve itself can install a missing game. Keep that request's
       // identity until its stamped result arrives. Replacing or removing a
       // previously installed game, however, supersedes all prior requests.
-      if (old.has(project)) {
+      if (newSession || old.has(project)) {
         this.universeOperationVersion++;
         this.universeSolveGeneration++;
         this.universeSolving = false;
@@ -1909,11 +1948,12 @@ class RuntimeStore {
   }
 
   async autoPlan(): Promise<void> {
+    const workspace = this.workspace;
     this.autoPlanningLocally = true;
     try {
       await this.requestFactorySolve("auto-plan");
     } finally {
-      this.autoPlanningLocally = false;
+      if (this.workspace === workspace) this.autoPlanningLocally = false;
     }
   }
 

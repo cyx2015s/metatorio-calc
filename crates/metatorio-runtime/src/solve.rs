@@ -51,11 +51,19 @@ impl ExpandedVarId {
     }
 }
 
+/// Opaque identity of one runtime and its installed document World.
+/// Only for comparing in-process snapshots, never for project files or IPC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct WorkspaceId {
+    host: u64,
+    world: u64,
+}
+
 /// An in-process read/commit guard. Changing or reinstalling game data
 /// invalidates a solve even when the document bytes did not change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InputVersion {
-    session: [u64; 2],
+    session: WorkspaceId,
     pub revision: u64,
     pub accessibility_epoch: u64,
 }
@@ -1503,7 +1511,7 @@ fn plan_universe(
 /// 大型 mod 上下文里同样耗时（可达性 BFS 约 2.5s），不应占着 runtime 锁。
 #[derive(Debug, Clone)]
 pub struct ProjectSnapshot {
-    session: [u64; 2],
+    session: WorkspaceId,
     pub project: ProjectId,
     /// Numerical model lifetime for one tracked factory or universe.
     /// Absent for general projections and out-of-transaction edits.
@@ -1534,6 +1542,10 @@ struct EditSessions {
 }
 
 impl ProjectSnapshot {
+    pub fn workspace_id(&self) -> WorkspaceId {
+        self.session
+    }
+
     /// 快照是否已携带热可达性缓存。
     pub fn has_cached_accessibility(&self) -> bool {
         self.accessibility.is_some()

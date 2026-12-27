@@ -19,11 +19,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use metatorio_data::store::PrototypeStore;
-use metatorio_runtime::{FactoryId, ProjectId, SolveSnapshot};
+use metatorio_runtime::{FactoryId, ProjectId, SolveSnapshot, solve::WorkspaceId};
 use metatorio_solver::control::CancellationToken;
 use tokio::sync::Mutex;
 
 pub trait JobSnapshot: Clone + Send + Sync + 'static {
+    /// Custom snapshots without a replaceable World retain the original
+    /// revision/epoch/store contract. Runtime snapshots also carry ownership.
+    fn workspace(&self) -> Option<WorkspaceId> {
+        None
+    }
     fn revision(&self) -> u64;
     fn epoch(&self) -> u64;
     fn store(&self) -> &Arc<PrototypeStore>;
@@ -33,6 +38,9 @@ impl<S> JobSnapshot for S
 where
     S: std::ops::Deref<Target = metatorio_runtime::ProjectSnapshot> + Clone + Send + Sync + 'static,
 {
+    fn workspace(&self) -> Option<WorkspaceId> {
+        Some(self.workspace_id())
+    }
     fn revision(&self) -> u64 {
         self.revision
     }
@@ -59,9 +67,9 @@ struct Slot<R> {
 /// documents may be read, but their results must not enter the cache.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Basis {
-    Document(u64, u64),
-    Inputs(u64, u64),
-    Untracked(u64, u64),
+    Document(Option<WorkspaceId>, u64, u64),
+    Inputs(WorkspaceId, u64, u64),
+    Untracked(WorkspaceId, u64, u64),
 }
 
 struct Cached<R> {
@@ -230,7 +238,7 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         G: Fn(&S) -> Result<R, E> + Send + Sync + 'static,
     {
         self.read(key, take, compute, |s| {
-            Basis::Document(s.revision(), s.epoch())
+            Basis::Document(s.workspace(), s.revision(), s.epoch())
         })
         .await
         .map(|v| v.0)
@@ -250,8 +258,8 @@ impl<R: Clone + Send + 'static, E: From<String> + Send + 'static, S: JobSnapshot
         S: std::ops::Deref<Target = metatorio_runtime::ProjectSnapshot>,
     {
         self.read(key, take, compute, |s| match s.solve_generation {
-            Some(rev) => Basis::Inputs(rev, s.context_generation),
-            None => Basis::Untracked(s.revision(), s.epoch()),
+            Some(rev) => Basis::Inputs(s.workspace_id(), rev, s.context_generation),
+            None => Basis::Untracked(s.workspace_id(), s.revision(), s.epoch()),
         })
         .await
     }
@@ -400,6 +408,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cost_of(&solved), 7.);
+    }
+
+    #[tokio::test]
+    async fn replacement_world_with_identical_versions_invalidates_cache_and_worker() {
+        let (runtime, project, factory) = demo_runtime();
+        let runtime = Arc::new(runtime);
+        let take = snapshot_fn(&runtime, project, factory);
+        let key = (project, factory);
+        // Keep the same Arc<PrototypeStore>, scope IDs and zero generations.
+        let replace = |runtime: &StdMutex<Runtime>, strict| {
+            let mut r = runtime.lock().unwrap();
+            let mut doc = r.state.document().clone();
+            doc.projects[0].factories[0].strict_source = strict;
+            r.state = metatorio_runtime::RuntimeState::new(doc);
+        };
+        let jobs = SolveJobs::<bool>::default();
+        let strict = |s: &SolveSnapshot| Ok(s.factory_doc.strict_source);
+        for setting in [false, true] {
+            replace(&runtime, setting);
+            assert_eq!(jobs.run(key, &take, strict).await.unwrap(), setting);
+        }
+        for setting in [false, true] {
+            replace(&runtime, setting);
+            let result = jobs.run_numeric(key, &take, strict).await.unwrap();
+            assert_eq!(result, (setting, 0));
+        }
+        replace(&runtime, false);
+        let other = runtime.clone();
+        let result = jobs
+            .run_numeric(key, &take, move |s| {
+                if !s.factory_doc.strict_source {
+                    replace(&other, true);
+                }
+                strict(s)
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, (true, 0));
     }
 
     #[tokio::test]
