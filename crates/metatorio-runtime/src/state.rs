@@ -20,6 +20,8 @@ mod world;
 pub use consistency::mechanic_quality_level;
 use world::DocumentWorld;
 mod cleanup;
+mod components;
+pub use components::{ComponentEdit, Entity, EntityMap, SessionComponent};
 mod flows;
 mod history;
 mod ids;

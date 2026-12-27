@@ -38,6 +38,12 @@ impl<'a> Edit<'a> {
         if self.world.finish_edit() {
             self.row = None;
         }
+        self.publish(label)
+    }
+
+    // Components outside the file schema can publish a frame without
+    // normalizing old file versions or invalidating numerical caches.
+    pub(super) fn publish(self, label: &'static str) -> &'a mut RuntimeState {
         let state = self.state;
         state.views.advance(state.history.key(), self.rev);
         state

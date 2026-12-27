@@ -205,7 +205,19 @@ impl World {
     /// [World::restored_after]. Registration is per type, within this world.
     #[track_caller]
     pub fn insert_linked<T: EntityLinks>(&mut self, entity: Entity, value: T) -> Option<T> {
-        self.put(entity, value, Some(T::remap))
+        self.insert_mapped(entity, value, T::remap)
+    }
+
+    /// Like [World::insert_linked] for hosts with their own trait describing
+    /// entity references. Use a single, consistent mapper for each type.
+    #[track_caller]
+    pub fn insert_mapped<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        entity: Entity,
+        value: T,
+        remap: fn(&T, &EntityMap) -> Option<T>,
+    ) -> Option<T> {
+        self.put(entity, value, Some(remap))
             .unwrap_or_else(|_| panic!("cannot insert into stale or foreign entity {entity:?}"))
     }
 
