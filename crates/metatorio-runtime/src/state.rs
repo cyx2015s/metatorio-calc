@@ -116,6 +116,7 @@ impl RuntimeState {
         if document.required_schema_version() > document.schema_version {
             document.update_schema_version();
         }
+        let ids = ids::IdSpace::for_document(&mut document);
         let mut import_notices = HashMap::new();
         for project in &mut document.projects {
             let notices = crate::supply::normalize(project);
@@ -124,7 +125,7 @@ impl RuntimeState {
             }
         }
         let world = DocumentWorld::with_inspectors(&document, registry);
-        let mut state = Self {
+        Self {
             import_notices,
             // The normalized input is already the exact first read model.
             // Keep it for readers instead of allocating it a second time.
@@ -133,10 +134,8 @@ impl RuntimeState {
             revision: 0,
             dirty_projects: BTreeSet::new(),
             active_context: None,
-            ids: ids::IdSpace::default(),
-        };
-        state.refresh_next_id();
-        state
+            ids,
+        }
     }
 
     pub fn import_notices(&self, project: ProjectId) -> &[crate::Diagnostic] {
@@ -280,7 +279,7 @@ impl RuntimeState {
                 focus_between(&after, &before)
             };
             versions.publish(&before, &after, rev);
-            self.refresh_next_id();
+            self.ids.reserve_document(&after);
             (self.outcome_for_diff(&before, &after, catalog), focus)
         };
         let mut result = self.finish(outcome)?;

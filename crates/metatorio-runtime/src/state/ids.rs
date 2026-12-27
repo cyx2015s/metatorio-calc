@@ -63,6 +63,43 @@ impl Default for IdSpace {
     }
 }
 impl IdSpace {
+    // A direct DTO can reuse numbers across projects and kinds. A second
+    // sibling owner of the same kind has no distinct edit/solve address.
+    // Keep the first, and reserve *all* explicit IDs before repairing only
+    // the ambiguous owners. Ordered leaf edits keep their exact positions.
+    pub(super) fn for_document(document: &mut AppDocument) -> Self {
+        let mut ids = Self::default();
+        ids.reserve_document(document);
+        ids.unique(document.projects.iter_mut().map(|p| &mut p.id.0));
+        for project in &mut document.projects {
+            ids.unique(project.factories.iter_mut().map(|f| &mut f.id.0));
+            ids.unique(project.universes.iter_mut().map(|u| &mut u.id.0));
+        }
+        ids
+    }
+
+    fn unique<'a>(&mut self, keys: impl ExactSizeIterator<Item = &'a mut u64>) {
+        if keys.len() < 2 {
+            return;
+        }
+        let mut seen = HashSet::with_capacity(keys.len());
+        for id in keys {
+            if !seen.insert(*id) {
+                *id = self.allocate();
+            }
+        }
+    }
+
+    // IDs issued before a snapshot was recorded (including a pending copy)
+    // must not be reused on undo, redo or a subsequent import.
+    pub(super) fn reserve_document(&mut self, document: &AppDocument) {
+        reserve(
+            &mut self.next,
+            std::sync::Arc::make_mut(&mut self.sparse),
+            document.projects.iter().flat_map(project_ids),
+        );
+    }
+
     fn allocate<T: From<u64>>(&mut self) -> T {
         if self.next >= SPARSE {
             while std::sync::Arc::make_mut(&mut self.sparse).remove(&self.next) {
@@ -81,16 +118,6 @@ impl RuntimeState {
     /// and are deliberately independent of transient World handles.
     pub fn allocate_id<T: From<u64>>(&mut self) -> T {
         self.ids.allocate()
-    }
-
-    // IDs issued before a snapshot was recorded (including a pending copy)
-    // must not be reused on undo, redo or a subsequent import.
-    pub(super) fn refresh_next_id(&mut self) {
-        reserve(
-            &mut self.ids.next,
-            std::sync::Arc::make_mut(&mut self.ids.sparse),
-            self.history.current().projects.iter().flat_map(project_ids),
-        );
     }
 
     /// The egui file format contains exactly one project. Record any

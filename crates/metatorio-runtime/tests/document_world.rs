@@ -248,6 +248,63 @@ fn owner_switches_and_copies_rebind_even_with_equal_payloads() {
 }
 
 #[test]
+fn duplicated_scope_ids_in_a_dto_keep_all_owners_and_guard_the_first() {
+    let mut d = session().document().clone();
+    let p = &mut d.projects[0];
+    let first = &mut p.factories[0];
+    first.overrides = serde_json::from_value(json!([
+        {"field":"ignore_productivity","value":false}
+    ]))
+    .unwrap();
+    let mut second = first.clone();
+    second.overrides = serde_json::from_value(json!([
+        {"field":"ignore_productivity","value":true}
+    ]))
+    .unwrap();
+    p.factories.push(second);
+    p.universes.push(p.universes[0].clone());
+    // Valid cross-kind and cross-project numbers are not collisions.
+    let mut other = p.clone();
+    other.factories.truncate(1);
+    other.universes.truncate(1);
+    other.universes[0].id = UniverseId(F.0);
+    d.projects.push(other);
+    let mut r = Runtime::from_document(d).unwrap();
+    let before = r.state.document_snapshot();
+    let [a, b] = before.projects.as_slice() else {
+        panic!()
+    };
+    assert_eq!((a.id, a.factories[0].id, a.universes[0].id), (P, F, U));
+    assert_eq!((b.factories[0].id, b.universes[0].id.0), (F, F.0));
+    let other = a.factories[1].id;
+    let mut fresh = [b.id.0, other.0, a.universes[1].id.0];
+    fresh.sort_unstable();
+    assert!(fresh[0] > 8 && fresh[0] < fresh[1] && fresh[1] < fresh[2]);
+    let guard = r.edit_guard(P).unwrap();
+    let set = SettingAction::Set(Box::new(ProjectAction::SetIgnoreProductivity {
+        ignore: true,
+    }));
+    let changed = r.dispatch(local(set)).unwrap();
+    assert!(changed.changed);
+    assert_eq!(r.state.generations().solve(P, HERE), Some(changed.revision));
+    assert_eq!(
+        r.state
+            .generations()
+            .solve(P, AnalysisScope::Factory(other)),
+        Some(0)
+    );
+    assert!(r.dispatch_checked(&guard, toggle(false)).is_err());
+    r.state.undo().unwrap();
+    assert_eq!(r.state.document(), &*before);
+    assert!(r.dispatch_checked(&guard, toggle(false)).is_err());
+    r.state.redo().unwrap();
+    assert_eq!(
+        r.state.export_project(P).unwrap(),
+        r.state.document().projects[0]
+    );
+}
+
+#[test]
 fn a_bulk_edit_detected_as_one_row_uses_its_exact_position() {
     // Public Rust constructors can contain duplicate sibling keys. The
     // ordinary key lookup selects the first one. A bulk diff has a position.
