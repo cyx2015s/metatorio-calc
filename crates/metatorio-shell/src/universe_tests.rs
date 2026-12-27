@@ -168,7 +168,9 @@ async fn universe_dispatch_repairs_compatibility_and_clamps_before_recompute() {
 }
 #[tokio::test]
 async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_lock() {
-    use metatorio_runtime::{TargetId, analysis::AnalysisScope};
+    use metatorio_runtime::{
+        AppMessage, TargetAction, TargetId, UniverseAction, analysis::AnalysisScope,
+    };
 
     let project = ProjectId(1);
     let universe = UniverseId(3);
@@ -200,14 +202,14 @@ async fn universe_jobs_reuse_and_retry_latest_snapshot_without_holding_runtime_l
                     .expect("compute must not hold runtime");
                 if count == 0 {
                     runtime
-                        .dispatch(
-                            serde_json::from_value(json!({
-                                "scope":"universe","action":{"project":1,"universe":3,"action":{
-                                    "set-target-amount":{"target":10,"amount":2}
-                                }}
-                            }))
-                            .unwrap(),
-                        )
+                        .dispatch(AppMessage::Universe {
+                            project,
+                            universe,
+                            action: UniverseAction::Target(TargetAction::SetAmount {
+                                target: TargetId(10),
+                                amount: 2.,
+                            }),
+                        })
                         .unwrap();
                 }
                 let live = runtime
